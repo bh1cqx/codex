@@ -3288,7 +3288,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
         assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
         if thread_id == other {
             assert_snapshot!(rendered_responses(&app), @"
-            • Commentary response
+            · Commentary response
             • Partial response
             ");
             assert!(rendered_transcript(&app).contains("::git-st"));
@@ -3394,7 +3394,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
                 Some("Canonical final response")
             );
             assert_snapshot!(&live_responses, @"
-            • Commentary response
+            · Commentary response
             • Earlier final response
             • Canonical final response
             ");
