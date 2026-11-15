@@ -368,6 +368,7 @@ impl App {
             &frames,
         );
         self.conversation_frame.sidebar = layout;
+        self.refresh_visible_diff(&frames, std::time::Instant::now());
         self.conversation_frame.chat_strip = strip;
         self.conversation_frame.restore_header = restore_header.map(|areas| areas[0]);
         self.conversation_frame.sidebar_input =
