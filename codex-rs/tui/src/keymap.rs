@@ -193,6 +193,10 @@ pub(crate) struct ChatKeymap {
     pub(crate) scroll_up: Vec<KeyBinding>,
     /// Scroll the fullscreen chat down by one row.
     pub(crate) scroll_down: Vec<KeyBinding>,
+    pub(crate) session_tab_previous: Vec<KeyBinding>,
+    pub(crate) session_tab_next: Vec<KeyBinding>,
+    pub(crate) session_tab_last: Vec<KeyBinding>,
+    pub(crate) toggle_session_pin: Vec<KeyBinding>,
     /// Open the preset submenu.
     pub(crate) open_presets: Vec<KeyBinding>,
     /// Start or stop a voice conversation.
@@ -1044,6 +1048,10 @@ impl RuntimeKeymap {
         let mut chat = ChatKeymap {
             scroll_up: resolve_local!(keymap, defaults, chat, scroll_up),
             scroll_down: resolve_local!(keymap, defaults, chat, scroll_down),
+            session_tab_previous: resolve_local!(keymap, defaults, chat, session_tab_previous),
+            session_tab_next: resolve_local!(keymap, defaults, chat, session_tab_next),
+            session_tab_last: resolve_local!(keymap, defaults, chat, session_tab_last),
+            toggle_session_pin: resolve_local!(keymap, defaults, chat, toggle_session_pin),
             open_presets: resolve_local!(keymap, defaults, chat, open_presets),
             toggle_voice: if voice_toggle_default_is_shadowed {
                 Vec::new()
@@ -1094,6 +1102,33 @@ impl RuntimeKeymap {
             prompt_stack_back: resolve_local!(keymap, defaults, chat, prompt_stack_back),
             skip_question: resolve_local!(keymap, defaults, chat, skip_question),
         };
+        for (configured, bindings) in [
+            (
+                keymap.chat.session_tab_previous.as_ref(),
+                &mut chat.session_tab_previous,
+            ),
+            (
+                keymap.chat.session_tab_next.as_ref(),
+                &mut chat.session_tab_next,
+            ),
+            (
+                keymap.chat.session_tab_last.as_ref(),
+                &mut chat.session_tab_last,
+            ),
+            (
+                keymap.chat.toggle_session_pin.as_ref(),
+                &mut chat.toggle_session_pin,
+            ),
+        ] {
+            if configured.is_none() {
+                bindings.retain(|binding| {
+                    !configured_context_binding_is_used(keymap, *binding)
+                        && !chords.bindings.iter().any(|chord| {
+                            chord.chord.prefix.normalized_parts() == binding.normalized_parts()
+                        })
+                });
+            }
+        }
 
         let composer = ComposerKeymap {
             submit: resolve_with_global!(keymap, defaults, composer, submit),
@@ -2086,6 +2121,10 @@ impl RuntimeKeymapData {
             chat: ChatKeymap {
                 scroll_up: default_bindings![],
                 scroll_down: default_bindings![],
+                session_tab_previous: default_bindings![alt(KeyCode::PageUp)],
+                session_tab_next: default_bindings![alt(KeyCode::PageDown)],
+                session_tab_last: default_bindings![alt(KeyCode::Char('`'))],
+                toggle_session_pin: default_bindings![alt(KeyCode::Char('p'))],
                 open_presets: Vec::new(),
                 toggle_voice: default_bindings![plain(KeyCode::F(8))],
                 toggle_voice_mute: default_bindings![plain(KeyCode::F(9))],
@@ -2487,6 +2526,10 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             }
         }
         for (action, bindings) in [
+            ("chat.session_tab_previous", &self.chat.session_tab_previous),
+            ("chat.session_tab_next", &self.chat.session_tab_next),
+            ("chat.session_tab_last", &self.chat.session_tab_last),
+            ("chat.toggle_session_pin", &self.chat.toggle_session_pin),
             ("global.change_host", &self.app.change_host),
             ("chat.scroll_up", &self.chat.scroll_up),
             ("chat.scroll_down", &self.chat.scroll_down),
@@ -2522,6 +2565,10 @@ on another keyboard layout. Choose an ASCII key for consent actions."
         let resize = &self.app.resize_panes;
         #[cfg(unix)]
         for (action, bindings) in [
+            ("chat.session_tab_previous", &self.chat.session_tab_previous),
+            ("chat.session_tab_next", &self.chat.session_tab_next),
+            ("chat.session_tab_last", &self.chat.session_tab_last),
+            ("chat.toggle_session_pin", &self.chat.toggle_session_pin),
             ("global.change_host", &self.app.change_host),
             (
                 "global.choose_cloud_environment",
@@ -2660,6 +2707,22 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                 self.chat.prompt_stack_back.as_slice(),
             ),
             ("chat.skip_question", self.chat.skip_question.as_slice()),
+            (
+                "chat.session_tab_previous",
+                self.chat.session_tab_previous.as_slice(),
+            ),
+            (
+                "chat.session_tab_next",
+                self.chat.session_tab_next.as_slice(),
+            ),
+            (
+                "chat.session_tab_last",
+                self.chat.session_tab_last.as_slice(),
+            ),
+            (
+                "chat.toggle_session_pin",
+                self.chat.toggle_session_pin.as_slice(),
+            ),
             ("composer.submit", self.composer.submit.as_slice()),
             ("composer.queue", self.composer.queue.as_slice()),
             (
@@ -2846,6 +2909,22 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                     self.chat.prompt_stack_back.as_slice(),
                 ),
                 ("chat.skip_question", self.chat.skip_question.as_slice()),
+                (
+                    "chat.session_tab_previous",
+                    self.chat.session_tab_previous.as_slice(),
+                ),
+                (
+                    "chat.session_tab_next",
+                    self.chat.session_tab_next.as_slice(),
+                ),
+                (
+                    "chat.session_tab_last",
+                    self.chat.session_tab_last.as_slice(),
+                ),
+                (
+                    "chat.toggle_session_pin",
+                    self.chat.toggle_session_pin.as_slice(),
+                ),
                 ("composer.submit", self.composer.submit.as_slice()),
                 ("composer.undo", self.composer.undo.as_slice()),
                 ("composer.redo", self.composer.redo.as_slice()),
