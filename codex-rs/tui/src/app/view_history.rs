@@ -157,9 +157,9 @@ impl ThreadView {
                     inline_visualization_context,
                 )
                 .with_copy_source(copy_source)
-                .with_completed_item(completed_item_id);
+                .with_completed_item(completed_item_id)
+                .with_phase(phase);
                 cell.interrupted_item = interrupted_item;
-                cell.phase = phase;
                 self.consolidate_agent_message(
                     output,
                     cell,

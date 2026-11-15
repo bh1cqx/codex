@@ -95,6 +95,13 @@ impl ChatWidget {
             let had_live_tail = controller.has_live_tail();
             let needs_scrollback_reflow = controller.needs_scrollback_reflow()
                 || (had_live_tail && completed_message.is_none());
+            let phase = if completed_message.is_some() {
+                phase
+            } else {
+                controller.phase.clone()
+            };
+            let phase_changed = controller.phase != phase;
+            controller.phase = phase.clone();
             self.clear_active_stream_tail();
             let key = self.transcript.active_streamed_agent_message.take();
             let (interrupted_item, completed_item_id) = if completed_message.is_some() {
@@ -134,9 +141,10 @@ impl ChatWidget {
                 (self.thread_stream_disconnected && self.transcript.replayed_cloud_text.is_some())
                     || self.transcript.recovered_cloud_partials.contains(key)
             });
+            let defer_history_cell = needs_scrollback_reflow || completed_message_differs;
             let scrollback_reflow = if preserve_scrollback {
                 ConsolidationScrollbackReflow::Preserve
-            } else if needs_scrollback_reflow || completed_message_differs {
+            } else if defer_history_cell || phase_changed {
                 ConsolidationScrollbackReflow::Required
             } else if had_live_tail {
                 ConsolidationScrollbackReflow::VerifyTableRows
@@ -149,9 +157,10 @@ impl ChatWidget {
                 self.bottom_pane.hide_status_indicator();
             }
             let deferred_history_cell = match scrollback_reflow {
+                ConsolidationScrollbackReflow::Required if defer_history_cell => cell,
+                ConsolidationScrollbackReflow::VerifyTableRows => cell,
                 ConsolidationScrollbackReflow::Required
-                | ConsolidationScrollbackReflow::VerifyTableRows => cell,
-                ConsolidationScrollbackReflow::Preserve
+                | ConsolidationScrollbackReflow::Preserve
                 | ConsolidationScrollbackReflow::IfResizeReflowRan => {
                     if let Some(cell) = cell {
                         self.add_boxed_history(cell);
@@ -198,6 +207,7 @@ impl ChatWidget {
         }
         if completed_message.is_some() {
             self.transcript.active_streamed_agent_message = None;
+            self.transcript.agent_message_phase = None;
             self.transcript.last_flushed_agent_message = None;
         }
     }
@@ -296,7 +306,7 @@ impl ChatWidget {
             self.stream_controller = None;
             let displayed =
                 parse_assistant_markdown(message, self.config.cwd.as_path()).visible_markdown;
-            self.handle_streaming_delta(displayed);
+            self.handle_streaming_delta(displayed, phase.clone());
         }
         // Item completion is authoritative. Use it for consolidation so any
         // deltas dropped by a saturated transport cannot truncate the transcript.
@@ -306,7 +316,13 @@ impl ChatWidget {
     }
 
     pub(super) fn on_agent_message_delta(&mut self, delta: String) {
-        self.handle_streaming_delta(delta);
+        let phase = self
+            .transcript
+            .agent_message_phase
+            .as_ref()
+            .filter(|(key, _)| self.transcript.active_streamed_agent_message.as_ref() == Some(key))
+            .map(|(_, phase)| phase.clone());
+        self.handle_streaming_delta(delta, phase);
     }
 
     pub(super) fn on_plan_delta(&mut self, delta: String) {
@@ -880,7 +896,7 @@ impl ChatWidget {
     }
 
     #[inline]
-    pub(super) fn handle_streaming_delta(&mut self, delta: String) {
+    pub(super) fn handle_streaming_delta(&mut self, delta: String, phase: Option<MessagePhase>) {
         if !delta.is_empty() {
             self.mark_safety_buffering_agent_message_started();
         }
@@ -899,6 +915,7 @@ impl ChatWidget {
                     self.history_render_mode(),
                     inline_visualization_context,
                 )
+                .with_phase(phase)
                 .with_list_spacing(
                     if self.local_settings.transcript_mode.is_owned() {
                         ListSpacing::Compact
@@ -944,7 +961,8 @@ impl ChatWidget {
             let cell = history_cell::StreamingAgentTailCell::new(
                 tail_lines,
                 controller.tail_starts_stream(),
-            );
+            )
+            .with_phase(controller.phase.clone());
             if self
                 .transcript
                 .active_cell
