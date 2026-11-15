@@ -367,6 +367,10 @@ define_runtime_action_bindings! {
     "chat" => Chat, chat, chat [
         scroll_up,
         scroll_down,
+        session_tab_previous,
+        session_tab_next,
+        session_tab_last,
+        toggle_session_pin,
         open_presets,
         toggle_voice,
         interrupt_turn,
