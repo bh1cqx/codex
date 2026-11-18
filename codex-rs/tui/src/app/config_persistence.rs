@@ -1487,7 +1487,6 @@ fn features_toml_from_json(value: &serde_json::Value) -> Option<FeaturesToml> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use super::*;
     use crate::app::test_support::app_enabled_in_effective_config;
@@ -1497,7 +1496,6 @@ mod tests {
     use codex_config::ConfigLayerEntry;
     use codex_config::ConfigLayerStack;
     use codex_protocol::models::PermissionProfile;
-    use codex_protocol::openai_models::ReasoningEffortPreset;
     use crossterm::event::KeyCode;
     use crossterm::event::KeyEvent;
     use pretty_assertions::assert_eq;
@@ -1611,10 +1609,19 @@ mod tests {
         app.chat_widget
             .handle_key_event(KeyEvent::from(KeyCode::BackTab));
 
-        let default_effort =
-            app.on_apply_advanced_reasoning("gpt-5.5", ReasoningEffortConfig::Ultra);
+        let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config))
+            .await
+            .unwrap();
+        app.apply_model_selection(
+            &mut server,
+            "gpt-5.5".into(),
+            Some(ReasoningEffortConfig::Ultra),
+            None,
+            false,
+        )
+        .await;
+        server.shutdown().await.unwrap();
 
-        assert_eq!(default_effort, Some(ReasoningEffortConfig::Low));
         assert_eq!(
             app.chat_widget.current_reasoning_effort(),
             Some(ReasoningEffortConfig::Ultra)
@@ -1653,7 +1660,18 @@ mod tests {
         app.chat_widget
             .set_plan_mode_reasoning_effort(Some(ReasoningEffortConfig::High));
 
-        app.on_apply_advanced_reasoning("gpt-5.4", ReasoningEffortConfig::Ultra);
+        let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config))
+            .await
+            .unwrap();
+        app.apply_model_selection(
+            &mut server,
+            "gpt-5.4".into(),
+            Some(ReasoningEffortConfig::Ultra),
+            None,
+            false,
+        )
+        .await;
+        server.shutdown().await.unwrap();
         app.on_update_reasoning_effort(Some(ReasoningEffortConfig::Medium));
         app.chat_widget
             .handle_key_event(KeyEvent::from(KeyCode::BackTab));
@@ -1680,7 +1698,18 @@ mod tests {
         app.chat_widget
             .handle_key_event(KeyEvent::from(KeyCode::BackTab));
 
-        app.on_apply_advanced_reasoning("gpt-5.4", ReasoningEffortConfig::Ultra);
+        let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config))
+            .await
+            .unwrap();
+        app.apply_model_selection(
+            &mut server,
+            "gpt-5.4".into(),
+            Some(ReasoningEffortConfig::Ultra),
+            None,
+            false,
+        )
+        .await;
+        server.shutdown().await.unwrap();
         app.on_update_plan_mode_reasoning_effort(Some(ReasoningEffortConfig::Medium));
         app.chat_widget
             .handle_key_event(KeyEvent::from(KeyCode::BackTab));
