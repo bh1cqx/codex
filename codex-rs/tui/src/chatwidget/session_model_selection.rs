@@ -15,12 +15,8 @@ pub(super) enum PickerScope {
 /// A final Astra selection whose model transition must be checked while the app applies it.
 #[derive(Debug)]
 pub(crate) enum AstraModelPickerAction {
-    UpdateModel,
     ApplyModelSelection {
         effort: Option<ReasoningEffortConfig>,
-    },
-    ApplyAdvancedReasoning {
-        effort: ReasoningEffortConfig,
     },
     SelectSessionModel {
         effort: Option<ReasoningEffortConfig>,
@@ -42,11 +38,7 @@ impl AstraModelPickerAction {
 
     pub(crate) fn into_app_event(self, model: String) -> AppEvent {
         match self {
-            Self::UpdateModel => AppEvent::UpdateModel(model),
             Self::ApplyModelSelection { effort } => AppEvent::ApplyModelSelection { model, effort },
-            Self::ApplyAdvancedReasoning { effort } => {
-                AppEvent::ApplyAdvancedReasoning { model, effort }
-            }
             Self::SelectSessionModel {
                 effort,
                 service_tier,

@@ -5,7 +5,6 @@
 
 use super::session_model_selection::PickerScope;
 use super::*;
-use crate::model_catalog::LUNA_RESERVE_MODEL;
 
 const ULTRA_REASONING_CONCURRENCY_WARNING_THRESHOLD: usize = 8;
 pub(super) const MODEL_OPTIONS_VIEW_ID: &str = "model-options";
@@ -163,22 +162,23 @@ impl ChatWidget {
                             .supported_reasoning_efforts
                             .iter()
                             .any(|option| Self::is_advanced_reasoning_effort(&option.effort));
-                let actions: Vec<SelectionAction> = if requires_advanced_selection {
-                    let preset_for_action = preset.clone();
+                let choice = if requires_advanced_selection {
                     let scoped = self.scope_model_picker_event();
-                    vec![Box::new(move |tx| {
-                        tx.send(scoped(AppEvent::OpenReasoningPopup {
-                            model: preset_for_action.clone(),
-                        }));
-                    })]
+                    let preset = preset.clone();
+                    SelectionItem {
+                        actions: vec![Box::new(move |tx| {
+                            tx.send(scoped(AppEvent::OpenReasoningPopup {
+                                model: preset.clone(),
+                            }));
+                        })],
+                        dismiss_parent_on_child_accept: true,
+                        ..Default::default()
+                    }
                 } else {
-                    self.model_selection_actions(
-                        model.clone(),
-                        Some(preset.default_reasoning_effort.clone()),
-                    )
+                    self.model_choice(&model, preset.default_reasoning_effort.clone())
                 };
                 SelectionItem {
-                    name: preset.display_name.clone(),
+                    name: preset.display_name,
                     description,
                     is_current: model.as_str() == current_model,
                     secondary_action: if requires_advanced_selection {
@@ -292,17 +292,23 @@ impl ChatWidget {
                 _ => None,
             }
             .filter(|effort| !Self::is_advanced_reasoning_effort(effort));
-            let single_supported_effort = direct_effort.is_some();
-            let preset_for_action = preset.clone();
-            let scoped = self.scope_model_picker_event();
-            let actions: Vec<SelectionAction> = vec![Box::new(move |tx| {
-                let preset_for_event = preset_for_action.clone();
-                tx.send(scoped(AppEvent::OpenReasoningPopup {
-                    model: preset_for_event,
-                }));
-            })];
+            let name = preset.display_name.clone();
+            let choice = if let Some(effort) = direct_effort {
+                self.model_choice(&preset.model, effort)
+            } else {
+                let scoped = self.scope_model_picker_event();
+                SelectionItem {
+                    actions: vec![Box::new(move |tx| {
+                        tx.send(scoped(AppEvent::OpenReasoningPopup {
+                            model: preset.clone(),
+                        }));
+                    })],
+                    dismiss_parent_on_child_accept: true,
+                    ..Default::default()
+                }
+            };
             items.push(SelectionItem {
-                name: preset.display_name.clone(),
+                name,
                 description,
                 is_current,
                 secondary_action: direct_effort.and_then(|effort| {
@@ -564,8 +570,10 @@ impl ChatWidget {
             .into_iter()
             .partition(|effort| !Self::is_advanced_reasoning_effort(effort));
 
-        if choices.len() == 1 && advanced_choices.is_empty() {
-            for action in self.model_selection_actions(preset.model, choices.first().cloned()) {
+        if let [effort] = choices.as_slice()
+            && advanced_choices.is_empty()
+        {
+            for action in self.model_choice(&preset.model, effort.clone()).actions {
                 action(&self.app_event_tx);
             }
             return;
@@ -620,9 +628,6 @@ impl ChatWidget {
             } else {
                 None
             };
-
-            let choice_effort = Some(effort);
-            let actions = self.model_selection_actions(model_slug.clone(), choice_effort.clone());
 
             items.push(SelectionItem {
                 name: effort_label,
@@ -712,8 +717,6 @@ impl ChatWidget {
                 }
                 _ => unreachable!("advanced choices are limited to Max and Ultra"),
             };
-            let actions = self.model_selection_actions(model_slug.clone(), Some(effort.clone()));
-
             items.push(SelectionItem {
                 name: Self::reasoning_effort_label(&effort),
                 description: Some(description.to_string()),

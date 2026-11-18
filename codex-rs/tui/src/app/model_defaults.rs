@@ -29,35 +29,6 @@ pub(super) enum ModelSelectionScope {
 }
 
 impl App {
-    pub(super) async fn apply_default_model_selection(
-        &mut self,
-        app_server: &mut AppServerSession,
-        model: String,
-        effort: Option<ReasoningEffort>,
-    ) {
-        if self
-            .active_thread_model_setting_update_params(model.clone())
-            .is_some_and(|params| params.permissions.is_some())
-            && self.reject_pending_permission_change()
-        {
-            return;
-        }
-        let model_changed = self.chat_widget.current_model() != model
-            || self.chat_widget.current_collaboration_mode().model() != model;
-        if model_changed {
-            self.chat_widget.set_model(&model);
-            self.sync_active_thread_model_setting(app_server, model.clone(), /*effort*/ None)
-                .await;
-            self.sync_active_thread_service_tier_to_cached_session()
-                .await;
-        }
-        self.on_update_reasoning_effort(effort.clone());
-        self.sync_active_thread_reasoning_setting(app_server, effort.clone())
-            .await;
-        self.persist_default_model_selection(app_server.request_handle(), model, effort)
-            .await;
-    }
-
     pub(super) async fn persist_default_model_selection(
         &mut self,
         request_handle: AppServerRequestHandle,
@@ -73,7 +44,11 @@ impl App {
             )
             .await
         {
-            Ok(()) => {
+            Ok(status) => {
+                if status == WriteStatus::Ok {
+                    self.config.model = Some(model.clone());
+                    self.config.model_reasoning_effort = effort.clone();
+                }
                 let effort_label = effort
                     .as_ref()
                     .map(std::string::ToString::to_string)
@@ -84,6 +59,7 @@ impl App {
                     message.push(' ');
                     message.push_str(&label);
                 }
+                message.push_str(" (saved as default)");
                 self.chat_widget.add_info_message(message, /*hint*/ None);
             }
             Err(err) => {
@@ -95,91 +71,21 @@ impl App {
         }
     }
 
-    pub(super) fn has_model_flag(&self) -> bool {
-        self.harness_overrides.model.is_some()
-            || self.cli_kv_overrides.iter().any(|(key, _)| key == "model")
-    }
-
-    pub(super) async fn save_cloud_model_default(
-        &mut self,
-        model: &str,
-        mut effort: Option<ReasoningEffort>,
-    ) -> Result<Option<String>, &'static str> {
-        // The active thread can have a different provider and effort than the device.
-        let cwd = self
-            .backend_preference_context
-            .local_cwd
-            .clone()
-            .unwrap_or_else(|| self.config.cwd.to_path_buf());
-        let layers = self
-            .rebuild_config_for_cwd(cwd)
-            .await
-            .map_err(|_| "Could not reload your user config.")?
-            .config_layer_stack;
-        let persistent = |key: &str| {
-            layers
-                .layers_high_to_low()
-                .filter(|layer| layer.name != ConfigLayerSource::SessionFlags)
-                .find_map(|layer| layer.config.get(key)?.as_str())
-        };
-        let provider = persistent("model_provider").unwrap_or(OPENAI_PROVIDER_ID);
-        let endpoint =
-            persistent("openai_base_url").and_then(super::ChatWidget::custom_inference_endpoint);
-        if provider != OPENAI_PROVIDER_ID || endpoint.is_some() {
-            self.chat_widget.add_info_message(
-                "Local uses a custom provider or endpoint. Kept its saved default.".into(),
-                /*hint*/ None,
-            );
-            return Ok(None);
-        }
-        let ultra = effort == Some(ReasoningEffort::Ultra);
-        if ultra {
-            let previous = layers
-                .effective_user_config()
-                .and_then(|user| user.get("model_reasoning_effort")?.clone().try_into().ok());
-            effort = self.default_reasoning_effort_for_conversation_model(model, previous.as_ref());
-            if effort.is_none() {
-                return Ok(None);
-            }
-        }
-        let path = self.local_settings.user_config_path.as_path();
-        let mut edits = ConfigEditsBuilder::for_config_path(path);
-        if let Some(to) = skipped_upgrade(self.model_catalog.models(), model) {
-            edits = edits.record_model_migration_seen(model, to);
-        }
-        edits
-            .set_model(Some(model), effort.clone())
-            .apply()
-            .await
-            .map_err(|_| "Check your user config and file permissions.")?;
-        let overrides = |key: &str, saved: Option<&str>| {
-            layers
-                .layers_high_to_low()
-                .take_while(|l| !matches!(l.name, ConfigLayerSource::User { .. }))
-                .find_map(|l| l.config.get(key)?.as_str())
-                .is_some_and(|value| Some(value) != saved)
-        };
-        let effort = effort.as_ref().map(ReasoningEffort::as_str);
-        let suffix = effort.map(|e| format!(" {e}")).unwrap_or_default();
-        let note = if ultra { " (ultra this session)" } else { "" };
-        let mut message = format!("Saved {model}{suffix} as your default{note}.");
-        if self.has_model_flag() {
-            message.push_str(" Your model flag takes priority on /new.");
-        } else if overrides("model", Some(model)) || overrides("model_reasoning_effort", effort) {
-            message.push_str(" Local settings override it here.");
-        }
-        Ok(Some(message))
-    }
-
-    pub(super) async fn select_session_model(
+    pub(super) async fn apply_model_selection(
         &mut self,
         app_server: &mut AppServerSession,
         model: String,
         effort: Option<ReasoningEffort>,
         service_tier: Option<String>,
-        scope: ModelSelectionScope,
+        save_default: bool,
     ) {
         if app_server.thread_params_mode() == ThreadParamsMode::Cloud {
+            if save_default {
+                self.chat_widget.add_error_message(
+                    "Cloud conversations do not support saving a default model.".into(),
+                );
+                return;
+            }
             let Some(thread_id) = self
                 .active_thread_id()
                 .filter(|id| Some(*id) == self.chat_widget.thread_id())
@@ -358,6 +264,11 @@ impl App {
         }
         self.sync_active_thread_service_tier_to_cached_session()
             .await;
+        if save_default {
+            self.persist_default_model_selection(app_server.request_handle(), model, effort)
+                .await;
+            return;
+        }
         let message = session_model_confirmation(&model, effort.as_ref(), service_tier.as_deref());
         Some(message)
     }
@@ -381,8 +292,7 @@ impl App {
         request_handle: AppServerRequestHandle,
         mut edits: Vec<ConfigEdit>,
         setting: &str,
-    ) -> Result<()> {
-        let declined = self.opt_out_edit(&mut edits);
+    ) -> Result<WriteStatus> {
         let response = crate::config_update::write_config_batch(request_handle, edits).await?;
         let notices = &mut self.local_settings.notices;
         notices.model_migrations.extend(declined);
@@ -391,7 +301,7 @@ impl App {
                 "Saved {setting}, but a higher-priority configuration layer overrides the saved value."
             ));
         }
-        Ok(())
+        Ok(response.status)
     }
 }
 
