@@ -4,7 +4,6 @@
 //! into another, especially while Plan mode is active.
 
 use super::*;
-use crate::model_catalog::LUNA_RESERVE_MODEL;
 
 const ULTRA_REASONING_CONCURRENCY_WARNING_THRESHOLD: usize = 8;
 pub(super) const MODEL_OPTIONS_VIEW_ID: &str = "model-options";
@@ -158,28 +157,23 @@ impl ChatWidget {
                             .supported_reasoning_efforts
                             .iter()
                             .any(|option| Self::is_advanced_reasoning_effort(&option.effort));
-                let actions: Vec<SelectionAction> = if requires_advanced_selection {
-                    let preset_for_action = preset.clone();
+                let choice = if requires_advanced_selection {
                     let scoped = self.scope_model_picker_event();
-                    vec![Box::new(move |tx| {
-                        tx.send(scoped(AppEvent::OpenReasoningPopup {
-                            model: preset_for_action.clone(),
-                        }));
-                    })]
+                    let preset = preset.clone();
+                    SelectionItem {
+                        actions: vec![Box::new(move |tx| {
+                            tx.send(scoped(AppEvent::OpenReasoningPopup {
+                                model: preset.clone(),
+                            }));
+                        })],
+                        dismiss_parent_on_child_accept: true,
+                        ..Default::default()
+                    }
                 } else {
-                    let should_prompt_plan_mode_scope = self
-                        .should_prompt_plan_mode_reasoning_scope(
-                            model.as_str(),
-                            Some(preset.default_reasoning_effort.clone()),
-                        );
-                    self.model_selection_actions(
-                        model.clone(),
-                        Some(preset.default_reasoning_effort.clone()),
-                        should_prompt_plan_mode_scope,
-                    )
+                    self.model_choice(&model, preset.default_reasoning_effort.clone())
                 };
                 SelectionItem {
-                    name: preset.display_name.clone(),
+                    name: preset.display_name,
                     description,
                     is_current: model.as_str() == current_model,
                     secondary_action: if requires_advanced_selection {
@@ -292,17 +286,23 @@ impl ChatWidget {
                 _ => None,
             }
             .filter(|effort| !Self::is_advanced_reasoning_effort(effort));
-            let single_supported_effort = direct_effort.is_some();
-            let preset_for_action = preset.clone();
-            let scoped = self.scope_model_picker_event();
-            let actions: Vec<SelectionAction> = vec![Box::new(move |tx| {
-                let preset_for_event = preset_for_action.clone();
-                tx.send(scoped(AppEvent::OpenReasoningPopup {
-                    model: preset_for_event,
-                }));
-            })];
+            let name = preset.display_name.clone();
+            let choice = if let Some(effort) = direct_effort {
+                self.model_choice(&preset.model, effort)
+            } else {
+                let scoped = self.scope_model_picker_event();
+                SelectionItem {
+                    actions: vec![Box::new(move |tx| {
+                        tx.send(scoped(AppEvent::OpenReasoningPopup {
+                            model: preset.clone(),
+                        }));
+                    })],
+                    dismiss_parent_on_child_accept: true,
+                    ..Default::default()
+                }
+            };
             items.push(SelectionItem {
-                name: preset.display_name.clone(),
+                name,
                 description,
                 is_current,
                 secondary_action: direct_effort.and_then(|effort| {
@@ -565,20 +565,11 @@ impl ChatWidget {
             .into_iter()
             .partition(|effort| !Self::is_advanced_reasoning_effort(effort));
 
-        if choices.len() == 1 && advanced_choices.is_empty() {
-            let selected_effort = choices.first().cloned();
-            let selected_model = preset.model;
-            if self
-                .should_prompt_plan_mode_reasoning_scope(&selected_model, selected_effort.clone())
-            {
-                let scoped = self.scope_model_picker_event();
-                self.app_event_tx
-                    .send(scoped(AppEvent::OpenPlanReasoningScopePrompt {
-                        model: selected_model,
-                        effort: selected_effort,
-                    }));
-            } else {
-                self.apply_model_and_effort(selected_model, selected_effort);
+        if let [effort] = choices.as_slice()
+            && advanced_choices.is_empty()
+        {
+            for action in self.model_choice(&preset.model, effort.clone()).actions {
+                action(&self.app_event_tx);
             }
             return;
         }
@@ -631,17 +622,6 @@ impl ChatWidget {
             } else {
                 None
             };
-
-            let choice_effort = Some(effort);
-            let should_prompt_plan_mode_scope = self.should_prompt_plan_mode_reasoning_scope(
-                model_slug.as_str(),
-                choice_effort.clone(),
-            );
-            let actions = self.model_selection_actions(
-                model_slug.clone(),
-                choice_effort.clone(),
-                should_prompt_plan_mode_scope,
-            );
 
             items.push(SelectionItem {
                 name: effort_label,
@@ -733,14 +713,6 @@ impl ChatWidget {
                 }
                 _ => unreachable!("advanced choices are limited to Max and Ultra"),
             };
-            let should_prompt_plan_mode_scope = self
-                .should_prompt_plan_mode_reasoning_scope(model_slug.as_str(), Some(effort.clone()));
-            let actions = self.model_selection_actions(
-                model_slug.clone(),
-                Some(effort.clone()),
-                should_prompt_plan_mode_scope,
-            );
-
             items.push(SelectionItem {
                 name: Self::reasoning_effort_label(&effort),
                 description: Some(description.to_string()),
@@ -817,13 +789,5 @@ impl ChatWidget {
              increase usage quickly. Consider setting \
              features.multi_agent_v2.max_concurrent_threads_per_session below 8."
         ))
-    }
-
-    fn apply_model_and_effort(&self, model: String, effort: Option<ReasoningEffortConfig>) {
-        for action in self
-            .model_selection_actions(model, effort, /*should_prompt_plan_mode_scope*/ false)
-        {
-            action(&self.app_event_tx);
-        }
     }
 }
