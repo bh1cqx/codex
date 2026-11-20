@@ -51,6 +51,19 @@ impl<'a, Id: Copy + Eq> TabStrip<'a, Id> {
     }
 
     pub(crate) fn strip_targets(self, area: Rect) -> Vec<(TabTarget<Id>, Rect)> {
+        self.layout_targets(
+            area,
+            (area.width / 4).clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH),
+            /*show_close*/ true,
+        )
+    }
+
+    pub(crate) fn layout_targets(
+        self,
+        area: Rect,
+        preferred_width: u16,
+        show_close: bool,
+    ) -> Vec<(TabTarget<Id>, Rect)> {
         let width = area.width.saturating_sub(1);
         let hide = width.min(3);
         let plus = (width - hide).min(3);
@@ -59,13 +72,12 @@ impl<'a, Id: Copy + Eq> TabStrip<'a, Id> {
         let rect = |offset, width| Rect::new(area.x + offset, area.y, width, height);
         let mut targets = Vec::new();
         if available > 0 && !self.ids.is_empty() {
-            let preferred = (area.width / 4).clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH);
-            let stride = preferred + TAB_GAP;
+            let stride = preferred_width + TAB_GAP;
             let overflow = self.ids.len() > usize::from(((available + TAB_GAP) / stride).max(1));
             // Tiny strips spend their space on the title.
             let gutter = if overflow && available >= 7 { 2 } else { 0 };
             let space = available - 2 * gutter;
-            let width = space.min(preferred);
+            let width = space.min(preferred_width);
             let count = usize::from((space + TAB_GAP) / (width + TAB_GAP)).min(self.ids.len());
             // Use spare space for the extra close cells without reducing the number of tabs.
             let room_per_tab = (space + TAB_GAP) / count as u16 - TAB_GAP;
