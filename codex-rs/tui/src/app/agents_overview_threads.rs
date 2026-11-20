@@ -335,6 +335,7 @@ impl App {
         if !visible && initialized {
             return;
         }
+        let overview = &mut self.agents_overview;
         if overview.active_refresh.is_some() {
             if !overview.pending_refresh_backends.contains(&backend_id) {
                 overview.pending_refresh_backends.push_back(backend_id);
