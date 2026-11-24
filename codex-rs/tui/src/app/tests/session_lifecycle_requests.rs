@@ -56,7 +56,7 @@ async fn diff_result_matches_the_server_session_thread_and_cwd() -> Result<()> {
     use codex_utils_path_uri::LegacyAppPathString;
     use codex_utils_path_uri::PathUri;
 
-    let mut app = make_test_app().await;
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let (client, _commands, _events) =
         codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
     let mut server = AppServerSession::new(

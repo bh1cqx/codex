@@ -5,7 +5,7 @@ expression: "crate::chatwidget::tests::helpers::normalize_agent_center_snapshot(
                                                                                                                        │ reviewer      ×                                      +  ›
   >_ OpenAI Codex (v0.0.0)                                                                                             │esc back to agents · Watch only
      /tmp/project                                                                                                      │
-                                                                                                                       │  >_ OpenAI Codex (v0.171.0)
+                                                                                                                       │  >_ OpenAI Codex (v0.172.0)
   To get started, describe a task or try one of these commands:                                                        │     /
                                                                                                                        │
   /init - create an AGENTS.md file with instructions for Codex                                                         │
