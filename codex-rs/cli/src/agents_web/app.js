@@ -1548,8 +1548,7 @@ function checkViewedResult() {
       thread.status?.type === "active" ||
       document.hidden ||
       !document.hasFocus() ||
-      document.querySelector("dialog[open]") ||
-      !nearLatest()
+      document.querySelector("dialog[open]")
     )
       return;
     const turn = state.turns.at(-1);
@@ -1567,7 +1566,7 @@ function checkViewedResult() {
     const rect = result.getBoundingClientRect();
     if (
       rect.bottom <= Math.max(viewport.top, 0) ||
-      rect.top >= Math.min(viewport.bottom, innerHeight)
+      rect.bottom > Math.min(viewport.bottom, innerHeight) + 1
     )
       return;
     if (
@@ -1721,8 +1720,10 @@ function renderHistory(changedThread) {
   previousGroupsExpanded = expanded;
   const entries = [];
   let newestTurnOffset = 0;
+  let resultIndex;
   for (const turn of state.turns) {
     newestTurnOffset = entries.length;
+    resultIndex = undefined;
     const items = turn.items || [];
     let activities = [];
     function flush() {
@@ -1754,6 +1755,12 @@ function renderHistory(changedThread) {
           )
         ) {
           flush();
+          if (
+            item.type === "agentMessage" &&
+            item.phase !== "commentary" &&
+            item.text?.trim()
+          )
+            resultIndex = entries.length;
           entries.push(entry);
         } else activities.push({ ...entry, activity: item });
       }
@@ -1792,6 +1799,7 @@ function renderHistory(changedThread) {
       const message =
         turn.error?.message ||
         (turn.status === "interrupted" ? "Turn interrupted" : "Turn failed");
+      resultIndex = entries.length;
       entries.push({
         key: `status/${turn.id}`,
         version: message,
@@ -1801,7 +1809,9 @@ function renderHistory(changedThread) {
   }
   reconcile($("messages"), entries);
   renderedResult =
-    entries.length > newestTurnOffset ? $("messages").lastElementChild : null;
+    entries.length > newestTurnOffset
+      ? $("messages").children[resultIndex ?? entries.length - 1]
+      : null;
   reconcile(
     $("requests"),
     state.requests
