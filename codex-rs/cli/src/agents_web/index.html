@@ -45,6 +45,11 @@
       <symbol id="chevron" viewBox="0 0 24 24">
         <path d="m9 6 6 6-6 6" />
       </symbol>
+      <symbol id="side-chat-icon" viewBox="0 0 24 24">
+        <path
+          d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-6l-5 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm9 0v11"
+        />
+      </symbol>
       <symbol id="sync" viewBox="0 0 24 24">
         <path
           d="M20 9a8 8 0 0 0-14-3L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5"
@@ -274,8 +279,23 @@
               title="Pop out session"
             >
               <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg
-              ><span>Pop out</span></button
-            ><span id="thread-status"></span>
+              ><span>Pop out</span>
+            </button>
+            <button
+              id="side-conversations"
+              class="back-button"
+              type="button"
+              aria-label="Side conversations"
+              title="Side conversations (/side or /btw)"
+              aria-controls="side-chooser"
+              aria-expanded="false"
+              disabled
+            >
+              <svg class="icon" aria-hidden="true">
+                <use href="#side-chat-icon" /></svg
+              ><span>Side chats</span>
+            </button>
+            <span id="thread-status"></span>
             <div class="thread-action-control">
               <button
                 id="thread-actions"
@@ -334,6 +354,15 @@
               </div>
             </div>
           </div>
+          <div id="side-context" hidden>
+            <button id="return-main" type="button">
+              <svg class="icon" aria-hidden="true">
+                <use href="#arrow-left" /></svg
+              >Back to main
+            </button>
+            <span id="side-main-name" dir="auto"></span>
+            <span id="side-main-status"></span>
+          </div>
           <h2 id="conversation-title" tabindex="-1">Conversation</h2>
           <div class="session-info">
             <div id="thread-location" class="thread-location"></div>
@@ -373,6 +402,31 @@
             <p id="permission-status" role="status" hidden></p>
           </div>
         </header>
+        <section id="side-chooser" aria-labelledby="side-heading" hidden>
+          <div class="side-chooser-heading">
+            <h3 id="side-heading">Side conversations</h3>
+            <button id="new-side" class="secondary" type="button">
+              New side chat
+            </button>
+            <button
+              id="close-side-chooser"
+              class="icon-button"
+              type="button"
+              aria-label="Close side conversations"
+            >
+              ×
+            </button>
+          </div>
+          <p id="side-storage" hidden>
+            Temporary side chats stay available while this browser connection is
+            open.
+          </p>
+          <p id="side-list-status" role="status" hidden></p>
+          <button id="retry-side-chats" type="button" class="secondary" hidden>
+            Retry
+          </button>
+          <ul id="side-chat-list" aria-label="Side conversations"></ul>
+        </section>
         <details id="child-agents" hidden>
           <summary id="child-agents-summary" aria-controls="child-agent-list">
             <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
