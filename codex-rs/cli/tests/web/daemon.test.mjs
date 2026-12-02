@@ -1000,6 +1000,28 @@ test("late context snapshots cannot override live usage, a model change or anoth
   assert.equal(client.state.tokenUsage.last.totalTokens, 2345);
 });
 
+test("a saved snapshot from a different model cannot fill the current context meter", async (t) => {
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("one", 1, { path: "rollout" }),
+        model: "new",
+        reasoningEffort: "low",
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "web/threadContext")
+      p.respond(q, {
+        model: "old",
+        tokenUsage: { last: { totalTokens: 500 }, modelContextWindow: 2048 },
+      });
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  await setImmediate();
+  assert.equal(client.state.tokenUsage, null);
+});
+
 test("settings received during attachment survive an older resume snapshot", async (t) => {
   const { client } = await fixture(t, (p, q) => {
     if (q.method !== "thread/resume") return;

@@ -410,8 +410,10 @@ fn restores_only_the_attached_threads_latest_recorded_usage() -> anyhow::Result<
         let usage = |n: i64| json!({"input_tokens":n,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"total_tokens":n});
         json!({"timestamp":"2026-12-02T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":usage(last),"total_token_usage":usage(total),"model_context_window":window},"rate_limits":null}}).to_string()
     };
+    let marker = json!({"timestamp":"t","type":"turn_context","payload":{"model":"current","cwd":parent,"approval_policy":"on-request","sandbox_policy":{"type":"read-only"}}});
+    let large_tool_output = "z".repeat(9 * 1024 * 1024);
     let content = format!(
-        "{}\n{}\n{}\n{{",
+        "{marker}\n{}\n{}\n{}\n{{\"toolOutput\":\"{large_tool_output}\"}}\n{{",
         record(521, 6100, 4000),
         record(409, 9000, 4096),
         r#"{"timestamp":"t","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":null}}"#
@@ -419,8 +421,8 @@ fn restores_only_the_attached_threads_latest_recorded_usage() -> anyhow::Result<
     std::fs::write(&path, &content)?;
     let outside = home.path().join(&filename);
     std::fs::write(&outside, &content)?;
-    assert!(context::saved_usage(home.path(), &outside, id).is_none());
-    assert!(context::saved_usage(home.path(), &path, other).is_none());
+    assert!(context::saved_usage(home.path(), &outside, id, None, || false).is_none());
+    assert!(context::saved_usage(home.path(), &path, other, None, || false).is_none());
     let mut tab = BrowserTab::default();
     let read =
         |tab: &mut BrowserTab, request: Value| client_message(&request.to_string(), tab, "/work");
@@ -448,7 +450,8 @@ fn restores_only_the_attached_threads_latest_recorded_usage() -> anyhow::Result<
     )
     .map_err(anyhow::Error::msg)?;
     forward_daemon(
-        &json!({"id":3,"result":{"thread":{"id":id,"cwd":"/work","path":path}}}).to_string(),
+        &json!({"id":3,"result":{"thread":{"id":id,"cwd":"/work","path":path,"model":"current"}}})
+            .to_string(),
         &mut tab,
     );
     assert!(read(&mut tab, context_request(other)).is_err());
@@ -459,6 +462,18 @@ fn restores_only_the_attached_threads_latest_recorded_usage() -> anyhow::Result<
         )
         .is_err()
     );
+    let Some(BrowserRequest::ThreadContext(superseded)) =
+        read(&mut tab, context_request(id)).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected pending snapshot");
+    };
+    let Some(BrowserRequest::ThreadContext(latest)) =
+        read(&mut tab, context_request(id)).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected replacement snapshot");
+    };
+    assert!(superseded.cancel.is_closed());
+    assert!(!latest.cancel.is_closed());
     for compressed in [false, true] {
         if compressed {
             std::fs::write(
@@ -472,6 +487,10 @@ fn restores_only_the_attached_threads_latest_recorded_usage() -> anyhow::Result<
         else {
             bail!("expected usage read");
         };
+        assert!(
+            context::saved_usage(home.path(), &path, id, Some("different"), || false).is_none()
+        );
+        assert!(context::saved_usage(home.path(), &path, id, None, || true).is_none());
         let snapshot: Value = serde_json::from_str(&request.response())?;
         let usage = &snapshot["result"]["tokenUsage"];
         assert_eq!(usage["total"]["totalTokens"], 9000);
