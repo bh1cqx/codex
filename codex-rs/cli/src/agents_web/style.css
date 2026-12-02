@@ -1,6 +1,142 @@
-/* Native color-scheme resolves light-dark() for both System and explicit choices. */
+/* GitHub colors follow Primer Primitives. Light and dark follow the browser color scheme. */
 :root {
   color-scheme: light dark;
+  --canvas: light-dark(#f6f8fa, #0d1117);
+  --surface: light-dark(#ffffff, #151b23);
+  --subtle: light-dark(#eff2f5, #212830);
+  --ink: light-dark(#1f2328, #f0f6fc);
+  --muted: light-dark(#59636e, #b7bdc8);
+  --line: light-dark(#d1d9e0, #3d444d);
+  --accent: light-dark(#0550ae, #79c0ff);
+  --selected: light-dark(#ddf4ff, #111d2e);
+  --input: light-dark(#6639ba, #d2a8ff);
+  --input-bg: light-dark(#fbefff, #252139);
+  --success: light-dark(#116329, #7ee787);
+  --success-bg: light-dark(#dafbe1, #12261e);
+  --attention: light-dark(#7d4e00, #f2cc60);
+  --attention-bg: light-dark(#fff8c5, #272215);
+  --error: light-dark(#a40e26, #ffa198);
+  --error-bg: light-dark(#ffebe9, #24171c);
+  --bar: light-dark(#f6f8fa, #010409);
+  --terminal: light-dark(#0550ae, #a5d6ff);
+  --code: light-dark(#f6f8fa, #0d1117);
+  --working: var(--accent);
+  --working-bg: var(--selected);
+  --saved: var(--muted);
+  --saved-bg: var(--subtle);
+  --focus: var(--accent);
+  --on-accent: light-dark(#fff, var(--surface));
+  --on-bar: var(--ink);
+  --bar-muted: var(--muted);
+  --bar-line: var(--line);
+  --mark: var(--ink);
+  --on-mark: var(--surface);
+  --bar-interaction: var(--accent);
+  --connected: var(--success);
+  --connecting: var(--attention);
+  --on-code: var(--ink);
+  --user: var(--working);
+  --user-bg: var(--working-bg);
+  --agent: var(--input);
+  --agent-bg: var(--input-bg);
+  --soft-shadow: 0 2px 7px #1f23280b;
+  --modal-shadow: 0 8px 48px #1f232829;
+  --backdrop: #10151b80;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family:
+    Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  font-size: 16px;
+  color: var(--ink);
+  background: var(--canvas);
+}
+:root[data-color-scheme="light"] {
+  color-scheme: light;
+}
+:root[data-color-scheme="dark"] {
+  color-scheme: dark;
+}
+:root[data-palette="github-dimmed"] {
+  --canvas: light-dark(#f6f8fa, #212830);
+  --surface: light-dark(#ffffff, #262c36);
+  --subtle: light-dark(#eff2f5, #2a313c);
+  --ink: light-dark(#1f2328, #d1d7e0);
+  --line: light-dark(#d1d9e0, #656c76);
+  --accent: light-dark(#0550ae, #6cb6ff);
+  --selected: light-dark(#ddf4ff, #243142);
+  --input: light-dark(#6639ba, #dcbdfb);
+  --input-bg: light-dark(#fbefff, #33324b);
+  --success: light-dark(#116329, #8ddb8c);
+  --success-bg: light-dark(#dafbe1, #273834);
+  --attention: light-dark(#7d4e00, #eac55f);
+  --attention-bg: light-dark(#fff8c5, #36352c);
+  --error: light-dark(#a40e26, #ffb8b0);
+  --error-bg: light-dark(#ffebe9, #352c33);
+  --bar: light-dark(#f6f8fa, #151b23);
+  --terminal: light-dark(#0550ae, #96d0ff);
+  --code: light-dark(#f6f8fa, #212830);
+}
+:root[data-palette="github-contrast"] {
+  --canvas: light-dark(#eff2f5, #010409);
+  --surface: light-dark(#ffffff, #0d1117);
+  --subtle: light-dark(#e6eaef, #151b23);
+  --ink: light-dark(#000000, #ffffff);
+  --muted: light-dark(#454c54, #b7bdc8);
+  --line: light-dark(#454c54, #b7bdc8);
+  --accent: light-dark(#023b95, #74b9ff);
+  --selected: light-dark(#dff7ff, #0a1522);
+  --input: light-dark(#5e2bb4, #d3abff);
+  --input-bg: light-dark(#faf0fe, #1e192e);
+  --success: light-dark(#04591f, #2bd853);
+  --success-bg: light-dark(#d2fedb, #022111);
+  --attention: light-dark(#603700, #f0b72f);
+  --attention-bg: light-dark(#fcf7be, #241d0e);
+  --error: light-dark(#960d1e, #ff9492);
+  --error-bg: light-dark(#fff0ee, #1a1015);
+  --bar: light-dark(#ffffff, #010409);
+  --terminal: light-dark(#023b95, #74b9ff);
+  --code: light-dark(#f6f8fa, #010409);
+}
+/* Catppuccin Latte / Mocha. Latte accents are darkened for readable small text. */
+:root[data-palette="catppuccin"] {
+  --canvas: light-dark(#e6e9ef, #181825);
+  --surface: light-dark(#eff1f5, #1e1e2e);
+  --subtle: light-dark(#dce0e8, #313244);
+  --ink: light-dark(#4c4f69, #cdd6f4);
+  --muted: light-dark(#5c5f77, #bac2de);
+  --line: light-dark(#bcc0cc, #45475a);
+  --bar: light-dark(#dce0e8, #11111b);
+  --accent: light-dark(#1750bf, #89b4fa);
+  --selected: light-dark(#dbe4f5, #2b3046);
+  --input: light-dark(#6a2cba, #cba6f7);
+  --input-bg: light-dark(#e6e0f4, #343048);
+  --success: light-dark(#27621a, #a6e3a1);
+  --success-bg: light-dark(#dae7dd, #2e363c);
+  --attention: light-dark(#815211, #f9e2af);
+  --attention-bg: light-dark(#ede4d9, #3a373f);
+  --error: light-dark(#a20c2c, #f38ba8);
+  --error-bg: light-dark(#ecd9e1, #382b3d);
+  --terminal: light-dark(#0e5b5f, #94e2d5);
+  --code: light-dark(#e6e9ef, #181825);
+}
+/* Preserve the original Bright and Classic terminal-inspired palettes. */
+:root:is([data-palette="bright"], [data-palette="classic"]) {
+  --success: var(--accent);
+  --success-bg: var(--selected);
+  --agent: var(--accent);
+  --agent-bg: var(--selected);
+  --on-mark: #182d22;
+  --bar-interaction: var(--mark);
+  --connecting: #e3bd87;
+  --connected: var(--mark);
+  --soft-shadow: 0 2px 7px #14291f0b;
+  --modal-shadow: 0 8px 48px #14291f29;
+  --backdrop: #14291f73;
+}
+:root[data-palette="bright"] {
   --canvas: light-dark(#f8faf6, #24322b);
   --surface: light-dark(#fff, #2c3a32);
   --subtle: light-dark(#edf3e9, #36473d);
@@ -29,23 +165,6 @@
   --error-bg: light-dark(#ffe9e8, #624044);
   --code: light-dark(#243b31, #1e2d25);
   --on-code: light-dark(#effaff, #eef8ff);
-  --soft-shadow: 0 2px 7px #14291f0b;
-  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-family:
-    Inter,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
-  font-size: 16px;
-  color: var(--ink);
-  background: var(--canvas);
-}
-:root[data-color-scheme="light"] {
-  color-scheme: light;
-}
-:root[data-color-scheme="dark"] {
-  color-scheme: dark;
 }
 :root[data-palette="classic"] {
   --canvas: light-dark(#f5f6f2, #181e1b);
@@ -169,7 +288,7 @@ h2:focus {
   height: 27px;
   display: grid;
   place-items: center;
-  color: #182d22;
+  color: var(--on-mark);
   background: var(--mark);
   border-radius: 9px;
 }
@@ -202,10 +321,10 @@ h2:focus {
   border-radius: 50%;
 }
 .connection::before {
-  background: #e3bd87;
+  background: var(--connecting);
 }
 .connection[data-state="connected"]::before {
-  background: var(--mark);
+  background: var(--connected);
 }
 #workspace {
   flex: 1;
@@ -594,8 +713,8 @@ kbd {
   background: var(--working-bg);
 }
 .pill[data-status="idle"] {
-  color: var(--accent);
-  background: var(--selected);
+  color: var(--success);
+  background: var(--success-bg);
 }
 .pill[data-status="input"] {
   color: var(--input);
@@ -962,12 +1081,12 @@ kbd {
   border-radius: 0 5px 5px 0;
 }
 .message.user {
-  background: var(--working-bg);
-  border-inline-start: 2px solid var(--working);
+  background: var(--user-bg);
+  border-inline-start: 2px solid var(--user);
 }
 .message[data-item-type="agentMessage"] {
-  background: var(--selected);
-  border-inline-start: 2px solid var(--accent);
+  background: var(--agent-bg);
+  border-inline-start: 2px solid var(--agent);
 }
 .byline {
   display: flex;
@@ -1291,7 +1410,7 @@ pre {
   color: var(--ink);
 }
 .diff .added {
-  color: var(--accent);
+  color: var(--success);
 }
 .diff .removed {
   color: var(--error);
@@ -1321,7 +1440,7 @@ pre {
   font: 12px var(--mono);
 }
 .plan-steps [data-status="completed"] .plan-marker {
-  color: var(--accent);
+  color: var(--success);
 }
 .plan-steps [data-status="inProgress"] .plan-marker {
   color: var(--working);
@@ -1669,10 +1788,11 @@ pre {
 }
 .snippet .user b,
 .message.user .speaker {
-  color: var(--working);
+  color: var(--user);
 }
-.snippet .agent b {
-  color: var(--accent);
+.snippet .agent b,
+.message[data-item-type="agentMessage"] .speaker {
+  color: var(--agent);
 }
 .reading .snippet {
   display: flex;
@@ -1815,10 +1935,10 @@ dialog {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 8px 48px #14291f29;
+  box-shadow: var(--modal-shadow);
 }
 dialog::backdrop {
-  background: #14291f73;
+  background: var(--backdrop);
 }
 dialog h2 {
   font-size: 22px;
@@ -1999,7 +2119,7 @@ dialog h2 {
   font-weight: 600;
 }
 .diff-kind[data-kind="add"] {
-  color: var(--accent);
+  color: var(--success);
 }
 .diff-kind[data-kind="delete"] {
   color: var(--error);
@@ -2107,6 +2227,16 @@ dialog h2 {
   font-weight: 650;
   color: var(--ink);
 }
+#web-theme {
+  width: 100%;
+  min-height: 38px;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
 .appearance-hint {
   margin-top: 4px;
   font-size: 12px;
@@ -2170,7 +2300,8 @@ dialog h2 {
   color: var(--error);
 }
 @media (pointer: coarse) {
-  #dialog-body .appearance-options label {
+  #dialog-body .appearance-options label,
+  #web-theme {
     min-height: 44px;
   }
 }

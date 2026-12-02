@@ -20,13 +20,13 @@
   font-size: 13px;
 }
 .appbar button:focus-visible {
-  outline-color: var(--mark);
+  outline-color: var(--bar-interaction);
   outline-offset: -3px;
   border-radius: 6px;
 }
 @media (hover: hover) {
   .appbar button:hover {
-    color: var(--mark);
+    color: var(--bar-interaction);
   }
 }
 #navigator {
