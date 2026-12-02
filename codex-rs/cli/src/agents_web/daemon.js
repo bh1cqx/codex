@@ -599,7 +599,7 @@ export function createAgentClient({
     );
   }
 
-  async function latestExchange(row, current) {
+  async function latestExchange(row, current, job) {
     const legacy = row.historyMode === "legacy";
     // Legacy rollouts support turn reads but do not have a paginated item index.
     const turns = await request("thread/turns/list", {
@@ -609,7 +609,17 @@ export function createAgentClient({
       itemsView: legacy ? "full" : "notLoaded",
     });
     const turn = turns.data[0];
+    if (!current()) return null;
     const previous = details.get(row.id);
+    // The turn header remains readable when a legacy item index is unavailable.
+    job.latestTurn = turn
+      ? {
+          id: turn.id,
+          status: turn.status,
+          startedAt: turn.startedAt,
+          completedAt: turn.completedAt,
+        }
+      : null;
     let latestPrompt, lastMessage, head, cursor;
     if (turn) {
       do {
@@ -648,6 +658,7 @@ export function createAgentClient({
       turnId: turn?.id,
       head,
       snippet: {
+        latestTurn: job.latestTurn,
         latestPrompt: latestPrompt ?? "",
         lastMessage: lastMessage ?? "",
       },
@@ -674,7 +685,7 @@ export function createAgentClient({
           (thread) => thread.id === row.id && version(thread) === version(row),
         );
       previewJobs.set(row.id, job);
-      latestExchange(row, current)
+      latestExchange(row, current, job)
         .then((exchange) => {
           if (!exchange || !current()) return;
           // Recency has second precision. Recheck recent/active rows to catch changes in the same second.
@@ -693,12 +704,21 @@ export function createAgentClient({
           changed();
         })
         .catch(() => {
-          if (current())
+          if (current()) {
+            const saved = details.get(row.id);
+            const snippet = {
+              ...saved?.snippet,
+              latestTurn: job.latestTurn,
+            };
             details.set(row.id, {
-              ...details.get(row.id),
+              ...saved,
+              snippet,
               version: version(row),
               retryAfter: Date.now() + 60000,
             });
+            updateRow(row.id, snippet);
+            changed();
+          }
         })
         .finally(() => {
           previewJobs.delete(row.id);
@@ -874,15 +894,19 @@ export function createAgentClient({
         pinOrder = [...pinnedIds];
         for (const row of candidates.values()) {
           if (visibleThread(row) && !batch.archived.has(row.id)) {
-            rows.set(row.id, {
+            const cached = details.get(row.id);
+            const entry = {
               ...row,
               readState: fresh.has(row.id)
                 ? row.readState
                 : batch.previous.get(row.id)?.readState,
               isPinned: pinnedIds.has(row.id),
-              ...details.get(row.id)?.snippet,
+              ...cached?.snippet,
               ...batch.patches.get(row.id),
-            });
+            };
+            if (cached?.version !== version(entry) || cached?.retryAfter === 0)
+              delete entry.latestTurn;
+            rows.set(row.id, entry);
           }
         }
         state.threads = orderRows([...rows.values()]);

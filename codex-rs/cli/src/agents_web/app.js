@@ -1710,6 +1710,12 @@ const childKinds = new Map([
   ["completed", "Completed"],
   ["interrupted", "Interrupted"],
 ]);
+const childTurnStatuses = {
+  inProgress: "Running",
+  completed: "Completed",
+  interrupted: "Interrupted",
+  failed: "Failed",
+};
 const childProblems = [
   "Failed",
   "Interrupted",
@@ -1808,7 +1814,12 @@ function childAgentRows(parent, turns, threads) {
           ...(item.receiverThreadIds ?? []),
           ...Object.keys(states),
         ])) {
-          const status = childStatuses.get(states[id]?.status);
+          let status = childStatuses.get(states[id]?.status);
+          if (!status && item.status === "completed") {
+            if (["followupTask", "sendInput"].includes(item.tool))
+              status = "Follow-up sent";
+            if (item.tool === "resumeAgent") status = "Resumed";
+          }
           const confirmed =
             spawned &&
             status !== "Unavailable" &&
@@ -1830,9 +1841,25 @@ function childAgentRows(parent, turns, threads) {
         thread?.name ||
         id;
       const snapshot = childSnapshots[thread?.status?.type];
+      const latest = thread?.latestTurn;
+      const turnStatus = childTurnStatuses[latest?.status];
+      const turnAt = latest?.completedAt ?? latest?.startedAt;
+      const eventAt = event?.completedAtMs ?? event?.startedAtMs;
+      // Turn headers use whole seconds. A same-second conflict keeps the parent observation.
+      if (
+        turnStatus &&
+        (!event ||
+          (turnAt != null && eventAt != null && turnAt * 1000 > eventAt))
+      )
+        status = turnStatus;
       // Current active/error catalog state can supersede restored history, not a newer live child event.
-      if (!event?.[activityOrder] && ["Running", "Failed"].includes(snapshot))
-        status = snapshot;
+      if (!event?.[activityOrder] && ["Running", "Failed"].includes(snapshot)) {
+        const flags = thread.status.activeFlags ?? [];
+        if (flags.includes("waitingOnApproval"))
+          status = "Waiting for approval";
+        else if (flags.includes("waitingOnUserInput")) status = "Needs input";
+        else status = snapshot;
+      }
       status ??= start || snapshot || "Unknown";
       return { id, label, status };
     });
