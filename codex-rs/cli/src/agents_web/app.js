@@ -87,7 +87,9 @@ function launchToken() {
 }
 const token = launchToken();
 const launchParams = new URLSearchParams(location.search);
-const sessionWindow = launchParams.get("view") === "session";
+const view = launchParams.get("view");
+const diffWindow = view === "diff";
+const sessionWindow = view === "session" || diffWindow;
 const launchThread = launchParams.get("thread");
 const singleThreadId =
   sessionWindow &&
@@ -95,6 +97,7 @@ const singleThreadId =
     ? launchThread.toLowerCase()
     : null;
 document.documentElement.toggleAttribute("data-session-window", sessionWindow);
+document.documentElement.toggleAttribute("data-diff-window", diffWindow);
 const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const client = createAgentClient({
@@ -110,7 +113,7 @@ const client = createAgentClient({
   },
   onChange(next) {
     state = next;
-    if (selected !== next.selectedId) {
+    if (!diffWindow && selected !== next.selectedId) {
       selected = next.selectedId;
       messageBox.value = readDraft(selected);
       composerState();
@@ -226,10 +229,11 @@ mobileActivityLayout.addEventListener("change", schedule);
 function updateUrl(id, replace = false) {
   if (sessionWindow && id !== singleThreadId) return;
   const url = new URL(location.href);
-  if (sessionWindow) url.searchParams.set("view", "session");
+  if (sessionWindow) url.searchParams.set("view", view);
   if (id) url.searchParams.set("thread", id);
   else url.searchParams.delete("thread");
-  url.searchParams.delete("diff");
+  if (diffWindow) url.searchParams.set("diff", "");
+  else url.searchParams.delete("diff");
   url.searchParams.delete("turn");
   if (url.href !== location.href)
     history[replace ? "replaceState" : "pushState"]({}, "", url);
@@ -240,12 +244,16 @@ function openThread(id, push = true) {
   return client.openThread(id).catch(showError);
 }
 
-$("pop-out-session").onclick = () => {
+function popOut(targetView, path, turnId) {
   const id = state?.selectedId;
-  if (sessionWindow || !id) return;
+  if (!id || diffWindow || (sessionWindow && targetView === "session")) return;
   const url = new URL(location.pathname, location.origin);
   url.searchParams.set("thread", id);
-  url.searchParams.set("view", "session");
+  url.searchParams.set("view", targetView);
+  if (targetView === "diff") {
+    url.searchParams.set("diff", path ?? "");
+    if (turnId) url.searchParams.set("turn", turnId);
+  }
   // The loopback server grants access through the launch fragment. HTTPS tunnels bootstrap their own.
   if (url.protocol === "http:") url.hash = new URLSearchParams({ token });
   window.open(
@@ -253,7 +261,8 @@ $("pop-out-session").onclick = () => {
     "_blank",
     "popup,noopener,noreferrer,width=920,height=760",
   );
-};
+}
+$("pop-out-session").onclick = () => popOut("session");
 
 let diffTurns, diffCwd, cachedDiff;
 function currentDiff() {
@@ -285,7 +294,7 @@ function openDiff(path = null, turnId = null) {
 }
 
 function writeDiffRoute(url) {
-  if (new URL(location.href).searchParams.has("diff"))
+  if (diffWindow || new URLSearchParams(location.search).has("diff"))
     history.replaceState(history.state, "", url);
   else history.pushState({ fromConversation: true }, "", url);
 }
@@ -297,7 +306,14 @@ const diffPanel = installDiffPanel({
   diffBlock,
   loadOlder: () => client.loadOlderTurns(),
   onSelect: (path, turnId) => writeDiffRoute(diffUrl(path, turnId)),
+  onPopOut: (path, turnId) => popOut("diff", path, turnId),
   onClose() {
+    if (diffWindow) {
+      window.close();
+      $("diff-close-help").hidden = false;
+      return;
+    }
+    diffPanel.close();
     if (history.state?.fromConversation) history.back();
     else updateUrl(state.selectedId, true);
   },
@@ -306,7 +322,11 @@ $("show-diff").onclick = () => openDiff();
 
 function syncDiffRoute() {
   const params = new URL(location.href).searchParams;
-  if (state?.selectedId === params.get("thread") && params.has("diff"))
+  if (state?.sessionUnavailable) return diffPanel.close();
+  if (
+    diffWindow ||
+    (state?.selectedId === params.get("thread") && params.has("diff"))
+  )
     diffPanel.show(params.get("diff") || null, params.get("turn"));
   else diffPanel.close();
 }
@@ -442,13 +462,10 @@ window.addEventListener("popstate", () => {
   const id = params.get("thread");
   if (
     sessionWindow &&
-    (id !== singleThreadId || params.get("view") !== "session")
+    (id?.toLowerCase() !== singleThreadId || params.get("view") !== view)
   ) {
     updateUrl(singleThreadId, true);
-    diffPanel.close();
-    return;
-  }
-  if (id !== state?.selectedId) openThread(id, false);
+  } else if (!sessionWindow && id !== state?.selectedId) openThread(id, false);
   syncDiffRoute();
 });
 $("back").onclick = () => openThread(null);
@@ -3191,6 +3208,17 @@ function render() {
       ? "Connecting"
       : "Reconnecting";
   connection.dataset.state = state.connection;
+  if (diffWindow) {
+    if (state.sessionUnavailable) showWindowStatus(state.sessionUnavailable);
+    else {
+      $("session-window-empty").hidden = true;
+      document.title = state.thread
+        ? `Diff · ${threadTitle(state.thread)} · Codex`
+        : "Session diff · Codex";
+      syncDiffRoute();
+    }
+    return;
+  }
   $("new-session").disabled = !online;
   $("refresh").disabled = !online || pendingButtons.has($("refresh"));
   if (

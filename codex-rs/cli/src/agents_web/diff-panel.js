@@ -37,6 +37,7 @@ export function installDiffPanel({
   diffBlock,
   loadOlder,
   onClose,
+  onPopOut,
   onSelect,
 }) {
   const panel = $("diff-panel"),
@@ -67,17 +68,18 @@ export function installDiffPanel({
     if (target) select(target.dataset.path);
   };
   all.onclick = () => select(null);
-  $("diff-close").onclick = () => dismiss(true);
+  $("diff-popout").onclick = () => onPopOut(reference, turnId);
+  $("diff-close").onclick = onClose;
   panel.addEventListener("cancel", (event) => {
     event.preventDefault();
-    dismiss(true);
+    onClose();
   });
   $("diff-retry").onclick = () => {
     failure = "";
     sync();
   };
 
-  function dismiss(notify) {
+  function close() {
     if (!panel.open) return;
     job = null;
     threadId = null;
@@ -92,13 +94,12 @@ export function installDiffPanel({
     else if ($("show-diff").getClientRects().length)
       $("show-diff").focus({ preventScroll: true });
     opener = null;
-    if (notify) onClose?.();
   }
 
   function show(path = null, turn = null) {
     const state = getState();
     if (!state?.selectedId) return;
-    if (panel.open && threadId !== state.selectedId) dismiss(false);
+    if (panel.open && threadId !== state.selectedId) close();
     const changed = !panel.open || path !== reference || turn !== turnId;
     if (!panel.open) {
       threadId = state.selectedId;
@@ -226,7 +227,7 @@ export function installDiffPanel({
   function sync() {
     if (!panel.open) return;
     const state = getState();
-    if (state?.selectedId !== threadId) return dismiss(false);
+    if (state?.selectedId !== threadId) return close();
     const cwd = state.thread?.cwd;
     const changed = !diff || lastTurns !== state.turns || lastCwd !== cwd;
     if (changed) {
@@ -299,5 +300,5 @@ export function installDiffPanel({
       void readHistory(job);
     }
   }
-  return { show, sync, close: () => dismiss(false) };
+  return { show, sync, close };
 }
