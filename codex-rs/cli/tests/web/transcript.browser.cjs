@@ -18,6 +18,7 @@ function mockDaemon() {
     id: `thread-${i}`,
     name: `Session ${i}`,
     cwd: `/project/${i % 2}`,
+    path: `/fixture/sessions/thread-${i}.jsonl`,
     model: "example",
     updatedAt: 100 - i,
     status: {
@@ -130,6 +131,7 @@ function mockDaemon() {
       }
       const thread = threads.find((t) => t.id === params?.threadId);
       let result = {};
+      if (method === "model/list") result = { data: [], nextCursor: null };
       if (method === "thread/list")
         result = {
           data: params.sourceKinds?.length
@@ -177,6 +179,13 @@ function mockDaemon() {
         };
       }
       if (method === "thread/read") result = { thread };
+      if (method === "web/threadContext") {
+        result = { tokenUsage: window.savedRuntime?.[params.threadId] ?? null };
+        if (window.holdContextFor === params.threadId) {
+          window.releaseContext = () => this.deliver({ id, result });
+          return;
+        }
+      }
       if (
         ["thread/loaded/list", "skills/list", "thread/queue/list"].includes(
           method,
@@ -193,11 +202,34 @@ function mockDaemon() {
       if (method === "thread/resume")
         result = {
           thread,
+          model:
+            thread.id === "thread-3" ? "example-medium-context" : "example",
+          reasoningEffort: thread.id === "thread-3" ? "high" : "low",
           initialTurnsPage: { data: [turn], nextCursor: null },
         };
       queueMicrotask(() => this.deliver({ id, result }));
     }
   };
+}
+async function serveFixture(page) {
+  await page.route("http://127.0.0.1:3001/**", (route) => {
+    const file =
+      new URL(route.request().url()).pathname.slice(1) || "index.html";
+    const ext = path.extname(file);
+    if (![".css", ".js", ".html"].includes(ext)) return route.abort();
+    const files = file === "style.css" ? [file, "navigation.css"] : [file];
+    return route.fulfill({
+      body: files
+        .map((name) => fs.readFileSync(path.join(assets, name), "utf8"))
+        .join("\n"),
+      contentType: {
+        ".css": "text/css",
+        ".js": "application/javascript",
+        ".html": "text/html",
+      }[ext],
+    });
+  });
+  await page.addInitScript(mockDaemon);
 }
 async function verify(browser, width, colorScheme) {
   const context = await browser.newContext({
@@ -211,24 +243,7 @@ async function verify(browser, width, colorScheme) {
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.stack || e.message));
-    await page.route("http://127.0.0.1:3001/**", (route) => {
-      const file =
-        new URL(route.request().url()).pathname.slice(1) || "index.html";
-      const ext = path.extname(file);
-      if (![".css", ".js", ".html"].includes(ext)) return route.abort();
-      const files = file === "style.css" ? [file, "navigation.css"] : [file];
-      return route.fulfill({
-        body: files
-          .map((name) => fs.readFileSync(path.join(assets, name), "utf8"))
-          .join("\n"),
-        contentType: {
-          ".css": "text/css",
-          ".js": "application/javascript",
-          ".html": "text/html",
-        }[ext],
-      });
-    });
-    await page.addInitScript(mockDaemon);
+    await serveFixture(page);
     await page.goto("http://127.0.0.1:3001/#token=example");
     const rows = page.locator("#session-list .session-row");
     await rows.first().waitFor();
@@ -553,6 +568,161 @@ async function verify(browser, width, colorScheme) {
     await context.close();
   }
 }
+async function verifyRuntime(browser, width) {
+  const context = await browser.newContext({
+    viewport: { width, height: 760 },
+    hasTouch: width < 600,
+    isMobile: width < 600,
+    locale: "en-US",
+  });
+  try {
+    const page = await context.newPage();
+    await serveFixture(page);
+    const saved = {
+      last: { totalTokens: 18000 },
+      total: { totalTokens: 123456 },
+      modelContextWindow: 24000,
+    };
+    await page.addInitScript((prior) => {
+      window.savedRuntime = { "thread-3": prior };
+    }, saved);
+    const header = page.locator("#session-runtime");
+    const statusDialog = page.locator("#dialog");
+    const name = page.locator("#session-model");
+    const effort = page.locator("#session-effort");
+    const contextText = page.locator("#session-context");
+    const waitContext = (text) =>
+      contextText.filter({ hasText: text }).waitFor();
+    const select = (id) =>
+      page.locator(`.session-row[data-thread-id="${id}"]`).click();
+    const notify = (method, params) =>
+      page.evaluate(
+        ([method, params]) => window.peer.deliver({ method, params }),
+        [method, params],
+      );
+    const update = (used, capacity, threadId = "thread-3") =>
+      notify("thread/tokenUsage/updated", {
+        threadId,
+        turnId: "turn",
+        tokenUsage: {
+          last: used == null ? {} : { totalTokens: used },
+          total: { totalTokens: 123456 },
+          modelContextWindow: capacity,
+        },
+      });
+    await page.goto("http://127.0.0.1:3001/#token=example");
+    await select("thread-3");
+    await waitContext("50% left");
+    assert.equal(await name.innerText(), "example-medium-context");
+    assert.match(await effort.innerText(), /high/i);
+    await page.reload();
+    await waitContext("50% left");
+    assert.match(await header.ariaSnapshot(), /example-medium-context/i);
+    if (width < 600) await header.tap();
+    else {
+      await header.focus();
+      await page.keyboard.press("Enter");
+    }
+    await statusDialog
+      .getByRole("heading", { name: "Session status" })
+      .waitFor();
+    const facts = await statusDialog.innerText();
+    for (const value of [
+      "example-medium-context",
+      "18,000",
+      "24,000",
+      "123,456",
+      "50%",
+    ])
+      assert.ok(facts.includes(value), `Missing ${value} in ${facts}`);
+    await page.keyboard.press("Escape");
+    await statusDialog.waitFor({ state: "hidden" });
+    await page.locator("#message").fill("/status");
+    await page.locator("#message").press("Enter");
+    await statusDialog
+      .getByRole("heading", { name: "Session status" })
+      .waitFor();
+    assert.equal(await statusDialog.innerText(), facts);
+    await page.keyboard.press("Escape");
+
+    for (const [used, capacity, expected] of [
+      [0, 24000, "100% left"],
+      [12000, 24000, "100% left"],
+      [23999, 24000, "0% left"],
+      [28000, 24000, "0% left"],
+      [400, 12000, "0% left"],
+      [18000, null, /18(?:K|,000).*used/i],
+      [18000, 0, /18(?:K|,000).*used/i],
+      [18000, -1, /18(?:K|,000).*used/i],
+      [null, 24000, /24(?:K|,000).*window/i],
+      [null, null, /unavailable/i],
+    ]) {
+      await update(used, capacity);
+      await waitContext(expected);
+    }
+    await update(18000, 24000);
+    await waitContext("50% left");
+    await header.click();
+    await notify("thread/settings/updated", {
+      threadId: "thread-3",
+      threadSettings: {
+        model: "other-client-model",
+        effort: "xhigh",
+        modelProvider: "fixture",
+        cwd: "/project/1",
+      },
+    });
+    await name.filter({ hasText: "other-client-model" }).waitFor();
+    await effort.filter({ hasText: /xhigh/i }).waitFor();
+    await update(21000, 24000);
+    await statusDialog.getByText("25%", { exact: true }).waitFor();
+    await statusDialog
+      .getByText("other-client-model", { exact: true })
+      .waitFor();
+    await statusDialog.getByText("xhigh", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#back").click();
+    await page.evaluate(() => {
+      window.holdContextFor = "thread-1";
+    });
+    await select("thread-1");
+    await waitContext(/unavailable/i);
+    await update(24000, 24000, "thread-3");
+    await effort.filter({ hasText: /low/i }).waitFor();
+    assert.equal(await name.innerText(), "example");
+    assert.doesNotMatch(
+      await header.innerText(),
+      /other-client-model|xhigh|50%|0%/,
+    );
+    await page.waitForFunction(
+      () => typeof window.releaseContext === "function",
+    );
+    await update(18000, 24000, "thread-1");
+    await waitContext("50% left");
+    await page.evaluate(() => window.releaseContext());
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.match(await contextText.innerText(), /50% left/);
+    await notify("thread/settings/updated", {
+      threadId: "thread-1",
+      threadSettings: { model: "unknown-model", effort: null },
+    });
+    await effort.filter({ hasText: "Default effort" }).waitFor();
+    await notify("thread/settings/updated", {
+      threadId: "thread-1",
+      threadSettings: { model: null, effort: null },
+    });
+    await effort.filter({ hasText: "Effort unavailable" }).waitFor();
+    assert.equal(await name.innerText(), "Model unavailable");
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
@@ -560,6 +730,7 @@ async function verify(browser, width, colorScheme) {
   try {
     await verify(browser, 1280, "light");
     await verify(browser, 360, "dark");
+    for (const width of [1280, 390, 320]) await verifyRuntime(browser, width);
   } finally {
     await browser.close();
   }
