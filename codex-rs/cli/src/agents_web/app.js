@@ -2940,17 +2940,27 @@ function dialog(title, body, buttons) {
   $("dialog-body").replaceChildren(body);
   $("dialog-actions").replaceChildren(...buttons);
   if (!node.open) node.showModal();
-  const firstInput = $("dialog-body").querySelector("input:enabled");
+  const firstInput = $("dialog-body").querySelector(
+    "input:enabled, select:enabled",
+  );
   if (firstInput) {
     firstInput.focus();
-    if (firstInput.type !== "radio") firstInput.select();
+    if (firstInput.type !== "radio") firstInput.select?.();
   }
+}
+function applyTheme(preferences) {
+  if (!preferences) return;
+  const { dataset } = document.documentElement;
+  if (dataset.palette !== preferences.palette)
+    dataset.palette = preferences.palette;
+  if (dataset.colorScheme !== preferences.colorScheme)
+    dataset.colorScheme = preferences.colorScheme;
 }
 function openPreferences() {
   const node = $("dialog");
   const body =
     $("appearance-options").content.firstElementChild.cloneNode(true);
-  const radios = body.querySelectorAll("input");
+  const controls = body.querySelectorAll("input, select");
   const fields = body.querySelectorAll("fieldset");
   const status = body.querySelector("[role=status]");
   const error = body.querySelector("[role=alert]");
@@ -2968,11 +2978,15 @@ function openPreferences() {
     const loadError = state?.preferencesError;
     const disabled = !online || !current || Boolean(working || loadError);
     for (const group of fields) group.disabled = disabled;
-    for (const radio of radios) {
-      if (current?.[radio.name] === draft[radio.name]) delete draft[radio.name];
-      radio.checked =
-        (draft[radio.name] ?? current?.[radio.name]) === radio.value;
+    for (const control of controls) {
+      const key = control.name;
+      if (current?.[key] === draft[key]) delete draft[key];
+      const value = draft[key] ?? current?.[key];
+      if (control.type === "radio") control.checked = control.value === value;
+      else if (value) control.value = value;
     }
+    if (node.open && body.isConnected && current)
+      applyTheme({ ...current, ...draft });
     const message =
       working === "saving"
         ? "Saving preferences…"
@@ -3030,13 +3044,15 @@ function openPreferences() {
   node.addEventListener("cancel", preventPendingCancel);
   node.addEventListener(
     "close",
-    () => node.removeEventListener("cancel", preventPendingCancel),
+    () => {
+      node.removeEventListener("cancel", preventPendingCancel);
+      applyTheme(state?.preferences);
+    },
     { once: true },
   );
   sync();
   dialog("Preferences", body, [retry, cancel, save]);
   refreshDialog = sync;
-  body.querySelector("input:checked:enabled")?.focus();
 }
 $("preferences").onclick = openPreferences;
 function editDialog(mode, target = state?.thread) {
@@ -3194,11 +3210,7 @@ function showWindowStatus(message) {
 
 function render() {
   if (!state) return;
-  if (state.preferences) {
-    const root = document.documentElement;
-    root.dataset.colorScheme = state.preferences.colorScheme;
-    root.dataset.palette = state.preferences.palette;
-  }
+  applyTheme(state.preferences);
   const online = state.connection === "connected";
   const connection = $("connection");
   connection.textContent = online
