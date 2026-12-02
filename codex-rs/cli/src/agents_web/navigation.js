@@ -1,5 +1,191 @@
 const byId = (id) => document.getElementById(id);
 
+export function installSessionDivider({ getState, save, onError }) {
+  const workspace = byId("workspace");
+  const catalog = byId("catalog");
+  const divider = byId("session-divider");
+  let drag = null;
+  let desired; // undefined follows the host; null requests the responsive default.
+  let saving = false;
+  let appliedWidth;
+
+  function bounds() {
+    const style = getComputedStyle(workspace);
+    return {
+      min: parseFloat(style.getPropertyValue("--session-list-min")),
+      max: Math.min(
+        4096,
+        workspace.clientWidth -
+          parseFloat(style.getPropertyValue("--conversation-min")),
+      ),
+    };
+  }
+
+  function allowed() {
+    const state = getState();
+    return (
+      state?.connection === "connected" &&
+      Boolean(state.preferences) &&
+      !state.preferencesError
+    );
+  }
+
+  function show(width) {
+    if (width === appliedWidth) return;
+    appliedWidth = width;
+    if (width == null) workspace.style.removeProperty("--session-list-width");
+    else workspace.style.setProperty("--session-list-width", `${width}px`);
+  }
+  function sync() {
+    if (drag) {
+      if (!allowed() || !divider.getClientRects().length) finish(false);
+      return;
+    }
+    show(
+      desired !== undefined
+        ? desired
+        : getState()?.preferences?.sessionListWidth,
+    );
+    if (!divider.getClientRects().length) return;
+    const { min, max } = bounds();
+    const now = Math.round(catalog.getBoundingClientRect().width);
+    divider.setAttribute("aria-valuemin", min);
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", now);
+    divider.setAttribute("aria-valuetext", `${now} pixels`);
+    divider.setAttribute("aria-disabled", String(!allowed()));
+  }
+
+  async function commit(width) {
+    desired = width;
+    sync();
+    if (saving) return;
+    saving = true;
+    try {
+      while (desired !== undefined) {
+        const next = desired;
+        if (next !== (getState()?.preferences?.sessionListWidth ?? null))
+          await save(next);
+        if (next === desired) desired = undefined;
+      }
+    } catch (error) {
+      desired = undefined;
+      onError(error);
+    } finally {
+      saving = false;
+      sync();
+    }
+  }
+
+  function move(clientX) {
+    const width = Math.max(
+      drag.min,
+      Math.min(drag.max, Math.round(drag.startWidth + clientX - drag.startX)),
+    );
+    if (width !== drag.width) {
+      drag.width = width;
+      show(width);
+      divider.setAttribute("aria-valuenow", width);
+      divider.setAttribute("aria-valuetext", `${width} pixels`);
+    }
+  }
+  function finish(accept) {
+    if (!drag) return;
+    const { pointerId, startWidth, width } = drag;
+    drag = null;
+    workspace.classList.remove("resizing-session-list");
+    if (divider.hasPointerCapture(pointerId))
+      divider.releasePointerCapture(pointerId);
+    if (
+      accept &&
+      width !== startWidth &&
+      allowed() &&
+      divider.getClientRects().length
+    )
+      void commit(width);
+    else sync();
+  }
+  divider.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !event.isPrimary || drag || !allowed()) return;
+    event.preventDefault();
+    divider.focus({ preventScroll: true });
+    divider.setPointerCapture(event.pointerId);
+    const width = Math.round(catalog.getBoundingClientRect().width);
+    drag = {
+      ...bounds(),
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: width,
+      width,
+    };
+    workspace.classList.add("resizing-session-list");
+  });
+  divider.addEventListener("pointermove", (event) => {
+    if (event.pointerId === drag?.pointerId) move(event.clientX);
+  });
+  divider.addEventListener("pointerup", (event) => {
+    if (event.pointerId !== drag?.pointerId) return;
+    move(event.clientX);
+    finish(true);
+  });
+  for (const name of ["pointercancel", "lostpointercapture"]) {
+    divider.addEventListener(name, (event) => {
+      if (event.pointerId === drag?.pointerId) finish(false);
+    });
+  }
+  window.addEventListener("blur", () => finish(false));
+  divider.addEventListener("dblclick", () => {
+    if (!drag && allowed()) void commit(null);
+  });
+  divider.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && drag) {
+      event.preventDefault();
+      finish(false);
+      return;
+    }
+    if (drag || !allowed() || event.altKey || event.ctrlKey || event.metaKey)
+      return;
+    const { min, max } = bounds();
+    const width = Math.round(catalog.getBoundingClientRect().width);
+    const keys = {
+      ArrowLeft: width - 16,
+      ArrowRight: width + 16,
+      Home: min,
+      End: max,
+      Enter: null,
+    };
+    if (!Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    const next = keys[event.key];
+    if (next === null) void commit(null);
+    else {
+      const clamped = Math.max(min, Math.min(max, next));
+      if (clamped !== width) void commit(clamped);
+    }
+  });
+  let lastContainerWidth;
+  const observer = new ResizeObserver(() => {
+    const width = workspace.clientWidth;
+    if (drag && width !== lastContainerWidth) finish(false);
+    lastContainerWidth = width;
+    sync();
+  });
+  observer.observe(workspace);
+  observer.observe(catalog);
+  let lastSaved, wasAllowed, wasSplit;
+  return () => {
+    const width = getState()?.preferences?.sessionListWidth;
+    const enabled = allowed();
+    const split = workspace.classList.contains("reading");
+    if (width !== lastSaved || enabled !== wasAllowed || split !== wasSplit) {
+      lastSaved = width;
+      wasAllowed = enabled;
+      wasSplit = split;
+      sync();
+    }
+  };
+}
+
 export function installRowMenu(
   list,
   { actionsFor, run, icon, connected, listTmux, openTmux },

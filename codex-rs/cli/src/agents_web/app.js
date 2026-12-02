@@ -6,7 +6,11 @@ import {
 } from "./daemon.js";
 import { isLocalDiffTarget, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
-import { installNavigator, installRowMenu } from "./navigation.js";
+import {
+  installNavigator,
+  installRowMenu,
+  installSessionDivider,
+} from "./navigation.js";
 import { installSessionSwipes } from "./row-actions.js";
 
 const $ = (id) => document.getElementById(id);
@@ -391,6 +395,14 @@ async function runRowAction(id, key) {
   }
 }
 const listActions = { actionsFor, run: runRowAction, icon };
+const syncSessionDivider = sessionWindow
+  ? null
+  : installSessionDivider({
+      getState: () => state,
+      save: (sessionListWidth) =>
+        client.updatePreferences({ sessionListWidth }),
+      onError: showError,
+    });
 const rowMenu = installRowMenu($("session-list"), {
   ...listActions,
   connected: () => state.connection === "connected",
@@ -3001,6 +3013,7 @@ function render() {
   else refreshDialog = null;
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
+  syncSessionDivider?.();
   if (sessionWindow) {
     if (state.sessionUnavailable) {
       showWindowStatus(state.sessionUnavailable);
