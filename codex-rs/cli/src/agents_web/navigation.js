@@ -1,12 +1,80 @@
 const byId = (id) => document.getElementById(id);
 
-export function installRowMenu(list, { actionsFor, run, icon }) {
+export function installRowMenu(
+  list,
+  { actionsFor, run, icon, connected, listTmux, openTmux },
+) {
   const menu = byId("row-menu");
-  let id, opener, choices;
+  let id, opener, choices, anchorPoint, tmuxGroup;
   const entryFor = (target) => target.closest(".session-entry");
   const rowIn = (entry) => entry?.querySelector(".session-row");
   const currentRow = () =>
     list.querySelector(`.session-row[data-thread-id="${CSS.escape(id)}"]`);
+  function place() {
+    const clamp = (point, available) =>
+      Math.max(4, Math.min(point, available - 4));
+    menu.style.left = `${clamp(anchorPoint.x, document.documentElement.clientWidth - menu.offsetWidth)}px`;
+    menu.style.top = `${clamp(anchorPoint.y, document.documentElement.clientHeight - menu.offsetHeight)}px`;
+  }
+  function menuItem(key, label, symbol, activate) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.tabIndex = -1;
+    item.setAttribute("role", "menuitem");
+    item.dataset.action = key;
+    const text = document.createElement("span");
+    text.textContent = label;
+    item.append(icon(symbol), text);
+    item.onclick = () => {
+      if (!id || !menu.contains(item)) return;
+      const target = id;
+      dismiss(true);
+      activate(target);
+    };
+    return item;
+  }
+  async function loadTmux() {
+    const group = document.createElement("div");
+    tmuxGroup = group;
+    group.className = "tmux-destinations";
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-labelledby", "tmux-destinations-title");
+    const heading = document.createElement("div");
+    heading.id = "tmux-destinations-title";
+    heading.textContent = "Open in tmux";
+    const status = document.createElement("div");
+    status.className = "tmux-list-status";
+    status.setAttribute("role", "status");
+    status.textContent = "Loading sessions…";
+    group.append(heading, status);
+    menu.append(group);
+    place();
+    try {
+      const sessions = await listTmux();
+      if (tmuxGroup !== group) return;
+      if (sessions.length) {
+        status.replaceWith(
+          ...sessions.map(({ id: sessionId, name }) => {
+            const label = `Open in tmux ${name}`;
+            const item = menuItem(
+              `tmux:${sessionId}`,
+              label,
+              "terminal",
+              (threadId) => openTmux(threadId, sessionId, name),
+            );
+            item.title = label;
+            return item;
+          }),
+        );
+      } else {
+        status.textContent = "No tmux sessions";
+      }
+    } catch {
+      if (tmuxGroup !== group) return;
+      status.textContent = "Tmux sessions unavailable";
+    }
+    place();
+  }
   function dismiss(restore = false) {
     if (!id) return;
     const row = currentRow();
@@ -15,6 +83,7 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
     more?.setAttribute("aria-expanded", "false");
     row?.setAttribute("aria-expanded", "false");
     id = null;
+    tmuxGroup = null;
     menu.hidden = true;
     if (restore) (trigger || byId("query")).focus({ preventScroll: true });
   }
@@ -30,25 +99,19 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
     more.setAttribute("aria-expanded", "true");
     row.setAttribute("aria-expanded", "true");
     menu.setAttribute("aria-label", more.getAttribute("aria-label"));
+    if (tmuxGroup && !connected()) {
+      tmuxGroup.remove();
+      tmuxGroup = null;
+    }
     const labels = items.map((item) => item.label).join("\n");
     if (choices === labels) return;
     const activeKey = document.activeElement?.dataset.action;
     choices = labels;
     menu.replaceChildren(
-      ...items.map(({ key, label, icon: symbol }) => {
-        const item = document.createElement("button");
-        item.type = "button";
-        item.tabIndex = -1;
-        item.setAttribute("role", "menuitem");
-        item.dataset.action = key;
-        item.append(icon(symbol), document.createTextNode(label));
-        item.onclick = () => {
-          const target = id;
-          dismiss(true);
-          run(target, key);
-        };
-        return item;
-      }),
+      ...items.map(({ key, label, icon: symbol }) =>
+        menuItem(key, label, symbol, (target) => run(target, key)),
+      ),
+      ...(tmuxGroup ? [tmuxGroup] : []),
     );
     if (activeKey)
       (
@@ -56,7 +119,7 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
         menu.firstElementChild
       ).focus();
   }
-  function show(entry, anchor, x, y) {
+  function show(entry, anchor, pointerType, x, y) {
     const row = rowIn(entry);
     if (!row) return;
     dismiss();
@@ -69,10 +132,14 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
     const box = (
       opener === "more" ? anchor.closest(".row-more") : row
     ).getBoundingClientRect();
-    const clamp = (point, limit) => Math.max(4, Math.min(point, limit - 4));
-    menu.style.left = `${clamp(x ?? box.left, document.documentElement.clientWidth - menu.offsetWidth)}px`;
-    menu.style.top = `${clamp(y ?? box.bottom, document.documentElement.clientHeight - menu.offsetHeight)}px`;
+    anchorPoint = { x: x ?? box.left, y: y ?? box.bottom };
+    place();
     menu.firstElementChild.focus({ preventScroll: true });
+    const desktopInput = pointerType
+      ? pointerType === "mouse"
+      : matchMedia("(hover: hover) and (pointer: fine)").matches;
+    if (matchMedia("(min-width: 761px)").matches && desktopInput && connected())
+      loadTmux();
   }
   list.addEventListener("contextmenu", (event) => {
     const entry = entryFor(event.target);
@@ -82,13 +149,14 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
     show(
       entry,
       event.target,
+      event.pointerType,
       atPointer ? event.clientX : undefined,
       atPointer ? event.clientY : undefined,
     );
   });
   list.addEventListener("click", (event) => {
     const trigger = event.target.closest(".row-more");
-    if (trigger) show(entryFor(trigger), trigger);
+    if (trigger) show(entryFor(trigger), trigger, event.pointerType);
   });
   list.addEventListener("keydown", (event) => {
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
@@ -99,7 +167,7 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
     show(entry, event.target);
   });
   menu.addEventListener("keydown", (event) => {
-    const keys = [...menu.children];
+    const keys = [...menu.querySelectorAll('[role="menuitem"]')];
     const i = keys.indexOf(document.activeElement);
     let next;
     switch (event.key) {

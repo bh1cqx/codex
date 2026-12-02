@@ -414,6 +414,7 @@ kbd {
   position: fixed;
   z-index: 10;
   min-width: 146px;
+  max-width: min(24rem, calc(100vw - 8px));
   max-height: calc(100dvh - 8px);
   overflow: auto;
   padding: 4px;
@@ -447,6 +448,25 @@ kbd {
 #row-menu .icon {
   width: 15px;
   height: 15px;
+}
+.tmux-destinations {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+#tmux-destinations-title,
+.tmux-list-status {
+  padding: 3px 9px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#tmux-destinations-title {
+  font-weight: 600;
+}
+.tmux-destinations button span {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
 }
 #row-feedback {
   position: fixed;
