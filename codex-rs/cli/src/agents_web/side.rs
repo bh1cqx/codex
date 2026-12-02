@@ -14,6 +14,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
 
+#[path = "side_queue.rs"]
+mod side_queue;
 pub(super) const SOURCE: &str = "tui_side_chat";
 const INVALID_RELATION: &str =
     "attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId";
@@ -123,6 +125,7 @@ pub(super) struct Temporary {
     visible: bool,
     overflow: bool,
     active_turn: Option<Value>,
+    queue: side_queue::Queue,
     preview: String,
     pub(super) requests: HashSet<RequestId>,
     approvals: HashMap<RequestId, (RequestId, String)>,
@@ -177,7 +180,20 @@ impl Temporary {
             return Ok(false);
         }
         let Some(id) = id else { return Ok(false) };
+        if matches!(&id, RequestId::String(s) if s == side_queue::START) {
+            browser
+                .send(BrowserMessage::text(
+                    json!({"id":id,"error":{"code":-32600,"message":"Reserved request ID."}})
+                        .to_string(),
+                ))
+                .await?;
+            return Ok(true);
+        }
         match method {
+            Some(method @ ("thread/queue/add" | "thread/queue/list" | "thread/queue/delete")) => {
+                self.queue_request(method, &value["params"], &id, message.len(), browser)
+                    .await?;
+            }
             Some("thread/resume") => {
                 if self.overflow {
                     browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"The temporary side conversation exceeded its history limit."}}).to_string())).await?;
@@ -247,6 +263,9 @@ impl Temporary {
             .get("id")
             .and_then(|v| serde_json::from_value::<RequestId>(v.clone()).ok());
         let Some(method) = msg["method"].as_str() else {
+            if self.queue_reply(&msg, browser).await? {
+                return Ok(());
+            }
             if id.is_some_and(|id| self.requests.remove(&id)) && forward_daemon(text, tab) {
                 browser.send(BrowserMessage::text(text.to_owned())).await?;
             }
@@ -313,6 +332,9 @@ impl Temporary {
             self.record(text);
             if self.visible && forward_daemon(text, tab) {
                 browser.send(BrowserMessage::text(text.to_owned())).await?
+            }
+            if method == "turn/completed" {
+                self.start_next_queued().await?;
             }
         }
         Ok(())
@@ -771,6 +793,7 @@ pub(super) async fn run(
         visible: false,
         overflow: false,
         active_turn: None,
+        queue: side_queue::Queue::default(),
         preview: String::new(),
         requests: HashSet::new(),
         approvals: HashMap::new(),

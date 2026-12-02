@@ -2449,3 +2449,58 @@ test("an unverified or externally removed side never becomes a writable main", a
     assert.equal(peer.messages.at(-1).params.threadId, sideParent);
   }
 });
+
+test("unconfirmed temporary side drafts follow their original owner through hidden delivery and disconnect", async (t) => {
+  const events = [];
+  const fallback = sideResponses({ storage: "temporary", busySide: true });
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "thread/queue/delete") {
+        p.respond(q, { deleted: true });
+        return true;
+      }
+      return fallback(p, q);
+    },
+    { onSideDraft: (event) => events.push(event) },
+  );
+  await client.openThread(sideParent);
+  await client.createSideChat("Queued question", [
+    "data:image/png;base64,Yg==",
+  ]);
+  const first = events[0];
+  assert.equal(first.mainId, sideParent);
+  assert.equal(first.sideId, sideChild);
+  assert.deepEqual(first.images, ["data:image/png;base64,Yg=="]);
+  assert.equal(first.status, "queued");
+  await client.queue("Remove this one");
+  const removed = events.at(-1).id;
+  await client.removeQueued(removed);
+  assert.equal(events.at(-1).status, "settled");
+  await client.queue("Survives loss");
+  const lost = events.at(-1).id;
+  await client.openMain();
+  peer.notify("web/sideConversation/queuedResult", {
+    threadId: otherMain,
+    id: first.id,
+    accepted: true,
+  });
+  assert.equal(events.filter((e) => e.id === first.id).length, 1);
+  peer.notify("web/sideConversation/queuedResult", {
+    threadId: sideChild,
+    id: first.id,
+    accepted: true,
+  });
+  assert.equal(events.at(-1).status, "settled");
+  peer.close();
+  assert.deepEqual(
+    events
+      .filter((e) => e.id === lost)
+      .map((e) => [e.status, e.text, e.mainId, e.sideId]),
+    [
+      ["queued", "Survives loss", sideParent, sideChild],
+      ["recover", "Survives loss", sideParent, sideChild],
+    ],
+  );
+  assert.equal(events.filter((e) => e.status === "recover").length, 1);
+});

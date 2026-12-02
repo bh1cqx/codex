@@ -274,6 +274,7 @@ export function createAgentClient({
   pinnedSectionId,
   singleThreadId = null,
   initialSideId = null,
+  onSideDraft = () => {},
   scheduleHistory = (read) => setTimeout(read, 0),
 }) {
   if (
@@ -340,6 +341,13 @@ export function createAgentClient({
   const receiptReads = new Map();
   let frozenReceipt = false;
   let pendingRead = null;
+  const temporaryDrafts = new Map();
+  function finishSideDraft(id, status, reason) {
+    const draft = temporaryDrafts.get(id);
+    if (!draft) return;
+    temporaryDrafts.delete(id);
+    onSideDraft({ ...draft, status, reason });
+  }
   let sideGeneration = 0,
     sideList,
     sideOpen,
@@ -1610,6 +1618,26 @@ export function createAgentClient({
 
   function notify(method, p) {
     const id = p.threadId;
+    if (method === "web/sideConversation/queuedResult") {
+      if (temporaryDrafts.get(p.id)?.sideId === id)
+        finishSideDraft(
+          p.id,
+          p.accepted ? "settled" : "recover",
+          p.accepted
+            ? undefined
+            : "The daemon did not start this queued side message.",
+        );
+      return;
+    }
+    if (method === "thread/closed") {
+      for (const [key, draft] of temporaryDrafts)
+        if (draft.sideId === id)
+          finishSideDraft(
+            key,
+            "recover",
+            "The temporary side disconnected before delivery was confirmed.",
+          );
+    }
     if (method === "web/preferences/changed") {
       try {
         applyPreferences(p);
@@ -1893,6 +1921,12 @@ export function createAgentClient({
         new Error("Connection closed before Codex confirmed the request."),
       );
     pending.clear();
+    for (const id of temporaryDrafts.keys())
+      finishSideDraft(
+        id,
+        "recover",
+        "The connection closed before delivery was confirmed.",
+      );
     receiptReads.clear();
     storedPages.clear();
     state.threads = state.threads.map((row) => ({
@@ -2066,7 +2100,26 @@ export function createAgentClient({
     if (queue) {
       if (!activeTurn)
         throw new Error("The turn finished. Use Send to start a turn.");
-      return request("thread/queue/add", params);
+      const temporary = activeSideStorage === "temporary";
+      const key = params.clientUserMessageId;
+      const draft = {
+        mainId: state.mainId,
+        sideId: threadId,
+        id: key,
+        text,
+        images: [...images],
+      };
+      if (temporary) {
+        temporaryDrafts.set(key, draft);
+        onSideDraft({ ...draft, status: "queued" });
+      }
+      try {
+        return await request("thread/queue/add", params);
+      } catch (error) {
+        // A rejected add remains in the composer's draft. Loss of confirmation is recovered on disconnect.
+        if (temporary && peer === socket) finishSideDraft(key, "settled");
+        throw error;
+      }
     }
     return state.activeTurnId
       ? request("turn/steer", {
@@ -2308,7 +2361,11 @@ export function createAgentClient({
     queue: (text, images) => deliver(text, true, images),
     async removeQueued(queuedSubmissionId) {
       const threadId = writableThread();
-      await request("thread/queue/delete", { threadId, queuedSubmissionId });
+      const { deleted } = await request("thread/queue/delete", {
+        threadId,
+        queuedSubmissionId,
+      });
+      if (deleted) finishSideDraft(queuedSubmissionId, "settled");
       if (threadId === state.selectedId) await refreshQueue(threadId);
     },
     async interrupt() {
