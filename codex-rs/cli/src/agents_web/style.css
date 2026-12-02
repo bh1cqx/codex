@@ -1,31 +1,34 @@
+/* Native color-scheme resolves light-dark() for both System and explicit choices. */
 :root {
   color-scheme: light dark;
-  --canvas: #f5f6f2;
-  --surface: #fff;
-  --subtle: #eff2ed;
-  --ink: #192b24;
-  --muted: #52635a;
-  --line: #d9dfd5;
-  --bar: #172d25;
-  --on-bar: #f2f7ef;
-  --mark: #c4f2ae;
-  --accent: #285d41;
-  --on-accent: #fff;
-  --selected: #e8f3e4;
-  --focus: #397bcd;
-  --working: #185c87;
-  --working-bg: #e1f1ff;
-  --input: #75418b;
-  --input-bg: #f4eafa;
-  --saved: #525e70;
-  --saved-bg: #eaf0f6;
-  --terminal: #1b666c;
-  --attention: #805012;
-  --attention-bg: #fff1d6;
-  --error: #a03531;
-  --error-bg: #ffebe9;
-  --code: #1e2b26;
-  --on-code: #e9f2e6;
+  --canvas: light-dark(#f8faf6, #24322b);
+  --surface: light-dark(#fff, #2c3a32);
+  --subtle: light-dark(#edf3e9, #36473d);
+  --ink: light-dark(#183025, #f3f9f1);
+  --muted: light-dark(#496051, #c9d8ca);
+  --line: light-dark(#d5e1d4, #506455);
+  --bar: light-dark(#28583e, #244536);
+  --on-bar: #fff;
+  --bar-muted: #e2f5ef;
+  --bar-line: #88b8ac;
+  --mark: light-dark(#acffce, #afffde);
+  --accent: light-dark(#006548, #9dffd6);
+  --on-accent: light-dark(#fff, #10362d);
+  --selected: light-dark(#d9f7e9, #2e5149);
+  --focus: light-dark(#205fc4, #a7d6ff);
+  --working: light-dark(#105ba3, #a8dcff);
+  --working-bg: light-dark(#e1f2ff, #304f6a);
+  --input: light-dark(#7832a5, #e9c4ff);
+  --input-bg: light-dark(#f5e9ff, #534366);
+  --saved: light-dark(#445a79, #d3dff1);
+  --saved-bg: light-dark(#eaf0f9, #415369);
+  --terminal: light-dark(#006a72, #99f0ee);
+  --attention: light-dark(#885000, #ffda91);
+  --attention-bg: light-dark(#fff0c7, #5b4a30);
+  --error: light-dark(#aa3439, #ffc4bb);
+  --error-bg: light-dark(#ffe9e8, #624044);
+  --code: light-dark(#243b31, #1e2d25);
+  --on-code: light-dark(#effaff, #eef8ff);
   --soft-shadow: 0 2px 7px #14291f0b;
   --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   font-family:
@@ -38,33 +41,41 @@
   color: var(--ink);
   background: var(--canvas);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --canvas: #181e1b;
-    --surface: #1e2622;
-    --subtle: #29332d;
-    --ink: #edf3ec;
-    --muted: #b0bfb4;
-    --line: #38473d;
-    --bar: #111c16;
-    --accent: #bfebae;
-    --on-accent: #182b1a;
-    --selected: #2b402f;
-    --working: #9ed6ff;
-    --working-bg: #223747;
-    --input: #e0b9f0;
-    --input-bg: #3c2c46;
-    --saved: #c2cdde;
-    --saved-bg: #303945;
-    --terminal: #94d8da;
-    --attention: #f1c983;
-    --attention-bg: #493b27;
-    --error: #ffb5a9;
-    --error-bg: #4a2c29;
-    --focus: #9fcaff;
-    --code: #101813;
-    --on-code: #dfeadc;
-  }
+:root[data-color-scheme="light"] {
+  color-scheme: light;
+}
+:root[data-color-scheme="dark"] {
+  color-scheme: dark;
+}
+:root[data-palette="classic"] {
+  --canvas: light-dark(#f5f6f2, #181e1b);
+  --surface: light-dark(#fff, #1e2622);
+  --subtle: light-dark(#eff2ed, #29332d);
+  --ink: light-dark(#192b24, #edf3ec);
+  --muted: light-dark(#52635a, #b0bfb4);
+  --line: light-dark(#d9dfd5, #38473d);
+  --bar: light-dark(#172d25, #111c16);
+  --on-bar: #f2f7ef;
+  --bar-muted: #dae6d8;
+  --bar-line: #68796c;
+  --mark: #c4f2ae;
+  --accent: light-dark(#285d41, #bfebae);
+  --on-accent: light-dark(#fff, #182b1a);
+  --selected: light-dark(#e8f3e4, #2b402f);
+  --focus: light-dark(#397bcd, #9fcaff);
+  --working: light-dark(#185c87, #9ed6ff);
+  --working-bg: light-dark(#e1f1ff, #223747);
+  --input: light-dark(#75418b, #e0b9f0);
+  --input-bg: light-dark(#f4eafa, #3c2c46);
+  --saved: light-dark(#525e70, #c2cdde);
+  --saved-bg: light-dark(#eaf0f6, #303945);
+  --terminal: light-dark(#1b666c, #94d8da);
+  --attention: light-dark(#805012, #f1c983);
+  --attention-bg: light-dark(#fff1d6, #493b27);
+  --error: light-dark(#a03531, #ffb5a9);
+  --error-bg: light-dark(#ffebe9, #4a2c29);
+  --code: light-dark(#1e2b26, #101813);
+  --on-code: light-dark(#e9f2e6, #dfeadc);
 }
 * {
   box-sizing: border-box;
@@ -168,9 +179,9 @@ h2:focus {
   stroke-width: 2;
 }
 .product {
-  border-left: 1px solid #68796c;
+  border-left: 1px solid var(--bar-line);
   padding-left: 20px;
-  color: #dae6d8;
+  color: var(--bar-muted);
   font-size: 14px;
 }
 .connection {
@@ -179,7 +190,7 @@ h2:focus {
   align-items: center;
   gap: 8px;
   font: 12px var(--mono);
-  color: #dae6d8;
+  color: var(--bar-muted);
 }
 .connection::before,
 .pill::before {
@@ -1598,6 +1609,68 @@ dialog:has(.session-diff) {
 .dialog-error {
   color: var(--error);
   margin-top: 8px;
+}
+.appearance {
+  display: grid;
+  gap: 12px;
+}
+.appearance fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.appearance legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.appearance-options {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+#dialog-body .appearance-options label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 38px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.appearance-options label:has(:checked) {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: var(--soft-shadow);
+}
+.appearance-options input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.appearance-options label:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.appearance-options label:has(:disabled) {
+  cursor: default;
+}
+.appearance [role]:empty {
+  display: none;
+}
+.appearance-error {
+  color: var(--error);
+}
+@media (pointer: coarse) {
+  #dialog-body .appearance-options label {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 760px) {
