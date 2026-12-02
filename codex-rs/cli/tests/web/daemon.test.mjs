@@ -499,6 +499,53 @@ test("creates a writable empty session, renames it, and archives the same thread
   );
 });
 
+test("row actions rename, pin and archive another session without switching the open transcript", async (t) => {
+  let archived = false;
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "thread/resume")
+        p.respond(q, {
+          thread: row("open"),
+          initialTurnsPage: page([turn("history")]),
+        });
+      else if (q.method === "thread/list") {
+        const rows =
+          q.params.sourceKinds.length || q.params.sectionId
+            ? []
+            : [row("open"), ...(archived ? [] : [row("other")])];
+        p.respond(q, page(rows));
+      } else if (
+        ["thread/name/set", "thread/section/move", "thread/archive"].includes(
+          q.method,
+        )
+      ) {
+        assert.equal(q.params.threadId, "other");
+        archived ||= q.method === "thread/archive";
+        p.respond(q, {});
+      } else return;
+      return true;
+    },
+    { pinnedSectionId: "pinned" },
+  );
+  await client.openThread("open");
+  await client.renameSession("Renamed", "other");
+  assert.equal(
+    client.state.threads.find((thread) => thread.id === "other").name,
+    "Renamed",
+  );
+  await client.setPinned(true, "other");
+  assert.equal(client.state.threads[0].id, "other");
+  await client.archiveSession("other");
+  assert.deepEqual(
+    client.state.threads.map((thread) => thread.id),
+    ["open"],
+  );
+  assert.equal(client.state.selectedId, "open");
+  assert.equal(client.state.turns[0].id, "history");
+  assert(!peer.messages.some((q) => q.method === "thread/unsubscribe"));
+});
+
 test("lists pinned sessions outside the recent page and follows pin changes in another client", async (t) => {
   const pinnedSectionId = "section-id";
   const old = row("pinned", 1, { section: { id: pinnedSectionId } });
