@@ -178,6 +178,10 @@ async fn static_asset(uri: http::Uri) -> Response {
             "text/javascript; charset=utf-8",
             include_str!("agents_web/navigation.js"),
         ),
+        "/row-actions.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("agents_web/row-actions.js"),
+        ),
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_str!("agents_web/app.js"),
