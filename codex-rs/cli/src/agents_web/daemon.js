@@ -12,6 +12,7 @@ const PALETTES = new Set([
   "github-dimmed",
   "github-contrast",
   "catppuccin",
+  "codex",
   "bright",
   "classic",
 ]);
