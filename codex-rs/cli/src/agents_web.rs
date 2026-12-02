@@ -192,11 +192,15 @@ async fn static_asset(uri: http::Uri) -> Response {
         "/" => {
             let mut html = include_str!("agents_web/index.html")
                 .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID);
-            if url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-                .find(|(name, _)| name == "view")
-                .is_some_and(|(_, view)| view == "session")
-            {
-                html = html.replacen("<html ", "<html data-session-window ", 1);
+            let view = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                .find(|(name, _)| name == "view");
+            let root = match view.as_ref().map(|(_, value)| value.as_ref()) {
+                Some("session") => Some("<html data-session-window "),
+                Some("diff") => Some("<html data-session-window data-diff-window "),
+                _ => None,
+            };
+            if let Some(root) = root {
+                html = html.replacen("<html ", root, 1);
             }
             return Html(html).into_response();
         }
