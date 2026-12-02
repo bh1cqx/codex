@@ -272,12 +272,159 @@ async function verify(browser, fixed) {
     await ctx.close();
   }
 }
+async function verifyChildTurns(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  try {
+    const now = 1700000000;
+    const children = [alpha, beta, gamma];
+    const threads = children.map((id) => ({
+      id,
+      parentThreadId: parent,
+      status: { type: "idle" },
+      updatedAt: now,
+    }));
+    const heads = new Map(
+      children.map((id, i) => [
+        id,
+        {
+          id: `first-${i}`,
+          status: ["completed", "interrupted", "failed"][i],
+          startedAt: now,
+          completedAt: now + 1,
+          items: [],
+        },
+      ]),
+    );
+    const spawns = children.map((id) =>
+      tool(
+        `spawn-${id}`,
+        "spawnAgent",
+        [id],
+        {
+          [id]: { status: "pendingInit" },
+        },
+        now * 1000 + 885,
+      ),
+    );
+    let socket;
+    await fixture([parent], ({ peer, id, method, params }) => {
+      socket = peer;
+      let result;
+      if (method === "thread/list")
+        result = {
+          data:
+            params.sectionId || params.sourceKinds.length
+              ? []
+              : [parentRow, ...threads],
+          nextCursor: null,
+        };
+      else if (method === "thread/resume")
+        result = {
+          thread: parentRow,
+          initialTurnsPage: {
+            data: [{ id: "parent-work", status: "completed", items: spawns }],
+            nextCursor: null,
+          },
+        };
+      else if (method === "thread/turns/list")
+        result = {
+          data: heads.has(params.threadId) ? [heads.get(params.threadId)] : [],
+          nextCursor: null,
+        };
+      else if (method === "thread/items/list" && params.threadId === gamma) {
+        peer.send(
+          JSON.stringify({
+            id,
+            error: { code: -32602, message: "Item index unavailable" },
+          }),
+        );
+        return true;
+      } else return false;
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(page);
+    await page.goto(`${origin}/?thread=${parent}#token=test`);
+    const panel = page.locator("#child-agents");
+    await panel.locator("summary").click();
+    const expect = (id, label) =>
+      panel
+        .locator(`[data-child-id="${id}"] .child-status`)
+        .getByText(label, { exact: true })
+        .waitFor();
+    await expect(alpha, "Completed");
+    await expect(beta, "Interrupted");
+    await expect(gamma, "Failed");
+    assert.equal(
+      await panel.locator("#child-progress").innerText(),
+      "1 of 3 agents completed",
+    );
+    const send = (method, params) =>
+      socket.send(JSON.stringify({ method, params }));
+    const followup = tool(
+      "resume",
+      "resumeAgent",
+      [alpha],
+      { [alpha]: { status: "running" } },
+      (now + 3) * 1000 + 60,
+    );
+    send("item/completed", {
+      threadId: parent,
+      turnId: "parent-work",
+      item: followup,
+    });
+    await expect(alpha, "Running");
+    await page.locator("#refresh").click();
+    await expect(alpha, "Running");
+    heads.set(alpha, {
+      id: "next",
+      status: "completed",
+      startedAt: now + 3,
+      completedAt: now + 4,
+      items: [],
+    });
+    threads[0].updatedAt = now + 4;
+    await page.locator("#refresh").click();
+    await expect(alpha, "Completed");
+    const post = tool(
+      "follow",
+      "followupTask",
+      [alpha],
+      {},
+      (now + 4) * 1000 + 700,
+    );
+    send("item/completed", {
+      threadId: parent,
+      turnId: "parent-work",
+      item: post,
+    });
+    await expect(alpha, "Follow-up sent");
+    assert.equal(
+      await panel.locator("#child-progress").innerText(),
+      "0 of 3 agents completed",
+    );
+    // The catalog reports activity while the previous completed turn is still the newest saved header.
+    send("thread/status/changed", {
+      threadId: beta,
+      status: { type: "active", activeFlags: ["waitingOnApproval"] },
+    });
+    await expect(beta, "Waiting for approval");
+    send("thread/status/changed", {
+      threadId: beta,
+      status: { type: "systemError" },
+    });
+    await expect(beta, "Failed");
+  } finally {
+    await page.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
     });
     try {
+      await verifyChildTurns(browser);
       await verify(browser, false);
       await verify(browser, true);
     } finally {
