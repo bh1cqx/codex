@@ -75,6 +75,10 @@ Opening a session loads its latest turn first. You can reply or steer as soon as
 
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout.
 
+A dot beside a session title means the daemon has an unread result. Viewing the latest result at the bottom of a focused conversation marks it read for the browser and TUI. The dot also updates when you read the session in the TUI.
+
+While a turn is active, the line above the composer shows **Working**, **Waiting for approval**, or **Waiting for your input**. The elapsed time starts when the turn starts. In a parent conversation, expand the child-agent count to see individual names and outcomes. In the main window, select a child’s name to open its session.
+
 In the desktop split view, drag the divider to resize the session list. Releasing it saves the width on the host. Double-click the divider to restore the automatic width. With the divider focused, use the left and right arrow keys to resize or Enter to reset. Press Escape to cancel a drag.
 
 On desktop, select **Pop out** in the conversation header to open that session in its own browser window. Messages, approvals, and diffs stay in sync with the shared daemon. The pop-out stays on that session when you switch conversations in the main window or reload it. Each window keeps its own unsent draft.
