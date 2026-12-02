@@ -546,3 +546,99 @@ test("latest exchange follows descending items past the summary and refreshes af
     () => client.state.threads[0]?.latestPrompt === "Terminal handoff 3",
   );
 });
+
+test("scopes skills to the selected working directory and attaches native skill inputs to prompts and steering", async (t) => {
+  const skills = [
+    { name: "search", path: "/one/SKILL.md", enabled: true },
+    { name: "search", path: "/two/SKILL.md", enabled: true },
+    { name: "disabled", path: "/off", enabled: false },
+  ];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("one", 1, { cwd: "/repo" }),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "skills/list") {
+      assert.deepEqual(q.params, { cwds: ["/repo"] });
+      p.respond(q, { data: [{ cwd: "/repo", skills }] });
+    } else if (q.method === "turn/start" || q.method === "turn/steer")
+      p.respond(q, {});
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  assert.deepEqual(await client.listSkills(), skills.slice(0, 2));
+  await client.send(
+    "use $search $search $disabled [$plugin](plugin://id) and $HOME",
+  );
+  assert.deepEqual(peer.messages.at(-1).params.input.slice(1), [
+    { type: "skill", name: "search", path: "/one/SKILL.md" },
+  ]);
+  peer.notify("turn/started", {
+    threadId: "one",
+    turn: turn("running", [], "inProgress"),
+  });
+  await client.send("use [$search](skill:///two/SKILL.md)");
+  assert.equal(peer.messages.at(-1).method, "turn/steer");
+  assert.deepEqual(peer.messages.at(-1).params.input[1], {
+    type: "skill",
+    name: "search",
+    path: "/two/SKILL.md",
+  });
+  assert.equal(
+    peer.messages.filter((q) => q.method === "skills/list").length,
+    1,
+  );
+  peer.notify("skills/changed", {});
+  await client.listSkills();
+  assert.equal(
+    peer.messages.filter((q) => q.method === "skills/list").length,
+    2,
+  );
+});
+
+test("model and compaction actions use the selected thread and preserve its permission settings", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("one"),
+        model: "old",
+        approvalPolicy: "on-request",
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "model/list")
+      p.respond(q, {
+        data: [{ model: "new", hidden: false }],
+        nextCursor: null,
+      });
+    else if (
+      ["thread/settings/update", "thread/compact/start"].includes(q.method)
+    )
+      p.respond(q, {});
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  assert.equal(client.state.thread.model, "old");
+  assert.equal((await client.listModels())[0].model, "new");
+  await client.setModel("new", "high");
+  assert.deepEqual(peer.messages.at(-1).params, {
+    threadId: "one",
+    model: "new",
+    effort: "high",
+  });
+  assert.equal(client.state.thread.approvalPolicy, "on-request");
+  await client.compact();
+  assert.deepEqual(peer.messages.at(-1).params, { threadId: "one" });
+  peer.notify("thread/tokenUsage/updated", {
+    threadId: "one",
+    tokenUsage: { total: { totalTokens: 97 } },
+  });
+  assert.equal(client.state.tokenUsage.total.totalTokens, 97);
+  peer.notify("turn/started", {
+    threadId: "one",
+    turn: turn("live", [], "inProgress"),
+  });
+  await assert.rejects(client.compact(), /finish/);
+});

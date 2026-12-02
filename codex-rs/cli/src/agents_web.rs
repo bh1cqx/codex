@@ -365,6 +365,10 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
             }
             &["threadId", "sectionId"]
         }
+        "skills/list" => &["cwds"],
+        "model/list" => &["cursor", "limit"],
+        "thread/settings/update" => &["threadId", "model", "effort"],
+        "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
         "thread/archive" => &["threadId"],
         "thread/resume" => &["threadId", "excludeTurns", "initialTurnsPage"],
