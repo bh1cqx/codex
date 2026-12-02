@@ -779,6 +779,12 @@ kbd {
 #context-counts {
   font-size: 11px;
 }
+.context-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
 @media (max-width: 760px) {
   .session-info {
     display: block;
