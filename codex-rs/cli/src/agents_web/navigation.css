@@ -154,3 +154,13 @@
 .queued li button {
   font-size: 12px;
 }
+.session-index:has(.session-row .scheduled) {
+  --columns: minmax(0, 1.05fr) minmax(0, 1.25fr) minmax(68px, 0.29fr) 12rem;
+}
+.pill.scheduled {
+  display: inline-block;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+.pill.scheduled::before { display: none; }
+.wake-date { white-space: nowrap; }
