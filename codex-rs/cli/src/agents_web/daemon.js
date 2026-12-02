@@ -693,8 +693,15 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       .then(async () => {
         if (!current()) return;
         if (subscription && subscription !== id) {
-          await request("thread/unsubscribe", { threadId: subscription });
+          const leaving = request("thread/unsubscribe", {
+            threadId: subscription,
+          });
           subscription = null;
+          if (!id) return leaving;
+          // The daemon orders requests for the same thread. A different thread can resume immediately.
+          leaving.catch((error) => {
+            if (peer === socket) report(error);
+          });
         }
         if (!id || !current()) return;
         function show(thread, page) {
