@@ -1530,9 +1530,9 @@ function nearLatest() {
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 65
   );
 }
-let attemptedRead, receiptFrame, renderedResult;
+let attemptedRead, readPending, receiptFrame, renderedResult;
 function checkViewedResult() {
-  if (diffWindow || receiptFrame) return;
+  if (diffWindow || receiptFrame || readPending) return;
   // Check after the transcript has painted. Focus, scroll, or a dialog can change in between.
   receiptFrame = requestAnimationFrame(() => {
     receiptFrame = 0;
@@ -1540,6 +1540,7 @@ function checkViewedResult() {
     const receipt = thread?.readState;
     if (
       !receipt?.firstUnread ||
+      state.readConflictRevision === receipt.revision ||
       state.selectedId !== thread.id ||
       state.loadingThread ||
       state.connection !== "connected" ||
@@ -1574,9 +1575,18 @@ function checkViewedResult() {
       attemptedRead.revision === receipt.revision
     )
       return;
-    attemptedRead = { id: thread.id, revision: receipt.revision };
+    const visit = { id: thread.id, revision: receipt.revision };
+    attemptedRead = readPending = visit;
     // The next visit can retry a transient error. Never retry against a newer receipt here.
-    client.acknowledgeRead(thread.id, receipt.revision).catch(() => {});
+    client
+      .acknowledgeRead(thread.id, receipt.revision)
+      .catch(() => {})
+      .finally(() => {
+        if (readPending === visit) {
+          readPending = null;
+          checkViewedResult();
+        }
+      });
   });
 }
 scroller.onscroll = () => {
@@ -3457,7 +3467,7 @@ function render() {
     rowMenu.sync();
   }
   if (changedThread) {
-    attemptedRead = null;
+    attemptedRead = readPending = null;
     if (!id && renderedThread) updateUrl(null, true);
     renderedThread = id;
     if (detail) {
