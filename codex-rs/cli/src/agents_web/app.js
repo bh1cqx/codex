@@ -227,11 +227,15 @@ function openDiff(path = null, turnId = null) {
   if (!state?.selectedId) return;
   const url = diffUrl(path, turnId);
   if (url.href !== location.href) {
-    if (new URL(location.href).searchParams.has("diff"))
-      history.replaceState(history.state, "", url);
-    else history.pushState({ fromConversation: true }, "", url);
+    writeDiffRoute(url);
   }
   diffPanel.show(path, turnId);
+}
+
+function writeDiffRoute(url) {
+  if (new URL(location.href).searchParams.has("diff"))
+    history.replaceState(history.state, "", url);
+  else history.pushState({ fromConversation: true }, "", url);
 }
 
 const diffPanel = installDiffPanel({
@@ -240,7 +244,7 @@ const diffPanel = installDiffPanel({
   resolveDiffFile,
   diffBlock,
   loadOlder: () => client.loadOlderTurns(),
-  onSelect: openDiff,
+  onSelect: (path, turnId) => writeDiffRoute(diffUrl(path, turnId)),
   onClose() {
     if (history.state?.fromConversation) history.back();
     else updateUrl(state.selectedId, true);
@@ -657,7 +661,7 @@ function renderCatalog() {
   }
 }
 
-function inlineText(parent, text, links = true) {
+function inlineText(parent, text, turnId, links = true) {
   const tokens =
     /\\([\\`*_{}\[\]()#+.!|>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|\[([^\]\n]+)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
   let offset = 0;
@@ -667,7 +671,7 @@ function inlineText(parent, text, links = true) {
     else if (match[2]) parent.append(el("code", "", match[3]));
     else if (match[4] || match[6]) {
       const span = el(match[4] === "~~" ? "del" : match[4] ? "strong" : "em");
-      inlineText(span, match[5] || match[7], links);
+      inlineText(span, match[5] || match[7], turnId, links);
       parent.append(span);
     } else {
       const target = (match[9] || match[10]).replace(/^<|>$/g, "");
@@ -679,14 +683,14 @@ function inlineText(parent, text, links = true) {
       }
       const web = links && url && ["https:", "http:"].includes(url.protocol);
       const local = links && state?.selectedId && isLocalDiffTarget(target);
-      const link = local ? diffLink(target) : el(web ? "a" : "span");
+      const link = local ? diffLink(target, turnId) : el(web ? "a" : "span");
       link.title = target;
       if (web) {
         link.href = url.href;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
       }
-      if (match[8]) inlineText(link, match[8], false);
+      if (match[8]) inlineText(link, match[8], turnId, false);
       else link.textContent = target;
       parent.append(link);
     }
@@ -737,7 +741,7 @@ function tableCells(line) {
   if (!cells.at(-1)) cells.pop();
   return cells.map((cell) => cell.trim());
 }
-function markdown(text) {
+function markdown(text, turnId) {
   const body = el("div", "rich");
   const lines = String(text || "").split(/\r?\n/);
   let paragraph, quote;
@@ -773,7 +777,7 @@ function markdown(text) {
       for (const heading of headings) {
         const th = el("th");
         th.scope = "col";
-        inlineText(th, heading);
+        inlineText(th, heading, turnId);
         headers.append(th);
       }
       const rows = table.createTBody();
@@ -783,7 +787,7 @@ function markdown(text) {
         i++;
         const row = rows.insertRow();
         headings.forEach((_, index) =>
-          inlineText(row.insertCell(), cells[index] || ""),
+          inlineText(row.insertCell(), cells[index] || "", turnId),
         );
       }
       wrap.append(table);
@@ -820,7 +824,7 @@ function markdown(text) {
         box.setAttribute("aria-label", check[2]);
         entry.append(box);
       }
-      inlineText(entry, check ? check[2] : li[3]);
+      inlineText(entry, check ? check[2] : li[3], turnId);
       lists.at(-1).node.append(entry);
       paragraph = quote = null;
       continue;
@@ -831,7 +835,7 @@ function markdown(text) {
         quote = el("blockquote");
         body.append(quote);
       } else quote.append("\n");
-      inlineText(quote, line.replace(/^> ?/, ""));
+      inlineText(quote, line.replace(/^> ?/, ""), turnId);
       paragraph = null;
       continue;
     }
@@ -843,7 +847,7 @@ function markdown(text) {
     const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(line);
     if (heading) {
       const node = el(`h${Math.min(6, heading[1].length + 2)}`);
-      inlineText(node, heading[2]);
+      inlineText(node, heading[2], turnId);
       body.append(node);
       paragraph = null;
     } else if (
@@ -856,7 +860,7 @@ function markdown(text) {
         paragraph = el("p");
         body.append(paragraph);
       } else paragraph.append("\n");
-      inlineText(paragraph, line);
+      inlineText(paragraph, line, turnId);
     }
   }
   return body;
@@ -946,7 +950,7 @@ function disclosure(kind, label, title, content, meta = "") {
   };
   return details;
 }
-function reasoningGroup(items) {
+function reasoningGroup(items, turnId) {
   const parts = items
     .flatMap((item) => [...(item.summary || []), ...(item.content || [])])
     .filter(Boolean);
@@ -967,7 +971,7 @@ function reasoningGroup(items) {
     preview,
     () => {
       const content = el("div", "tool-content thought");
-      for (const text of parts) content.append(markdown(text));
+      for (const text of parts) content.append(markdown(text, turnId));
       if (!parts.length)
         content.textContent = "No reasoning summary available.";
       return content;
@@ -1054,7 +1058,7 @@ function renderItem(item, turn) {
       );
     article.append(
       byline,
-      user ? userContent(item.content) : markdown(item.text),
+      user ? userContent(item.content) : markdown(item.text, turn.id),
     );
     return article;
   }
@@ -1123,11 +1127,11 @@ function renderItem(item, turn) {
     item.exitCode != null && item.exitCode !== 0 ? "failed" : item.status || "";
   return details;
 }
-function renderPlan(plan) {
+function renderPlan(plan, turnId) {
   const box = el("article", "message agent");
   box.dataset.itemType = "plan";
   box.append(el("b", "speaker", "Plan"));
-  if (plan.explanation) box.append(markdown(plan.explanation));
+  if (plan.explanation) box.append(markdown(plan.explanation, turnId));
   const steps = el("ol", "plan-steps");
   for (const { step, status } of plan.steps) {
     const li = el("li");
@@ -1362,7 +1366,7 @@ function renderHistory(changedThread) {
         entries.push({
           key,
           version: group,
-          build: () => reasoningGroup(group),
+          build: () => reasoningGroup(group, turn.id),
         });
       } else {
         entries.push({
@@ -1376,7 +1380,7 @@ function renderHistory(changedThread) {
       entries.push({
         key: `plan/${turn.id}`,
         version: turn.plan,
-        build: () => renderPlan(turn.plan),
+        build: () => renderPlan(turn.plan, turn.id),
       });
     if (turn.diff)
       entries.push({
