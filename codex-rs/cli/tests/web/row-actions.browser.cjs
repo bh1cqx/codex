@@ -59,6 +59,7 @@ function fixture(ids, onRequest) {
         }
         const thread = threads.find((row) => row.id === params?.threadId);
         let result = { data: [], nextCursor: null };
+        if (method === "web/permissionModes/list") result = { modes: [] };
         if (method === "web/preferences/get")
           result = {
             colorScheme: "system",
