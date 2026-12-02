@@ -275,17 +275,64 @@
             >
               <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg
               ><span>Pop out</span></button
-            ><span id="thread-status"></span
-            ><button
-              id="thread-actions"
-              class="icon-button"
-              type="button"
-              aria-label="Session actions"
-              title="Session actions"
-              aria-haspopup="dialog"
-            >
-              <svg class="icon"><use href="#options" /></svg>
-            </button>
+            ><span id="thread-status"></span>
+            <div class="thread-action-control">
+              <button
+                id="thread-actions"
+                class="icon-button"
+                type="button"
+                aria-label="Session actions"
+                title="Session actions"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="thread-actions-menu"
+                disabled
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#options" />
+                </svg>
+              </button>
+              <div
+                id="thread-actions-menu"
+                class="context-menu"
+                role="menu"
+                aria-labelledby="thread-actions"
+                hidden
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="pin"
+                >
+                  Pin
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="rename"
+                >
+                  Rename
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="fork"
+                >
+                  Fork
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="archive"
+                >
+                  Archive
+                </button>
+              </div>
+            </div>
           </div>
           <h2 id="conversation-title" tabindex="-1">Conversation</h2>
           <div class="session-info">
