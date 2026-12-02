@@ -327,7 +327,8 @@ async function verify(browser, width, colorScheme) {
       await page.getByLabel("Group sessions").selectOption(mode);
       await page.waitForFunction(
         () =>
-          document.querySelector(".group-row")?.textContent === "Pinned" &&
+          document.querySelector(".group-row .group-label")?.textContent ===
+            "Pinned" &&
           document.querySelector(".session-row")?.dataset.threadId ===
             "thread-4",
       );

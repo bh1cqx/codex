@@ -64,6 +64,16 @@ const turn = {
       content: [],
     },
     {
+      id: "command",
+      type: "commandExecution",
+      command: "node --test parser.test.js",
+      cwd: "/workspace/atlas",
+      status: "completed",
+      exitCode: 0,
+      durationMs: 280,
+      aggregatedOutput: "✓ returns an empty value when the body is missing",
+    },
+    {
       id: "patch",
       type: "fileChange",
       changes: [
@@ -193,6 +203,15 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             theme,
           );
           const all = [];
+          await page.locator("#grouping").selectOption("status");
+          await page.locator("h2 button.group-toggle").first().waitFor();
+          all.push(
+            ...(await renderedContrast(
+              page,
+              [".group-label", ".group-count"],
+              "groups",
+            )),
+          );
           all.push(
             ...(await renderedContrast(
               page,
@@ -260,6 +279,51 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               "reasoning",
             )),
           );
+          const call = page.locator(
+            '#messages details[data-item-id="command"]',
+          );
+          await call.locator(":scope > summary").click();
+          await call.locator(".command-output").waitFor();
+          const toolSelector = '#messages details[data-item-id="command"]';
+          all.push(
+            ...(await renderedContrast(
+              page,
+              [
+                "#history",
+                toolSelector + " .tool-title",
+                toolSelector + " .command-output",
+              ],
+              "tools",
+            )),
+          );
+          if (!["bright", "classic"].includes(theme)) {
+            const background = (surface) =>
+              all.find((m) => m.surface === surface).bg;
+            const colors = [
+              background("tools #history"),
+              background("transcript " + user + " p"),
+              background("transcript " + agent + " p"),
+              background("tools " + toolSelector + " .tool-title"),
+              background("tools " + toolSelector + " .command-output"),
+            ];
+            const distinguish = (a, b) =>
+              Math.max(...a.map((channel, i) => Math.abs(channel - b[i])));
+            for (const [a, b] of [
+              [0, 1],
+              [0, 2],
+              [0, 3],
+              [1, 2],
+              [1, 3],
+              [2, 3],
+              [3, 4],
+            ]) {
+              assert(
+                distinguish(colors[a], colors[b]) >= 8,
+                `${theme}/${scheme}: visually separate history, user, reply, tool and its inset output (${a},${b}: ${colors[a]} vs ${colors[b]})`,
+              );
+            }
+          }
+          await capture(page, { theme, scheme, width, stage: "tools" });
           await page.locator("#show-diff").click();
           await page.locator("#diff-changes .added").waitFor();
           all.push(
