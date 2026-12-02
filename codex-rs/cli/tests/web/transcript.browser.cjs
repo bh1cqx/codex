@@ -92,6 +92,7 @@ function mockDaemon() {
     },
   ];
   const turn = { id: "turn", status: "inProgress", items };
+  let pinnedId = null;
   window.sentInputs = [];
   window.WebSocket = class extends EventTarget {
     constructor() {
@@ -131,9 +132,32 @@ function mockDaemon() {
       let result = {};
       if (method === "thread/list")
         result = {
-          data: params.sourceKinds?.length || params.sectionId ? [] : threads,
+          data: params.sourceKinds?.length
+            ? []
+            : params.sectionId
+              ? threads.filter((row) => row.id === pinnedId)
+              : threads,
           nextCursor: null,
         };
+      if (method === "thread/section/move")
+        pinnedId = params.sectionId ? params.threadId : null;
+      if (method === "web/scheduledWakes") {
+        const future = new Date();
+        future.setDate(future.getDate() + 1);
+        future.setHours(21, 2, 3, 0);
+        const wake = {
+          atMs: future.getTime(),
+          unit: "sample.timer",
+          check: false,
+        };
+        result = {
+          wakes: {
+            "thread-0": wake,
+            "thread-3": wake,
+            "thread-4": { ...wake, check: true },
+          },
+        };
+      }
       if (method === "thread/read") result = { thread };
       if (
         ["thread/loaded/list", "skills/list", "thread/queue/list"].includes(
@@ -163,6 +187,7 @@ async function verify(browser, width, colorScheme) {
     colorScheme,
     hasTouch: width < 600,
     isMobile: width < 600,
+    timezoneId: "America/Los_Angeles",
   });
   try {
     const page = await context.newPage();
@@ -190,6 +215,18 @@ async function verify(browser, width, colorScheme) {
     const rows = page.locator("#session-list .session-row");
     await rows.first().waitFor();
     assert.equal(await rows.count(), 6);
+    assert.match(
+      await page.locator('[data-thread-id="thread-3"] .pill').textContent(),
+      /Wakes at 21:02:03 · /,
+    );
+    assert.match(
+      await page.locator('[data-thread-id="thread-4"] .pill').textContent(),
+      /Checks at 21:02:03 · /,
+    );
+    assert.equal(
+      await page.locator('[data-thread-id="thread-0"] .pill').textContent(),
+      "Working",
+    );
     const colors = await rows.locator(".pill").evaluateAll((pills) =>
       pills.map((pill) => ({
         status: pill.dataset.status,
@@ -236,6 +273,22 @@ async function verify(browser, width, colorScheme) {
     await page.getByLabel("Group sessions").selectOption("project");
     await page.locator(".group-row").first().waitFor();
     assert.equal(await page.locator(".group-row").count(), 2);
+    await page
+      .locator('li:has(> [data-thread-id="thread-4"]) > .row-pin')
+      .click();
+    for (const mode of ["project", "status", "recent"]) {
+      await page.getByLabel("Group sessions").selectOption(mode);
+      await page.waitForFunction(
+        () =>
+          document.querySelector(".group-row")?.textContent === "Pinned" &&
+          document.querySelector(".session-row")?.dataset.threadId ===
+            "thread-4",
+      );
+    }
+    await page
+      .locator('li:has(> [data-thread-id="thread-4"]) > .row-pin')
+      .click();
+    await page.waitForFunction(() => !document.querySelector(".group-row"));
     await rows.first().click();
     const user = page.locator('[data-item-id="u"]');
     await user.getByRole("img", { name: "Attached image" }).waitFor();
@@ -359,25 +412,21 @@ async function verify(browser, width, colorScheme) {
             new File([new Uint8Array(bytes)], name, { type: "image/png" }),
           );
           if (event === "paste")
-            document
-              .querySelector("#message")
-              .dispatchEvent(
-                new ClipboardEvent("paste", {
-                  clipboardData: data,
-                  bubbles: true,
-                  cancelable: true,
-                }),
-              );
+            document.querySelector("#message").dispatchEvent(
+              new ClipboardEvent("paste", {
+                clipboardData: data,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
           else
-            document
-              .querySelector("#composer")
-              .dispatchEvent(
-                new DragEvent("drop", {
-                  dataTransfer: data,
-                  bubbles: true,
-                  cancelable: true,
-                }),
-              );
+            document.querySelector("#composer").dispatchEvent(
+              new DragEvent("drop", {
+                dataTransfer: data,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
         }
         attach("pasted.png", "paste");
         attach("dropped.png", "drop");
