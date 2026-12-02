@@ -134,15 +134,18 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     assert.deepEqual(
       await selector
         .locator("option")
-        .evaluateAll((rows) => rows.map((o) => o.value)),
+        .evaluateAll((rows) => rows.map((o) => [o.value, o.label])),
       [
-        "github",
-        "codex",
-        "github-dimmed",
-        "github-contrast",
-        "catppuccin",
-        "bright",
-        "classic",
+        ["github", "GitHub"],
+        ["codex", "Codex TUI"],
+        ["github-dimmed", "GitHub Dimmed"],
+        ["github-contrast", "GitHub High Contrast"],
+        ["catppuccin", "Catppuccin"],
+        ["nord", "Nord"],
+        ["solarized", "Solarized"],
+        ["tokyo-night", "Tokyo Night"],
+        ["bright", "Bright"],
+        ["classic", "Classic"],
       ],
     );
     assert(
@@ -176,10 +179,14 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
       }),
     );
     await dialog.getByRole("radio", { name: "Dark", exact: true }).check();
-    await selector.selectOption("catppuccin");
-    await applied(phone, { colorScheme: "dark", palette: "catppuccin" });
-    await applied(home, choice);
-    assert.notDeepEqual(await appearance(phone), await appearance(home));
+    const previews = new Set();
+    for (const palette of ["catppuccin", "nord", "solarized", "tokyo-night"]) {
+      await selector.selectOption(palette);
+      await applied(phone, { colorScheme: "dark", palette });
+      await applied(home, choice);
+      previews.add((await appearance(phone)).canvas);
+    }
+    assert.equal(previews.size, 4);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await applied(phone, choice);
     assert.deepEqual(await appearance(phone), classic);
@@ -192,9 +199,18 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     await applied(home, { colorScheme: "light", palette: "bright" });
     await phone.keyboard.press("Escape");
     await applied(phone, { colorScheme: "light", palette: "bright" });
-    await save(home, { palette: "catppuccin" });
-    choice.palette = "catppuccin";
-    await applied(phone, choice);
+    for (const [page, palette] of [
+      [home, "catppuccin"],
+      [phone, "nord"],
+      [home, "solarized"],
+      [phone, "tokyo-night"],
+    ]) {
+      await save(page, { palette });
+      choice.palette = palette;
+      await applied(home, choice);
+      await applied(phone, choice);
+      assert.deepEqual(await appearance(home), await appearance(phone));
+    }
     const savedAppearance = await appearance(phone);
     assert.deepEqual(await storage(home), {
       local: [],
@@ -391,6 +407,9 @@ if (require.main === module) {
         { colorScheme: "light" },
         { palette: "bright" },
         { palette: "catppuccin" },
+        { palette: "nord" },
+        { palette: "solarized" },
+        { palette: "tokyo-night" },
       ]);
       await verifyFailure(b, id);
       await verifyReturningTab(b, id);
