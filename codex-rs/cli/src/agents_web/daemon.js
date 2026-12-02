@@ -813,6 +813,20 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       if (method === "turn/started") state.activeTurnId = turn.id;
       else if (state.activeTurnId === turn.id) state.activeTurnId = null;
     } else if (
+      (method === "turn/plan/updated" || method === "turn/diff/updated") &&
+      p.turnId
+    ) {
+      const turn = state.turns.find((t) => t.id === p.turnId) ?? {
+        id: p.turnId,
+        status: "inProgress",
+        items: [],
+      };
+      const change =
+        method === "turn/plan/updated"
+          ? { plan: { steps: p.plan, explanation: p.explanation } }
+          : { diff: p.diff };
+      state.turns = replaceById(state.turns, { ...turn, ...change });
+    } else if (
       method.startsWith("item/") &&
       p.turnId &&
       (p.itemId || p.item?.id)

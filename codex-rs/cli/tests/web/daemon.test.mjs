@@ -151,6 +151,39 @@ test("lists recent sessions, loaded children, current last interactions, and old
   assert.equal(previewCalls.filter((id) => id === "interactive").length, 1);
 });
 
+test("keeps the latest live plan and combined diff on their turn", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return;
+    p.respond(q, {
+      thread: row("one"),
+      initialTurnsPage: page([turn("live")]),
+    });
+    return true;
+  });
+  await client.openThread("one");
+  const base = { threadId: "one", turnId: "live" };
+  peer.notify("turn/diff/updated", { ...base, diff: "first" });
+  peer.notify("turn/diff/updated", { ...base, diff: "second" });
+  peer.notify("turn/diff/updated", {
+    ...base,
+    threadId: "another",
+    diff: "unrelated",
+  });
+  const steps = [{ step: "Check the patch", status: "completed" }];
+  peer.notify("turn/plan/updated", {
+    ...base,
+    explanation: "Review it",
+    plan: steps,
+  });
+  peer.notify("turn/completed", { threadId: "one", turn: turn("live") });
+  assert.equal(client.state.turns.length, 1);
+  assert.equal(client.state.turns[0].diff, "second");
+  assert.deepEqual(client.state.turns[0].plan, {
+    steps,
+    explanation: "Review it",
+  });
+});
+
 test("joins an in-progress snapshot, merges live text once, and steers the displayed turn", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "thread/resume") {
