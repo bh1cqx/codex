@@ -89,7 +89,14 @@
       </div>
       <span class="product">Command Center</span>
       <span id="connection" class="connection" role="status">Connecting</span>
-      <button id="switch-session" class="switch-session" type="button" title="Switch sessions (Ctrl or ⌘ K)" aria-label="Switch sessions" aria-haspopup="dialog">
+      <button
+        id="switch-session"
+        class="switch-session"
+        type="button"
+        title="Switch sessions (Ctrl or ⌘ K)"
+        aria-label="Switch sessions"
+        aria-haspopup="dialog"
+      >
         <svg class="icon"><use href="#search" /></svg><span>Switch</span>
       </button>
     </header>
@@ -194,9 +201,16 @@
           <div class="conversation-nav">
             <button id="back" class="back-button" type="button">
               <svg class="icon"><use href="#arrow-left" /></svg>Sessions</button
-            ><button id="find-prompt" class="icon-button" type="button" aria-label="Find a prompt in this session" title="Find a prompt" aria-haspopup="dialog">
-              <svg class="icon"><use href="#search" /></svg>
-            </button><span id="thread-status"></span
+            ><button
+              id="find-prompt"
+              class="icon-button"
+              type="button"
+              aria-label="Find a prompt in this session"
+              title="Find a prompt"
+              aria-haspopup="dialog"
+            >
+              <svg class="icon"><use href="#search" /></svg></button
+            ><span id="thread-status"></span
             ><button
               id="thread-actions"
               class="icon-button"
@@ -331,12 +345,38 @@
     <dialog id="navigator" aria-labelledby="navigator-title">
       <div class="navigator-header">
         <h2 id="navigator-title">Switch sessions</h2>
-        <button id="close-navigator" class="icon-button" type="button" aria-label="Close search">×</button>
+        <button
+          id="close-navigator"
+          class="icon-button"
+          type="button"
+          aria-label="Close search"
+        >
+          ×
+        </button>
       </div>
-      <input id="navigator-search" type="search" class="answer-field" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="navigator-list" aria-labelledby="navigator-title" />
-      <div id="navigator-list" role="listbox" aria-labelledby="navigator-title"></div>
+      <input
+        id="navigator-search"
+        type="search"
+        class="answer-field"
+        autocomplete="off"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded="true"
+        aria-controls="navigator-list"
+        aria-labelledby="navigator-title"
+      />
+      <div
+        id="navigator-list"
+        role="listbox"
+        aria-labelledby="navigator-title"
+      ></div>
       <p id="navigator-empty" role="status" hidden></p>
-      <button type="button" id="navigator-more" class="more-button" hidden></button>
+      <button
+        type="button"
+        id="navigator-more"
+        class="more-button"
+        hidden
+      ></button>
     </dialog>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form id="dialog-form">
