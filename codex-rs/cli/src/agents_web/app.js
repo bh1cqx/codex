@@ -1029,6 +1029,7 @@ const commands = [
   ["skills", "Mention an enabled skill from this workspace"],
   ["new", "Start a session in this working directory"],
   ["resume", "Open a saved session by name or ID"],
+  ["fork", "Branch the current conversation"],
   ["rename", "Rename this session"],
   ["archive", "Archive this session"],
   ["compact", "Summarize this conversation to free context"],
@@ -1168,7 +1169,7 @@ function updatePicker() {
     const options = commands
       .filter(
         ([name]) =>
-          !state.activeTurnId || !["compact", "new"].includes(name),
+          !state.activeTurnId || !["compact", "new", "fork"].includes(name),
       )
       .map(([name, detail]) => ({ name, label: `/${name}`, detail }));
     showOptions(matching(options), "No matching commands");
@@ -1383,7 +1384,7 @@ async function runCommand(name, args, manual = false) {
     throw new Error(`/${name} does not take arguments.`);
   const thread = state.thread;
   if (!thread) throw new Error("Open a session to use commands.");
-  if (state.activeTurnId && ["compact", "new"].includes(name))
+  if (state.activeTurnId && ["compact", "new", "fork"].includes(name))
     throw new Error(
       `Wait for the current turn to finish before using /${name}.`,
     );
@@ -1394,6 +1395,8 @@ async function runCommand(name, args, manual = false) {
       if (args) await client.renameSession(args);
       return;
     }
+    case "fork":
+      return forkSelectedSession();
     case "resume": {
       const matches = state.threads.filter(
         (row) => row.id === args || row.name === args,
@@ -1469,6 +1472,11 @@ function composerState() {
   $("send").disabled =
     !writable || !$("message").value.trim() || sending.has(state.selectedId);
   $("command-trigger").disabled = $("skill-trigger").disabled = !writable;
+  $("queue-message").hidden = !state.activeTurnId || readOnly;
+  $("queue-message").disabled =
+    $("send").disabled ||
+    !state.activeTurnId ||
+    /^\/[a-z]/i.test(messageBox.value);
   updatePicker();
   $("send").querySelector("span").textContent = state.activeTurnId
     ? "Steer"
@@ -1543,7 +1551,8 @@ $("message").onkeydown = (event) => {
 };
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
-  if ($("send").disabled) return;
+  const queue = event.submitter === $("queue-message");
+  if ($("send").disabled || (queue && $("queue-message").disabled)) return;
   const id = state.selectedId;
   const text = $("message").value;
   sending.add(id);
@@ -1555,7 +1564,8 @@ $("composer").onsubmit = async (event) => {
     if (command) {
       dismissPicker();
       await runCommand(command[1].toLowerCase(), (command[2] || "").trim());
-    } else await client.send(text);
+    } else if (queue) await client.queue(text);
+    else await client.send(text);
     if (readDraft(id) === text) {
       writeDraft(id, "");
       if (state.selectedId === id && $("message").value === text)
