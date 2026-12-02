@@ -84,21 +84,8 @@ impl Request {
                     .await
                     .context("Another tmux window is still opening. Try again.")?;
                 let exe = launcher()?;
-                let cwd = if target.cwd.is_dir() {
-                    target.cwd.as_path()
-                } else {
-                    service_cwd
-                };
                 let opened = tmux
-                    .open(
-                        &session_id,
-                        thread_id,
-                        &exe,
-                        socket,
-                        &target.home,
-                        cwd,
-                        target.name.as_deref(),
-                    )
+                    .open(&session_id, thread_id, &exe, socket, &target, service_cwd)
                     .await?;
                 Ok(serde_json::to_value(opened)?)
             }
@@ -117,6 +104,7 @@ fn launcher() -> anyhow::Result<PathBuf> {
 }
 
 struct Target {
+    rollout: Option<PathBuf>,
     home: PathBuf,
     cwd: PathBuf,
     name: Option<String>,
@@ -193,6 +181,10 @@ async fn thread_directory(socket: &Path, thread_id: ThreadId) -> anyhow::Result<
         "The session has no local working directory."
     );
     Ok(Target {
+        rollout: thread["path"]
+            .as_str()
+            .filter(|_| thread["ephemeral"].as_bool() != Some(true))
+            .map(PathBuf::from),
         home,
         cwd,
         name: thread["name"].as_str().map(str::to_owned),
@@ -303,9 +295,8 @@ impl Tmux {
         thread: ThreadId,
         exe: &Path,
         socket: &Path,
-        home: &Path,
-        cwd: &Path,
-        name: Option<&str>,
+        target: &Target,
+        service_cwd: &Path,
     ) -> anyhow::Result<Opened> {
         ensure!(valid_id(session, b'$'), "Invalid tmux session ID.");
         let fingerprint = codex_tui::tmux_pane::daemon_fingerprint(socket)?;
@@ -347,7 +338,7 @@ impl Tmux {
             }
         }
         #[cfg(target_os = "linux")]
-        if let Some(name) = name
+        if let Some(name) = target.name.as_deref()
             && let Some((window, pane)) =
                 legacy::find(self, &panes, session, name, thread, exe, socket).await
         {
@@ -358,8 +349,22 @@ impl Tmux {
                 pane_id: pane.to_owned(),
             });
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = name;
+        let rollout = target
+            .rollout
+            .as_deref()
+            .context("This session has no saved conversation to resume in another window.")?;
+        ensure!(
+            codex_rollout::existing_rollout_path(rollout)
+                .await
+                .is_some(),
+            "This session has no saved conversation yet. Send its first message before opening another window."
+        );
+        let cwd = if target.cwd.is_dir() {
+            target.cwd.as_path()
+        } else {
+            service_cwd
+        };
+        let home = &target.home;
         let env = format!(
             "CODEX_HOME={}",
             home.to_str().context("Invalid Codex home")?
