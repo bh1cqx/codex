@@ -1,5 +1,8 @@
 // The managed Unix-socket WebSocket accepts 16 MiB per unfragmented request.
 export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
+// Browser-only ordering stays out of tool payloads displayed as JSON.
+export const activityOrder = Symbol("activity order");
+export const reasoningPreview = Symbol("latest reasoning part");
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
@@ -98,9 +101,8 @@ function replaceById(items, item) {
 function mergeTurn(old, next) {
   const items = new Map((old?.items ?? []).map((item) => [item.id, item]));
   for (const item of next.items ?? []) {
-    const activityOrder =
-      item.activityOrder ?? items.get(item.id)?.activityOrder;
-    items.set(item.id, activityOrder ? { ...item, activityOrder } : item);
+    const order = item[activityOrder] ?? items.get(item.id)?.[activityOrder];
+    items.set(item.id, order ? { ...item, [activityOrder]: order } : item);
   }
   return { ...old, ...next, items: [...items.values()] };
 }
@@ -139,7 +141,13 @@ function updateItem(method, params, item) {
       const index = isContent ? params.contentIndex : params.summaryIndex;
       const parts = [...(item?.[key] ?? [])];
       parts[index] = (parts[index] ?? "") + params.delta;
-      return { ...item, id: params.itemId, type: "reasoning", [key]: parts };
+      return {
+        ...item,
+        id: params.itemId,
+        type: "reasoning",
+        [key]: parts,
+        [reasoningPreview]: parts[index],
+      };
     }
     default:
       return null;
@@ -170,7 +178,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   let socket, poll, retry;
   let running = false;
   let serial = 0;
-  let activityOrder = 0;
+  let nextActivityOrder = 0;
   const pending = new Map();
   let visible = THREAD_PAGE;
   let listing;
@@ -1042,7 +1050,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       const change =
         method === "turn/plan/updated"
           ? { plan: { steps: p.plan, explanation: p.explanation } }
-          : { diff: p.diff, diffActivityOrder: ++activityOrder };
+          : { diff: p.diff, [activityOrder]: ++nextActivityOrder };
       state.turns = replaceById(state.turns, { ...turn, ...change });
     } else if (
       method.startsWith("item/") &&
@@ -1061,7 +1069,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       );
       if (!item) return;
       // Parallel tools can finish or stream output after a later row has appeared.
-      item.activityOrder = ++activityOrder;
+      item[activityOrder] = ++nextActivityOrder;
       state.turns = replaceById(state.turns, {
         ...turn,
         items: replaceById(turn.items, item),

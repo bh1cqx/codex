@@ -1,4 +1,9 @@
-import { createAgentClient, MAX_WEB_FRAME_BYTES } from "./daemon.js";
+import {
+  activityOrder,
+  createAgentClient,
+  MAX_WEB_FRAME_BYTES,
+  reasoningPreview,
+} from "./daemon.js";
 import { isLocalDiffTarget, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
 import { installNavigator, installRowMenu } from "./navigation.js";
@@ -464,6 +469,7 @@ function reconcile(container, entries) {
     update?.(record.node);
     if (restoreFocus) {
       const focus =
+        (!update || record.node.open) &&
         record.node.contains(restoreFocus) &&
         restoreFocus.getClientRects().length
           ? restoreFocus
@@ -1394,8 +1400,8 @@ function lastActivityLine(text = "") {
 }
 
 function newerActivity(previous, candidate) {
-  const seq = candidate.activityOrder ?? 0,
-    prior = previous.activityOrder ?? 0;
+  const seq = candidate[activityOrder] ?? 0,
+    prior = previous[activityOrder] ?? 0;
   if (seq !== prior) return seq > prior;
   const at = candidate.completedAtMs ?? candidate.startedAtMs;
   const before = previous.completedAtMs ?? previous.startedAtMs;
@@ -1407,6 +1413,7 @@ function activityPreview(item) {
   let output;
   if (item.type === "reasoning") {
     const text =
+      item[reasoningPreview] ||
       item.summary?.findLast((part) => part?.trim()) ||
       item.content?.findLast((part) => part?.trim());
     title = lastActivityLine(text).replace(/^#+\s*|\*\*|__|`/g, "");
@@ -1547,7 +1554,7 @@ function renderHistory(changedThread) {
         activity: {
           type: "turnDiff",
           diff: turn.diff,
-          activityOrder: turn.diffActivityOrder,
+          [activityOrder]: turn[activityOrder],
         },
         build: () =>
           disclosure(
