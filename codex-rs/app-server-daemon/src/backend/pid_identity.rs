@@ -28,6 +28,16 @@ pub(super) enum ProcessIdentity {
     },
 }
 
+/// Identifies a live process instance for the lifetime of this boot.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub async fn process_instance_id(pid: u32) -> Option<u64> {
+    match read_process_details(pid).await.ok()? {
+        (false, ProcessIdentity::Linux { start_ticks, .. }) => Some(start_ticks),
+        (false, ProcessIdentity::MacOsUnique { unique_id, .. }) => Some(unique_id),
+        _ => None,
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl ProcessIdentity {
     pub(super) async fn matches_process(&self, pid: u32) -> Result<(bool, bool)> {
