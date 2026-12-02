@@ -314,11 +314,16 @@ export function installSessionSwipes(list, { run, actionsFor, icon }) {
   list.addEventListener("lostpointercapture", (event) => {
     if (event.target === list && event.pointerId === drag?.pointer) cancel();
   });
-  list.addEventListener("focusin", (event) => {
-    if (shown?.entry.isConnected)
-      shown.focusedAction = shown.tray.contains(event.target)
-        ? event.target.dataset.swipeAction
-        : null;
+  document.addEventListener("focusin", (event) => {
+    // A replacement row receives focus before the observer restores its tray.
+    if (!shown?.entry.isConnected) return;
+    if (!shown.entry.contains(event.target) && !drag && !tap) {
+      clear();
+      return;
+    }
+    shown.focusedAction = shown.tray.contains(event.target)
+      ? event.target.dataset.swipeAction
+      : null;
   });
   document.addEventListener(
     "click",
@@ -347,6 +352,10 @@ export function installSessionSwipes(list, { run, actionsFor, icon }) {
     }
   });
   window.addEventListener("blur", cancel);
+  window.addEventListener("pagehide", cancel);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) cancel();
+  });
   window.addEventListener("resize", cancel);
   new MutationObserver(() => {
     if (!shown) return;
