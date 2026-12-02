@@ -396,6 +396,119 @@ export function installSelectionCopy({ getFormat, feedback }) {
   return dismiss;
 }
 
+function installMenuKeys(menu, dismiss) {
+  menu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") event.preventDefault();
+      dismiss(true);
+      return;
+    }
+    const items = [
+      ...menu.querySelectorAll(
+        '[role="menuitem"]:not([hidden]):not(:disabled)',
+      ),
+    ];
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement);
+    let next;
+    switch (event.key) {
+      case "ArrowDown":
+        next = (i + 1) % items.length;
+        break;
+      case "ArrowUp":
+        next = (i + items.length - 1) % items.length;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = items.length - 1;
+        break;
+      default:
+        if (
+          event.ctrlKey ||
+          event.altKey ||
+          event.metaKey ||
+          event.key.length !== 1
+        )
+          return;
+        next = items.findIndex((item) =>
+          item.textContent
+            .trimStart()
+            .toLowerCase()
+            .startsWith(event.key.toLowerCase()),
+        );
+        if (next < 0) return;
+    }
+    event.preventDefault();
+    items[next].focus();
+  });
+}
+
+export function installHeaderActions({ getThread, sessionWindow, run }) {
+  const trigger = byId("thread-actions");
+  const menu = byId("thread-actions-menu");
+  const items = [...menu.querySelectorAll("[data-action]")];
+  const pin = menu.querySelector('[data-action="pin"]');
+  for (const item of items)
+    item.hidden = sessionWindow && item.dataset.action !== "rename";
+  let openedFor;
+  function dismiss(restoreFocus = false) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    openedFor = null;
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus();
+  }
+  function sync() {
+    const thread = getThread();
+    trigger.disabled = !thread;
+    if (openedFor && openedFor !== thread?.id) dismiss();
+    const label = thread?.isPinned ? "Unpin" : "Pin";
+    if (pin.textContent !== label) pin.textContent = label;
+  }
+  function open(last = false) {
+    sync();
+    if (trigger.disabled) return;
+    openedFor = getThread().id;
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    const choices = items.filter((item) => !item.hidden);
+    choices.at(last ? -1 : 0).focus();
+  }
+  trigger.onclick = () => (menu.hidden ? open() : dismiss(true));
+  trigger.onkeydown = (event) => {
+    if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    event.preventDefault();
+    open(event.key === "ArrowUp");
+  };
+  menu.onclick = (event) => {
+    const item = event.target.closest("[data-action]");
+    const thread = getThread();
+    if (
+      menu.hidden ||
+      !item ||
+      item.hidden ||
+      !thread ||
+      thread.id !== openedFor
+    )
+      return;
+    dismiss(true);
+    run(item, thread);
+  };
+  installMenuKeys(menu, dismiss);
+  for (const name of ["pointerdown", "focusin"])
+    document.addEventListener(
+      name,
+      (event) => {
+        if (!trigger.parentElement.contains(event.target)) dismiss();
+      },
+      true,
+    );
+  window.addEventListener("blur", () => dismiss());
+  return sync;
+}
+
 export function installRowMenu(
   list,
   { actionsFor, run, icon, connected, listTmux, openTmux },
@@ -569,46 +682,7 @@ export function installRowMenu(
     event.preventDefault();
     show(entry, event.target);
   });
-  menu.addEventListener("keydown", (event) => {
-    const keys = [...menu.querySelectorAll('[role="menuitem"]')];
-    const i = keys.indexOf(document.activeElement);
-    let next;
-    switch (event.key) {
-      case "Escape":
-        event.preventDefault();
-        dismiss(true);
-        return;
-      case "Tab":
-        dismiss(true);
-        return;
-      case "ArrowDown":
-        next = (i + 1) % keys.length;
-        break;
-      case "ArrowUp":
-        next = (i + keys.length - 1) % keys.length;
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = keys.length - 1;
-        break;
-      default:
-        if (
-          event.ctrlKey ||
-          event.altKey ||
-          event.metaKey ||
-          event.key.length !== 1
-        )
-          return;
-        next = keys.findIndex((item) =>
-          item.textContent.toLowerCase().startsWith(event.key.toLowerCase()),
-        );
-        if (next < 0) return;
-    }
-    event.preventDefault();
-    keys[next].focus();
-  });
+  installMenuKeys(menu, dismiss);
   document.addEventListener(
     "pointerdown",
     (event) => {
