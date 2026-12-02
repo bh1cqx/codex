@@ -71,6 +71,8 @@ Run `ccx agents --web` and open the private URL printed in the terminal. From a 
 
 Select a session to see its history, follow the live reply, or send a message. A TUI attached to the same daemon and thread sees the same submitted conversation. New sessions start in the directory where you launched the web server unless you choose another. Pin a row to keep it at the top across all groupings. Press Ctrl+K or ⌘K to switch sessions. In the composer, type `/` for commands or `$` for skills. While a turn is running, **Steer** sends input to that turn and **Queue** saves a follow-up in the daemon.
 
+Right-click a session row, press Shift+F10 on a focused row, or use its **•••** button for quick actions. On touchscreens, a short swipe reveals buttons. Swipe right to copy the session ID, or farther to pin or unpin. Swipe left to rename, or farther to open the archive confirmation. The row shows what releasing will do. Drag back toward the starting point to cancel.
+
 On Linux, idle sessions show their next scheduled wake in the browser’s local time. The server reads the next activation from systemd user timers. It recognizes services that run `ccx queue --thread UUID --resume` or `ccx exec resume UUID`, including the `codex` equivalents. A service that wraps the command can identify its target with `Environment=CODEX_WAKE_THREAD_ID=UUID`. Use `Environment=CODEX_CHECK_THREAD_ID=UUID` for a timer that checks a condition before deciding whether to wake the session. Those timers show **Checks at**.
 
 Keep the private URL to yourself. It grants access to your sessions until the web server exits.

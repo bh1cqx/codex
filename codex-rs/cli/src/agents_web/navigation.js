@@ -10,13 +10,10 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
   function dismiss(restore = false) {
     if (!id) return;
     const row = currentRow();
-    const trigger =
-      opener === "more"
-        ? entryFor(row || list)?.querySelector(".row-more")
-        : row;
-    entryFor(row || list)
-      ?.querySelector(".row-more")
-      ?.setAttribute("aria-expanded", "false");
+    const more = row?.closest(".session-entry")?.querySelector(".row-more");
+    const trigger = opener === "more" ? more : row;
+    more?.setAttribute("aria-expanded", "false");
+    row?.setAttribute("aria-expanded", "false");
     id = null;
     menu.hidden = true;
     if (restore) (trigger || byId("query")).focus({ preventScroll: true });
@@ -31,6 +28,7 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
     }
     const more = entryFor(row).querySelector(".row-more");
     more.setAttribute("aria-expanded", "true");
+    row.setAttribute("aria-expanded", "true");
     menu.setAttribute("aria-label", more.getAttribute("aria-label"));
     const labels = items.map((item) => item.label).join("\n");
     if (choices === labels) return;
@@ -68,7 +66,9 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
     menu.hidden = false;
     sync();
     if (menu.hidden) return;
-    const box = (opener === "more" ? anchor : row).getBoundingClientRect();
+    const box = (
+      opener === "more" ? anchor.closest(".row-more") : row
+    ).getBoundingClientRect();
     const clamp = (point, limit) => Math.max(4, Math.min(point, limit - 4));
     menu.style.left = `${clamp(x ?? box.left, document.documentElement.clientWidth - menu.offsetWidth)}px`;
     menu.style.top = `${clamp(y ?? box.bottom, document.documentElement.clientHeight - menu.offsetHeight)}px`;
@@ -123,7 +123,17 @@ export function installRowMenu(list, { actionsFor, run, icon }) {
         next = keys.length - 1;
         break;
       default:
-        return;
+        if (
+          event.ctrlKey ||
+          event.altKey ||
+          event.metaKey ||
+          event.key.length !== 1
+        )
+          return;
+        next = keys.findIndex((item) =>
+          item.textContent.toLowerCase().startsWith(event.key.toLowerCase()),
+        );
+        if (next < 0) return;
     }
     event.preventDefault();
     keys[next].focus();

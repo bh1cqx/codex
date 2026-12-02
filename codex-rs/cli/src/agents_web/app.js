@@ -1,5 +1,6 @@
 import { createAgentClient, MAX_WEB_FRAME_BYTES } from "./daemon.js";
 import { installNavigator, installRowMenu } from "./navigation.js";
+import { installSessionSwipes } from "./row-actions.js";
 
 const $ = (id) => document.getElementById(id);
 function el(tag, cls, text) {
@@ -252,11 +253,9 @@ async function runRowAction(id, key) {
     showError(error);
   }
 }
-const rowMenu = installRowMenu($("session-list"), {
-  actionsFor,
-  run: runRowAction,
-  icon,
-});
+const listActions = { actionsFor, run: runRowAction, icon };
+const rowMenu = installRowMenu($("session-list"), listActions);
+installSessionSwipes($("session-list"), listActions);
 const recallPrompt = installNavigator({
   client,
   openThread,
@@ -351,6 +350,7 @@ function sessionRow(thread, elapsed) {
   row.dataset.threadId = thread.id;
   row.setAttribute("aria-haspopup", "menu");
   row.setAttribute("aria-controls", "row-menu");
+  row.setAttribute("aria-expanded", "false");
   if (thread.id === state.selectedId) row.setAttribute("aria-current", "true");
   const identity = el("span", "identity");
   const labels = el("span", "row-labels");
