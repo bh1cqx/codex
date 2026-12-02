@@ -92,6 +92,15 @@ fn agents_reject_inputs_that_cannot_be_applied() -> Result<()> {
             "does not accept an initial prompt or images",
         ),
         (
+            ["--no-daemon", "agents", "--web"].as_slice(),
+            "requires the shared daemon",
+        ),
+        (
+            ["agents", "--web", "--remote", "ws://127.0.0.1:4512"].as_slice(),
+            "requires a local daemon socket",
+        ),
+        (["agents", "--port", "8765"].as_slice(), "--web"),
+        (
             ["--oss", "agents", "--remote", "ws://127.0.0.1:4512"].as_slice(),
             "cannot apply local provider or additional-directory overrides",
         ),

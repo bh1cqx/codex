@@ -1,0 +1,548 @@
+import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
+import test from "node:test";
+import { createAgentClient } from "../../src/agents_web/daemon.js";
+
+const row = (id, updatedAt = 1, extra = {}) => ({
+  id,
+  updatedAt,
+  status: { type: "idle" },
+  historyMode: "paginated",
+  ...extra,
+});
+const page = (data = [], nextCursor = null) => ({ data, nextCursor });
+const turn = (id, items = [], status = "completed") => ({ id, items, status });
+const assistant = (id, text) => ({ type: "agentMessage", id, text });
+const user = (id, text) => ({
+  type: "userMessage",
+  id,
+  content: [{ type: "text", text }],
+});
+
+class Peer extends EventTarget {
+  readyState = 0;
+  messages = [];
+  constructor(handler) {
+    super();
+    this.handler = handler;
+  }
+  open() {
+    this.readyState = 1;
+    this.dispatchEvent(new Event("open"));
+  }
+  close() {
+    this.readyState = 3;
+    this.dispatchEvent(new Event("close"));
+  }
+  receive(value) {
+    this.dispatchEvent(
+      new MessageEvent("message", { data: JSON.stringify(value) }),
+    );
+  }
+  notify(method, params) {
+    this.receive({ method, params });
+  }
+  respond(request, result) {
+    this.receive({ id: request.id, result });
+  }
+  send(data) {
+    const message = JSON.parse(data);
+    this.messages.push(message);
+    if (this.handler(this, message) === true) return;
+    if (message.method === "initialize") this.respond(message, {});
+    if (
+      message.method === "thread/list" ||
+      message.method === "thread/loaded/list" ||
+      message.method === "thread/turns/list" ||
+      message.method === "thread/items/list"
+    )
+      this.respond(message, page());
+    if (message.method === "thread/unsubscribe") this.respond(message, {});
+  }
+}
+
+async function until(check) {
+  for (let n = 0; n < 100; n++) {
+    if (check()) return;
+    await setImmediate();
+  }
+  assert.fail("Expected daemon interaction did not occur");
+}
+
+async function fixture(t, handler = () => {}, options = {}) {
+  const peers = [];
+  const client = createAgentClient({
+    ...options,
+    connect() {
+      const peer = new Peer(handler);
+      peers.push(peer);
+      queueMicrotask(() => peer.open());
+      return peer;
+    },
+    onChange() {},
+  });
+  t.after(() => client.close());
+  client.start();
+  await until(() => client.state.connection === "connected");
+  return { client, peer: peers[0], peers };
+}
+
+test("lists recent sessions, loaded children, current last interactions, and older results", async (t) => {
+  const queries = [];
+  const previewCalls = [];
+  const { client } = await fixture(t, (peer, q) => {
+    if (q.method === "thread/list") {
+      queries.push(q.params);
+      const interactive = q.params.sourceKinds.length === 0;
+      const more = q.params.limit > 25;
+      const filler = Array.from({ length: 24 }, (_, n) => row(`old-${n}`, -n));
+      peer.respond(
+        q,
+        interactive
+          ? page(
+              [
+                row("interactive", 3, { preview: "opening" }),
+                ...filler,
+                ...(more ? [row("older", -30)] : []),
+              ],
+              more ? null : "next",
+            )
+          : page([row("exec", 4)]),
+      );
+    } else if (q.method === "thread/loaded/list")
+      peer.respond(q, page(["child", "exec"]));
+    else if (q.method === "thread/read")
+      peer.respond(q, { thread: row("child", 2, { parentThreadId: "exec" }) });
+    else if (q.method === "thread/turns/list") {
+      previewCalls.push(q.params.threadId);
+      peer.respond(q, page([turn("t")]));
+    } else if (q.method === "thread/items/list") {
+      peer.respond(
+        q,
+        page([
+          { item: assistant("a", "recent reply") },
+          { item: user("u", "recent prompt") },
+        ]),
+      );
+    } else return;
+    return true;
+  });
+  await until(
+    () =>
+      client.state.threads.every((thread) => thread.lastMessage) &&
+      client.state.threads.length === 26,
+  );
+  assert.deepEqual(
+    client.state.threads.slice(0, 3).map((thread) => thread.id),
+    ["exec", "interactive", "child"],
+  );
+  assert.equal(client.state.threads[1].latestPrompt, "recent prompt");
+  assert.ok(client.state.hasMoreThreads);
+  assert.ok(
+    queries.every(
+      (p) =>
+        p.currentAccountOnly && p.useStateDbOnly && p.sortKey === "recency_at",
+    ),
+  );
+  await client.loadMoreThreads();
+  assert.equal(client.state.threads.at(-1).id, "older");
+  assert.equal(client.state.hasMoreThreads, false);
+  await client.refresh();
+  assert.equal(previewCalls.filter((id) => id === "interactive").length, 1);
+});
+
+test("joins an in-progress snapshot, merges live text once, and steers the displayed turn", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      assert.equal(q.params.initialTurnsPage.itemsView, "full");
+      p.respond(q, {
+        thread: row("one"),
+        initialTurnsPage: page(
+          [turn("live", [assistant("a", "Hel")], "inProgress")],
+          "older",
+        ),
+      });
+      p.notify("item/agentMessage/delta", {
+        threadId: "one",
+        turnId: "live",
+        itemId: "a",
+        delta: "lo",
+      });
+    } else if (
+      q.method === "thread/turns/list" &&
+      q.params.cursor === "older"
+    ) {
+      p.respond(
+        q,
+        page([turn("live", [assistant("a", "stale")]), turn("before")]),
+      );
+    } else if (
+      q.method === "turn/start" ||
+      q.method === "turn/steer" ||
+      q.method === "turn/interrupt"
+    )
+      p.respond(q, {});
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  assert.equal(client.state.turns[0].items[0].text, "Hello");
+  await client.loadOlderTurns();
+  assert.deepEqual(
+    client.state.turns.map((value) => value.id),
+    ["before", "live"],
+  );
+  assert.equal(client.state.turns[1].items[0].text, "Hello");
+  await client.send("steer");
+  assert.equal(peer.messages.at(-1).params.expectedTurnId, "live");
+  assert.equal(peer.messages.at(-1).params.input[0].text, "steer");
+  await client.interrupt();
+  assert.deepEqual(peer.messages.at(-1).params, {
+    threadId: "one",
+    turnId: "live",
+  });
+  peer.notify("item/completed", {
+    threadId: "one",
+    turnId: "live",
+    item: assistant("a", "Hello"),
+  });
+  peer.notify("turn/completed", { threadId: "one", turn: turn("live") });
+  assert.equal(client.state.turns[1].items.length, 1);
+  assert.equal(client.state.activeTurnId, null);
+  await client.send("next turn");
+  assert.equal(peer.messages.at(-1).method, "turn/start");
+  peer.notify("item/completed", {
+    threadId: "one",
+    turnId: "next",
+    item: user("b", "from the TUI"),
+  });
+  assert.equal(
+    client.state.turns.at(-1).items[0].content[0].text,
+    "from the TUI",
+  );
+});
+
+test("forwards once-only approvals and clears a question answered from another client", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, { thread: row("one"), initialTurnsPage: page() });
+      return true;
+    }
+  });
+  await client.openThread("one");
+  peer.receive({
+    id: 21,
+    method: "item/commandExecution/requestApproval",
+    params: { threadId: "one", command: "pwd" },
+  });
+  assert.equal(client.state.requests[0].params.command, "pwd");
+  await client.answer(21, { decision: "accept" });
+  assert.deepEqual(peer.messages.at(-1), {
+    id: 21,
+    result: { decision: "accept" },
+  });
+  peer.receive({
+    id: 22,
+    method: "item/tool/requestUserInput",
+    params: { threadId: "one", questions: [] },
+  });
+  peer.notify("serverRequest/resolved", { threadId: "one", requestId: 22 });
+  assert.deepEqual(client.state.requests, []);
+  await assert.rejects(client.answer(22, {}));
+});
+
+test("a slow previous resume releases its subscription without replacing the new selection", async (t) => {
+  let first;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      if (q.params.threadId === "one") first = q;
+      else
+        p.respond(q, {
+          thread: row("two"),
+          initialTurnsPage: page([turn("t2")]),
+        });
+      return true;
+    }
+  });
+  const a = client.openThread("one");
+  await until(() => first);
+  const b = client.openThread("two");
+  peer.respond(first, {
+    thread: row("one"),
+    initialTurnsPage: page([turn("stale")]),
+  });
+  await Promise.all([a, b]);
+  assert.equal(client.state.thread.id, "two");
+  assert.deepEqual(
+    client.state.turns.map((value) => value.id),
+    ["t2"],
+  );
+  assert.ok(
+    peer.messages.some(
+      (q) => q.method === "thread/unsubscribe" && q.params.threadId === "one",
+    ),
+  );
+});
+
+test("reconnect resumes the selection and never resends an unacknowledged prompt", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let joins = 0;
+  const { client, peer, peers } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, {
+        thread: row("one"),
+        initialTurnsPage: page([turn(`visit${++joins}`)]),
+      });
+      return true;
+    }
+  });
+  await client.openThread("one");
+  const write = client.send("only once");
+  const rejected = assert.rejects(write, /confirmed/);
+  peer.close();
+  await rejected;
+  t.mock.timers.tick(2000);
+  await until(() => client.state.turns[0]?.id === "visit2");
+  assert.equal(peers.length, 2);
+  assert.equal(
+    peers.flatMap((p) => p.messages.filter((q) => q.method === "turn/start"))
+      .length,
+    1,
+  );
+  const beforePoll = peers[1].messages.length;
+  t.mock.timers.tick(4000);
+  await until(() =>
+    peers[1].messages.slice(beforePoll).some((q) => q.method === "thread/list"),
+  );
+});
+
+test("a session owned by a separate daemon opens read-only with saved history", async (t) => {
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.receive({ id: q.id, error: { message: "writer lease held" } });
+    else if (q.method === "thread/read") p.respond(q, { thread: row("busy") });
+    else if (q.method === "thread/turns/list")
+      p.respond(q, page([turn("saved")]));
+    else return;
+    return true;
+  });
+  await client.openThread("busy");
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  assert.equal(client.state.turns[0].id, "saved");
+  await assert.rejects(client.send("test"), /read-only/);
+});
+
+test("creates a writable empty session, renames it, and archives the same thread", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/start") p.respond(q, { thread: row("new") });
+    else if (
+      ["turn/start", "thread/name/set", "thread/archive"].includes(q.method)
+    )
+      p.respond(q, {});
+    else return;
+    return true;
+  });
+  assert.equal(await client.createSession("/study"), "new");
+  assert.equal(client.state.thread.id, "new");
+  assert.deepEqual(
+    peer.messages.find((q) => q.method === "thread/start").params,
+    { cwd: "/study" },
+  );
+  assert.ok(!peer.messages.some((q) => q.method === "thread/resume"));
+  await client.send("first prompt");
+  await client.renameSession("Test run");
+  assert.equal(client.state.thread.name, "Test run");
+  await client.archiveSession();
+  assert.equal(client.state.selectedId, null);
+  assert.ok(
+    peer.messages.some(
+      (q) => q.method === "thread/archive" && q.params.threadId === "new",
+    ),
+  );
+});
+
+test("lists pinned sessions outside the recent page and follows pin changes in another client", async (t) => {
+  const pinnedSectionId = "section-id";
+  const old = row("pinned", 1, { section: { id: pinnedSectionId } });
+  let pinned = true;
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "thread/list") {
+        if (q.params.sectionId) {
+          assert.equal(q.params.sortKey, "section_position");
+          p.respond(
+            q,
+            page(pinned && !q.params.sourceKinds.length ? [old] : []),
+          );
+        } else
+          p.respond(
+            q,
+            page(q.params.sourceKinds.length ? [] : [row("recent", 100)]),
+          );
+      } else if (q.method === "thread/resume")
+        p.respond(q, { thread: old, initialTurnsPage: page() });
+      else if (q.method === "thread/section/move") {
+        pinned = Boolean(q.params.sectionId);
+        p.respond(q, {});
+      } else return;
+      return true;
+    },
+    { pinnedSectionId },
+  );
+  await until(() => client.state.threads.length === 2);
+  assert.deepEqual(
+    client.state.threads.map((t) => t.id),
+    ["pinned", "recent"],
+  );
+  await client.openThread("pinned");
+  assert.ok(client.state.thread.isPinned);
+  pinned = false;
+  peer.notify("thread/section/changed", {
+    threadId: "pinned",
+    sectionId: null,
+  });
+  assert.equal(client.state.thread.isPinned, false);
+  assert.equal(client.state.threads.at(-1).isPinned, false);
+  await client.setPinned(true);
+  assert.ok(client.state.thread.isPinned);
+  assert.deepEqual(
+    peer.messages.find((q) => q.method === "thread/section/move").params,
+    { threadId: "pinned", sectionId: pinnedSectionId },
+  );
+  await client.refresh();
+  assert.equal(client.state.threads[0].id, "pinned");
+});
+
+test("follows all loaded cursors and backs off when a legacy preview has no readable history", async (t) => {
+  let previews = 0;
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/loaded/list")
+      p.respond(q, q.params.cursor ? page(["last"]) : page(["first"], "next"));
+    else if (q.method === "thread/read")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, { historyMode: "legacy" }),
+      });
+    else if (q.method === "thread/turns/list") {
+      previews++;
+      p.receive({ id: q.id, error: { message: "No stored history" } });
+    } else return;
+    return true;
+  });
+  await until(() => previews === 2);
+  await client.refresh();
+  assert.deepEqual(client.state.threads.map((row) => row.id).sort(), [
+    "first",
+    "last",
+  ]);
+  assert.equal(previews, 2);
+});
+
+test("polling expanded history reuses stable older pages and reconciles an archived row", async (t) => {
+  const rows = Array.from({ length: 152 }, (_, index) =>
+    row(`row-${index}`, 152 - index),
+  );
+  let olderReads = 0;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list") return;
+    if (q.params.sourceKinds.length) {
+      p.respond(q, page());
+      return true;
+    }
+    const start = Number(q.params.cursor ?? 0);
+    if (start) olderReads++;
+    const batch = rows.slice(start, start + q.params.limit),
+      end = start + batch.length;
+    p.respond(q, page(batch, end < rows.length ? String(end) : null));
+    return true;
+  });
+  await until(() => client.state.threads.length === 25);
+  for (let n = 0; n < 4; n++) await client.loadMoreThreads();
+  assert.equal(client.state.threads.length, 125);
+  const initial = olderReads;
+  await client.refresh(true);
+  assert.equal(olderReads, initial);
+  const [archived] = rows.splice(110, 1);
+  peer.notify("thread/archived", { threadId: archived.id });
+  await client.refresh(true);
+  assert.equal(olderReads, initial + 1);
+  assert.ok(!client.state.threads.some((row) => row.id === archived.id));
+});
+
+test("latest exchange follows descending items past the summary and refreshes after a TUI steer in the same second", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100000 });
+  const thread = row("one", 100);
+  let revision = 1;
+  const reads = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list")
+      p.respond(q, page(q.params.sourceKinds.length ? [] : [thread]));
+    else if (q.method === "thread/turns/list") {
+      // The daemon summary retains the initial prompt after additional user messages steer the same turn.
+      p.respond(
+        q,
+        page([
+          turn(
+            "same-turn",
+            q.params.itemsView === "summary"
+              ? [user("initial", "Browser handoff"), assistant("reply", "Done")]
+              : [],
+          ),
+        ]),
+      );
+    } else if (q.method === "thread/items/list") {
+      reads.push(q.params);
+      assert.equal(q.params.turnId, "same-turn");
+      assert.equal(q.params.sortDirection, "desc");
+      assert.deepEqual(q.params.deferOutput, {
+        commandExecution: true,
+        mcpToolCall: true,
+      });
+      if (q.params.cursor === "unused")
+        assert.fail("Scanned past both latest messages");
+      if (!q.params.cursor)
+        p.respond(
+          q,
+          page(
+            [
+              { item: assistant(`reply${revision}`, `Reply ${revision}`) },
+              { item: { type: "commandExecution", id: "tool" } },
+            ],
+            "older",
+          ),
+        );
+      else
+        p.respond(
+          q,
+          page(
+            [
+              {
+                item: user(`steer${revision}`, `Terminal handoff ${revision}`),
+              },
+              { item: user("initial", "Browser handoff") },
+            ],
+            "unused",
+          ),
+        );
+    } else return;
+    return true;
+  });
+  await until(
+    () => client.state.threads[0]?.latestPrompt === "Terminal handoff 1",
+  );
+  assert.equal(client.state.selectedId, null);
+  assert.equal(reads.length, 2);
+  revision = 2;
+  peer.notify("turn/completed", { threadId: "one", turn: turn("same-turn") });
+  await client.refresh();
+  await until(
+    () => client.state.threads[0]?.latestPrompt === "Terminal handoff 2",
+  );
+  assert.equal(client.state.threads[0].lastMessage, "Reply 2");
+  revision = 3;
+  t.mock.timers.tick(12000);
+  await client.refresh();
+  await until(
+    () => client.state.threads[0]?.latestPrompt === "Terminal handoff 3",
+  );
+});

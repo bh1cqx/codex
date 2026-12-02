@@ -1,0 +1,928 @@
+const SOURCES = [[], ["exec", "appServer", "subAgent"]];
+const THREAD_PAGE = 25;
+const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
+const QUESTIONS = new Set([
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+  "item/permissions/requestApproval",
+  "item/tool/requestUserInput",
+]);
+
+function recency(thread) {
+  return thread.recencyAt ?? thread.updatedAt;
+}
+
+function byRecency(left, right) {
+  return recency(right) - recency(left) || right.id.localeCompare(left.id);
+}
+
+function visibleThread(thread) {
+  return !thread.ephemeral && !thread.attachedToThreadId;
+}
+
+function version(thread) {
+  return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}`;
+}
+
+function userPreview(item) {
+  return item.content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join(" ")
+    .slice(0, 240);
+}
+
+function replaceById(items, item) {
+  const index = items.findIndex((old) => old.id === item.id);
+  return index === -1 ? [...items, item] : items.with(index, item);
+}
+
+// A turn notification can omit its items even after the server has streamed them.
+function mergeTurn(old, next) {
+  const items = new Map((old?.items ?? []).map((item) => [item.id, item]));
+  for (const item of next.items ?? []) items.set(item.id, item);
+  return { ...old, ...next, items: [...items.values()] };
+}
+
+function updateItem(method, params, item) {
+  switch (method) {
+    case "item/started":
+    case "item/completed":
+      return params.item;
+    case "item/agentMessage/delta":
+    case "item/plan/delta":
+      return {
+        ...item,
+        id: params.itemId,
+        type: method === "item/plan/delta" ? "plan" : "agentMessage",
+        text: (item?.text ?? "") + params.delta,
+      };
+    case "item/commandExecution/outputDelta":
+      return {
+        ...item,
+        id: params.itemId,
+        type: "commandExecution",
+        aggregatedOutput: (item?.aggregatedOutput ?? "") + params.delta,
+      };
+    case "item/fileChange/patchUpdated":
+      return {
+        ...item,
+        id: params.itemId,
+        type: "fileChange",
+        changes: params.changes,
+      };
+    case "item/reasoning/textDelta":
+    case "item/reasoning/summaryTextDelta": {
+      const isContent = method === "item/reasoning/textDelta";
+      const key = isContent ? "content" : "summary";
+      const index = isContent ? params.contentIndex : params.summaryIndex;
+      const parts = [...(item?.[key] ?? [])];
+      parts[index] = (parts[index] ?? "") + params.delta;
+      return { ...item, id: params.itemId, type: "reasoning", [key]: parts };
+    }
+    default:
+      return null;
+  }
+}
+
+export function createAgentClient({ connect, onChange, pinnedSectionId }) {
+  const state = {
+    connection: "disconnected",
+    threads: [],
+    hasMoreThreads: false,
+    selectedId: null,
+    thread: null,
+    turns: [],
+    loadingThread: false,
+    hasOlderTurns: false,
+    activeTurnId: null,
+    requests: [],
+    error: null,
+  };
+  const changed = () => onChange(state);
+  let socket, poll, retry;
+  let running = false;
+  let serial = 0;
+  const pending = new Map();
+  let visible = THREAD_PAGE;
+  let listing;
+  let pinOrder = [];
+  const storedPages = new Map();
+  let historyChanged = false;
+  let selection = 0;
+  let subscription = null;
+  let switches = Promise.resolve();
+  let olderCursor, olderRequest;
+  let details = new Map();
+  let previewQueue = [];
+  const previewJobs = new Map();
+
+  function request(method, params, applyResult) {
+    return new Promise((resolve, reject) => {
+      if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
+      const id = `web-${++serial}`;
+      pending.set(id, { resolve, reject, applyResult });
+      try {
+        socket.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        pending.delete(id);
+        reject(error);
+      }
+    });
+  }
+
+  function report(error) {
+    state.error = error.message;
+    changed();
+  }
+
+  function updateRow(id, fields) {
+    state.threads = state.threads.map((row) =>
+      row.id === id ? { ...row, ...fields } : row,
+    );
+  }
+
+  function needsPreview(row) {
+    const saved = details.get(row.id);
+    return (
+      saved?.version !== version(row) ||
+      Date.now() >= (saved.retryAfter ?? Infinity)
+    );
+  }
+
+  function orderRows(rows) {
+    const ranks = new Map(pinOrder.map((id, index) => [id, index]));
+    return rows.sort(
+      (left, right) =>
+        Number(right.isPinned) - Number(left.isPinned) ||
+        (ranks.get(left.id) ?? Infinity) - (ranks.get(right.id) ?? Infinity) ||
+        byRecency(left, right),
+    );
+  }
+
+  async function latestExchange(row, current) {
+    const legacy = row.historyMode === "legacy";
+    // Legacy rollouts support turn reads but do not have a paginated item index.
+    const turns = await request("thread/turns/list", {
+      threadId: row.id,
+      limit: 1,
+      sortDirection: "desc",
+      itemsView: legacy ? "full" : "notLoaded",
+    });
+    const turn = turns.data[0];
+    const previous = details.get(row.id);
+    let latestPrompt, lastMessage, head, cursor;
+    if (turn) {
+      do {
+        if (!current()) return null;
+        const page = legacy
+          ? { data: turn.items.toReversed().map((item) => ({ item })) }
+          : await request("thread/items/list", {
+              threadId: row.id,
+              turnId: turn.id,
+              limit: 16,
+              sortDirection: "desc",
+              cursor,
+              deferOutput: { commandExecution: true, mcpToolCall: true },
+            });
+        for (const { item } of page.data) {
+          head ??= item.id;
+          if (item.type === "userMessage") latestPrompt ??= userPreview(item);
+          if (item.type === "agentMessage")
+            lastMessage ??= item.text.slice(0, 240);
+          // The rest of this turn was already inspected by a previous lookup.
+          if (previous?.turnId === turn.id && previous.head === item.id) {
+            latestPrompt ??= previous.snippet.latestPrompt;
+            lastMessage ??= previous.snippet.lastMessage;
+          }
+          if (latestPrompt !== undefined && lastMessage !== undefined) break;
+        }
+        if (cursor && cursor === page.nextCursor)
+          throw new Error("Codex returned a repeated item cursor.");
+        cursor = page.nextCursor;
+      } while (
+        cursor &&
+        (latestPrompt === undefined || lastMessage === undefined)
+      );
+    }
+    return {
+      turnId: turn?.id,
+      head,
+      snippet: {
+        latestPrompt: latestPrompt ?? "",
+        lastMessage: lastMessage ?? "",
+      },
+    };
+  }
+
+  function invalidatePreview(id) {
+    const saved = details.get(id);
+    if (saved) saved.retryAfter = 0;
+    const job = previewJobs.get(id);
+    if (job) job.stale = true;
+  }
+
+  function loadPreviews() {
+    while (previewJobs.size < 3 && previewQueue.length > 0) {
+      const row = previewQueue.shift();
+      if (previewJobs.has(row.id) || !needsPreview(row)) continue;
+      const peer = socket;
+      const job = { stale: false };
+      const current = () =>
+        peer === socket &&
+        !job.stale &&
+        state.threads.some(
+          (thread) => thread.id === row.id && version(thread) === version(row),
+        );
+      previewJobs.set(row.id, job);
+      latestExchange(row, current)
+        .then((exchange) => {
+          if (!exchange || !current()) return;
+          // Recency has second precision. Recheck recent/active rows to catch changes in the same second.
+          const recent =
+            Date.now() - Math.max(row.updatedAt, recency(row)) * 1000 < 15000;
+          const retryAfter =
+            row.status.type === "active" || recent
+              ? Date.now() + 12000
+              : Infinity;
+          details.set(row.id, {
+            version: version(row),
+            retryAfter,
+            ...exchange,
+          });
+          updateRow(row.id, exchange.snippet);
+          changed();
+        })
+        .catch(() => {
+          if (current())
+            details.set(row.id, {
+              ...details.get(row.id),
+              version: version(row),
+              retryAfter: Date.now() + 60000,
+            });
+        })
+        .finally(() => {
+          previewJobs.delete(row.id);
+          loadPreviews();
+        });
+    }
+  }
+
+  async function listSource(
+    sourceKinds,
+    limit,
+    pinned = false,
+    recentOnly = false,
+  ) {
+    const rows = [];
+    let cursor = null;
+    const cached = storedPages.get(sourceKinds);
+    const peer = socket;
+    do {
+      const page = await request("thread/list", {
+        sourceKinds,
+        cursor,
+        limit: Math.min(100, limit - rows.length),
+        ...(pinned
+          ? { sectionId: pinnedSectionId, sortKey: "section_position" }
+          : { sortKey: "recency_at", sortDirection: "desc" }),
+        modelProviders: [],
+        currentAccountOnly: true,
+        useStateDbOnly: true,
+      });
+      if (socket !== peer) throw new Error("Disconnected from Codex.");
+      rows.push(...page.data.filter(visibleThread));
+      // Reuse older pages for one minute while the newest page has the same members and boundary.
+      if (
+        !cursor &&
+        !pinned &&
+        recentOnly &&
+        limit > 100 &&
+        cached?.limit === limit &&
+        cached.until > Date.now() &&
+        cached.boundary === page.nextCursor &&
+        cached.head.length === rows.length &&
+        cached.head.every((id, i) => id === rows[i].id) &&
+        page.nextCursor
+      ) {
+        return {
+          rows: [...rows, ...cached.tail],
+          fresh: new Set(cached.head),
+          more: cached.more,
+        };
+      }
+      if (!cursor && !pinned)
+        storedPages.set(sourceKinds, {
+          limit,
+          head: rows.map((row) => row.id),
+          boundary: page.nextCursor,
+        });
+      if (page.nextCursor && page.nextCursor === cursor)
+        throw new Error("Codex returned a repeated session cursor.");
+      cursor = page.nextCursor;
+    } while (cursor && rows.length < limit);
+    if (!pinned) {
+      const cache = storedPages.get(sourceKinds);
+      Object.assign(cache, {
+        until: Date.now() + 60000,
+        tail: rows.slice(cache.head.length),
+        more: Boolean(cursor),
+      });
+    }
+    return {
+      rows,
+      more: Boolean(cursor),
+      fresh: new Set(rows.map((row) => row.id)),
+    };
+  }
+
+  async function loadedIds() {
+    const ids = [];
+    let cursor = null;
+    do {
+      const page = await request(
+        "thread/loaded/list",
+        cursor ? { cursor } : {},
+      );
+      ids.push(...page.data);
+      if (cursor && page.nextCursor === cursor)
+        throw new Error("Codex returned a repeated loaded-session cursor.");
+      cursor = page.nextCursor;
+    } while (cursor);
+    return ids;
+  }
+
+  function refresh(recentOnly = false) {
+    if (state.connection !== "connected") return Promise.resolve();
+    if (listing) return listing.promise;
+    const reuseOlder = recentOnly && !historyChanged;
+    historyChanged = false;
+    const batch = {
+      patches: new Map(),
+      created: new Map(),
+      archived: new Set(),
+    };
+    const peer = socket;
+    listing = batch;
+    batch.promise = Promise.all([
+      Promise.all(
+        SOURCES.map((sources) =>
+          listSource(sources, visible, false, reuseOlder),
+        ),
+      ),
+      loadedIds(),
+      pinnedSectionId
+        ? Promise.all(
+            SOURCES.map((sources) => listSource(sources, Infinity, true)),
+          )
+        : [],
+    ])
+      .then(async ([pages, loaded, pinnedPages]) => {
+        if (socket !== peer) return;
+        const stored = new Map(
+          pages.flatMap((page) => page.rows.map((row) => [row.id, row])),
+        );
+        const candidates = new Map(
+          [...stored.values()]
+            .sort(byRecency)
+            .slice(0, visible)
+            .map((row) => [row.id, row]),
+        );
+        const pinnedRows = pinnedPages.flatMap((page) => page.rows);
+        const pinnedIds = new Set(pinnedRows.map((row) => row.id));
+        for (const row of pinnedRows) candidates.set(row.id, row);
+        const fresh = new Set([
+          ...pinnedIds,
+          ...pages.flatMap((page) => [...page.fresh]),
+        ]);
+        for (const id of loaded)
+          if (stored.has(id) && fresh.has(id))
+            candidates.set(id, stored.get(id));
+        // New threads can already run before their first turn appears in the saved session list.
+        const missing = loaded.filter((id) => !fresh.has(id));
+        for (let offset = 0; offset < missing.length; offset += 8) {
+          if (socket !== peer) return;
+          const reads = await Promise.allSettled(
+            missing
+              .slice(offset, offset + 8)
+              .map((threadId) =>
+                request("thread/read", { threadId, includeTurns: false }),
+              ),
+          );
+          for (const read of reads)
+            if (read.status === "fulfilled")
+              candidates.set(read.value.thread.id, read.value.thread);
+        }
+        if (socket !== peer) return;
+        const rows = new Map();
+        for (const row of batch.created.values()) candidates.set(row.id, row);
+        for (const [id, patch] of batch.patches) {
+          if (patch.isPinned === false) pinnedIds.delete(id);
+          if (patch.isPinned === true) pinnedIds.add(id);
+        }
+        pinOrder = [...pinnedIds];
+        for (const row of candidates.values()) {
+          if (visibleThread(row) && !batch.archived.has(row.id)) {
+            rows.set(row.id, {
+              ...row,
+              isPinned: pinnedIds.has(row.id),
+              ...details.get(row.id)?.snippet,
+              ...batch.patches.get(row.id),
+            });
+          }
+        }
+        state.threads = orderRows([...rows.values()]);
+        const selected = rows.get(state.selectedId);
+        if (
+          state.thread &&
+          selected &&
+          state.thread.isPinned !== selected.isPinned
+        )
+          state.thread = { ...state.thread, isPinned: selected.isPinned };
+        state.hasMoreThreads =
+          stored.size > visible || pages.some((page) => page.more);
+        details = new Map([...details].filter(([id]) => rows.has(id)));
+        previewQueue = state.threads.filter(needsPreview);
+        changed();
+        loadPreviews();
+      })
+      .finally(() => {
+        if (listing === batch) listing = null;
+      });
+    return batch.promise;
+  }
+
+  async function loadMoreThreads() {
+    visible += THREAD_PAGE;
+    await listing?.promise;
+    await refresh();
+  }
+
+  function clearThread() {
+    olderCursor = null;
+    olderRequest = null;
+    Object.assign(state, {
+      thread: null,
+      turns: [],
+      hasOlderTurns: false,
+      activeTurnId: null,
+      requests: [],
+    });
+  }
+
+  function attach(id, generation, peer) {
+    const current = () => selection === generation && socket === peer;
+    const job = switches
+      .catch(() => {})
+      .then(async () => {
+        if (!current()) return;
+        if (subscription && subscription !== id) {
+          await request("thread/unsubscribe", { threadId: subscription });
+          subscription = null;
+        }
+        if (!id || !current()) return;
+        function show(thread, page) {
+          olderCursor = page.nextCursor;
+          state.thread = {
+            ...thread,
+            isPinned: Boolean(
+              pinnedSectionId && thread.section?.id === pinnedSectionId,
+            ),
+          };
+          state.turns = page.data.toReversed();
+          state.hasOlderTurns = Boolean(olderCursor);
+          state.activeTurnId =
+            state.turns.findLast((turn) => turn.status === "inProgress")?.id ??
+            null;
+          state.loadingThread = false;
+          changed();
+        }
+        try {
+          // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
+          await request(
+            "thread/resume",
+            { threadId: id, excludeTurns: true, initialTurnsPage: HISTORY },
+            (result) => {
+              if (socket !== peer) return;
+              subscription = id;
+              if (!current()) return;
+              if (!result.initialTurnsPage)
+                throw new Error(
+                  "The daemon did not return a live session snapshot.",
+                );
+              show(result.thread, result.initialTurnsPage);
+            },
+          );
+        } catch (error) {
+          if (!current()) return;
+          // A separate daemon may hold the writer lease while the saved transcript remains readable.
+          const [metadata, history] = await Promise.all([
+            request("thread/read", { threadId: id, includeTurns: false }),
+            request("thread/turns/list", { threadId: id, ...HISTORY }),
+          ]);
+          if (!current()) return;
+          state.error = `Opened read-only. ${error.message}`;
+          show({ ...metadata.thread, canAcceptDirectInput: false }, history);
+        }
+      })
+      .finally(() => {
+        if (current()) {
+          state.loadingThread = false;
+          changed();
+        }
+      });
+    switches = job;
+    return job;
+  }
+
+  function openThread(id) {
+    selection++;
+    clearThread();
+    state.selectedId = id;
+    state.error = null;
+    state.loadingThread = Boolean(id);
+    changed();
+    if (state.connection !== "connected") return Promise.resolve();
+    return attach(id, selection, socket);
+  }
+
+  async function createSession(cwd) {
+    if (state.connection !== "connected")
+      throw new Error("Wait for Codex to connect.");
+    const peer = socket;
+    const generation = ++selection;
+    const previous = state.selectedId;
+    state.loadingThread = true;
+    state.error = null;
+    changed();
+    const job = switches
+      .catch(() => {})
+      .then(async () => {
+        if (peer !== socket || selection !== generation)
+          throw new Error("Session selection changed.");
+        const oldSubscription = subscription;
+        let id,
+          adopted = false;
+        await request(
+          "thread/start",
+          cwd?.trim() ? { cwd: cwd.trim() } : {},
+          ({ thread }) => {
+            id = thread.id;
+            if (selection !== generation || peer !== socket) return;
+            adopted = true;
+            clearThread();
+            subscription = id;
+            listing?.created.set(id, thread);
+            state.selectedId = id;
+            state.thread = {
+              ...thread,
+              isPinned: Boolean(
+                pinnedSectionId && thread.section?.id === pinnedSectionId,
+              ),
+            };
+            state.threads = orderRows([
+              state.thread,
+              ...state.threads.filter((row) => row.id !== id),
+            ]);
+            state.loadingThread = false;
+            changed();
+          },
+        );
+        const release = adopted ? oldSubscription : id;
+        if (peer === socket && release && release !== subscription)
+          await request("thread/unsubscribe", { threadId: release });
+        return id;
+      })
+      .finally(() => {
+        if (
+          peer === socket &&
+          selection === generation &&
+          state.selectedId === previous
+        ) {
+          state.loadingThread = false;
+          changed();
+        }
+      });
+    switches = job;
+    return job;
+  }
+
+  async function renameSession(name) {
+    const id = state.selectedId;
+    if (!id || !name.trim()) throw new Error("Enter a session name.");
+    await request("thread/name/set", { threadId: id, name: name.trim() });
+    notify("thread/name/updated", { threadId: id, threadName: name.trim() });
+  }
+
+  async function setPinned(pinned) {
+    const threadId = state.selectedId;
+    if (!threadId || !pinnedSectionId)
+      throw new Error("Select a session to pin or unpin.");
+    const sectionId = pinned ? pinnedSectionId : null;
+    await request("thread/section/move", { threadId, sectionId });
+    notify("thread/section/changed", { threadId, sectionId });
+  }
+
+  async function archiveSession() {
+    const id = state.selectedId;
+    if (!id) throw new Error("Select a session first.");
+    await request("thread/archive", { threadId: id });
+    listing?.archived.add(id);
+    if (state.selectedId === id) await openThread(null);
+    state.threads = state.threads.filter((row) => row.id !== id);
+    changed();
+    await refresh();
+  }
+
+  function loadOlderTurns() {
+    if (olderRequest) return olderRequest;
+    if (!olderCursor || state.connection !== "connected")
+      return Promise.resolve();
+    const generation = selection;
+    const peer = socket;
+    const job = request("thread/turns/list", {
+      threadId: state.selectedId,
+      cursor: olderCursor,
+      ...HISTORY,
+    })
+      .then((page) => {
+        if (generation !== selection || peer !== socket) return;
+        const loaded = new Set(state.turns.map((turn) => turn.id));
+        state.turns = [
+          ...page.data.toReversed().filter((turn) => !loaded.has(turn.id)),
+          ...state.turns,
+        ];
+        olderCursor = page.nextCursor;
+        state.hasOlderTurns = Boolean(olderCursor);
+        changed();
+      })
+      .finally(() => {
+        if (olderRequest === job) olderRequest = null;
+      });
+    olderRequest = job;
+    return job;
+  }
+
+  function notify(method, p) {
+    const id = p.threadId;
+    if (
+      method === "thread/status/changed" ||
+      method === "turn/started" ||
+      method === "turn/completed" ||
+      method === "thread/reverted" ||
+      (method === "item/completed" &&
+        ["agentMessage", "userMessage"].includes(p.item?.type))
+    )
+      invalidatePreview(id);
+    if (
+      method === "thread/archived" ||
+      method === "thread/deleted" ||
+      method === "thread/name/updated" ||
+      method === "thread/unarchived"
+    )
+      historyChanged = true;
+    if (
+      method === "thread/status/changed" ||
+      method === "thread/name/updated" ||
+      method === "thread/section/changed"
+    ) {
+      const fields =
+        method === "thread/status/changed"
+          ? { status: p.status }
+          : method === "thread/name/updated"
+            ? { name: p.threadName ?? null }
+            : {
+                isPinned: Boolean(
+                  pinnedSectionId && p.sectionId === pinnedSectionId,
+                ),
+              };
+      if (listing)
+        listing.patches.set(id, { ...listing.patches.get(id), ...fields });
+      updateRow(id, fields);
+      if (method === "thread/section/changed") {
+        if (!fields.isPinned) pinOrder = pinOrder.filter((pin) => pin !== id);
+        else if (!pinOrder.includes(id)) pinOrder.push(id);
+        state.threads = orderRows([...state.threads]);
+        if (fields.isPinned && !state.threads.some((row) => row.id === id))
+          refresh().catch(report);
+      }
+      if (state.thread?.id === id)
+        state.thread = { ...state.thread, ...fields };
+      changed();
+      return;
+    }
+    if (method === "thread/deleted" || method === "thread/archived") {
+      listing?.archived.add(id);
+      state.threads = state.threads.filter((row) => row.id !== id);
+      changed();
+    }
+    if (!id || id !== state.selectedId) return;
+    if (method === "serverRequest/resolved") {
+      state.requests = state.requests.filter((req) => req.id !== p.requestId);
+    } else if (method === "thread/reverted") {
+      openThread(id).catch(report);
+    } else if (method === "thread/archived" || method === "thread/deleted") {
+      openThread(null).catch(report);
+      refresh().catch(report);
+    } else if (!state.thread || state.loadingThread) {
+      return;
+    } else if (method === "turn/started" || method === "turn/completed") {
+      const turn = p.turn;
+      state.turns = replaceById(
+        state.turns,
+        mergeTurn(
+          state.turns.find((old) => old.id === turn.id),
+          turn,
+        ),
+      );
+      if (method === "turn/started") state.activeTurnId = turn.id;
+      else if (state.activeTurnId === turn.id) state.activeTurnId = null;
+    } else if (
+      method.startsWith("item/") &&
+      p.turnId &&
+      (p.itemId || p.item?.id)
+    ) {
+      const turn = state.turns.find((t) => t.id === p.turnId) ?? {
+        id: p.turnId,
+        status: "inProgress",
+        items: [],
+      };
+      const item = updateItem(
+        method,
+        p,
+        turn.items.find((old) => old.id === (p.itemId ?? p.item?.id)),
+      );
+      if (!item) return;
+      state.turns = replaceById(state.turns, {
+        ...turn,
+        items: replaceById(turn.items, item),
+      });
+    } else if (method === "error" && !p.willRetry) {
+      state.error = p.error.message;
+    } else {
+      return;
+    }
+    changed();
+  }
+
+  function receive(data) {
+    const message = JSON.parse(data);
+    if (message.method && message.id !== undefined) {
+      if (
+        QUESTIONS.has(message.method) &&
+        message.params.threadId === state.selectedId
+      ) {
+        state.requests = replaceById(state.requests, message);
+        changed();
+      }
+    } else if (message.method) {
+      notify(message.method, message.params ?? {});
+    } else if (pending.has(message.id)) {
+      const waiter = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) waiter.reject(new Error(message.error.message));
+      else {
+        try {
+          waiter.applyResult?.(message.result);
+          waiter.resolve(message.result);
+        } catch (error) {
+          waiter.reject(error);
+        }
+      }
+    }
+  }
+
+  function disconnected(peer) {
+    if (peer !== socket) return;
+    socket = null;
+    clearInterval(poll);
+    for (const waiter of pending.values())
+      waiter.reject(
+        new Error("Connection closed before Codex confirmed the request."),
+      );
+    pending.clear();
+    previewQueue = [];
+    switches = Promise.resolve();
+    listing = null;
+    subscription = null;
+    state.connection = "disconnected";
+    state.requests = [];
+    state.activeTurnId = null;
+    state.loadingThread = Boolean(state.selectedId) && running;
+    changed();
+    if (running) retry = setTimeout(dial, 2000);
+  }
+
+  function dial() {
+    state.connection = "connecting";
+    state.error = null;
+    changed();
+    try {
+      socket = connect();
+    } catch (error) {
+      report(error);
+      disconnected(socket);
+      return;
+    }
+    const peer = socket;
+    peer.addEventListener("close", () => disconnected(peer));
+    peer.addEventListener("message", ({ data }) => {
+      if (peer === socket) receive(data);
+    });
+    peer.addEventListener("open", async () => {
+      try {
+        await request("initialize", {
+          clientInfo: { name: "codex_agents_web", version: "1" },
+          capabilities: { experimentalApi: true, requiredHumanApproval: true },
+        });
+        if (peer !== socket) return;
+        peer.send(JSON.stringify({ method: "initialized" }));
+        state.connection = "connected";
+        changed();
+        const reportIfConnected = (error) => {
+          if (socket === peer) report(error);
+        };
+        if (state.selectedId)
+          openThread(state.selectedId).catch(reportIfConnected);
+        refresh().catch(reportIfConnected);
+        poll = setInterval(() => refresh(true).catch(reportIfConnected), 4000);
+      } catch (error) {
+        if (peer === socket) {
+          report(error);
+          peer.close();
+        }
+      }
+    });
+  }
+
+  function writableThread() {
+    if (
+      state.connection !== "connected" ||
+      state.loadingThread ||
+      !state.thread
+    )
+      throw new Error("Wait for the session to connect.");
+    if (state.thread.canAcceptDirectInput === false)
+      throw new Error("This session is read-only.");
+    return state.thread.id;
+  }
+
+  return {
+    state,
+    refresh,
+    loadMoreThreads,
+    openThread,
+    loadOlderTurns,
+    createSession,
+    renameSession,
+    setPinned,
+    archiveSession,
+    start() {
+      if (!running) {
+        running = true;
+        dial();
+      }
+    },
+    close() {
+      running = false;
+      clearTimeout(retry);
+      const peer = socket;
+      peer?.close();
+      disconnected(peer);
+    },
+    async send(text) {
+      const threadId = writableThread();
+      if (!text.trim()) throw new Error("Enter a message first.");
+      const params = {
+        threadId,
+        input: [{ type: "text", text, text_elements: [] }],
+        clientUserMessageId: crypto.randomUUID(),
+      };
+      return state.activeTurnId
+        ? request("turn/steer", {
+            ...params,
+            expectedTurnId: state.activeTurnId,
+          })
+        : request("turn/start", params);
+    },
+    async interrupt() {
+      const threadId = writableThread();
+      if (!state.activeTurnId)
+        throw new Error("The turn has already finished.");
+      return request("turn/interrupt", {
+        threadId,
+        turnId: state.activeTurnId,
+      });
+    },
+    async answer(id, result) {
+      if (
+        state.connection !== "connected" ||
+        !state.requests.some((req) => req.id === id)
+      )
+        throw new Error("This request has already closed.");
+      socket.send(JSON.stringify({ id, result }));
+      state.requests = state.requests.filter((req) => req.id !== id);
+      changed();
+    },
+  };
+}

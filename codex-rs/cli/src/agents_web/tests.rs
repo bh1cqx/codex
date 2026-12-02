@@ -1,0 +1,285 @@
+use super::*;
+use anyhow::bail;
+use serde_json::Value;
+use std::net::SocketAddr;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Error;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const TEST_TOKEN: &str = "browser-capability-in-tests";
+
+async fn start_web(socket: &Path) -> anyhow::Result<SocketAddr> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let app = routes(Arc::new(WebState::new(
+        socket,
+        addr.port(),
+        TEST_TOKEN,
+        Path::new("/workspace"),
+    )?));
+    tokio::spawn(axum::serve(listener, app).into_future());
+    Ok(addr)
+}
+
+fn request(
+    addr: SocketAddr,
+    host: &str,
+    origin: &str,
+    protocol: &str,
+) -> anyhow::Result<http::Request<()>> {
+    let mut req = format!("ws://{addr}/rpc").into_client_request()?;
+    req.headers_mut().insert(header::HOST, host.parse()?);
+    req.headers_mut().insert(header::ORIGIN, origin.parse()?);
+    req.headers_mut()
+        .insert(header::SEC_WEBSOCKET_PROTOCOL, protocol.parse()?);
+    Ok(req)
+}
+
+#[tokio::test]
+async fn upgrade_checks_host_origin_and_capability_before_contacting_the_daemon()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let addr = start_web(&temp.path().join("absent.sock")).await?;
+    let authority = addr.to_string();
+    let origin = format!("http://{authority}");
+    let good = format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}");
+    for (host, site, proof, expected) in [
+        (
+            "example.invalid",
+            origin.as_str(),
+            good.as_str(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            authority.as_str(),
+            "http://example.invalid",
+            good.as_str(),
+            StatusCode::FORBIDDEN,
+        ),
+        (&authority, "null", &good, StatusCode::FORBIDDEN),
+        (&authority, &origin, PROTOCOL, StatusCode::UNAUTHORIZED),
+        (
+            &authority,
+            &origin,
+            "codex-web, codex-token.incorrect",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (&authority, &origin, &good, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let Err(Error::Http(response)) = connect_async(request(addr, host, site, proof)?).await
+        else {
+            bail!("expected WebSocket handshake rejection")
+        };
+        assert_eq!(response.status(), expected);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("test.sock");
+    let source = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let authority = addr.to_string();
+    let fake = tokio::spawn(async move {
+        let (client, _) = source.accept().await?;
+        let mut daemon = tokio_tungstenite::accept_async(client).await?;
+        let text = daemon
+            .next()
+            .await
+            .context("browser closed")??
+            .into_text()?;
+        let request: Value = serde_json::from_str(&text)?;
+        assert_eq!(request["method"], "thread/list");
+        daemon
+            .send(DaemonMessage::text(r#"{"id":3,"result":{"data":[]}}"#))
+            .await?;
+        anyhow::Ok(())
+    });
+    let (mut tab, upgrade) = connect_async(request(
+        addr,
+        &authority,
+        &format!("http://{authority}"),
+        &format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}"),
+    )?)
+    .await?;
+    assert_eq!(upgrade.headers()[header::SEC_WEBSOCKET_PROTOCOL], PROTOCOL);
+    tab.send(DaemonMessage::text(
+        r#"{"id":3,"method":"thread/list","params":{}}"#,
+    ))
+    .await?;
+    let response = tokio::time::timeout(Duration::from_secs(5), tab.next())
+        .await?
+        .context("bridge closed")??
+        .into_text()?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&response)?,
+        json!({"id":3,"result":{"data":[]}})
+    );
+    fake.await??;
+    Ok(())
+}
+
+#[test]
+fn browser_actions_preserve_the_threads_permissions() {
+    let mut pending = HashMap::new();
+    for (method, params) in [
+        ("thread/delete", json!({"threadId":"sample"})),
+        (
+            "turn/start",
+            json!({"threadId":"sample","input":[],"approvalPolicy":"never"}),
+        ),
+        ("thread/resume", json!({"threadId":"sample","config":{}})),
+    ] {
+        let req = json!({"id":1,"method":method,"params":params}).to_string();
+        assert!(client_message(&req, &mut pending, "/workspace").is_err());
+    }
+    let prompt = r#"{"id":3,"method":"turn/steer","params":{"threadId":"t","expectedTurnId":"a","input":[{"type":"text","text":"hi"}]}}"#;
+    let preview = r#"{"id":4,"method":"thread/items/list","params":{"threadId":"t","turnId":"a","limit":16,"sortDirection":"desc","deferOutput":{"commandExecution":true,"mcpToolCall":true}}}"#;
+    for request in [prompt, preview] {
+        assert!(matches!(
+            client_message(request, &mut pending, "/workspace"),
+            Ok(Some(_))
+        ));
+    }
+}
+
+#[test]
+fn only_outstanding_browser_approval_requests_can_be_answered() {
+    let mut pending = HashMap::new();
+    let approval =
+        r#"{"id":77,"method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}"#;
+    let answer = r#"{"id":77,"result":{"decision":"accept"}}"#;
+    assert!(matches!(
+        client_message(answer, &mut pending, "/workspace"),
+        Ok(None)
+    ));
+    assert!(!forward_daemon(
+        r#"{"id":77,"method":"account/chatgptAuthTokens/refresh"}"#,
+        &mut pending
+    ));
+    assert!(matches!(
+        client_message(answer, &mut pending, "/workspace"),
+        Ok(None)
+    ));
+    assert!(forward_daemon(approval, &mut pending));
+    assert!(matches!(
+        client_message(answer, &mut pending, "/workspace"),
+        Ok(Some(_))
+    ));
+    assert!(matches!(
+        client_message(answer, &mut pending, "/workspace"),
+        Ok(None)
+    ));
+    assert!(forward_daemon(approval, &mut pending));
+    assert!(forward_daemon(
+        r#"{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":77}}"#,
+        &mut pending
+    ));
+    assert!(matches!(
+        client_message(answer, &mut pending, "/workspace"),
+        Ok(None)
+    ));
+}
+
+#[test]
+fn new_threads_start_in_the_cli_working_directory() -> anyhow::Result<()> {
+    for (params, expected) in [
+        (json!({}), "/workspace"),
+        (json!({"cwd":null}), "/workspace"),
+        (json!({"cwd":"/selected"}), "/selected"),
+    ] {
+        let payload = json!({"id":11,"method":"thread/start","params":params}).to_string();
+        let mut pending = HashMap::new();
+        let text = client_message(&payload, &mut pending, "/workspace")
+            .map_err(anyhow::Error::msg)?
+            .context("request dropped")?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&text)?["params"]["cwd"],
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn serves_the_same_pinned_section_as_the_tui_and_limits_section_edits() -> anyhow::Result<()>
+{
+    let html = static_asset(http::Uri::from_static("/")).await;
+    let body = axum::body::to_bytes(html.into_body(), 1 << 20).await?;
+    assert!(
+        std::str::from_utf8(&body)?.contains(&format!("content=\"{PINNED_THREAD_SECTION_ID}\""))
+    );
+    for (params, allowed) in [
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID}),
+            true,
+        ),
+        (json!({"threadId":"a","sectionId":null}), true),
+        (json!({"threadId":"a","sectionId":"custom"}), false),
+        (json!({"threadId":"a"}), false),
+        (
+            json!({"threadId":"a","sectionId":null,"beforeThreadId":"b"}),
+            false,
+        ),
+    ] {
+        let req = json!({"method":"thread/section/move", "id":1, "params":params});
+        assert_eq!(allow_client_request(&serde_json::from_value(req)?), allowed);
+    }
+    Ok(())
+}
+
+#[test]
+fn human_command_requires_one_listed_one_time_decision() {
+    let mut pending = HashMap::new();
+    let request = |command: &str, choices: Value| {
+        json!({"id":91,"method":"item/commandExecution/requestApproval","params":{"kind":"humanCommand","command":command,"availableDecisions":choices}}).to_string()
+    };
+    let answer = |decision: Value| json!({"id":91,"result":{"decision":decision}}).to_string();
+    let choices = json!(["accept", "decline", "cancel"]);
+    for decision in ["accept", "decline", "cancel"] {
+        assert!(forward_daemon(
+            &request("pwd", choices.clone()),
+            &mut pending
+        ));
+        for invalid in [
+            json!("acceptForSession"),
+            json!({"acceptWithExecpolicyAmendment":{"execpolicyAmendment":["pwd"]}}),
+            json!({"applyNetworkPolicyAmendment":{}}),
+        ] {
+            assert!(matches!(
+                client_message(&answer(invalid), &mut pending, "/workspace"),
+                Ok(None)
+            ));
+        }
+        assert!(matches!(
+            client_message(
+                r#"{"id":91,"result":{"decision":"accept","grant":true}}"#,
+                &mut pending,
+                "/workspace"
+            ),
+            Ok(None)
+        ));
+        assert!(matches!(
+            client_message(&answer(json!(decision)), &mut pending, "/workspace"),
+            Ok(Some(_))
+        ));
+        assert!(matches!(
+            client_message(&answer(json!(decision)), &mut pending, "/workspace"),
+            Ok(None)
+        ));
+    }
+    for (command, offers) in [("", choices), ("pwd", json!(["decline"]))] {
+        assert!(forward_daemon(&request(command, offers), &mut pending));
+        assert!(matches!(
+            client_message(&answer(json!("accept")), &mut pending, "/workspace"),
+            Ok(None)
+        ));
+        assert!(matches!(
+            client_message(&answer(json!("decline")), &mut pending, "/workspace"),
+            Ok(Some(_))
+        ));
+    }
+}

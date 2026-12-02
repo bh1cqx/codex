@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="codex-pinned-section" content="__CODEX_PINNED_SECTION_ID__" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Agents · Codex</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="terminal" viewBox="0 0 24 24">
+        <path d="m5 6 6 6-6 6m8 0h6" />
+      </symbol>
+      <symbol id="search" viewBox="0 0 24 24">
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="m16 16 4.5 4.5" />
+      </symbol>
+      <symbol id="pin" viewBox="0 0 24 24">
+        <path
+          d="m16 3 5 5-3 1-3 4 .5 3.5-3.5-.5-4 4-.5-.5 4-4-3.5-3.5 3.5-.5 4-3 1-4Z"
+        />
+      </symbol>
+      <symbol id="folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 7V5.5a1.5 1.5 0 0 1 1.5-1.5h5l2 3h7c.9 0 1.5.6 1.5 1.5v9c0 .9-.6 1.5-1.5 1.5H5c-.9 0-1.5-.6-1.5-1.5V7Zm0 1h17"
+        />
+      </symbol>
+      <symbol id="arrow-left" viewBox="0 0 24 24">
+        <path d="m11 5-7 7 7 7m-6-7h15" />
+      </symbol>
+      <symbol id="arrow-up" viewBox="0 0 24 24">
+        <path d="M12 19V5m-7 7 7-7 7 7" />
+      </symbol>
+      <symbol id="arrow-down" viewBox="0 0 24 24">
+        <path d="M12 5v14m-7-7 7 7 7-7" />
+      </symbol>
+      <symbol id="chevron" viewBox="0 0 24 24">
+        <path d="m9 6 6 6-6 6" />
+      </symbol>
+      <symbol id="sync" viewBox="0 0 24 24">
+        <path
+          d="M20 9a8 8 0 0 0-14-3L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5"
+        />
+      </symbol>
+      <symbol id="stop-icon" viewBox="0 0 24 24">
+        <rect x="6" y="6" width="12" height="12" rx="2" />
+      </symbol>
+      <symbol id="plus" viewBox="0 0 24 24">
+        <path d="M12 5v14M5 12h14" />
+      </symbol>
+      <symbol id="options" viewBox="0 0 24 24">
+        <circle cx="5" cy="12" r="1" />
+        <circle cx="12" cy="12" r="1" />
+        <circle cx="19" cy="12" r="1" />
+      </symbol>
+      <symbol id="all" viewBox="0 0 24 24">
+        <rect x="3.5" y="4" width="7" height="6.5" rx="1" />
+        <rect x="13.5" y="4" width="7" height="6.5" rx="1" />
+        <rect x="3.5" y="13.5" width="7" height="6.5" rx="1" />
+        <rect x="13.5" y="13.5" width="7" height="6.5" rx="1" />
+      </symbol>
+      <symbol id="activity" viewBox="0 0 24 24">
+        <path d="M2 12h5l3-7 4 14 3-7h5" />
+      </symbol>
+      <symbol id="attention" viewBox="0 0 24 24">
+        <path
+          d="M20.5 13.5a2 2 0 0 1-2 2H11L6 20v-4.5H5.5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2Zm-8.5-6v3m0 2v.2"
+        />
+      </symbol>
+    </svg>
+    <header class="appbar">
+      <div class="brand">
+        <span class="brand-mark"
+          ><svg class="icon"><use href="#terminal" /></svg></span
+        >Codex
+      </div>
+      <span class="product">Command Center</span>
+      <span id="connection" class="connection" role="status">Connecting</span>
+    </header>
+    <main id="workspace">
+      <section id="catalog" class="catalog" aria-labelledby="catalog-title">
+        <div class="catalog-inner">
+          <div class="catalog-heading">
+            <h1 id="catalog-title" tabindex="-1">Agent sessions</h1>
+            <div class="catalog-actions">
+              <button
+                type="button"
+                id="new-session"
+                class="primary"
+                aria-label="New session"
+                title="New session"
+                disabled
+              >
+                <svg class="icon"><use href="#plus" /></svg
+                ><span>New<span class="wide-label"> session</span></span>
+              </button>
+              <button
+                type="button"
+                id="refresh"
+                class="icon-button"
+                aria-label="Refresh sessions"
+                title="Refresh sessions"
+              >
+                <svg class="icon"><use href="#sync" /></svg>
+              </button>
+            </div>
+          </div>
+          <div class="catalog-tools">
+            <div
+              id="filters"
+              class="filters"
+              role="group"
+              aria-label="Filter sessions by status"
+            >
+              <button type="button" data-filter="all" aria-pressed="true">
+                <svg class="icon"><use href="#all" /></svg>All<span
+                  class="count"
+                ></span>
+              </button>
+              <button type="button" data-filter="working" aria-pressed="false">
+                <svg class="icon"><use href="#activity" /></svg>Working<span
+                  class="count"
+                ></span>
+              </button>
+              <button
+                type="button"
+                data-filter="attention"
+                aria-pressed="false"
+              >
+                <svg class="icon"><use href="#attention" /></svg>Needs you<span
+                  class="count"
+                ></span>
+              </button>
+            </div>
+            <label class="search"
+              ><svg class="icon"><use href="#search" /></svg
+              ><input
+                id="query"
+                type="search"
+                aria-label="Search loaded sessions"
+                placeholder="Search sessions"
+                autocomplete="off"
+                spellcheck="false"
+              /><kbd aria-hidden="true">/</kbd></label
+            >
+          </div>
+          <div class="session-index">
+            <div class="column-labels" aria-hidden="true">
+              <span>Session</span><span>Last interaction</span
+              ><span>Updated</span><span>Status</span>
+            </div>
+            <ul id="session-list" aria-label="Agent sessions"></ul>
+            <p class="empty" id="list-empty" role="status">Loading sessions…</p>
+            <button type="button" id="more-sessions" class="more-button" hidden>
+              Load more sessions
+            </button>
+          </div>
+        </div>
+      </section>
+      <section id="conversation" aria-labelledby="conversation-title" hidden>
+        <header class="conversation-heading">
+          <div class="conversation-nav">
+            <button id="back" class="back-button" type="button">
+              <svg class="icon"><use href="#arrow-left" /></svg>Sessions</button
+            ><span id="thread-status"></span
+            ><button
+              id="thread-actions"
+              class="icon-button"
+              type="button"
+              aria-label="Session actions"
+              title="Session actions"
+              aria-haspopup="dialog"
+            >
+              <svg class="icon"><use href="#options" /></svg>
+            </button>
+          </div>
+          <h2 id="conversation-title" tabindex="-1">Conversation</h2>
+          <div id="thread-location" class="thread-location"></div>
+        </header>
+        <div
+          id="history"
+          class="history"
+          tabindex="0"
+          role="region"
+          aria-label="Conversation history"
+        >
+          <div class="reading-width">
+            <button type="button" id="older" class="more-button" hidden>
+              Load earlier turns
+            </button>
+            <p id="conversation-empty" class="empty" role="status" hidden></p>
+            <div id="messages"></div>
+            <div id="requests"></div>
+          </div>
+        </div>
+        <div class="composer-area">
+          <button type="button" id="jump" class="jump" hidden>
+            <svg class="icon"><use href="#arrow-down" /></svg>Latest
+          </button>
+          <form id="composer" class="composer reading-width">
+            <label class="sr-only" for="message">Message Codex</label>
+            <textarea
+              id="message"
+              rows="2"
+              autocomplete="off"
+              placeholder="Message Codex…"
+              disabled
+            ></textarea>
+            <div class="composer-tools">
+              <span id="composer-status" role="status"></span
+              ><button
+                id="parent-session"
+                type="button"
+                class="secondary"
+                hidden
+              >
+                Open parent</button
+              ><button id="stop" type="button" class="secondary" hidden>
+                <svg class="icon"><use href="#stop-icon" /></svg>Stop</button
+              ><button id="send" type="submit" class="primary" disabled>
+                <span>Send</span
+                ><svg class="icon"><use href="#arrow-up" /></svg>
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <form id="dialog-form">
+        <h2 id="dialog-title"></h2>
+        <div id="dialog-body"></div>
+        <div id="dialog-actions" class="actions"></div>
+      </form>
+    </dialog>
+    <div id="notice" class="notice" role="alert" hidden>
+      <span></span><button type="button" aria-label="Dismiss notice">×</button>
+    </div>
+    <noscript>Enable JavaScript to open your Codex sessions.</noscript>
+  </body>
+</html>
