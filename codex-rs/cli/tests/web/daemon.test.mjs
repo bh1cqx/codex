@@ -999,3 +999,23 @@ test("late context snapshots cannot override live usage, a model change or anoth
   await setImmediate();
   assert.equal(client.state.tokenUsage.last.totalTokens, 2345);
 });
+
+test("settings received during attachment survive an older resume snapshot", async (t) => {
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return;
+    p.notify("thread/settings/updated", {
+      threadId: "one",
+      threadSettings: { model: "current", effort: "high" },
+    });
+    p.respond(q, {
+      thread: row("one"),
+      model: "previous",
+      reasoningEffort: "low",
+      initialTurnsPage: page(),
+    });
+    return true;
+  });
+  await client.openThread("one");
+  assert.equal(client.state.thread.model, "current");
+  assert.equal(client.state.thread.reasoningEffort, "high");
+});
