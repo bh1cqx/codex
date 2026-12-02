@@ -8,9 +8,17 @@ const themes = [
   "github-dimmed",
   "github-contrast",
   "catppuccin",
+  "nord",
+  "solarized",
+  "tokyo-night",
   "bright",
   "classic",
 ];
+const namedCanvases = {
+  nord: { light: "rgb(236, 239, 244)", dark: "rgb(46, 52, 64)" },
+  solarized: { light: "rgb(253, 246, 227)", dark: "rgb(0, 43, 54)" },
+  "tokyo-night": { light: "rgb(225, 226, 231)", dark: "rgb(26, 27, 38)" },
+};
 const names = [
   "Tighten upload retries",
   "Review token refresh",
@@ -239,6 +247,7 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             ...(await renderedContrast(
               page,
               [
+                "#conversation-title",
                 user + " .speaker",
                 user + " p",
                 agent + " .speaker",
@@ -255,6 +264,24 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               "transcript",
             )),
           );
+          if (!mobile) {
+            const activeRow = '.session-row[aria-current="true"]';
+            const otherRow = `.session-row[data-thread-id="${threads[0].id}"]`;
+            await row.hover();
+            const [activeTitle, activePath] = await renderedContrast(
+              page,
+              [activeRow + " .row-title", activeRow + " .row-project"],
+              "selected",
+            );
+            await page.locator(otherRow).hover();
+            const [hoverTitle, hoverPath] = await renderedContrast(
+              page,
+              [otherRow + " .row-title", otherRow + " .row-project"],
+              "hover",
+            );
+            assert.notDeepEqual(activeTitle.bg, hoverTitle.bg);
+            all.push(activeTitle, activePath, hoverTitle, hoverPath);
+          }
           await capture(page, { theme, scheme, width, stage: "transcript" });
           const reasoning = page.locator(
             '#messages details[data-item-type="reasoning"]',
@@ -426,6 +453,12 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
           const canvas = await page.evaluate(
             () => getComputedStyle(document.documentElement).backgroundColor,
           );
+          if (theme in namedCanvases)
+            assert.equal(
+              canvas,
+              namedCanvases[theme][scheme],
+              `${theme}/${scheme}`,
+            );
           results.push({ theme, scheme, width, canvas, measurements: all });
         } finally {
           await ctx.close();
