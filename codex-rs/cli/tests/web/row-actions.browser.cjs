@@ -413,6 +413,12 @@ async function tmuxMenu(browser, ids) {
     await page.goto(origin + "/#token=test");
     const [active, target, other] = ids;
     const row = session(page, target);
+    const firstServer = { id: "$0", name: "shared", serverName: "primary" };
+    const secondServer = {
+      id: "other:$0",
+      name: "shared",
+      serverName: "other",
+    };
     await session(page, active).click();
     await page.locator("#message:enabled").waitFor();
     const menu = page.getByRole("menu");
@@ -451,14 +457,18 @@ async function tmuxMenu(browser, ids) {
     await menu.getByText("No tmux sessions", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
     await row.press("Shift+F10");
-    (await nextList())({ result: { sessions: [a, b] } });
+    (await nextList())({
+      result: { sessions: [a, b, firstServer, secondServer] },
+    });
     const group = menu.getByRole("group", { name: "Open in tmux" });
     const open = group.getByRole("menuitem", {
       name: "Open in tmux abc",
       exact: true,
     });
     await open.waitFor();
-    assert.equal(await group.getByRole("menuitem").count(), 2);
+    assert.equal(await group.getByRole("menuitem").count(), 4);
+    for (const { serverName } of [firstServer, secondServer])
+      await item(page, `Open in tmux shared (${serverName})`).waitFor();
     await open.evaluate((node) => {
       node.click();
       node.click();
