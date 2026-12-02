@@ -2132,3 +2132,255 @@ test("a pending permissions result cannot update a different selection and live 
   await assert.rejects(write, /session changed/);
   assert.equal(client.permissionMode().id, ":read-only");
 });
+
+const sideParent = "00000000-0000-4000-8000-000000000101";
+const sideChild = "00000000-0000-4000-8000-000000000102";
+const otherMain = "00000000-0000-4000-8000-000000000103";
+function sideResponses({
+  storage = "attached",
+  wrongParent = false,
+  busySide = false,
+  unsupported = false,
+} = {}) {
+  const main = row(sideParent, 10, {
+    name: "Main",
+    canAcceptDirectInput: true,
+  });
+  const child = row(sideChild, 12, {
+    name: "Side",
+    canAcceptDirectInput: true,
+    ...(storage === "attached"
+      ? { attachedToThreadId: wrongParent ? otherMain : sideParent }
+      : { ephemeral: true, forkedFromId: sideParent }),
+  });
+  const previous = turn(
+    "main work",
+    [user("main-prompt", "Original question")],
+    "inProgress",
+  );
+  const side = turn(
+    "side work",
+    [user("side-prompt", "Separate question")],
+    busySide ? "inProgress" : "completed",
+  );
+  return (p, q) => {
+    const id = q.params?.threadId;
+    if (q.method === "web/sideConversation/list")
+      p.respond(q, {
+        chats: [{ id: sideChild, name: "Side", preview: "" }],
+        storage,
+      });
+    else if (q.method === "web/sideConversation/open") {
+      if (unsupported)
+        p.receive({
+          id: q.id,
+          error: { message: "Side conversation unavailable." },
+        });
+      else p.respond(q, { threadId: sideChild, storage });
+    } else if (q.method === "thread/resume" || q.method === "thread/read") {
+      const thread =
+        id === sideChild ? child : id === sideParent ? main : row(id);
+      p.respond(q, {
+        thread,
+        ...(q.method === "thread/resume" && {
+          initialTurnsPage: page(id === sideChild ? [side] : [previous]),
+        }),
+      });
+    } else if (
+      [
+        "thread/queue/list",
+        "thread/queue/add",
+        "turn/start",
+        "turn/steer",
+        "turn/interrupt",
+      ].includes(q.method)
+    )
+      p.respond(q, page());
+    else return false;
+    return true;
+  };
+}
+
+test("main and side use separate snapshots, writers and pending requests", async (t) => {
+  const { client, peer } = await fixture(t, sideResponses());
+  await client.openThread(sideParent);
+  assert.equal(client.state.activeTurnId, "main work");
+  assert.equal(client.state.mainId, sideParent);
+  assert.equal((await client.listSideChats())[0].id, sideChild);
+  const joined = client.createSideChat("Ask about this", [
+    "data:image/png;base64,YQ==",
+  ]);
+  assert.equal(
+    joined,
+    client.createSideChat("Ask about this", ["data:image/png;base64,YQ=="]),
+  );
+  await assert.rejects(
+    client.createSideChat("A different prompt"),
+    /Wait for the side/,
+  );
+  assert.equal(await joined, sideChild);
+  assert.equal(client.state.mainId, sideParent);
+  assert.equal(client.state.mainThread.name, "Main");
+  assert.equal(client.state.thread.id, sideChild);
+  assert.equal(client.state.turns[0].items[0].id, "side-prompt");
+  assert.equal(client.state.sideStorage, "attached");
+  const created = peer.messages.filter(
+    (q) => q.method === "web/sideConversation/open",
+  );
+  assert.deepEqual(
+    created.map((q) => q.params),
+    [{ threadId: sideParent, mode: "new" }],
+  );
+  const deliveries = peer.messages.filter((q) => q.method === "turn/start");
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0].params.threadId, sideChild);
+  assert.deepEqual(
+    deliveries[0].params.input.map((x) => x.type),
+    ["text", "image"],
+  );
+  for (const id of [sideParent, sideChild]) {
+    peer.notify("item/agentMessage/delta", {
+      threadId: id,
+      turnId: "side work",
+      itemId: id,
+      delta: id === sideParent ? "Parent only" : "Side only",
+    });
+    peer.receive({
+      id: `ask-${id}`,
+      method: "item/tool/requestUserInput",
+      params: { threadId: id },
+    });
+  }
+  assert.deepEqual(
+    client.state.requests.map((q) => q.params.threadId),
+    [sideChild],
+  );
+  assert.deepEqual(
+    client.state.turns[0].items.map((x) => x.id),
+    ["side-prompt", sideChild],
+  );
+  peer.notify("thread/status/changed", {
+    threadId: sideParent,
+    status: { type: "active", activeFlags: ["waitingOnApproval"] },
+  });
+  assert.deepEqual(client.state.mainThread.status.activeFlags, [
+    "waitingOnApproval",
+  ]);
+  await client.openMain();
+  assert.equal(client.state.thread.id, sideParent);
+  assert.equal(client.state.activeTurnId, "main work");
+  assert.equal(client.state.requests.length, 0);
+  assert.equal(client.state.sideChats[0].id, sideChild);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "turn/interrupt").length,
+    0,
+  );
+  await client.openThread(otherMain);
+  assert.equal(client.state.mainId, otherMain);
+  assert.deepEqual(client.state.sideChats, []);
+});
+
+test("focused side links resolve the correct parent before native resume and never fall back to a writable main", async (t) => {
+  const handler = sideResponses({ wrongParent: true });
+  const { client, peer } = await fixture(t, handler, {
+    singleThreadId: sideParent,
+    initialSideId: sideChild,
+  });
+  await until(() => client.state.sideError);
+  assert.equal(client.state.selectedId, sideChild);
+  assert.equal(client.state.thread, null);
+  assert.equal(client.state.mainThread.id, sideParent);
+  assert.deepEqual(
+    peer.messages
+      .filter((q) => q.method === "thread/resume")
+      .map((q) => q.params.threadId),
+    [sideChild],
+  );
+  assert.equal(
+    peer.messages.filter((q) => q.method === "thread/turns/list").length,
+    0,
+  );
+  await assert.rejects(client.send("Should stay here"), /connect/);
+  await assert.rejects(client.openThread(otherMain, sideChild), /limited/);
+  await client.openMain();
+  assert.equal(client.state.thread.id, sideParent);
+  await client.send("Main input");
+  assert.equal(peer.messages.at(-1).params.threadId, sideParent);
+});
+
+test("a side restored after reconnect revalidates the same parent and retains native focus scope", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const { client, peer, peers } = await fixture(t, sideResponses(), {
+    singleThreadId: sideParent,
+    initialSideId: sideChild,
+  });
+  await until(() => client.state.thread?.id === sideChild);
+  for (const q of peer.messages)
+    assert(!["thread/list", "thread/loaded/list"].includes(q.method));
+  await assert.rejects(client.renameSession("bad", otherMain), /limited/);
+  peer.close();
+  t.mock.timers.tick(2000);
+  await until(
+    () =>
+      peers.length === 2 &&
+      client.state.thread?.id === sideChild &&
+      !client.state.loadingThread,
+  );
+  const next = peers[1].messages;
+  assert.equal(
+    next.filter((q) => q.method === "web/sideConversation/open").length,
+    1,
+  );
+  assert.deepEqual(
+    next
+      .filter((q) => q.method === "thread/resume")
+      .map((q) => q.params.threadId),
+    [sideChild],
+  );
+  peers[1].notify("thread/archived", { threadId: sideParent });
+  assert.equal(client.state.thread, null);
+  assert.match(client.state.sessionUnavailable, /archived/);
+  await assert.rejects(client.send("stale"), /archived/);
+});
+
+test("a pending side open cannot redirect a subsequent main selection or deliver its prompt", async (t) => {
+  let pending;
+  const fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/open") {
+      pending = q;
+      return true;
+    }
+    return fallback(p, q);
+  });
+  await client.openThread(sideParent);
+  const opening = client.createSideChat("For the original side only");
+  await until(() => pending);
+  await client.openThread(otherMain);
+  peer.respond(pending, { threadId: sideChild, storage: "attached" });
+  await assert.rejects(opening, /selection changed/);
+  assert.equal(client.state.mainId, otherMain);
+  assert.equal(client.state.thread.id, otherMain);
+  assert.deepEqual(client.state.sideChats, []);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "turn/start").length,
+    0,
+  );
+});
+
+test("the bridge can reuse a temporary side; a new question queues behind existing work", async (t) => {
+  const { client, peer } = await fixture(
+    t,
+    sideResponses({ storage: "temporary", busySide: true }),
+  );
+  await client.openThread(sideParent);
+  await client.createSideChat("Follow-up");
+  assert.equal(client.state.sideStorage, "temporary");
+  const addition = peer.messages.find((q) => q.method === "thread/queue/add");
+  assert.equal(addition.params.threadId, sideChild);
+  assert.equal(addition.params.input[0].text, "Follow-up");
+  assert(!peer.messages.some((q) => q.method === "turn/steer"));
+  await client.openMain();
+  await client.openSideChat(sideChild);
+  assert.equal(client.state.turns[0].items[0].id, "side-prompt");
+});
