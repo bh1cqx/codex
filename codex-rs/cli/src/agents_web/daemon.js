@@ -182,6 +182,21 @@ function version(thread) {
   return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}`;
 }
 
+function carryStatusOrder(status, previous) {
+  if (
+    !previous?.[activityOrder] ||
+    status[activityOrder] ||
+    status.type !== previous.type
+  )
+    return status;
+  const flags = status.activeFlags ?? [],
+    before = previous.activeFlags ?? [];
+  return flags.length === before.length &&
+    flags.every((flag) => before.includes(flag))
+    ? { ...status, [activityOrder]: previous[activityOrder] }
+    : status;
+}
+
 function userPreview(item) {
   return item.content
     .filter((part) => part.type === "text")
@@ -904,6 +919,10 @@ export function createAgentClient({
               ...cached?.snippet,
               ...batch.patches.get(row.id),
             };
+            entry.status = carryStatusOrder(
+              entry.status,
+              batch.previous.get(row.id)?.status,
+            );
             if (cached?.version !== version(entry) || cached?.retryAfter === 0)
               delete entry.latestTurn;
             rows.set(row.id, entry);
@@ -1375,7 +1394,7 @@ export function createAgentClient({
     ) {
       const fields =
         method === "thread/status/changed"
-          ? { status: p.status }
+          ? { status: { ...p.status, [activityOrder]: ++nextActivityOrder } }
           : method === "thread/name/updated"
             ? { name: p.threadName ?? null }
             : {
