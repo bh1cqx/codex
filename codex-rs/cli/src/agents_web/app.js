@@ -7,6 +7,7 @@ import {
 import { isLocalDiffTarget, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
 import {
+  installHeaderActions,
   installNavigator,
   installRowMenu,
   installSelectionCopy,
@@ -3611,37 +3612,26 @@ $("new-session").onclick = () => editDialog("create");
 async function forkSelectedSession() {
   const id = await client.forkSession();
   if (id === state.selectedId) updateUrl(id);
-  $("dialog").close();
 }
-$("thread-actions").onclick = () => {
-  $("dialog-form").onsubmit = (event) => event.preventDefault();
-  const pinned = state.thread.isPinned;
-  const id = state.selectedId;
-  dialog("Session actions", el("p", "", threadTitle(state.thread)), [
-    button("Cancel", "secondary", () => $("dialog").close()),
-    ...(sessionWindow
-      ? []
-      : [
-          button(pinned ? "Unpin" : "Pin", "secondary", (event) =>
-            busy(event.currentTarget, async () => {
-              if (state.selectedId !== id)
-                throw new Error("The selected session changed.");
-              await client.setPinned(!pinned);
-              $("dialog").close();
-            }),
-          ),
-        ]),
-    button("Rename", "secondary", () => editDialog("rename")),
-    ...(sessionWindow
-      ? []
-      : [
-          button("Fork", "secondary", (event) =>
-            busy(event.currentTarget, forkSelectedSession),
-          ),
-          button("Archive", "secondary danger", () => editDialog("archive")),
-        ]),
-  ]);
-};
+const syncHeaderActions = installHeaderActions({
+  getThread: () =>
+    state?.connection === "connected" && state.thread?.id === state.selectedId
+      ? state.thread
+      : null,
+  sessionWindow,
+  run(item, thread) {
+    const action = item.dataset.action;
+    if (action === "fork") {
+      busy(item, () => {
+        if (state.selectedId === thread.id) return forkSelectedSession();
+      });
+    } else if (action === "pin") {
+      void runRowAction(thread.id, action);
+    } else {
+      editDialog(action, thread);
+    }
+  },
+});
 
 function renderQueue() {
   const queued = state.queued;
@@ -3690,6 +3680,7 @@ function showWindowStatus(message) {
 
 function render() {
   if (!state) return;
+  syncHeaderActions();
   applyTheme(state.preferences);
   const online = state.connection === "connected";
   const connection = $("connection");
@@ -3765,7 +3756,6 @@ function render() {
   renderRuntime(thread);
   renderPermissions();
   $("thread-status").replaceChildren(...(thread ? [pill(thread)] : []));
-  $("thread-actions").disabled = !online || !state.thread;
   $("pop-out-session").disabled = !state.thread;
   $("older").hidden = !state.hasOlderTurns;
   $("conversation-empty").hidden =
