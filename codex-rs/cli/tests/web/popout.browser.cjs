@@ -119,19 +119,16 @@ async function verify(b) {
     ]);
     const box = child.locator("#message");
     await child.locator("#thread-actions").click();
-    const actions = child.getByRole("dialog", {
-      name: "Session actions",
-      exact: true,
-    });
+    const actions = child.locator("#thread-actions-menu");
     await actions
-      .getByRole("button", { name: "Rename", exact: true })
+      .getByRole("menuitem", { name: "Rename", exact: true })
       .waitFor();
-    for (const name of ["Pin", "Unpin", "Fork", "Archive"])
-      assert.equal(
-        await actions.getByRole("button", { name, exact: true }).count(),
-        0,
-      );
-    await actions.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.deepEqual(await actions.getByRole("menuitem").allInnerTexts(), [
+      "Rename",
+    ]);
+    assert.equal(await child.locator("dialog[open]").count(), 0);
+    await child.keyboard.press("Escape");
+    await actions.waitFor({ state: "hidden" });
     assert.equal(await box.inputValue(), "");
     await box.fill("Keep my separate draft");
     assert.equal(
