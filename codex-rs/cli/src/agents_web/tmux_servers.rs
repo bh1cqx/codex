@@ -7,18 +7,70 @@ use anyhow::Context;
 use anyhow::bail;
 use futures::StreamExt;
 use futures::stream;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
+use std::future::Future;
 use std::io::ErrorKind;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 struct Server {
     socket: PathBuf,
     key: String,
     label: String,
+}
+
+#[derive(Default)]
+pub(super) struct ListedSockets(Mutex<HashMap<String, PathBuf>>);
+
+impl ListedSockets {
+    fn remember(&self, servers: &[Server]) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = servers
+            .iter()
+            .map(|s| (s.key.clone(), s.socket.clone()))
+            .collect();
+    }
+
+    async fn resolve(
+        &self,
+        key: &str,
+        discover: impl Future<Output = anyhow::Result<Vec<Server>>>,
+    ) -> anyhow::Result<PathBuf> {
+        let listed = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned();
+        // Recheck the selected socket after taking the window-open lock, even when it was just listed.
+        if let Some(path) = listed
+            && socket_key(&path).as_deref() == Some(key)
+        {
+            return Ok(path);
+        }
+        discover
+            .await?
+            .into_iter()
+            .find(|s| s.key == key)
+            .map(|s| s.socket)
+            .context("That tmux server is no longer running. Reopen the menu.")
+    }
+}
+
+fn socket_key(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_socket() || meta.uid() != uid() {
+        return None;
+    }
+    let changed = ((meta.ctime() as u128) << 32) | (meta.ctime_nsec() as u128);
+    Some(format!("{:x}.{:x}.{:x}", meta.dev(), meta.ino(), changed))
 }
 
 fn uid() -> u32 {
@@ -49,13 +101,10 @@ fn discover(
     let mut seen = HashSet::new();
     let mut servers = Vec::new();
     for path in paths {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        let Some(key) = socket_key(&path) else {
             continue;
         };
-        if !meta.file_type().is_socket()
-            || meta.uid() != uid()
-            || !seen.insert((meta.dev(), meta.ino()))
-        {
+        if !seen.insert(key.clone()) {
             continue;
         }
         let label = path
@@ -63,10 +112,9 @@ fn discover(
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let changed = ((meta.ctime() as u128) << 32) | (meta.ctime_nsec() as u128);
         servers.push(Server {
             socket: path,
-            key: format!("{:x}.{:x}.{:x}", meta.dev(), meta.ino(), changed),
+            key,
             label,
         });
     }
@@ -148,25 +196,27 @@ pub(super) fn valid_target(value: &str) -> bool {
         && parts.next().is_none()
 }
 
-pub(super) async fn resolve(mut primary: Tmux, target: &str) -> anyhow::Result<(Tmux, String)> {
+pub(super) async fn resolve(
+    mut primary: Tmux,
+    target: &str,
+    listed: &ListedSockets,
+) -> anyhow::Result<(Tmux, String)> {
     let Some((key, id)) = target.split_once(':') else {
         anyhow::ensure!(valid_id(target, b'$'), "Invalid tmux session ID.");
         return Ok((primary, target.to_owned()));
     };
     anyhow::ensure!(valid_target(target), "Invalid tmux session ID.");
     primary.socket = Some(
-        servers(primary.socket.as_deref())
-            .await?
-            .into_iter()
-            .find(|server| server.key == key)
-            .context("That tmux server is no longer running. Reopen the menu.")?
-            .socket,
+        listed
+            .resolve(key, servers(primary.socket.as_deref()))
+            .await?,
     );
     Ok((primary, id.to_owned()))
 }
 
-pub(super) async fn list(primary: &Tmux) -> anyhow::Result<Vec<Session>> {
+pub(super) async fn list(primary: &Tmux, listed: &ListedSockets) -> anyhow::Result<Vec<Session>> {
     let servers = servers(primary.socket.as_deref()).await?;
+    listed.remember(&servers);
     let mut listings = stream::iter(servers)
         .map(|server| async move {
             let tmux = Tmux {
@@ -196,6 +246,35 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
+
+    #[tokio::test]
+    async fn listed_custom_socket_is_rechecked_without_discovering_listeners() -> anyhow::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let option = temp.path().join("arbitrary custom tmux socket");
+        let _listener = UnixListener::bind(&option)?;
+        let directory = temp.path().join("named-servers");
+        let first = discover(&directory, None, vec![option.clone()])?;
+        let key = first[0].key.clone();
+        let listed = ListedSockets::default();
+        listed.remember(&first);
+        assert_eq!(
+            listed
+                .resolve(&key, async { panic!("unexpected full discovery") })
+                .await?,
+            option
+        );
+
+        fs::remove_file(&option)?;
+        let _replacement = UnixListener::bind(&option)?;
+        let fresh = discover(&directory, None, vec![option.clone()])?;
+        let new_key = fresh[0].key.clone();
+        assert_ne!(key, new_key);
+        assert!(listed.resolve(&key, async { Ok(fresh) }).await.is_err());
+        let fresh = discover(&directory, None, vec![option.clone()])?;
+        assert_eq!(listed.resolve(&new_key, async { Ok(fresh) }).await?, option);
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

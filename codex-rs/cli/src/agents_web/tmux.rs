@@ -36,6 +36,12 @@ mod servers;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const LAUNCH_GRACE: Duration = Duration::from_secs(120);
 
+#[derive(Default)]
+pub(super) struct TmuxState {
+    opens: Mutex<()>,
+    listed: servers::ListedSockets,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
 enum Operation {
@@ -67,11 +73,13 @@ impl Request {
         self,
         socket: &Path,
         service_cwd: &Path,
-        opens: &Mutex<()>,
+        state: &TmuxState,
     ) -> anyhow::Result<Value> {
         let tmux = Tmux::installed()?;
         match self.operation {
-            Operation::List {} => Ok(json!({"sessions":servers::list(&tmux).await?})),
+            Operation::List {} => {
+                Ok(json!({"sessions":servers::list(&tmux, &state.listed).await?}))
+            }
             Operation::Open {
                 thread_id,
                 session_id,
@@ -79,10 +87,10 @@ impl Request {
                 let target = timeout(Duration::from_secs(8), thread_directory(socket, thread_id))
                     .await
                     .context("The shared daemon did not respond in time.")??;
-                let _lock = timeout(Duration::from_secs(10), opens.lock())
+                let _lock = timeout(Duration::from_secs(10), state.opens.lock())
                     .await
                     .context("Another tmux window is still opening. Try again.")?;
-                let (tmux, session_id) = servers::resolve(tmux, &session_id).await?;
+                let (tmux, session_id) = servers::resolve(tmux, &session_id, &state.listed).await?;
                 let exe = launcher()?;
                 let opened = tmux
                     .open(&session_id, thread_id, &exe, socket, &target, service_cwd)
