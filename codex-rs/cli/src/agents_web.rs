@@ -63,6 +63,9 @@ const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 #[path = "agents_web/context.rs"]
 mod context;
 
+#[path = "agents_web/preferences.rs"]
+mod preferences;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "agents_web/tmux.rs"]
 mod tmux;
@@ -78,6 +81,7 @@ struct WebState {
     origin: String,
     auth: WebsocketAuthPolicy,
     content_policy: HeaderValue,
+    preferences: preferences::Store,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tmux_opens: tokio::sync::Mutex<()>,
     #[cfg(target_os = "linux")]
@@ -85,7 +89,13 @@ struct WebState {
 }
 
 impl WebState {
-    fn new(socket: &Path, port: u16, token: &str, cwd: &Path) -> anyhow::Result<Self> {
+    fn new(
+        socket: &Path,
+        port: u16,
+        token: &str,
+        cwd: &Path,
+        codex_home: &Path,
+    ) -> anyhow::Result<Self> {
         let authority = if port == 80 {
             Ipv4Addr::LOCALHOST.to_string()
         } else {
@@ -111,6 +121,7 @@ impl WebState {
             authority,
             auth,
             content_policy,
+            preferences: preferences::Store::new(codex_home),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             tmux_opens: tokio::sync::Mutex::new(()),
             #[cfg(target_os = "linux")]
@@ -125,7 +136,14 @@ pub(crate) async fn run(socket_path: &Path, port: u16, cwd: &Path) -> anyhow::Re
     })?.close(None).await?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
-    let state = WebState::new(socket_path, listener.local_addr()?.port(), &token, cwd)?;
+    let codex_home = codex_core::config::find_codex_home()?;
+    let state = WebState::new(
+        socket_path,
+        listener.local_addr()?.port(),
+        &token,
+        cwd,
+        codex_home.as_path(),
+    )?;
     writeln!(
         std::io::stdout().lock(),
         "Open this private URL in your browser\n{}/#token={token}",
@@ -302,6 +320,7 @@ async fn relay(
     state: Arc<WebState>,
 ) -> anyhow::Result<()> {
     let mut tab = BrowserTab::default();
+    let mut preferences = state.preferences.subscribe();
     let mut snapshots = tokio::task::JoinSet::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
     let mut next_snapshot: Option<ContextRead> = None;
@@ -309,6 +328,15 @@ async fn relay(
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::Preferences(id, operation))) => {
+                        let service = Arc::clone(&state);
+                        let result = tokio::task::spawn_blocking(move || service.preferences.execute(operation)).await?;
+                        let reply = match result {
+                            Ok(prefs) => json!({"id": id, "result": prefs}),
+                            Err(error) => json!({"id": id, "error":{"code":-32000,"message":error.to_string()}}),
+                        };
+                        browser.send(BrowserMessage::text(reply.to_string())).await?;
+                    }
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     Ok(Some(BrowserRequest::Tmux(id, request))) => {
                         if tmux_jobs.len() >= 4 {
@@ -344,6 +372,12 @@ async fn relay(
                 Some(BrowserMessage::Ping(_) | BrowserMessage::Pong(_)) => (),
                 _ => break,
             },
+            Ok(()) = preferences.changed() => {
+                let latest = *preferences.borrow_and_update();
+                if let Some(prefs) = latest {
+                    browser.send(BrowserMessage::text(json!({"method":"web/preferences/changed","params":prefs}).to_string())).await?;
+                }
+            }
             Some(reply) = tmux_jobs.join_next(), if !tmux_jobs.is_empty() => {
                 browser.send(BrowserMessage::text(reply?)).await?;
             }
@@ -369,6 +403,7 @@ async fn relay(
 }
 
 enum BrowserRequest {
+    Preferences(RequestId, preferences::Operation),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Tmux(RequestId, tmux::Request),
     Forward(String),
@@ -406,6 +441,23 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/preferences/get" | "web/preferences/update"
+            ) =>
+        {
+            let op = preferences::Operation::parse(&req.method, req.params.as_ref()).ok_or_else(
+                || {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Invalid web preference fields or values.",
+                    )
+                },
+            )?;
+            return Ok(Some(BrowserRequest::Preferences(req.id.clone(), op)));
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         JSONRPCMessage::Request(req)
             if matches!(req.method.as_str(), "web/tmux/list" | "web/tmux/open") =>

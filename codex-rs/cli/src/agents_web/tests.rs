@@ -16,6 +16,7 @@ async fn start_web(socket: &Path) -> anyhow::Result<SocketAddr> {
         addr.port(),
         TEST_TOKEN,
         Path::new("/workspace"),
+        socket.parent().context("test socket directory")?,
     )?));
     tokio::spawn(axum::serve(listener, app).into_future());
     Ok(addr)
@@ -497,5 +498,74 @@ fn restores_only_the_attached_threads_latest_recorded_usage() -> anyhow::Result<
         assert_eq!(usage["last"]["totalTokens"], 409);
         assert_eq!(usage["modelContextWindow"], 4096);
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_service()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("test.sock");
+    let source = tokio::net::UnixListener::bind(&path)?;
+    let fake = tokio::spawn(async move {
+        // Preferences are bridge-local. Keep the three daemon connections open without handling RPCs.
+        let mut peers = Vec::new();
+        for _ in 0..3 {
+            let (client, _) = source.accept().await?;
+            peers.push(tokio_tungstenite::accept_async(client).await?);
+        }
+        std::future::pending::<()>().await;
+        anyhow::Ok(())
+    });
+    async fn tab(
+        addr: SocketAddr,
+    ) -> anyhow::Result<WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>
+    {
+        let host = addr.to_string();
+        Ok(connect_async(request(
+            addr,
+            &host,
+            &format!("http://{host}"),
+            &format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}"),
+        )?)
+        .await?
+        .0)
+    }
+    async fn next(
+        peer: &mut WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    ) -> anyhow::Result<Value> {
+        let response = tokio::time::timeout(Duration::from_secs(3), peer.next())
+            .await?
+            .context("closed tab")??;
+        Ok(serde_json::from_str(&response.into_text()?)?)
+    }
+    let addr = start_web(&path).await?;
+    let mut one = tab(addr).await?;
+    let mut two = tab(addr).await?;
+    let get = r#"{"id":1,"method":"web/preferences/get","params":{}}"#;
+    let saved = json!({"colorScheme":"system","palette":"classic"});
+    two.send(DaemonMessage::text(get)).await?;
+    assert_eq!(
+        next(&mut two).await?["result"],
+        json!({"colorScheme":"system","palette":"bright"})
+    );
+    one.send(DaemonMessage::text(
+        r#"{"id":2,"method":"web/preferences/update","params":{"palette":"classic"}}"#,
+    ))
+    .await?;
+    assert_eq!(next(&mut one).await?, json!({"id":2,"result":saved}));
+    let note = json!({"method":"web/preferences/changed","params":saved});
+    assert_eq!(next(&mut one).await?, note);
+    assert_eq!(next(&mut two).await?, note);
+    one.send(DaemonMessage::text(
+        r#"{"id":3,"method":"web/preferences/update","params":{"palette":null}}"#,
+    ))
+    .await?;
+    assert_eq!(next(&mut one).await?["error"]["code"], -32602);
+    let mut another = tab(start_web(&path).await?).await?;
+    another.send(DaemonMessage::text(get)).await?;
+    assert_eq!(next(&mut another).await?["result"], saved);
+    fake.abort();
     Ok(())
 }
