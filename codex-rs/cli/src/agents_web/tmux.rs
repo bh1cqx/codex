@@ -6,6 +6,7 @@ use anyhow::Context;
 use anyhow::bail;
 use anyhow::ensure;
 use codex_protocol::ThreadId;
+use codex_tui::tmux_pane::LAUNCH_OPTION;
 use futures::SinkExt;
 use futures::StreamExt;
 use serde::Deserialize;
@@ -34,7 +35,6 @@ mod servers;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const LAUNCH_GRACE: Duration = Duration::from_secs(120);
-const LAUNCH_OPTION: &str = "@ccx_launching_thread";
 
 #[derive(Deserialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
