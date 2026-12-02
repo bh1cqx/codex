@@ -9,6 +9,28 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 const TEST_TOKEN: &str = "browser-capability-in-tests";
 
 #[tokio::test]
+async fn serves_the_selection_copy_module_at_its_exact_path() -> anyhow::Result<()> {
+    let response = static_asset("/copy-markdown.js".parse()?).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/javascript; charset=utf-8"
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+    assert_eq!(
+        bytes.as_ref(),
+        include_bytes!("copy-markdown.js").as_slice()
+    );
+    assert_eq!(
+        static_asset("/copy-markdown.js.map".parse()?)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn detached_windows_are_marked_before_scripts_load() -> anyhow::Result<()> {
     for (url, session, diff) in [
         ("/?thread=one", false, false),
