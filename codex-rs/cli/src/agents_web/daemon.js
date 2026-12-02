@@ -164,6 +164,20 @@ function visibleThread(thread) {
   return !thread.ephemeral && !thread.attachedToThreadId;
 }
 
+function readReceipt(value) {
+  const position = value?.firstUnread;
+  if (
+    typeof value?.revision === "string" &&
+    value.revision &&
+    (position === null ||
+      position?.type === "threadStart" ||
+      (position?.type === "turn" &&
+        typeof position.turnId === "string" &&
+        position.turnId))
+  )
+    return value;
+}
+
 function version(thread) {
   return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}`;
 }
@@ -259,6 +273,7 @@ export function createAgentClient({
     threads: [],
     hasMoreThreads: false,
     selectedId: singleThreadId,
+    readConflictRevision: null,
     sessionUnavailable: null,
     thread: null,
     turns: [],
@@ -292,6 +307,116 @@ export function createAgentClient({
   let permissionCatalog = null;
   let openingSettings = null;
   let contextRevision = 0;
+  let receiptVersion = 0;
+  const receiptReads = new Map();
+  let frozenReceipt = false;
+  let pendingRead = null;
+
+  function updateReceipt(id, readState, selected = true) {
+    if (listing)
+      listing.patches.set(id, { ...listing.patches.get(id), readState });
+    updateRow(id, { readState });
+    if (state.selectedId === id) {
+      receiptVersion++;
+      if (selected && state.thread?.id === id)
+        state.thread = { ...state.thread, readState };
+    }
+    changed();
+  }
+
+  function loadSelectedReceipt(id, generation, peer) {
+    const version = receiptVersion;
+    readThread(id)
+      .then((reply) => {
+        if (
+          selection === generation &&
+          socket === peer &&
+          receiptVersion === version &&
+          reply.thread?.id === id
+        )
+          updateReceipt(id, readReceipt(reply.readState));
+      })
+      .catch(() => {});
+  }
+
+  function readThread(id) {
+    const pending = receiptReads.get(id);
+    if (pending) return pending;
+    const read = request("thread/read", {
+      threadId: id,
+      includeTurns: false,
+    }).finally(() => {
+      if (receiptReads.get(id) === read) receiptReads.delete(id);
+    });
+    receiptReads.set(id, read);
+    return read;
+  }
+
+  async function acknowledgeRead(id, revision) {
+    const displayed = state.thread?.readState;
+    if (
+      state.connection !== "connected" ||
+      state.sessionUnavailable ||
+      state.loadingThread ||
+      !id ||
+      id !== state.selectedId ||
+      id !== state.thread?.id ||
+      !displayed?.firstUnread ||
+      displayed.revision !== revision ||
+      state.readConflictRevision === revision ||
+      pendingRead
+    )
+      return null;
+    const attempt = {};
+    const version = receiptVersion;
+    const peer = socket;
+    const generation = selection;
+    pendingRead = attempt;
+    const current = () =>
+      selection === generation && socket === peer && state.thread?.id === id;
+    let received = false;
+    try {
+      let receipt,
+        conflict = false;
+      try {
+        const reply = await request("thread/readState/update", {
+          threadId: id,
+          operation: { type: "read" },
+          expectedRevision: revision,
+        });
+        receipt = readReceipt(reply.readState);
+      } catch (error) {
+        if (!current()) return null;
+        if (error.data?.reason !== "readStateConflict") throw error;
+        receipt = readReceipt(error.data.readState);
+        conflict = true;
+      }
+      if (!current() || !receipt) return null;
+      received = true;
+      if (conflict) {
+        state.readConflictRevision = frozenReceipt
+          ? revision
+          : receipt.revision;
+      }
+      // The daemon may broadcast this update, followed by newer activity, before replying.
+      if (version === receiptVersion)
+        updateReceipt(id, receipt, !frozenReceipt || !conflict);
+      else if (
+        frozenReceipt &&
+        !conflict &&
+        state.thread.readState === displayed
+      ) {
+        state.thread = { ...state.thread, readState: receipt };
+        changed();
+      }
+      return { readState: receipt, conflict };
+    } finally {
+      if (pendingRead === attempt) {
+        pendingRead = null;
+        if (received) changed();
+      }
+    }
+  }
 
   function resolveDefaultEffort() {
     const generation = selection,
@@ -605,7 +730,11 @@ export function createAgentClient({
         useStateDbOnly: true,
       });
       if (socket !== peer) throw new Error("Disconnected from Codex.");
-      rows.push(...page.data.filter(visibleThread));
+      for (const row of page.data.filter(visibleThread))
+        rows.push({
+          ...row,
+          readState: readReceipt(page.readStates?.[row.id]),
+        });
       // Reuse older pages for one minute while the newest page has the same members and boundary.
       if (
         !cursor &&
@@ -676,6 +805,7 @@ export function createAgentClient({
       patches: new Map(),
       created: new Map(),
       archived: new Set(),
+      previous: new Map(state.threads.map((row) => [row.id, row])),
     };
     const peer = socket;
     listing = batch;
@@ -722,13 +852,17 @@ export function createAgentClient({
           const reads = await Promise.allSettled(
             missing
               .slice(offset, offset + 8)
-              .map((threadId) =>
-                request("thread/read", { threadId, includeTurns: false }),
-              ),
+              .map((threadId) => readThread(threadId)),
           );
           for (const read of reads)
-            if (read.status === "fulfilled")
-              candidates.set(read.value.thread.id, read.value.thread);
+            if (read.status === "fulfilled") {
+              const { thread, readState } = read.value;
+              candidates.set(thread.id, {
+                ...thread,
+                readState: readReceipt(readState),
+              });
+              fresh.add(thread.id);
+            }
         }
         if (socket !== peer) return;
         const rows = new Map();
@@ -742,6 +876,9 @@ export function createAgentClient({
           if (visibleThread(row) && !batch.archived.has(row.id)) {
             rows.set(row.id, {
               ...row,
+              readState: fresh.has(row.id)
+                ? row.readState
+                : batch.previous.get(row.id)?.readState,
               isPinned: pinnedIds.has(row.id),
               ...details.get(row.id)?.snippet,
               ...batch.patches.get(row.id),
@@ -777,6 +914,9 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    pendingRead = null;
+    frozenReceipt = false;
+    state.readConflictRevision = null;
     permissionCatalog = null;
     openingSettings = null;
     olderCursor = null;
@@ -904,7 +1044,11 @@ export function createAgentClient({
                   "The daemon did not return a live session snapshot.",
                 );
               show(sessionMetadata(result), result.initialTurnsPage);
-              if (current()) refreshQueue(id);
+              if (current()) {
+                receiptReads.delete(id);
+                loadSelectedReceipt(id, generation, peer);
+                refreshQueue(id);
+              }
             },
           );
         } catch (error) {
@@ -914,14 +1058,23 @@ export function createAgentClient({
             return;
           }
           // A separate daemon may hold the writer lease while the saved transcript remains readable.
-          const [metadata, history] = await Promise.all([
-            request("thread/read", { threadId: id, includeTurns: false }),
-            request("thread/turns/list", { threadId: id, ...INITIAL_HISTORY }),
-          ]);
+          receiptReads.delete(id);
+          // Freeze the receipt before loading history so it cannot describe a later, unseen result.
+          const metadata = await readThread(id);
+          if (!current()) return;
+          const history = await request("thread/turns/list", {
+            threadId: id,
+            ...INITIAL_HISTORY,
+          });
           if (!current()) return;
           state.error = `Opened read-only. ${error.message}`;
+          frozenReceipt = true;
           show(
-            { ...sessionMetadata(metadata), canAcceptDirectInput: false },
+            {
+              ...sessionMetadata(metadata),
+              canAcceptDirectInput: false,
+              readState: readReceipt(metadata.readState),
+            },
             history,
           );
         }
@@ -1001,6 +1154,7 @@ export function createAgentClient({
             state.loadingThread = false;
             resolveDefaultEffort();
             hydrateContext();
+            loadSelectedReceipt(id, generation, peer);
             changed();
           },
         );
@@ -1137,6 +1291,15 @@ export function createAgentClient({
         return;
       }
       if (state.sessionUnavailable) return;
+    }
+    if (method === "thread/readState/changed") {
+      const readState = readReceipt(p.readState);
+      if (id && readState) updateReceipt(id, readState, !frozenReceipt);
+      return;
+    }
+    if (method === "thread/closed" && state.selectedId === id) {
+      updateReceipt(id, undefined);
+      return;
     }
     if (method === "thread/settings/updated" && state.selectedId === id) {
       const settings = p.threadSettings;
@@ -1304,7 +1467,12 @@ export function createAgentClient({
     } else if (pending.has(message.id)) {
       const waiter = pending.get(message.id);
       pending.delete(message.id);
-      if (message.error) waiter.reject(new Error(message.error.message));
+      if (message.error)
+        waiter.reject(
+          Object.assign(new Error(message.error.message), {
+            data: message.error.data,
+          }),
+        );
       else {
         try {
           waiter.applyResult?.(message.result);
@@ -1328,6 +1496,13 @@ export function createAgentClient({
         new Error("Connection closed before Codex confirmed the request."),
       );
     pending.clear();
+    receiptReads.clear();
+    storedPages.clear();
+    state.threads = state.threads.map((row) => ({
+      ...row,
+      readState: undefined,
+    }));
+    if (state.thread) state.thread = { ...state.thread, readState: undefined };
     previewQueue = [];
     creating = Promise.resolve();
     listing = null;
@@ -1501,6 +1676,7 @@ export function createAgentClient({
   return {
     state,
     refresh,
+    acknowledgeRead,
     loadPreferences,
     updatePreferences(patch) {
       return request("web/preferences/update", patch, applyPreferences);
