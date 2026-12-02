@@ -405,15 +405,23 @@ async function verifyChildTurns(browser) {
     );
     // The catalog reports activity while the previous completed turn is still the newest saved header.
     send("thread/status/changed", {
-      threadId: beta,
+      threadId: alpha,
       status: { type: "active", activeFlags: ["waitingOnApproval"] },
     });
-    await expect(beta, "Waiting for approval");
+    await expect(alpha, "Waiting for approval");
     send("thread/status/changed", {
-      threadId: beta,
+      threadId: alpha,
       status: { type: "systemError" },
     });
-    await expect(beta, "Failed");
+    await expect(alpha, "Failed");
+    send("item/completed", {
+      threadId: parent,
+      turnId: "parent-work",
+      item: tool("end", "wait", [alpha], {
+        [alpha]: { status: "interrupted" },
+      }),
+    });
+    await expect(alpha, "Interrupted");
   } finally {
     await page.close();
   }
