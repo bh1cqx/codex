@@ -88,6 +88,20 @@ const panel = (p) =>
   p.getByRole("dialog", { name: "Session diff", exact: true });
 const fullHeader = (p) => p.locator("#show-diff");
 const texts = (p) => panel(p).locator("pre.diff").allTextContents();
+async function fillsViewport(page) {
+  await page.waitForFunction(() => {
+    const d = document.getElementById("diff-panel");
+    const r = d.getBoundingClientRect();
+    return (
+      d.open &&
+      Math.abs(r.left) < 1 &&
+      Math.abs(r.top) < 1 &&
+      Math.abs(r.width - innerWidth) <= 1 &&
+      Math.abs(r.height - innerHeight) <= 1 &&
+      document.documentElement.scrollWidth <= innerWidth + 1
+    );
+  });
+}
 async function waitTexts(p, expected) {
   await p.waitForFunction(
     ([matches]) => {
@@ -145,18 +159,14 @@ async function verify(browser, phone) {
       await files.getByRole("button", { name: second, exact: true }).count(),
       1,
     );
-    assert(
-      await modal.evaluate((d) => {
-        const r = d.getBoundingClientRect();
-        return (
-          r.x >= 0 &&
-          r.y >= 0 &&
-          r.right <= innerWidth + 1 &&
-          r.bottom <= innerHeight + 1 &&
-          document.documentElement.scrollWidth <= innerWidth + 1
-        );
-      }),
+    await fillsViewport(page);
+    const originalSize = page.viewportSize();
+    await page.setViewportSize(
+      phone ? { width: 700, height: 320 } : { width: 910, height: 515 },
     );
+    await fillsViewport(page);
+    await page.setViewportSize(originalSize);
+    await fillsViewport(page);
     await files.getByRole("button", { name: path, exact: true }).click();
     await modal.getByRole("heading", { name: path, exact: true }).waitFor();
     assert.deepEqual(await texts(page), [firstPatch, secondPatch]);
@@ -232,6 +242,142 @@ async function verify(browser, phone) {
     await context.close();
   }
 }
+async function detached(browser) {
+  const context = await browser.newContext({
+    viewport: { width: 1250, height: 780 },
+  });
+  try {
+    const state = source();
+    await fixture([threadId, noChanges], state.handle)(context);
+    await context.addInitScript(() => {
+      const sent = [];
+      window.diffRequests = sent;
+      const original = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (data) {
+        const { method } = JSON.parse(data);
+        if (method) sent.push(method);
+        return original.call(this, data);
+      };
+    });
+    const main = await context.newPage();
+    await main.goto(origin + `/?thread=${threadId}#token=test`);
+    const item = main.locator('[data-item-id="second-file"] summary');
+    await item.getByRole("link", { name: path, exact: true }).click();
+    await panel(main)
+      .getByRole("heading", { name: path, exact: true })
+      .waitFor();
+    const oldAddress = main.url();
+    async function detach() {
+      const [child] = await Promise.all([
+        context.waitForEvent("page"),
+        main.locator("#diff-popout").click(),
+      ]);
+      await fillsViewport(child);
+      assert.equal(await child.evaluate(() => window.opener), null);
+      for (const id of [
+        "catalog",
+        "conversation",
+        "composer",
+        "switch-session",
+        "diff-popout",
+      ])
+        assert(!(await child.locator("#" + id).isVisible()), id);
+      assert(
+        !(await child.evaluate(() =>
+          window.diffRequests.some((m) =>
+            [
+              "thread/list",
+              "thread/loaded/list",
+              "web/scheduledWakes",
+              "turn/start",
+              "thread/start",
+            ].includes(m),
+          ),
+        )),
+      );
+      return child;
+    }
+    const child = await detach();
+    const src = new URL(child.url());
+    assert.equal(src.searchParams.get("view"), "diff");
+    assert.equal(src.searchParams.get("thread"), threadId);
+    assert.equal(src.searchParams.get("diff"), path);
+    assert.equal(src.searchParams.get("turn"), "last");
+    assert.equal(src.hash, "");
+    await waitTexts(child, [firstPatch, secondPatch]);
+    await child.reload();
+    await waitTexts(child, [firstPatch, secondPatch]);
+    await fillsViewport(child);
+    assert.equal(new URL(child.url()).searchParams.get("turn"), "last");
+    await panel(child)
+      .getByRole("button", { name: second, exact: true })
+      .click();
+    await waitTexts(child, [readmePatch]);
+    assert.equal(main.url(), oldAddress);
+    await panel(main)
+      .getByRole("heading", { name: path, exact: true })
+      .waitFor();
+    async function expectClose(page, input) {
+      await Promise.all([
+        page.waitForEvent("close"),
+        input().catch((error) => {
+          // The renderer can close before Chromium acknowledges the final input event.
+          if (!page.isClosed()) throw error;
+        }),
+      ]);
+    }
+    await expectClose(child, () => child.keyboard.press("Escape"));
+    assert(!main.isClosed());
+    await panel(main)
+      .getByRole("button", { name: "Full diff", exact: true })
+      .click();
+    const full = await detach();
+    await waitTexts(full, [firstPatch, secondPatch, readmePatch]);
+    assert.equal(new URL(full.url()).searchParams.get("diff"), "");
+    assert(!new URL(full.url()).searchParams.has("turn"));
+    await expectClose(full, () => full.locator("#diff-close").click());
+    await fillsViewport(main);
+    const archived = await detach();
+    await waitTexts(archived, [firstPatch, secondPatch, readmePatch]);
+    state.peer.send(
+      JSON.stringify({ method: "thread/archived", params: { threadId } }),
+    );
+    await archived
+      .getByRole("heading", { name: "Session unavailable", exact: true })
+      .waitFor();
+    assert(!(await panel(archived).isVisible()));
+    assert(!(await archived.locator("#catalog").isVisible()));
+    assert.equal(new URL(archived.url()).searchParams.get("thread"), threadId);
+    await archived.close();
+    await panel(main)
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
+    await main.waitForFunction(
+      () =>
+        new URL(location.href).searchParams.get("thread") &&
+        !new URL(location.href).searchParams.has("diff"),
+    );
+    const invalid = await context.newPage();
+    await invalid.goto(origin + "/?view=diff&thread=bad#token=test");
+    await invalid
+      .getByRole("heading", { name: "Session unavailable", exact: true })
+      .waitFor();
+    assert(!(await invalid.locator("#catalog").isVisible()));
+    assert.deepEqual(await invalid.evaluate(() => window.diffRequests), []);
+    const direct = await context.newPage();
+    await direct.goto(
+      origin + "/?view=diff&diff=&thread=" + threadId + "#token=test",
+    );
+    await waitTexts(direct, [firstPatch, secondPatch, readmePatch]);
+    // A user-opened tab with more than one history entry cannot be closed by page script.
+    await direct.evaluate(() => history.pushState({}, "", location.href));
+    await direct.locator("#diff-close").click();
+    await direct.locator("#diff-close-help").waitFor();
+    await fillsViewport(direct);
+  } finally {
+    await context.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const b = await chromium.launch({
@@ -239,6 +385,7 @@ if (require.main === module)
     });
     try {
       for (const touch of [false, true]) await verify(b, touch);
+      await detached(b);
     } finally {
       await b.close();
     }
