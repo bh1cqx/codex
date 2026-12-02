@@ -334,12 +334,27 @@ async fn relay(
     let mut tab = BrowserTab::default();
     let mut preferences = state.preferences.subscribe();
     let mut snapshots = tokio::task::JoinSet::new();
+    let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
     let mut next_snapshot: Option<ContextRead> = None;
     loop {
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::PermissionModes(id, scope, request))) => {
+                        if permission_jobs.len() >= 4 {
+                            browser.send(BrowserMessage::text(json!({"id": id, "error":{"code":-32000,"message":"Permission discovery is already running."}}).to_string())).await?;
+                        } else {
+                            let service=Arc::clone(&state);
+                            permission_jobs.spawn(async move {
+                                let modes=match tokio::time::timeout(Duration::from_secs(8),discover_permissions(&service.socket,&scope)).await {
+                                    Ok(result)=>result,
+                                    Err(_)=>Err(anyhow::anyhow!("Permission discovery timed out.")),
+                                };
+                                PermissionReply{id,scope,request,modes}
+                            });
+                        }
+                    }
                     Ok(Some(BrowserRequest::Preferences(id, operation))) => {
                         let service = Arc::clone(&state);
                         let result = tokio::task::spawn_blocking(move || service.preferences.execute(operation)).await?;
@@ -390,6 +405,12 @@ async fn relay(
                     browser.send(BrowserMessage::text(json!({"method":"web/preferences/changed","params":prefs}).to_string())).await?;
                 }
             }
+            Some(reply) = permission_jobs.join_next(), if !permission_jobs.is_empty() => {
+                match reply?.route(&tab) {
+                    PermissionRoute::Browser(message)=>browser.send(BrowserMessage::text(message.to_string())).await?,
+                    PermissionRoute::Daemon(request)=>daemon.send(DaemonMessage::text(request)).await?,
+                }
+            }
             Some(reply) = tmux_jobs.join_next(), if !tmux_jobs.is_empty() => {
                 browser.send(BrowserMessage::text(reply?)).await?;
             }
@@ -415,12 +436,313 @@ async fn relay(
 }
 
 enum BrowserRequest {
+    PermissionModes(RequestId, PermissionScope, PermissionRequest),
     Preferences(RequestId, preferences::Operation),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Tmux(RequestId, tmux::Request),
     Forward(String),
     ScheduledWakes(RequestId),
     ThreadContext(ContextRead),
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionMode {
+    id: String,
+    label: String,
+    description: String,
+    disabled_reason: Option<&'static str>,
+    requires_confirmation: bool,
+}
+
+struct PermissionScope {
+    generation: u64,
+    thread_id: String,
+    cwd: PathBuf,
+}
+
+enum PermissionRequest {
+    List,
+    Set(String),
+}
+
+struct PermissionReply {
+    id: RequestId,
+    scope: PermissionScope,
+    request: PermissionRequest,
+    modes: anyhow::Result<Vec<PermissionMode>>,
+}
+
+enum PermissionRoute {
+    Browser(serde_json::Value),
+    Daemon(String),
+}
+
+impl PermissionReply {
+    fn route(self, tab: &BrowserTab) -> PermissionRoute {
+        let scope = &self.scope;
+        let current = self.modes.and_then(|modes| {
+            anyhow::ensure!(
+                tab.permission_generation == scope.generation
+                    && tab
+                        .permission_thread(&scope.thread_id)
+                        .is_some_and(|selected| selected.cwd == scope.cwd),
+                "The selected session changed."
+            );
+            match self.request {
+                PermissionRequest::List => Ok(PermissionRoute::Browser(
+                    json!({"id":self.id,"result":{"modes":modes}}),
+                )),
+                PermissionRequest::Set(id) => {
+                    let choice = modes
+                        .iter()
+                        .find(|mode| mode.id == id)
+                        .context("This permission mode is unavailable for the session.")?;
+                    anyhow::ensure!(
+                        choice.disabled_reason.is_none(),
+                        "This permission mode is disabled by requirements."
+                    );
+                    let (profile, policy, reviewer) = mode_settings(&id);
+                    let mut params = json!({"threadId":scope.thread_id,"permissions":profile});
+                    if let Some(policy) = policy {
+                        params["approvalPolicy"] = json!(policy);
+                    }
+                    if let Some(reviewer) = reviewer {
+                        params["approvalsReviewer"] = json!(reviewer);
+                    }
+                    Ok(PermissionRoute::Daemon(
+                        json!({"id":self.id,"method":"thread/settings/update","params":params})
+                            .to_string(),
+                    ))
+                }
+            }
+        });
+        current.unwrap_or_else(|error| {
+            PermissionRoute::Browser(
+                json!({"id":self.id,"error":{"code":-32000,"message":error.to_string()}}),
+            )
+        })
+    }
+}
+
+fn mode_settings(id: &str) -> (&str, Option<&str>, Option<&str>) {
+    match id {
+        ":approve-for-me" => (":workspace", Some("on-request"), Some("auto_review")),
+        ":workspace" | ":read-only" => (id, Some("on-request"), Some("user")),
+        ":danger-full-access" => (id, Some("never"), Some("user")),
+        _ => (id, None, None),
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionLimits {
+    allowed_permission_profiles: Option<HashMap<String, bool>>,
+    allowed_approval_policies: Option<Vec<serde_json::Value>>,
+    allowed_approvals_reviewers: Option<Vec<String>>,
+    allowed_sandbox_modes: Option<Vec<String>>,
+}
+
+fn permission_modes(
+    profiles: Vec<codex_app_server_protocol::PermissionProfileSummary>,
+    limits: &PermissionLimits,
+    guardian: bool,
+) -> Vec<PermissionMode> {
+    let mut out = Vec::new();
+    let mut add =
+        |id: &str,
+         label: &str,
+         description: &str,
+         profile: &codex_app_server_protocol::PermissionProfileSummary| {
+            let (key, policy, reviewer) = mode_settings(id);
+            let sandbox = match key {
+                ":workspace" => Some("workspace-write"),
+                ":read-only" => Some("read-only"),
+                ":danger-full-access" => Some("danger-full-access"),
+                _ => None,
+            };
+            let permitted = profile.allowed
+                && limits
+                    .allowed_permission_profiles
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.get(key) == Some(&true))
+                && limits
+                    .allowed_approval_policies
+                    .as_ref()
+                    .is_none_or(|allowed| {
+                        policy
+                            .is_none_or(|policy| allowed.iter().any(|p| p.as_str() == Some(policy)))
+                    })
+                && limits
+                    .allowed_approvals_reviewers
+                    .as_ref()
+                    .is_none_or(|allowed| {
+                        reviewer.is_none_or(|reviewer| {
+                            allowed.iter().any(|r| {
+                                r == reviewer
+                                    || (reviewer == "auto_review" && r == "guardian_subagent")
+                            })
+                        })
+                    })
+                && limits.allowed_sandbox_modes.as_ref().is_none_or(|allowed| {
+                    sandbox.is_none_or(|sandbox| allowed.iter().any(|mode| mode == sandbox))
+                });
+            out.push(PermissionMode {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                description: description.to_owned(),
+                disabled_reason: (!permitted).then_some("Disabled by requirements"),
+                requires_confirmation: key == ":danger-full-access",
+            });
+        };
+    for (id, label, description) in [
+        (
+            ":workspace",
+            "Ask for approval",
+            "Read and edit workspace files. Ask before accessing the internet or editing outside the workspace.",
+        ),
+        (
+            ":approve-for-me",
+            "Approve for me",
+            "Let an agent review approval requests for workspace commands.",
+        ),
+        (
+            ":danger-full-access",
+            "Full Access",
+            "Access files outside the workspace and the internet without approval.",
+        ),
+        (
+            ":read-only",
+            "Read Only",
+            "Read workspace files. Ask before editing files or accessing the internet.",
+        ),
+    ] {
+        if id == ":approve-for-me" && !guardian {
+            continue;
+        }
+        if let Some(profile) = profiles
+            .iter()
+            .find(|profile| profile.id == mode_settings(id).0)
+        {
+            add(id, label, description, profile);
+        }
+    }
+    for profile in &profiles {
+        if !profile.id.is_empty() && !profile.id.starts_with(':') {
+            add(
+                &profile.id,
+                &profile.id,
+                profile
+                    .description
+                    .as_deref()
+                    .unwrap_or("Configured permission profile"),
+                profile,
+            );
+        }
+    }
+    out
+}
+
+async fn permission_rpc(
+    daemon: &mut WebSocketStream<UnixStream>,
+    id: u32,
+    method: &str,
+    params: Option<serde_json::Value>,
+) -> anyhow::Result<serde_json::Value> {
+    let mut req = json!({"id":id,"method":method});
+    if let Some(params) = params {
+        req["params"] = params;
+    }
+    daemon.send(DaemonMessage::text(req.to_string())).await?;
+    while let Some(frame) = daemon.next().await {
+        if let DaemonMessage::Text(text) = frame? {
+            let mut message: serde_json::Value = serde_json::from_str(&text)?;
+            if message["id"].as_u64() != Some(u64::from(id)) || message.get("method").is_some() {
+                continue;
+            }
+            if let Some(reason) = message["error"]["message"].as_str() {
+                anyhow::bail!("{method}: {reason}");
+            }
+            return message
+                .get_mut("result")
+                .map(serde_json::Value::take)
+                .context("Invalid permission discovery reply from the daemon.");
+        }
+    }
+    anyhow::bail!("The daemon disconnected during permission discovery.")
+}
+
+async fn permission_pages(
+    daemon: &mut WebSocketStream<UnixStream>,
+    method: &str,
+    mut params: serde_json::Value,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let mut cursors = std::collections::HashSet::new();
+    let mut values = Vec::new();
+    params["limit"] = json!(100);
+    for id in 3..13 {
+        let mut result = permission_rpc(daemon, id, method, Some(params.clone())).await?;
+        let data = result["data"]
+            .as_array_mut()
+            .context("Invalid permission catalog from the daemon.")?;
+        anyhow::ensure!(data.len() <= 100, "Invalid permission catalog page size.");
+        values.append(data);
+        if result["nextCursor"].is_null() {
+            return Ok(values);
+        }
+        let cursor = result["nextCursor"]
+            .as_str()
+            .context("Invalid permission catalog cursor.")?;
+        if !cursors.insert(cursor.to_owned()) {
+            break;
+        }
+        params["cursor"] = json!(cursor);
+    }
+    anyhow::bail!("Permission discovery exceeded its pagination limit.")
+}
+
+async fn discover_permissions(
+    socket: &Path,
+    scope: &PermissionScope,
+) -> anyhow::Result<Vec<PermissionMode>> {
+    let mut daemon = connect_daemon(socket).await?;
+    permission_rpc(&mut daemon,1,"initialize",Some(json!({"clientInfo":{"name":"codex_agents_web_permissions","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))).await?;
+    daemon
+        .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
+        .await?;
+    let mut policy = permission_rpc(&mut daemon, 2, "configRequirements/read", None).await?;
+    let limits = serde_json::from_value::<Option<PermissionLimits>>(
+        policy
+            .get_mut("requirements")
+            .map(serde_json::Value::take)
+            .context("Daemon did not return permission requirements.")?,
+    )?
+    .unwrap_or_default();
+    let data = permission_pages(
+        &mut daemon,
+        "permissionProfile/list",
+        json!({"cwd":scope.cwd}),
+    )
+    .await?;
+    let profiles = data
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<Vec<codex_app_server_protocol::PermissionProfileSummary>, _>>()?;
+    let mut ids = std::collections::HashSet::new();
+    anyhow::ensure!(
+        profiles.iter().all(|p| ids.insert(&p.id)),
+        "The server returned duplicate permission profiles."
+    );
+    let features = permission_pages(
+        &mut daemon,
+        "experimentalFeature/list",
+        json!({"threadId":scope.thread_id}),
+    )
+    .await?;
+    let guardian = features
+        .iter()
+        .any(|f| f["name"] == "guardian_approval" && f["enabled"] == true);
+    Ok(permission_modes(profiles, &limits, guardian))
 }
 
 struct ContextRead {
@@ -453,6 +775,48 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/permissionModes/list" | "web/permissionModes/set"
+            ) =>
+        {
+            let params = req.params.as_ref().and_then(|v| v.as_object());
+            let thread = params
+                .and_then(|p| p.get("threadId"))
+                .and_then(|id| id.as_str())
+                .and_then(|id| tab.permission_thread(id))
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Open a writable session to change its permissions.",
+                    )
+                })?;
+            let request = if req.method.ends_with("/list") && params.is_some_and(|p| p.len() == 1) {
+                Some(PermissionRequest::List)
+            } else if req.method.ends_with("/set") && params.is_some_and(|p| p.len() == 2) {
+                params
+                    .and_then(|p| p.get("id"))
+                    .and_then(|v| v.as_str())
+                    .filter(|id| !id.is_empty())
+                    .map(|id| PermissionRequest::Set(id.to_owned()))
+            } else {
+                None
+            };
+            let request = request.ok_or_else(|| {
+                rpc_error(Some(&req.id), -32602, "Invalid permission mode request.")
+            })?;
+            return Ok(Some(BrowserRequest::PermissionModes(
+                req.id.clone(),
+                PermissionScope {
+                    generation: tab.permission_generation,
+                    thread_id: thread.id.clone(),
+                    cwd: thread.cwd.clone(),
+                },
+                request,
+            )));
+        }
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
@@ -644,6 +1008,8 @@ struct WithParams<T> {
 
 #[derive(Default)]
 struct BrowserTab {
+    permission_generation: u64,
+    interactive_attachment: bool,
     pending: HashMap<RequestId, ReplyRule>,
     opening: Option<RequestId>,
     initializing: Option<RequestId>,
@@ -657,6 +1023,8 @@ struct BrowserTab {
 
 #[derive(Deserialize)]
 struct ThreadDirectory {
+    #[serde(rename = "canAcceptDirectInput")]
+    direct_input: Option<bool>,
     id: String,
     path: Option<PathBuf>,
     model: Option<String>,
@@ -664,11 +1032,23 @@ struct ThreadDirectory {
 }
 
 impl BrowserTab {
+    fn permission_thread(&self, id: &str) -> Option<&ThreadDirectory> {
+        self.thread.as_ref().filter(|t| {
+            self.interactive_attachment
+                && self.opening.is_none()
+                && t.direct_input == Some(true)
+                && t.id == id
+                && t.cwd.is_absolute()
+        })
+    }
+
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
             "thread/resume" | "thread/start" | "thread/fork" => {
+                self.permission_generation += 1;
+                self.interactive_attachment = false;
                 self.context_lifetime = None;
                 self.opening = Some(req.id.clone());
                 self.reading = None;
@@ -687,6 +1067,8 @@ impl BrowserTab {
                     .as_ref()
                     .is_some_and(|t| Some(t.id.as_str()) == thread_id)
                 {
+                    self.permission_generation += 1;
+                    self.interactive_attachment = false;
                     self.thread = None;
                     self.context_lifetime = None;
                 }
@@ -734,7 +1116,8 @@ impl BrowserTab {
                     .as_ref()
                     .is_some_and(|(id, _)| Some(id) == envelope.id.as_ref()))
         {
-            let expected_id = if self.opening == envelope.id {
+            let attached = self.opening == envelope.id;
+            let expected_id = if attached {
                 self.opening = None;
                 self.resume_selection.clone()
             } else {
@@ -762,8 +1145,18 @@ impl BrowserTab {
                 if let Some(cwd) = result.cwd {
                     thread.cwd = cwd;
                 }
+                self.interactive_attachment = attached;
                 self.thread = Some(thread);
             }
+        } else if matches!(
+            envelope.method,
+            Some("thread/archived" | "thread/deleted" | "thread/closed")
+        ) && let Some(thread) = self.thread.as_ref()
+            && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
+            && note.params["threadId"].as_str() == Some(thread.id.as_str())
+        {
+            self.interactive_attachment = false;
+            self.permission_generation += 1;
         } else if envelope.method == Some("thread/settings/updated")
             && let Some(thread) = self.thread.as_mut()
             && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
@@ -771,6 +1164,9 @@ impl BrowserTab {
         {
             let settings = &note.params["threadSettings"];
             if let Some(cwd) = settings["cwd"].as_str() {
+                if thread.cwd != Path::new(cwd) {
+                    self.permission_generation += 1;
+                }
                 thread.cwd = PathBuf::from(cwd);
             }
             if let Some(model) = settings["model"].as_str()
