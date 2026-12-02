@@ -135,7 +135,7 @@ function mockDaemon() {
       if (method === "web/preferences/get")
         result = {
           colorScheme: "system",
-          palette: "bright",
+          palette: "github",
           activityGroups: "auto",
         };
       if (method === "model/list") result = { data: [], nextCursor: null };

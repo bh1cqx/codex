@@ -1,0 +1,329 @@
+// Measure rendered text against its actual composited ancestor backgrounds using synthetic conversations.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const themes = [
+  "github",
+  "github-dimmed",
+  "github-contrast",
+  "catppuccin",
+  "bright",
+  "classic",
+];
+const names = [
+  "Tighten upload retries",
+  "Review token refresh",
+  "Check rollout permissions",
+  "Refactor log parsing",
+  "Document client timeouts",
+  "Repair snapshot export",
+];
+const states = [
+  ["active", []],
+  ["active", ["waitingOnUserInput"]],
+  ["active", ["waitingOnApproval"]],
+  ["idle"],
+  ["notLoaded"],
+  ["systemError"],
+];
+const threads = names.map((name, i) => ({
+  id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  name,
+  cwd: "/workspace/atlas",
+  model: "gpt-5.4",
+  historyMode: "paginated",
+  updatedAt: 1780000000 + i,
+  status: { type: states[i][0], activeFlags: states[i][1] ?? [] },
+  canAcceptDirectInput: true,
+}));
+const selected = threads[3];
+const turn = {
+  id: "turn",
+  status: "completed",
+  items: [
+    {
+      id: "user",
+      type: "userMessage",
+      content: [
+        {
+          type: "text",
+          text: "Show how the parser handles an empty response.",
+        },
+      ],
+    },
+    {
+      id: "agent",
+      type: "agentMessage",
+      text: 'The parser now returns an empty result when the body is missing. The [request guide](https://example.org/guide) describes the `body` field.\n\n```js\nconst body = response.body ?? "";\nreturn parse(body);\n```',
+    },
+    {
+      id: "patch",
+      type: "fileChange",
+      changes: [
+        {
+          path: "src/parser.js",
+          kind: { type: "update" },
+          diff: '@@ -12 +12 @@\n-return parse(response.body);\n+return parse(response.body ?? "");\n',
+        },
+      ],
+    },
+  ],
+};
+function setup(theme) {
+  return fixture(
+    threads.map((t) => t.id),
+    ({ id, peer, method, params }) => {
+      let r;
+      if (method === "web/preferences/get")
+        r = { colorScheme: "system", palette: theme, activityGroups: "auto" };
+      else if (method === "thread/list")
+        r = {
+          data: params.sectionId || params.sourceKinds.length ? [] : threads,
+          nextCursor: null,
+        };
+      else if (method === "thread/resume")
+        r = {
+          thread: selected,
+          model: selected.model,
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          activePermissionProfile: { id: ":read-only" },
+          sandbox: { type: "readOnly", networkAccess: false },
+          initialTurnsPage: { data: [turn], nextCursor: null },
+        };
+      else if (method === "web/permissionModes/list")
+        r = {
+          modes: [
+            { id: ":read-only", label: "Read Only", disabledReason: null },
+            {
+              id: ":workspace",
+              label: "Ask for approval",
+              disabledReason: null,
+            },
+          ],
+        };
+      else return false;
+      peer.send(JSON.stringify({ id, result: r }));
+      return true;
+    },
+  );
+}
+async function renderedContrast(page, selectors, stage) {
+  return page.evaluate(
+    ({ selectors, stage }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      function composite(colors) {
+        ctx.clearRect(0, 0, 1, 1);
+        for (const color of colors) {
+          ctx.fillStyle = color;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+      }
+      const lum = ([r, g, b]) =>
+        [r, g, b]
+          .map((n) => n / 255)
+          .map((n) => (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4))
+          .reduce((a, n, i) => a + n * [0.2126, 0.7152, 0.0722][i], 0);
+      const scores = [];
+      for (const sel of selectors) {
+        const nodes = [...document.querySelectorAll(sel)].filter(
+          (n) =>
+            n.checkVisibility({ visibilityProperty: true }) &&
+            n.textContent.trim(),
+        );
+        if (!nodes.length)
+          throw Error(`Missing visible sample for ${sel} at ${stage}`);
+        for (const el of nodes) {
+          const ancestors = [];
+          for (let n = el; n; n = n.parentElement)
+            ancestors.unshift(getComputedStyle(n).backgroundColor);
+          const bg = composite(ancestors);
+          if (bg[3] !== 255) throw Error(`No opaque background for ${sel}`);
+          const fg = composite([...ancestors, getComputedStyle(el).color]);
+          const l1 = lum(fg),
+            l2 = lum(bg);
+          scores.push({
+            surface: `${stage} ${el.dataset.status ?? sel}`,
+            fg: fg.slice(0, 3),
+            bg: bg.slice(0, 3),
+            ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05),
+          });
+        }
+      }
+      return scores;
+    },
+    { selectors, stage },
+  );
+}
+async function runVisual(browser, { capture = async () => {} } = {}) {
+  const results = [];
+  for (const width of [1360, 320])
+    for (const scheme of ["light", "dark"])
+      for (const theme of themes) {
+        const mobile = width === 320;
+        const ctx = await browser.newContext({
+          viewport: { width, height: mobile ? 720 : 820 },
+          colorScheme: scheme,
+          isMobile: mobile,
+          hasTouch: mobile,
+          deviceScaleFactor: 1,
+          locale: "en-US",
+          timezoneId: "UTC",
+          reducedMotion: "reduce",
+        });
+        try {
+          const page = await ctx.newPage();
+          await page.clock.setFixedTime(new Date("2026-05-29T03:00:00Z"));
+          await setup(theme)(page);
+          await page.goto(origin + "/#token=test");
+          const row = page.locator(`[data-thread-id="${selected.id}"]`);
+          await row.waitFor();
+          await page.waitForFunction(
+            (t) => document.documentElement.dataset.palette === t,
+            theme,
+          );
+          const all = [];
+          all.push(
+            ...(await renderedContrast(
+              page,
+              [
+                "#catalog-title",
+                ".session-entry .row-title",
+                ".session-entry .row-project",
+                ".session-row .pill",
+              ],
+              "catalog",
+            )),
+          );
+          await capture(page, { theme, scheme, width, stage: "catalog" });
+          await row.click();
+          const user = '#messages [data-item-type="userMessage"]',
+            agent = '#messages [data-item-type="agentMessage"]';
+          await page.locator(agent + " pre code").waitFor();
+          await page.waitForFunction(
+            () => !document.getElementById("session-permissions").disabled,
+          );
+          await page.locator("#history").evaluate((node) => {
+            node.scrollTop = 0;
+          });
+          all.push(
+            ...(await renderedContrast(
+              page,
+              [
+                user + " .speaker",
+                user + " p",
+                agent + " .speaker",
+                agent + " p",
+                agent + " p a",
+                agent + " p code",
+                agent + " pre code",
+                ".code-header .copy-code",
+              ],
+              "transcript",
+            )),
+          );
+          await capture(page, { theme, scheme, width, stage: "transcript" });
+          await page.locator("#show-diff").click();
+          await page.locator("#diff-changes .added").waitFor();
+          all.push(
+            ...(await renderedContrast(
+              page,
+              [
+                "#diff-title",
+                "#diff-files button",
+                "#diff-changes .added",
+                "#diff-changes .removed",
+                "#diff-changes .hunk",
+              ],
+              "diff",
+            )),
+          );
+          const sample = (name) =>
+            all.find((measurement) => measurement.surface === name);
+          const primary = (rgb) => rgb.indexOf(Math.max(...rgb));
+          assert.equal(
+            primary(sample("catalog working").fg),
+            2,
+            "Working is blue",
+          );
+          assert.equal(primary(sample("catalog idle").fg), 1, "Idle is green");
+          assert.equal(
+            primary(sample("diff #diff-changes .added").fg),
+            1,
+            "Additions are green",
+          );
+          assert.equal(
+            primary(sample("diff #diff-changes .removed").fg),
+            0,
+            "Deletions are red",
+          );
+          assert.notDeepEqual(
+            sample("transcript " + user + " .speaker").bg,
+            sample("transcript " + agent + " .speaker").bg,
+          );
+          await capture(page, { theme, scheme, width, stage: "diff" });
+          assert(
+            await page.evaluate(
+              () => document.documentElement.scrollWidth <= innerWidth + 1,
+            ),
+          );
+          const canvas = await page.evaluate(
+            () => getComputedStyle(document.documentElement).backgroundColor,
+          );
+          results.push({ theme, scheme, width, canvas, measurements: all });
+        } finally {
+          await ctx.close();
+        }
+      }
+  for (const width of [1360, 320]) {
+    const dark = results.filter(
+      (r) => r.width === width && r.scheme === "dark",
+    );
+    assert.equal(
+      new Set(dark.map((r) => r.canvas)).size,
+      themes.length,
+      "Each dark palette has its own canvas",
+    );
+    const github = results.find(
+      (r) => r.width === width && r.scheme === "dark" && r.theme === "github",
+    );
+    const [red, green, blue] = github.canvas.match(/\d+/g).map(Number);
+    assert(
+      blue >= green && green >= red && blue - red <= 20,
+      "GitHub dark uses a neutral slate canvas",
+    );
+  }
+  const failures = results.flatMap((r) =>
+    r.measurements
+      .filter((m) => m.ratio < (r.theme === "github-contrast" ? 7 : 4.5))
+      .map(
+        (m) =>
+          `${r.theme}/${r.scheme}/${r.width}: ${m.surface} ${m.ratio.toFixed(2)} (${m.fg} on ${m.bg})`,
+      ),
+  );
+  assert.deepEqual(
+    failures,
+    [],
+    "Text contrast must meet 4.5:1 and 7:1 in the high-contrast theme:\n" +
+      failures.join("\n"),
+  );
+  return results;
+}
+if (require.main === module)
+  (async () => {
+    const b = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    });
+    try {
+      await runVisual(b);
+    } finally {
+      await b.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+module.exports = { runVisual };
