@@ -645,7 +645,9 @@ kbd {
   display: none;
 }
 @media screen and (min-width: 761px) {
-  :root:not([data-session-window]) #workspace.reading > #session-divider {
+  :root:not([data-session-window], [data-diff-window])
+    #workspace.reading
+    > #session-divider {
     display: grid;
     place-items: stretch center;
     justify-self: center;
@@ -674,7 +676,9 @@ kbd {
   }
 }
 @media screen and (min-width: 761px) and (pointer: coarse) {
-  :root:not([data-session-window]) #workspace.reading > #session-divider {
+  :root:not([data-session-window], [data-diff-window])
+    #workspace.reading
+    > #session-divider {
     width: 24px;
   }
 }
@@ -1762,7 +1766,8 @@ pre {
     .appbar .brand,
     .appbar .product
   ),
-:root:not([data-session-window]) #session-window-empty {
+:root:not([data-session-window], [data-diff-window]) #session-window-empty,
+:root[data-diff-window] :is(.appbar, #catalog, #conversation, #diff-popout) {
   display: none;
 }
 :root[data-session-window] .appbar {
@@ -1772,6 +1777,11 @@ pre {
 }
 :root[data-session-window] #workspace {
   display: flex;
+}
+:root[data-diff-window] #workspace {
+  display: flex;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 :root[data-session-window] #conversation {
   flex: 1;
@@ -1842,11 +1852,19 @@ dialog h2 {
   outline-offset: 0;
 }
 #diff-panel {
-  width: min(1120px, calc(100% - 28px));
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
   max-width: none;
-  height: min(86dvh, 860px);
-  max-height: calc(100dvh - 16px);
-  padding: 0;
+  max-height: none;
+  margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   overflow: hidden;
 }
 #diff-panel[open] {
@@ -1873,8 +1891,13 @@ dialog h2 {
   font-size: 12px;
   color: var(--muted);
 }
+#diff-count {
+  margin-inline-end: auto;
+}
+#diff-popout,
 #diff-close {
-  margin-left: auto;
+  flex: none;
+  white-space: nowrap;
 }
 #diff-progress,
 #diff-problem {
@@ -1891,7 +1914,7 @@ dialog h2 {
 }
 .diff-workspace {
   display: grid;
-  grid-template-columns: minmax(150px, 25%) minmax(0, 1fr);
+  grid-template-columns: clamp(150px, 25%, 360px) minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
@@ -1998,11 +2021,6 @@ dialog h2 {
   outline-offset: -2px;
 }
 @media (max-width: 640px) {
-  #diff-panel {
-    width: calc(100% - 12px);
-    height: calc(100dvh - 16px);
-    border-radius: 10px;
-  }
   .diff-workspace {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -2034,6 +2052,19 @@ dialog h2 {
   #thread-status {
     min-width: 0;
     overflow: hidden;
+  }
+}
+@media (max-width: 420px) {
+  .diff-panel-header {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+  #diff-title {
+    font-size: 17px;
+  }
+  #diff-popout,
+  #diff-close {
+    padding-inline: 8px;
   }
 }
 @media (pointer: coarse) {
