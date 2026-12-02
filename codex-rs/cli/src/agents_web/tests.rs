@@ -544,14 +544,14 @@ async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_serv
     let mut one = tab(addr).await?;
     let mut two = tab(addr).await?;
     let get = r#"{"id":1,"method":"web/preferences/get","params":{}}"#;
-    let saved = json!({"colorScheme":"system","palette":"classic"});
+    let saved = json!({"colorScheme":"system","palette":"classic","activityGroups":"collapsed"});
     two.send(DaemonMessage::text(get)).await?;
     assert_eq!(
         next(&mut two).await?["result"],
-        json!({"colorScheme":"system","palette":"bright"})
+        json!({"colorScheme":"system","palette":"bright","activityGroups":"auto"})
     );
     one.send(DaemonMessage::text(
-        r#"{"id":2,"method":"web/preferences/update","params":{"palette":"classic"}}"#,
+        r#"{"id":2,"method":"web/preferences/update","params":{"palette":"classic","activityGroups":"collapsed"}}"#,
     ))
     .await?;
     assert_eq!(next(&mut one).await?, json!({"id":2,"result":saved}));
