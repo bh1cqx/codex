@@ -145,6 +145,8 @@ function updateItem(method, params, item) {
 export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   const state = {
     connection: "disconnected",
+    preferences: null,
+    preferencesError: null,
     wakes: {},
     threads: [],
     hasMoreThreads: false,
@@ -296,6 +298,32 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   function report(error) {
     state.error = error.message;
     changed();
+  }
+
+  function preferencesError(error) {
+    state.preferencesError = error.message;
+    changed();
+  }
+
+  function applyPreferences(preferences) {
+    if (
+      !["system", "light", "dark"].includes(preferences?.colorScheme) ||
+      !["bright", "classic"].includes(preferences?.palette)
+    )
+      throw new Error("The host returned invalid appearance preferences.");
+    state.preferences = preferences;
+    state.preferencesError = null;
+    changed();
+  }
+
+  async function loadPreferences() {
+    const peer = socket;
+    try {
+      return await request("web/preferences/get", {}, applyPreferences);
+    } catch (error) {
+      if (peer === socket) preferencesError(error);
+      throw error;
+    }
   }
 
   function updateRow(id, fields) {
@@ -866,6 +894,14 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
 
   function notify(method, p) {
     const id = p.threadId;
+    if (method === "web/preferences/changed") {
+      try {
+        applyPreferences(p);
+      } catch (error) {
+        preferencesError(error);
+      }
+      return;
+    }
     if (method === "skills/changed") {
       skillCatalogs.clear();
       state.skillsRevision = (state.skillsRevision ?? 0) + 1;
@@ -1088,6 +1124,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         if (peer !== socket) return;
         peer.send(JSON.stringify({ method: "initialized" }));
         state.connection = "connected";
+        loadPreferences().catch(() => {});
         changed();
         const reportIfConnected = (error) => {
           if (socket === peer) report(error);
@@ -1209,6 +1246,10 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   return {
     state,
     refresh,
+    loadPreferences,
+    updatePreferences(patch) {
+      return request("web/preferences/update", patch, applyPreferences);
+    },
     listArchived(cursor = null, limit = THREAD_PAGE) {
       return request("thread/list", {
         cursor,
