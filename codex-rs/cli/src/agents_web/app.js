@@ -126,7 +126,31 @@ function pill(thread) {
   const [key, label] = status(thread);
   const node = el("span", "pill", label);
   node.dataset.status = key;
+  const wake = upcomingWake(thread);
+  if (wake) {
+    const when = new Date(wake.atMs);
+    const today = when.toDateString() === new Date().toDateString();
+    const clock = when.toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    const date = today
+      ? ""
+      : ` · ${when.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(when.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) })}`;
+    const action = wake.check ? "Checks" : "Wakes";
+    node.textContent = `${action} at ${clock}${date}`;
+    node.title = `${label} · ${wake.unit} · ${when.toLocaleString(undefined, { timeZoneName: "short" })}`;
+    node.setAttribute("aria-label", `${label}. ${node.textContent}`);
+  }
   return node;
+}
+function upcomingWake(thread) {
+  const kind = thread?.status?.type;
+  if (kind !== "idle" && kind !== "notLoaded") return null;
+  const wake = state?.wakes?.[thread.id];
+  return wake?.atMs > Date.now() ? wake : null;
 }
 function shortTime(seconds) {
   if (!seconds) return "";
@@ -425,6 +449,7 @@ function renderCatalog() {
           thread.updatedAt,
           elapsed,
           label,
+          upcomingWake(thread),
           thread.id === state.selectedId,
         ]),
         build: () => sessionRow(thread, elapsed),

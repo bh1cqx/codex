@@ -193,9 +193,12 @@ fn new_threads_start_in_the_cli_working_directory() -> anyhow::Result<()> {
     ] {
         let payload = json!({"id":11,"method":"thread/start","params":params}).to_string();
         let mut pending = HashMap::new();
-        let text = client_message(&payload, &mut pending, "/workspace")
+        let BrowserRequest::Forward(text) = client_message(&payload, &mut pending, "/workspace")
             .map_err(anyhow::Error::msg)?
-            .context("request dropped")?;
+            .context("request dropped")?
+        else {
+            bail!("thread/start was not forwarded");
+        };
         assert_eq!(
             serde_json::from_str::<Value>(&text)?["params"]["cwd"],
             expected
