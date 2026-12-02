@@ -107,9 +107,50 @@
   color: var(--muted);
   border-radius: 5px;
 }
-.row-pin .icon { width: 14px; height: 14px; }
-.row-pin:hover, .row-pin[aria-pressed="true"] { color: var(--accent); background: var(--selected); }
+.row-pin .icon {
+  width: 14px;
+  height: 14px;
+}
+.row-pin:hover,
+.row-pin[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--selected);
+}
 @media (pointer: coarse) {
-  #session-list .session-entry .session-row { padding-inline-start: 44px; }
-  .row-pin { width: 44px; height: 44px; }
+  #session-list .session-entry .session-row {
+    padding-inline-start: 44px;
+  }
+  .row-pin {
+    width: 44px;
+    height: 44px;
+  }
+}
+.queued {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 3px 8px;
+}
+.queued summary {
+  cursor: pointer;
+  padding-block: 3px;
+}
+.queued ul {
+  margin: 0;
+  padding: 0;
+  max-height: 16dvh;
+  overflow: auto;
+}
+.queued li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.queued li > span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  flex: 1;
+}
+.queued li button {
+  font-size: 12px;
 }
