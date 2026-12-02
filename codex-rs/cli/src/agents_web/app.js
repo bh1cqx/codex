@@ -246,7 +246,7 @@ function reconcile(container, entries) {
   renderedLists.set(container, remaining);
 }
 function sessionRow(thread, elapsed) {
-  const li = el("li");
+  const li = el("li", "session-entry");
   const row = button("", "session-row", () => openThread(thread.id));
   row.dataset.threadId = thread.id;
   if (thread.id === state.selectedId) row.setAttribute("aria-current", "true");
@@ -287,7 +287,15 @@ function sessionRow(thread, elapsed) {
     timeElement(thread.updatedAt, "row-time", elapsed),
     pill(thread),
   );
-  li.append(row);
+  const pin = button("", "row-pin", (event) =>
+    busy(event.currentTarget, () => client.setPinned(!thread.isPinned, thread.id)),
+  );
+  const action = thread.isPinned ? "Unpin" : "Pin";
+  pin.setAttribute("aria-label", `${action} ${threadTitle(thread)}`);
+  pin.setAttribute("aria-pressed", String(Boolean(thread.isPinned)));
+  pin.title = `${action} session`;
+  pin.append(icon("pin"));
+  li.append(row, pin);
   return li;
 }
 function statusGroup(key) {
@@ -301,16 +309,18 @@ const groupNames = {
   unknown: "Unknown",
 };
 function catalogEntries(visible, grouping) {
-  if (grouping === "recent") return visible.map(({ row }) => row);
   const groups = new Map();
   for (const { thread, row } of visible) {
     let label, key;
-    if (grouping === "status") {
-      key = statusGroup(status(thread)[0]);
-      label = groupNames[key];
-    } else if (thread.isPinned) {
+    if (thread.isPinned) {
       key = "pinned";
       label = "Pinned";
+    } else if (grouping === "recent") {
+      key = "recent";
+      label = "Recent";
+    } else if (grouping === "status") {
+      key = statusGroup(status(thread)[0]);
+      label = groupNames[key];
     } else if (grouping === "model") {
       label = thread.model || "Unknown model";
       key = `model/${label}`;
@@ -324,11 +334,13 @@ function catalogEntries(visible, grouping) {
     if (!groups.has(key)) groups.set(key, { label, rows: [] });
     groups.get(key).rows.push(row);
   }
+  if (grouping === "recent" && !groups.has("pinned"))
+    return groups.get("recent")?.rows ?? [];
   const order = Object.keys(groupNames);
   return [...groups]
     .sort(([a, left], [b, right]) => {
-      if (grouping === "status") return order.indexOf(a) - order.indexOf(b);
       if (a === "pinned" || b === "pinned") return a === "pinned" ? -1 : 1;
+      if (grouping === "status") return order.indexOf(a) - order.indexOf(b);
       return left.label.localeCompare(right.label);
     })
     .flatMap(([key, { label, rows }]) => [

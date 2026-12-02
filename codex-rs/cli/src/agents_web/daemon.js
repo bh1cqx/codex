@@ -664,8 +664,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     notify("thread/name/updated", { threadId: id, threadName: name.trim() });
   }
 
-  async function setPinned(pinned) {
-    const threadId = state.selectedId;
+  async function setPinned(pinned, threadId = state.selectedId) {
     if (!threadId || !pinnedSectionId)
       throw new Error("Select a session to pin or unpin.");
     const sectionId = pinned ? pinnedSectionId : null;

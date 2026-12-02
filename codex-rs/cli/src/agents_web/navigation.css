@@ -88,3 +88,28 @@
     min-width: 44px;
   }
 }
+.session-entry {
+  position: relative;
+}
+#session-list .session-entry .session-row {
+  padding-inline-start: 33px;
+}
+.row-pin {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border-radius: 5px;
+}
+.row-pin .icon { width: 14px; height: 14px; }
+.row-pin:hover, .row-pin[aria-pressed="true"] { color: var(--accent); background: var(--selected); }
+@media (pointer: coarse) {
+  #session-list .session-entry .session-row { padding-inline-start: 44px; }
+  .row-pin { width: 44px; height: 44px; }
+}
