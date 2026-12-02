@@ -160,7 +160,15 @@ async fn static_asset(uri: http::Uri) -> Response {
         }
         "/style.css" => (
             "text/css; charset=utf-8",
-            include_str!("agents_web/style.css"),
+            concat!(
+                include_str!("agents_web/style.css"),
+                "\n",
+                include_str!("agents_web/navigation.css")
+            ),
+        ),
+        "/navigation.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("agents_web/navigation.js"),
         ),
         "/app.js" => (
             "text/javascript; charset=utf-8",
@@ -370,6 +378,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/settings/update" => &["threadId", "model", "effort"],
         "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
+        "thread/search" => &["searchTerm", "currentAccountOnly", "sourceKinds", "limit", "sortKey"],
         "thread/archive" => &["threadId"],
         "thread/resume" => &["threadId", "excludeTurns", "initialTurnsPage"],
         "turn/start" => &["threadId", "input", "clientUserMessageId"],
