@@ -59,6 +59,10 @@ const TOKEN_PREFIX: &str = "codex-token.";
 // Match the maximum response accepted by the native remote app-server client.
 const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 
+#[cfg(target_os = "linux")]
+#[path = "agents_web/schedules.rs"]
+mod schedules;
+
 struct WebState {
     socket: PathBuf,
     cwd: String,
@@ -66,6 +70,8 @@ struct WebState {
     origin: String,
     auth: WebsocketAuthPolicy,
     content_policy: HeaderValue,
+    #[cfg(target_os = "linux")]
+    wakes: tokio::sync::watch::Receiver<schedules::Schedule>,
 }
 
 impl WebState {
@@ -95,6 +101,8 @@ impl WebState {
             authority,
             auth,
             content_policy,
+            #[cfg(target_os = "linux")]
+            wakes: schedules::watch_timers(socket),
         })
     }
 }
@@ -266,7 +274,7 @@ async fn upgrade(
     };
     ws.protocols([PROTOCOL])
         .on_upgrade(move |browser| async move {
-            if let Err(error) = relay(browser, daemon, &state.cwd).await {
+            if let Err(error) = relay(browser, daemon, &state).await {
                 tracing::debug!(%error, "browser connection closed");
             }
         })
@@ -275,14 +283,21 @@ async fn upgrade(
 async fn relay(
     mut browser: WebSocket,
     mut daemon: WebSocketStream<UnixStream>,
-    cwd: &str,
+    state: &WebState,
 ) -> anyhow::Result<()> {
     let mut pending = HashMap::new();
     loop {
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
-                Some(BrowserMessage::Text(text)) => match client_message(&text, &mut pending, cwd) {
-                    Ok(Some(message)) => daemon.send(DaemonMessage::text(message)).await?,
+                Some(BrowserMessage::Text(text)) => match client_message(&text, &mut pending, &state.cwd) {
+                    Ok(Some(BrowserRequest::ScheduledWakes(id))) => {
+                        #[cfg(target_os = "linux")]
+                        let wakes = serde_json::to_value(&*state.wakes.borrow())?;
+                        #[cfg(not(target_os = "linux"))]
+                        let wakes = json!({});
+                        browser.send(BrowserMessage::text(json!({"id":id,"result":{"wakes":wakes}}).to_string())).await?;
+                    }
+                    Ok(Some(BrowserRequest::Forward(message))) => daemon.send(DaemonMessage::text(message)).await?,
                     Ok(None) => (),
                     Err(error) => browser.send(BrowserMessage::text(error)).await?,
                 },
@@ -304,17 +319,25 @@ async fn relay(
     Ok(())
 }
 
+enum BrowserRequest {
+    Forward(String),
+    ScheduledWakes(RequestId),
+}
+
 fn client_message(
     text: &str,
     pending: &mut HashMap<RequestId, ReplyRule>,
     cwd: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<BrowserRequest>, String> {
     let rpc_error = |id: Option<&RequestId>, code, message| {
         json!({"id":id,"error":{"code":code,"message":message}}).to_string()
     };
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req) if req.method == "web/scheduledWakes" => {
+            return Ok(Some(BrowserRequest::ScheduledWakes(req.id.clone())));
+        }
         JSONRPCMessage::Request(req) if req.method == "initialize" => {
             req.params = Some(json!({
                 "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
@@ -354,7 +377,7 @@ fn client_message(
         }
     }
     serde_json::to_string(&msg)
-        .map(Some)
+        .map(|message| Some(BrowserRequest::Forward(message)))
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))
 }
 
@@ -378,7 +401,13 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/settings/update" => &["threadId", "model", "effort"],
         "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
-        "thread/search" => &["searchTerm", "currentAccountOnly", "sourceKinds", "limit", "sortKey"],
+        "thread/search" => &[
+            "searchTerm",
+            "currentAccountOnly",
+            "sourceKinds",
+            "limit",
+            "sortKey",
+        ],
         "thread/archive" => &["threadId"],
         "thread/fork" => &["threadId", "excludeTurns"],
         "thread/queue/add" => &["threadId", "input", "clientUserMessageId"],
