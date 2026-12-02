@@ -1088,9 +1088,21 @@ export function createAgentClient({
       sideOpen === operation && parent === state.mainId && peer === socket;
     const job = (async () => {
       if (restoring) {
-        const { thread } = await readThread(parent);
-        if (!current() || generation !== selection)
+        // The bridge requires an attached parent. Request metadata only and never select its transcript.
+        const { thread } = await request("thread/resume", {
+          threadId: parent,
+          excludeTurns: true,
+        });
+        if (!current() || generation !== selection) {
+          if (
+            peer === socket &&
+            state.mainId !== parent &&
+            state.selectedId !== parent
+          )
+            request("thread/unsubscribe", { threadId: parent }).catch(() => {});
           throw new Error("Session selection changed.");
+        }
+        subscription = parent;
         if (thread.id !== parent || thread.attachedToThreadId)
           throw new Error("The daemon returned a different main session.");
         if (
@@ -1136,7 +1148,15 @@ export function createAgentClient({
       .catch((error) => {
         if (current()) {
           state.sideError = error.message;
-          if (restoring) state.loadingThread = false;
+          if (restoring) {
+            state.loadingThread = false;
+            if (subscription === parent) {
+              subscription = null;
+              request("thread/unsubscribe", { threadId: parent }).catch(
+                () => {},
+              );
+            }
+          }
         }
         throw error;
       })
