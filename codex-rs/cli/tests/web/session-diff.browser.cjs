@@ -49,6 +49,16 @@ function source() {
     function send(result) {
       peer.send(JSON.stringify({ id, result }));
     }
+    if (method === "web/preferences/get") {
+      // This suite compares unified patches byte for byte across navigation and live updates.
+      send({
+        colorScheme: "system",
+        palette: "github",
+        diffLayout: "unified",
+        diffWrap: false,
+      });
+      return true;
+    }
     if (method === "thread/resume") {
       const current = params.threadId === threadId;
       const turn = current ? newest : empty;
