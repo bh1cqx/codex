@@ -9,17 +9,45 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 const TEST_TOKEN: &str = "browser-capability-in-tests";
 
 #[tokio::test]
-async fn session_window_is_marked_before_scripts_load() -> anyhow::Result<()> {
-    for (url, focused) in [
-        ("/?thread=one", false),
-        ("/?view=other", false),
-        ("/?view=session", true),
-        ("/?open=1&thread=one&diff=src%2Fa.rs&view=session", true),
+async fn detached_windows_are_marked_before_scripts_load() -> anyhow::Result<()> {
+    for (url, session, diff) in [
+        ("/?thread=one", false, false),
+        ("/?view=other", false, false),
+        ("/?thread=one&diff=", false, false),
+        ("/?view=session", true, false),
+        (
+            "/?open=1&thread=one&diff=src%2Fa.rs&view=session",
+            true,
+            false,
+        ),
+        ("/?view=diff&thread=one&diff=", true, true),
+        (
+            "/?open=1&thread=one&diff=src%2Fa.rs&turn=t1&view=diff",
+            true,
+            true,
+        ),
+        ("/?view=diff", true, true),
     ] {
         let response = static_asset(url.parse()?).await;
         let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
         let html = std::str::from_utf8(&bytes)?;
-        assert_eq!(html.contains("<html data-session-window "), focused);
+        let root = html
+            .split_once("<html ")
+            .context("HTML root")?
+            .1
+            .split_once('>')
+            .context("HTML attributes")?
+            .0;
+        assert_eq!(
+            root.split_whitespace().any(|a| a == "data-session-window"),
+            session,
+            "{url}"
+        );
+        assert_eq!(
+            root.split_whitespace().any(|a| a == "data-diff-window"),
+            diff,
+            "{url}"
+        );
     }
     Ok(())
 }
