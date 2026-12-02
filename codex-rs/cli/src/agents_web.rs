@@ -456,7 +456,7 @@ async fn relay(
                     Ok(side::ResultView::Reply(value))=>json!({"id":id,"result":value}),
                     Ok(side::ResultView::Temporary(temp))=>{
                         let value=side::opened(temp.id,true);
-                        temporary=Some(temp);
+                        if let Some(previous)=temporary.replace(temp){previous.forget_queue(&mut browser).await?;}
                         json!({"id":id,"result":value})
                     }
                     Err(error)=>json!({"id":id,"error":{"code":-32000,"message":format!("{error:#}")}}),
