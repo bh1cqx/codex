@@ -778,6 +778,21 @@ function writeDraft(id, text) {
   if (!id) return;
   if (text) drafts.set(id, text);
   else drafts.delete(id);
+  try {
+    if (text) sessionStorage.setItem(`codex-draft:${id}`, text);
+    else sessionStorage.removeItem(`codex-draft:${id}`);
+  } catch {
+    // The in-memory draft remains available when tab storage is full or disabled.
+  }
+}
+function readDraft(id) {
+  if (!id) return "";
+  if (drafts.has(id)) return drafts.get(id);
+  try {
+    return sessionStorage.getItem(`codex-draft:${id}`) ?? "";
+  } catch {
+    return "";
+  }
 }
 function composerState() {
   const readOnly = state.thread?.canAcceptDirectInput === false;
@@ -830,8 +845,8 @@ $("composer").onsubmit = async (event) => {
   composerState();
   try {
     await client.send(text);
-    if (drafts.get(id) === text) {
-      drafts.delete(id);
+    if (readDraft(id) === text) {
+      writeDraft(id, "");
       if (state.selectedId === id && $("message").value === text)
         $("message").value = "";
     }
@@ -978,7 +993,7 @@ function render() {
   if (changedThread) {
     if (!id && selected) updateUrl(null, true);
     selected = id;
-    $("message").value = drafts.get(id) || "";
+    $("message").value = readDraft(id);
     if (detail) $("conversation-title").focus({ preventScroll: true });
     else if (previousTurns) $("catalog-title").focus({ preventScroll: true });
     previousTurns = previousRequests = previousFirst = undefined;
