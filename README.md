@@ -89,6 +89,8 @@ On desktop, **Open in tmux** lists the existing tmux sessions on the host runnin
 
 The conversation header shows the selected model, reasoning effort, and estimated context remaining. Select it or use `/status` for the exact number of tokens in context, the window size, and lifetime token usage. The remaining percentage uses the same 12,000-token baseline as the TUI.
 
+Use the **Permissions** dropdown in the conversation header to see or change that session’s permission mode. The shared daemon supplies the available profiles and enforces any restrictions. Choosing **Full Access** asks for confirmation. Changes apply to subsequent turns and appear in other clients attached to the session.
+
 On Linux, idle sessions show their next scheduled wake in the browser’s local time. The server reads the next activation from systemd user timers. It recognizes services that run `ccx queue --thread UUID --resume` or `ccx exec resume UUID`, including the `codex` equivalents. A service that wraps the command can identify its target with `Environment=CODEX_WAKE_THREAD_ID=UUID`. Use `Environment=CODEX_CHECK_THREAD_ID=UUID` for a timer that checks a condition before deciding whether to wake the session. Those timers show **Checks at**.
 
 Keep the private URL to yourself. It grants access to your sessions until the web server exits.
