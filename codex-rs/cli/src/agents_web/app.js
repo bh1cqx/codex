@@ -193,7 +193,6 @@ let previousGroupsExpanded;
 let previousFirst;
 let lastError;
 const sending = new Set();
-let restoreId = new URL(location.href).searchParams.get("thread");
 const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
 const mobileActivityLayout = matchMedia(
   "(max-width: 760px), (pointer: coarse)",
@@ -2909,11 +2908,6 @@ function render() {
   $("refresh").disabled = !online || pendingButtons.has($("refresh"));
   if (state.error && state.error !== lastError) showError(state.error);
   lastError = state.error;
-  if (online && restoreId) {
-    const id = restoreId;
-    restoreId = null;
-    openThread(id, false);
-  }
   const id = state.selectedId;
   const changedThread = selected !== id;
   const detail = Boolean(id);
@@ -2959,8 +2953,11 @@ function render() {
   renderQueue();
   composerState();
 }
-if (token && /^[a-zA-Z0-9_-]+$/.test(token)) client.start();
-else {
+if (token && /^[a-zA-Z0-9_-]+$/.test(token)) {
+  const threadId = new URL(location.href).searchParams.get("thread");
+  if (threadId) openThread(threadId, false);
+  client.start();
+} else {
   $("connection").textContent = "Disconnected";
   $("list-empty").textContent =
     "Open the private URL printed by the Codex CLI to view your sessions.";

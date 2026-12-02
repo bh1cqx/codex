@@ -95,6 +95,108 @@ async function fixture(t, handler = () => {}, options = {}) {
   return { client, peer: peers[0], peers };
 }
 
+test("a direct session link starts attaching before background catalog requests", async (t) => {
+  const peer = new Peer((p, q) => {
+    if (q.method !== "thread/resume") return;
+    p.respond(q, {
+      thread: row("linked"),
+      initialTurnsPage: page([turn("visible")]),
+    });
+    return true;
+  });
+  const client = createAgentClient({ connect: () => peer, onChange() {} });
+  t.after(() => client.close());
+  await client.openThread("linked");
+  client.start();
+  peer.open();
+  await until(() => peer.messages.some((q) => q.method === "thread/list"));
+  const first = peer.messages.find((q) =>
+    ["thread/list", "thread/resume"].includes(q.method),
+  );
+  assert.equal(first.method, "thread/resume");
+  assert.equal(client.state.thread?.id, "linked");
+});
+
+test("the latest selected thread can attach while a slow previous resume is outstanding", async (t) => {
+  let stale;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return;
+    if (q.params.threadId === "slow") stale = q;
+    else
+      p.respond(q, {
+        thread: row("wanted"),
+        initialTurnsPage: page([turn("wanted-turn")]),
+      });
+    return true;
+  });
+  const first = client.openThread("slow");
+  await until(() => stale);
+  const next = client.openThread("wanted");
+  await setImmediate();
+  const active = client.state.thread?.id;
+  peer.respond(stale, {
+    thread: row("slow"),
+    initialTurnsPage: page([turn("stale-turn")]),
+  });
+  await Promise.all([first, next]);
+  assert.equal(active, "wanted");
+  assert.equal(client.state.turns[0].id, "wanted-turn");
+  assert.ok(
+    peer.messages.some(
+      (q) => q.method === "thread/unsubscribe" && q.params.threadId === "slow",
+    ),
+  );
+});
+
+test("attachment shows the newest live turn first and fills in the original recent history afterward", async (t) => {
+  let initial, older;
+  const turns = Array.from({ length: 11 }, (_, i) =>
+    turn(`t${10 - i}`, [assistant(`a${10 - i}`, `Reply ${10 - i}`)]),
+  );
+  turns[0].status = "inProgress";
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      initial = q.params.initialTurnsPage.limit;
+      p.respond(q, {
+        thread: row("one"),
+        initialTurnsPage: page(turns.slice(0, initial), `after-${initial}`),
+      });
+    } else if (q.method === "thread/turns/list" && q.params.cursor) older = q;
+    else if (q.method === "turn/steer") p.respond(q, {});
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  assert.equal(initial, 1);
+  assert.equal(client.state.loadingThread, false);
+  assert.deepEqual(
+    client.state.turns.map((value) => value.id),
+    ["t10"],
+  );
+  assert.equal(client.state.activeTurnId, "t10");
+  await client.send("continue");
+  await until(() => older);
+  assert.equal(older.params.cursor, "after-1");
+  assert.equal(older.params.limit, 7);
+  peer.notify("item/agentMessage/delta", {
+    threadId: "one",
+    turnId: "t10",
+    itemId: "a10",
+    delta: " live",
+  });
+  peer.respond(older, page(turns.slice(1, 8), "after-8"));
+  await until(() => client.state.turns.length === 8);
+  assert.deepEqual(
+    client.state.turns.map((value) => value.id),
+    turns
+      .slice(0, 8)
+      .toReversed()
+      .map((value) => value.id),
+  );
+  assert.equal(client.state.turns.at(-1).items[0].text, "Reply 10 live");
+  assert.equal(client.state.hasOlderTurns, true);
+});
+
 test("loads the host appearance, follows changes and reloads it on reconnect", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   let stored = {
