@@ -2434,12 +2434,105 @@ function dialog(title, body, buttons) {
   $("dialog-body").replaceChildren(body);
   $("dialog-actions").replaceChildren(...buttons);
   if (!node.open) node.showModal();
-  const firstInput = $("dialog-body").querySelector("input");
+  const firstInput = $("dialog-body").querySelector("input:enabled");
   if (firstInput) {
     firstInput.focus();
-    firstInput.select();
+    if (firstInput.type !== "radio") firstInput.select();
   }
 }
+function openPreferences() {
+  const node = $("dialog");
+  const body =
+    $("appearance-options").content.firstElementChild.cloneNode(true);
+  const radios = body.querySelectorAll("input");
+  const fields = body.querySelectorAll("fieldset");
+  const status = body.querySelector("[role=status]");
+  const error = body.querySelector("[role=alert]");
+  const cancel = button("Cancel", "secondary", () => node.close());
+  const retry = button("Retry", "secondary", load);
+  const save = el("button", "primary", "Save");
+  save.type = "submit";
+  const draft = {};
+  let working = "",
+    failure = "";
+
+  function sync() {
+    const current = state?.preferences;
+    const online = state?.connection === "connected";
+    const loadError = state?.preferencesError;
+    const disabled = !online || !current || Boolean(working || loadError);
+    for (const group of fields) group.disabled = disabled;
+    for (const radio of radios) {
+      if (current?.[radio.name] === draft[radio.name]) delete draft[radio.name];
+      radio.checked =
+        (draft[radio.name] ?? current?.[radio.name]) === radio.value;
+    }
+    const message =
+      working === "saving"
+        ? "Saving preferences…"
+        : !online
+          ? "Connect to the host to change preferences."
+          : working === "loading" || (!current && !loadError)
+            ? "Loading preferences…"
+            : "";
+    if (status.textContent !== message) status.textContent = message;
+    const reason = failure || (!working && loadError) || "";
+    if (error.textContent !== reason) error.textContent = reason;
+    retry.hidden = !loadError;
+    retry.disabled = !online || Boolean(working);
+    save.disabled = disabled || !Object.keys(draft).length;
+    cancel.disabled = working === "saving";
+  }
+  async function load() {
+    if (working) return;
+    working = "loading";
+    failure = "";
+    sync();
+    try {
+      await client.loadPreferences();
+    } catch (err) {
+      failure = err.message;
+    } finally {
+      working = "";
+      sync();
+    }
+  }
+  body.onchange = ({ target }) => {
+    draft[target.name] = target.value;
+    failure = "";
+    sync();
+  };
+  $("dialog-form").onsubmit = async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    working = "saving";
+    failure = "";
+    sync();
+    try {
+      await client.updatePreferences({ ...draft });
+      if (body.isConnected) node.close();
+    } catch (err) {
+      failure = err.message;
+    } finally {
+      working = "";
+      sync();
+    }
+  };
+  const preventPendingCancel = (event) => {
+    if (working === "saving") event.preventDefault();
+  };
+  node.addEventListener("cancel", preventPendingCancel);
+  node.addEventListener(
+    "close",
+    () => node.removeEventListener("cancel", preventPendingCancel),
+    { once: true },
+  );
+  sync();
+  dialog("Preferences", body, [retry, cancel, save]);
+  refreshDialog = sync;
+  body.querySelector("input:checked:enabled")?.focus();
+}
+$("preferences").onclick = openPreferences;
 function editDialog(mode, target = state?.thread) {
   const id = target?.id;
   const creating = mode === "create";
@@ -2575,6 +2668,11 @@ function renderQueue() {
 }
 function render() {
   if (!state) return;
+  if (state.preferences) {
+    const root = document.documentElement;
+    root.dataset.colorScheme = state.preferences.colorScheme;
+    root.dataset.palette = state.preferences.palette;
+  }
   const online = state.connection === "connected";
   const connection = $("connection");
   connection.textContent = online
