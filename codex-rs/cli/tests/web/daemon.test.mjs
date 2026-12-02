@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
-import { createAgentClient } from "../../src/agents_web/daemon.js";
+import {
+  activityOrder,
+  createAgentClient,
+  reasoningPreview,
+} from "../../src/agents_web/daemon.js";
 
 const row = (id, updatedAt = 1, extra = {}) => ({
   id,
@@ -428,19 +432,39 @@ test("tracks the latest activity without reordering parallel tools", async (t) =
     delta: "Ready",
   });
   function checkOrder() {
-    const { items, diffActivityOrder } = client.state.turns[0];
+    const { items, [activityOrder]: diffOrder } = client.state.turns[0];
     assert.deepEqual(
       items.map((item) => item.id),
       ["first", "second"],
     );
     assert.ok(
-      items[0].activityOrder > diffActivityOrder &&
-        diffActivityOrder > items[1].activityOrder,
+      items[0][activityOrder] > diffOrder &&
+        diffOrder > items[1][activityOrder],
     );
   }
   checkOrder();
   peer.notify("turn/completed", { threadId: "one", turn: turn("t", tools) });
   checkOrder();
+  peer.notify("item/reasoning/summaryTextDelta", {
+    ...event,
+    itemId: "r",
+    summaryIndex: 0,
+    delta: "Earlier part",
+  });
+  peer.notify("item/reasoning/textDelta", {
+    ...event,
+    itemId: "r",
+    contentIndex: 0,
+    delta: "Current part",
+  });
+  const reasoning = client.state.turns[0].items.at(-1);
+  assert.equal(reasoning[reasoningPreview], "Current part");
+  assert.deepEqual(JSON.parse(JSON.stringify(reasoning)), {
+    id: "r",
+    type: "reasoning",
+    summary: ["Earlier part"],
+    content: ["Current part"],
+  });
 });
 
 test("stops a cycle in earlier history and resumes from the same page on retry", async (t) => {
