@@ -1,12 +1,19 @@
 const byId = (id) => document.getElementById(id);
 
-export function installNavigator({ client, openThread, threadTitle, pill }) {
+export function installNavigator({
+  client,
+  openThread,
+  threadTitle,
+  pill,
+  restorePrompt,
+}) {
   const dialog = byId("navigator");
   const input = byId("navigator-search");
   const list = byId("navigator-list");
   const more = byId("navigator-more");
   const empty = byId("navigator-empty");
   let mode,
+    sourceThreadId,
     selected,
     matches,
     generation = 0,
@@ -31,6 +38,7 @@ export function installNavigator({ client, openThread, threadTitle, pill }) {
     if (!item) return;
     dialog.close();
     if (mode === "sessions") openThread(item.id);
+    else if (mode === "recall") restorePrompt(sourceThreadId, item.text);
     else {
       const target = byId("messages").querySelector(
         `[data-item-id="${CSS.escape(item.id)}"]`,
@@ -84,27 +92,33 @@ export function installNavigator({ client, openThread, threadTitle, pill }) {
     clearTimeout(timer);
     const query = input.value.trim().toLowerCase();
     more.hidden =
-      mode === "prompts"
+      mode !== "sessions"
         ? !client.state.hasOlderTurns
         : Boolean(query) || !client.state.hasMoreThreads;
     more.textContent =
-      mode === "prompts" ? "Load earlier turns" : "Load more sessions";
-    if (mode === "prompts") {
+      mode !== "sessions" ? "Load earlier turns" : "Load more sessions";
+    if (mode !== "sessions") {
       const prompts = client.state.turns
         .flatMap((turn) =>
           (turn.items ?? [])
             .filter((item) => item.type === "userMessage")
-            .map((item) => ({
-              id: item.id,
-              title: item.content
-                .map((part) =>
-                  part.type === "text" ? part.text : part.name || part.type,
-                )
-                .join(" "),
-            })),
+            .map((item) => {
+              const text = item.content
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("");
+              const title =
+                text ||
+                item.content.map((part) => part.name || part.type).join(" ");
+              return { id: item.id, title, text };
+            }),
         )
         .reverse()
-        .filter((item) => item.title.toLowerCase().includes(query));
+        .filter(
+          (item) =>
+            (mode !== "recall" || item.text.trim()) &&
+            item.title.toLowerCase().includes(query),
+        );
       draw(
         prompts,
         prompts.length ? "" : "No matching prompts in the loaded turns.",
@@ -155,16 +169,20 @@ export function installNavigator({ client, openThread, threadTitle, pill }) {
   function show(next) {
     if (
       document.querySelector("dialog[open]") ||
-      (next === "prompts" && !client.state.thread)
+      (next !== "sessions" && !client.state.thread) ||
+      (next === "recall" && client.state.thread.canAcceptDirectInput === false)
     )
       return;
     mode = next;
+    sourceThreadId = client.state.selectedId;
     matches = [];
     input.value = "";
     const sessions = mode === "sessions";
     byId("navigator-title").textContent = sessions
       ? "Switch sessions"
-      : "Find a prompt";
+      : mode === "recall"
+        ? "Recall a prompt"
+        : "Find a prompt";
     input.placeholder = sessions
       ? "Search sessions and conversations"
       : "Search this session’s prompts";
@@ -174,6 +192,19 @@ export function installNavigator({ client, openThread, threadTitle, pill }) {
   }
   byId("switch-session").onclick = () => show("sessions");
   byId("find-prompt").onclick = () => show("prompts");
+  byId("message").addEventListener("keydown", (event) => {
+    if (
+      !event.isComposing &&
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "r"
+    ) {
+      event.preventDefault();
+      show("recall");
+    }
+  });
   byId("close-navigator").onclick = () => dialog.close();
   input.oninput = update;
   input.onkeydown = (event) => {
@@ -189,7 +220,7 @@ export function installNavigator({ client, openThread, threadTitle, pill }) {
   more.onclick = async () => {
     more.disabled = true;
     try {
-      await (mode === "prompts"
+      await (mode !== "sessions"
         ? client.loadOlderTurns()
         : client.loadMoreThreads());
       if (dialog.open) update();
@@ -238,4 +269,5 @@ export function installNavigator({ client, openThread, threadTitle, pill }) {
     event.preventDefault();
     rows[target].focus();
   });
+  return () => show("recall");
 }
