@@ -1,4 +1,4 @@
-//! Discover tmux servers through the same user's primary and named sockets.
+//! Discover the user's primary, named, and custom-path tmux servers.
 
 use super::Session;
 use super::Tmux;
@@ -8,7 +8,6 @@ use anyhow::bail;
 use futures::StreamExt;
 use futures::stream;
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::FileTypeExt;
@@ -27,15 +26,11 @@ fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-fn socket_directory() -> PathBuf {
-    let tmp = std::env::var_os("TMUX_TMPDIR")
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| OsString::from("/tmp"));
-    PathBuf::from(tmp).join(format!("tmux-{}", uid()))
-}
-
-fn discover(directory: &Path, inherited: Option<&Path>) -> anyhow::Result<Vec<Server>> {
-    let mut paths = Vec::new();
+fn discover(
+    directory: &Path,
+    inherited: Option<&Path>,
+    mut paths: Vec<PathBuf>,
+) -> anyhow::Result<Vec<Server>> {
     match fs::symlink_metadata(directory) {
         Ok(meta) if meta.is_dir() && meta.uid() == uid() && meta.mode() & 0o077 == 0 => {
             for entry in fs::read_dir(directory)? {
@@ -78,6 +73,64 @@ fn discover(directory: &Path, inherited: Option<&Path>) -> anyhow::Result<Vec<Se
     Ok(servers)
 }
 
+#[cfg(target_os = "linux")]
+fn listener_paths(output: &str, tmpdir: Option<&Path>) -> Vec<PathBuf> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (endpoints, process) = line.rsplit_once(" users:(")?;
+            if !process.contains("(\"tmux: server\",pid=") {
+                return None;
+            }
+            let mut row = endpoints.trim();
+            for _ in 0..4 {
+                row = row.split_once(char::is_whitespace)?.1.trim_start();
+            }
+            for _ in 0..3 {
+                row = row.rsplit_once(char::is_whitespace)?.0.trim_end();
+            }
+            let path = Path::new(row);
+            (path.is_absolute() && tmpdir.is_none_or(|dir| path.starts_with(dir)))
+                .then(|| path.to_owned())
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+async fn custom_sockets(tmpdir: Option<&Path>) -> Vec<PathBuf> {
+    let Some(ss) = codex_utils_path::linux_system_executable("ss") else {
+        return Vec::new();
+    };
+    // tmux -S can place its socket outside the named-server directory.
+    let call = tokio::process::Command::new(ss)
+        .arg("-Hxlpn")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(super::COMMAND_TIMEOUT, call).await {
+        Ok(Ok(out)) if out.status.success() => {
+            listener_paths(&String::from_utf8_lossy(&out.stdout), tmpdir)
+        }
+        _ => Vec::new(),
+    }
+}
+
+async fn servers(inherited: Option<&Path>) -> anyhow::Result<Vec<Server>> {
+    let tmpdir = std::env::var_os("TMUX_TMPDIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let directory = tmpdir
+        .as_deref()
+        .unwrap_or(Path::new("/tmp"))
+        .join(format!("tmux-{}", uid()));
+    #[cfg(target_os = "linux")]
+    let custom = custom_sockets(tmpdir.as_deref()).await;
+    #[cfg(not(target_os = "linux"))]
+    let custom = Vec::new();
+    discover(&directory, inherited, custom)
+}
+
 pub(super) fn valid_target(value: &str) -> bool {
     if valid_id(value, b'$') {
         return true;
@@ -95,14 +148,15 @@ pub(super) fn valid_target(value: &str) -> bool {
         && parts.next().is_none()
 }
 
-pub(super) fn resolve(mut primary: Tmux, target: &str) -> anyhow::Result<(Tmux, String)> {
+pub(super) async fn resolve(mut primary: Tmux, target: &str) -> anyhow::Result<(Tmux, String)> {
     let Some((key, id)) = target.split_once(':') else {
         anyhow::ensure!(valid_id(target, b'$'), "Invalid tmux session ID.");
         return Ok((primary, target.to_owned()));
     };
     anyhow::ensure!(valid_target(target), "Invalid tmux session ID.");
     primary.socket = Some(
-        discover(&socket_directory(), primary.socket.as_deref())?
+        servers(primary.socket.as_deref())
+            .await?
             .into_iter()
             .find(|server| server.key == key)
             .context("That tmux server is no longer running. Reopen the menu.")?
@@ -112,7 +166,7 @@ pub(super) fn resolve(mut primary: Tmux, target: &str) -> anyhow::Result<(Tmux, 
 }
 
 pub(super) async fn list(primary: &Tmux) -> anyhow::Result<Vec<Session>> {
-    let servers = discover(&socket_directory(), primary.socket.as_deref())?;
+    let servers = servers(primary.socket.as_deref()).await?;
     let mut listings = stream::iter(servers)
         .map(|server| async move {
             let tmux = Tmux {
@@ -143,6 +197,25 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reads_custom_tmux_listener_paths_with_spaces() {
+        let output = concat!(
+            "u_str LISTEN 0 128    /some/project/a b.sock 112 * 0 users:((\"tmux: server\",pid=12,fd=6))\n",
+            "u_str LISTEN 0 128    /another/tmux.sock 123 * 0 users:((\"tmux: server\",pid=13,fd=7))\n",
+            "u_str LISTEN 0 128    /some/project/other 124 * 0 users:((\"terminal\",pid=14,fd=8))\n",
+        );
+        let inside = PathBuf::from("/some/project/a b.sock");
+        assert_eq!(
+            listener_paths(output, Some(Path::new("/some/project"))),
+            [inside.clone()]
+        );
+        assert_eq!(
+            listener_paths(output, None),
+            [inside, PathBuf::from("/another/tmux.sock")]
+        );
+    }
+
     #[test]
     fn limits_discovery_to_owned_sockets_and_keeps_equal_session_ids_distinct() -> anyhow::Result<()>
     {
@@ -156,8 +229,10 @@ mod tests {
         let _second = UnixListener::bind(&second)?;
         symlink(&second, directory.join("symlink"))?;
         fs::write(directory.join("ordinary"), "")?;
-        let servers = discover(&directory, Some(&first))?;
-        assert_eq!(servers.len(), 2);
+        let outside = temp.path().join("a custom socket");
+        let _outside = UnixListener::bind(&outside)?;
+        let servers = discover(&directory, Some(&first), vec![outside])?;
+        assert_eq!(servers.len(), 3);
         let a = format!("{}:$0", servers[0].key);
         let b = format!("{}:$0", servers[1].key);
         assert_ne!(a, b);
@@ -167,12 +242,12 @@ mod tests {
         fs::remove_file(&first)?;
         let _replacement = UnixListener::bind(&first)?;
         assert!(
-            !discover(&directory, Some(&first))?
+            !discover(&directory, Some(&first), Vec::new())?
                 .iter()
                 .any(|s| s.key == old)
         );
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
-        assert!(discover(&directory, None).is_err());
+        assert!(discover(&directory, None, Vec::new()).is_err());
         Ok(())
     }
 }
