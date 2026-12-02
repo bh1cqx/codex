@@ -952,11 +952,18 @@ kbd {
 .message {
   min-width: 0;
 }
+.message.user,
+.message[data-item-type="agentMessage"] {
+  padding: 4px 9px;
+  border-radius: 0 5px 5px 0;
+}
 .message.user {
   background: var(--working-bg);
   border-inline-start: 2px solid var(--working);
-  padding: 4px 9px;
-  border-radius: 0 5px 5px 0;
+}
+.message[data-item-type="agentMessage"] {
+  background: var(--selected);
+  border-inline-start: 2px solid var(--accent);
 }
 .byline {
   display: flex;
