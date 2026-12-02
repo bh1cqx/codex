@@ -1,0 +1,90 @@
+.switch-session,
+.navigator-header {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.switch-session {
+  color: var(--on-bar);
+  font-size: 13px;
+  min-height: 36px;
+}
+#navigator {
+  padding: 14px;
+  width: min(520px, calc(100% - 24px));
+}
+.navigator-header {
+  justify-content: space-between;
+}
+#navigator-title {
+  margin: 0;
+  font-size: 17px;
+}
+#navigator-search {
+  width: 100%;
+  margin-block: 6px;
+}
+#navigator-list {
+  max-height: min(53dvh, 440px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.navigator-option {
+  width: 100%;
+  min-height: 38px;
+  border-radius: 5px;
+  padding: 5px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+.navigator-option .option-name {
+  flex: 1;
+  min-width: 0;
+}
+.navigator-option strong,
+.navigator-option small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.navigator-option strong {
+  font-size: 13px;
+  font-weight: 590;
+}
+.navigator-option small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.navigator-option[aria-selected="true"],
+.navigator-option:hover {
+  background: var(--selected);
+}
+#navigator-empty {
+  margin: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+#navigator-more {
+  margin-block: 4px 0;
+}
+@media (max-width: 760px) {
+  .switch-session span {
+    display: none;
+  }
+  .switch-session {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
+@media (pointer: coarse) {
+  .navigator-option,
+  #navigator .icon-button,
+  #find-prompt {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
