@@ -83,7 +83,7 @@ struct WebState {
     content_policy: HeaderValue,
     preferences: preferences::Store,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    tmux_opens: tokio::sync::Mutex<()>,
+    tmux: tmux::TmuxState,
     #[cfg(target_os = "linux")]
     wakes: tokio::sync::watch::Receiver<schedules::Schedule>,
 }
@@ -123,7 +123,7 @@ impl WebState {
             content_policy,
             preferences: preferences::Store::new(codex_home),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            tmux_opens: tokio::sync::Mutex::new(()),
+            tmux: tmux::TmuxState::default(),
             #[cfg(target_os = "linux")]
             wakes: schedules::watch_timers(socket),
         })
@@ -352,7 +352,7 @@ async fn relay(
                         } else {
                             let service = Arc::clone(&state);
                             tmux_jobs.spawn(async move {
-                                match request.run(&service.socket, Path::new(&service.cwd), &service.tmux_opens).await {
+                                match request.run(&service.socket, Path::new(&service.cwd), &service.tmux).await {
                                     Ok(result) => json!({"id":id,"result":result}).to_string(),
                                     Err(error) => json!({"id":id,"error":{"code":-32000,"message":error.to_string()}}).to_string(),
                                 }
