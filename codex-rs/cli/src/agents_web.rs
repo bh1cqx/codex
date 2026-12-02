@@ -18,6 +18,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
+use codex_app_server_protocol::ThreadReadState;
+use codex_app_server_protocol::ThreadReadStateChangedNotification;
 use codex_app_server_protocol::rpc::JSONRPCMessage;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
 use codex_protocol::ThreadId;
@@ -887,6 +889,34 @@ fn client_message(
                 "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
             }));
         }
+        JSONRPCMessage::Request(req) if req.method == "thread/readState/update" => {
+            let params = req.params.as_ref().and_then(|value| value.as_object());
+            let (Some(params), Some(thread), Some(receipt)) =
+                (params, tab.thread.as_ref(), tab.read_state.as_ref())
+            else {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "No observed read receipt.",
+                ));
+            };
+            if params.len() != 3
+                || params.get("threadId").and_then(|v| v.as_str()) != Some(thread.id.as_str())
+                || params.get("operation") != Some(&json!({"type":"read"}))
+                || !params
+                    .get("expectedRevision")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| !v.is_empty())
+            {
+                return Err(rpc_error(Some(&req.id), -32602, "Invalid read receipt."));
+            }
+            if params["expectedRevision"] != receipt.revision {
+                return Err(json!({"id":req.id,"error":{"code":-32600,"message":"Read state changed.","data":{"reason":"readStateConflict","readState":receipt}}}).to_string());
+            }
+            if receipt.first_unread.is_none() {
+                return Err(rpc_error(Some(&req.id), -32602, "Session is already read."));
+            }
+        }
         JSONRPCMessage::Request(req) if !allow_client_request(req) => {
             return Err(rpc_error(
                 Some(&req.id),
@@ -1019,6 +1049,8 @@ struct BrowserTab {
     initializing: Option<RequestId>,
     context_lifetime: Option<tokio::sync::oneshot::Receiver<()>>,
     reading: Option<(RequestId, String)>,
+    read_state: Option<ThreadReadState>,
+    receipt_query: Option<RequestId>,
     resume_selection: Option<String>,
     home: Option<PathBuf>,
     thread: Option<ThreadDirectory>,
@@ -1033,6 +1065,20 @@ struct ThreadDirectory {
     path: Option<PathBuf>,
     model: Option<String>,
     cwd: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct ThreadViewReply {
+    result: ThreadView,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadView {
+    thread: ThreadDirectory,
+    model: Option<String>,
+    cwd: Option<PathBuf>,
+    read_state: Option<ThreadReadState>,
 }
 
 impl BrowserTab {
@@ -1051,6 +1097,8 @@ impl BrowserTab {
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
             "thread/resume" | "thread/start" | "thread/fork" => {
+                self.read_state = None;
+                self.receipt_query = None;
                 self.permission_generation += 1;
                 self.interactive_attachment = false;
                 self.context_lifetime = None;
@@ -1061,9 +1109,20 @@ impl BrowserTab {
                     .flatten();
             }
             "thread/read"
-                if thread_id.is_some() && self.resume_selection.as_deref() == thread_id =>
+                if self.opening.is_none()
+                    && thread_id.is_some()
+                    && self.resume_selection.as_deref() == thread_id =>
             {
                 self.reading = self.resume_selection.clone().map(|id| (req.id.clone(), id));
+            }
+            "thread/read"
+                if self.interactive_attachment
+                    && self
+                        .thread
+                        .as_ref()
+                        .is_some_and(|t| Some(t.id.as_str()) == thread_id) =>
+            {
+                self.receipt_query = Some(req.id.clone());
             }
             "thread/unsubscribe" => {
                 if self
@@ -1075,8 +1134,11 @@ impl BrowserTab {
                     self.interactive_attachment = false;
                     self.thread = None;
                     self.context_lifetime = None;
+                    self.read_state = None;
+                    self.receipt_query = None;
                 }
                 if self.resume_selection.as_deref() == thread_id {
+                    self.opening = None;
                     self.resume_selection = None;
                     self.reading = None;
                 }
@@ -1104,7 +1166,35 @@ impl BrowserTab {
     }
 
     fn observe_directory(&mut self, envelope: &DaemonEnvelope<'_>, text: &str) {
-        if envelope.method.is_none() && envelope.id.is_some() && self.initializing == envelope.id {
+        if envelope.method == Some("thread/readState/changed") {
+            if self.interactive_attachment
+                && let Ok(note) =
+                    serde_json::from_str::<WithParams<ThreadReadStateChangedNotification>>(text)
+                && self
+                    .thread
+                    .as_ref()
+                    .is_some_and(|t| t.id == note.params.thread_id)
+            {
+                self.read_state = Some(note.params.read_state);
+                self.receipt_query = None;
+            }
+        } else if envelope.method.is_none()
+            && envelope.id.is_some()
+            && self.receipt_query == envelope.id
+        {
+            self.receipt_query = None;
+            if let Ok(reply) = serde_json::from_str::<ThreadViewReply>(text)
+                && self
+                    .thread
+                    .as_ref()
+                    .is_some_and(|t| t.id == reply.result.thread.id)
+            {
+                self.read_state = reply.result.read_state;
+            }
+        } else if envelope.method.is_none()
+            && envelope.id.is_some()
+            && self.initializing == envelope.id
+        {
             self.initializing = None;
             if let Ok(reply) = serde_json::from_str::<serde_json::Value>(text) {
                 self.home = reply["result"]["codexHome"]
@@ -1127,21 +1217,12 @@ impl BrowserTab {
             } else {
                 self.reading.take().map(|(_, id)| id)
             };
-            #[derive(Deserialize)]
-            struct Opened {
-                thread: ThreadDirectory,
-                model: Option<String>,
-                cwd: Option<PathBuf>,
-            }
-            #[derive(Deserialize)]
-            struct OpenResponse {
-                result: Opened,
-            }
             // Skip the transcript when reading the daemon's confirmed session and directory.
-            if let Ok(OpenResponse { result }) = serde_json::from_str(text)
+            if let Ok(ThreadViewReply { result }) = serde_json::from_str(text)
                 && expected_id.is_none_or(|id| id == result.thread.id)
             {
                 self.resume_selection = None;
+                self.read_state = result.read_state;
                 let mut thread = result.thread;
                 if result.model.is_some() {
                     thread.model = result.model;
@@ -1155,12 +1236,24 @@ impl BrowserTab {
         } else if matches!(
             envelope.method,
             Some("thread/archived" | "thread/deleted" | "thread/closed")
-        ) && let Some(thread) = self.thread.as_ref()
-            && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
-            && note.params["threadId"].as_str() == Some(thread.id.as_str())
+        ) && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
         {
-            self.interactive_attachment = false;
-            self.permission_generation += 1;
+            let id = note.params["threadId"].as_str();
+            if id.is_some() && self.resume_selection.as_deref() == id {
+                self.opening = None;
+                self.reading = None;
+                self.resume_selection = None;
+            }
+            if self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| Some(thread.id.as_str()) == id)
+            {
+                self.read_state = None;
+                self.receipt_query = None;
+                self.interactive_attachment = false;
+                self.permission_generation += 1;
+            }
         } else if envelope.method == Some("thread/settings/updated")
             && let Some(thread) = self.thread.as_mut()
             && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)

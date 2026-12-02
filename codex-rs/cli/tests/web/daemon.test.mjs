@@ -58,6 +58,8 @@ class Peer extends EventTarget {
       this.respond(message, { colorScheme: "system", palette: "bright" });
     if (message.method === "web/scheduledWakes")
       this.respond(message, { wakes: {} });
+    if (message.method === "thread/read")
+      this.respond(message, { thread: row(message.params.threadId) });
     if (
       message.method === "thread/list" ||
       message.method === "thread/loaded/list" ||
@@ -80,6 +82,7 @@ async function until(check) {
 async function fixture(t, handler = () => {}, options = {}) {
   const peers = [];
   const client = createAgentClient({
+    scheduleHistory: (read) => setImmediate().then(read),
     ...options,
     connect() {
       const peer = new Peer(handler);
@@ -115,6 +118,229 @@ test("a direct session link starts attaching before background catalog requests"
   );
   assert.equal(first.method, "thread/resume");
   assert.equal(client.state.thread?.id, "linked");
+});
+
+const unread = (revision, turnId = "result") => ({
+  firstUnread: { type: "turn", turnId },
+  revision,
+});
+
+test("catalog receipts follow the daemon while old list and selected metadata requests finish", async (t) => {
+  const lists = [];
+  let metadata;
+  const first = unread("v1");
+  const second = unread("v2");
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list") lists.push(q);
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page([turn("result")]),
+      });
+    else if (q.method === "thread/read") metadata = q;
+    else return;
+    return true;
+  });
+  await until(() => lists.length === 2);
+  const listing = {
+    ...page([row("a"), row("other")]),
+    readStates: { a: first, other: { revision: "incomplete" } },
+  };
+  for (const q of lists.splice(0)) peer.respond(q, listing);
+  const catalogReceipt = (id) =>
+    client.state.threads.find((r) => r.id === id)?.readState;
+  await until(() => catalogReceipt("a"));
+  assert.deepEqual(catalogReceipt("a"), first);
+  assert.equal(catalogReceipt("other"), undefined);
+  await client.openThread("a");
+  await until(() => metadata);
+  const polling = client.refresh();
+  assert.equal(lists.length, 2);
+  peer.notify("thread/readState/changed", { threadId: "a", readState: second });
+  peer.respond(metadata, { thread: row("a"), readState: first });
+  for (const q of lists.splice(0)) peer.respond(q, listing);
+  await polling;
+  assert.deepEqual(client.state.thread.readState, second);
+  assert.deepEqual(catalogReceipt("a"), second);
+  await client.openThread("other");
+  assert.equal(client.state.thread.readState, undefined);
+  assert.equal(await client.acknowledgeRead("a", "v2"), null);
+  assert.ok(!peer.messages.some((m) => m.method === "thread/readState/update"));
+});
+
+test("acknowledges the visible revision once and keeps a later push across a late success", async (t) => {
+  let request;
+  const second = unread("v2");
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "thread/resume")
+        p.respond(q, {
+          thread: row("a"),
+          initialTurnsPage: page([turn("result")]),
+        });
+      else if (q.method === "thread/read")
+        p.respond(q, { thread: row("a"), readState: unread("v1") });
+      else if (q.method === "thread/readState/update") request = q;
+      else return;
+      return true;
+    },
+    { singleThreadId: "a" },
+  );
+  await until(() => client.state.thread?.readState);
+  const writing = client.acknowledgeRead("a", "v1");
+  assert.deepEqual(request.params, {
+    threadId: "a",
+    expectedRevision: "v1",
+    operation: { type: "read" },
+  });
+  assert.equal(await client.acknowledgeRead("a", "v1"), null);
+  const read = { revision: "read", firstUnread: null };
+  peer.notify("thread/readState/changed", { threadId: "a", readState: read });
+  peer.notify("thread/readState/changed", { threadId: "a", readState: second });
+  peer.respond(request, { readState: read });
+  assert.deepEqual(await writing, { readState: read, conflict: false });
+  assert.deepEqual(client.state.thread.readState, second);
+  assert.equal(await client.acknowledgeRead("a", "v1"), null);
+  assert.ok(!peer.messages.some((m) => m.method === "thread/list"));
+  const beforeArchive = client.acknowledgeRead("a", "v2");
+  peer.notify("thread/archived", { threadId: "a" });
+  peer.respond(request, { readState: read });
+  assert.equal(await beforeArchive, null);
+  assert.equal(client.state.thread, null);
+});
+
+test("a conflict preserves the newer result until a new view and replay-only snapshots keep their observed revision", async (t) => {
+  const first = unread("old");
+  const recent = unread("new", "new-result");
+  let snapshot = first,
+    frozen = false,
+    request;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list")
+      p.respond(q, { ...page([row("a")]), readStates: { a: snapshot } });
+    else if (q.method === "thread/resume" && frozen)
+      p.receive({ id: q.id, error: { message: "External writer" } });
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("a"),
+        initialTurnsPage: page([turn("result")]),
+      });
+    else if (q.method === "thread/read")
+      p.respond(q, { thread: row("a"), readState: snapshot });
+    else if (q.method === "thread/readState/update") request = q;
+    else return;
+    return true;
+  });
+  const conflict = () =>
+    peer.receive({
+      id: request.id,
+      error: {
+        code: -32600,
+        message: "read state changed",
+        data: { reason: "readStateConflict", readState: recent },
+      },
+    });
+  for (const isFrozen of [false, true]) {
+    frozen = isFrozen;
+    await client.openThread("a");
+    await until(() => client.state.thread?.readState?.revision === "old");
+    assert.equal(client.state.readConflictRevision, null);
+    const writing = client.acknowledgeRead("a", "old");
+    conflict();
+    assert.deepEqual(await writing, { conflict: true, readState: recent });
+    assert.deepEqual(client.state.threads[0].readState, recent);
+    assert.deepEqual(client.state.thread.readState, isFrozen ? first : recent);
+    const suppressed = client.state.thread.readState.revision;
+    assert.equal(client.state.readConflictRevision, suppressed);
+    assert.equal(await client.acknowledgeRead("a", suppressed), null);
+  }
+  const another = unread("latest", "latest-result");
+  peer.notify("thread/readState/changed", {
+    threadId: "a",
+    readState: another,
+  });
+  assert.deepEqual(client.state.threads[0].readState, another);
+  assert.deepEqual(client.state.thread.readState, first);
+  assert.equal(await client.acknowledgeRead("a", "latest"), null);
+  snapshot = another;
+  await client.openThread("a");
+  assert.deepEqual(client.state.thread.readState, another);
+  assert.equal(client.state.readConflictRevision, null);
+  const write = client.acknowledgeRead("a", "latest");
+  const read = { firstUnread: null, revision: "read" };
+  peer.respond(request, { readState: read });
+  assert.deepEqual(await write, { conflict: false, readState: read });
+  assert.deepEqual(client.state.thread.readState, read);
+});
+
+test("reconnect to a daemon without receipts drops previous badges and never acknowledges them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let supported = true;
+  const { client, peer, peers } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("a"),
+        initialTurnsPage: page([turn("result")]),
+      });
+    else if (q.method === "thread/read")
+      p.respond(q, {
+        thread: row("a"),
+        ...(supported && { readState: unread("old") }),
+      });
+    else if (q.method === "thread/list")
+      p.respond(q, {
+        ...page([row("a")]),
+        ...(supported && { readStates: { a: unread("old") } }),
+      });
+    else return;
+    return true;
+  });
+  await client.openThread("a");
+  await until(
+    () => client.state.thread?.readState && client.state.threads[0]?.readState,
+  );
+  supported = false;
+  peer.close();
+  assert.equal(client.state.thread.readState, undefined);
+  assert.equal(client.state.threads[0].readState, undefined);
+  t.mock.timers.tick(2000);
+  await until(
+    () =>
+      peers[1]?.messages.some((q) => q.method === "thread/read") &&
+      !client.state.loadingThread,
+  );
+  assert.equal(client.state.thread.readState, undefined);
+  assert.equal(client.state.threads[0].readState, undefined);
+  assert.equal(await client.acknowledgeRead("a", "old"), null);
+});
+
+test("a read-only view freezes its revision before requesting the transcript", async (t) => {
+  let metadata, history;
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "thread/resume")
+        p.receive({ id: q.id, error: { message: "External writer" } });
+      else if (q.method === "thread/read") metadata = q;
+      else if (q.method === "thread/turns/list") history = q;
+      else return;
+      return true;
+    },
+    { singleThreadId: "a" },
+  );
+  await until(() => metadata);
+  assert.equal(history, undefined);
+  peer.respond(metadata, { thread: row("a"), readState: unread("v1") });
+  await until(() => history);
+  peer.notify("thread/readState/changed", {
+    threadId: "a",
+    readState: unread("v2", "later"),
+  });
+  peer.respond(history, page([turn("result")]));
+  await until(() => !client.state.loadingThread);
+  assert.deepEqual(client.state.thread.readState, unread("v1"));
+  assert.equal(await client.acknowledgeRead("a", "v2"), null);
 });
 
 test("the latest selected thread can attach while a slow previous resume is outstanding", async (t) => {
