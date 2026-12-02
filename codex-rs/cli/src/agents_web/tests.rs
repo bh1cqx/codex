@@ -393,3 +393,90 @@ fn file_mentions_search_only_the_daemon_confirmed_directory() -> anyhow::Result<
     assert!(send(&mut tab, 6, "web/threadFileSearch", mention).is_err());
     Ok(())
 }
+
+#[test]
+fn restores_only_the_attached_threads_latest_recorded_usage() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let id = ThreadId::new();
+    let other = ThreadId::new();
+    let filename = format!("rollout-2026-12-02T00-00-00-{id}.jsonl");
+    let parent = home
+        .path()
+        .join(codex_rollout::SESSIONS_SUBDIR)
+        .join("2026/12/02");
+    std::fs::create_dir_all(&parent)?;
+    let path = parent.join(&filename);
+    let record = |last: i64, total: i64, window: i64| {
+        let usage = |n: i64| json!({"input_tokens":n,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"total_tokens":n});
+        json!({"timestamp":"2026-12-02T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":usage(last),"total_token_usage":usage(total),"model_context_window":window},"rate_limits":null}}).to_string()
+    };
+    let content = format!(
+        "{}\n{}\n{}\n{{",
+        record(521, 6100, 4000),
+        record(409, 9000, 4096),
+        r#"{"timestamp":"t","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":null}}"#
+    );
+    std::fs::write(&path, &content)?;
+    let outside = home.path().join(&filename);
+    std::fs::write(&outside, &content)?;
+    assert!(context::saved_usage(home.path(), &outside, id).is_none());
+    assert!(context::saved_usage(home.path(), &path, other).is_none());
+    let mut tab = BrowserTab::default();
+    let read =
+        |tab: &mut BrowserTab, request: Value| client_message(&request.to_string(), tab, "/work");
+    let context_request = |thread: ThreadId| json!({"method":"web/threadContext","id":4,"params":{"threadId":thread}});
+    assert!(read(&mut tab, context_request(id)).is_err());
+    read(&mut tab, json!({"id":1,"method":"initialize","params":{}}))
+        .map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        &json!({"id":1,"result":{"codexHome":home.path()}}).to_string(),
+        &mut tab,
+    );
+    read(
+        &mut tab,
+        json!({"id":2,"method":"thread/resume","params":{"threadId":id}}),
+    )
+    .map_err(anyhow::Error::msg)?;
+    // A read-only session can return metadata through thread/read after resume fails.
+    forward_daemon(
+        &json!({"id":2,"error":{"code":-1,"message":"Session is read-only"}}).to_string(),
+        &mut tab,
+    );
+    read(
+        &mut tab,
+        json!({"id":3,"method":"thread/read","params":{"threadId":id}}),
+    )
+    .map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        &json!({"id":3,"result":{"thread":{"id":id,"cwd":"/work","path":path}}}).to_string(),
+        &mut tab,
+    );
+    assert!(read(&mut tab, context_request(other)).is_err());
+    assert!(
+        read(
+            &mut tab,
+            json!({"id":4,"method":"web/threadContext","params":{"threadId":id,"path":outside}})
+        )
+        .is_err()
+    );
+    for compressed in [false, true] {
+        if compressed {
+            std::fs::write(
+                path.with_extension("jsonl.zst"),
+                zstd::encode_all(content.as_bytes(), 1)?,
+            )?;
+            std::fs::remove_file(&path)?;
+        }
+        let Some(BrowserRequest::ThreadContext(request)) =
+            read(&mut tab, context_request(id)).map_err(anyhow::Error::msg)?
+        else {
+            bail!("expected usage read");
+        };
+        let snapshot: Value = serde_json::from_str(&request.response())?;
+        let usage = &snapshot["result"]["tokenUsage"];
+        assert_eq!(usage["total"]["totalTokens"], 9000);
+        assert_eq!(usage["last"]["totalTokens"], 409);
+        assert_eq!(usage["modelContextWindow"], 4096);
+    }
+    Ok(())
+}
