@@ -268,6 +268,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     }
   }
   let olderCursor, olderRequest;
+  const visitedHistoryCursors = new Set();
   let details = new Map();
   let previewQueue = [];
   const previewJobs = new Map();
@@ -654,6 +655,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     openingSettings = null;
     olderCursor = null;
     olderRequest = null;
+    visitedHistoryCursors.clear();
     Object.assign(state, {
       thread: null,
       turns: [],
@@ -869,18 +871,28 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       return Promise.resolve();
     const generation = selection;
     const peer = socket;
+    const cursor = olderCursor;
     const job = request("thread/turns/list", {
       threadId: state.selectedId,
-      cursor: olderCursor,
+      cursor,
       ...HISTORY,
     })
       .then((page) => {
         if (generation !== selection || peer !== socket) return;
+        if (
+          page.nextCursor &&
+          (page.nextCursor === cursor ||
+            visitedHistoryCursors.has(page.nextCursor))
+        )
+          throw new Error(
+            "Codex returned a repeated history cursor. Retry loading earlier turns.",
+          );
         const loaded = new Set(state.turns.map((turn) => turn.id));
         state.turns = [
           ...page.data.toReversed().filter((turn) => !loaded.has(turn.id)),
           ...state.turns,
         ];
+        visitedHistoryCursors.add(cursor);
         olderCursor = page.nextCursor;
         state.hasOlderTurns = Boolean(olderCursor);
         changed();
