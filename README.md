@@ -81,7 +81,7 @@ Open **Preferences** in the top bar to choose a color scheme and palette. The de
 
 Within a turn, two or more consecutive activity rows share a disclosure. Its summary shows the latest activity as commands, reasoning, and diffs update. Expand it to see the individual rows. Under **Preferences → Activity groups**, **Device default** expands groups on desktop and collapses them on mobile. Choose **Expanded** or **Collapsed** to use the same default everywhere. You can still toggle any group independently.
 
-Click a filename in a **Files** entry or a local file link in a reply to open its diff in the same tab. Choose **Full diff** in the conversation header or type `/diff` to see every file change recorded in the session, including earlier turns. The panel groups edits by file and shows them in turn order. Close it or use the browser’s Back button to return to your conversation.
+Click a filename in a **Files** entry or a local file link in a reply to open its diff across the whole tab. Choose **Full diff** in the conversation header or type `/diff` to see every recorded change, grouped by file in turn order. Choose **Pop out** in the diff header to open the same file and turn, or the full diff, in a separate window. You can browse that window independently. In the original tab, **Close**, Escape, or the browser’s Back button returns you to the conversation.
 
 Right-click a session row, press Shift+F10 on a focused row, or use its **•••** button for quick actions. On touchscreens, a short swipe reveals buttons. Swipe right to copy the session ID, or farther to pin or unpin. Swipe left to rename, or farther to open the archive confirmation. The row shows what releasing will do. Drag back toward the starting point to cancel.
 
