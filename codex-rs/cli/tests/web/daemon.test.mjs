@@ -2384,3 +2384,64 @@ test("the bridge can reuse a temporary side; a new question queues behind existi
   await client.openSideChat(sideChild);
   assert.equal(client.state.turns[0].items[0].id, "side-prompt");
 });
+
+test("an unverified or externally removed side never becomes a writable main", async (t) => {
+  for (const fixed of [false, true]) {
+    let authorization;
+    const fallback = sideResponses();
+    const { client, peer } = await fixture(
+      t,
+      (p, q) => {
+        if (q.method === "web/sideConversation/open") {
+          authorization = q;
+          return true;
+        }
+        return fallback(p, q);
+      },
+      fixed ? { singleThreadId: sideParent } : {},
+    );
+    const attach = client.openThread(sideParent, sideChild);
+    await until(() => authorization);
+    const question = (id) =>
+      peer.receive({
+        id,
+        method: "item/tool/requestUserInput",
+        params: { threadId: sideChild },
+      });
+    async function locked() {
+      const before = peer.messages.length;
+      await assert.rejects(client.renameSession("Name"));
+      await assert.rejects(client.setPinned(true));
+      await assert.rejects(client.archiveSession());
+      await assert.rejects(client.send("Visible but unverified"));
+      await assert.rejects(client.answer("foreign-request", {}));
+      assert.equal(peer.messages.length, before);
+      assert.equal(client.state.thread, null);
+      assert.equal(client.state.selectedId, sideChild);
+      assert.deepEqual(client.state.requests, []);
+    }
+    question("foreign-request");
+    await locked();
+    peer.respond(authorization, { threadId: sideChild, storage: "attached" });
+    await attach;
+    question("valid-request");
+    assert.deepEqual(
+      client.state.requests.map((r) => r.id),
+      ["valid-request"],
+    );
+    const openMainCount = () =>
+      peer.messages.filter(
+        (q) => q.method === "thread/resume" && q.params.threadId === sideParent,
+      ).length;
+    const before = openMainCount();
+    peer.notify("thread/deleted", { threadId: sideChild });
+    question("foreign-request");
+    await locked();
+    assert.equal(openMainCount(), before);
+    assert.match(client.state.sideError, /deleted/);
+    await client.openMain();
+    assert.equal(client.state.selectedId, sideParent);
+    await client.send("This is the main draft");
+    assert.equal(peer.messages.at(-1).params.threadId, sideParent);
+  }
+});

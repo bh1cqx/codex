@@ -1029,7 +1029,8 @@ export function createAgentClient({
         return state.sideChats;
       })
       .catch((error) => {
-        if (current()) state.sideError = error.message;
+        if (!current()) return [];
+        state.sideError = error.message;
         throw error;
       })
       .finally(() => {
@@ -1197,6 +1198,11 @@ export function createAgentClient({
 
   // A focused window has no row actions for other sessions, even if invoked programmatically.
   function guardTarget(id) {
+    if (id === state.selectedId && id !== state.mainId) {
+      if (!activeSideStorage)
+        throw new Error("Open a connected side conversation first.");
+      writableThread();
+    }
     if (!singleThreadId) return;
     if (
       id !== state.selectedId ||
@@ -1529,10 +1535,14 @@ export function createAgentClient({
   async function archiveSession(id = state.selectedId) {
     if (singleThreadId) throw new Error(fixedWindow);
     if (!id) throw new Error("Select a session first.");
+    guardTarget(id);
     await request("thread/archive", { threadId: id });
     listing?.archived.add(id);
-    if (state.selectedId === id)
-      await openThread(activeSideStorage ? state.mainId : null);
+    if (state.selectedId === id) {
+      if (state.selectedId !== state.mainId)
+        notify("thread/archived", { threadId: id });
+      else await openThread(null);
+    }
     state.threads = state.threads.filter((row) => row.id !== id);
     changed();
     await refresh();
@@ -1594,15 +1604,32 @@ export function createAgentClient({
       changed();
       return;
     }
-    const side = state.sideChats.find((chat) => chat.id === id);
-    if (side && method === "thread/name/updated")
+    const side = state.sideChats.some((chat) => chat.id === id);
+    const viewingSide = id === state.selectedId && id !== state.mainId;
+    if ((side || viewingSide) && method === "thread/name/updated")
       state.sideChats = state.sideChats.map((chat) =>
         chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
       );
-    if (side && (method === "thread/archived" || method === "thread/deleted")) {
+    if (
+      (side || viewingSide) &&
+      (method === "thread/archived" || method === "thread/deleted")
+    ) {
       state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
-      if (state.selectedId === id) openThread(state.mainId).catch(report);
-      else changed();
+      if (viewingSide) {
+        selection++;
+        sideGeneration++;
+        sideOpen = sideList = null;
+        state.creatingSide = state.sideLoading = false;
+        clearThread();
+        activeSideStorage = null;
+        state.loadingThread = false;
+        state.sideError = `This side conversation was ${method.slice(7)}.`;
+        if (subscription === id) {
+          subscription = null;
+          request("thread/unsubscribe", { threadId: id }).catch(() => {});
+        }
+      }
+      changed();
       return;
     }
     if (
@@ -1805,7 +1832,9 @@ export function createAgentClient({
       if (
         QUESTIONS.has(message.method) &&
         !state.sessionUnavailable &&
-        message.params.threadId === state.selectedId
+        message.params.threadId === state.selectedId &&
+        (state.selectedId === state.mainId ||
+          state.thread?.id === state.selectedId)
       ) {
         state.requests = replaceById(state.requests, message);
         changed();
@@ -2274,6 +2303,8 @@ export function createAgentClient({
     async answer(id, result) {
       if (
         state.connection !== "connected" ||
+        (state.selectedId !== state.mainId &&
+          state.thread?.id !== state.selectedId) ||
         !state.requests.some((req) => req.id === id)
       )
         throw new Error("This request has already closed.");
