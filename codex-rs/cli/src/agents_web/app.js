@@ -1761,6 +1761,13 @@ function showSessionStatus() {
   const facts = statusFacts(state.thread);
   let last = JSON.stringify(facts);
   const body = showFacts("Session status", facts);
+  const note = el(
+    "p",
+    "context-note",
+    "Codex estimates the percentage remaining after subtracting a 12,000-token baseline from both usage and window size.",
+  );
+  note.hidden = contextWindow(state.tokenUsage).percent === null;
+  body.after(note);
   refreshDialog = () => {
     if (state.selectedId !== id) {
       $("dialog").close();
@@ -1772,6 +1779,7 @@ function showSessionStatus() {
     if (last !== version) {
       last = version;
       body.replaceChildren(factRows(next));
+      note.hidden = contextWindow(state.tokenUsage).percent === null;
     }
   };
 }
