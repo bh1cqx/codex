@@ -411,6 +411,26 @@ async function verify(browser, width, colorScheme) {
     assert.deepEqual(await page.evaluate(() => window.sentInputs.at(-1)), [
       { type: "image", url: `data:image/png;base64,${png.toString("base64")}` },
     ]);
+    const draft = page.locator("#message");
+    await draft.fill("Keep this pending draft");
+    await draft.press("Control+r");
+    await page.getByRole("heading", { name: "Recall a prompt" }).waitFor();
+    await page.locator("#navigator-search").press("Escape");
+    assert.equal(await draft.inputValue(), "Keep this pending draft");
+    await page.locator("#command-trigger").click();
+    await page
+      .locator("#composer-options")
+      .getByRole("option", { name: /\/history/ })
+      .click();
+    await page.getByRole("heading", { name: "Recall a prompt" }).waitFor();
+    await page.locator("#navigator-search").fill("$results");
+    await page.locator("#navigator-list").getByRole("option").click();
+    assert.equal(await draft.inputValue(), "Show the $results.");
+    assert.equal(
+      await page.evaluate(() => document.activeElement.id),
+      "message",
+    );
+    assert.equal(await page.evaluate(() => window.sentInputs.length), 1);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
