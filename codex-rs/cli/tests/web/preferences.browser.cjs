@@ -5,7 +5,7 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const defaults = {
   colorScheme: "system",
-  palette: "bright",
+  palette: "github",
   activityGroups: "auto",
 };
 const capitalize = (value) => value[0].toUpperCase() + value.slice(1);
@@ -29,10 +29,15 @@ async function applied(page, { colorScheme, palette }) {
 }
 async function save(page, changes) {
   const dialog = await showSettings(page);
-  for (const value of Object.values(changes)) {
-    await dialog
-      .getByRole("radio", { name: capitalize(value), exact: true })
-      .check();
+  for (const [key, value] of Object.entries(changes)) {
+    if (key === "palette")
+      await dialog
+        .getByRole("combobox", { name: "Theme", exact: true })
+        .selectOption(value);
+    else
+      await dialog
+        .getByRole("radio", { name: capitalize(value), exact: true })
+        .check();
   }
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
@@ -98,16 +103,15 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     await phone.locator(`.session-row[data-thread-id="${threadId}"]`).tap();
     await phone.locator("#conversation:not([hidden])").waitFor();
     await save(home, { colorScheme: "dark", activityGroups: "collapsed" });
-    await applied(home, { colorScheme: "dark", palette: "bright" });
-    await applied(phone, { colorScheme: "dark", palette: "bright" });
+    await applied(home, { colorScheme: "dark", palette: "github" });
+    await applied(phone, { colorScheme: "dark", palette: "github" });
     assert.deepEqual(await appearance(home), await appearance(phone));
     await save(phone, { palette: "classic" });
     const classicDarkChoice = { colorScheme: "dark", palette: "classic" };
     await applied(home, classicDarkChoice);
     await applied(phone, classicDarkChoice);
     const classicDark = await appearance(phone);
-    assert(luminance(dark.canvas) > luminance(classicDark.canvas));
-    assert(luminance(dark.bar) > luminance(classicDark.bar));
+    assert.notDeepEqual(dark, classicDark);
     await save(phone, { colorScheme: "light" });
     const choice = {
       colorScheme: "light",
@@ -118,12 +122,28 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     await applied(phone, choice);
     const classic = await appearance(phone);
     assert(luminance(classic.canvas) > 0.7);
-    assert(luminance(light.canvas) > luminance(classic.canvas));
-    assert(luminance(light.bar) > luminance(classic.bar));
+    assert.notDeepEqual(light, classic);
     assert.deepEqual(classic, await appearance(home));
     const dialog = await showSettings(phone);
     const controls = dialog.getByRole("radio");
-    assert.equal(await controls.count(), 8);
+    assert.equal(await controls.count(), 6);
+    const selector = dialog.getByRole("combobox", {
+      name: "Theme",
+      exact: true,
+    });
+    assert.deepEqual(
+      await selector
+        .locator("option")
+        .evaluateAll((rows) => rows.map((o) => o.value)),
+      [
+        "github",
+        "github-dimmed",
+        "github-contrast",
+        "catppuccin",
+        "bright",
+        "classic",
+      ],
+    );
     assert(
       await dialog
         .getByRole("radio", { name: "Collapsed", exact: true })
@@ -134,11 +154,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
         .getByRole("radio", { name: "Light", exact: true })
         .isChecked(),
     );
-    assert(
-      await dialog
-        .getByRole("radio", { name: "Classic", exact: true })
-        .isChecked(),
-    );
+    assert.equal(await selector.inputValue(), "classic");
     assert(
       await phone.evaluate(() => {
         const modal = document
@@ -159,8 +175,26 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
       }),
     );
     await dialog.getByRole("radio", { name: "Dark", exact: true }).check();
+    await selector.selectOption("catppuccin");
+    await applied(phone, { colorScheme: "dark", palette: "catppuccin" });
+    await applied(home, choice);
+    assert.notDeepEqual(await appearance(phone), await appearance(home));
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await applied(phone, choice);
     assert.deepEqual(await appearance(phone), classic);
+    const editing = await showSettings(phone);
+    await editing
+      .getByRole("combobox", { name: "Theme", exact: true })
+      .selectOption("github-dimmed");
+    await applied(phone, { colorScheme: "light", palette: "github-dimmed" });
+    await save(home, { palette: "bright" });
+    await applied(home, { colorScheme: "light", palette: "bright" });
+    await phone.keyboard.press("Escape");
+    await applied(phone, { colorScheme: "light", palette: "bright" });
+    await save(home, { palette: "catppuccin" });
+    choice.palette = "catppuccin";
+    await applied(phone, choice);
+    const savedAppearance = await appearance(phone);
     assert.deepEqual(await storage(home), {
       local: [],
       session: [],
@@ -176,8 +210,14 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     try {
       const fresh = await visit(clean, nextUrl);
       await applied(fresh, choice);
-      assert.deepEqual(await appearance(fresh), classic);
+      assert.deepEqual(await appearance(fresh), savedAppearance);
       const saved = await showSettings(fresh);
+      assert.equal(
+        await saved
+          .getByRole("combobox", { name: "Theme", exact: true })
+          .inputValue(),
+        choice.palette,
+      );
       assert(
         await saved
           .getByRole("radio", { name: "Collapsed", exact: true })
@@ -290,7 +330,7 @@ async function verifyFailure(browser, threadId) {
     assert.deepEqual(state.current, defaults);
     state.failUpdate = false;
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    await applied(page, { colorScheme: "dark", palette: "bright" });
+    await applied(page, { colorScheme: "dark", palette: "github" });
     state.failGet = true;
     state.disconnect();
     await page.waitForFunction(
@@ -348,6 +388,8 @@ if (require.main === module) {
         { colorScheme: "dark", activityGroups: "collapsed" },
         { palette: "classic" },
         { colorScheme: "light" },
+        { palette: "bright" },
+        { palette: "catppuccin" },
       ]);
       await verifyFailure(b, id);
       await verifyReturningTab(b, id);
