@@ -87,6 +87,43 @@ async function fixture(t, handler = () => {}, options = {}) {
   return { client, peer: peers[0], peers };
 }
 
+test("queues a follow-up separately from steering and forks the selected history", async (t) => {
+  let queue = [];
+  const active = turn("running", [user("old", "original")], "inProgress");
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row("source"), initialTurnsPage: page([active]) });
+    else if (q.method === "thread/queue/list") p.respond(q, page(queue));
+    else if (q.method === "thread/queue/add") {
+      assert.deepEqual(q.params.input, [{ type: "text", text: "later", text_elements: [] }]);
+      queue = [{ id: "queued", input: q.params.input }];
+      p.respond(q, { queuedSubmission: queue[0] });
+      p.notify("thread/queue/changed", { threadId: "source" });
+    } else if (q.method === "thread/queue/delete") {
+      assert.equal(q.params.queuedSubmissionId, "queued");
+      queue = [];
+      p.respond(q, { deleted: true });
+    } else if (q.method === "thread/fork") {
+      assert.deepEqual(q.params, { threadId: "source", excludeTurns: true });
+      p.respond(q, { thread: row("fork") });
+    } else if (q.method === "thread/turns/list" && q.params.threadId === "fork")
+      p.respond(q, page([turn("history", [user("old", "original")])]));
+    else return;
+    return true;
+  });
+  await client.openThread("source");
+  await client.queue("later");
+  await until(() => client.state.queued.length === 1);
+  assert.equal(
+    peer.messages.some((m) => m.method === "turn/steer"),
+    false,
+  );
+  await client.removeQueued("queued");
+  assert.deepEqual(client.state.queued, []);
+  assert.equal(await client.forkSession(), "fork");
+  assert.equal(client.state.turns[0].items[0].content[0].text, "original");
+});
+
 test("lists recent sessions, loaded children, current last interactions, and older results", async (t) => {
   const queries = [];
   const previewCalls = [];

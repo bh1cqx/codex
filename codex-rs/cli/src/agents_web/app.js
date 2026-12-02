@@ -1657,6 +1657,11 @@ function editDialog(mode) {
   dialog(title, body, [cancel, submit]);
 }
 $("new-session").onclick = () => editDialog("create");
+async function forkSelectedSession() {
+  const id = await client.forkSession();
+  if (id === state.selectedId) updateUrl(id);
+  $("dialog").close();
+}
 $("thread-actions").onclick = () => {
   $("dialog-form").onsubmit = (event) => event.preventDefault();
   const pinned = state.thread.isPinned;
@@ -1672,10 +1677,31 @@ $("thread-actions").onclick = () => {
       }),
     ),
     button("Rename", "secondary", () => editDialog("rename")),
+    button("Fork", "secondary", (event) =>
+      busy(event.currentTarget, forkSelectedSession),
+    ),
     button("Archive", "secondary danger", () => editDialog("archive")),
   ]);
 };
 
+function renderQueue() {
+  const queued = state.queued;
+  $("queued").hidden = !queued.length;
+  $("queued-count").textContent = `Queued (${queued.length})`;
+  reconcile($("queued-list"), queued.map((item) => {
+    const text = item.content ?? item.input ?? [];
+    const preview = text.filter((part) => part.type === "text").map((part) => part.text).join(" ");
+    return { key: item.id, version: preview, build() {
+      const row = el("li");
+      const label = el("span", "", preview);
+      label.title = preview;
+      const remove = button("Remove", "secondary", (event) => busy(event.currentTarget, () => client.removeQueued(item.id)));
+      remove.setAttribute("aria-label", `Remove queued message ${preview.slice(0, 80)}`);
+      row.append(label, remove);
+      return row;
+    }};
+  }));
+}
 function render() {
   if (!state) return;
   const online = state.connection === "connected";
@@ -1731,6 +1757,7 @@ function render() {
     ? "Opening conversation…"
     : "No messages yet.";
   renderHistory(changedThread);
+  renderQueue();
   composerState();
 }
 if (token && /^[a-zA-Z0-9_-]+$/.test(token)) client.start();
