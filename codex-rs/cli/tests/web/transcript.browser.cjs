@@ -397,6 +397,28 @@ async function verify(browser, width, colorScheme) {
     );
     assert.equal(await file.locator(".added").textContent(), "+new\n");
     const answer = page.locator('[data-item-id="a"]');
+    const messageStyle = (node) => {
+      const style = getComputedStyle(node);
+      return {
+        background: style.backgroundColor,
+        edge: style.borderInlineStartColor,
+        spacing: [
+          style.borderInlineStartWidth,
+          style.padding,
+          style.borderRadius,
+        ],
+      };
+    };
+    const promptStyle = await user.evaluate(messageStyle);
+    const replyStyle = await answer.evaluate(messageStyle);
+    assert.match(
+      replyStyle.background,
+      /^rgb\(/,
+      "Codex reply has an opaque background",
+    );
+    assert.notEqual(replyStyle.background, promptStyle.background);
+    assert.notEqual(replyStyle.edge, promptStyle.edge);
+    assert.deepEqual(replyStyle.spacing, promptStyle.spacing);
     assert.equal(
       await answer.getByRole("heading", { name: "Results" }).count(),
       1,
