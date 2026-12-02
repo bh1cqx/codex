@@ -254,7 +254,23 @@ async function runRowAction(id, key) {
   }
 }
 const listActions = { actionsFor, run: runRowAction, icon };
-const rowMenu = installRowMenu($("session-list"), listActions);
+const rowMenu = installRowMenu($("session-list"), {
+  ...listActions,
+  connected: () => state.connection === "connected",
+  listTmux: () => client.listTmuxSessions(),
+  async openTmux(threadId, sessionId, name) {
+    try {
+      const { reused } = await client.openInTmux(threadId, sessionId);
+      rowFeedback(
+        reused
+          ? `Switched to the existing window in tmux ${name}`
+          : `Opened a new window in tmux ${name}`,
+      );
+    } catch (error) {
+      showError(error);
+    }
+  },
+});
 installSessionSwipes($("session-list"), listActions);
 const recallPrompt = installNavigator({
   client,
