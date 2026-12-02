@@ -327,7 +327,9 @@ function sessionRow(thread, elapsed) {
     pill(thread),
   );
   const pin = button("", "row-pin", (event) =>
-    busy(event.currentTarget, () => client.setPinned(!thread.isPinned, thread.id)),
+    busy(event.currentTarget, () =>
+      client.setPinned(!thread.isPinned, thread.id),
+    ),
   );
   const action = thread.isPinned ? "Unpin" : "Pin";
   pin.setAttribute("aria-label", `${action} ${threadTitle(thread)}`);
@@ -867,9 +869,7 @@ function renderItem(item, turn) {
       );
     article.append(
       byline,
-      user
-        ? userContent(item.content)
-        : markdown(item.text),
+      user ? userContent(item.content) : markdown(item.text),
     );
     return article;
   }
@@ -1456,8 +1456,13 @@ function chooseOption(completeOnly) {
     const insert = option.insert || option.label;
     const tail = messageBox.value.slice(context.end);
     const existingSpace = tail.startsWith(" ");
-    const separator = existingSpace || !tail || !/^[\s,.;!?)]/.test(tail) ? " " : "";
-    replaceRange(insert + separator, context.start, context.end + Number(existingSpace));
+    const separator =
+      existingSpace || !tail || !/^[\s,.;!?)]/.test(tail) ? " " : "";
+    replaceRange(
+      insert + separator,
+      context.start,
+      context.end + Number(existingSpace),
+    );
   } else if (context.manual) {
     runCommand(option.name, "", true).catch(showError);
   } else {
@@ -2204,19 +2209,34 @@ function renderQueue() {
   const queued = state.queued;
   $("queued").hidden = !queued.length;
   $("queued-count").textContent = `Queued (${queued.length})`;
-  reconcile($("queued-list"), queued.map((item) => {
-    const text = item.content ?? item.input ?? [];
-    const preview = text.filter((part) => part.type === "text").map((part) => part.text).join(" ");
-    return { key: item.id, version: preview, build() {
-      const row = el("li");
-      const label = el("span", "", preview);
-      label.title = preview;
-      const remove = button("Remove", "secondary", (event) => busy(event.currentTarget, () => client.removeQueued(item.id)));
-      remove.setAttribute("aria-label", `Remove queued message ${preview.slice(0, 80)}`);
-      row.append(label, remove);
-      return row;
-    }};
-  }));
+  reconcile(
+    $("queued-list"),
+    queued.map((item) => {
+      const text = item.content ?? item.input ?? [];
+      const preview = text
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join(" ");
+      return {
+        key: item.id,
+        version: preview,
+        build() {
+          const row = el("li");
+          const label = el("span", "", preview);
+          label.title = preview;
+          const remove = button("Remove", "secondary", (event) =>
+            busy(event.currentTarget, () => client.removeQueued(item.id)),
+          );
+          remove.setAttribute(
+            "aria-label",
+            `Remove queued message ${preview.slice(0, 80)}`,
+          );
+          row.append(label, remove);
+          return row;
+        },
+      };
+    }),
+  );
 }
 function render() {
   if (!state) return;

@@ -97,7 +97,9 @@ test("queues a follow-up separately from steering and forks the selected history
       p.respond(q, { thread: row("source"), initialTurnsPage: page([active]) });
     else if (q.method === "thread/queue/list") p.respond(q, page(queue));
     else if (q.method === "thread/queue/add") {
-      assert.deepEqual(q.params.input, [{ type: "text", text: "later", text_elements: [] }]);
+      assert.deepEqual(q.params.input, [
+        { type: "text", text: "later", text_elements: [] },
+      ]);
       queue = [{ id: "queued", input: q.params.input }];
       p.respond(q, { queuedSubmission: queue[0] });
       p.notify("thread/queue/changed", { threadId: "source" });
