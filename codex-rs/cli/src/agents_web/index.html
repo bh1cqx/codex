@@ -326,6 +326,14 @@
             <p id="permission-status" role="status" hidden></p>
           </div>
         </header>
+        <details id="child-agents" hidden>
+          <summary id="child-agents-summary" aria-controls="child-agent-list">
+            <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+            <strong id="child-progress"></strong>
+            <span id="child-outcomes"></span>
+          </summary>
+          <ul id="child-agent-list" aria-label="Child agents"></ul>
+        </details>
         <div
           id="history"
           class="history"
