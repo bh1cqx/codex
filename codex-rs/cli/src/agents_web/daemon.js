@@ -1238,6 +1238,13 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         .filter(({ thread }) => visibleThread(thread))
         .map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet }));
     },
+    async listTmuxSessions() {
+      const { sessions } = await request("web/tmux/list", {});
+      return sessions;
+    },
+    openInTmux(threadId, sessionId) {
+      return request("web/tmux/open", { threadId, sessionId });
+    },
     loadMoreThreads,
     openThread,
     loadOlderTurns,
