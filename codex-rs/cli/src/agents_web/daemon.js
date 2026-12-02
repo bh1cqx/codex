@@ -1394,6 +1394,11 @@ export function createAgentClient({
     } else if (method === "thread/archived" || method === "thread/deleted") {
       openThread(null).catch(report);
       refresh().catch(report);
+    } else if (
+      frozenReceipt &&
+      (method.startsWith("turn/") || method.startsWith("item/"))
+    ) {
+      return;
     } else if (!state.thread || state.loadingThread) {
       return;
     } else if (method === "turn/started" || method === "turn/completed") {
