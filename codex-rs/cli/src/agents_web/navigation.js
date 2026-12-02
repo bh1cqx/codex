@@ -1,3 +1,5 @@
+import { selectionMarkdown } from "./copy-markdown.js";
+
 const byId = (id) => document.getElementById(id);
 
 export function installSessionDivider({ getState, save, onError }) {
@@ -186,6 +188,214 @@ export function installSessionDivider({ getState, save, onError }) {
   };
 }
 
+function placeContextMenu(menu, { x, y }) {
+  const clamp = (point, space) => Math.max(4, Math.min(point, space - 4));
+  menu.style.left = `${clamp(x, document.documentElement.clientWidth - menu.offsetWidth)}px`;
+  menu.style.top = `${clamp(y, document.documentElement.clientHeight - menu.offsetHeight)}px`;
+}
+
+export function installSelectionCopy({ getFormat, feedback }) {
+  const menu = byId("selection-menu");
+  const diff = byId("diff-panel");
+  const items = [...menu.querySelectorAll("button")];
+  let saved, opener;
+
+  function selection(target) {
+    const root = diff.open ? diff : byId("conversation");
+    if (
+      root.hidden ||
+      !root.contains(target) ||
+      byId("dialog").open ||
+      byId("navigator").open
+    )
+      return null;
+    const field = target.closest("input:not([type=password]), textarea");
+    if (target.closest("input[type=password]")) return null;
+    if (field) {
+      if (
+        field.selectionStart == null ||
+        field.selectionStart === field.selectionEnd
+      )
+        return null;
+      const raw = field.value.slice(field.selectionStart, field.selectionEnd);
+      return { raw, root, field };
+    }
+    const active = window.getSelection();
+    if (!active || active.isCollapsed || !active.rangeCount) return null;
+    const ranges = Array.from({ length: active.rangeCount }, (_, i) =>
+      active.getRangeAt(i),
+    );
+    if (
+      !ranges.every(
+        (r) => root.contains(r.startContainer) && root.contains(r.endContainer),
+      )
+    )
+      return null;
+    const raw = active.toString();
+    return raw ? { raw, root, ranges } : null;
+  }
+  function markdown(pick) {
+    return pick.field
+      ? pick.raw
+      : pick.ranges
+          .map((range) => selectionMarkdown(pick.root, range))
+          .join("\n\n") || pick.raw;
+  }
+  function dismiss(restoreFocus = false) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    saved = null;
+    if (restoreFocus && opener?.isConnected)
+      opener.focus({ preventScroll: true });
+    opener = null;
+  }
+  function open(pick, point) {
+    // Freeze both strings before menu focus or a streamed update can change the DOM selection.
+    saved = { raw: pick.raw, markdown: markdown(pick) };
+    opener = pick.field ?? document.activeElement;
+    (pick.root === diff ? diff : document.body).append(menu);
+    menu.hidden = false;
+    placeContextMenu(menu, point);
+    items[0].focus({ preventScroll: true });
+  }
+  document.addEventListener("contextmenu", (event) => {
+    if (menu.contains(event.target)) {
+      event.preventDefault();
+      return;
+    }
+    dismiss();
+    const pick = selection(event.target);
+    if (!pick) return;
+    const x = event.clientX,
+      y = event.clientY;
+    if (
+      !pick.field &&
+      !pick.ranges.some((r) =>
+        Array.from(r.getClientRects()).some(
+          (rect) =>
+            rect.width > 0 &&
+            x >= rect.left &&
+            x <= rect.right &&
+            y >= rect.top &&
+            y <= rect.bottom,
+        ),
+      )
+    )
+      return;
+    event.preventDefault();
+    open(pick, { x, y });
+  });
+  document.addEventListener("copy", (event) => {
+    if (event.defaultPrevented || !event.clipboardData) return;
+    const format = getFormat();
+    let text = saved?.[format];
+    if (text == null) {
+      const field = document.activeElement;
+      if (
+        field?.matches(
+          "input, textarea, [contenteditable]:not([contenteditable=false])",
+        ) ||
+        field?.isContentEditable
+      )
+        return;
+      const anchor = window.getSelection()?.anchorNode;
+      const pick =
+        anchor &&
+        selection(
+          anchor.nodeType === Node.ELEMENT_NODE ? anchor : anchor.parentElement,
+        );
+      if (!pick) return;
+      text = format === "markdown" ? markdown(pick) : pick.raw;
+    }
+    event.clipboardData.setData("text/plain", text);
+    if (format === "markdown")
+      event.clipboardData.setData("text/markdown", text);
+    event.preventDefault();
+  });
+  menu.addEventListener("click", async (event) => {
+    const item = event.target.closest("[data-format]");
+    if (!item || !saved) return;
+    const text = saved[item.dataset.format];
+    dismiss(true);
+    try {
+      if (navigator.clipboard?.writeText)
+        await navigator.clipboard.writeText(text);
+      else {
+        const transfer = (event) => {
+          event.clipboardData.setData("text/plain", text);
+          event.preventDefault();
+        };
+        document.addEventListener("copy", transfer, true);
+        try {
+          if (!document.execCommand("copy"))
+            throw new Error("Copy unavailable");
+        } finally {
+          document.removeEventListener("copy", transfer, true);
+        }
+      }
+      feedback(
+        item.dataset.format === "markdown"
+          ? "Markdown copied"
+          : "Raw text copied",
+      );
+    } catch {
+      feedback(
+        "Clipboard access was blocked. Use your browser’s copy shortcut.",
+      );
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
+      return;
+    const pick = selection(event.target);
+    if (!pick) return;
+    const box = (pick.field ?? pick.ranges[0]).getBoundingClientRect();
+    event.preventDefault();
+    open(pick, { x: box.left, y: box.bottom });
+  });
+  menu.addEventListener("keydown", (event) => {
+    if (event.key === "Tab") {
+      dismiss(true);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss(true);
+      return;
+    }
+    const index = items.indexOf(document.activeElement);
+    const next = {
+      ArrowDown: (index + 1) % items.length,
+      ArrowUp: (index - 1 + items.length) % items.length,
+      Home: 0,
+      End: items.length - 1,
+    }[event.key];
+    if (next == null) return;
+    event.preventDefault();
+    items[next].focus();
+  });
+  for (const name of ["pointerdown", "focusin"])
+    document.addEventListener(
+      name,
+      (event) => {
+        if (!menu.contains(event.target)) dismiss();
+      },
+      true,
+    );
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (!menu.contains(event.target)) dismiss();
+    },
+    true,
+  );
+  document.addEventListener("close", () => dismiss(), true);
+  window.addEventListener("blur", () => dismiss());
+  window.addEventListener("resize", () => dismiss());
+  return dismiss;
+}
+
 export function installRowMenu(
   list,
   { actionsFor, run, icon, connected, listTmux, openTmux },
@@ -197,10 +407,7 @@ export function installRowMenu(
   const currentRow = () =>
     list.querySelector(`.session-row[data-thread-id="${CSS.escape(id)}"]`);
   function place() {
-    const clamp = (point, available) =>
-      Math.max(4, Math.min(point, available - 4));
-    menu.style.left = `${clamp(anchorPoint.x, document.documentElement.clientWidth - menu.offsetWidth)}px`;
-    menu.style.top = `${clamp(anchorPoint.y, document.documentElement.clientHeight - menu.offsetHeight)}px`;
+    placeContextMenu(menu, anchorPoint);
   }
   function menuItem(key, label, symbol, activate) {
     const item = document.createElement("button");

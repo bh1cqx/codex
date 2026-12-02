@@ -9,6 +9,7 @@ import { installDiffPanel } from "./diff-panel.js";
 import {
   installNavigator,
   installRowMenu,
+  installSelectionCopy,
   installSessionDivider,
 } from "./navigation.js";
 import { installSessionSwipes } from "./row-actions.js";
@@ -381,6 +382,7 @@ const pendingPins = new Set();
 let feedbackTimer;
 function rowFeedback(text) {
   const notice = $("row-feedback");
+  ($("diff-panel").open ? $("diff-panel") : document.body).append(notice);
   notice.textContent = text;
   notice.hidden = false;
   clearTimeout(feedbackTimer);
@@ -415,6 +417,10 @@ async function runRowAction(id, key) {
   }
 }
 const listActions = { actionsFor, run: runRowAction, icon };
+const dismissSelectionMenu = installSelectionCopy({
+  getFormat: () => state?.preferences?.copyFormat ?? "raw",
+  feedback: rowFeedback,
+});
 const syncSessionDivider = sessionWindow
   ? null
   : installSessionDivider({
@@ -870,6 +876,7 @@ function inlineText(parent, text, turnId, links = true) {
       const local = links && state?.selectedId && isLocalDiffTarget(target);
       const link = local ? diffLink(target, turnId) : el(web ? "a" : "span");
       link.title = target;
+      if (web || local) link.dataset.markdownHref = target;
       if (web) {
         link.href = url.href;
         link.target = "_blank";
@@ -885,6 +892,7 @@ function inlineText(parent, text, turnId, links = true) {
 }
 function fencedCode(language, text) {
   const block = el("div", "code-block");
+  block.dataset.language = language;
   const header = el("div", "code-header");
   if (language) header.append(el("span", "", language));
   if (navigator.clipboard?.writeText) {
@@ -959,9 +967,14 @@ function markdown(text, turnId) {
       const wrap = el("div", "table-scroll");
       const table = el("table");
       const headers = table.createTHead().insertRow();
-      for (const heading of headings) {
+      for (const [index, heading] of headings.entries()) {
         const th = el("th");
         th.scope = "col";
+        const left = divider[index].startsWith(":");
+        const right = divider[index].endsWith(":");
+        if (left || right)
+          th.dataset.markdownAlign =
+            left && right ? "center" : left ? "left" : "right";
         inlineText(th, heading, turnId);
         headers.append(th);
       }
@@ -1032,6 +1045,7 @@ function markdown(text, turnId) {
     const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(line);
     if (heading) {
       const node = el(`h${Math.min(6, heading[1].length + 2)}`);
+      node.dataset.markdownLevel = String(heading[1].length);
       inlineText(node, heading[2], turnId);
       body.append(node);
       paragraph = null;
@@ -3724,6 +3738,7 @@ function render() {
     rowMenu.sync();
   }
   if (changedThread) {
+    dismissSelectionMenu();
     attemptedRead = readPending = null;
     if (!id && renderedThread) updateUrl(null, true);
     renderedThread = id;

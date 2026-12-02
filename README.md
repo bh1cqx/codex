@@ -89,6 +89,8 @@ Choose **Nord** for cool grays and frost blue, **Solarized** for warm paper in l
 
 Each theme follows your device’s light or dark mode unless you choose **Light** or **Dark** under **Color scheme**. **Save** applies your choices to every connected browser and stores them in `$CODEX_HOME/agents-web-preferences.json`. **Cancel** discards the preview.
 
+Select text in a session or diff and right-click the selection. **Copy raw text** copies the visible words. **Copy Markdown** keeps formatting such as emphasis, link destinations, lists, and code fences. Set **Preferences → Default copy format** to choose what Cmd+C or Ctrl+C copies. The default is raw text. Text selected in an editable field copies literally.
+
 Within a turn, two or more consecutive activity rows share a disclosure. Its summary shows the latest activity as commands, reasoning, and diffs update. Expand it to see the individual rows. Under **Preferences → Activity groups**, **Device default** expands groups on desktop and collapses them on mobile. Choose **Expanded** or **Collapsed** to use the same default everywhere. You can still toggle any group independently.
 
 Click a filename in a **Files** entry or a local file link in a reply to open its diff across the whole tab. Choose **Full diff** in the conversation header or type `/diff` to see every recorded change, grouped by file in turn order. Choose **Pop out** in the diff header to open the same file and turn, or the full diff, in a separate window. You can browse that window independently. In the original tab, **Close**, Escape, or the browser’s Back button returns you to the conversation.

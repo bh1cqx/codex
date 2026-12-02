@@ -455,7 +455,32 @@
         </div>
       </section>
     </main>
-    <div id="row-menu" role="menu" aria-label="Session actions" hidden></div>
+    <div
+      id="row-menu"
+      class="context-menu"
+      role="menu"
+      aria-label="Session actions"
+      hidden
+    ></div>
+    <div
+      id="selection-menu"
+      class="context-menu"
+      role="menu"
+      aria-label="Copy selection"
+      hidden
+    >
+      <button type="button" role="menuitem" tabindex="-1" data-format="raw">
+        Copy raw text
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+        data-format="markdown"
+      >
+        Copy Markdown
+      </button>
+    </div>
     <div id="row-feedback" role="status" hidden></div>
     <dialog id="navigator" aria-labelledby="navigator-title">
       <div class="navigator-header">
@@ -616,6 +641,16 @@
           <p id="activity-default-hint" class="appearance-hint">
             Device default expands groups on desktop and collapses them on
             mobile.
+          </p>
+        </fieldset>
+        <fieldset disabled>
+          <legend><label for="copy-format">Default copy format</label></legend>
+          <select id="copy-format" name="copyFormat">
+            <option value="raw">Raw text</option>
+            <option value="markdown">Markdown</option>
+          </select>
+          <p class="appearance-hint">
+            Applies to Cmd+C and Ctrl+C on selected session content.
           </p>
         </fieldset>
         <p class="appearance-status" role="status"></p>
