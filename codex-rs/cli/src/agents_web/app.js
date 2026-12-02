@@ -184,11 +184,16 @@ let filter = "all";
 let selected;
 let previousTurns;
 let previousRequests;
+let previousGroupsExpanded;
 let previousFirst;
 let lastError;
 const sending = new Set();
 let restoreId = new URL(location.href).searchParams.get("thread");
 const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
+const mobileActivityLayout = matchMedia(
+  "(max-width: 760px), (pointer: coarse)",
+);
+mobileActivityLayout.addEventListener("change", schedule);
 function updateUrl(id, replace = false) {
   const url = new URL(location.href);
   if (id) url.searchParams.set("thread", id);
@@ -419,8 +424,20 @@ function reconcile(container, entries) {
   const existing = renderedLists.get(container) || new Map();
   const remaining = new Map();
   let next = container.firstElementChild;
-  for (const { key, version, build } of entries) {
+  for (const { key, version, build, update } of entries) {
     let record = existing.get(key);
+    let restoreFocus;
+    if (record && !update && record.node.classList.contains("activity-group")) {
+      // If a group shrinks to one row, retain that row's native disclosure state.
+      const nested = renderedLists.get(record.node.lastElementChild)?.get(key);
+      if (nested) {
+        if (record.node.contains(document.activeElement))
+          restoreFocus = document.activeElement;
+        if (next === record.node) next = nested.node;
+        record.node.replaceWith(nested.node);
+        record = nested;
+      }
+    }
     const sameVersion =
       record &&
       (record.version === version ||
@@ -431,18 +448,29 @@ function reconcile(container, entries) {
     if (!sameVersion) {
       const node = build();
       if (record) {
-        const hadFocus = record.node.contains(document.activeElement);
-        if (record.node.open && node.tagName === "DETAILS") node.open = true;
+        if (record.node.contains(document.activeElement))
+          restoreFocus = document.activeElement;
+        if (record.node.open && node.matches("details.tool")) node.open = true;
+        // A singleton tool can already be expanded when the second activity arrives.
+        if (update && record.node.matches("details.tool")) {
+          renderedLists.set(node.lastElementChild, new Map([[key, record]]));
+        }
         if (next === record.node) next = node;
         record.node.replaceWith(node);
-        if (hadFocus)
-          (node.querySelector("button,summary,input,textarea") || node).focus({
-            preventScroll: true,
-          });
       }
       record = { version, node };
     }
     if (record.node !== next) container.insertBefore(record.node, next);
+    update?.(record.node);
+    if (restoreFocus) {
+      const focus =
+        record.node.contains(restoreFocus) &&
+        restoreFocus.getClientRects().length
+          ? restoreFocus
+          : record.node.querySelector("button,summary,input,textarea") ||
+            record.node;
+      focus.focus({ preventScroll: true });
+    }
     next = record.node.nextElementSibling;
     remaining.set(key, record);
   }
@@ -1028,6 +1056,50 @@ function fileChanges(item, turnId) {
   }
   return body;
 }
+
+function toolLabel(item) {
+  return (
+    {
+      commandExecution: "Terminal",
+      fileChange: "Files",
+      mcpToolCall: "MCP",
+      dynamicToolCall: "Tool",
+      functionCallOutput: "Output",
+      collabAgentToolCall: "Agent",
+      subAgentActivity: "Agent",
+      webSearch: "Search",
+      imageView: "Image",
+      imageGeneration: "Image",
+      contextCompaction: "Compaction",
+      reasoning: "Reasoning",
+    }[item.type] || readableType(item.type)
+  );
+}
+
+function toolTitle(item) {
+  return (
+    item.command ||
+    (item.server && item.tool ? `${item.server} · ${item.tool}` : item.tool) ||
+    item.query ||
+    item.name ||
+    item.path ||
+    item.agentPath ||
+    ""
+  );
+}
+
+function toolStatus(item) {
+  if (item.exitCode != null) return `Exit ${item.exitCode}`;
+  return (
+    {
+      inProgress: "Running",
+      completed: "Done",
+      failed: "Failed",
+      declined: "Declined",
+    }[item.status] || ""
+  );
+}
+
 function renderItem(item, turn) {
   if (["userMessage", "agentMessage", "plan"].includes(item.type)) {
     const user = item.type === "userMessage";
@@ -1062,28 +1134,7 @@ function renderItem(item, turn) {
     );
     return article;
   }
-  const label =
-    {
-      commandExecution: "Terminal",
-      fileChange: "Files",
-      mcpToolCall: "MCP",
-      dynamicToolCall: "Tool",
-      functionCallOutput: "Output",
-      collabAgentToolCall: "Agent",
-      subAgentActivity: "Agent",
-      webSearch: "Search",
-      imageView: "Image",
-      imageGeneration: "Image",
-      contextCompaction: "Compaction",
-    }[item.type] || readableType(item.type);
-  let title =
-    item.command ||
-    (item.server && item.tool ? `${item.server} · ${item.tool}` : item.tool) ||
-    item.query ||
-    item.name ||
-    item.path ||
-    item.agentPath ||
-    "";
+  let title = toolTitle(item);
   if (item.type === "fileChange" && item.changes?.length) {
     title = document.createDocumentFragment();
     item.changes.forEach((change, index) => {
@@ -1091,14 +1142,6 @@ function renderItem(item, turn) {
       title.append(changeLinks(change, turn.id));
     });
   }
-  let status =
-    {
-      inProgress: "Running",
-      completed: "Done",
-      failed: "Failed",
-      declined: "Declined",
-    }[item.status] || "";
-  if (item.exitCode != null) status = `Exit ${item.exitCode}`;
   const duration =
     item.durationMs ??
     (item.completedAtMs != null && item.startedAtMs != null
@@ -1106,7 +1149,7 @@ function renderItem(item, turn) {
       : null);
   const details = disclosure(
     item.type,
-    label,
+    toolLabel(item),
     title,
     () => {
       if (item.type === "fileChange") return fileChanges(item, turn.id);
@@ -1120,7 +1163,7 @@ function renderItem(item, turn) {
       }
       return el("pre", "", toolBody(item) || "No output");
     },
-    [status, durationText(duration)].filter(Boolean).join(" · "),
+    [toolStatus(item), durationText(duration)].filter(Boolean).join(" · "),
   );
   details.dataset.itemId = item.id;
   details.dataset.outcome =
@@ -1336,11 +1379,109 @@ scroller.onscroll = () => {
 $("jump").onclick = () => {
   scroller.scrollTop = scroller.scrollHeight;
 };
+
+function lastActivityLine(text = "") {
+  // Terminal output may be large. Only its most recent printable line belongs in the summary.
+  const tail = text
+    .slice(-2048)
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .trimEnd();
+  const start = Math.max(tail.lastIndexOf("\n"), tail.lastIndexOf("\r")) + 1;
+  return tail
+    .slice(start)
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
+    .trim();
+}
+
+function newerActivity(previous, candidate) {
+  const seq = candidate.activityOrder ?? 0,
+    prior = previous.activityOrder ?? 0;
+  if (seq !== prior) return seq > prior;
+  const at = candidate.completedAtMs ?? candidate.startedAtMs;
+  const before = previous.completedAtMs ?? previous.startedAtMs;
+  return at == null || before == null || at >= before;
+}
+
+function activityPreview(item) {
+  let title = toolTitle(item);
+  let output;
+  if (item.type === "reasoning") {
+    const text =
+      item.summary?.findLast((part) => part?.trim()) ||
+      item.content?.findLast((part) => part?.trim());
+    title = lastActivityLine(text).replace(/^#+\s*|\*\*|__|`/g, "");
+  } else if (item.type === "commandExecution") {
+    output = lastActivityLine(item.aggregatedOutput ?? "");
+  } else if (item.type === "fileChange") {
+    const file = item.changes?.at(-1);
+    title = file?.kind?.move_path || file?.kind?.movePath || file?.path;
+  } else if (item.type === "turnDiff") {
+    title = sessionDiff([{ diff: item.diff }], state.thread?.cwd).files.at(
+      -1,
+    )?.path;
+    return ["Turn diff", title].filter(Boolean).join(" · ");
+  }
+  return [toolLabel(item), toolStatus(item), title, output]
+    .filter(Boolean)
+    .join(" · ")
+    .replace(/\s+/g, " ");
+}
+
+function newActivityGroup() {
+  const box = el("details", "activity-group");
+  const summary = el("summary", "activity-summary");
+  summary.append(
+    icon("chevron"),
+    el("span", "activity-count"),
+    el("span", "activity-latest"),
+  );
+  box.append(summary, el("div", "activity-items"));
+  // A native summary click also covers keyboard and assistive-technology activation.
+  summary.addEventListener("click", () => (box.dataset.manual = "true"));
+  return box;
+}
+
+function addActivityRun(entries, rows, expanded) {
+  if (rows.length < 2) {
+    entries.push(...rows);
+    return;
+  }
+  const latestRow = rows.reduce((best, row) =>
+    newerActivity(best.activity, row.activity) ? row : best,
+  );
+  entries.push({
+    key: rows[0].key,
+    version: newActivityGroup,
+    build: newActivityGroup,
+    update(box) {
+      const summary = box.firstElementChild;
+      const count = `${rows.length} activities`;
+      if (summary.children[1].textContent !== count)
+        summary.children[1].textContent = count;
+      const latest = latestRow.activity;
+      const previewKey = latest.type === "turnDiff" ? latest.diff : latest;
+      if (box.latestKey !== latestRow.key || box.previewKey !== previewKey) {
+        box.latestKey = latestRow.key;
+        box.previewKey = previewKey;
+        const preview = activityPreview(latest);
+        summary.lastElementChild.textContent = preview;
+        summary.lastElementChild.title = preview;
+      }
+      if (!box.dataset.manual && box.open !== expanded) box.open = expanded;
+      reconcile(box.lastElementChild, rows);
+    },
+  });
+}
+
 function renderHistory(changedThread) {
+  const mode = state.preferences?.activityGroups ?? "auto";
+  const expanded =
+    mode === "expanded" || (mode === "auto" && !mobileActivityLayout.matches);
   if (
     !changedThread &&
     previousTurns === state.turns &&
-    previousRequests === state.requests
+    previousRequests === state.requests &&
+    previousGroupsExpanded === expanded
   )
     return;
   const stick = changedThread || nearLatest();
@@ -1353,9 +1494,15 @@ function renderHistory(changedThread) {
   previousTurns = state.turns;
   previousFirst = first;
   previousRequests = state.requests;
+  previousGroupsExpanded = expanded;
   const entries = [];
   for (const turn of state.turns) {
     const items = turn.items || [];
+    let activities = [];
+    function flush() {
+      addActivityRun(entries, activities, expanded);
+      activities = [];
+    }
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
       const key = `${turn.id}/${item.id}`;
@@ -1363,29 +1510,45 @@ function renderHistory(changedThread) {
         const group = [item];
         while (items[index + 1]?.type === "reasoning")
           group.push(items[++index]);
-        entries.push({
+        activities.push({
           key,
           version: group,
+          activity: group.reduce((a, b) => (newerActivity(a, b) ? b : a)),
           build: () => reasoningGroup(group, turn.id),
         });
       } else {
-        entries.push({
+        const entry = {
           key,
           version: item,
           build: () => renderItem(item, turn),
-        });
+        };
+        if (
+          ["userMessage", "agentMessage", "plan", "hookPrompt"].includes(
+            item.type,
+          )
+        ) {
+          flush();
+          entries.push(entry);
+        } else activities.push({ ...entry, activity: item });
       }
     }
-    if (turn.plan)
+    if (turn.plan) {
+      flush();
       entries.push({
         key: `plan/${turn.id}`,
         version: turn.plan,
         build: () => renderPlan(turn.plan, turn.id),
       });
+    }
     if (turn.diff)
-      entries.push({
+      activities.push({
         key: `diff/${turn.id}`,
         version: turn.diff,
+        activity: {
+          type: "turnDiff",
+          diff: turn.diff,
+          activityOrder: turn.diffActivityOrder,
+        },
         build: () =>
           disclosure(
             "fileChange",
@@ -1394,6 +1557,7 @@ function renderHistory(changedThread) {
             () => diffBlock(turn.diff),
           ),
       });
+    flush();
     if (turn.error || turn.status === "interrupted") {
       const message = turn.error?.message || "Turn interrupted";
       entries.push({
