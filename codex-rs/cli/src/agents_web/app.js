@@ -460,7 +460,9 @@ function renderCatalog() {
   }
   for (const node of $("filters").querySelectorAll("button")) {
     node.setAttribute("aria-pressed", String(node.dataset.filter === filter));
-    node.querySelector(".count").textContent = counts[node.dataset.filter];
+    const count = counts[node.dataset.filter];
+    node.querySelector(".count").textContent = count;
+    node.dataset.empty = String(count === 0);
   }
   reconcile($("session-list"), catalogEntries(visible, grouping));
   $("more-sessions").hidden = !state.hasMoreThreads;
