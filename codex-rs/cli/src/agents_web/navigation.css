@@ -212,3 +212,18 @@
     padding-inline-start: 6px;
   }
 }
+#navigator-archive {
+  margin-inline-start: auto;
+  padding: 5px 8px;
+  min-height: 32px;
+  font-size: 12px;
+}
+#navigator-archive[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--accent);
+}
+@media (pointer: coarse) {
+  #navigator-archive {
+    min-height: 44px;
+  }
+}

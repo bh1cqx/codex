@@ -89,6 +89,29 @@ async function fixture(t, handler = () => {}, options = {}) {
   return { client, peer: peers[0], peers };
 }
 
+test("lists archived threads without adding them to the catalog and restores the chosen thread", async (t) => {
+  let archived = true;
+  const archivedThread = row("old", 5, { name: "Draft" });
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list" && q.params.archived) {
+      assert.equal(q.params.currentAccountOnly, true);
+      assert.equal(q.params.searchTerm, "draft");
+      p.respond(q, page([archivedThread]));
+    } else if (q.method === "thread/unarchive") {
+      assert.deepEqual(q.params, { threadId: "old" });
+      archived = false;
+      p.respond(q, { thread: archivedThread });
+    } else if (q.method === "thread/list") {
+      p.respond(q, page(archived ? [] : [archivedThread]));
+    } else return;
+    return true;
+  });
+  assert.deepEqual((await client.listArchived("draft")).data, [archivedThread]);
+  assert.equal(client.state.threads.length, 0);
+  await client.restoreSession("old");
+  await until(() => client.state.threads.some((thread) => thread.id === "old"));
+});
+
 test("queues a follow-up separately from steering and forks the selected history", async (t) => {
   let queue = [];
   const active = turn("running", [user("old", "original")], "inProgress");
