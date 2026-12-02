@@ -73,6 +73,8 @@ Select a session to see its history, follow the live reply, or send a message. A
 
 Opening a session loads its latest turn first. You can reply or steer as soon as the daemon confirms the attachment while earlier turns fill in above it. Bookmark the conversation URL to open it directly.
 
+In the desktop split view, drag the divider to resize the session list. Releasing it saves the width on the host. Double-click the divider to restore the automatic width. With the divider focused, use the left and right arrow keys to resize or Enter to reset. Press Escape to cancel a drag.
+
 On desktop, select **Pop out** in the conversation header to open that session in its own browser window. Messages, approvals, and diffs stay in sync with the shared daemon. The pop-out stays on that session when you switch conversations in the main window or reload it. Each window keeps its own unsent draft.
 
 Open **Preferences** in the top bar to choose a color scheme and palette. The default follows your device’s light or dark mode and uses the brighter palette. Choose **Classic** for the previous colors. The web server saves your choices in `$CODEX_HOME/agents-web-preferences.json` (normally `~/.codex/agents-web-preferences.json`) and applies them to every connected browser.
