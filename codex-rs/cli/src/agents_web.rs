@@ -68,6 +68,9 @@ mod context;
 #[path = "agents_web/preferences.rs"]
 mod preferences;
 
+#[path = "agents_web/side.rs"]
+mod side;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "agents_web/tmux.rs"]
 mod tmux;
@@ -84,6 +87,7 @@ struct WebState {
     auth: WebsocketAuthPolicy,
     content_policy: HeaderValue,
     preferences: preferences::Store,
+    sides: side::CreationLocks,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tmux: tmux::TmuxState,
     #[cfg(target_os = "linux")]
@@ -124,6 +128,7 @@ impl WebState {
             auth,
             content_policy,
             preferences: preferences::Store::new(codex_home),
+            sides: side::CreationLocks::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             tmux: tmux::TmuxState::default(),
             #[cfg(target_os = "linux")]
@@ -346,11 +351,24 @@ async fn relay(
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
+    let mut side_jobs = tokio::task::JoinSet::new();
+    let mut temporary: Option<side::Temporary> = None;
     let mut next_snapshot: Option<ContextRead> = None;
     loop {
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::Side(id,request,home)))=>{
+                        if !side_jobs.is_empty() {
+                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"A side conversation operation is already in progress."}}).to_string())).await?;
+                        }else{
+                            let parent=request.parent();
+                            let generation=tab.permission_generation;
+                            let local=temporary.as_ref().filter(|t|t.parent==parent).map(|t|t.chat());
+                            let service=Arc::clone(&state);
+                            side_jobs.spawn(async move{(id,parent,generation,side::run(service,home,request,local).await)});
+                        }
+                    }
                     Ok(Some(BrowserRequest::PermissionModes(id, scope, request))) => {
                         if permission_jobs.len() >= 4 {
                             browser.send(BrowserMessage::text(json!({"id": id, "error":{"code":-32000,"message":"Permission discovery is already running."}}).to_string())).await?;
@@ -402,7 +420,10 @@ async fn relay(
                         let wakes = json!({});
                         browser.send(BrowserMessage::text(json!({"id":id,"result":{"wakes":wakes}}).to_string())).await?;
                     }
-                    Ok(Some(BrowserRequest::Forward(message))) => daemon.send(DaemonMessage::text(message)).await?,
+                    Ok(Some(BrowserRequest::Forward(message))) => {
+                        if let Some(temp)=temporary.as_mut() && temp.outgoing(&message,&mut tab,&mut browser).await? {continue}
+                        daemon.send(DaemonMessage::text(message)).await?;
+                    }
                     Ok(None) => (),
                     Err(error) => browser.send(BrowserMessage::text(error)).await?,
                 },
@@ -423,6 +444,33 @@ async fn relay(
             }
             Some(reply) = tmux_jobs.join_next(), if !tmux_jobs.is_empty() => {
                 browser.send(BrowserMessage::text(reply?)).await?;
+            }
+            Some(reply)=side_jobs.join_next(), if !side_jobs.is_empty()=>{
+                let (id,parent,generation,result)=reply?;
+                let result = if tab.permission_generation!=generation || !tab.thread.as_ref().is_some_and(|t|t.id==parent.to_string()){
+                    Err(anyhow::anyhow!("The selected session changed before opening the side conversation."))
+                }else{result};
+                let reply=match result {
+                    Ok(side::ResultView::Reply(value))=>json!({"id":id,"result":value}),
+                    Ok(side::ResultView::Temporary(temp))=>{
+                        let value=side::opened(temp.id,true);
+                        temporary=Some(temp);
+                        json!({"id":id,"result":value})
+                    }
+                    Err(error)=>json!({"id":id,"error":{"code":-32000,"message":format!("{error:#}")}}),
+                };
+                browser.send(BrowserMessage::text(reply.to_string())).await?;
+            }
+            frame=async{temporary.as_mut().expect("guarded temporary side").socket.next().await},if temporary.is_some()=>{
+                match frame {
+                    Some(Ok(DaemonMessage::Text(text)))=>temporary.as_mut().expect("active temporary side").incoming(&text,&mut tab,&mut browser).await?,
+                    Some(Ok(DaemonMessage::Pong(_) | DaemonMessage::Ping(_)))=>(),
+                    _=>{
+                        let temp=temporary.take().expect("active temporary side");
+                        let closed=json!({"method":"thread/closed","params":{"threadId":temp.id}}).to_string();
+                        if forward_daemon(&closed,&mut tab) {browser.send(BrowserMessage::text(closed)).await?;}
+                    }
+                }
             }
             Some(snapshot) = snapshots.join_next(), if !snapshots.is_empty() => {
                 browser.send(BrowserMessage::text(snapshot?)).await?;
@@ -446,6 +494,7 @@ async fn relay(
 }
 
 enum BrowserRequest {
+    Side(RequestId, side::Request, PathBuf),
     PermissionModes(RequestId, PermissionScope, PermissionRequest),
     Preferences(RequestId, preferences::Operation),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -653,7 +702,21 @@ fn permission_modes(
     out
 }
 
-async fn permission_rpc(
+#[derive(Debug)]
+struct DaemonError {
+    code: i64,
+    message: String,
+}
+
+impl std::fmt::Display for DaemonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for DaemonError {}
+
+async fn daemon_rpc(
     daemon: &mut WebSocketStream<UnixStream>,
     id: u32,
     method: &str,
@@ -671,15 +734,19 @@ async fn permission_rpc(
                 continue;
             }
             if let Some(reason) = message["error"]["message"].as_str() {
-                anyhow::bail!("{method}: {reason}");
+                return Err(anyhow::Error::new(DaemonError {
+                    code: message["error"]["code"].as_i64().unwrap_or(-32603),
+                    message: reason.to_owned(),
+                })
+                .context(method.to_owned()));
             }
             return message
                 .get_mut("result")
                 .map(serde_json::Value::take)
-                .context("Invalid permission discovery reply from the daemon.");
+                .context("Invalid reply from the daemon.");
         }
     }
-    anyhow::bail!("The daemon disconnected during permission discovery.")
+    anyhow::bail!("The daemon disconnected during {method}.")
 }
 
 async fn permission_pages(
@@ -691,7 +758,7 @@ async fn permission_pages(
     let mut values = Vec::new();
     params["limit"] = json!(100);
     for id in 3..13 {
-        let mut result = permission_rpc(daemon, id, method, Some(params.clone())).await?;
+        let mut result = daemon_rpc(daemon, id, method, Some(params.clone())).await?;
         let data = result["data"]
             .as_array_mut()
             .context("Invalid permission catalog from the daemon.")?;
@@ -716,11 +783,11 @@ async fn discover_permissions(
     scope: &PermissionScope,
 ) -> anyhow::Result<Vec<PermissionMode>> {
     let mut daemon = connect_daemon(socket).await?;
-    permission_rpc(&mut daemon,1,"initialize",Some(json!({"clientInfo":{"name":"codex_agents_web_permissions","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))).await?;
+    daemon_rpc(&mut daemon,1,"initialize",Some(json!({"clientInfo":{"name":"codex_agents_web_permissions","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))).await?;
     daemon
         .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
         .await?;
-    let mut policy = permission_rpc(&mut daemon, 2, "configRequirements/read", None).await?;
+    let mut policy = daemon_rpc(&mut daemon, 2, "configRequirements/read", None).await?;
     let limits = serde_json::from_value::<Option<PermissionLimits>>(
         policy
             .get_mut("requirements")
@@ -785,6 +852,35 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/sideConversation/open" | "web/sideConversation/list"
+            ) =>
+        {
+            let side = side::Request::parse(&req.method, req.params.as_ref()).ok_or_else(|| {
+                rpc_error(Some(&req.id), -32602, "Invalid side conversation request.")
+            })?;
+            let id = side.parent().to_string();
+            if tab.opening.is_some()
+                || !tab.interactive_attachment
+                || !tab.thread.as_ref().is_some_and(|t| t.id == id)
+            {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Open the main conversation first.",
+                ));
+            }
+            let home = tab.home.clone().ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "The daemon did not provide its Codex home.",
+                )
+            })?;
+            return Ok(Some(BrowserRequest::Side(req.id.clone(), side, home)));
+        }
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),

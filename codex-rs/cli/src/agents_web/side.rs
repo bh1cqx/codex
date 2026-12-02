@@ -1,0 +1,674 @@
+//! Open native side conversations only after their inherited-history boundary is ready.
+
+use super::*;
+use anyhow::ensure;
+use codex_context_fragments::ContextualUserFragment;
+use codex_context_fragments::SIDE_BOUNDARY_TITLE;
+use codex_context_fragments::SideConversationPolicy;
+use codex_protocol::models::ContentItem;
+use codex_protocol::models::ResponseItem;
+use codex_protocol::protocol::EventMsg;
+use codex_rollout::ResponseItemEnvelope;
+use codex_rollout::RolloutItem;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::HashSet;
+
+const SOURCE: &str = "tui_side_chat";
+const INVALID_RELATION: &str =
+    "attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId";
+
+#[derive(Default)]
+pub(super) struct CreationLocks(
+    std::sync::Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+);
+
+impl CreationLocks {
+    fn parent(&self, parent: ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut owners = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        owners.retain(|_, owner| owner.strong_count() != 0);
+        if let Some(owner) = owners.get(&parent).and_then(|owner| owner.upgrade()) {
+            return owner;
+        }
+        let owner = Arc::new(tokio::sync::Mutex::new(()));
+        owners.insert(parent, Arc::downgrade(&owner));
+        owner
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Mode {
+    New,
+    Reuse,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Open {
+    thread_id: ThreadId,
+    mode: Mode,
+    side_thread_id: Option<ThreadId>,
+}
+
+pub(super) enum Request {
+    List(ThreadId),
+    Open(Open),
+}
+
+impl Request {
+    pub(super) fn parse(method: &str, params: Option<&Value>) -> Option<Self> {
+        let params = params?;
+        match method {
+            "web/sideConversation/list" if params.as_object()?.len() == 1 => Some(Self::List(
+                ThreadId::from_string(params["threadId"].as_str()?).ok()?,
+            )),
+            "web/sideConversation/open" => {
+                let open: Open = serde_json::from_value(params.clone()).ok()?;
+                (open.side_thread_id.is_none() || open.mode == Mode::Reuse)
+                    .then_some(Self::Open(open))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn parent(&self) -> ThreadId {
+        match self {
+            Self::List(id) => *id,
+            Self::Open(open) => open.thread_id,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct Chat {
+    pub(super) id: ThreadId,
+    name: Option<String>,
+    preview: String,
+}
+
+pub(super) enum ResultView {
+    Reply(Value),
+    Temporary(Temporary),
+}
+
+pub(super) struct Temporary {
+    pub(super) parent: ThreadId,
+    pub(super) id: ThreadId,
+    pub(super) socket: WebSocketStream<UnixStream>,
+    pub(super) snapshot: Value,
+    pub(super) events: Vec<String>,
+    pub(super) bytes: usize,
+    pub(super) visible: bool,
+    pub(super) overflow: bool,
+    pub(super) requests: HashSet<RequestId>,
+    approvals: HashMap<RequestId, (RequestId, String)>,
+}
+
+impl Temporary {
+    pub(super) fn chat(&self) -> Chat {
+        Chat {
+            id: self.id,
+            name: None,
+            preview: String::new(),
+        }
+    }
+
+    pub(super) fn record(&mut self, text: &str) {
+        // A temporary fork has no rollout. Retain only its visible post-boundary frames on this connection.
+        if self.overflow {
+            return;
+        }
+        if self.bytes + text.len() > 16 * 1024 * 1024 || self.events.len() >= 65536 {
+            self.overflow = true;
+            self.events.clear();
+            return;
+        }
+        self.bytes += text.len();
+        self.events.push(text.to_owned());
+    }
+
+    pub(super) async fn outgoing(
+        &mut self,
+        message: &str,
+        tab: &mut BrowserTab,
+        browser: &mut WebSocket,
+    ) -> anyhow::Result<bool> {
+        let value: Value = serde_json::from_str(message)?;
+        let method = value["method"].as_str();
+        let id = value
+            .get("id")
+            .and_then(|v| serde_json::from_value::<RequestId>(v.clone()).ok());
+        if method.is_none() {
+            if let Some((native, _)) = id.as_ref().and_then(|id| self.approvals.remove(id)) {
+                let mut reply = value;
+                reply["id"] = json!(native);
+                self.socket
+                    .send(DaemonMessage::text(reply.to_string()))
+                    .await?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if value["params"]["threadId"] != self.id.to_string() {
+            return Ok(false);
+        }
+        let Some(id) = id else { return Ok(false) };
+        match method {
+            Some("thread/resume") => {
+                if self.overflow {
+                    browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"The temporary side conversation exceeded its history limit."}}).to_string())).await?;
+                    return Ok(true);
+                }
+                self.visible = true;
+                let response = json!({"id":id,"result":self.snapshot}).to_string();
+                forward_daemon(&response, tab);
+                browser.send(BrowserMessage::text(response)).await?;
+                for event in self
+                    .events
+                    .iter()
+                    .chain(self.approvals.values().map(|(_, frame)| frame))
+                {
+                    if forward_daemon(event, tab) {
+                        browser.send(BrowserMessage::text(event.clone())).await?
+                    }
+                }
+            }
+            Some("thread/unsubscribe") => {
+                self.visible = false;
+                browser
+                    .send(BrowserMessage::text(
+                        json!({"id":id,"result":{"status":"unsubscribed"}}).to_string(),
+                    ))
+                    .await?;
+            }
+            Some("thread/turns/list" | "thread/items/list" | "thread/items/read") => {
+                browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32600,"message":"Temporary side conversations have no stored history pages."}}).to_string())).await?;
+            }
+            _ => {
+                self.requests.insert(id);
+                self.socket
+                    .send(DaemonMessage::text(message.to_owned()))
+                    .await?;
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) async fn incoming(
+        &mut self,
+        text: &str,
+        tab: &mut BrowserTab,
+        browser: &mut WebSocket,
+    ) -> anyhow::Result<()> {
+        let mut msg: Value = serde_json::from_str(text)?;
+        let id = msg
+            .get("id")
+            .and_then(|v| serde_json::from_value::<RequestId>(v.clone()).ok());
+        let Some(method) = msg["method"].as_str() else {
+            if id.is_some_and(|id| self.requests.remove(&id)) && forward_daemon(text, tab) {
+                browser.send(BrowserMessage::text(text.to_owned())).await?;
+            }
+            return Ok(());
+        };
+        if msg["params"]["threadId"] != self.id.to_string() {
+            return Ok(());
+        }
+        let mapped = |id: &RequestId| {
+            RequestId::String(format!(
+                "side-{}-{}",
+                self.id,
+                serde_json::to_string(id).expect("RPC ID serializes")
+            ))
+        };
+        if let Some(native) = id {
+            let key = mapped(&native);
+            msg["id"] = json!(key);
+            let frame = msg.to_string();
+            self.approvals.insert(key, (native, frame.clone()));
+            if self.visible && forward_daemon(&frame, tab) {
+                browser.send(BrowserMessage::text(frame)).await?
+            }
+        } else if method == "serverRequest/resolved" {
+            if let Ok(native) =
+                serde_json::from_value::<RequestId>(msg["params"]["requestId"].clone())
+            {
+                let key = mapped(&native);
+                self.approvals.remove(&key);
+                msg["params"]["requestId"] = json!(key);
+                let frame = msg.to_string();
+                if forward_daemon(&frame, tab) && self.visible {
+                    browser.send(BrowserMessage::text(frame)).await?
+                }
+            }
+        } else if method.starts_with("turn/")
+            || method.starts_with("item/")
+            || matches!(
+                method,
+                "error"
+                    | "thread/status/changed"
+                    | "thread/tokenUsage/updated"
+                    | "thread/settings/updated"
+                    | "thread/queue/changed"
+            )
+        {
+            self.record(text);
+            if self.visible && forward_daemon(text, tab) {
+                browser.send(BrowserMessage::text(text.to_owned())).await?
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn opened(id: ThreadId, temporary: bool) -> Value {
+    json!({"threadId":id,"storage":if temporary{"temporary"}else{"attached"}})
+}
+
+async fn checkpoint(
+    home: &Path,
+    path: &Path,
+    parent: ThreadId,
+    child: ThreadId,
+) -> anyhow::Result<Option<String>> {
+    let Some(path) = super::context::owned_rollout(home, path, child) else {
+        return Ok(None);
+    };
+    let mut reader = codex_rollout::open_rollout_line_reader(&path).await?;
+    let mut identified = false;
+    let mut policy = false;
+    while let Some(line) = reader.next_line().await? {
+        let line = codex_rollout::parse_rollout_line(&line)?;
+        match line.item {
+            RolloutItem::SessionMeta(meta) => {
+                if meta.meta.id != child
+                    || !meta.meta.attached_thread
+                    || meta.meta.forked_from_id != Some(parent)
+                {
+                    return Ok(None);
+                }
+                identified = true;
+            }
+            RolloutItem::ResponseItem(ResponseItemEnvelope {
+                item: ResponseItem::Message { role, content, .. },
+                ..
+            }) if identified => {
+                let [ContentItem::InputText { text }] = content.as_slice() else {
+                    continue;
+                };
+                if role == "developer" {
+                    policy |= SideConversationPolicy::matches_text(text)
+                }
+                if policy && role == "user" && text.lines().next() == Some(SIDE_BOUNDARY_TITLE) {
+                    return Ok(Some(line.timestamp));
+                }
+            }
+            RolloutItem::EventMsg(EventMsg::TurnStarted(_)) => break,
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+struct Rpc {
+    socket: WebSocketStream<UnixStream>,
+    id: u32,
+}
+impl Rpc {
+    async fn new(path: &Path) -> anyhow::Result<Self> {
+        let mut peer = Self {
+            socket: connect_daemon(path).await?,
+            id: 0,
+        };
+        peer.call("initialize",json!({"clientInfo":{"name":"codex_agents_web_side","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":true}})).await?;
+        peer.socket
+            .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
+            .await?;
+        Ok(peer)
+    }
+    async fn call(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
+        self.id += 1;
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            daemon_rpc(&mut self.socket, self.id, method, Some(params)),
+        )
+        .await
+        .context("Side conversation request timed out")?
+    }
+}
+
+async fn supports_attached(peer: &mut Rpc, parent: ThreadId, meta: &Value) -> anyhow::Result<bool> {
+    if meta["ephemeral"] == true || meta["historyMode"] != "paginated" {
+        return Ok(false);
+    }
+    let mut cursor = Value::Null;
+    let mut seen = HashSet::new();
+    let workspace = loop {
+        let page = peer
+            .call(
+                "experimentalFeature/list",
+                json!({"threadId":parent,"cursor":cursor,"limit":100}),
+            )
+            .await;
+        let page = match page {
+            Err(e)
+                if e.downcast_ref::<DaemonError>()
+                    .is_some_and(|e| e.code == -32601) =>
+            {
+                return Ok(false);
+            }
+            other => other?,
+        };
+        if let Some(feature) = page["data"]
+            .as_array()
+            .context("Invalid feature catalog")?
+            .iter()
+            .find(|f| f["name"] == "tui_workspace")
+        {
+            break feature["enabled"] == true;
+        }
+        let Some(next) = page["nextCursor"].as_str() else {
+            break false;
+        };
+        ensure!(seen.insert(next.to_owned()), "Repeated feature cursor");
+        cursor = json!(next);
+    };
+    if !workspace {
+        return Ok(false);
+    }
+    let result=peer.call("thread/list",json!({"attachedToThreadId":parent,"parentThreadId":parent,"limit":1,"currentAccountOnly":true})).await;
+    match result {
+        Ok(_) => Ok(false), // An older server can silently ignore the relation filter.
+        Err(e)
+            if e.downcast_ref::<DaemonError>()
+                .is_some_and(|d| d.code == -32600 && d.message == INVALID_RELATION) =>
+        {
+            Ok(true)
+        }
+        Err(e)
+            if e.downcast_ref::<DaemonError>()
+                .is_some_and(|d| d.code == -32601) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn first_prompt(peer: &mut Rpc, id: ThreadId) -> anyhow::Result<String> {
+    let page=peer.call("thread/items/list",json!({"threadId":id,"limit":16,"sortDirection":"asc","deferOutput":{"commandExecution":true,"mcpToolCall":true}})).await?;
+    for entry in page["data"]
+        .as_array()
+        .context("Invalid side chat item page")?
+    {
+        let item = &entry["item"];
+        if item["type"] != "userMessage" {
+            continue;
+        }
+        for part in item["content"].as_array().into_iter().flatten() {
+            match part["type"].as_str() {
+                Some("text") => {
+                    let text = codex_protocol::protocol::strip_user_message_prefix(
+                        part["text"].as_str().unwrap_or_default(),
+                    )
+                    .trim();
+                    if !text.is_empty() {
+                        return Ok(text
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(240)
+                            .collect());
+                    }
+                }
+                Some("image" | "localImage") => return Ok("[Image]".into()),
+                Some("audio" | "localAudio") => return Ok("[Audio]".into()),
+                _ => {}
+            }
+        }
+    }
+    Ok(String::new())
+}
+
+async fn saved_chats(peer: &mut Rpc, home: &Path, parent: ThreadId) -> anyhow::Result<Vec<Chat>> {
+    let mut cursor = Value::Null;
+    let mut cursors = HashSet::new();
+    let mut chats = Vec::new();
+    let mut ids = HashSet::new();
+    loop {
+        let page=peer.call("thread/list",json!({"attachedToThreadId":parent,"currentAccountOnly":true,"archived":false,"modelProviders":[],"useStateDbOnly":true,"sortDirection":"asc","cursor":cursor,"limit":100})).await?;
+        let rows = page["data"]
+            .as_array()
+            .context("Invalid attached session list")?;
+        let named = rows
+            .iter()
+            .filter(|r| r["name"].is_string())
+            .filter_map(|r| ThreadId::from_string(r["id"].as_str()?).ok())
+            .collect();
+        let names = codex_rollout::find_thread_name_entries_by_ids(home, &named).await?;
+        for row in rows {
+            if row["attachedToThreadId"] != parent.to_string() || row["threadSource"] != SOURCE {
+                continue;
+            }
+            let id = ThreadId::from_string(row["id"].as_str().context("Missing side chat ID")?)?;
+            let Some(path) = row["path"].as_str() else {
+                continue;
+            };
+            if !ids.insert(id) {
+                continue;
+            }
+            let Ok(Some(saved_at)) = checkpoint(home, Path::new(path), parent, id).await else {
+                continue;
+            };
+            let name = row["name"]
+                .as_str()
+                .filter(|name| {
+                    !name.is_empty()
+                        && !names.get(&id).is_some_and(|entry| {
+                            entry.thread_name == *name
+                                && chrono::DateTime::parse_from_rfc3339(&entry.updated_at)
+                                    .ok()
+                                    .zip(chrono::DateTime::parse_from_rfc3339(&saved_at).ok())
+                                    .is_some_and(|(named, saved)| named <= saved)
+                        })
+                })
+                .map(str::to_owned);
+            let preview = if name.is_none() {
+                first_prompt(peer, id).await.unwrap_or_default()
+            } else {
+                String::new()
+            };
+            chats.push(Chat { id, name, preview });
+        }
+        let Some(next) = page["nextCursor"].as_str() else {
+            return Ok(chats);
+        };
+        ensure!(
+            cursors.insert(next.to_owned()),
+            "Repeated side conversation list cursor"
+        );
+        cursor = json!(next);
+    }
+}
+
+pub(super) async fn run(
+    service: Arc<WebState>,
+    home: PathBuf,
+    request: Request,
+    temporary: Option<Chat>,
+) -> anyhow::Result<ResultView> {
+    let parent = request.parent();
+    let lock = service.sides.parent(parent);
+    let _guard = match request {
+        Request::Open(_) => Some(lock.lock().await),
+        Request::List(_) => None,
+    };
+    let mut peer = Rpc::new(&service.socket).await?;
+    let read = peer
+        .call(
+            "thread/read",
+            json!({"threadId":parent,"includeTurns":false}),
+        )
+        .await?;
+    let meta = &read["thread"];
+    ensure!(
+        meta["id"] == parent.to_string()
+            && meta["attachedToThreadId"].is_null()
+            && meta["threadSource"] != SOURCE,
+        "Open the main conversation before starting a side chat."
+    );
+    let attached = supports_attached(&mut peer, parent, meta).await?;
+    let (mut chats, attached) = if attached {
+        match saved_chats(&mut peer, &home, parent).await {
+            Err(e)
+                if e.downcast_ref::<DaemonError>().is_some_and(|d| {
+                    d.code == -32601 && d.message == "attached threads is not supported yet"
+                }) =>
+            {
+                (Vec::new(), false)
+            }
+            other => (other?, true),
+        }
+    } else {
+        (Vec::new(), false)
+    };
+    if let Some(ref saved) = temporary {
+        chats.push(saved.clone());
+    }
+    let Request::Open(open) = request else {
+        return Ok(ResultView::Reply(
+            json!({"storage":if attached{"attached"}else{"temporary"},"chats":chats}),
+        ));
+    };
+    ensure!(
+        meta["canAcceptDirectInput"] == true,
+        "This session cannot start a side conversation."
+    );
+    if let Some(id) = open.side_thread_id {
+        ensure!(
+            chats.iter().any(|c| c.id == id),
+            "This side conversation is no longer available."
+        );
+        return Ok(ResultView::Reply(opened(
+            id,
+            temporary.as_ref().is_some_and(|t| t.id == id),
+        )));
+    }
+    if let Some(chat) = chats
+        .last()
+        .filter(|_| open.mode == Mode::Reuse || !attached)
+    {
+        return Ok(ResultView::Reply(opened(
+            chat.id,
+            temporary.as_ref().is_some_and(|t| t.id == chat.id),
+        )));
+    }
+    let cwd = meta["cwd"].as_str().context("Missing parent directory")?;
+    let config = peer
+        .call("config/read", json!({"cwd":cwd,"includeLayers":false}))
+        .await?;
+    let configured = config["config"]
+        .as_object()
+        .context("Missing side conversation configuration")?
+        .get("developer_instructions")
+        .and_then(Value::as_str);
+    let fork_params = |attached: bool| {
+        let policy = if attached {
+            SideConversationPolicy::Attached
+        } else {
+            SideConversationPolicy::Temporary
+        };
+        let mut params = json!({"threadId":parent,"excludeTurns":true,"developerInstructions":policy.instructions(configured),"ephemeral":!attached});
+        if attached {
+            params["attachToSource"] = json!(true);
+            params["threadSource"] = json!(SOURCE)
+        }
+        if let Some(model) = meta["model"].as_str() {
+            params["model"] = json!(model)
+        }
+        if let Some(provider) = meta["modelProvider"].as_str() {
+            params["modelProvider"] = json!(provider)
+        }
+        if let Some(effort) = meta["reasoningEffort"].as_str() {
+            params["config"] = json!({"model_reasoning_effort":effort});
+        }
+        params
+    };
+    let fork = peer.call("thread/fork", fork_params(attached)).await;
+    let (mut fork, attached) = match fork {
+        Err(e)
+            if attached
+                && e.downcast_ref::<DaemonError>().is_some_and(|d| {
+                    d.code == -32601 && d.message == "attached threads is not supported yet"
+                }) =>
+        {
+            (peer.call("thread/fork", fork_params(false)).await?, false)
+        }
+        other => (other?, attached),
+    };
+    let child = &fork["thread"];
+    let id = ThreadId::from_string(child["id"].as_str().context("Missing fork ID")?)?;
+    ensure!(
+        id != parent && child["forkedFromId"] == parent.to_string(),
+        "The daemon returned a different fork."
+    );
+    let prepare = async {
+        ensure!(
+            if attached {
+                child["attachedToThreadId"] == parent.to_string()
+                    && child["threadSource"] == SOURCE
+                    && child["ephemeral"] == false
+            } else {
+                child["ephemeral"] == true && child["attachedToThreadId"].is_null()
+            },
+            "The daemon did not create the requested kind of side chat."
+        );
+        let policy = if attached {
+            SideConversationPolicy::Attached
+        } else {
+            SideConversationPolicy::Temporary
+        };
+        peer.call(
+            "thread/inject_items",
+            json!({"threadId":id,"items":policy.fork_items()}),
+        )
+        .await?;
+        if attached {
+            let path = child["path"]
+                .as_str()
+                .context("No rollout for the attached side chat")?;
+            ensure!(
+                checkpoint(&home, Path::new(path), parent, id)
+                    .await?
+                    .is_some(),
+                "Side conversation boundary was not saved."
+            );
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = prepare {
+        if child["ephemeral"] == false {
+            peer.call("thread/delete",json!({"threadId":id})).await.with_context(||format!("Side chat initialization failed ({e:#}); could not remove incomplete child {id}"))?;
+        }
+        return Err(e);
+    }
+    if attached {
+        return Ok(ResultView::Reply(opened(id, false)));
+    }
+    fork["thread"]["turns"] = json!([]);
+    fork["initialTurnsPage"] = json!({"data":[],"nextCursor":null});
+    Ok(ResultView::Temporary(Temporary {
+        parent,
+        id,
+        socket: peer.socket,
+        snapshot: fork,
+        events: Vec::new(),
+        bytes: 0,
+        visible: false,
+        overflow: false,
+        requests: HashSet::new(),
+        approvals: HashMap::new(),
+    }))
+}
