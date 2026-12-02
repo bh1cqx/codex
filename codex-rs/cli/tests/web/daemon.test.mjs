@@ -219,6 +219,7 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     "github-dimmed",
     "github-contrast",
     "catppuccin",
+    "codex",
     "bright",
     "classic",
   ]) {
