@@ -32,9 +32,13 @@ enum ColorScheme {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 enum Palette {
     #[default]
+    Github,
+    GithubDimmed,
+    GithubContrast,
+    Catppuccin,
     Bright,
     Classic,
 }
@@ -268,6 +272,8 @@ mod tests {
             json!({}),
             json!({"colorScheme":null}),
             json!({"palette":"unknown"}),
+            json!({"palette":"githubDimmed"}),
+            json!({"palette":null}),
             json!({"activityGroups":null}),
             json!({"activityGroups":"unknown"}),
             json!({"colorScheme":"dark","path":"/other"}),
@@ -280,7 +286,7 @@ mod tests {
             saved,
             Preferences {
                 color_scheme: ColorScheme::Dark,
-                palette: Palette::Bright,
+                palette: Palette::Github,
                 activity_groups: ActivityGroups::Auto,
                 session_list_width: None,
             }
@@ -306,6 +312,35 @@ mod tests {
             assert!(store.execute(update(json!({"palette":"classic"}))).is_err());
             assert_eq!(fs::read(&store.path)?, bytes);
             assert!(!receiver.has_changed()?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn saves_each_palette_without_changing_other_settings() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path());
+        let original = br#"{"colorScheme":"dark","palette":"bright","activityGroups":"expanded","sessionListWidth":480}"#;
+        fs::write(&store.path, original)?;
+        let mut expected: Value = serde_json::from_slice(original)?;
+        assert_eq!(
+            serde_json::to_value(store.execute(Operation::Get)?)?,
+            expected
+        );
+        assert_eq!(fs::read(&store.path)?, original);
+
+        for palette in [
+            "github",
+            "github-dimmed",
+            "github-contrast",
+            "catppuccin",
+            "classic",
+            "bright",
+        ] {
+            expected["palette"] = json!(palette);
+            let updated = store.execute(update(json!({"palette":palette})))?;
+            assert_eq!(serde_json::to_value(updated)?, expected);
+            assert_eq!(Store::new(dir.path()).execute(Operation::Get)?, updated);
         }
         Ok(())
     }

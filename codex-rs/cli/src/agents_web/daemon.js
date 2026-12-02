@@ -7,6 +7,14 @@ const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
+const PALETTES = new Set([
+  "github",
+  "github-dimmed",
+  "github-contrast",
+  "catppuccin",
+  "bright",
+  "classic",
+]);
 const QUESTIONS = new Set([
   "item/commandExecution/requestApproval",
   "item/fileChange/requestApproval",
@@ -419,7 +427,7 @@ export function createAgentClient({
       (width != null &&
         (!Number.isInteger(width) || width < 240 || width > 4096)) ||
       !["system", "light", "dark"].includes(preferences?.colorScheme) ||
-      !["bright", "classic"].includes(preferences?.palette) ||
+      !PALETTES.has(preferences?.palette) ||
       !["auto", "collapsed", "expanded"].includes(activityGroups)
     )
       throw new Error("The host returned invalid appearance preferences.");
