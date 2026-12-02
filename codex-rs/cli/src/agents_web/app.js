@@ -216,7 +216,14 @@ function reconcile(container, entries) {
   let next = container.firstElementChild;
   for (const { key, version, build } of entries) {
     let record = existing.get(key);
-    if (!record || record.version !== version) {
+    const sameVersion =
+      record &&
+      (record.version === version ||
+        (Array.isArray(version) &&
+          Array.isArray(record.version) &&
+          version.length === record.version.length &&
+          version.every((item, i) => record.version[i] === item)));
+    if (!sameVersion) {
       const node = build();
       if (record) {
         const hadFocus = record.node.contains(document.activeElement);
@@ -516,21 +523,6 @@ function pretty(value) {
 }
 function toolBody(item) {
   switch (item.type) {
-    case "commandExecution":
-      return [
-        item.cwd,
-        item.command,
-        item.aggregatedOutput,
-        item.exitCode != null && `Exit ${item.exitCode}`,
-      ]
-        .filter((part) => part !== false && part != null && part !== "")
-        .join("\n");
-    case "fileChange":
-      return (item.changes || [])
-        .map((c) => `${c.path}\n${c.diff || ""}`)
-        .join("\n\n");
-    case "reasoning":
-      return [...(item.summary || []), ...(item.content || [])].join("\n\n");
     case "mcpToolCall":
       return [pretty(item.arguments), pretty(item.error || item.result)]
         .filter(Boolean)
@@ -547,10 +539,87 @@ function toolBody(item) {
       return pretty(item);
   }
 }
+function disclosure(kind, label, title, content, meta = "") {
+  const details = el("details", "tool");
+  details.dataset.itemType = kind;
+  const summary = el("summary");
+  const titleNode = el("span", "tool-title", title);
+  titleNode.title = title || "";
+  summary.append(icon("chevron"), el("span", "tool-kind", label), titleNode);
+  if (meta) summary.append(el("span", "tool-meta", meta));
+  details.append(summary);
+  details.ontoggle = () => {
+    if (details.open && details.children.length === 1)
+      details.append(content());
+  };
+  return details;
+}
+function reasoningGroup(items) {
+  const parts = items
+    .flatMap((item) => [...(item.summary || []), ...(item.content || [])])
+    .filter(Boolean);
+  const last = items.at(-1);
+  const preview = (last.summary?.at(-1) || last.content?.at(-1) || "")
+    .trim()
+    .split("\n", 1)[0]
+    .replace(/^#+\s*|\*\*|__|`/g, "");
+  const details = disclosure(
+    "reasoning",
+    "Reasoning",
+    preview,
+    () => {
+      const content = el("div", "tool-content thought");
+      for (const text of parts) content.append(markdown(text));
+      if (!parts.length)
+        content.textContent = "No reasoning summary available.";
+      return content;
+    },
+    items.length > 1 ? `${items.length} steps` : "",
+  );
+  details.dataset.itemId = items[0].id;
+  return details;
+}
+function durationText(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60000) return `${Number((ms / 1000).toFixed(1))} s`;
+  return `${Math.floor(ms / 60000)}m ${Math.floor(ms / 1000) % 60}s`;
+}
+function diffBlock(diff) {
+  const pre = el("pre", "diff");
+  // Keep the patch byte-for-byte copyable, including its final newline.
+  for (const line of diff.match(/[^\n]*\n|[^\n]+$/g) || []) {
+    const kind = /^(diff --git |index |@@|\+\+\+ |--- )/.test(line)
+      ? "hunk"
+      : line.startsWith("+")
+        ? "added"
+        : line.startsWith("-")
+          ? "removed"
+          : "";
+    pre.append(el("span", kind, line));
+  }
+  return pre;
+}
+function fileChanges(item) {
+  const body = el("div", "tool-content");
+  for (const change of item.changes || []) {
+    const kind = change.kind?.type;
+    const label =
+      { add: "Add", delete: "Delete", update: "Update" }[kind] || "Change";
+    const path = [change.path, change.kind?.move_path]
+      .filter(Boolean)
+      .join(" → ");
+    body.append(el("p", "file-path", `${label} ${path}`));
+    if (change.diff) body.append(diffBlock(change.diff));
+  }
+  return body;
+}
 function renderItem(item, turn) {
   if (["userMessage", "agentMessage", "plan"].includes(item.type)) {
     const user = item.type === "userMessage";
     const article = el("article", `message ${user ? "user" : "agent"}`);
+    article.dataset.itemType = item.type;
+    article.dataset.itemId = item.id;
     const byline = el("header", "byline");
     byline.append(
       el(
@@ -559,6 +628,8 @@ function renderItem(item, turn) {
         user ? "You" : item.type === "plan" ? "Plan" : "Codex",
       ),
     );
+    if (item.phase === "commentary")
+      byline.append(el("span", "item-time", "Update"));
     const seconds = item.startedAtMs ? item.startedAtMs / 1000 : turn.startedAt;
     if (seconds)
       byline.append(
@@ -579,8 +650,6 @@ function renderItem(item, turn) {
     );
     return article;
   }
-  const details = el("details", "tool");
-  const summary = el("summary");
   const label =
     {
       commandExecution: "Terminal",
@@ -589,29 +658,82 @@ function renderItem(item, turn) {
       dynamicToolCall: "Tool",
       functionCallOutput: "Output",
       collabAgentToolCall: "Agent",
+      subAgentActivity: "Agent",
       webSearch: "Search",
+      imageView: "Image",
+      imageGeneration: "Image",
+      contextCompaction: "Compaction",
     }[item.type] || readableType(item.type);
   const title =
     item.command ||
-    item.tool ||
+    (item.server && item.tool ? `${item.server} · ${item.tool}` : item.tool) ||
     item.query ||
     item.name ||
     item.path ||
+    item.agentPath ||
     (item.changes || []).map((c) => c.path).join(", ") ||
-    item.summary?.[0] ||
-    item.status ||
     "";
-  summary.append(
-    icon("chevron"),
-    el("span", "tool-kind", label),
-    el("span", "tool-title", title),
+  let status =
+    {
+      inProgress: "Running",
+      completed: "Done",
+      failed: "Failed",
+      declined: "Declined",
+    }[item.status] || "";
+  if (item.exitCode != null) status = `Exit ${item.exitCode}`;
+  const duration =
+    item.durationMs ??
+    (item.completedAtMs != null && item.startedAtMs != null
+      ? item.completedAtMs - item.startedAtMs
+      : null);
+  const details = disclosure(
+    item.type,
+    label,
+    title,
+    () => {
+      if (item.type === "fileChange") return fileChanges(item);
+      if (item.type === "commandExecution") {
+        const body = el("div", "tool-content");
+        if (item.cwd) body.append(el("p", "file-path", item.cwd));
+        if (item.command) body.append(el("pre", "command", item.command));
+        if (item.aggregatedOutput)
+          body.append(el("pre", "command-output", item.aggregatedOutput));
+        return body;
+      }
+      return el("pre", "", toolBody(item) || "No output");
+    },
+    [status, durationText(duration)].filter(Boolean).join(" · "),
   );
-  details.append(summary);
-  details.ontoggle = () => {
-    if (details.open && details.children.length === 1)
-      details.append(el("pre", "", toolBody(item) || "No output"));
-  };
+  details.dataset.itemId = item.id;
+  details.dataset.outcome =
+    item.exitCode != null && item.exitCode !== 0 ? "failed" : item.status || "";
   return details;
+}
+function renderPlan(plan) {
+  const box = el("article", "message agent");
+  box.dataset.itemType = "plan";
+  box.append(el("b", "speaker", "Plan"));
+  if (plan.explanation) box.append(markdown(plan.explanation));
+  const steps = el("ol", "plan-steps");
+  for (const { step, status } of plan.steps) {
+    const li = el("li");
+    li.dataset.status = status;
+    const marker = el(
+      "span",
+      "plan-marker",
+      { completed: "✓", inProgress: "►", pending: "○" }[status] || "•",
+    );
+    marker.setAttribute(
+      "aria-label",
+      { completed: "Completed", inProgress: "In progress", pending: "Pending" }[
+        status
+      ] || status,
+    );
+    li.append(marker, step);
+    steps.append(li);
+  }
+  box.append(steps);
+  return box;
 }
 
 function renderRequest(request) {
@@ -816,19 +938,46 @@ function renderHistory(changedThread) {
   previousRequests = state.requests;
   const entries = [];
   for (const turn of state.turns) {
-    for (const item of turn.items || []) {
-      entries.push({
-        key: `${turn.id}/${item.id}`,
-        version: item,
-        build: () => renderItem(item, turn),
-      });
+    const items = turn.items || [];
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
+      const key = `${turn.id}/${item.id}`;
+      if (item.type === "reasoning") {
+        const group = [item];
+        while (items[index + 1]?.type === "reasoning")
+          group.push(items[++index]);
+        entries.push({
+          key,
+          version: group,
+          build: () => reasoningGroup(group),
+        });
+      } else {
+        entries.push({
+          key,
+          version: item,
+          build: () => renderItem(item, turn),
+        });
+      }
     }
+    if (turn.plan)
+      entries.push({
+        key: `plan/${turn.id}`,
+        version: turn.plan,
+        build: () => renderPlan(turn.plan),
+      });
+    if (turn.diff)
+      entries.push({
+        key: `diff/${turn.id}`,
+        version: turn.diff,
+        build: () =>
+          disclosure("fileChange", "Turn diff", "", () => diffBlock(turn.diff)),
+      });
     if (turn.error || turn.status === "interrupted") {
       const message = turn.error?.message || "Turn interrupted";
       entries.push({
         key: `status/${turn.id}`,
         version: message,
-        build: () => el("p", "tool-kind", message),
+        build: () => el("p", "turn-error", message),
       });
     }
   }
