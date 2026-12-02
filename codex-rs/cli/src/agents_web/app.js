@@ -1,5 +1,5 @@
 import { createAgentClient, MAX_WEB_FRAME_BYTES } from "./daemon.js";
-import { installNavigator } from "./navigation.js";
+import { installNavigator, installRowMenu } from "./navigation.js";
 
 const $ = (id) => document.getElementById(id);
 function el(tag, cls, text) {
@@ -197,6 +197,66 @@ function openThread(id, push = true) {
   if (push) updateUrl(id);
   return client.openThread(id).catch(showError);
 }
+function sessionById(id) {
+  return (
+    state?.threads.find((thread) => thread.id === id) ??
+    (state?.thread?.id === id ? state.thread : null)
+  );
+}
+function actionsFor(id) {
+  const thread = sessionById(id);
+  if (!thread) return [];
+  const copy = { key: "copy", label: "Copy ID", icon: "copy-id" };
+  if (state.connection !== "connected") return [copy];
+  return [
+    { key: "pin", label: thread.isPinned ? "Unpin" : "Pin", icon: "pin" },
+    { key: "rename", label: "Rename", icon: "edit-name" },
+    copy,
+    { key: "archive", label: "Archive", icon: "archive-box" },
+  ];
+}
+const pendingPins = new Set();
+let feedbackTimer;
+function rowFeedback(text) {
+  const notice = $("row-feedback");
+  notice.textContent = text;
+  notice.hidden = false;
+  clearTimeout(feedbackTimer);
+  feedbackTimer = setTimeout(() => {
+    notice.hidden = true;
+  }, 2200);
+}
+async function runRowAction(id, key) {
+  const thread = sessionById(id);
+  if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
+  try {
+    if (key === "pin") {
+      if (pendingPins.has(id)) return;
+      pendingPins.add(id);
+      try {
+        await client.setPinned(!thread.isPinned, id);
+      } finally {
+        pendingPins.delete(id);
+      }
+    } else if (key === "copy") {
+      try {
+        await navigator.clipboard.writeText(id);
+        rowFeedback("Session ID copied");
+      } catch {
+        showFacts("Copy session ID", [["Session ID", id]]);
+      }
+    } else {
+      editDialog(key, thread);
+    }
+  } catch (error) {
+    showError(error);
+  }
+}
+const rowMenu = installRowMenu($("session-list"), {
+  actionsFor,
+  run: runRowAction,
+  icon,
+});
 const recallPrompt = installNavigator({
   client,
   openThread,
@@ -286,8 +346,11 @@ function reconcile(container, entries) {
 }
 function sessionRow(thread, elapsed) {
   const li = el("li", "session-entry");
+  const face = el("div", "session-face");
   const row = button("", "session-row", () => openThread(thread.id));
   row.dataset.threadId = thread.id;
+  row.setAttribute("aria-haspopup", "menu");
+  row.setAttribute("aria-controls", "row-menu");
   if (thread.id === state.selectedId) row.setAttribute("aria-current", "true");
   const identity = el("span", "identity");
   const labels = el("span", "row-labels");
@@ -326,17 +389,22 @@ function sessionRow(thread, elapsed) {
     timeElement(thread.updatedAt, "row-time", elapsed),
     pill(thread),
   );
-  const pin = button("", "row-pin", (event) =>
-    busy(event.currentTarget, () =>
-      client.setPinned(!thread.isPinned, thread.id),
-    ),
-  );
+  const pin = button("", "row-pin", () => runRowAction(thread.id, "pin"));
   const action = thread.isPinned ? "Unpin" : "Pin";
   pin.setAttribute("aria-label", `${action} ${threadTitle(thread)}`);
   pin.setAttribute("aria-pressed", String(Boolean(thread.isPinned)));
   pin.title = `${action} session`;
   pin.append(icon("pin"));
-  li.append(row, pin);
+  const more = el("button", "row-more");
+  more.type = "button";
+  more.title = "Session actions";
+  more.setAttribute("aria-label", `Actions for ${threadTitle(thread)}`);
+  more.setAttribute("aria-haspopup", "menu");
+  more.setAttribute("aria-controls", "row-menu");
+  more.setAttribute("aria-expanded", "false");
+  more.append(icon("options"));
+  face.append(row, pin, more);
+  li.append(face);
   return li;
 }
 function statusGroup(key) {
@@ -2230,8 +2298,8 @@ function dialog(title, body, buttons) {
     firstInput.select();
   }
 }
-function editDialog(mode) {
-  const id = state?.selectedId;
+function editDialog(mode, target = state?.thread) {
+  const id = target?.id;
   const creating = mode === "create";
   const archiving = mode === "archive";
   const title = creating
@@ -2244,7 +2312,7 @@ function editDialog(mode) {
     body = el(
       "p",
       "",
-      `Archive “${threadTitle(state.thread)}” and its spawned child sessions? They will leave the session list.`,
+      `Archive “${threadTitle(target)}” and its spawned child sessions? They will leave the session list.`,
     );
   } else {
     body = el(
@@ -2256,7 +2324,7 @@ function editDialog(mode) {
     field.required = !creating;
     field.autocomplete = "off";
     if (creating) field.placeholder = "Use the launch directory";
-    else field.value = state.thread?.name || "";
+    else field.value = target?.name || "";
     body.append(field);
   }
   const cancel = button("Cancel", "secondary", () => $("dialog").close());
@@ -2273,21 +2341,23 @@ function editDialog(mode) {
     pending = true;
     submit.disabled = true;
     try {
-      if (!creating && state.selectedId !== id)
-        throw new Error(
-          "The selected session changed. Open its actions again.",
-        );
+      if (!creating && !sessionById(id))
+        throw new Error("This session is no longer available.");
       if (creating) {
         const created = await client.createSession(
           field.value.trim() || undefined,
         );
         updateUrl(created);
       } else if (archiving) {
-        await client.archiveSession();
-        updateUrl(null, true);
+        await client.archiveSession(id);
+        if (
+          !state.selectedId &&
+          new URL(location.href).searchParams.get("thread") === id
+        )
+          updateUrl(null, true);
       } else {
         if (!field.value.trim()) throw new Error("Enter a session name.");
-        await client.renameSession(field.value.trim());
+        await client.renameSession(field.value.trim(), id);
       }
       $("dialog").close();
       if (creating) requestAnimationFrame(() => $("message").focus());
@@ -2387,6 +2457,7 @@ function render() {
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
   renderCatalog();
+  rowMenu.sync();
   if (changedThread) {
     if (!id && selected) updateUrl(null, true);
     selected = id;

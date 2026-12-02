@@ -1,5 +1,149 @@
 const byId = (id) => document.getElementById(id);
 
+export function installRowMenu(list, { actionsFor, run, icon }) {
+  const menu = byId("row-menu");
+  let id, opener, choices;
+  const entryFor = (target) => target.closest(".session-entry");
+  const rowIn = (entry) => entry?.querySelector(".session-row");
+  const currentRow = () =>
+    list.querySelector(`.session-row[data-thread-id="${CSS.escape(id)}"]`);
+  function dismiss(restore = false) {
+    if (!id) return;
+    const row = currentRow();
+    const trigger =
+      opener === "more"
+        ? entryFor(row || list)?.querySelector(".row-more")
+        : row;
+    entryFor(row || list)
+      ?.querySelector(".row-more")
+      ?.setAttribute("aria-expanded", "false");
+    id = null;
+    menu.hidden = true;
+    if (restore) (trigger || byId("query")).focus({ preventScroll: true });
+  }
+  function sync() {
+    if (!id) return;
+    const row = currentRow();
+    const items = actionsFor(id);
+    if (!row || !row.getClientRects().length || !items.length) {
+      dismiss();
+      return;
+    }
+    const more = entryFor(row).querySelector(".row-more");
+    more.setAttribute("aria-expanded", "true");
+    menu.setAttribute("aria-label", more.getAttribute("aria-label"));
+    const labels = items.map((item) => item.label).join("\n");
+    if (choices === labels) return;
+    const activeKey = document.activeElement?.dataset.action;
+    choices = labels;
+    menu.replaceChildren(
+      ...items.map(({ key, label, icon: symbol }) => {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.tabIndex = -1;
+        item.setAttribute("role", "menuitem");
+        item.dataset.action = key;
+        item.append(icon(symbol), document.createTextNode(label));
+        item.onclick = () => {
+          const target = id;
+          dismiss(true);
+          run(target, key);
+        };
+        return item;
+      }),
+    );
+    if (activeKey)
+      (
+        menu.querySelector(`[data-action="${CSS.escape(activeKey)}"]`) ||
+        menu.firstElementChild
+      ).focus();
+  }
+  function show(entry, anchor, x, y) {
+    const row = rowIn(entry);
+    if (!row) return;
+    dismiss();
+    id = row.dataset.threadId;
+    opener = anchor?.closest(".row-more") ? "more" : "row";
+    choices = null;
+    menu.hidden = false;
+    sync();
+    if (menu.hidden) return;
+    const box = (opener === "more" ? anchor : row).getBoundingClientRect();
+    const clamp = (point, limit) => Math.max(4, Math.min(point, limit - 4));
+    menu.style.left = `${clamp(x ?? box.left, document.documentElement.clientWidth - menu.offsetWidth)}px`;
+    menu.style.top = `${clamp(y ?? box.bottom, document.documentElement.clientHeight - menu.offsetHeight)}px`;
+    menu.firstElementChild.focus({ preventScroll: true });
+  }
+  list.addEventListener("contextmenu", (event) => {
+    const entry = entryFor(event.target);
+    if (!entry || !rowIn(entry)) return;
+    event.preventDefault();
+    const atPointer = event.clientX || event.clientY;
+    show(
+      entry,
+      event.target,
+      atPointer ? event.clientX : undefined,
+      atPointer ? event.clientY : undefined,
+    );
+  });
+  list.addEventListener("click", (event) => {
+    const trigger = event.target.closest(".row-more");
+    if (trigger) show(entryFor(trigger), trigger);
+  });
+  list.addEventListener("keydown", (event) => {
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
+      return;
+    const entry = entryFor(event.target);
+    if (!entry) return;
+    event.preventDefault();
+    show(entry, event.target);
+  });
+  menu.addEventListener("keydown", (event) => {
+    const keys = [...menu.children];
+    const i = keys.indexOf(document.activeElement);
+    let next;
+    switch (event.key) {
+      case "Escape":
+        event.preventDefault();
+        dismiss(true);
+        return;
+      case "Tab":
+        dismiss(true);
+        return;
+      case "ArrowDown":
+        next = (i + 1) % keys.length;
+        break;
+      case "ArrowUp":
+        next = (i + keys.length - 1) % keys.length;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = keys.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    keys[next].focus();
+  });
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (id && !menu.contains(event.target)) dismiss();
+    },
+    true,
+  );
+  document.addEventListener("focusin", (event) => {
+    if (id && !menu.contains(event.target)) dismiss();
+  });
+  byId("catalog").addEventListener("scroll", () => dismiss());
+  window.addEventListener("resize", () => dismiss());
+  window.addEventListener("blur", () => dismiss());
+  return { sync };
+}
+
 export function installNavigator({
   client,
   openThread,

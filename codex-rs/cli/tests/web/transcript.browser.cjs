@@ -299,7 +299,7 @@ async function verify(browser, width, colorScheme) {
     await page.locator(".group-row").first().waitFor();
     assert.equal(await page.locator(".group-row").count(), 2);
     await page
-      .locator('li:has(> [data-thread-id="thread-4"]) > .row-pin')
+      .locator('li:has(.session-row[data-thread-id="thread-4"]) .row-pin')
       .click();
     for (const mode of ["project", "status", "recent"]) {
       await page.getByLabel("Group sessions").selectOption(mode);
@@ -311,7 +311,7 @@ async function verify(browser, width, colorScheme) {
       );
     }
     await page
-      .locator('li:has(> [data-thread-id="thread-4"]) > .row-pin')
+      .locator('li:has(.session-row[data-thread-id="thread-4"]) .row-pin')
       .click();
     await page.waitForFunction(() => !document.querySelector(".group-row"));
     await rows.first().click();
