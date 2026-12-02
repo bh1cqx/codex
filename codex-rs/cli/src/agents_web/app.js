@@ -1,4 +1,5 @@
 import { createAgentClient } from "./daemon.js";
+import { installNavigator } from "./navigation.js";
 
 const $ = (id) => document.getElementById(id);
 function el(tag, cls, text) {
@@ -170,6 +171,7 @@ function openThread(id, push = true) {
   if (push) updateUrl(id);
   return client.openThread(id).catch(showError);
 }
+installNavigator({ client, openThread, threadTitle, pill });
 window.addEventListener("popstate", () => {
   $("dialog").close();
   openThread(new URL(location.href).searchParams.get("thread"), false);
