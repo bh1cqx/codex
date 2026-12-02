@@ -577,6 +577,12 @@ function sessionRow(thread, elapsed) {
   const title = el("span", "row-title", threadTitle(thread));
   title.title = title.textContent;
   if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
+  if (thread.readState?.firstUnread) {
+    const dot = el("span", "unread-dot");
+    dot.title = "Unread";
+    dot.append(el("span", "sr-only", "Unread. "));
+    title.prepend(dot);
+  }
   const project = el("span", "row-project");
   project.title = thread.cwd || thread.id;
   project.append(el("bdi", "", project.title));
@@ -782,6 +788,7 @@ function renderCatalog() {
         key: thread.id,
         version: JSON.stringify([
           thread.isPinned,
+          Boolean(thread.readState?.firstUnread),
           thread.name,
           thread.preview,
           thread.agentNickname,
@@ -1523,9 +1530,65 @@ function nearLatest() {
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 65
   );
 }
+let attemptedRead, receiptFrame, renderedResult;
+function checkViewedResult() {
+  if (diffWindow || receiptFrame) return;
+  // Check after the transcript has painted. Focus, scroll, or a dialog can change in between.
+  receiptFrame = requestAnimationFrame(() => {
+    receiptFrame = 0;
+    const thread = state?.thread;
+    const receipt = thread?.readState;
+    if (
+      !receipt?.firstUnread ||
+      state.selectedId !== thread.id ||
+      state.loadingThread ||
+      state.connection !== "connected" ||
+      state.activeTurnId ||
+      thread.status?.type === "active" ||
+      document.hidden ||
+      !document.hasFocus() ||
+      document.querySelector("dialog[open]") ||
+      !nearLatest()
+    )
+      return;
+    const turn = state.turns.at(-1);
+    if (turn && !["completed", "failed", "interrupted"].includes(turn.status))
+      return;
+    if (!turn && receipt.firstUnread.type !== "threadStart") return;
+    const result =
+      turn && renderedResult
+        ? renderedResult
+        : receipt.firstUnread.type === "threadStart"
+          ? $("conversation-empty")
+          : null;
+    if (!result || !result.getClientRects().length) return;
+    const viewport = scroller.getBoundingClientRect();
+    const rect = result.getBoundingClientRect();
+    if (
+      rect.bottom <= Math.max(viewport.top, 0) ||
+      rect.top >= Math.min(viewport.bottom, innerHeight)
+    )
+      return;
+    if (
+      attemptedRead?.id === thread.id &&
+      attemptedRead.revision === receipt.revision
+    )
+      return;
+    attemptedRead = { id: thread.id, revision: receipt.revision };
+    // The next visit can retry a transient error. Never retry against a newer receipt here.
+    client.acknowledgeRead(thread.id, receipt.revision).catch(() => {});
+  });
+}
 scroller.onscroll = () => {
   $("jump").hidden = nearLatest();
+  checkViewedResult();
 };
+$("conversation").addEventListener("focusin", checkViewedResult);
+window.addEventListener("focus", checkViewedResult);
+window.addEventListener("blur", () => {
+  attemptedRead = null;
+});
+document.addEventListener("close", checkViewedResult, true);
 $("jump").onclick = () => {
   scroller.scrollTop = scroller.scrollHeight;
 };
@@ -1647,7 +1710,9 @@ function renderHistory(changedThread) {
   previousRequests = state.requests;
   previousGroupsExpanded = expanded;
   const entries = [];
+  let newestTurnOffset = 0;
   for (const turn of state.turns) {
+    newestTurnOffset = entries.length;
     const items = turn.items || [];
     let activities = [];
     function flush() {
@@ -1709,8 +1774,14 @@ function renderHistory(changedThread) {
           ),
       });
     flush();
-    if (turn.error || turn.status === "interrupted") {
-      const message = turn.error?.message || "Turn interrupted";
+    if (
+      turn.error ||
+      turn.status === "interrupted" ||
+      turn.status === "failed"
+    ) {
+      const message =
+        turn.error?.message ||
+        (turn.status === "interrupted" ? "Turn interrupted" : "Turn failed");
       entries.push({
         key: `status/${turn.id}`,
         version: message,
@@ -1719,6 +1790,8 @@ function renderHistory(changedThread) {
     }
   }
   reconcile($("messages"), entries);
+  renderedResult =
+    entries.length > newestTurnOffset ? $("messages").lastElementChild : null;
   reconcile(
     $("requests"),
     state.requests
@@ -3384,6 +3457,7 @@ function render() {
     rowMenu.sync();
   }
   if (changedThread) {
+    attemptedRead = null;
     if (!id && renderedThread) updateUrl(null, true);
     renderedThread = id;
     if (detail) {
@@ -3419,6 +3493,7 @@ function render() {
     ? "Opening conversation…"
     : "No messages yet.";
   renderHistory(changedThread);
+  checkViewedResult();
   renderQueue();
   composerState();
 }
@@ -3440,6 +3515,8 @@ if (sessionWindow && !singleThreadId) {
   $("refresh").disabled = true;
 }
 document.addEventListener("visibilitychange", () => {
+  if (document.hidden) attemptedRead = null;
+  else checkViewedResult();
   if (!diffWindow) renderTurnStatus();
   if (
     document.visibilityState === "visible" &&
