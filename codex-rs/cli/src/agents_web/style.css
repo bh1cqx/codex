@@ -660,7 +660,8 @@ kbd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.rich h3 {
+.rich :is(h3, h4, h5, h6) {
+  margin-block: 5px 1px;
   font-weight: 630;
   font-size: 1.07em;
 }
@@ -674,6 +675,81 @@ kbd {
   padding-left: 12px;
   border-left: 3px solid var(--line);
   color: var(--muted);
+}
+.rich blockquote {
+  white-space: pre-wrap;
+}
+.user-content .attachment {
+  display: block;
+  max-width: min(100%, 420px);
+  max-height: 240px;
+  object-fit: contain;
+}
+.rich hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.rich .task-line {
+  list-style-type: none;
+}
+.task-line input {
+  vertical-align: middle;
+  margin: 0 5px 0 0;
+  accent-color: var(--accent);
+}
+.rich .code-block {
+  background: var(--code);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.rich .code-block pre {
+  margin: 0;
+  border-radius: 0;
+}
+.code-header {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 1px 9px;
+  color: var(--on-code);
+  font: 11px var(--mono);
+}
+.copy-code {
+  min-height: 26px;
+  margin-left: auto;
+  padding: 2px 8px;
+  color: inherit;
+  font: inherit;
+}
+.copy-code:focus-visible {
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .copy-code {
+    min-height: 44px;
+  }
+}
+.table-scroll {
+  max-width: 100%;
+  overflow: auto;
+}
+.rich table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+.rich th,
+.rich td {
+  border: 1px solid var(--line);
+  padding: 3px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.rich th {
+  background: var(--subtle);
+}
+.rich .diff {
+  color: var(--ink);
+  background: var(--subtle);
 }
 .rich a {
   color: var(--accent);
@@ -709,15 +785,15 @@ pre {
 }
 .tool {
   min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border-inline-start: 2px solid var(--line);
+  background: var(--canvas);
 }
 .tool summary {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-height: 44px;
-  padding: 7px 12px;
+  gap: 7px;
+  min-height: 28px;
+  padding: 3px 7px;
   cursor: pointer;
   list-style: none;
 }
@@ -768,17 +844,6 @@ pre {
 .tool-kind {
   font-weight: 600;
 }
-.tool {
-  border: 0;
-  border-inline-start: 2px solid var(--line);
-  border-radius: 0;
-  background: var(--canvas);
-}
-.tool summary {
-  min-height: 28px;
-  padding: 3px 7px;
-  gap: 7px;
-}
 .tool summary:focus-visible {
   outline-offset: -2px;
 }
@@ -807,7 +872,7 @@ pre {
 .tool-content pre {
   margin: 3px 0;
 }
-.tool-content .file-path {
+.file-path {
   color: var(--muted);
   font: 12px/1.5 var(--mono);
   overflow-wrap: anywhere;
