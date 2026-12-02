@@ -355,6 +355,37 @@ test("keeps the latest live plan and combined diff on their turn", async (t) => 
   });
 });
 
+test("stops a cycle in earlier history and resumes from the same page on retry", async (t) => {
+  let retry = false;
+  const { client } = await fixture(t, (peer, q) => {
+    if (q.method === "thread/resume")
+      peer.respond(q, {
+        thread: row("one"),
+        initialTurnsPage: page([turn("recent")], "a"),
+      });
+    else if (q.method === "thread/turns/list" && q.params.cursor === "a")
+      peer.respond(q, page([turn("middle")], "b"));
+    else if (q.method === "thread/turns/list" && q.params.cursor === "b")
+      peer.respond(q, page([turn("old")], retry ? null : "a"));
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  await client.loadOlderTurns();
+  await assert.rejects(client.loadOlderTurns(), /repeated history cursor/);
+  assert.deepEqual(
+    client.state.turns.map((t) => t.id),
+    ["middle", "recent"],
+  );
+  retry = true;
+  await client.loadOlderTurns();
+  assert.equal(client.state.hasOlderTurns, false);
+  assert.deepEqual(
+    client.state.turns.map((t) => t.id),
+    ["old", "middle", "recent"],
+  );
+});
+
 test("joins an in-progress snapshot, merges live text once, and steers the displayed turn", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "thread/resume") {
