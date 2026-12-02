@@ -1796,6 +1796,28 @@ pre {
 .composer-tools {
   gap: 8px;
 }
+#turn-status {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding-block: 2px 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+#turn-state-label {
+  color: var(--working);
+  font-weight: 600;
+}
+#turn-status[data-status="approval"] #turn-state-label {
+  color: var(--attention);
+}
+#turn-status[data-status="input"] #turn-state-label {
+  color: var(--input);
+}
+#turn-elapsed {
+  font-variant-numeric: tabular-nums;
+}
 #composer-status {
   margin-right: auto;
   color: var(--muted);

@@ -2857,6 +2857,65 @@ composer.addEventListener("drop", (event) => {
     addImages(Array.from(event.dataTransfer.files));
   }
 });
+let turnClock, clockStart;
+function updateTurnClock() {
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - clockStart));
+  const elapsed = seconds < 60 ? `${seconds}s` : durationText(seconds * 1000);
+  const label = `Turn elapsed ${elapsed}`;
+  if ($("turn-elapsed").textContent !== label)
+    $("turn-elapsed").textContent = label;
+}
+function renderTurnStatus() {
+  const active = state?.activeTurnId;
+  const thread = state?.thread;
+  const flags = thread?.status?.activeFlags ?? [];
+  const requests =
+    state?.requests.filter(
+      ({ params }) =>
+        params.threadId === thread?.id &&
+        (!active || !params.turnId || params.turnId === active),
+    ) ?? [];
+  let kind = "",
+    label = "";
+  if (thread && state.connection === "connected" && !state.loadingThread) {
+    if (
+      flags.includes("waitingOnApproval") ||
+      requests.some((r) => r.method.endsWith("/requestApproval"))
+    ) {
+      kind = "approval";
+      label = "Waiting for approval";
+    } else if (
+      flags.includes("waitingOnUserInput") ||
+      requests.some((r) => r.method === "item/tool/requestUserInput")
+    ) {
+      kind = "input";
+      label = "Waiting for your input";
+    } else if (active || thread.status?.type === "active") {
+      kind = "working";
+      label = "Working";
+    }
+  }
+  const bar = $("turn-status");
+  bar.hidden = !label;
+  bar.dataset.status = kind;
+  if ($("turn-state-label").textContent !== label)
+    $("turn-state-label").textContent = label;
+  const start =
+    label && active
+      ? state.turns.findLast((t) => t.id === active)?.startedAt
+      : null;
+  const timed = Number.isFinite(start) && start > 0;
+  if (timed) {
+    clockStart = start;
+    updateTurnClock();
+  } else $("turn-elapsed").textContent = "";
+  if (timed && !document.hidden)
+    turnClock ??= setInterval(updateTurnClock, 1000);
+  else {
+    clearInterval(turnClock);
+    turnClock = undefined;
+  }
+}
 function composerState() {
   const readOnly = state.thread?.canAcceptDirectInput === false;
   const online = state.connection === "connected";
@@ -2887,17 +2946,16 @@ function composerState() {
   $("stop").hidden = !state.activeTurnId || readOnly;
   $("stop").disabled =
     !writable || !state.activeTurnId || pendingButtons.has($("stop"));
+  renderTurnStatus();
   $("composer-status").textContent = readOnly
     ? "Read-only session"
     : !online
       ? "Reconnecting…"
       : state.loadingThread
         ? "Opening session…"
-        : state.activeTurnId
-          ? "Codex is working"
-          : finePointer.matches
-            ? "Shift + Enter for a new line"
-            : "";
+        : finePointer.matches && $("turn-status").hidden
+          ? "Shift + Enter for a new line"
+          : "";
   if (!readOnly && online && state.thread?.collaborationMode?.mode === "plan")
     $("composer-status").textContent = $("composer-status").textContent
       ? "Plan mode · " + $("composer-status").textContent
@@ -3265,6 +3323,7 @@ function renderQueue() {
   );
 }
 function showWindowStatus(message) {
+  renderTurnStatus();
   $("conversation").hidden = true;
   $("session-window-heading").textContent = "Session unavailable";
   $("session-window-message").textContent = message;
@@ -3381,6 +3440,7 @@ if (sessionWindow && !singleThreadId) {
   $("refresh").disabled = true;
 }
 document.addEventListener("visibilitychange", () => {
+  if (!diffWindow) renderTurnStatus();
   if (
     document.visibilityState === "visible" &&
     state?.connection === "connected"
@@ -3388,5 +3448,7 @@ document.addEventListener("visibilitychange", () => {
     client.loadPreferences().catch(() => {});
 });
 window.addEventListener("pagehide", (event) => {
+  clearInterval(turnClock);
+  turnClock = undefined;
   if (!event.persisted) client.close();
 });
