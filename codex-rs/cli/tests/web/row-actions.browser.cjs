@@ -1,0 +1,415 @@
+// Run with Playwright installed. All sessions and daemon responses are local fixtures.
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { chromium } = require("playwright");
+
+const assets = path.resolve(__dirname, "../../src/agents_web");
+const origin = "http://127.0.0.1:3001";
+
+function fixture(ids) {
+  const threads = ids.map((id, i) => ({
+    id,
+    name: `Fixture ${i}`,
+    cwd: "/project",
+    updatedAt: ids.length - i,
+    status: { type: "idle" },
+    historyMode: "paginated",
+    canAcceptDirectInput: true,
+  }));
+  const pinned = new Set();
+  return async (page) => {
+    await page.route(`${origin}/**`, async (route) => {
+      const file =
+        new URL(route.request().url()).pathname.slice(1) || "index.html";
+      const type = {
+        ".html": "text/html",
+        ".js": "text/javascript",
+        ".css": "text/css",
+      }[path.extname(file)];
+      if (!type || path.basename(file) !== file) return route.abort();
+      const files =
+        file === "style.css"
+          ? [
+              file,
+              ...(await fs.readdir(assets)).filter(
+                (name) => name !== file && name.endsWith(".css"),
+              ),
+            ]
+          : [file];
+      await route.fulfill({
+        contentType: type,
+        body: (
+          await Promise.all(
+            files.map((name) => fs.readFile(path.join(assets, name), "utf8")),
+          )
+        ).join("\n"),
+      });
+    });
+    await page.routeWebSocket("**/rpc", (peer) => {
+      peer.onMessage((message) => {
+        const { id, method, params } = JSON.parse(message);
+        if (id == null) return;
+        const thread = threads.find((row) => row.id === params?.threadId);
+        let result = { data: [], nextCursor: null };
+        if (
+          method === "thread/list" &&
+          !params.archived &&
+          !params.sourceKinds?.length
+        )
+          result.data = threads.filter(
+            (row) => !row.archived && (!params.sectionId || pinned.has(row.id)),
+          );
+        if (method === "thread/read" || method === "thread/resume") {
+          result = { thread, initialTurnsPage: { data: [], nextCursor: null } };
+        }
+        if (method === "web/scheduledWakes") result = { wakes: {} };
+        if (method === "thread/section/move") {
+          if (params.sectionId) pinned.add(thread.id);
+          else pinned.delete(thread.id);
+        }
+        if (method === "thread/name/set") thread.name = params.name;
+        if (method === "thread/archive") thread.archived = true;
+        peer.send(JSON.stringify({ id, result }));
+      });
+    });
+  };
+}
+
+const session = (page, id) =>
+  page.locator(`.session-row[data-thread-id="${id}"]`);
+const entryFor = (row) => row.locator("xpath=ancestor::li[1]");
+const item = (page, name) => page.getByRole("menuitem", { name, exact: true });
+const action = (row, name) =>
+  entryFor(row)
+    .locator(".row-swipe-actions")
+    .getByRole("button", { name, exact: true });
+const dialogButton = (page, name) =>
+  page.locator("#dialog-actions").getByRole("button", { name, exact: true });
+
+async function updateName(page, row, name, touch = false) {
+  await page.locator("#dialog-body input").fill(name);
+  const save = dialogButton(page, "Save name");
+  if (touch) await save.tap();
+  else await save.click();
+  await row.filter({ hasText: name }).waitFor();
+}
+
+async function desktop(page, ids, observer) {
+  const [active, target] = ids;
+  const row = session(page, target);
+  const menu = page.getByRole("menu");
+  await session(page, active).click();
+  await page.locator("#conversation-title").waitFor();
+  await row.click({ button: "right" });
+  for (const label of ["Pin", "Rename", "Copy ID", "Archive"])
+    await item(page, label).waitFor();
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert(await row.evaluate((e) => e.contains(document.activeElement)));
+  await row.press("Shift+F10");
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowUp");
+  assert(
+    await item(page, "Copy ID").evaluate((e) => e === document.activeElement),
+  );
+  await page.keyboard.press("Enter");
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    target,
+  );
+
+  await row.press("ContextMenu");
+  await item(page, "Pin").click();
+  await page.waitForFunction(
+    (id) => document.querySelector(".session-row")?.dataset.threadId === id,
+    target,
+  );
+  await observer.locator("#refresh").click();
+  await observer.waitForFunction(
+    (id) => document.querySelector(".session-row")?.dataset.threadId === id,
+    target,
+  );
+  const more = entryFor(row).getByRole("button", { name: /^Actions for / });
+  await more.click();
+  await item(page, "Unpin").waitFor();
+  await page.keyboard.press("Home");
+  assert(
+    await item(page, "Unpin").evaluate((e) => e === document.activeElement),
+  );
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert(await more.evaluate((e) => e === document.activeElement));
+
+  await row.click({ button: "right" });
+  await session(observer, target).click({ button: "right" });
+  await item(observer, "Unpin").click();
+  await item(page, "Pin").waitFor();
+  await item(page, "Rename").click();
+  await updateName(page, row, "Renamed desktop fixture");
+  await row.locator(".row-title .sr-only").waitFor({ state: "detached" });
+  await row.click({ button: "right" });
+  await item(page, "Archive").click();
+  await page
+    .locator("#dialog-body")
+    .getByText(/Renamed desktop fixture/)
+    .waitFor();
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.textContent),
+    "Cancel",
+  );
+  await dialogButton(page, "Cancel").click();
+  await row.waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("thread"), active);
+  await row.click({ button: "right" });
+  await item(page, "Archive").click();
+  await dialogButton(page, "Archive").click();
+  await row.waitFor({ state: "detached" });
+  assert.equal(new URL(page.url()).searchParams.get("thread"), active);
+  await page
+    .locator(`.session-row[aria-current="true"][data-thread-id="${active}"]`)
+    .waitFor();
+}
+
+// CDP sends trusted touch events and lets Chromium arbitrate vertical scrolling.
+async function touchPath(
+  cdp,
+  row,
+  points,
+  { cancel = false, armed, secondFinger = false } = {},
+) {
+  await row.scrollIntoViewIfNeeded();
+  const box = await row.boundingBox();
+  const sign = Math.sign(points.find(([x]) => x)?.[0] || 1);
+  const x = box.x + (sign > 0 ? 38 : box.width - 38);
+  const y = box.y + box.height / 2;
+  const touch = (type, dx = 0, dy = 0) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: ["touchEnd", "touchCancel"].includes(type)
+        ? []
+        : [{ id: 1, x: x + dx, y: y + dy }],
+    });
+  await touch("touchStart");
+  let lastX = 0;
+  let lastY = 0;
+  for (const [endX, endY] of points) {
+    for (let i = 1; i <= 6; i++)
+      await touch(
+        "touchMove",
+        lastX + ((endX - lastX) * i) / 6,
+        lastY + ((endY - lastY) * i) / 6,
+      );
+    lastX = endX;
+    lastY = endY;
+  }
+  if (armed) {
+    await row
+      .page()
+      .waitForFunction(
+        ([id, key]) =>
+          document
+            .querySelector(`.session-row[data-thread-id="${id}"]`)
+            ?.closest("li").dataset.swipeArmed === key,
+        [await row.getAttribute("data-thread-id"), armed],
+      );
+    await entryFor(row)
+      .getByText(/release to/i)
+      .first()
+      .waitFor();
+  }
+  if (secondFinger)
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [
+        { id: 1, x: x + lastX, y: y + lastY },
+        { id: 2, x: x + lastX, y: y + lastY + 12 },
+      ],
+    });
+  await touch(cancel ? "touchCancel" : "touchEnd");
+}
+
+async function mobile(page, ids) {
+  const target = ids[2],
+    row = session(page, target);
+  const cdp = await page.context().newCDPSession(page);
+  const width = (await row.boundingBox()).width;
+  const swipe = (dx, opts) => touchPath(cdp, row, [[Math.round(dx), 0]], opts);
+  const entry = entryFor(row);
+  const clear = () => page.locator("#catalog-title").tap();
+  const catalog = () =>
+    assert.equal(new URL(page.url()).searchParams.has("thread"), false);
+  const before = await entry.boundingBox();
+  await swipe(17);
+  assert.equal(await entry.locator(".row-swipe-actions").count(), 0);
+  catalog();
+  await swipe(45);
+  assert.deepEqual(
+    await entry.locator("[data-swipe-action]").allTextContents(),
+    ["Pin"],
+  );
+  await action(row, "Pin").tap();
+  await page.waitForFunction(
+    (id) => document.querySelector(".session-row")?.dataset.threadId === id,
+    target,
+  );
+  await swipe(95);
+  assert.deepEqual(
+    await entry.locator("[data-swipe-action]").allTextContents(),
+    ["Unpin", "Copy ID"],
+  );
+  await action(row, "Copy ID").tap();
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    target,
+  );
+  catalog();
+  await swipe(-45);
+  assert.deepEqual(
+    await entry.locator("[data-swipe-action]").allTextContents(),
+    ["Archive"],
+  );
+  await action(row, "Archive").tap();
+  await dialogButton(page, "Cancel").tap();
+  await page.locator("#dialog").waitFor({ state: "hidden" });
+  await swipe(-95);
+  assert.deepEqual(
+    await entry.locator("[data-swipe-action]").allTextContents(),
+    ["Archive", "Rename"],
+  );
+  await action(row, "Rename").tap();
+  await updateName(page, row, "Renamed by mobile tray", true);
+  await page.evaluate(() => navigator.clipboard.writeText("untouched"));
+  await swipe(width * 0.46, { armed: "copy" });
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    target,
+  );
+  await swipe(-width * 0.46, { armed: "rename" });
+  await updateName(page, row, "Renamed by swipe", true);
+  await swipe(width * 0.73, { armed: "pin" });
+  await row.locator(".row-title .sr-only").waitFor({ state: "detached" });
+  await swipe(-width * 0.73, { armed: "archive" });
+  await page
+    .locator("#dialog-body")
+    .getByText(/Renamed by swipe/)
+    .waitFor();
+  await dialogButton(page, "Cancel").tap();
+  await page.locator("#dialog").waitFor({ state: "hidden" });
+  await touchPath(cdp, row, [
+    [width * 0.73, 0],
+    [12, 0],
+  ]);
+  await clear();
+  await swipe(-width * 0.73, { cancel: true, armed: "archive" });
+  await swipe(-width * 0.73, {
+    cancel: true,
+    armed: "archive",
+    secondFinger: true,
+  });
+  assert.equal(await page.locator("#dialog").isVisible(), false);
+  catalog();
+
+  const more = entry.getByRole("button", { name: /^Actions for / });
+  await swipe(45);
+  await row.tap();
+  catalog();
+  assert.equal(await entry.locator(".row-swipe-actions").count(), 0);
+  await more.tap();
+  await item(page, "Pin").waitFor();
+  await item(page, "Copy ID").tap();
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    target,
+  );
+  const height = (await entry.boundingBox()).height;
+  assert.equal(Math.round(height), Math.round(before.height));
+  assert.ok(height < 70, `Mobile row height was ${height}px`);
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+
+  await page.locator("#catalog").evaluate((node) => {
+    node.scrollTop = 0;
+  });
+  await touchPath(cdp, row, [[10, -150]]);
+  await page.waitForFunction(
+    () => document.querySelector("#catalog").scrollTop > 0,
+  );
+  catalog();
+  await row.tap();
+  await page.waitForFunction(
+    (id) => new URL(location.href).searchParams.get("thread") === id,
+    target,
+  );
+  await page.locator("#back").tap();
+  const toArchive = session(page, ids[3]);
+  await touchPath(cdp, toArchive, [[-width * 0.73, 0]], { armed: "archive" });
+  await dialogButton(page, "Archive").tap();
+  await toArchive.waitFor({ state: "detached" });
+  await row.waitFor();
+  catalog();
+}
+
+async function verify(
+  browser,
+  { ids, url, phone, setup, width = phone ? 390 : 1280 },
+) {
+  const context = await browser.newContext({
+    viewport: { width, height: phone ? 664 : 800 },
+    isMobile: phone,
+    hasTouch: phone,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const page = await context.newPage();
+    let observer;
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    if (setup) await setup(page);
+    await page.goto(url);
+    await session(page, ids[2]).waitFor();
+    if (!phone) {
+      observer = await context.newPage();
+      if (setup) await setup(observer);
+      await observer.goto(url);
+      await session(observer, ids[1]).waitFor();
+    }
+    if (phone) await mobile(page, ids);
+    else await desktop(page, ids, observer);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+if (require.main === module) {
+  (async () => {
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    });
+    const ids = Array.from(
+      { length: 18 },
+      (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    );
+    try {
+      for (const width of [1280, 390, 320])
+        await verify(browser, {
+          ids,
+          phone: width < 600,
+          width,
+          url: origin + "/#token=test",
+          setup: fixture(ids),
+        });
+    } finally {
+      await browser.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { verify };
