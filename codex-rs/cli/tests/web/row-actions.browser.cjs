@@ -7,7 +7,7 @@ const { chromium } = require("playwright");
 const assets = path.resolve(__dirname, "../../src/agents_web");
 const origin = "http://127.0.0.1:3001";
 
-function fixture(ids) {
+function fixture(ids, tmuxRequest) {
   const threads = ids.map((id, i) => ({
     id,
     name: `Fixture ${i}`,
@@ -50,6 +50,13 @@ function fixture(ids) {
       peer.onMessage((message) => {
         const { id, method, params } = JSON.parse(message);
         if (id == null) return;
+        if (method.startsWith("web/tmux/")) {
+          const reply = (response) =>
+            peer.send(JSON.stringify({ id, ...response }));
+          if (tmuxRequest) tmuxRequest(method, params, reply);
+          else reply({ result: { sessions: [] } });
+          return;
+        }
         const thread = threads.find((row) => row.id === params?.threadId);
         let result = { data: [], nextCursor: null };
         if (
@@ -390,6 +397,126 @@ async function wideTouch(page, ids) {
   );
 }
 
+async function tmuxMenu(browser, ids) {
+  const context = await browser.newContext({
+    viewport: { width: 1024, height: 700 },
+  });
+  try {
+    const page = await context.newPage();
+    const lists = [];
+    const opens = [];
+    await fixture(ids, (method, params, reply) => {
+      if (method === "web/tmux/list") lists.push(reply);
+      else if (method === "web/tmux/open") opens.push({ params, reply });
+      else throw new Error(`Unexpected method ${method}`);
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const [active, target, other] = ids;
+    const row = session(page, target);
+    await session(page, active).click();
+    await page.locator("#message:enabled").waitFor();
+    const menu = page.getByRole("menu");
+    let count = 0;
+    async function nextList() {
+      await assertEventually(() => lists.length === count + 1);
+      return lists[count++];
+    }
+    const a = { id: "$2", name: "abc" },
+      b = { id: "$9", name: "other" };
+    await row.press("Shift+F10");
+    const stale = await nextList();
+    await page.keyboard.press("Escape");
+    await session(page, other).click({ button: "right" });
+    const current = await nextList();
+    current({ result: { sessions: [b] } });
+    await item(page, "Open in tmux other").waitFor();
+    stale({ result: { sessions: [a] } });
+    await item(page, "Open in tmux abc").waitFor({ state: "detached" });
+    await page.keyboard.press("Escape");
+    await row.press("Shift+F10");
+    (await nextList())({
+      error: { code: -32000, message: "test listing failure" },
+    });
+    await menu
+      .getByText("Tmux sessions unavailable", { exact: true })
+      .waitFor();
+    assert.equal(
+      await menu.getByRole("menuitem", { name: /Open in tmux/ }).count(),
+      0,
+    );
+    await item(page, "Rename").waitFor();
+    await page.keyboard.press("Escape");
+    await row.press("Shift+F10");
+    (await nextList())({ result: { sessions: [] } });
+    await menu.getByText("No tmux sessions", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await row.press("Shift+F10");
+    (await nextList())({ result: { sessions: [a, b] } });
+    const group = menu.getByRole("group", { name: "Open in tmux" });
+    const open = group.getByRole("menuitem", {
+      name: "Open in tmux abc",
+      exact: true,
+    });
+    await open.waitFor();
+    assert.equal(await group.getByRole("menuitem").count(), 2);
+    await open.evaluate((node) => {
+      node.click();
+      node.click();
+    });
+    await assertEventually(() => opens.length > 0);
+    assert.deepEqual(
+      opens.map(({ params }) => params),
+      [{ threadId: target, sessionId: "$2" }],
+    );
+    opens[0].reply({ result: { reused: true, windowId: "@3", paneId: "%3" } });
+    await menu.waitFor({ state: "hidden" });
+    assert.equal(new URL(page.url()).searchParams.get("thread"), active);
+  } finally {
+    await context.close();
+  }
+}
+
+async function assertEventually(check) {
+  for (let i = 0; i < 100 && !check(); i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert(check());
+}
+
+async function noTmuxMenu(browser, ids, width, touch) {
+  const context = await browser.newContext({
+    viewport: { width, height: 720 },
+    hasTouch: touch,
+    isMobile: touch,
+  });
+  try {
+    const page = await context.newPage();
+    const requests = [];
+    await fixture(ids, (method, _params, reply) => {
+      requests.push(method);
+      reply({
+        result: { sessions: [{ id: "$0", name: "should not appear" }] },
+      });
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const row = session(page, ids[0]);
+    await row.waitFor();
+    if (touch) {
+      const trigger = entryFor(row).getByRole("button", {
+        name: /^Actions for /,
+      });
+      await trigger.tap();
+    } else await row.click({ button: "right" });
+    await item(page, "Rename").waitFor();
+    assert.deepEqual(requests, []);
+    assert.equal(
+      await page.getByRole("menuitem", { name: /Open in tmux/ }).count(),
+      0,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function verify(
   browser,
   { ids, url, phone, setup, width = phone ? 390 : 1280 },
@@ -433,6 +560,13 @@ if (require.main === module) {
       (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
     );
     try {
+      await tmuxMenu(browser, ids);
+      for (const [width, touch] of [
+        [390, false],
+        [390, true],
+        [1000, true],
+      ])
+        await noTmuxMenu(browser, ids, width, touch);
       for (const width of [1280, 390, 320, 1000])
         await verify(browser, {
           ids,
