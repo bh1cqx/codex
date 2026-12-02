@@ -227,15 +227,51 @@
             <svg class="icon"><use href="#arrow-down" /></svg>Latest
           </button>
           <form id="composer" class="composer reading-width">
+            <div id="composer-picker" class="composer-picker" hidden>
+              <div class="composer-picker-heading">
+                <strong id="picker-title"></strong
+                ><span id="picker-hint" class="picker-hint"></span>
+              </div>
+              <div
+                id="composer-options"
+                role="listbox"
+                aria-labelledby="picker-title"
+              ></div>
+              <p id="picker-empty" role="status" hidden></p>
+            </div>
             <label class="sr-only" for="message">Message Codex</label>
             <textarea
               id="message"
               rows="2"
               autocomplete="off"
+              aria-autocomplete="list"
+              aria-controls="composer-options"
               placeholder="Message Codex…"
               disabled
             ></textarea>
             <div class="composer-tools">
+              <button
+                id="command-trigger"
+                class="composer-trigger"
+                type="button"
+                title="Commands (/)"
+                aria-label="Choose a command"
+                aria-haspopup="listbox"
+                aria-controls="composer-options"
+              >
+                /
+              </button>
+              <button
+                id="skill-trigger"
+                class="composer-trigger"
+                type="button"
+                title="Skills ($)"
+                aria-label="Mention a skill"
+                aria-haspopup="listbox"
+                aria-controls="composer-options"
+              >
+                $
+              </button>
               <span id="composer-status" role="status"></span
               ><button
                 id="parent-session"

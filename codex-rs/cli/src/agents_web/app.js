@@ -1024,6 +1024,442 @@ function readDraft(id) {
     return "";
   }
 }
+const commands = [
+  ["model", "Choose a model and reasoning effort"],
+  ["skills", "Mention an enabled skill from this workspace"],
+  ["new", "Start a session in this working directory"],
+  ["resume", "Open a saved session by name or ID"],
+  ["rename", "Rename this session"],
+  ["archive", "Archive this session"],
+  ["compact", "Summarize this conversation to free context"],
+  ["agents", "Return to the session list"],
+  ["copy", "Copy the latest visible reply"],
+  ["status", "Show session settings and token usage"],
+  ["pwd", "Show the working directory"],
+];
+const messageBox = $("message");
+let pickerKey = "",
+  dismissedPicker = "",
+  manualCommands = false;
+let pickerOptions = [],
+  pickerIndex = 0,
+  pickerContext = null;
+
+function completionAtCaret() {
+  if (
+    !state?.thread ||
+    state.loadingThread ||
+    state.connection !== "connected" ||
+    state.thread.canAcceptDirectInput === false
+  )
+    return null;
+  const start = messageBox.selectionStart,
+    end = messageBox.selectionEnd;
+  if (manualCommands)
+    return { kind: "command", query: "", start, end, manual: true };
+  if (document.activeElement !== messageBox || start !== end) return null;
+  const left = messageBox.value.slice(0, start),
+    right = messageBox.value.slice(end);
+  const slash = /^\/([\w-]*)$/.exec(left);
+  if (slash)
+    return {
+      kind: "command",
+      query: slash[1],
+      start: 0,
+      end: end + right.match(/^[\w-]*/)[0].length,
+    };
+  const skill = /\$([\w:-]*)$/.exec(left);
+  if (skill)
+    return {
+      kind: "skill",
+      query: skill[1],
+      start: start - skill[0].length,
+      end: end + right.match(/^[\w:-]*/)[0].length,
+    };
+  return null;
+}
+function hidePicker() {
+  $("composer-picker").hidden = true;
+  pickerOptions = [];
+  messageBox.removeAttribute("aria-activedescendant");
+  $("command-trigger").setAttribute("aria-expanded", "false");
+  $("skill-trigger").setAttribute("aria-expanded", "false");
+}
+function dismissPicker() {
+  dismissedPicker = pickerKey;
+  manualCommands = false;
+  hidePicker();
+}
+function markOption(index, scroll) {
+  const list = $("composer-options");
+  list.children[pickerIndex]?.setAttribute("aria-selected", "false");
+  pickerIndex = index;
+  const active = list.children[index];
+  if (!active) {
+    messageBox.removeAttribute("aria-activedescendant");
+    return;
+  }
+  active.setAttribute("aria-selected", "true");
+  messageBox.setAttribute("aria-activedescendant", active.id);
+  if (scroll) active.scrollIntoView({ block: "nearest" });
+}
+function showOptions(options, empty) {
+  pickerOptions = options;
+  const list = $("composer-options");
+  list.replaceChildren(
+    ...options.map((option, i) => {
+      const row = el("div");
+      row.id = `composer-choice-${i}`;
+      row.dataset.index = i;
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", "false");
+      row.append(
+        el("strong", "", option.label),
+        el("small", "", option.detail),
+      );
+      return row;
+    }),
+  );
+  $("picker-empty").textContent = empty;
+  $("picker-empty").hidden = options.length > 0;
+  markOption(0, false);
+}
+function updatePicker() {
+  const context = completionAtCaret();
+  const key = context
+    ? JSON.stringify([
+        selected,
+        state.thread.cwd,
+        state.skillsRevision,
+        context,
+      ])
+    : "";
+  if (key === pickerKey) return;
+  pickerKey = key;
+  pickerContext = context;
+  if (!context || key === dismissedPicker) {
+    hidePicker();
+    return;
+  }
+  dismissedPicker = "";
+  const skills = context.kind === "skill";
+  $("composer-picker").hidden = false;
+  $("command-trigger").setAttribute("aria-expanded", String(!skills));
+  $("skill-trigger").setAttribute("aria-expanded", String(skills));
+  $("picker-title").textContent = skills ? "Workspace skills" : "Commands";
+  $("picker-hint").textContent = skills
+    ? "↑↓ choose · Enter to insert"
+    : "↑↓ choose · Tab to complete";
+  const query = context.query.toLowerCase();
+  function matching(options) {
+    return options
+      .filter(
+        (option) =>
+          option.name.toLowerCase().includes(query) ||
+          option.detail.toLowerCase().includes(query),
+      )
+      .sort(
+        (a, b) =>
+          Number(b.name.toLowerCase().startsWith(query)) -
+          Number(a.name.toLowerCase().startsWith(query)),
+      );
+  }
+  if (!skills) {
+    const options = commands
+      .filter(
+        ([name]) =>
+          !state.activeTurnId || !["compact", "new"].includes(name),
+      )
+      .map(([name, detail]) => ({ name, label: `/${name}`, detail }));
+    showOptions(matching(options), "No matching commands");
+    return;
+  }
+  showOptions([], "Loading skills…");
+  client
+    .listSkills()
+    .then((catalog) => {
+      if (pickerKey !== key || $("composer-picker").hidden) return;
+      const counts = new Map();
+      for (const skill of catalog)
+        counts.set(skill.name, (counts.get(skill.name) ?? 0) + 1);
+      showOptions(
+        matching(
+          catalog.map((skill) => {
+            const duplicate = counts.get(skill.name) > 1;
+            const detail =
+              skill.interface?.shortDescription ||
+              skill.shortDescription ||
+              skill.description ||
+              "";
+            return {
+              name: skill.name,
+              label: `$${skill.name}`,
+              detail: duplicate ? `${detail} · ${skill.path}` : detail,
+              insert: duplicate
+                ? `[$${skill.name}](skill://${skill.path})`
+                : `$${skill.name}`,
+            };
+          }),
+        ),
+        "No matching skills",
+      );
+    })
+    .catch((error) => {
+      if (pickerKey === key) showOptions([], error.message);
+    });
+}
+function replaceRange(text, start, end) {
+  messageBox.setRangeText(text, start, end, "end");
+  messageBox.focus({ preventScroll: true });
+  messageBox.dispatchEvent(new Event("input"));
+}
+function beginSkill(replaceCommand = false) {
+  manualCommands = false;
+  dismissedPicker = "";
+  pickerKey = "";
+  const start = replaceCommand ? 0 : messageBox.selectionStart;
+  const end = replaceCommand
+    ? messageBox.value.length
+    : messageBox.selectionEnd;
+  const pad = start && !/\s/.test(messageBox.value[start - 1]) ? " " : "";
+  replaceRange(pad + "$", start, end);
+}
+function chooseOption(completeOnly) {
+  const option = pickerOptions[pickerIndex],
+    context = pickerContext;
+  if (!option || !context) return;
+  dismissPicker();
+  if (context.kind === "skill" || (completeOnly && !context.manual)) {
+    const insert = option.insert || option.label;
+    const tail = messageBox.value.slice(context.end);
+    replaceRange(
+      insert + (!tail || !/^\s|^[,.;!?)]/.test(tail) ? " " : ""),
+      context.start,
+      context.end,
+    );
+  } else if (context.manual) {
+    runCommand(option.name, "", true).catch(showError);
+  } else {
+    replaceRange(option.label, context.start, context.end);
+    $("composer").requestSubmit($("send"));
+  }
+}
+$("composer-options").onmousedown = (event) => event.preventDefault();
+$("composer-options").onclick = (event) => {
+  const option = event.target.closest('[role="option"]');
+  if (!option) return;
+  markOption(Number(option.dataset.index), false);
+  chooseOption(false);
+};
+$("command-trigger").onclick = () => {
+  if (!$("composer-picker").hidden && pickerContext?.kind === "command") {
+    dismissPicker();
+    return;
+  }
+  messageBox.focus({ preventScroll: true });
+  manualCommands = true;
+  pickerKey = dismissedPicker = "";
+  updatePicker();
+};
+$("skill-trigger").onclick = () => beginSkill();
+messageBox.addEventListener("click", updatePicker);
+messageBox.addEventListener("select", updatePicker);
+messageBox.addEventListener("keyup", (event) => {
+  if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
+    updatePicker();
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!event.target.closest("#composer")) dismissPicker();
+});
+$("composer").addEventListener("focusout", (event) => {
+  if (event.relatedTarget && !$("composer").contains(event.relatedTarget))
+    dismissPicker();
+});
+
+function showFacts(title, facts) {
+  const body = el("dl", "command-facts");
+  for (const [label, value] of facts)
+    if (value != null && value !== "")
+      body.append(
+        el("dt", "", label),
+        el("dd", "", typeof value === "object" ? JSON.stringify(value) : value),
+      );
+  const close = button("Close", "secondary", () => $("dialog").close());
+  $("dialog-form").onsubmit = (event) => {
+    event.preventDefault();
+    $("dialog").close();
+  };
+  dialog(title, body, [close]);
+}
+async function modelCommand(args) {
+  const thread = state.thread;
+  const models = await client.listModels();
+  if (state.selectedId !== thread.id)
+    throw new Error("The selected session changed.");
+  if (!models.length) throw new Error("The daemon did not return any models.");
+  const current =
+    models.find((model) => model.model === thread.model) ||
+    models.find((model) => model.isDefault) ||
+    models[0];
+  if (args) {
+    const match = /^(?:(?!-)(\S+))?(?:\s*--reasoning(?:=|\s+)(\S+))?$/.exec(
+      args,
+    );
+    if (!match)
+      throw new Error("Use /model MODEL or /model MODEL --reasoning LEVEL.");
+    const chosen = match[1]
+      ? models.find(
+          (model) => model.model === match[1] || model.id === match[1],
+        )
+      : current;
+    if (!chosen)
+      throw new Error("Unknown model. Use /model to view available models.");
+    if (
+      match[2] &&
+      !chosen.supportedReasoningEfforts.some(
+        (option) => option.reasoningEffort === match[2],
+      )
+    )
+      throw new Error("That reasoning effort is unavailable for this model.");
+    await client.setModel(
+      chosen.model,
+      match[2] ||
+        (chosen.model === thread.model
+          ? undefined
+          : chosen.defaultReasoningEffort),
+    );
+    return;
+  }
+  const body = el("div", "model-choices"),
+    model = el("select", "answer-field"),
+    effort = el("select", "answer-field");
+  const first = el("label", "", "Model"),
+    second = el("label", "", "Reasoning effort");
+  first.append(model);
+  second.append(effort);
+  body.append(first, second);
+  for (const m of models)
+    model.append(new Option(m.displayName || m.model, m.model));
+  model.value = current.model;
+  function efforts() {
+    const target = models.find((m) => m.model === model.value);
+    effort.replaceChildren(
+      ...target.supportedReasoningEfforts.map(
+        (o) => new Option(o.reasoningEffort, o.reasoningEffort),
+      ),
+    );
+    effort.value =
+      target.model === thread.model &&
+      [...effort.options].some((o) => o.value === thread.reasoningEffort)
+        ? thread.reasoningEffort
+        : target.defaultReasoningEffort;
+    second.hidden = !effort.options.length;
+  }
+  efforts();
+  model.onchange = efforts;
+  const save = el("button", "primary", "Use model");
+  save.type = "submit";
+  $("dialog-form").onsubmit = (event) => {
+    event.preventDefault();
+    busy(save, async () => {
+      if (state.selectedId !== thread.id)
+        throw new Error("The selected session changed.");
+      await client.setModel(model.value, effort.value || undefined);
+      $("dialog").close();
+    });
+  };
+  dialog("Model and reasoning", body, [
+    button("Cancel", "secondary", () => $("dialog").close()),
+    save,
+  ]);
+  model.focus();
+}
+async function runCommand(name, args, manual = false) {
+  if (!commands.some(([cmd]) => cmd === name))
+    throw new Error(
+      `Unknown web command /${name}. Type / to see available commands.`,
+    );
+  if (args && !["new", "model", "rename", "resume"].includes(name))
+    throw new Error(`/${name} does not take arguments.`);
+  const thread = state.thread;
+  if (!thread) throw new Error("Open a session to use commands.");
+  if (state.activeTurnId && ["compact", "new"].includes(name))
+    throw new Error(
+      `Wait for the current turn to finish before using /${name}.`,
+    );
+  switch (name) {
+    case "new": {
+      const id = await client.createSession(thread.cwd);
+      updateUrl(id);
+      if (args) await client.renameSession(args);
+      return;
+    }
+    case "resume": {
+      const matches = state.threads.filter(
+        (row) => row.id === args || row.name === args,
+      );
+      if (
+        args &&
+        (matches.length === 1 || /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(args))
+      )
+        return openThread(matches[0]?.id || args);
+      $("switch-session").click();
+      if (args) {
+        $("navigator-search").value = args;
+        $("navigator-search").dispatchEvent(new Event("input"));
+      }
+      return;
+    }
+    case "rename":
+      return args ? client.renameSession(args) : editDialog("rename");
+    case "archive":
+      return editDialog("archive");
+    case "agents":
+      return openThread(null);
+    case "skills":
+      return beginSkill(!manual);
+    case "model":
+      return modelCommand(args);
+    case "compact":
+      return client.compact();
+    case "pwd":
+      return showFacts("Working directory", [["Directory", thread.cwd]]);
+    case "status":
+      return showFacts("Session status", [
+        ["Session", threadTitle(thread)],
+        ["Thread ID", thread.id],
+        ["Directory", thread.cwd],
+        ["State", status(thread)[1]],
+        ["Model", thread.model],
+        ["Provider", thread.modelProvider],
+        ["Reasoning", thread.reasoningEffort],
+        ["Approval", thread.approvalPolicy],
+        ["Sandbox", thread.sandbox?.type],
+        [
+          "Total tokens",
+          state.tokenUsage?.total?.totalTokens?.toLocaleString(),
+        ],
+        [
+          "Context window",
+          state.tokenUsage?.modelContextWindow?.toLocaleString(),
+        ],
+      ]);
+    case "copy": {
+      const reply = state.turns
+        .toReversed()
+        .flatMap((turn) => turn.items.toReversed())
+        .find((item) => item.type === "agentMessage" && item.text)?.text;
+      if (!reply) throw new Error("There is no reply to copy.");
+      try {
+        await navigator.clipboard.writeText(reply);
+      } catch {
+        showFacts("Copy reply", [["Reply", reply]]);
+      }
+      return;
+    }
+  }
+}
+
 function composerState() {
   const readOnly = state.thread?.canAcceptDirectInput === false;
   const online = state.connection === "connected";
@@ -1032,6 +1468,8 @@ function composerState() {
   $("parent-session").hidden = !(readOnly && state.thread?.parentThreadId);
   $("send").disabled =
     !writable || !$("message").value.trim() || sending.has(state.selectedId);
+  $("command-trigger").disabled = $("skill-trigger").disabled = !writable;
+  updatePicker();
   $("send").querySelector("span").textContent = state.activeTurnId
     ? "Steer"
     : "Send";
@@ -1051,10 +1489,47 @@ function composerState() {
             : "";
 }
 $("message").oninput = () => {
+  manualCommands = false;
+  dismissedPicker = "";
   writeDraft(selected, $("message").value);
   if (state) composerState();
 };
 $("message").onkeydown = (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (!$("composer-picker").hidden) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      dismissPicker();
+      return;
+    }
+    if (
+      pickerOptions.length &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        markOption(
+          (pickerIndex +
+            pickerOptions.length +
+            (event.key === "ArrowUp" ? -1 : 1)) %
+            pickerOptions.length,
+          true,
+        );
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        event.stopPropagation();
+        chooseOption(event.key === "Tab");
+        return;
+      }
+    }
+  }
   if (
     event.key === "Enter" &&
     !event.isComposing &&
@@ -1063,7 +1538,7 @@ $("message").onkeydown = (event) => {
     (event.ctrlKey || event.metaKey || finePointer.matches)
   ) {
     event.preventDefault();
-    if (!$("send").disabled) $("composer").requestSubmit();
+    if (!$("send").disabled) $("composer").requestSubmit($("send"));
   }
 };
 $("composer").onsubmit = async (event) => {
@@ -1074,7 +1549,13 @@ $("composer").onsubmit = async (event) => {
   sending.add(id);
   composerState();
   try {
-    await client.send(text);
+    const command = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(
+      text.trimEnd(),
+    );
+    if (command) {
+      dismissPicker();
+      await runCommand(command[1].toLowerCase(), (command[2] || "").trim());
+    } else await client.send(text);
     if (readDraft(id) === text) {
       writeDraft(id, "");
       if (state.selectedId === id && $("message").value === text)
