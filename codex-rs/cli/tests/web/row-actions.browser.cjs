@@ -7,7 +7,7 @@ const { chromium } = require("playwright");
 const assets = path.resolve(__dirname, "../../src/agents_web");
 const origin = "http://127.0.0.1:3001";
 
-function fixture(ids, tmuxRequest) {
+function fixture(ids, onRequest) {
   const threads = ids.map((id, i) => ({
     id,
     name: `Fixture ${i}`,
@@ -50,15 +50,17 @@ function fixture(ids, tmuxRequest) {
       peer.onMessage((message) => {
         const { id, method, params } = JSON.parse(message);
         if (id == null) return;
+        if (onRequest?.({ peer, id, method, params })) return;
         if (method.startsWith("web/tmux/")) {
           const reply = (response) =>
             peer.send(JSON.stringify({ id, ...response }));
-          if (tmuxRequest) tmuxRequest(method, params, reply);
-          else reply({ result: { sessions: [] } });
+          reply({ result: { sessions: [] } });
           return;
         }
         const thread = threads.find((row) => row.id === params?.threadId);
         let result = { data: [], nextCursor: null };
+        if (method === "web/preferences/get")
+          result = { colorScheme: "system", palette: "bright" };
         if (
           method === "thread/list" &&
           !params.archived &&
@@ -405,10 +407,14 @@ async function tmuxMenu(browser, ids) {
     const page = await context.newPage();
     const lists = [];
     const opens = [];
-    await fixture(ids, (method, params, reply) => {
+    await fixture(ids, ({ peer, id, method, params }) => {
+      if (!method.startsWith("web/tmux/")) return false;
+      const reply = (response) =>
+        peer.send(JSON.stringify({ id, ...response }));
       if (method === "web/tmux/list") lists.push(reply);
       else if (method === "web/tmux/open") opens.push({ params, reply });
       else throw new Error(`Unexpected method ${method}`);
+      return true;
     })(page);
     await page.goto(origin + "/#token=test");
     const [active, target, other] = ids;
@@ -501,11 +507,15 @@ async function noTmuxMenu(browser, ids, width, touch) {
   try {
     const page = await context.newPage();
     const requests = [];
-    await fixture(ids, (method, _params, reply) => {
+    await fixture(ids, ({ peer, id, method }) => {
+      if (!method.startsWith("web/tmux/")) return false;
+      const reply = (response) =>
+        peer.send(JSON.stringify({ id, ...response }));
       requests.push(method);
       reply({
         result: { sessions: [{ id: "$0", name: "should not appear" }] },
       });
+      return true;
     })(page);
     await page.goto(origin + "/#token=test");
     const row = session(page, ids[0]);
@@ -594,4 +604,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { verify };
+module.exports = { fixture, origin, verify };

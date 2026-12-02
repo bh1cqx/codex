@@ -131,6 +131,8 @@ function mockDaemon() {
       }
       const thread = threads.find((t) => t.id === params?.threadId);
       let result = {};
+      if (method === "web/preferences/get")
+        result = { colorScheme: "system", palette: "bright" };
       if (method === "model/list") result = { data: [], nextCursor: null };
       if (method === "thread/list")
         result = {
