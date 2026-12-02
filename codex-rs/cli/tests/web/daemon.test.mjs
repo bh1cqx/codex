@@ -2291,10 +2291,14 @@ test("focused side links resolve the correct parent before native resume and nev
   assert.equal(client.state.thread, null);
   assert.equal(client.state.mainThread.id, sideParent);
   assert.deepEqual(
+    peer.messages.find((q) => q.method === "thread/resume").params,
+    { threadId: sideParent, excludeTurns: true },
+  );
+  assert.deepEqual(
     peer.messages
       .filter((q) => q.method === "thread/resume")
       .map((q) => q.params.threadId),
-    [sideChild],
+    [sideParent, sideChild],
   );
   assert.equal(
     peer.messages.filter((q) => q.method === "thread/turns/list").length,
@@ -2335,7 +2339,7 @@ test("a side restored after reconnect revalidates the same parent and retains na
     next
       .filter((q) => q.method === "thread/resume")
       .map((q) => q.params.threadId),
-    [sideChild],
+    [sideParent, sideChild],
   );
   peers[1].notify("thread/archived", { threadId: sideParent });
   assert.equal(client.state.thread, null);
