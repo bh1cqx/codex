@@ -560,14 +560,14 @@ async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_serv
     let mut one = tab(addr).await?;
     let mut two = tab(addr).await?;
     let get = r#"{"id":1,"method":"web/preferences/get","params":{}}"#;
-    let saved = json!({"colorScheme":"system","palette":"classic","activityGroups":"collapsed"});
+    let saved = json!({"colorScheme":"system","palette":"classic","activityGroups":"collapsed","sessionListWidth":400});
     two.send(DaemonMessage::text(get)).await?;
     assert_eq!(
         next(&mut two).await?["result"],
         json!({"colorScheme":"system","palette":"bright","activityGroups":"auto"})
     );
     one.send(DaemonMessage::text(
-        r#"{"id":2,"method":"web/preferences/update","params":{"palette":"classic","activityGroups":"collapsed"}}"#,
+        r#"{"id":2,"method":"web/preferences/update","params":{"palette":"classic","activityGroups":"collapsed","sessionListWidth":400}}"#,
     ))
     .await?;
     assert_eq!(next(&mut one).await?, json!({"id":2,"result":saved}));
@@ -582,6 +582,17 @@ async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_serv
     let mut another = tab(start_web(&path).await?).await?;
     another.send(DaemonMessage::text(get)).await?;
     assert_eq!(next(&mut another).await?["result"], saved);
+    let auto = json!({"colorScheme":"system","palette":"classic","activityGroups":"collapsed"});
+    two.send(DaemonMessage::text(
+        r#"{"id":4,"method":"web/preferences/update","params":{"sessionListWidth":null}}"#,
+    ))
+    .await?;
+    assert_eq!(next(&mut two).await?, json!({"id":4,"result":auto}));
+    let changed = json!({"method":"web/preferences/changed","params":auto});
+    assert_eq!(next(&mut two).await?, changed);
+    assert_eq!(next(&mut one).await?, changed);
+    another.send(DaemonMessage::text(get)).await?;
+    assert_eq!(next(&mut another).await?["result"], auto);
     fake.abort();
     Ok(())
 }
