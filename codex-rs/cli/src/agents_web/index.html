@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-color-scheme="system" data-palette="bright">
+<html lang="en" data-color-scheme="system" data-palette="github">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -538,7 +538,21 @@
     </dialog>
     <template id="appearance-options">
       <div class="appearance">
-        <p>These preferences apply to all browsers connected to this host.</p>
+        <p>
+          Preview colors in this window. Save to apply your preferences to every
+          browser on this host.
+        </p>
+        <fieldset disabled>
+          <legend><label for="web-theme">Theme</label></legend>
+          <select id="web-theme" name="palette">
+            <option value="github">GitHub</option>
+            <option value="github-dimmed">GitHub Dimmed</option>
+            <option value="github-contrast">GitHub High Contrast</option>
+            <option value="catppuccin">Catppuccin</option>
+            <option value="bright">Bright</option>
+            <option value="classic">Classic</option>
+          </select>
+        </fieldset>
         <fieldset disabled>
           <legend>Color scheme</legend>
           <div class="appearance-options">
@@ -558,21 +572,6 @@
             >
             <label
               ><input type="radio" name="colorScheme" value="dark" />Dark</label
-            >
-          </div>
-        </fieldset>
-        <fieldset disabled>
-          <legend>Palette</legend>
-          <div class="appearance-options">
-            <label
-              ><input type="radio" name="palette" value="bright" />Bright</label
-            >
-            <label
-              ><input
-                type="radio"
-                name="palette"
-                value="classic"
-              />Classic</label
             >
           </div>
         </fieldset>
