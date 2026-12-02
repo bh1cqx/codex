@@ -1,0 +1,455 @@
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const { mockPreferences, save } = require("./preferences.browser.cjs");
+
+const id = "00000000-0000-4000-8000-000000000001";
+const path = "docs/notes.md";
+const patch = "@@ -1 +1 @@\n-old line\n+new line\n";
+const external = "https://example.org/guide?q=one#section";
+const local = `${path}#L2`;
+const paragraph = `Begin **Moss green** meets *silver* \`count\` [Guide](${external}) and [Notes](${local}).`;
+const turn = {
+  id: "turn",
+  status: "completed",
+  items: [
+    {
+      id: "prompt",
+      type: "userMessage",
+      content: [{ type: "text", text: "Plain **prompt**." }],
+    },
+    {
+      id: "answer",
+      type: "agentMessage",
+      text: `## Result heading\n\n${paragraph}\n\nCross **row end**.`,
+    },
+    { id: "next", type: "agentMessage", text: "Next *row begins*." },
+    {
+      id: "command",
+      type: "commandExecution",
+      command: "node sample.js",
+      aggregatedOutput: "line 1\n``` embedded\nline 3",
+      status: "completed",
+      exitCode: 0,
+    },
+    {
+      id: "change",
+      type: "fileChange",
+      changes: [{ path, kind: { type: "update" }, diff: patch }],
+    },
+  ],
+};
+function sample() {
+  const store = mockPreferences();
+  const sockets = new Set();
+  return {
+    setup: fixture([id], ({ peer, id: request, method, params }) => {
+      if (!sockets.has(peer)) {
+        sockets.add(peer);
+        peer.onClose(() => sockets.delete(peer));
+      }
+      if (store.handle({ peer, id: request, method, params })) return true;
+      if (method !== "thread/resume") return false;
+      peer.send(
+        JSON.stringify({
+          id: request,
+          result: {
+            thread: {
+              id,
+              name: "Clipboard sample",
+              cwd: "/workspace",
+              status: { type: "idle" },
+              canAcceptDirectInput: true,
+            },
+            initialTurnsPage: { data: [turn], nextCursor: null },
+          },
+        }),
+      );
+      return true;
+    }),
+    store,
+    notify(method, params, request) {
+      const event = JSON.stringify({
+        method,
+        params: { threadId: id, ...params },
+        id: request,
+      });
+      for (const peer of sockets) peer.send(event);
+    },
+  };
+}
+const selected = (p) => p.evaluate(() => getSelection().toString());
+const menu = (p) => p.locator("#selection-menu");
+const rawItem = (p) =>
+  menu(p).getByRole("menuitem", { name: "Copy raw text", exact: true });
+const markdownItem = (p) =>
+  menu(p).getByRole("menuitem", { name: "Copy Markdown", exact: true });
+async function expectClipboard(p, text) {
+  await p.waitForFunction(
+    async (text) => (await navigator.clipboard.readText()) === text,
+    text,
+  );
+}
+async function selectText(locator, from = 0, to = null) {
+  await locator.scrollIntoViewIfNeeded();
+  await locator.evaluate(
+    (el, { from, to }) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT),
+        nodes = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+      function point(i) {
+        for (const n of nodes) {
+          if (i <= n.length) return [n, i];
+          i -= n.length;
+        }
+        throw Error("Offset outside text");
+      }
+      const range = new Range();
+      range.setStart(...point(from));
+      range.setEnd(...point(to ?? el.textContent.length));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    },
+    { from, to },
+  );
+}
+async function copyMenu(p, format, point) {
+  point ??= await p.evaluate(() => {
+    const rect = [...getSelection().getRangeAt(0).getClientRects()].find(
+      (r) => r.width > 2 && r.height > 0,
+    );
+    return {
+      x: rect.x + Math.min(3, rect.width / 2),
+      y: rect.y + rect.height / 2,
+    };
+  });
+  await p.mouse.click(point.x, point.y, { button: "right" });
+  await rawItem(p).waitFor();
+  await markdownItem(p).waitFor();
+  await (format === "raw" ? rawItem(p) : markdownItem(p)).click();
+  await menu(p).waitFor({ state: "hidden" });
+}
+async function rightClickWord(locator) {
+  await locator.scrollIntoViewIfNeeded();
+  const xy = await locator.evaluate((n) => {
+    const r = new Range();
+    r.setStart(n.firstChild, 1);
+    r.setEnd(n.firstChild, 2);
+    const rect = r.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  });
+  await locator.page().mouse.click(xy.x, xy.y, { button: "right" });
+}
+async function drag(locator, from, to) {
+  await locator.scrollIntoViewIfNeeded();
+  const endpoints = await locator.evaluate(
+    (el, [from, to]) => {
+      const n = el.firstChild;
+      return [from, to].map((i, index) => {
+        const r = new Range();
+        r.setStart(n, index ? i - 1 : i);
+        r.setEnd(n, index ? i : i + 1);
+        const box = r.getBoundingClientRect();
+        return {
+          x: index ? box.right - 0.2 : box.left + 0.2,
+          y: box.top + box.height / 2,
+        };
+      });
+    },
+    [from, to],
+  );
+  const mouse = locator.page().mouse;
+  await mouse.move(endpoints[0].x, endpoints[0].y);
+  await mouse.down();
+  await mouse.move(endpoints[1].x, endpoints[1].y, { steps: 12 });
+  await mouse.up();
+}
+async function copyAcrossRows(p) {
+  await p.evaluate(() => {
+    const start = document.querySelector(
+      '[data-item-id="answer"] p:last-child strong',
+    ).firstChild;
+    const end = document.querySelector('[data-item-id="next"] p em').firstChild;
+    const r = new Range();
+    r.setStart(start, 0);
+    r.setEnd(end, end.length);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+}
+async function run(browser) {
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 840 },
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const p = await ctx.newPage(),
+      host = sample();
+    await host.setup(p);
+    await p.goto(`${origin}/?thread=${id}#token=test`);
+    await p.bringToFront();
+    const answer = p.locator('[data-item-id="answer"]'),
+      line = answer.locator("p").first(),
+      bold = line.locator("strong");
+    await bold.waitFor();
+    await p.evaluate(() => {
+      window.lastRightClick = null;
+      document.addEventListener("contextmenu", (e) => {
+        window.lastRightClick = e.defaultPrevented;
+      });
+      getSelection().removeAllRanges();
+    });
+    await rightClickWord(line.locator("em"));
+    assert(!(await menu(p).isVisible()));
+    assert.equal(await p.evaluate(() => window.lastRightClick), false);
+    await drag(bold, 1, 6);
+    assert.equal(await selected(p), "oss g");
+    await p.keyboard.press("Control+c");
+    await expectClipboard(p, "oss g");
+    await copyMenu(p, "markdown");
+    await expectClipboard(p, "**oss g**");
+    assert.deepEqual(host.store.updates, []);
+    await save(p, { copyFormat: "markdown" });
+    await selectText(line);
+    await p.keyboard.press("Control+c");
+    await expectClipboard(p, paragraph);
+    // Both Ctrl+C and Cmd+C reach the browser's cancelable copy event.
+    const transferred = await p.evaluate(() => {
+      const data = new DataTransfer();
+      const event = new ClipboardEvent("copy", {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement.dispatchEvent(event);
+      return {
+        handled: event.defaultPrevented,
+        text: data.getData("text/plain"),
+        markdown: data.getData("text/markdown"),
+      };
+    });
+    assert.deepEqual(transferred, {
+      handled: true,
+      text: paragraph,
+      markdown: paragraph,
+    });
+    const plain = await selected(p);
+    await copyMenu(p, "raw");
+    await expectClipboard(p, plain);
+    assert.deepEqual(host.store.updates, [{ copyFormat: "markdown" }]);
+    await selectText(line.locator("a").last(), 1, 4);
+    await copyMenu(p, "markdown");
+    await expectClipboard(p, `[ote](${local})`);
+    await selectText(answer.getByText("Result heading", { exact: true }));
+    await p.keyboard.press("Control+c");
+    await expectClipboard(p, "## Result heading");
+    await selectText(p.locator("#conversation-title"));
+    await copyMenu(p, "raw");
+    await expectClipboard(p, "Clipboard sample");
+
+    const last = answer.locator("p").last(),
+      next = p.locator('[data-item-id="next"] p');
+    await last.scrollIntoViewIfNeeded();
+    await copyAcrossRows(p);
+    const joined = await selected(p);
+    await copyMenu(p, "raw");
+    await expectClipboard(p, joined);
+    assert(joined.includes("row end") && joined.includes("row begins"));
+    await copyAcrossRows(p);
+    await p.keyboard.press("Control+c");
+    await expectClipboard(p, "**row end**.\n\nCodex\n\nNext *row begins*");
+    await selectText(next.locator("em"));
+    await p.keyboard.press("Shift+F10");
+    await markdownItem(p).waitFor();
+    await p.keyboard.press("Escape");
+    await menu(p).waitFor({ state: "hidden" });
+    assert.equal(await selected(p), "row begins");
+    await p.locator("#conversation-title").click({ button: "right" });
+    assert(!(await menu(p).isVisible()));
+    await selectText(bold, 1, 6);
+    await rightClickWord(line.locator("em"));
+    assert(!(await menu(p).isVisible()));
+    assert.equal(await p.evaluate(() => window.lastRightClick), false);
+    await selectText(next.locator("em"));
+    await p.keyboard.press("Shift+F10");
+    await markdownItem(p).waitFor();
+    await p.keyboard.press("End");
+    await p.keyboard.press("Enter");
+    await expectClipboard(p, "*row begins*");
+
+    const command = p.locator('details[data-item-id="command"]');
+    const group = command.locator(
+      'xpath=ancestor::details[contains(@class,"activity-group")]',
+    );
+    if ((await group.count()) && !(await group.evaluate((n) => n.open)))
+      await group.locator(":scope > summary").click();
+    await command.locator(":scope > summary").click();
+    const output = command.locator(".command-output");
+    await selectText(output);
+    await copyMenu(p, "markdown");
+    await expectClipboard(p, "````text\nline 1\n``` embedded\nline 3\n````");
+    await selectText(command.locator(".command"));
+    await p.keyboard.press("Control+c");
+    await expectClipboard(p, "```sh\nnode sample.js\n```");
+
+    const edit = p.locator("#message");
+    await edit.fill("Draft **literal** remains");
+    await edit.evaluate((n) => {
+      n.focus();
+      n.setSelectionRange(6, 17);
+    });
+    await p.keyboard.press("Control+c");
+    await expectClipboard(p, "**literal**");
+    await edit.press("Shift+F10");
+    await markdownItem(p).waitFor();
+    await markdownItem(p).click();
+    await expectClipboard(p, "**literal**");
+    assert.equal(await edit.inputValue(), "Draft **literal** remains");
+    host.notify(
+      "item/tool/requestUserInput",
+      {
+        turnId: "turn",
+        questions: [
+          {
+            id: "response",
+            header: "Note",
+            question: "Provide a sample",
+            options: [],
+          },
+        ],
+      },
+      77,
+    );
+    const field = p.getByRole("textbox", { name: "Provide a sample" });
+    await field.fill("Response `token`");
+    await field.evaluate((n) => n.setSelectionRange(9, 16));
+    await p.keyboard.press("Control+c");
+    await expectClipboard(p, "`token`");
+    host.notify("serverRequest/resolved", { requestId: 77 });
+    await field.waitFor({ state: "detached" });
+
+    await p.locator("#show-diff").click();
+    const diff = p.locator("#diff-changes pre.diff").first();
+    await diff.waitFor();
+    await selectText(diff.locator(".added"));
+    const rawDiff = await selected(p);
+    await copyMenu(p, "markdown");
+    await expectClipboard(p, "```diff\n" + rawDiff.trimEnd() + "\n```");
+    assert(await p.locator("#diff-panel").evaluate((n) => n.open));
+    const deep = new URL(p.url());
+    deep.searchParams.set("view", "diff");
+    deep.hash = "token=test";
+    const detached = await ctx.newPage();
+    await host.setup(detached);
+    await detached.goto(deep.href);
+    await detached.bringToFront();
+    const child = detached.locator("#diff-changes pre.diff .removed").first();
+    await child.waitFor();
+    await selectText(child);
+    const removed = await selected(detached);
+    await copyMenu(detached, "markdown");
+    await expectClipboard(detached, "```diff\n" + removed.trimEnd() + "\n```");
+    assert(await detached.locator("#diff-panel").evaluate((n) => n.open));
+    assert.equal(new URL(detached.url()).searchParams.get("view"), "diff");
+    await detached.close();
+    await p.bringToFront();
+    await p.keyboard.press("Escape");
+    await p.locator("#diff-panel").waitFor({ state: "hidden" });
+    await selectText(bold, 1, 6);
+    await rightClickWord(bold);
+    await markdownItem(p).waitFor();
+    host.notify("item/completed", {
+      turnId: "turn",
+      item: {
+        id: "answer",
+        type: "agentMessage",
+        text: "A replacement reply.",
+      },
+    });
+    await answer.getByText("A replacement reply.", { exact: true }).waitFor();
+    await markdownItem(p).click();
+    await expectClipboard(p, "**oss g**");
+    const commandText = command.locator(".command");
+    await selectText(commandText);
+    await p.evaluate(() => {
+      Object.defineProperty(navigator.clipboard, "writeText", {
+        configurable: true,
+        value: undefined,
+      });
+    });
+    await copyMenu(p, "markdown");
+    await expectClipboard(p, "```sh\nnode sample.js\n```");
+  } finally {
+    await ctx.close();
+  }
+}
+async function touch(browser) {
+  const ctx = await browser.newContext({
+    viewport: { width: 320, height: 720 },
+    isMobile: true,
+    hasTouch: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const p = await ctx.newPage(),
+      host = sample();
+    await host.setup(p);
+    await p.goto(`${origin}/?thread=${id}#token=test`);
+    const line = p.locator('[data-item-id="answer"] p').first();
+    await line.waitFor();
+    await selectText(line);
+    const wraps = await p.evaluate(
+      () =>
+        new Set(
+          [...getSelection().getRangeAt(0).getClientRects()].map((rect) =>
+            Math.round(rect.top),
+          ),
+        ).size,
+    );
+    assert(wraps > 1, "The selected passage must wrap at 320px");
+    const point = await p.evaluate(() => {
+      const rect = getSelection().getRangeAt(0).getClientRects()[0];
+      return { x: rect.x + 2, y: rect.y + rect.height / 2 };
+    });
+    await p.locator('[data-item-id="answer"]').evaluate(
+      (n, point) =>
+        n.dispatchEvent(
+          new PointerEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            pointerType: "touch",
+            button: 2,
+            clientX: point.x,
+            clientY: point.y,
+          }),
+        ),
+      point,
+    );
+    await markdownItem(p).waitFor();
+    const bounds = await menu(p).boundingBox();
+    assert(
+      bounds.x >= 0 &&
+        bounds.y >= 0 &&
+        bounds.x + bounds.width <= 321 &&
+        bounds.y + bounds.height <= 721,
+    );
+    await markdownItem(p).tap();
+    await expectClipboard(p, paragraph);
+  } finally {
+    await ctx.close();
+  }
+}
+(async () => {
+  const b = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+  });
+  try {
+    await run(b);
+    await touch(b);
+  } finally {
+    await b.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
