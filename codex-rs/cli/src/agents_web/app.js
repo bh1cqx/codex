@@ -1241,6 +1241,8 @@ const commands = [
   ["fork", "Branch the current conversation"],
   ["rename", "Rename this session"],
   ["archive", "Archive this session"],
+  ["review", "Review changes, a branch, a commit, or custom instructions"],
+  ["plan", "Work in Plan mode or return to Default mode"],
   ["compact", "Summarize this conversation to free context"],
   ["agents", "Return to the session list"],
   ["copy", "Copy the latest visible reply"],
@@ -1379,7 +1381,8 @@ function updatePicker() {
     const options = commands
       .filter(
         ([name]) =>
-          !state.activeTurnId || !["compact", "new", "fork"].includes(name),
+          !state.activeTurnId ||
+          !["compact", "new", "fork", "review", "plan"].includes(name),
       )
       .map(([name, detail]) => ({ name, label: `/${name}`, detail }));
     showOptions(matching(options), "No matching commands");
@@ -1590,16 +1593,110 @@ async function modelCommand(args) {
   ]);
   model.focus();
 }
+function reviewDialog() {
+  const threadId = state.selectedId,
+    body = el("div", "model-choices"),
+    scope = el("select", "answer-field"),
+    detail = el("input", "answer-field");
+  for (const [value, label] of [
+    ["uncommittedChanges", "Uncommitted changes"],
+    ["baseBranch", "Changes against a base branch"],
+    ["commit", "A commit"],
+    ["custom", "Custom instructions"],
+  ])
+    scope.append(new Option(label, value));
+  const first = el("label", "", "Review scope"),
+    second = el("label"),
+    caption = el("span");
+  first.append(scope);
+  second.append(caption, detail);
+  body.append(first, second);
+  function selectScope() {
+    second.hidden = scope.value === "uncommittedChanges";
+    detail.required = !second.hidden;
+    caption.textContent =
+      {
+        baseBranch: "Base branch",
+        commit: "Commit SHA",
+        custom: "Review instructions",
+      }[scope.value] || "";
+    detail.value = "";
+  }
+  scope.onchange = selectScope;
+  selectScope();
+  const submit = el("button", "primary", "Start review");
+  submit.type = "submit";
+  $("dialog-form").onsubmit = (event) => {
+    event.preventDefault();
+    busy(submit, async () => {
+      if (threadId !== state.selectedId)
+        throw new Error("The selected session changed.");
+      const value = detail.value.trim(),
+        type = scope.value;
+      if (type !== "uncommittedChanges" && !value)
+        throw new Error("Enter a review target.");
+      if (type === "commit" && !/^[0-9a-f]{7,64}$/i.test(value))
+        throw new Error("Enter a hexadecimal commit SHA.");
+      if (type === "baseBranch" && value.startsWith("-"))
+        throw new Error("Enter a branch name.");
+      const target =
+        type === "custom"
+          ? { type, instructions: value }
+          : type === "commit"
+            ? { type, sha: value, title: null }
+            : type === "baseBranch"
+              ? { type, branch: value }
+              : { type };
+      await client.startReview(target);
+      $("dialog").close();
+    });
+  };
+  dialog("Review changes", body, [
+    button("Cancel", "secondary", () => $("dialog").close()),
+    submit,
+  ]);
+  scope.focus();
+}
+async function planCommand(prompt) {
+  const threadId = state.selectedId;
+  if (prompt || state.thread.collaborationMode?.mode !== "plan") {
+    await client.setMode("plan");
+    if (prompt) {
+      if (state.selectedId !== threadId)
+        throw new Error("The selected session changed.");
+      await client.send(prompt);
+    }
+    return;
+  }
+  const revert = button("Use Default mode", "primary", () =>
+    busy(revert, async () => {
+      if (state.selectedId !== threadId)
+        throw new Error("The selected session changed.");
+      await client.setMode("default");
+      $("dialog").close();
+    }),
+  );
+  dialog("Plan mode", el("p", "", "This session is in Plan mode."), [
+    button("Keep planning", "secondary", () => $("dialog").close()),
+    revert,
+  ]);
+}
 async function runCommand(name, args, manual = false) {
   if (!commands.some(([cmd]) => cmd === name))
     throw new Error(
       `Unknown web command /${name}. Type / to see available commands.`,
     );
-  if (args && !["new", "model", "rename", "resume"].includes(name))
+  if (
+    args &&
+    !["new", "model", "rename", "resume", "review", "plan"].includes(name)
+  )
     throw new Error(`/${name} does not take arguments.`);
   const thread = state.thread;
   if (!thread) throw new Error("Open a session to use commands.");
-  if (state.activeTurnId && ["compact", "new", "fork"].includes(name))
+  if (
+    state.activeTurnId &&
+    ["compact", "new", "fork", "review", "plan"].includes(name)
+  )
     throw new Error(
       `Wait for the current turn to finish before using /${name}.`,
     );
@@ -1638,6 +1735,12 @@ async function runCommand(name, args, manual = false) {
       return openThread(null);
     case "skills":
       return beginSkill(!manual);
+    case "plan":
+      return planCommand(args);
+    case "review":
+      return args
+        ? client.startReview({ type: "custom", instructions: args })
+        : reviewDialog();
     case "model":
       return modelCommand(args);
     case "compact":
@@ -1652,6 +1755,7 @@ async function runCommand(name, args, manual = false) {
         ["State", status(thread)[1]],
         ["Model", thread.model],
         ["Provider", thread.modelProvider],
+        ["Mode", thread.collaborationMode?.mode],
         ["Reasoning", thread.reasoningEffort],
         ["Approval", thread.approvalPolicy],
         ["Sandbox", thread.sandbox?.type],
@@ -1882,6 +1986,10 @@ function composerState() {
           : finePointer.matches
             ? "Shift + Enter for a new line"
             : "";
+  if (!readOnly && online && state.thread?.collaborationMode?.mode === "plan")
+    $("composer-status").textContent = $("composer-status").textContent
+      ? "Plan mode · " + $("composer-status").textContent
+      : "Plan mode";
 }
 $("message").oninput = () => {
   manualCommands = false;
