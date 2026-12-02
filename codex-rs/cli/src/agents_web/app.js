@@ -93,6 +93,7 @@ const view = launchParams.get("view");
 const diffWindow = view === "diff";
 const sessionWindow = view === "session" || diffWindow;
 const launchThread = launchParams.get("thread");
+const launchSide = launchParams.get("side");
 const singleThreadId =
   sessionWindow &&
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(launchThread ?? "")
@@ -104,6 +105,7 @@ const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const client = createAgentClient({
   singleThreadId,
+  initialSideId: launchSide,
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   connect: () =>
@@ -222,35 +224,42 @@ let previousRequests;
 let previousGroupsExpanded;
 let previousFirst;
 let lastError;
+let previousMain;
 const sending = new Set();
 const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
 const mobileActivityLayout = matchMedia(
   "(max-width: 760px), (pointer: coarse)",
 );
 mobileActivityLayout.addEventListener("change", schedule);
-function updateUrl(id, replace = false) {
+function sideSelected() {
+  return Boolean(state?.mainId && state.selectedId !== state.mainId);
+}
+function updateUrl(id, replace = false, side = null) {
   if (sessionWindow && id !== singleThreadId) return;
   const url = new URL(location.href);
   if (sessionWindow) url.searchParams.set("view", view);
   if (id) url.searchParams.set("thread", id);
   else url.searchParams.delete("thread");
+  if (side && id) url.searchParams.set("side", side);
+  else url.searchParams.delete("side");
   if (diffWindow) url.searchParams.set("diff", "");
   else url.searchParams.delete("diff");
   url.searchParams.delete("turn");
   if (url.href !== location.href)
     history[replace ? "replaceState" : "pushState"]({}, "", url);
 }
-function openThread(id, push = true) {
+function openThread(id, push = true, side = null) {
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
-  if (push) updateUrl(id);
-  return client.openThread(id).catch(showError);
+  if (push) updateUrl(id, false, side);
+  return client.openThread(id, side).catch(reportRouteError);
 }
 
 function popOut(targetView, path, turnId) {
   const id = state?.selectedId;
   if (!id || diffWindow || (sessionWindow && targetView === "session")) return;
   const url = new URL(location.pathname, location.origin);
-  url.searchParams.set("thread", id);
+  url.searchParams.set("thread", state.mainId ?? id);
+  if (sideSelected()) url.searchParams.set("side", id);
   url.searchParams.set("view", targetView);
   if (targetView === "diff") {
     url.searchParams.set("diff", path ?? "");
@@ -266,6 +275,215 @@ function popOut(targetView, path, turnId) {
 }
 $("pop-out-session").onclick = () => popOut("session");
 
+let sideChooserFor = null;
+let diffRouteWaiting = false;
+function sideTitle(chat) {
+  return (
+    chat?.name?.trim() ||
+    chat?.preview?.trim().split("\n")[0] ||
+    "Side conversation"
+  );
+}
+function selectedSideTitle() {
+  const chat = state.sideChats.find((c) => c.id === state.selectedId);
+  if (chat?.name || chat?.preview) return sideTitle(chat);
+  const first = state.turns[0]?.items?.find(
+    (item) => item.type === "userMessage",
+  );
+  return sideTitle({
+    preview: first?.content?.find((part) => part.type === "text")?.text,
+  });
+}
+function closeSideChooser(focus = false) {
+  sideChooserFor = null;
+  $("side-chooser").hidden = true;
+  $("side-conversations").setAttribute("aria-expanded", "false");
+  if (focus) $("side-conversations").focus({ preventScroll: true });
+}
+function loadSides() {
+  client.listSideChats().catch(() => schedule());
+}
+function toggleSideChooser() {
+  if (!state?.mainId || $("side-conversations").disabled) return;
+  if (sideChooserFor === state.mainId) return closeSideChooser(true);
+  sideChooserFor = state.mainId;
+  renderSideNavigation();
+  loadSides();
+  ($("new-side").disabled || $("new-side").hidden
+    ? $("close-side-chooser")
+    : $("new-side")
+  ).focus();
+}
+async function enterSide(mode, value = "", images = []) {
+  const parent = state.mainId;
+  if (permissionView?.id === parent && permissionView.saving)
+    throw new Error(
+      "Wait for the permission change before opening a side conversation.",
+    );
+  if (
+    mode !== "pick" &&
+    !sideSelected() &&
+    state.turns.at(-1)?.status === "inProgress"
+  ) {
+    const review = state.turns
+      .at(-1)
+      .items?.findLast((item) =>
+        ["enteredReviewMode", "exitedReviewMode"].includes(item.type),
+      );
+    if (review?.type === "enteredReviewMode")
+      throw new Error("Finish the review before starting a side conversation.");
+  }
+  let opened;
+  try {
+    opened =
+      mode === "new"
+        ? await client.createSideChat(value, images)
+        : await client.openSideChat(mode === "pick" ? value : undefined);
+  } finally {
+    // An opening question can fail after the daemon has already created the side.
+    if (parent === state.mainId && sideSelected() && !state.loadingThread) {
+      if (state.selectedId !== new URLSearchParams(location.search).get("side"))
+        updateUrl(parent, false, state.selectedId);
+      if (opened === state.selectedId) {
+        closeSideChooser();
+        requestAnimationFrame(() => {
+          if (state.selectedId === opened)
+            messageBox.focus({ preventScroll: true });
+        });
+      }
+    }
+  }
+}
+function returnMain() {
+  const id = state.mainId;
+  closeSideChooser();
+  updateUrl(id);
+  client
+    .openMain()
+    .then(() => {
+      if (state.selectedId === id) messageBox.focus({ preventScroll: true });
+    })
+    .catch(showError);
+}
+function renderSideNavigation() {
+  const side = sideSelected();
+  const parent =
+    state.mainThread || state.threads.find((t) => t.id === state.mainId);
+  const trigger = $("side-conversations");
+  const open = Boolean(sideChooserFor && sideChooserFor === state.mainId);
+  const online = state.connection === "connected";
+  trigger.disabled =
+    !online || !state.mainId || !parent || Boolean(state.sessionUnavailable);
+  trigger.setAttribute("aria-expanded", String(open));
+  $("side-context").hidden = !side;
+  if (side) {
+    const name = parent ? threadTitle(parent) : "Main session";
+    $("side-main-name").textContent = name;
+    $("side-main-name").title = name;
+    const [kind, label] = status(parent);
+    const marker = $("side-main-status");
+    marker.textContent = ["working", "approval", "input", "error"].includes(
+      kind,
+    )
+      ? label
+      : "";
+    marker.dataset.status = kind;
+    marker.hidden = !marker.textContent;
+  }
+  $("thread-actions").parentElement.hidden = side;
+  $("side-chooser").hidden = !open;
+  if (!open) return;
+  const chats = state.sideChats;
+  const error = state.sideError;
+  const busy = state.creatingSide || state.sideLoading;
+  const note = $("side-storage");
+  note.hidden = state.sideStorage !== "temporary";
+  const message =
+    error ||
+    (state.creatingSide
+      ? "Opening side conversation…"
+      : state.sideLoading
+        ? "Loading side conversations…"
+        : chats.length
+          ? ""
+          : "No side conversations yet.");
+  const statusLine = $("side-list-status");
+  if (message !== statusLine.textContent) statusLine.textContent = message;
+  statusLine.hidden = !message;
+  $("retry-side-chats").hidden = !error;
+  $("retry-side-chats").disabled = !online || busy;
+  const create = $("new-side");
+  create.hidden = side;
+  create.textContent =
+    state.sideStorage === "temporary" && chats.length
+      ? "Open side chat"
+      : "New side chat";
+  create.disabled =
+    !online || busy || !state.thread || parent?.canAcceptDirectInput === false;
+  reconcile(
+    $("side-chat-list"),
+    chats.map((chat) => ({
+      key: chat.id,
+      version: chat.id,
+      build() {
+        const li = el("li");
+        const pick = button("", "", () => {
+          if (state.selectedId === chat.id) closeSideChooser(true);
+          else enterSide("pick", chat.id).catch(showError);
+        });
+        pick.dataset.sideId = chat.id;
+        pick.dir = "auto";
+        li.append(pick);
+        return li;
+      },
+      update(li) {
+        const pick = li.firstElementChild,
+          label = sideTitle(chat);
+        if (pick.textContent !== label) pick.textContent = label;
+        pick.title = label;
+        pick.disabled = !online || state.creatingSide;
+        if (state.selectedId === chat.id)
+          pick.setAttribute("aria-current", "true");
+        else pick.removeAttribute("aria-current");
+      },
+    })),
+  );
+}
+$("side-conversations").onclick = toggleSideChooser;
+$("close-side-chooser").onclick = () => closeSideChooser(true);
+$("retry-side-chats").onclick = loadSides;
+$("return-main").onclick = returnMain;
+$("new-side").onclick = () => enterSide("new").catch(showError);
+$("side-chooser").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeSideChooser(true);
+  }
+});
+function reportRouteError(error) {
+  if (sideSelected() && state.sideError && !state.thread) return;
+  showError(error);
+}
+document.addEventListener("keydown", (event) => {
+  if (
+    event.key !== "/" ||
+    !event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.shiftKey ||
+    event.isComposing ||
+    diffWindow ||
+    !state?.thread ||
+    state.creatingSide ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  event.preventDefault();
+  if (sideSelected()) returnMain();
+  else if (!$("side-conversations").disabled)
+    enterSide("reuse").catch(showError);
+});
+
 let diffTurns, diffCwd, cachedDiff;
 function currentDiff() {
   const { turns, thread } = state;
@@ -279,7 +497,9 @@ function currentDiff() {
 
 function diffUrl(path, turnId) {
   const url = new URL(location.href);
-  url.searchParams.set("thread", state.selectedId);
+  url.searchParams.set("thread", state.mainId ?? state.selectedId);
+  if (sideSelected()) url.searchParams.set("side", state.selectedId);
+  else url.searchParams.delete("side");
   url.searchParams.set("diff", path ?? "");
   if (turnId) url.searchParams.set("turn", turnId);
   else url.searchParams.delete("turn");
@@ -317,17 +537,22 @@ const diffPanel = installDiffPanel({
     }
     diffPanel.close();
     if (history.state?.fromConversation) history.back();
-    else updateUrl(state.selectedId, true);
+    else
+      updateUrl(state.mainId, true, sideSelected() ? state.selectedId : null);
   },
 });
 $("show-diff").onclick = () => openDiff();
 
 function syncDiffRoute() {
   const params = new URL(location.href).searchParams;
-  if (state?.sessionUnavailable) return diffPanel.close();
+  diffRouteWaiting = sideSelected() && !state.thread && params.has("diff");
+  if (state?.sessionUnavailable || (sideSelected() && !state.thread))
+    return diffPanel.close();
   if (
     diffWindow ||
-    (state?.selectedId === params.get("thread") && params.has("diff"))
+    (state?.mainId === params.get("thread") &&
+      state?.selectedId === (params.get("side") ?? state?.mainId) &&
+      params.has("diff"))
   )
     diffPanel.show(params.get("diff") || null, params.get("turn"));
   else diffPanel.close();
@@ -471,8 +696,12 @@ window.addEventListener("popstate", () => {
     sessionWindow &&
     (id?.toLowerCase() !== singleThreadId || params.get("view") !== view)
   ) {
-    updateUrl(singleThreadId, true);
-  } else if (!sessionWindow && id !== state?.selectedId) openThread(id, false);
+    updateUrl(singleThreadId, true, sideSelected() ? state.selectedId : null);
+  } else if (
+    id !== state?.mainId ||
+    (params.get("side") ?? id) !== state?.selectedId
+  )
+    openThread(id, false, params.get("side"));
   syncDiffRoute();
 });
 $("back").onclick = () => openThread(null);
@@ -578,7 +807,7 @@ function sessionRow(thread, elapsed) {
   row.setAttribute("aria-haspopup", "menu");
   row.setAttribute("aria-controls", "row-menu");
   row.setAttribute("aria-expanded", "false");
-  if (thread.id === state.selectedId) row.setAttribute("aria-current", "true");
+  if (thread.id === state.mainId) row.setAttribute("aria-current", "true");
   const identity = el("span", "identity");
   const labels = el("span", "row-labels");
   const title = el("span", "row-title", threadTitle(thread));
@@ -758,7 +987,7 @@ function renderCatalog() {
     grouping,
     filter,
     state.connection,
-    state.selectedId,
+    state.mainId,
     state.hasMoreThreads,
   ]);
   if (catalogThreads === threads && catalogOptions === options) return;
@@ -806,7 +1035,7 @@ function renderCatalog() {
           elapsed,
           label,
           upcomingWake(thread),
-          thread.id === state.selectedId,
+          thread.id === state.mainId,
         ]),
         build: () => sessionRow(thread, elapsed),
       },
@@ -2105,6 +2334,11 @@ function readDraft(id) {
   }
 }
 const commands = [
+  [
+    "side",
+    "Open a side conversation, or ask a question beside the main thread",
+  ],
+  ["btw", "Ask in a side conversation (alias for /side)"],
   ["model", "Choose a model and reasoning effort"],
   ["skills", "Mention an enabled skill from this workspace"],
   ["mention", "Mention a file from this workspace"],
@@ -2129,6 +2363,15 @@ const otherSessionCommands = new Set([
   "resume",
   "fork",
   "archive",
+]);
+const sideCommands = new Set([
+  "copy",
+  "diff",
+  "history",
+  "mention",
+  "pwd",
+  "skills",
+  "status",
 ]);
 const messageBox = $("message");
 let pickerKey = "",
@@ -2307,6 +2550,11 @@ function updatePicker() {
   if (command) {
     const options = commands
       .filter(([name]) => !sessionWindow || !otherSessionCommands.has(name))
+      .filter(
+        ([name]) =>
+          (!sideSelected() || sideCommands.has(name)) &&
+          (name !== "btw" || (Boolean(query) && name.startsWith(query))),
+      )
       .filter(
         ([name]) =>
           !state.activeTurnId ||
@@ -2542,7 +2790,8 @@ function currentPermission() {
 }
 function canChangePermissions(id) {
   return Boolean(
-    id &&
+    !sideSelected() &&
+      id &&
       id === state?.selectedId &&
       state.thread?.id === id &&
       state.connection === "connected" &&
@@ -2961,6 +3210,8 @@ async function planCommand(prompt) {
   ]);
 }
 async function runCommand(name, args, manual = false) {
+  if (sideSelected() && !sideCommands.has(name))
+    throw new Error(`Return to the main session to use /${name}.`);
   if (sessionWindow && otherSessionCommands.has(name))
     throw new Error(`Use /${name} in the main Command Center window.`);
   if (!commands.some(([cmd]) => cmd === name))
@@ -2969,7 +3220,16 @@ async function runCommand(name, args, manual = false) {
     );
   if (
     args &&
-    !["new", "model", "rename", "resume", "review", "plan"].includes(name)
+    ![
+      "side",
+      "btw",
+      "new",
+      "model",
+      "rename",
+      "resume",
+      "review",
+      "plan",
+    ].includes(name)
   )
     throw new Error(`/${name} does not take arguments.`);
   const thread = state.thread;
@@ -2982,6 +3242,21 @@ async function runCommand(name, args, manual = false) {
       `Wait for the current turn to finish before using /${name}.`,
     );
   switch (name) {
+    case "side":
+    case "btw": {
+      const images = imagesFor(thread.id);
+      await enterSide(
+        args || images.length ? "new" : "reuse",
+        args,
+        images.map((image) => image.url),
+      );
+      if (images.length)
+        setImages(
+          thread.id,
+          imagesFor(thread.id).filter((image) => !images.includes(image)),
+        );
+      return;
+    }
     case "new": {
       const id = await client.createSession(thread.cwd);
       updateUrl(id);
@@ -3274,8 +3549,21 @@ function renderTurnStatus() {
 function composerState() {
   const readOnly = state.thread?.canAcceptDirectInput === false;
   const online = state.connection === "connected";
-  const writable = online && state.thread && !state.loadingThread && !readOnly;
-  $("message").disabled = readOnly || !state.selectedId;
+  const writable =
+    online &&
+    state.thread &&
+    !state.creatingSide &&
+    !state.loadingThread &&
+    !readOnly;
+  $("message").disabled =
+    readOnly || !state.selectedId || (sideSelected() && !state.thread);
+  messageBox.placeholder = sideSelected()
+    ? "Message side conversation…"
+    : "Message Codex…";
+  messageBox.setAttribute(
+    "aria-label",
+    sideSelected() ? "Message side conversation" : "Message Codex",
+  );
   $("parent-session").hidden =
     sessionWindow || !(readOnly && state.thread?.parentThreadId);
   const images = imagesFor(state.selectedId);
@@ -3295,9 +3583,13 @@ function composerState() {
     !state.activeTurnId ||
     /^\/[a-z]/i.test(messageBox.value);
   updatePicker();
-  $("send").querySelector("span").textContent = state.activeTurnId
-    ? "Steer"
-    : "Send";
+  const sideCommand =
+    !sideSelected() && /^\/(?:side|btw)(?:\s|$)/i.test(messageBox.value);
+  $("send").querySelector("span").textContent = sideCommand
+    ? "Side chat"
+    : state.activeTurnId
+      ? "Steer"
+      : "Send";
   $("stop").hidden = !state.activeTurnId || readOnly;
   $("stop").disabled =
     !writable || !state.activeTurnId || pendingButtons.has($("stop"));
@@ -3615,7 +3907,9 @@ async function forkSelectedSession() {
 }
 const syncHeaderActions = installHeaderActions({
   getThread: () =>
-    state?.connection === "connected" && state.thread?.id === state.selectedId
+    !sideSelected() &&
+    state?.connection === "connected" &&
+    state.thread?.id === state.selectedId
       ? state.thread
       : null,
   sessionWindow,
@@ -3680,6 +3974,10 @@ function showWindowStatus(message) {
 
 function render() {
   if (!state) return;
+  if (previousMain !== state.mainId) {
+    previousMain = state.mainId;
+    closeSideChooser();
+  }
   syncHeaderActions();
   applyTheme(state.preferences);
   const online = state.connection === "connected";
@@ -3691,7 +3989,11 @@ function render() {
       : "Reconnecting";
   connection.dataset.state = state.connection;
   if (diffWindow) {
-    if (state.sessionUnavailable) showWindowStatus(state.sessionUnavailable);
+    if (
+      state.sessionUnavailable ||
+      (sideSelected() && state.sideError && !state.thread)
+    )
+      showWindowStatus(state.sessionUnavailable || state.sideError);
     else {
       $("session-window-empty").hidden = true;
       document.title = state.thread
@@ -3706,6 +4008,7 @@ function render() {
   if (
     state.error &&
     state.error !== lastError &&
+    state.error !== state.sideError &&
     state.error !== state.sessionUnavailable
   )
     showError(state.error);
@@ -3713,6 +4016,7 @@ function render() {
   const id = state.selectedId;
   const changedThread = renderedThread !== id;
   const detail = Boolean(id);
+  renderSideNavigation();
   if ($("dialog").open) refreshDialog?.();
   else refreshDialog = null;
   $("workspace").classList.toggle("reading", detail);
@@ -3729,6 +4033,7 @@ function render() {
     rowMenu.sync();
   }
   if (changedThread) {
+    $("notice").hidden = true;
     dismissSelectionMenu();
     attemptedRead = readPending = null;
     if (!id && renderedThread) updateUrl(null, true);
@@ -3739,7 +4044,7 @@ function render() {
     } else if (previousTurns) $("catalog-title").focus({ preventScroll: true });
     previousTurns = previousRequests = previousFirst = undefined;
   }
-  if (changedThread) syncDiffRoute();
+  if (changedThread || (diffRouteWaiting && state.thread)) syncDiffRoute();
   else diffPanel.sync();
   if (!detail) {
     document.title = "Agents · Codex";
@@ -3747,7 +4052,11 @@ function render() {
   }
   const thread =
     state.thread || state.threads.find((thread) => thread.id === id);
-  const title = thread ? threadTitle(thread) : "Opening session…";
+  const title = sideSelected()
+    ? selectedSideTitle()
+    : thread
+      ? threadTitle(thread)
+      : "Opening session…";
   document.title = `${title} · Codex`;
   $("conversation-title").textContent = title;
   $("conversation-title").title = title;
@@ -3756,14 +4065,28 @@ function render() {
   renderRuntime(thread);
   renderPermissions();
   $("thread-status").replaceChildren(...(thread ? [pill(thread)] : []));
-  $("pop-out-session").disabled = !state.thread;
+  const temporarySide = sideSelected() && state.sideStorage === "temporary";
+  $("pop-out-session").disabled = !state.thread || temporarySide;
+  $("diff-popout").disabled = temporarySide;
+  $("pop-out-session").title = temporarySide
+    ? "Temporary side chats stay in this tab"
+    : "Pop out session";
+  $("diff-popout").title = temporarySide
+    ? "Temporary side chats stay in this tab"
+    : "Open this diff in a separate window";
   $("older").hidden = !state.hasOlderTurns;
   $("conversation-empty").hidden =
     state.turns.some((turn) => turn.items?.length || turn.error) ||
     state.requests.length > 0;
-  $("conversation-empty").textContent = state.loadingThread
-    ? "Opening conversation…"
-    : "No messages yet.";
+  $("conversation-empty").textContent = sideSelected()
+    ? state.sideError && !state.thread
+      ? state.sideError
+      : state.loadingThread
+        ? "Opening side conversation…"
+        : "Ask a question in this side conversation."
+    : state.loadingThread
+      ? "Opening conversation…"
+      : "No messages yet.";
   renderChildAgents(changedThread);
   renderHistory(changedThread);
   checkViewedResult();
@@ -3774,7 +4097,8 @@ if (sessionWindow && !singleThreadId) {
   $("connection").textContent = "Disconnected";
   showWindowStatus("This window needs a valid session link.");
 } else if (token && /^[a-zA-Z0-9_-]+$/.test(token)) {
-  if (launchThread && !sessionWindow) openThread(launchThread, false);
+  if (launchThread && !sessionWindow)
+    openThread(launchThread, false, launchSide);
   client.start();
 } else {
   $("connection").textContent = "Disconnected";

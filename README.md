@@ -73,6 +73,10 @@ Select a session to see its history, follow the live reply, or send a message. A
 
 Opening a session loads its latest turn first. You can reply or steer as soon as the daemon confirms the attachment while earlier turns fill in above it. Bookmark the conversation URL to open it directly.
 
+Use `/side` or its alias `/btw` to ask a question with the main conversation as background. For example, `/btw What does the retry limit count?` sends the question to the side chat while the main turn continues. The side transcript begins with its own messages. **Back to main** returns to your original conversation and draft.
+
+Select **Side chats** in the conversation header to start a chat or reopen one. Bare `/side` reopens an existing side when available. **Ctrl+/** switches between a side and its parent. When the daemon supports saved side chats for the parent, you can reopen them after a reload or from a TUI using the same daemon. For parents that support only temporary chats, an inline question reuses the current temporary chat, which lasts for this browser connection.
+
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout.
 
 A dot beside a session title means the daemon has an unread result. Viewing the end of the latest result in a focused conversation marks it read for the browser and TUI. The dot also updates when you read the session in the TUI.
