@@ -268,7 +268,8 @@ function itemChange(change, cwd) {
 export function sessionDiff(turns, cwd = "") {
   const files = [],
     other = [],
-    current = new Map();
+    current = new Map(),
+    turnOrder = new Map(turns.map((turn, index) => [turn.id, index]));
   function record(change, turnId) {
     const { oldPath, newPath, kind, text } = change;
     const path = newPath || oldPath;
@@ -280,9 +281,20 @@ export function sessionDiff(turns, cwd = "") {
       key = pathKey(path, cwd);
     // If an old name is reused after a rename it denotes another file. Both retain the alias.
     let file = current.get(oldKey || key);
+    const priorDestination = current.get(key);
     if (!file) {
       file = { path, aliases: [], patches: [] };
       files.push(file);
+    }
+    // A move can overwrite a previously edited destination. Keep one panel for that display path.
+    if (kind === "rename" && priorDestination && priorDestination !== file) {
+      for (const alias of priorDestination.aliases)
+        if (!file.aliases.includes(alias)) file.aliases.push(alias);
+      for (const patch of priorDestination.patches) file.patches.push(patch);
+      file.patches.sort(
+        (a, b) => turnOrder.get(a.turnId) - turnOrder.get(b.turnId),
+      );
+      files.splice(files.indexOf(priorDestination), 1);
     }
     if (oldKey && oldKey !== key) current.delete(oldKey);
     file.path = path;
