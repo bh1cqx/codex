@@ -203,31 +203,42 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     colorScheme: "light",
     palette: "classic",
     activityGroups: "expanded",
+    sessionListWidth: 480,
   };
   const { client, peer, peers } = await fixture(t, (p, q) => {
     if (q.method === "web/preferences/update") {
-      assert.deepEqual(q.params, { palette: "bright" });
+      assert.deepEqual(Object.keys(q.params), ["palette"]);
       stored = { ...stored, ...q.params };
     } else if (q.method !== "web/preferences/get") return;
     p.respond(q, stored);
     return true;
   });
   assert.deepEqual(client.state.preferences, stored);
-  await client.updatePreferences({ palette: "bright" });
-  assert.deepEqual(client.state.preferences, {
-    colorScheme: "light",
-    palette: "bright",
-    activityGroups: "expanded",
-  });
+  for (const palette of [
+    "github",
+    "github-dimmed",
+    "github-contrast",
+    "catppuccin",
+    "bright",
+    "classic",
+  ]) {
+    await client.updatePreferences({ palette });
+    assert.deepEqual(client.state.preferences, {
+      colorScheme: "light",
+      palette,
+      activityGroups: "expanded",
+      sessionListWidth: 480,
+    });
+  }
   stored = {
     colorScheme: "dark",
-    palette: "classic",
+    palette: "catppuccin",
     activityGroups: "collapsed",
   };
   peer.notify("web/preferences/changed", stored);
   assert.deepEqual(client.state.preferences, stored);
   peer.close();
-  stored = { colorScheme: "system", palette: "bright", activityGroups: "auto" };
+  stored = { colorScheme: "system", palette: "github", activityGroups: "auto" };
   t.mock.timers.tick(2000);
   await until(() => client.state.connection === "connected");
   assert.equal(peers.length, 2);
@@ -272,6 +283,11 @@ test("keeps host preference errors separate from the catalog and applies only co
   peer.notify("web/preferences/changed", { palette: "classic" });
   assert.deepEqual(client.state.preferences, saved);
   assert.match(client.state.preferencesError, /invalid appearance/);
+  for (const palette of [null, "githubDimmed", "github-unknown"]) {
+    peer.notify("web/preferences/changed", { ...saved, palette });
+    assert.deepEqual(client.state.preferences, saved);
+    assert.match(client.state.preferencesError, /invalid appearance/);
+  }
 });
 
 test("defaults omitted activity grouping on an older host and rejects malformed values", async (t) => {
