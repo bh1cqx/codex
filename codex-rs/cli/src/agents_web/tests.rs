@@ -596,3 +596,190 @@ async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_serv
     fake.abort();
     Ok(())
 }
+
+#[test]
+fn permission_discovery_and_write_require_the_same_live_interactive_attachment()
+-> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut tab = BrowserTab::default();
+    let req = |tab: &mut BrowserTab, id: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":id,"method":method,"params":params}).to_string(),
+            tab,
+            "/work",
+        )
+    };
+    let open = |tab: &mut BrowserTab,
+                id: i64,
+                method: &str,
+                thread: &str,
+                writable: bool|
+     -> anyhow::Result<()> {
+        req(tab, id, method, json!({"threadId":thread})).map_err(anyhow::Error::msg)?;
+        forward_daemon(&json!({"id":id,"result":{"thread":{"id":thread,"cwd":home.path(),"canAcceptDirectInput":writable}}}).to_string(),tab);
+        Ok(())
+    };
+    let set = |tab: &mut BrowserTab, id: &str, mode: &str| {
+        req(
+            tab,
+            13,
+            "web/permissionModes/set",
+            json!({"threadId":id,"id": mode}),
+        )
+    };
+    let catalog = || {
+        vec![
+            codex_app_server_protocol::PermissionProfileSummary {
+                id: ":workspace".into(),
+                description: None,
+                allowed: true,
+            },
+            codex_app_server_protocol::PermissionProfileSummary {
+                id: "repo-ro".into(),
+                description: Some("Example".into()),
+                allowed: true,
+            },
+            codex_app_server_protocol::PermissionProfileSummary {
+                id: ":danger-full-access".into(),
+                description: None,
+                allowed: false,
+            },
+        ]
+    };
+    let route = |tab: &BrowserTab, req: BrowserRequest| -> PermissionRoute {
+        let BrowserRequest::PermissionModes(id, scope, request) = req else {
+            panic!("expected permission mode request")
+        };
+        PermissionReply {
+            id,
+            scope,
+            request,
+            modes: Ok(permission_modes(
+                catalog(),
+                &PermissionLimits::default(),
+                false,
+            )),
+        }
+        .route(tab)
+    };
+    assert!(set(&mut tab, "one", ":workspace").is_err());
+    open(&mut tab, 1, "thread/resume", "one", true)?;
+    for (mode, expected) in [
+        (
+            ":workspace",
+            json!({"threadId":"one","permissions":":workspace","approvalPolicy":"on-request","approvalsReviewer":"user"}),
+        ),
+        ("repo-ro", json!({"threadId":"one","permissions":"repo-ro"})),
+    ] {
+        let request = set(&mut tab, "one", mode)
+            .map_err(anyhow::Error::msg)?
+            .unwrap();
+        let PermissionRoute::Daemon(message) = route(&tab, request) else {
+            bail!("expected a settings write")
+        };
+        let actual: Value = serde_json::from_str(&message)?;
+        assert_eq!(actual["method"], "thread/settings/update");
+        assert_eq!(actual["params"], expected);
+    }
+    for id in [
+        "unlisted",
+        " :workspace",
+        ":approve-for-me",
+        ":danger-full-access",
+    ] {
+        let request = set(&mut tab, "one", id)
+            .map_err(anyhow::Error::msg)?
+            .unwrap();
+        let PermissionRoute::Browser(message) = route(&tab, request) else {
+            bail!("unchecked profile forwarded")
+        };
+        assert!(message.get("error").is_some());
+    }
+    for (method, params) in [
+        (
+            "web/permissionModes/set",
+            json!({"threadId":"one","id":":workspace","approvalPolicy":"never"}),
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"one","permissions":":workspace"}),
+        ),
+        (
+            "web/permissionModes/list",
+            json!({"threadId":"one","cwd":"/elsewhere"}),
+        ),
+        ("configRequirements/read", json!({})),
+        ("experimentalFeature/list", json!({"threadId":"one"})),
+    ] {
+        assert!(req(&mut tab, 10, method, params).is_err());
+    }
+    let pending = set(&mut tab, "one", ":workspace")
+        .map_err(anyhow::Error::msg)?
+        .unwrap();
+    req(&mut tab, 2, "thread/resume", json!({"threadId":"two"})).map_err(anyhow::Error::msg)?;
+    assert!(set(&mut tab, "one", ":workspace").is_err());
+    assert!(set(&mut tab, "two", ":workspace").is_err());
+    assert!(matches!(route(&tab, pending), PermissionRoute::Browser(_)));
+    forward_daemon(
+        r#"{"id":2,"error":{"code":-1,"message":"writer unavailable"}}"#,
+        &mut tab,
+    );
+    open(&mut tab, 3, "thread/read", "two", true)?;
+    assert!(set(&mut tab, "two", ":workspace").is_err());
+    open(&mut tab, 4, "thread/resume", "two", false)?;
+    assert!(set(&mut tab, "two", ":workspace").is_err());
+    open(&mut tab, 5, "thread/resume", "two", true)?;
+    let pending = set(&mut tab, "two", ":workspace")
+        .map_err(anyhow::Error::msg)?
+        .unwrap();
+    forward_daemon(&json!({"method":"thread/settings/updated","params":{"threadId":"two","threadSettings":{"cwd":home.path().join("other")}}}).to_string(),&mut tab);
+    assert!(matches!(route(&tab, pending), PermissionRoute::Browser(_)));
+    Ok(())
+}
+
+#[test]
+fn permission_catalog_preserves_managed_constraints_and_guardian_selection() -> anyhow::Result<()> {
+    let catalog = || {
+        [
+            ":workspace",
+            ":danger-full-access",
+            ":read-only",
+            "local-demo",
+        ]
+        .map(|id| codex_app_server_protocol::PermissionProfileSummary {
+            id: id.into(),
+            description: None,
+            allowed: true,
+        })
+        .to_vec()
+    };
+    let limits: PermissionLimits = serde_json::from_value(
+        json!({"allowedPermissionProfiles":{":workspace":true,":read-only":true,":danger-full-access":true,"local-demo":false},"allowedApprovalsReviewers":["user"],"allowedApprovalPolicies":["on-request"],"allowedSandboxModes":["workspace-write","read-only"]}),
+    )?;
+    let rows = permission_modes(catalog(), &limits, true);
+    assert_eq!(
+        rows.iter()
+            .filter(|m| m.disabled_reason.is_none())
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        [":workspace", ":read-only"]
+    );
+    assert!(
+        rows.iter()
+            .any(|m| m.id == ":danger-full-access" && m.requires_confirmation)
+    );
+    assert!(
+        rows.iter()
+            .any(|m| m.id == "local-demo" && m.disabled_reason.is_some())
+    );
+    assert!(
+        permission_modes(catalog(), &PermissionLimits::default(), false)
+            .iter()
+            .all(|m| m.id != ":approve-for-me")
+    );
+    assert_eq!(
+        mode_settings(":approve-for-me"),
+        (":workspace", Some("on-request"), Some("auto_review"))
+    );
+    Ok(())
+}
