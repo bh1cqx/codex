@@ -828,6 +828,15 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.unread-dot {
+  display: inline-block;
+  inline-size: 7px;
+  block-size: 7px;
+  margin-inline-end: 6px;
+  vertical-align: 0.12em;
+  border-radius: 50%;
+  background: var(--accent);
+}
 .row-title {
   font-size: 15px;
   font-weight: 600;
