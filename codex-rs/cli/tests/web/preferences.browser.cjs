@@ -1,0 +1,318 @@
+// Run with Playwright installed. Browser profiles use independent, empty storage.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const defaults = { colorScheme: "system", palette: "bright" };
+const capitalize = (value) => value[0].toUpperCase() + value.slice(1);
+
+function settings(page) {
+  return page.getByRole("dialog", { name: "Preferences", exact: true });
+}
+async function showSettings(page) {
+  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await settings(page).waitFor();
+  return settings(page);
+}
+async function applied(page, { colorScheme, palette }) {
+  await page.waitForFunction(
+    ([scheme, colors]) => {
+      const root = document.documentElement.dataset;
+      return root.colorScheme === scheme && root.palette === colors;
+    },
+    [colorScheme, palette],
+  );
+}
+async function save(page, changes) {
+  const dialog = await showSettings(page);
+  for (const value of Object.values(changes)) {
+    await dialog
+      .getByRole("radio", { name: capitalize(value), exact: true })
+      .check();
+  }
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+}
+async function appearance(page) {
+  return page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement);
+    return {
+      canvas: style.backgroundColor,
+      bar: getComputedStyle(document.querySelector(".appbar")).backgroundColor,
+      ink: style.color,
+    };
+  });
+}
+function luminance(color) {
+  const [r, g, b] = color
+    .match(/\d+/g)
+    .slice(0, 3)
+    .map((n) => {
+      const srgb = Number(n) / 255;
+      return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+    });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+async function storage(page) {
+  return page.evaluate(() => ({
+    local: Object.keys(localStorage),
+    session: Object.keys(sessionStorage).filter(
+      (key) => key !== "codex-web-token",
+    ),
+    cookie: document.cookie,
+  }));
+}
+async function verifyShared(browser, { url, threadId, setup, restart }) {
+  const desktop = await browser.newContext({
+    viewport: { width: 1380, height: 860 },
+    colorScheme: "light",
+  });
+  const mobile = await browser.newContext({
+    viewport: { width: 320, height: 710 },
+    colorScheme: "dark",
+    hasTouch: true,
+    isMobile: true,
+  });
+  const errors = [];
+  async function visit(ctx, launch) {
+    const page = await ctx.newPage();
+    page.on("pageerror", (error) => errors.push(error.message));
+    if (setup) await setup(page);
+    await page.goto(launch);
+    await page.locator(`.session-row[data-thread-id="${threadId}"]`).waitFor();
+    return page;
+  }
+  try {
+    const home = await visit(desktop, url),
+      phone = await visit(mobile, url);
+    await applied(home, defaults);
+    await applied(phone, defaults);
+    const light = await appearance(home),
+      dark = await appearance(phone);
+    assert(luminance(light.canvas) > 0.7 && luminance(dark.canvas) < 0.15);
+    assert.notEqual(light.bar, dark.bar);
+    await phone.locator(`.session-row[data-thread-id="${threadId}"]`).tap();
+    await phone.locator("#conversation:not([hidden])").waitFor();
+    await save(home, { colorScheme: "dark" });
+    await applied(home, { colorScheme: "dark", palette: "bright" });
+    await applied(phone, { colorScheme: "dark", palette: "bright" });
+    assert.deepEqual(await appearance(home), await appearance(phone));
+    await save(phone, { palette: "classic" });
+    const classicDarkChoice = { colorScheme: "dark", palette: "classic" };
+    await applied(home, classicDarkChoice);
+    await applied(phone, classicDarkChoice);
+    const classicDark = await appearance(phone);
+    assert(luminance(dark.canvas) > luminance(classicDark.canvas));
+    assert(luminance(dark.bar) > luminance(classicDark.bar));
+    await save(phone, { colorScheme: "light" });
+    const choice = { colorScheme: "light", palette: "classic" };
+    await applied(home, choice);
+    await applied(phone, choice);
+    const classic = await appearance(phone);
+    assert(luminance(classic.canvas) > 0.7);
+    assert(luminance(light.canvas) > luminance(classic.canvas));
+    assert(luminance(light.bar) > luminance(classic.bar));
+    assert.deepEqual(classic, await appearance(home));
+    const dialog = await showSettings(phone);
+    const controls = dialog.getByRole("radio");
+    assert.equal(await controls.count(), 5);
+    assert(
+      await dialog
+        .getByRole("radio", { name: "Light", exact: true })
+        .isChecked(),
+    );
+    assert(
+      await dialog
+        .getByRole("radio", { name: "Classic", exact: true })
+        .isChecked(),
+    );
+    assert(
+      await phone.evaluate(() => {
+        const modal = document
+          .querySelector("dialog[open]")
+          .getBoundingClientRect();
+        const opener = document
+          .getElementById("preferences")
+          .getBoundingClientRect();
+        return (
+          [modal, opener].every(
+            (r) =>
+              r.left >= 0 &&
+              r.right <= innerWidth + 1 &&
+              r.top >= 0 &&
+              r.bottom <= innerHeight + 1,
+          ) && document.documentElement.scrollWidth <= innerWidth + 1
+        );
+      }),
+    );
+    await dialog.getByRole("radio", { name: "Dark", exact: true }).check();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.deepEqual(await appearance(phone), classic);
+    assert.deepEqual(await storage(home), {
+      local: [],
+      session: [],
+      cookie: "",
+    });
+    assert.deepEqual(await storage(phone), {
+      local: [],
+      session: [],
+      cookie: "",
+    });
+    const nextUrl = restart ? await restart(choice) : url;
+    const clean = await browser.newContext({ colorScheme: "dark" });
+    try {
+      const fresh = await visit(clean, nextUrl);
+      await applied(fresh, choice);
+      assert.deepEqual(await appearance(fresh), classic);
+      assert.deepEqual(await storage(fresh), {
+        local: [],
+        session: [],
+        cookie: "",
+      });
+    } finally {
+      await clean.close();
+    }
+    assert.deepEqual(errors, []);
+    return {
+      independentProfiles: true,
+      liveDesktopAndMobileSync: true,
+      compactConversationDialog: true,
+      freshProfileMatches: true,
+      storedInBrowser: false,
+      visualLight: light,
+      visualDark: dark,
+      visualClassic: classic,
+      visualClassicDark: classicDark,
+    };
+  } finally {
+    await desktop.close();
+    await mobile.close();
+  }
+}
+function mockPreferences() {
+  let value = { ...defaults };
+  const peers = new Set(),
+    updates = [];
+  const state = {
+    failGet: false,
+    failUpdate: false,
+    disconnect() {
+      for (const peer of peers) peer.close();
+      peers.clear();
+    },
+    get current() {
+      return value;
+    },
+    updates,
+  };
+  state.handle = ({ peer, id, method, params }) => {
+    if (!method.startsWith("web/preferences/")) return false;
+    if (!peers.has(peer)) {
+      peers.add(peer);
+      peer.onClose(() => peers.delete(peer));
+    }
+    const fail = method.endsWith("/get") ? state.failGet : state.failUpdate;
+    if (fail) {
+      peer.send(
+        JSON.stringify({
+          id,
+          error: {
+            code: -32000,
+            message: "Test host preference storage unavailable",
+          },
+        }),
+      );
+      return true;
+    }
+    if (method.endsWith("/get"))
+      peer.send(JSON.stringify({ id, result: value }));
+    else if (method.endsWith("/update")) {
+      updates.push(params);
+      value = { ...value, ...params };
+      peer.send(JSON.stringify({ id, result: value }));
+      for (const socket of peers)
+        socket.send(
+          JSON.stringify({ method: "web/preferences/changed", params: value }),
+        );
+    } else assert.fail("Unexpected preference method");
+    return true;
+  };
+  return state;
+}
+async function verifyFailure(browser, threadId) {
+  const state = mockPreferences(),
+    ctx = await browser.newContext();
+  try {
+    const page = await ctx.newPage();
+    state.failGet = true;
+    await fixture([threadId], state.handle)(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator(".session-row").first().waitFor();
+    const dialog = await showSettings(page);
+    const retry = dialog.getByRole("button", { name: "Retry", exact: true });
+    await retry.waitFor();
+    assert(
+      await dialog
+        .getByRole("button", { name: "Save", exact: true })
+        .isDisabled(),
+    );
+    state.failGet = false;
+    await retry.click();
+    const radio = dialog.getByRole("radio", { name: "Dark", exact: true });
+    await radio.check();
+    state.failUpdate = true;
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await dialog.getByRole("alert").waitFor();
+    assert(await dialog.isVisible());
+    assert.deepEqual(state.current, defaults);
+    state.failUpdate = false;
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await applied(page, { colorScheme: "dark", palette: "bright" });
+    state.failGet = true;
+    state.disconnect();
+    await page.waitForFunction(
+      () => document.getElementById("connection").dataset.state !== "connected",
+    );
+    const disconnected = await showSettings(page);
+    assert(
+      await disconnected
+        .getByRole("radio", { name: "Light", exact: true })
+        .isDisabled(),
+    );
+    assert(
+      await disconnected
+        .getByRole("button", { name: "Save", exact: true })
+        .isDisabled(),
+    );
+  } finally {
+    await ctx.close();
+  }
+}
+if (require.main === module) {
+  (async () => {
+    const b = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    });
+    try {
+      const id = "00000000-0000-4000-8000-000000000001",
+        state = mockPreferences();
+      await verifyShared(b, {
+        url: origin + "/#token=test",
+        threadId: id,
+        setup: fixture([id], state.handle),
+      });
+      assert.deepEqual(state.updates, [
+        { colorScheme: "dark" },
+        { palette: "classic" },
+        { colorScheme: "light" },
+      ]);
+      await verifyFailure(b, id);
+    } finally {
+      await b.close();
+    }
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
+module.exports = { verifyShared };
