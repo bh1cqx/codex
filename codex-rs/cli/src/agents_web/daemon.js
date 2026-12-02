@@ -155,7 +155,12 @@ function updateItem(method, params, item) {
   }
 }
 
-export function createAgentClient({ connect, onChange, pinnedSectionId }) {
+export function createAgentClient({
+  connect,
+  onChange,
+  pinnedSectionId,
+  scheduleHistory = (read) => setTimeout(read, 0),
+}) {
   const state = {
     connection: "disconnected",
     preferences: null,
@@ -730,12 +735,12 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
           const remaining = HISTORY.limit - page.data.length;
           if (olderCursor && remaining > 0) {
             const cursor = olderCursor;
-            setTimeout(() => {
+            scheduleHistory(() => {
               if (current() && olderCursor === cursor && !olderRequest)
                 loadOlderTurns(remaining).catch((error) => {
                   if (current()) report(error);
                 });
-            }, 0);
+            });
           }
         }
         try {
