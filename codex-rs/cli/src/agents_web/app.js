@@ -1237,6 +1237,8 @@ function readDraft(id) {
 const commands = [
   ["model", "Choose a model and reasoning effort"],
   ["skills", "Mention an enabled skill from this workspace"],
+  ["mention", "Mention a file from this workspace"],
+  ["diff", "Show the latest file changes recorded in this session"],
   ["new", "Start a session in this working directory"],
   ["resume", "Open a saved session by name or ID"],
   ["history", "Recall a previous prompt into your draft (Ctrl+R)"],
@@ -1257,7 +1259,8 @@ let pickerKey = "",
   manualCommands = false;
 let pickerOptions = [],
   pickerIndex = 0,
-  pickerContext = null;
+  pickerContext = null,
+  fileSearchTimer;
 
 function completionAtCaret() {
   if (
@@ -1290,9 +1293,18 @@ function completionAtCaret() {
       start: start - skill[0].length,
       end: end + right.match(/^[\w:-]*/)[0].length,
     };
+  const file = /(?:^|[\s(])@([^\s@,;()]*)$/.exec(left);
+  if (file)
+    return {
+      kind: "file",
+      query: file[1],
+      start: start - file[1].length - 1,
+      end: end + right.match(/^[^\s@,;()]*/)[0].length,
+    };
   return null;
 }
 function hidePicker() {
+  clearTimeout(fileSearchTimer);
   $("composer-picker").hidden = true;
   pickerOptions = [];
   messageBox.removeAttribute("aria-activedescendant");
@@ -1350,6 +1362,7 @@ function updatePicker() {
       ])
     : "";
   if (key === pickerKey) return;
+  clearTimeout(fileSearchTimer);
   pickerKey = key;
   pickerContext = context;
   if (!context || key === dismissedPicker) {
@@ -1357,14 +1370,49 @@ function updatePicker() {
     return;
   }
   dismissedPicker = "";
-  const skills = context.kind === "skill";
+  const command = context.kind === "command";
   $("composer-picker").hidden = false;
-  $("command-trigger").setAttribute("aria-expanded", String(!skills));
-  $("skill-trigger").setAttribute("aria-expanded", String(skills));
-  $("picker-title").textContent = skills ? "Workspace skills" : "Commands";
-  $("picker-hint").textContent = skills
-    ? "↑↓ choose · Enter to insert"
-    : "↑↓ choose · Tab to complete";
+  $("command-trigger").setAttribute("aria-expanded", String(command));
+  $("skill-trigger").setAttribute(
+    "aria-expanded",
+    String(context.kind === "skill"),
+  );
+  $("picker-title").textContent = {
+    command: "Commands",
+    skill: "Workspace skills",
+    file: "Workspace files",
+  }[context.kind];
+  $("picker-hint").textContent = command
+    ? "↑↓ choose · Tab to complete"
+    : "↑↓ choose · Enter to insert";
+  if (context.kind === "file") {
+    if (!context.query) {
+      showOptions([], "Type a file name");
+      return;
+    }
+    showOptions([], "Searching files…");
+    fileSearchTimer = setTimeout(async () => {
+      try {
+        const files = await client.searchFiles(context.query);
+        if (pickerKey !== key || $("composer-picker").hidden) return;
+        showOptions(
+          files.map((file) => ({
+            label: file.path,
+            detail: file.match_type === "directory" ? "Directory" : "File",
+            insert:
+              /\s/.test(file.path) && !file.path.includes('"')
+                ? `"${file.path}"`
+                : file.path,
+          })),
+          "No matching files",
+        );
+      } catch (error) {
+        if (pickerKey === key && !$("composer-picker").hidden)
+          showOptions([], error.message);
+      }
+    }, 140);
+    return;
+  }
   const query = context.query.toLowerCase();
   function matching(options) {
     return options
@@ -1379,7 +1427,7 @@ function updatePicker() {
           Number(a.name.toLowerCase().startsWith(query)),
       );
   }
-  if (!skills) {
+  if (command) {
     const options = commands
       .filter(
         ([name]) =>
@@ -1429,13 +1477,13 @@ function replaceRange(text, start, end) {
   messageBox.focus({ preventScroll: true });
   messageBox.dispatchEvent(new Event("input"));
 }
-function beginSkill(replaceCommand = false) {
+function beginMention(kind, replaceCommand = false) {
   manualCommands = false;
   dismissedPicker = "";
   pickerKey = "";
   if (!replaceCommand) {
     messageBox.focus({ preventScroll: true });
-    if (completionAtCaret()?.kind === "skill") {
+    if (completionAtCaret()?.kind === kind) {
       updatePicker();
       return;
     }
@@ -1445,14 +1493,14 @@ function beginSkill(replaceCommand = false) {
     ? messageBox.value.length
     : messageBox.selectionEnd;
   const pad = start && !/\s/.test(messageBox.value[start - 1]) ? " " : "";
-  replaceRange(pad + "$", start, end);
+  replaceRange(pad + (kind === "file" ? "@" : "$"), start, end);
 }
 function chooseOption(completeOnly) {
   const option = pickerOptions[pickerIndex],
     context = pickerContext;
   if (!option || !context) return;
   dismissPicker();
-  if (context.kind === "skill" || (completeOnly && !context.manual)) {
+  if (context.kind !== "command" || (completeOnly && !context.manual)) {
     const insert = option.insert || option.label;
     const tail = messageBox.value.slice(context.end);
     const existingSpace = tail.startsWith(" ");
@@ -1487,7 +1535,7 @@ $("command-trigger").onclick = () => {
   pickerKey = dismissedPicker = "";
   updatePicker();
 };
-$("skill-trigger").onclick = () => beginSkill();
+$("skill-trigger").onclick = () => beginMention("skill");
 messageBox.addEventListener("click", updatePicker);
 messageBox.addEventListener("select", updatePicker);
 messageBox.addEventListener("keyup", (event) => {
@@ -1600,6 +1648,77 @@ async function modelCommand(args) {
   ]);
   model.focus();
 }
+function showTurnDiff() {
+  const threadId = state.selectedId;
+  const body = el("div", "session-diff");
+  const older = button("Load earlier turns", "secondary", () =>
+    busy(older, async () => {
+      await client.loadOlderTurns();
+      renderDiff();
+    }),
+  );
+  let lastPatch,
+    lastItems = [],
+    lastId,
+    lastActive;
+  function renderDiff() {
+    if (state.selectedId !== threadId) {
+      $("dialog").close();
+      return;
+    }
+    const changed = state.turns.findLast(
+      (turn) =>
+        turn.diff ||
+        turn.items?.some(
+          (item) => item.type === "fileChange" && item.changes?.length,
+        ),
+    );
+    const changes =
+      changed?.items?.filter(
+        (item) => item.type === "fileChange" && item.changes?.length,
+      ) || [];
+    older.hidden = Boolean(changed) || !state.hasOlderTurns;
+    if (
+      body.childElementCount &&
+      lastActive === state.activeTurnId &&
+      changed?.id === lastId &&
+      lastPatch === changed?.diff &&
+      changes.length === lastItems.length &&
+      changes.every((item, i) => item === lastItems[i])
+    )
+      return;
+    lastActive = state.activeTurnId;
+    lastId = changed?.id;
+    lastPatch = changed?.diff;
+    lastItems = changes;
+    if (!changed) {
+      body.replaceChildren(el("p", "", "No file changes in the loaded turns."));
+      return;
+    }
+    const caption =
+      changed.id === state.activeTurnId
+        ? "Current turn"
+        : "Latest turn with file changes";
+    body.replaceChildren(
+      el("p", "file-path", `${caption} · ${changed.id}`),
+      ...(changed.diff ? [diffBlock(changed.diff)] : changes.map(fileChanges)),
+    );
+  }
+  renderDiff();
+  dialog("Session diff", body, [
+    older,
+    button("Close", "primary", () => $("dialog").close()),
+  ]);
+  renderOpenDiff = renderDiff;
+  $("dialog").addEventListener(
+    "close",
+    () => {
+      renderOpenDiff = null;
+    },
+    { once: true },
+  );
+}
+let renderOpenDiff = null;
 function reviewDialog() {
   const threadId = state.selectedId,
     body = el("div", "model-choices"),
@@ -1741,7 +1860,11 @@ async function runCommand(name, args, manual = false) {
     case "agents":
       return openThread(null);
     case "skills":
-      return beginSkill(!manual);
+      return beginMention("skill", !manual);
+    case "mention":
+      return beginMention("file", !manual);
+    case "diff":
+      return showTurnDiff();
     case "plan":
       return planCommand(args);
     case "review":
@@ -2260,6 +2383,7 @@ function render() {
   const id = state.selectedId;
   const changedThread = selected !== id;
   const detail = Boolean(id);
+  if (renderOpenDiff) renderOpenDiff();
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
   renderCatalog();

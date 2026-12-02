@@ -1156,6 +1156,14 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     },
     listSkills,
     listModels,
+    async searchFiles(query) {
+      const threadId = writableThread();
+      const { files } = await request("web/threadFileSearch", {
+        threadId,
+        query,
+      });
+      return files;
+    },
     async setModel(model, effort) {
       const threadId = writableThread();
       await request("thread/settings/update", {

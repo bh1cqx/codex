@@ -285,11 +285,11 @@ async fn relay(
     mut daemon: WebSocketStream<UnixStream>,
     state: &WebState,
 ) -> anyhow::Result<()> {
-    let mut pending = HashMap::new();
+    let mut tab = BrowserTab::default();
     loop {
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
-                Some(BrowserMessage::Text(text)) => match client_message(&text, &mut pending, &state.cwd) {
+                Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
                     Ok(Some(BrowserRequest::ScheduledWakes(id))) => {
                         #[cfg(target_os = "linux")]
                         let wakes = serde_json::to_value(&*state.wakes.borrow())?;
@@ -306,7 +306,7 @@ async fn relay(
             },
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
-                    if forward_daemon(&text, &mut pending) {
+                    if forward_daemon(&text, &mut tab) {
                         let bytes = axum::body::Bytes::from(text);
                         browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
                     }
@@ -326,7 +326,7 @@ enum BrowserRequest {
 
 fn client_message(
     text: &str,
-    pending: &mut HashMap<RequestId, ReplyRule>,
+    tab: &mut BrowserTab,
     cwd: &str,
 ) -> Result<Option<BrowserRequest>, String> {
     let rpc_error = |id: Option<&RequestId>, code, message| {
@@ -351,29 +351,33 @@ fn client_message(
                 "Unsupported browser request",
             ));
         }
-        JSONRPCMessage::Request(req) if req.method == "thread/start" => {
-            let params = req.params.get_or_insert_with(|| json!({}));
-            if params["cwd"].is_null() {
-                params["cwd"] = json!(cwd);
+        JSONRPCMessage::Request(req) => {
+            if req.method == "thread/start" {
+                let params = req.params.get_or_insert_with(|| json!({}));
+                if params["cwd"].is_null() {
+                    params["cwd"] = json!(cwd);
+                }
             }
+            tab.prepare_request(req)
+                .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
         }
-        JSONRPCMessage::Request(_) => (),
         JSONRPCMessage::Notification(note) if note.method == "initialized" => (),
         JSONRPCMessage::Notification(_) => return Ok(None),
         JSONRPCMessage::Response(res) => {
-            if !pending
+            if !tab
+                .pending
                 .get(&res.id)
                 .is_some_and(|rule| rule.allows(&res.result))
             {
                 return Ok(None);
             }
-            pending.remove(&res.id);
+            tab.pending.remove(&res.id);
         }
         JSONRPCMessage::Error(err) => {
-            if !matches!(pending.get(&err.id), Some(ReplyRule::Ordinary)) {
+            if !matches!(tab.pending.get(&err.id), Some(ReplyRule::Ordinary)) {
                 return Ok(None);
             }
-            pending.remove(&err.id);
+            tab.pending.remove(&err.id);
         }
     }
     serde_json::to_string(&msg)
@@ -396,6 +400,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
             }
             &["threadId", "sectionId"]
         }
+        "web/threadFileSearch" => &["threadId", "query"],
         "skills/list" => &["cwds"],
         "model/list" => &["cursor", "limit"],
         "review/start" => &["threadId", "target"],
@@ -462,6 +467,90 @@ struct WithParams<T> {
     params: T,
 }
 
+#[derive(Default)]
+struct BrowserTab {
+    pending: HashMap<RequestId, ReplyRule>,
+    opening: Option<RequestId>,
+    thread: Option<ThreadDirectory>,
+    search_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ThreadDirectory {
+    id: String,
+    cwd: PathBuf,
+}
+
+impl BrowserTab {
+    fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
+        let params = req.params.as_ref();
+        let thread_id = params.and_then(|p| p["threadId"].as_str());
+        match req.method.as_str() {
+            "thread/resume" | "thread/start" | "thread/fork" => {
+                self.opening = Some(req.id.clone());
+            }
+            "thread/unsubscribe" => {
+                if self
+                    .thread
+                    .as_ref()
+                    .is_some_and(|t| Some(t.id.as_str()) == thread_id)
+                {
+                    self.thread = None;
+                }
+            }
+            "web/threadFileSearch" => {
+                let directory = self
+                    .thread
+                    .as_ref()
+                    .filter(|t| Some(t.id.as_str()) == thread_id && t.cwd.is_absolute())
+                    .ok_or("Open a local session before reading its workspace.")?;
+                let query = params
+                    .and_then(|p| p["query"].as_str())
+                    .filter(|q| !q.trim().is_empty() && q.chars().count() <= 256)
+                    .ok_or("Enter a file name of up to 256 characters.")?;
+                let token = self
+                    .search_token
+                    .get_or_insert_with(|| format!("codex-web-{:032x}", rand::random::<u128>()));
+                req.method = "fuzzyFileSearch".to_owned();
+                req.params =
+                    Some(json!({"roots":[directory.cwd],"query":query,"cancellationToken":token}));
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn observe_directory(&mut self, envelope: &DaemonEnvelope<'_>, text: &str) {
+        if envelope.method.is_none() && envelope.id.is_some() && self.opening == envelope.id {
+            self.opening = None;
+            #[derive(Deserialize)]
+            struct Opened {
+                thread: ThreadDirectory,
+                cwd: Option<PathBuf>,
+            }
+            #[derive(Deserialize)]
+            struct OpenResponse {
+                result: Opened,
+            }
+            // Skip the transcript when reading the daemon's confirmed session and directory.
+            if let Ok(OpenResponse { result }) = serde_json::from_str(text) {
+                let mut thread = result.thread;
+                if let Some(cwd) = result.cwd {
+                    thread.cwd = cwd;
+                }
+                self.thread = Some(thread);
+            }
+        } else if envelope.method == Some("thread/settings/updated")
+            && let Some(thread) = self.thread.as_mut()
+            && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
+            && note.params["threadId"].as_str() == Some(thread.id.as_str())
+            && let Some(cwd) = note.params["threadSettings"]["cwd"].as_str()
+        {
+            thread.cwd = PathBuf::from(cwd);
+        }
+    }
+}
+
 enum ReplyRule {
     Ordinary,
     HumanCommand(Vec<&'static str>),
@@ -514,16 +603,17 @@ impl ReplyRule {
     }
 }
 
-fn forward_daemon(text: &str, pending: &mut HashMap<RequestId, ReplyRule>) -> bool {
+fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
     let Ok(envelope) = serde_json::from_str::<DaemonEnvelope>(text) else {
         return false;
     };
+    tab.observe_directory(&envelope, text);
     match (envelope.method, envelope.id) {
         (Some("item/commandExecution/requestApproval"), Some(id)) => {
             let Some(rule) = ReplyRule::for_command(text) else {
                 return false;
             };
-            pending.insert(id, rule);
+            tab.pending.insert(id, rule);
         }
         (
             Some(
@@ -533,14 +623,14 @@ fn forward_daemon(text: &str, pending: &mut HashMap<RequestId, ReplyRule>) -> bo
             ),
             Some(id),
         ) => {
-            pending.insert(id, ReplyRule::Ordinary);
+            tab.pending.insert(id, ReplyRule::Ordinary);
         }
         (Some(_), Some(_)) => return false,
         (Some("serverRequest/resolved"), None) => {
             if let Ok(resolved) =
                 serde_json::from_str::<WithParams<ServerRequestResolvedNotification>>(text)
             {
-                pending.remove(&resolved.params.request_id);
+                tab.pending.remove(&resolved.params.request_id);
             }
         }
         _ => (),

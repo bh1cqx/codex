@@ -158,6 +158,12 @@ function mockDaemon() {
           },
         };
       }
+      if (method === "web/threadFileSearch") {
+        window.mentionRequest = params;
+        result = {
+          files: [{ path: "docs/review notes.md", match_type: "file" }],
+        };
+      }
       if (method === "thread/read") result = { thread };
       if (
         ["thread/loaded/list", "skills/list", "thread/queue/list"].includes(
@@ -461,6 +467,49 @@ async function verify(browser, width, colorScheme) {
       { type: "image", url: `data:image/png;base64,${png.toString("base64")}` },
     ]);
     const draft = page.locator("#message");
+    await draft.fill("before @no after");
+    await draft.evaluate((field) => {
+      field.setSelectionRange(10, 10);
+      field.dispatchEvent(new Event("select"));
+    });
+    const match = page.getByRole("option", {
+      name: "docs/review notes.md File",
+    });
+    await match.waitFor();
+    if (width < 600) await match.tap();
+    else await draft.press("Tab");
+    assert.deepEqual(await page.evaluate(() => window.mentionRequest), {
+      threadId: "thread-0",
+      query: "no",
+    });
+    assert.equal(
+      await draft.inputValue(),
+      'before "docs/review notes.md" after',
+    );
+    assert.equal(
+      await draft.evaluate((f) => f.selectionStart),
+      'before "docs/review notes.md" '.length,
+    );
+    await draft.fill("/diff");
+    await draft.press("Control+Enter");
+    const diff = page.getByRole("dialog", { name: "Session diff" });
+    await diff.getByText("Update result.txt").waitFor();
+    assert.equal(
+      await diff.locator("pre.diff").textContent(),
+      "@@ -1 +1 @@\n-old\n+new\n",
+    );
+    await page.evaluate(() =>
+      peer.deliver({
+        method: "turn/diff/updated",
+        params: {
+          threadId: "thread-0",
+          turnId: "turn",
+          diff: "+newer\n",
+        },
+      }),
+    );
+    await diff.getByText("+newer", { exact: true }).waitFor();
+    await diff.getByRole("button", { name: "Close" }).click();
     await draft.fill("Keep this pending draft");
     await draft.press("Control+r");
     await page.getByRole("heading", { name: "Recall a prompt" }).waitFor();
