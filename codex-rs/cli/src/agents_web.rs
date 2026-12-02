@@ -1,0 +1,481 @@
+//! Serves the local Command Center and attaches each browser tab to the shared daemon.
+
+use anyhow::Context;
+use axum::Router;
+use axum::extract::Request;
+use axum::extract::State;
+use axum::extract::ws::Message as BrowserMessage;
+use axum::extract::ws::WebSocket;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::middleware;
+use axum::middleware::Next;
+use axum::response::Html;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::routing::get;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use codex_app_server_protocol::CommandExecutionApprovalKind;
+use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ServerRequestResolvedNotification;
+use codex_app_server_protocol::rpc::JSONRPCMessage;
+use codex_app_server_protocol::rpc::JSONRPCRequest;
+use codex_state::PINNED_THREAD_SECTION_ID;
+use codex_websocket_auth::WebsocketAuthConfig;
+use codex_websocket_auth::WebsocketAuthPolicy;
+use codex_websocket_auth::WebsocketAuthSettings;
+use codex_websocket_auth::WebsocketCapabilityTokenSource;
+use codex_websocket_auth::authorize_upgrade;
+use codex_websocket_auth::policy_from_settings;
+use futures::SinkExt;
+use futures::StreamExt;
+use http::HeaderMap;
+use http::HeaderValue;
+use http::StatusCode;
+use http::header;
+use serde::Deserialize;
+use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
+use std::collections::HashMap;
+use std::io::Write;
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message as DaemonMessage;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+#[cfg(windows)]
+use codex_uds::UnixStream;
+#[cfg(unix)]
+use tokio::net::UnixStream;
+
+const PROTOCOL: &str = "codex-web";
+const TOKEN_PREFIX: &str = "codex-token.";
+// Match the maximum response accepted by the native remote app-server client.
+const MAX_DAEMON_MESSAGE: usize = 128 << 20;
+
+struct WebState {
+    socket: PathBuf,
+    cwd: String,
+    authority: String,
+    origin: String,
+    auth: WebsocketAuthPolicy,
+    content_policy: HeaderValue,
+}
+
+impl WebState {
+    fn new(socket: &Path, port: u16, token: &str, cwd: &Path) -> anyhow::Result<Self> {
+        let authority = if port == 80 {
+            Ipv4Addr::LOCALHOST.to_string()
+        } else {
+            format!("127.0.0.1:{port}")
+        };
+        let content_policy = format!(
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        ).parse()?;
+        let auth = policy_from_settings(&WebsocketAuthSettings {
+            config: Some(WebsocketAuthConfig::CapabilityToken {
+                source: WebsocketCapabilityTokenSource::TokenSha256 {
+                    token_sha256: Sha256::digest(token.as_bytes()).into(),
+                },
+            }),
+        })?;
+        Ok(Self {
+            socket: socket.to_owned(),
+            cwd: cwd
+                .to_str()
+                .context("session directory must be UTF-8")?
+                .to_owned(),
+            origin: format!("http://{authority}"),
+            authority,
+            auth,
+            content_policy,
+        })
+    }
+}
+
+pub(crate) async fn run(socket_path: &Path, port: u16, cwd: &Path) -> anyhow::Result<()> {
+    connect_daemon(socket_path).await.with_context(|| {
+        format!("cannot connect to the shared daemon at {}; start it with `codex app-server daemon start`", socket_path.display())
+    })?.close(None).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
+    let state = WebState::new(socket_path, listener.local_addr()?.port(), &token, cwd)?;
+    writeln!(
+        std::io::stdout().lock(),
+        "Open this private URL in your browser\n{}/#token={token}",
+        state.origin
+    )?;
+    drop(token);
+    axum::serve(listener, routes(Arc::new(state))).await?;
+    Ok(())
+}
+
+async fn connect_daemon(path: &Path) -> anyhow::Result<WebSocketStream<UnixStream>> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let socket = UnixStream::connect(path).await?;
+        #[cfg(unix)]
+        anyhow::ensure!(
+            // SAFETY: geteuid has no preconditions.
+            socket.peer_cred()?.uid() == unsafe { libc::geteuid() },
+            "the daemon must belong to the current user"
+        );
+        #[cfg(windows)]
+        socket.ensure_non_elevated_peer()?;
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(MAX_DAEMON_MESSAGE))
+            .max_message_size(Some(MAX_DAEMON_MESSAGE));
+        let (daemon, _) =
+            tokio_tungstenite::client_async_with_config("ws://localhost/rpc", socket, Some(config))
+                .await?;
+        anyhow::Ok(daemon)
+    })
+    .await?
+}
+
+fn routes(state: Arc<WebState>) -> Router {
+    Router::new()
+        .route("/rpc", get(upgrade))
+        .fallback(get(static_asset))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            protect_origin,
+        ))
+        .with_state(state)
+}
+
+async fn static_asset(uri: http::Uri) -> Response {
+    let (mime, body) = match uri.path() {
+        "/" => {
+            return Html(
+                include_str!("agents_web/index.html")
+                    .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID),
+            )
+            .into_response();
+        }
+        "/style.css" => (
+            "text/css; charset=utf-8",
+            include_str!("agents_web/style.css"),
+        ),
+        "/app.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("agents_web/app.js"),
+        ),
+        "/daemon.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("agents_web/daemon.js"),
+        ),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, mime)], body).into_response()
+}
+
+async fn protect_origin(State(state): State<Arc<WebState>>, req: Request, next: Next) -> Response {
+    if !exact_header(req.headers(), header::HOST, &state.authority) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        state.content_policy.clone(),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    response
+}
+
+fn exact_header(headers: &HeaderMap, name: header::HeaderName, expected: &str) -> bool {
+    let mut values = headers.get_all(name).iter();
+    values.next().is_some_and(|value| value == expected) && values.next().is_none()
+}
+
+fn browser_authorized(headers: &HeaderMap, policy: &WebsocketAuthPolicy) -> bool {
+    // The browser WebSocket API exposes the subprotocol list for upgrade credentials.
+    let protocols = || {
+        headers
+            .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .flat_map(|s| s.split(','))
+            .map(str::trim)
+    };
+    if !protocols().any(|p| p == PROTOCOL) {
+        return false;
+    }
+    let mut credentials = protocols().filter_map(|p| p.strip_prefix(TOKEN_PREFIX));
+    let Some(token) = credentials.next() else {
+        return false;
+    };
+    if credentials.next().is_some() {
+        return false;
+    }
+    let Ok(value) = HeaderValue::from_str(&format!("Bearer {token}")) else {
+        return false;
+    };
+    let mut bearer = HeaderMap::new();
+    bearer.insert(header::AUTHORIZATION, value);
+    authorize_upgrade(&bearer, policy).is_ok()
+}
+
+async fn upgrade(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !exact_header(&headers, header::ORIGIN, &state.origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !browser_authorized(&headers, &state.auth) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+        )
+            .into_response();
+    }
+    let Ok(daemon) = connect_daemon(&state.socket).await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The shared Codex daemon is unavailable.",
+        )
+            .into_response();
+    };
+    ws.protocols([PROTOCOL])
+        .on_upgrade(move |browser| async move {
+            if let Err(error) = relay(browser, daemon, &state.cwd).await {
+                tracing::debug!(%error, "browser connection closed");
+            }
+        })
+}
+
+async fn relay(
+    mut browser: WebSocket,
+    mut daemon: WebSocketStream<UnixStream>,
+    cwd: &str,
+) -> anyhow::Result<()> {
+    let mut pending = HashMap::new();
+    loop {
+        tokio::select! {
+            message = browser.recv() => match message.transpose()? {
+                Some(BrowserMessage::Text(text)) => match client_message(&text, &mut pending, cwd) {
+                    Ok(Some(message)) => daemon.send(DaemonMessage::text(message)).await?,
+                    Ok(None) => (),
+                    Err(error) => browser.send(BrowserMessage::text(error)).await?,
+                },
+                Some(BrowserMessage::Ping(_) | BrowserMessage::Pong(_)) => (),
+                _ => break,
+            },
+            message = daemon.next() => match message.transpose()? {
+                Some(DaemonMessage::Text(text)) => {
+                    if forward_daemon(&text, &mut pending) {
+                        let bytes = axum::body::Bytes::from(text);
+                        browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
+                    }
+                }
+                Some(DaemonMessage::Ping(_) | DaemonMessage::Pong(_)) => (),
+                _ => break,
+            },
+        }
+    }
+    Ok(())
+}
+
+fn client_message(
+    text: &str,
+    pending: &mut HashMap<RequestId, ReplyRule>,
+    cwd: &str,
+) -> Result<Option<String>, String> {
+    let rpc_error = |id: Option<&RequestId>, code, message| {
+        json!({"id":id,"error":{"code":code,"message":message}}).to_string()
+    };
+    let mut msg: JSONRPCMessage = serde_json::from_str(text)
+        .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
+    match &mut msg {
+        JSONRPCMessage::Request(req) if req.method == "initialize" => {
+            req.params = Some(json!({
+                "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
+            }));
+        }
+        JSONRPCMessage::Request(req) if !allow_client_request(req) => {
+            return Err(rpc_error(
+                Some(&req.id),
+                -32601,
+                "Unsupported browser request",
+            ));
+        }
+        JSONRPCMessage::Request(req) if req.method == "thread/start" => {
+            let params = req.params.get_or_insert_with(|| json!({}));
+            if params["cwd"].is_null() {
+                params["cwd"] = json!(cwd);
+            }
+        }
+        JSONRPCMessage::Request(_) => (),
+        JSONRPCMessage::Notification(note) if note.method == "initialized" => (),
+        JSONRPCMessage::Notification(_) => return Ok(None),
+        JSONRPCMessage::Response(res) => {
+            if !pending
+                .get(&res.id)
+                .is_some_and(|rule| rule.allows(&res.result))
+            {
+                return Ok(None);
+            }
+            pending.remove(&res.id);
+        }
+        JSONRPCMessage::Error(err) => {
+            if !matches!(pending.get(&err.id), Some(ReplyRule::Ordinary)) {
+                return Ok(None);
+            }
+            pending.remove(&err.id);
+        }
+    }
+    serde_json::to_string(&msg)
+        .map(Some)
+        .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))
+}
+
+fn allow_client_request(req: &JSONRPCRequest) -> bool {
+    let fields: &[&str] = match req.method.as_str() {
+        "thread/list" | "thread/loaded/list" | "thread/turns/list" | "thread/items/list"
+        | "thread/unsubscribe" | "thread/read" => return true,
+        "thread/start" if req.params.is_none() => return true,
+        "thread/start" => &["cwd"],
+        "thread/section/move" => {
+            let Some(section) = req.params.as_ref().and_then(|p| p.get("sectionId")) else {
+                return false;
+            };
+            if !section.is_null() && section.as_str() != Some(PINNED_THREAD_SECTION_ID) {
+                return false;
+            }
+            &["threadId", "sectionId"]
+        }
+        "thread/name/set" => &["threadId", "name"],
+        "thread/archive" => &["threadId"],
+        "thread/resume" => &["threadId", "excludeTurns", "initialTurnsPage"],
+        "turn/start" => &["threadId", "input", "clientUserMessageId"],
+        "turn/steer" => &["threadId", "input", "clientUserMessageId", "expectedTurnId"],
+        "turn/interrupt" => &["threadId", "turnId"],
+        _ => return false,
+    };
+    req.params
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|params| params.keys().all(|key| fields.contains(&key.as_str())))
+}
+
+#[derive(Deserialize)]
+struct DaemonEnvelope<'a> {
+    method: Option<&'a str>,
+    id: Option<RequestId>,
+}
+
+#[derive(Deserialize)]
+struct WithParams<T> {
+    params: T,
+}
+
+enum ReplyRule {
+    Ordinary,
+    HumanCommand(Vec<&'static str>),
+}
+
+impl ReplyRule {
+    fn allows(&self, result: &serde_json::Value) -> bool {
+        match self {
+            Self::Ordinary => true,
+            Self::HumanCommand(choices) => result.as_object().is_some_and(|object| {
+                object.len() == 1
+                    && object
+                        .get("decision")
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|value| choices.contains(&value))
+            }),
+        }
+    }
+
+    fn for_command(text: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Approval {
+            #[serde(default)]
+            kind: CommandExecutionApprovalKind,
+            command: Option<String>,
+            available_decisions: Option<Vec<serde_json::Value>>,
+        }
+        let request = serde_json::from_str::<WithParams<Approval>>(text)
+            .ok()?
+            .params;
+        if request.kind != CommandExecutionApprovalKind::HumanCommand {
+            return Some(Self::Ordinary);
+        }
+        let has_command = request
+            .command
+            .as_ref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let choices = ["accept", "decline", "cancel"]
+            .into_iter()
+            .filter(|choice| *choice != "accept" || has_command)
+            .filter(|choice| {
+                request
+                    .available_decisions
+                    .as_ref()
+                    .is_none_or(|offered| offered.iter().any(|v| v.as_str() == Some(*choice)))
+            })
+            .collect();
+        Some(Self::HumanCommand(choices))
+    }
+}
+
+fn forward_daemon(text: &str, pending: &mut HashMap<RequestId, ReplyRule>) -> bool {
+    let Ok(envelope) = serde_json::from_str::<DaemonEnvelope>(text) else {
+        return false;
+    };
+    match (envelope.method, envelope.id) {
+        (Some("item/commandExecution/requestApproval"), Some(id)) => {
+            let Some(rule) = ReplyRule::for_command(text) else {
+                return false;
+            };
+            pending.insert(id, rule);
+        }
+        (
+            Some(
+                "item/fileChange/requestApproval"
+                | "item/permissions/requestApproval"
+                | "item/tool/requestUserInput",
+            ),
+            Some(id),
+        ) => {
+            pending.insert(id, ReplyRule::Ordinary);
+        }
+        (Some(_), Some(_)) => return false,
+        (Some("serverRequest/resolved"), None) => {
+            if let Ok(resolved) =
+                serde_json::from_str::<WithParams<ServerRequestResolvedNotification>>(text)
+            {
+                pending.remove(&resolved.params.request_id);
+            }
+        }
+        _ => (),
+    }
+    true
+}
+
+#[cfg(test)]
+#[path = "agents_web/tests.rs"]
+mod tests;

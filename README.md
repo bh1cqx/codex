@@ -65,6 +65,20 @@ Each archive contains a single entry with the platform baked into the name (e.g.
 
 </details>
 
+### Browser command center in this fork
+
+Run `ccx agents --web` and open the private URL printed in the terminal. From a source checkout, run `cargo run -p codex-cli --bin codex -- agents --web` in `codex-rs`. If the shared daemon is stopped, start it with `codex app-server daemon start`.
+
+Select a session to see its history, follow the live reply, or send a message. A TUI attached to the same daemon and thread sees the same submitted conversation. New sessions start in the directory where you launched the web server unless you choose another. The session menu lets you pin, rename, or archive a session.
+
+Keep the private URL to yourself. It grants access to your sessions until the web server exits.
+
+The server listens on `127.0.0.1:8765`. Use `--port PORT` to choose another port, or `--port 0` to pick a free one. To use a browser on another device, forward the port over SSH and open the printed URL on that device.
+
+```shell
+ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 your-devbox
+```
+
 ### Using Codex with your ChatGPT plan
 
 Run `codex` and select **Sign in with ChatGPT**. We recommend signing into your ChatGPT account to use Codex as part of your Plus, Pro, Business, Edu, or Enterprise plan. [Learn more about what's included in your ChatGPT plan](https://help.openai.com/en/articles/11369540-codex-in-chatgpt).
