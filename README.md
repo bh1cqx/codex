@@ -73,6 +73,8 @@ Select a session to see its history, follow the live reply, or send a message. A
 
 Right-click a session row, press Shift+F10 on a focused row, or use its **•••** button for quick actions. On touchscreens, a short swipe reveals buttons. Swipe right to copy the session ID, or farther to pin or unpin. Swipe left to rename, or farther to open the archive confirmation. The row shows what releasing will do. Drag back toward the starting point to cancel.
 
+The conversation header shows the selected model, reasoning effort, and estimated context remaining. Select it or use `/status` for the exact number of tokens in context, the window size, and lifetime token usage. The remaining percentage uses the same 12,000-token baseline as the TUI.
+
 On Linux, idle sessions show their next scheduled wake in the browser’s local time. The server reads the next activation from systemd user timers. It recognizes services that run `ccx queue --thread UUID --resume` or `ccx exec resume UUID`, including the `codex` equivalents. A service that wraps the command can identify its target with `Environment=CODEX_WAKE_THREAD_ID=UUID`. Use `Environment=CODEX_CHECK_THREAD_ID=UUID` for a timer that checks a condition before deciding whether to wake the session. Those timers show **Checks at**.
 
 Keep the private URL to yourself. It grants access to your sessions until the web server exits.
