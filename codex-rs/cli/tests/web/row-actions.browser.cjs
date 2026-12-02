@@ -144,7 +144,15 @@ async function desktop(page, ids, observer) {
     (id) => document.querySelector(".session-row")?.dataset.threadId === id,
     target,
   );
-  const more = entryFor(row).getByRole("button", { name: /^Actions for / });
+  const entry = entryFor(row);
+  await entry
+    .locator('.row-pin[aria-pressed="true"] use[href="#pin"]')
+    .waitFor();
+  assert.equal(
+    await entry.locator('.session-face use[href="#pin"]').count(),
+    1,
+  );
+  const more = entry.getByRole("button", { name: /^Actions for / });
   await more.click();
   await item(page, "Unpin").waitFor();
   await page.keyboard.press("Home");
