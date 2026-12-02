@@ -1,0 +1,247 @@
+// Run with Playwright installed. The saved initial page omits the first turn.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const threadId = "00000000-0000-4000-8000-000000000001";
+const noChanges = "00000000-0000-4000-8000-000000000002";
+const path = "src/notes file.js",
+  second = "README.md",
+  unrecorded = "src/not-edited.js";
+const firstPatch = "@@ -1 +1 @@\n-first value\n+second value\n";
+const secondPatch = "@@ -1 +1 @@\n-second value\n+third value\n";
+const readmePatch = "@@ -0,0 +1 @@\n+readme fixture\n";
+function fileChange(id, path, diff) {
+  return {
+    id,
+    type: "fileChange",
+    status: "completed",
+    changes: [{ path, kind: { type: "update" }, diff }],
+  };
+}
+function source() {
+  const oldest = {
+    id: "first",
+    status: "completed",
+    items: [
+      fileChange("first-file", path, firstPatch),
+      fileChange("other-file", second, readmePatch),
+    ],
+  };
+  const mention = {
+    id: "reply-links",
+    type: "agentMessage",
+    text: "[Local line](/project/src/notes%20file.js:1) / [Line range](src/notes%20file.js#L1-L2) / [Unrecorded](src/not-edited.js) / [Guide](https://example.org/guide)",
+  };
+  const newest = {
+    id: "last",
+    status: "inProgress",
+    items: [fileChange("second-file", path, secondPatch), mention],
+  };
+  const empty = {
+    id: "empty",
+    status: "completed",
+    items: [
+      { id: "empty-message", type: "agentMessage", text: "No file changes." },
+    ],
+  };
+  const state = { reads: 0 };
+  state.handle = ({ peer, id, method, params }) => {
+    function send(result) {
+      peer.send(JSON.stringify({ id, result }));
+    }
+    if (method === "thread/resume") {
+      const current = params.threadId === threadId;
+      const turn = current ? newest : empty;
+      state.peer = peer;
+      send({
+        thread: {
+          id: params.threadId,
+          name: current ? "Changed files" : "Empty fixture",
+          cwd: "/project",
+          status: { type: "idle" },
+          canAcceptDirectInput: true,
+        },
+        initialTurnsPage: {
+          data: [turn],
+          nextCursor: current ? "older" : null,
+        },
+      });
+      return true;
+    }
+    if (method === "thread/turns/list" && params.cursor === "older") {
+      state.reads++;
+      send({ data: [newest, oldest], nextCursor: null });
+      return true;
+    }
+    return false;
+  };
+  state.publish = (diff) =>
+    state.peer.send(
+      JSON.stringify({
+        method: "turn/diff/updated",
+        params: { threadId, turnId: "last", diff },
+      }),
+    );
+  return state;
+}
+const panel = (p) =>
+  p.getByRole("dialog", { name: "Session diff", exact: true });
+const fullHeader = (p) => p.locator("#show-diff");
+const texts = (p) => panel(p).locator("pre.diff").allTextContents();
+async function waitTexts(p, expected) {
+  await p.waitForFunction(
+    ([matches]) => {
+      const n = document.getElementById("diff-panel");
+      const text = [...n.querySelectorAll("pre.diff")].map(
+        (el) => el.textContent,
+      );
+      return matches.every((x) => text.includes(x));
+    },
+    [expected],
+  );
+}
+async function verify(browser, phone) {
+  const context = await browser.newContext({
+    viewport: { width: phone ? 320 : 1365, height: phone ? 710 : 840 },
+    hasTouch: phone,
+    isMobile: phone,
+  });
+  try {
+    const state = source(),
+      page = await context.newPage(),
+      errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await fixture([threadId, noChanges], state.handle)(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator(`[data-thread-id="${threadId}"]`).click();
+    await page.locator('[data-item-id="reply-links"]').waitFor();
+    const external = page.getByRole("link", { name: "Guide", exact: true });
+    assert.equal(
+      await external.getAttribute("href"),
+      "https://example.org/guide",
+    );
+    assert.equal(await external.getAttribute("target"), "_blank");
+    const headline = fullHeader(page);
+    await headline.waitFor();
+    const box = page.locator("#message");
+    await box.fill("Keep this draft open");
+    if (phone) await headline.tap();
+    else await headline.click();
+    const modal = panel(page);
+    await modal.waitFor();
+    const all = modal.getByRole("button", { name: "Full diff", exact: true });
+    await waitTexts(page, [firstPatch, secondPatch, readmePatch]);
+    assert.equal(state.reads, 1);
+    assert.deepEqual(
+      (await texts(page)).sort(),
+      [firstPatch, secondPatch, readmePatch].sort(),
+    );
+    const files = modal.getByRole("navigation", { name: "Changed files" });
+    assert.equal(
+      await files.getByRole("button", { name: path, exact: true }).count(),
+      1,
+    );
+    assert.equal(
+      await files.getByRole("button", { name: second, exact: true }).count(),
+      1,
+    );
+    assert(
+      await modal.evaluate((d) => {
+        const r = d.getBoundingClientRect();
+        return (
+          r.x >= 0 &&
+          r.y >= 0 &&
+          r.right <= innerWidth + 1 &&
+          r.bottom <= innerHeight + 1 &&
+          document.documentElement.scrollWidth <= innerWidth + 1
+        );
+      }),
+    );
+    await files.getByRole("button", { name: path, exact: true }).click();
+    await modal.getByRole("heading", { name: path, exact: true }).waitFor();
+    assert.deepEqual(await texts(page), [firstPatch, secondPatch]);
+    await all.click();
+    await waitTexts(page, [firstPatch, secondPatch, readmePatch]);
+    // Updating the current turn replaces its provisional per-file patch; previous turns keep their own changes.
+    const live =
+      "diff --git a/src/notes file.js b/src/notes file.js\n--- a/src/notes file.js\n+++ b/src/notes file.js\n@@ -1 +1 @@\n-second value\n+live replacement\n";
+    state.publish(live);
+    await modal.getByText("+live replacement", { exact: true }).waitFor();
+    assert(!(await texts(page)).includes(secondPatch));
+    assert.equal((await texts(page)).filter((x) => x === firstPatch).length, 1);
+    await modal.getByRole("button", { name: "Close", exact: true }).click();
+    await modal.waitFor({ state: "hidden" });
+    assert.equal(new URL(page.url()).searchParams.get("thread"), threadId);
+    const item = page.locator('[data-item-id="second-file"]');
+    await item.locator("summary").getByRole("link", { name: path }).click();
+    await modal.getByRole("heading", { name: path, exact: true }).waitFor();
+    const route = new URL(page.url());
+    assert.equal(route.searchParams.get("diff"), path);
+    assert.equal(route.searchParams.get("turn"), "last");
+    await page.goBack();
+    await modal.waitFor({ state: "hidden" });
+    assert.equal(await box.inputValue(), "Keep this draft open");
+    await page.goForward();
+    await modal.getByRole("heading", { name: path, exact: true }).waitFor();
+    await page.reload();
+    await modal.getByRole("heading", { name: path, exact: true }).waitFor();
+    await modal.getByRole("button", { name: "Close", exact: true }).click();
+    await page.waitForFunction(
+      () => !new URL(location.href).searchParams.has("diff"),
+    );
+    assert.equal(await box.inputValue(), "Keep this draft open");
+    if (!(await item.evaluate((el) => el.open)))
+      await item.locator("summary").click({ position: { x: 4, y: 4 } });
+    await item
+      .locator(".tool-content")
+      .getByRole("link", { name: path })
+      .click();
+    await modal.getByRole("heading", { name: path, exact: true }).waitFor();
+    await modal.getByRole("button", { name: "Close", exact: true }).click();
+    await page.waitForFunction(
+      () => !new URL(location.href).searchParams.has("diff"),
+    );
+    for (const label of ["Local line", "Line range", "Unrecorded"]) {
+      const a = page.getByText(label, { exact: true });
+      await a.click();
+      const title = label === "Unrecorded" ? unrecorded : path;
+      await modal.getByRole("heading", { name: title, exact: true }).waitFor();
+      if (label === "Unrecorded")
+        await modal
+          .getByText("No recorded diff for this file.", { exact: true })
+          .waitFor();
+      await page.keyboard.press("Escape");
+      await modal.waitFor({ state: "hidden" });
+      assert.equal(new URL(page.url()).searchParams.get("thread"), threadId);
+    }
+    await box.fill("/diff");
+    await box.press("Control+Enter");
+    await modal.waitFor();
+    await waitTexts(page, [firstPatch, secondPatch, readmePatch]);
+    await modal.getByRole("button", { name: "Close", exact: true }).click();
+    await page.locator("#back").click();
+    await page.locator(`[data-thread-id="${noChanges}"]`).click();
+    await fullHeader(page).click();
+    await modal
+      .getByText("No file changes recorded in this session.", { exact: true })
+      .waitFor();
+    assert.equal((await texts(page)).length, 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+if (require.main === module)
+  (async () => {
+    const b = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    });
+    try {
+      for (const touch of [false, true]) await verify(b, touch);
+    } finally {
+      await b.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
