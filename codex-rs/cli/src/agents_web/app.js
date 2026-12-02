@@ -1853,7 +1853,11 @@ function childAgentRows(parent, turns, threads) {
       )
         status = turnStatus;
       // Current active/error catalog state can supersede restored history, not a newer live child event.
-      if (!event?.[activityOrder] && ["Running", "Failed"].includes(snapshot)) {
+      if (
+        (thread?.status?.[activityOrder] ?? 0) >=
+          (event?.[activityOrder] ?? 0) &&
+        ["Running", "Failed"].includes(snapshot)
+      ) {
         const flags = thread.status.activeFlags ?? [];
         if (flags.includes("waitingOnApproval"))
           status = "Waiting for approval";

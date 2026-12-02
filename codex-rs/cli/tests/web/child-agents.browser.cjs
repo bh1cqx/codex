@@ -404,14 +404,21 @@ async function verifyChildTurns(browser) {
       "0 of 3 agents completed",
     );
     // The catalog reports activity while the previous completed turn is still the newest saved header.
+    threads[0].status = { type: "active", activeFlags: ["waitingOnApproval"] };
     send("thread/status/changed", {
       threadId: alpha,
-      status: { type: "active", activeFlags: ["waitingOnApproval"] },
+      status: threads[0].status,
     });
     await expect(alpha, "Waiting for approval");
+    await page.locator("#refresh").click();
+    await page.waitForFunction(
+      () => !document.getElementById("refresh").disabled,
+    );
+    await expect(alpha, "Waiting for approval");
+    threads[0].status = { type: "systemError" };
     send("thread/status/changed", {
       threadId: alpha,
-      status: { type: "systemError" },
+      status: threads[0].status,
     });
     await expect(alpha, "Failed");
     send("item/completed", {
