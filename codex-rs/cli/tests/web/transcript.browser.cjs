@@ -131,6 +131,7 @@ function mockDaemon() {
       }
       const thread = threads.find((t) => t.id === params?.threadId);
       let result = {};
+      if (method === "web/permissionModes/list") result = { modes: [] };
       if (method === "web/preferences/get")
         result = {
           colorScheme: "system",
