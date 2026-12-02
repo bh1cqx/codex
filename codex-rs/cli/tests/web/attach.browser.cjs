@@ -73,6 +73,22 @@ async function run(b) {
       return false;
     };
     await fixture(ids, handle)(page);
+    await page.addInitScript(() => {
+      const originalSend = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (value) {
+        const req = JSON.parse(value);
+        if (
+          req.method === "thread/turns/list" &&
+          req.params.cursor === "recent"
+        )
+          window.recentPageStartedWithVisibleTurn = Boolean(
+            document.querySelector(
+              '#messages [data-item-id="item-Newest reply"]',
+            ),
+          );
+        return originalSend.call(this, value);
+      };
+    });
     await page.goto(origin + `/?thread=${ids[0]}#token=test`);
     const next = page.locator(`[data-thread-id="${ids[1]}"]`);
     await next.waitFor();
@@ -113,13 +129,41 @@ async function run(b) {
       }),
     ]);
     assert.equal(current.limit, 1);
+    // Hold the foreground renderer's next frame, allowing socket messages and tasks to run.
+    await page.evaluate(() => {
+      const original = window.requestAnimationFrame;
+      const pending = [];
+      window.requestAnimationFrame = (callback) => {
+        window.attachFramePending = true;
+        return pending.push(callback);
+      };
+      window.releaseAttachFrame = () => {
+        window.requestAnimationFrame = original;
+        for (const callback of pending) original(callback);
+      };
+    });
     current.reply();
+    // Wait until the native response handler has scheduled the frame, then allow queued tasks to drain.
+    await page.waitForFunction(
+      () =>
+        window.recentPageStartedWithVisibleTurn !== undefined ||
+        window.attachFramePending,
+      undefined,
+      { polling: 10, timeout: 3000 },
+    );
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 20)));
+    assert.equal(
+      await page.evaluate(() => window.recentPageStartedWithVisibleTurn),
+      undefined,
+    );
+    await page.evaluate(() => window.releaseAttachFrame());
     await page
       .locator("#messages")
       .getByText("Newest reply", { exact: true })
       .waitFor();
     const rest = await older.promise;
     assert.equal(rest.limit, 7);
+    assert(await page.evaluate(() => window.recentPageStartedWithVisibleTurn));
     assert.equal(await box.inputValue(), "Draft intended for second thread");
     assert(!(await page.locator("#send").isDisabled()));
     old.reply();
