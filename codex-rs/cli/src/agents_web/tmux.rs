@@ -76,13 +76,13 @@ impl Request {
                 thread_id,
                 session_id,
             } => {
-                let (tmux, session_id) = servers::resolve(tmux, &session_id)?;
                 let target = timeout(Duration::from_secs(8), thread_directory(socket, thread_id))
                     .await
                     .context("The shared daemon did not respond in time.")??;
                 let _lock = timeout(Duration::from_secs(10), opens.lock())
                     .await
                     .context("Another tmux window is still opening. Try again.")?;
+                let (tmux, session_id) = servers::resolve(tmux, &session_id)?;
                 let exe = launcher()?;
                 let opened = tmux
                     .open(&session_id, thread_id, &exe, socket, &target, service_cwd)
