@@ -39,6 +39,7 @@ enum Palette {
     GithubDimmed,
     GithubContrast,
     Catppuccin,
+    Codex,
     Bright,
     Classic,
 }
@@ -334,6 +335,7 @@ mod tests {
             "github-dimmed",
             "github-contrast",
             "catppuccin",
+            "codex",
             "classic",
             "bright",
         ] {
