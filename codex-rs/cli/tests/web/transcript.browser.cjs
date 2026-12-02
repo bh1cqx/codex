@@ -33,7 +33,16 @@ function mockDaemon() {
     {
       id: "u",
       type: "userMessage",
-      content: [{ type: "text", text: "Show the results." }],
+      content: [
+        { type: "text", text: "Show the $results." },
+        { type: "skill", name: "results", path: "/skills/results" },
+        {
+          type: "image",
+          url: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+        },
+        { type: "localImage", path: "/project/input.png" },
+        { type: "image", url: "https://example.invalid/test.png" },
+      ],
     },
     ...thoughts.map((text, i) => ({
       id: `r${i}`,
@@ -71,7 +80,15 @@ function mockDaemon() {
     {
       id: "a",
       type: "agentMessage",
-      text: "## Results\n\n**Verified**\n\n[Docs](https://example.org) and [unsafe](javascript:alert)\n\n<script>danger()</script>",
+      text: [
+        "## Results",
+        "**Use `code`** and *emphasis*",
+        "[Docs](https://example.org) and [unsafe](javascript:alert)",
+        "<script>danger()</script>",
+        "| Heading | Value |\n|---|---|\n| a\\|b | `c|d` |",
+        "3. Third\n   - [x] Done",
+        "```js\nconst tag = '<script>';\n```",
+      ].join("\n\n"),
     },
   ];
   const turn = { id: "turn", status: "inProgress", items };
@@ -104,7 +121,11 @@ function mockDaemon() {
           nextCursor: null,
         };
       if (method === "thread/read") result = { thread };
-      if (method === "thread/loaded/list" || method === "skills/list")
+      if (
+        ["thread/loaded/list", "skills/list", "thread/queue/list"].includes(
+          method,
+        )
+      )
         result = { data: [], nextCursor: null };
       if (method === "thread/turns/list")
         result = { data: [turn], nextCursor: null };
@@ -132,14 +153,17 @@ async function verify(browser, width, colorScheme) {
   try {
     const page = await context.newPage();
     const errors = [];
-    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("pageerror", (e) => errors.push(e.stack || e.message));
     await page.route("http://127.0.0.1:3001/**", (route) => {
       const file =
         new URL(route.request().url()).pathname.slice(1) || "index.html";
       const ext = path.extname(file);
       if (![".css", ".js", ".html"].includes(ext)) return route.abort();
+      const files = file === "style.css" ? [file, "navigation.css"] : [file];
       return route.fulfill({
-        body: fs.readFileSync(path.join(assets, file)),
+        body: files
+          .map((name) => fs.readFileSync(path.join(assets, name), "utf8"))
+          .join("\n"),
         contentType: {
           ".css": "text/css",
           ".js": "application/javascript",
@@ -152,15 +176,13 @@ async function verify(browser, width, colorScheme) {
     const rows = page.locator("#session-list .session-row");
     await rows.first().waitFor();
     assert.equal(await rows.count(), 6);
-    const colors = await rows
-      .locator(".pill")
-      .evaluateAll((pills) =>
-        pills.map((pill) => ({
-          status: pill.dataset.status,
-          fg: getComputedStyle(pill).color,
-          bg: getComputedStyle(pill).backgroundColor,
-        })),
-      );
+    const colors = await rows.locator(".pill").evaluateAll((pills) =>
+      pills.map((pill) => ({
+        status: pill.dataset.status,
+        fg: getComputedStyle(pill).color,
+        bg: getComputedStyle(pill).backgroundColor,
+      })),
+    );
     assert.deepEqual(colors.map((c) => c.status).sort(), [
       "approval",
       "error",
@@ -201,6 +223,12 @@ async function verify(browser, width, colorScheme) {
     await page.locator(".group-row").first().waitFor();
     assert.equal(await page.locator(".group-row").count(), 2);
     await rows.first().click();
+    const user = page.locator('[data-item-id="u"]');
+    await user.getByRole("img", { name: "Attached image" }).waitFor();
+    assert.equal(await user.locator("img").count(), 1);
+    assert.equal(await user.locator("img").getAttribute("loading"), "lazy");
+    assert.ok((await user.textContent()).includes("/project/input.png"));
+    assert.equal(await user.locator("code").count(), 0);
     const reasoning = page.locator(
       '#messages details[data-item-type="reasoning"]',
     );
@@ -255,6 +283,31 @@ async function verify(browser, width, colorScheme) {
     );
     assert.equal(await answer.getByRole("link").count(), 1);
     assert.equal(await answer.locator("script").count(), 0);
+    assert.equal(await answer.locator("strong code").textContent(), "code");
+    assert.equal(await answer.locator("em").textContent(), "emphasis");
+    assert.deepEqual(await answer.locator("tbody td").allTextContents(), [
+      "a|b",
+      "c|d",
+    ]);
+    assert.equal(await answer.locator("ol").getAttribute("start"), "3");
+    assert.equal(await answer.locator("ol ul input").isChecked(), true);
+    assert.equal(
+      await answer.locator("pre code").textContent(),
+      "const tag = '<script>';\n",
+    );
+    const copy = answer.getByRole("button", { name: "Copy code" });
+    await page.evaluate(() =>
+      Object.defineProperty(navigator.clipboard, "writeText", {
+        value: async (v) => {
+          window.copied = v;
+        },
+      }),
+    );
+    await copy.click();
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      "const tag = '<script>';\n",
+    );
     assert.ok(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
