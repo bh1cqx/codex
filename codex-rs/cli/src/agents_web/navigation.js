@@ -12,6 +12,9 @@ export function installNavigator({
   const list = byId("navigator-list");
   const more = byId("navigator-more");
   const empty = byId("navigator-empty");
+  const archive = byId("navigator-archive");
+  let archiveCursor = null;
+  let restoring = false;
   let mode,
     sourceThreadId,
     selected,
@@ -33,9 +36,28 @@ export function installNavigator({
     if (scroll) active.scrollIntoView({ block: "nearest" });
   }
 
-  function choose(index) {
+  async function choose(index) {
     const item = matches[index];
-    if (!item) return;
+    if (!item || restoring) return;
+    if (mode === "archived") {
+      const whenSelected = generation;
+      restoring = true;
+      try {
+        await client.restoreSession(item.id);
+        if (generation === whenSelected && dialog.open) {
+          dialog.close();
+          openThread(item.id);
+        }
+      } catch (error) {
+        if (generation === whenSelected) {
+          empty.textContent = error.message;
+          empty.hidden = false;
+        }
+      } finally {
+        restoring = false;
+      }
+      return;
+    }
     dialog.close();
     if (mode === "sessions") openThread(item.id);
     else if (mode === "recall") restorePrompt(sourceThreadId, item.text);
@@ -73,6 +95,12 @@ export function installNavigator({
       }
       option.append(name);
       if (row.thread) option.append(pill(row.thread));
+      if (mode === "archived") {
+        const restore = document.createElement("small");
+        restore.textContent = "Restore";
+        option.append(restore);
+        option.setAttribute("aria-label", `Restore and open ${row.title}`);
+      }
       option.onclick = () => choose(index);
       return option;
     });
@@ -91,6 +119,17 @@ export function installNavigator({
     const current = ++generation;
     clearTimeout(timer);
     const query = input.value.trim().toLowerCase();
+    if (mode === "archived") {
+      archiveCursor = null;
+      more.hidden = true;
+      more.textContent = "Load more archived sessions";
+      draw([], "Loading archived sessions…");
+      timer = setTimeout(
+        () => loadArchived(current, query, null),
+        query ? 220 : 0,
+      );
+      return;
+    }
     more.hidden =
       mode !== "sessions"
         ? !client.state.hasOlderTurns
@@ -166,6 +205,26 @@ export function installNavigator({
     }, 220);
   }
 
+  async function loadArchived(current, query, cursor) {
+    try {
+      const page = await client.listArchived(query, cursor);
+      if (generation !== current) return;
+      const rows = new Map((cursor ? matches : []).map((row) => [row.id, row]));
+      for (const thread of page.data)
+        rows.set(thread.id, {
+          id: thread.id,
+          title: threadTitle(thread),
+          detail: thread.cwd,
+        });
+      archiveCursor =
+        page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+      more.hidden = !archiveCursor;
+      draw([...rows.values()], rows.size ? "" : "No archived sessions match.");
+    } catch (error) {
+      if (generation === current) draw(matches ?? [], error.message);
+    }
+  }
+
   function show(next) {
     if (
       document.querySelector("dialog[open]") ||
@@ -178,6 +237,8 @@ export function installNavigator({
     matches = [];
     input.value = "";
     const sessions = mode === "sessions";
+    archive.hidden = !sessions;
+    archive.setAttribute("aria-pressed", "false");
     byId("navigator-title").textContent = sessions
       ? "Switch sessions"
       : mode === "recall"
@@ -192,6 +253,21 @@ export function installNavigator({
   }
   byId("switch-session").onclick = () => show("sessions");
   byId("find-prompt").onclick = () => show("prompts");
+  archive.onclick = () => {
+    mode = mode === "archived" ? "sessions" : "archived";
+    const archived = mode === "archived";
+    archive.setAttribute("aria-pressed", String(archived));
+    byId("navigator-title").textContent = archived
+      ? "Restore a session"
+      : "Switch sessions";
+    input.placeholder = archived
+      ? "Search archived session titles"
+      : "Search sessions and conversations";
+    input.value = "";
+    matches = [];
+    update();
+    input.focus();
+  };
   byId("message").addEventListener("keydown", (event) => {
     if (
       !event.isComposing &&
@@ -220,6 +296,10 @@ export function installNavigator({
   more.onclick = async () => {
     more.disabled = true;
     try {
+      if (mode === "archived") {
+        await loadArchived(generation, input.value.trim(), archiveCursor);
+        return;
+      }
       await (mode !== "sessions"
         ? client.loadOlderTurns()
         : client.loadMoreThreads());
