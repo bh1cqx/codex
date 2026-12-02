@@ -529,7 +529,10 @@ async function verify(browser, width, colorScheme) {
     await draft.fill("/diff");
     await draft.press("Control+Enter");
     const diff = page.getByRole("dialog", { name: "Session diff" });
-    await diff.getByText("Update result.txt").waitFor();
+    await diff
+      .getByRole("heading", { name: "result.txt", exact: true })
+      .waitFor();
+    await diff.getByText("Update", { exact: true }).waitFor();
     assert.equal(
       await diff.locator("pre.diff").textContent(),
       "@@ -1 +1 @@\n-old\n+new\n",
@@ -540,7 +543,7 @@ async function verify(browser, width, colorScheme) {
         params: {
           threadId: "thread-0",
           turnId: "turn",
-          diff: "+newer\n",
+          diff: "diff --git a/result.txt b/result.txt\n--- a/result.txt\n+++ b/result.txt\n@@ -1 +1 @@\n-old\n+newer\n",
         },
       }),
     );
