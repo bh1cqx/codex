@@ -1696,6 +1696,222 @@ function addActivityRun(entries, rows, expanded) {
   });
 }
 
+const childStatuses = new Map([
+  ["pendingInit", "Starting"],
+  ["running", "Running"],
+  ["completed", "Completed"],
+  ["interrupted", "Interrupted"],
+  ["errored", "Failed"],
+  ["shutdown", "Stopped"],
+  ["notFound", "Unavailable"],
+]);
+const childKinds = new Map([
+  ["started", "Running"],
+  ["completed", "Completed"],
+  ["interrupted", "Interrupted"],
+]);
+const childProblems = [
+  "Failed",
+  "Interrupted",
+  "Stopped",
+  "Unavailable",
+  "Unknown",
+];
+const childSnapshots = {
+  idle: "Idle",
+  active: "Running",
+  notLoaded: "Saved",
+  systemError: "Failed",
+};
+const childItemsByTurn = new WeakMap();
+
+function childItems(turn) {
+  let items = childItemsByTurn.get(turn);
+  if (!items) {
+    items = (turn.items ?? []).filter(
+      ({ type }) =>
+        type === "subAgentActivity" || type === "collabAgentToolCall",
+    );
+    childItemsByTurn.set(turn, items);
+  }
+  return items;
+}
+
+function childAgentRows(parent, turns, threads) {
+  const children = new Map();
+  const parentId = parent.id.toLowerCase();
+  const spawn = (thread) => thread?.source?.subAgent?.thread_spawn;
+  const owner = (thread) =>
+    (thread?.parentThreadId ?? spawn(thread)?.parent_thread_id)?.toLowerCase();
+  const ownParent = owner(parent),
+    parentPath = spawn(parent)?.agent_path;
+  const known = new Map(
+    threads.map((thread) => [thread.id.toLowerCase(), thread]),
+  );
+
+  function register(rawId, path, direct) {
+    if (
+      typeof rawId !== "string" ||
+      !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(rawId)
+    )
+      return;
+    const id = rawId.toLowerCase(),
+      thread = known.get(id),
+      from = owner(thread);
+    if (id === parentId || id === ownParent || (from && from !== parentId))
+      return;
+    if (path && !from) {
+      const prefix = path.slice(0, path.lastIndexOf("/"));
+      // A message to a sibling is also activity. Only the directly nested path establishes ownership.
+      if (parentPath && prefix !== parentPath) return;
+      if (parentPath || !ownParent)
+        direct = parentPath ? prefix === parentPath : /^\/[^/]+$/.test(prefix);
+    }
+    if (!children.has(id)) children.set(id, { id, thread });
+    const child = children.get(id);
+    if (direct || from === parentId) child.direct = true;
+    if (path) child.path = path;
+    return child;
+  }
+  function observe(child, item, status, startHint) {
+    if (!child || !status) return;
+    // Spawn may report its initial state after the child already finished.
+    if (startHint && ["Starting", "Running"].includes(status)) {
+      child.start = status;
+      return;
+    }
+    if (child.event && !newerActivity(child.event, item)) return;
+    if (
+      status === "Unavailable" &&
+      ["Completed", "Failed", "Interrupted", "Stopped"].includes(child.status)
+    )
+      return;
+    child.event = item;
+    child.status = status;
+  }
+  for (const thread of threads) {
+    if (owner(thread) === parentId) register(thread.id, null, true);
+  }
+  for (const turn of turns) {
+    for (const item of childItems(turn)) {
+      if (item.type === "subAgentActivity") {
+        const started = item.kind === "started";
+        const child = register(item.agentThreadId, item.agentPath, started);
+        observe(child, item, childKinds.get(item.kind), started);
+      } else if (
+        item.type === "collabAgentToolCall" &&
+        (!item.senderThreadId || item.senderThreadId.toLowerCase() === parentId)
+      ) {
+        const states = item.agentsStates ?? {},
+          spawned = item.tool === "spawnAgent";
+        for (const id of new Set([
+          ...(item.receiverThreadIds ?? []),
+          ...Object.keys(states),
+        ])) {
+          const status = childStatuses.get(states[id]?.status);
+          const confirmed =
+            spawned &&
+            status !== "Unavailable" &&
+            (status || item.status === "completed");
+          const child = register(id, null, confirmed);
+          // The tool's own status describes the call, not the agent.
+          observe(child, item, status, spawned);
+        }
+      }
+    }
+  }
+  return Array.from(children.values())
+    .filter((child) => child.direct)
+    .map(({ id, thread, path, status, event, start }) => {
+      const label =
+        path ||
+        spawn(thread)?.agent_path ||
+        thread?.agentNickname ||
+        thread?.name ||
+        id;
+      const snapshot = childSnapshots[thread?.status?.type];
+      // Current active/error catalog state can supersede restored history, not a newer live child event.
+      if (!event?.[activityOrder] && ["Running", "Failed"].includes(snapshot))
+        status = snapshot;
+      status ??= start || snapshot || "Unknown";
+      return { id, label, status };
+    });
+}
+
+let childSession, childTurns, childThreads;
+function renderChildAgents(reset) {
+  const panel = $("child-agents"),
+    parent = state.thread;
+  if (!parent || parent.id !== state.selectedId) {
+    panel.hidden = true;
+    panel.open = false;
+    childSession = undefined;
+    return;
+  }
+  const changed = reset || parent.id !== childSession;
+  if (!changed && childTurns === state.turns && childThreads === state.threads)
+    return;
+  if (changed) panel.open = false;
+  childSession = parent.id;
+  childTurns = state.turns;
+  childThreads = state.threads;
+  const rows = childAgentRows(parent, state.turns, state.threads);
+  panel.hidden = !rows.length;
+  const counts = new Map();
+  for (const { status } of rows)
+    counts.set(status, (counts.get(status) || 0) + 1);
+  $("child-progress").textContent =
+    `${counts.get("Completed") || 0} of ${rows.length} ${rows.length === 1 ? "agent" : "agents"} completed`;
+  const outcomes = $("child-outcomes");
+  outcomes.textContent = childProblems
+    .filter((s) => counts.has(s))
+    .map((s) => `${counts.get(s)} ${s.toLowerCase()}`)
+    .join(" · ");
+  outcomes.toggleAttribute("data-failed", counts.has("Failed"));
+  reconcile(
+    $("child-agent-list"),
+    rows.map(({ id, label, status }) => ({
+      key: id,
+      version: id,
+      build() {
+        const row = el("li");
+        row.dataset.childId = id;
+        const name = el(sessionWindow ? "bdi" : "a");
+        name.dir = "auto";
+        if (!sessionWindow) {
+          const url = new URL(location.pathname, location.origin);
+          url.searchParams.set("thread", id);
+          name.href = url.href;
+          name.onclick = (event) => {
+            if (
+              event.button ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            openThread(id);
+          };
+        }
+        row.append(name, el("span", "child-status"));
+        return row;
+      },
+      update(row) {
+        const name = row.firstElementChild,
+          badge = row.lastElementChild;
+        if (name.textContent !== label) name.textContent = label;
+        name.title = id;
+        if (badge.textContent !== status) {
+          badge.textContent = status;
+          badge.dataset.status = status;
+        }
+      },
+    })),
+  );
+}
+
 function renderHistory(changedThread) {
   const mode = state.preferences?.activityGroups ?? "auto";
   const expanded =
@@ -3512,6 +3728,7 @@ function render() {
   $("conversation-empty").textContent = state.loadingThread
     ? "Opening conversation…"
     : "No messages yet.";
+  renderChildAgents(changedThread);
   renderHistory(changedThread);
   checkViewedResult();
   renderQueue();

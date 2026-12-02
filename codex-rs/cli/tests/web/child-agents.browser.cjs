@@ -1,0 +1,289 @@
+// Isolated browser fixture using the same thread items and notifications as the daemon.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const [root, parent, alpha, beta, gamma, sibling, saved, foreign] = Array.from(
+  { length: 8 },
+  (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, "0")}`,
+);
+const parentPath = "/root/team";
+function activity(id, kind, agentThreadId, agentPath, completedAtMs) {
+  return {
+    id,
+    type: "subAgentActivity",
+    kind,
+    agentThreadId,
+    agentPath,
+    completedAtMs,
+  };
+}
+function tool(id, tool, receiverThreadIds, agentsStates = {}, completedAtMs) {
+  return {
+    id,
+    type: "collabAgentToolCall",
+    tool,
+    status: "completed",
+    senderThreadId: parent,
+    receiverThreadIds,
+    agentsStates,
+    completedAtMs,
+  };
+}
+const parentRow = {
+  id: parent,
+  parentThreadId: root,
+  name: "Parent fixture",
+  cwd: "/fixture",
+  status: { type: "idle" },
+  canAcceptDirectInput: true,
+  source: {
+    subAgent: {
+      thread_spawn: { parent_thread_id: root, agent_path: parentPath },
+    },
+  },
+};
+const savedRow = {
+  id: saved,
+  parentThreadId: parent,
+  name: "Saved child",
+  cwd: "/fixture",
+  status: { type: "notLoaded" },
+};
+const foreignRow = {
+  id: foreign,
+  parentThreadId: sibling,
+  name: "Another parent’s child",
+  cwd: "/fixture",
+  status: { type: "idle" },
+};
+const history = [
+  activity("alpha-start", "started", alpha, `${parentPath}/alpha`, 10),
+  tool(
+    "failed-spawn",
+    "spawnAgent",
+    [sibling],
+    { [sibling]: { status: "notFound" } },
+    15,
+  ),
+  tool("spawn-beta", "spawnAgent", [beta], {}, 20),
+  tool("wait-unknown", "wait", [beta, sibling, foreign, root, parent], {}, 22),
+  tool(
+    "async-update",
+    "wait",
+    [alpha],
+    { [alpha]: { status: "running" } },
+    120,
+  ),
+  activity("later-display-row", "completed", alpha, `${parentPath}/alpha`, 80),
+  activity(
+    "gamma-interrupted",
+    "interrupted",
+    gamma,
+    `${parentPath}/gamma`,
+    50,
+  ),
+  activity("beta-rename", "interacted", beta, `${parentPath}/beta`, 33),
+  activity("sibling-message", "interacted", sibling, "/root/sibling", 28),
+  ...Array.from({ length: 40 }, (_, n) => ({
+    id: `m${n}`,
+    type: "agentMessage",
+    text: `Long fixture response ${n}`,
+  })),
+];
+function setup() {
+  const calls = [],
+    peers = new Set();
+  return {
+    calls,
+    emit(item) {
+      for (const peer of peers)
+        peer.send(
+          JSON.stringify({
+            method: "item/completed",
+            params: { threadId: parent, turnId: "turn-one", item },
+          }),
+        );
+    },
+    handle({ id, method, params, peer }) {
+      peers.add(peer);
+      calls.push([method, params]);
+      const send = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "thread/list") {
+        send({
+          data:
+            !params.archived && !params.sectionId
+              ? [parentRow, savedRow, foreignRow]
+              : [],
+          nextCursor: null,
+        });
+        return true;
+      }
+      if (method === "thread/resume" || method === "thread/read") {
+        const isParent = params.threadId === parent;
+        const thread = isParent
+          ? parentRow
+          : {
+              id: params.threadId,
+              parentThreadId: parent,
+              name: "Child snapshot",
+              cwd: "/fixture",
+              status: { type: "idle" },
+              canAcceptDirectInput: false,
+            };
+        let items = isParent
+          ? history
+          : [
+              {
+                id: "child-result",
+                type: "agentMessage",
+                text: "Fixture child result.",
+              },
+            ];
+        send({
+          thread,
+          initialTurnsPage: {
+            data: [{ id: "turn-one", status: "completed", items }],
+            nextCursor: null,
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+  };
+}
+async function verify(browser, fixed) {
+  const ctx = await browser.newContext({
+    viewport: { width: fixed ? 320 : 1280, height: 700 },
+    isMobile: fixed,
+    hasTouch: fixed,
+  });
+  try {
+    const rpc = setup(),
+      page = await ctx.newPage();
+    await fixture([parent], rpc.handle)(page);
+    await page.goto(
+      origin + `/?thread=${parent}${fixed ? "&view=session" : ""}#token=test`,
+    );
+    const panel = page.locator("#child-agents"),
+      summary = page.locator("#child-agents-summary");
+    const progress = page.locator("#child-progress"),
+      rows = page.locator("#child-agent-list > li");
+    const status = (id) =>
+      rows
+        .locator(`xpath=self::*[@data-child-id="${id}"]`)
+        .locator(".child-status");
+    const expected = fixed ? 3 : 4; // Fixed windows read only the selected thread and its recorded items.
+    await progress
+      .getByText(`0 of ${expected} agents completed`, { exact: true })
+      .waitFor();
+    assert.equal(await panel.evaluate((e) => e.open), false);
+    assert.ok(
+      (await page.locator("#child-outcomes").textContent()).includes(
+        "1 interrupted",
+      ),
+    );
+    await page
+      .locator("#history")
+      .evaluate((n) => (n.scrollTop = n.scrollHeight));
+    assert.ok(
+      await summary.evaluate((n) => {
+        const r = n.getBoundingClientRect();
+        return (
+          r.top >= 0 &&
+          r.bottom <= innerHeight &&
+          document.elementFromPoint(r.left + 4, r.top + 4) === n
+        );
+      }),
+    );
+    await summary.click();
+    assert.equal(await rows.count(), expected);
+    assert.equal(await status(alpha).textContent(), "Running");
+    assert.equal(await status(beta).textContent(), "Unknown");
+    assert.equal(await status(gamma).textContent(), "Interrupted");
+    if (!fixed) assert.equal(await status(saved).textContent(), "Saved");
+    // A live update to an earlier-positioned item takes priority over an older completed row.
+    rpc.emit(
+      tool("async-update", "wait", [alpha], { [alpha]: { status: "errored" } }),
+    );
+    await status(alpha).getByText("Failed", { exact: true }).waitFor();
+    assert.ok(
+      (await page.locator("#child-outcomes").textContent()).includes(
+        "1 failed",
+      ),
+    );
+    rpc.emit(
+      tool("beta-finish", "wait", [beta], { [beta]: { status: "completed" } }),
+    );
+    await progress
+      .getByText(`1 of ${expected} agents completed`, { exact: true })
+      .waitFor();
+    rpc.emit(activity("late-spawn", "started", beta, `${parentPath}/beta`));
+    rpc.emit(activity("mail", "interacted", beta, `${parentPath}/beta`));
+    await page.waitForFunction(() =>
+      document.querySelector('[data-item-id="late-spawn"]'),
+    );
+    assert.equal(await status(beta).textContent(), "Completed");
+    rpc.emit(
+      tool("resume", "resumeAgent", [beta], { [beta]: { status: "running" } }),
+    );
+    await status(beta).getByText("Running", { exact: true }).waitFor();
+    rpc.emit(
+      tool("gamma-stop", "closeAgent", [gamma], {
+        [gamma]: { status: "shutdown" },
+      }),
+    );
+    await status(gamma).getByText("Stopped", { exact: true }).waitFor();
+    assert.equal(await rows.count(), expected);
+    assert.equal(await panel.evaluate((e) => e.open), true);
+    assert.equal(
+      rpc.calls.filter(
+        ([method, params]) =>
+          method === "thread/resume" && params.threadId !== parent,
+      ).length,
+      0,
+    );
+    if (fixed) {
+      assert.equal(await panel.getByRole("link").count(), 0);
+    } else {
+      const link = panel.getByRole("link", {
+        name: `${parentPath}/alpha`,
+        exact: true,
+      });
+      await link.click();
+      await page.getByText("Fixture child result.", { exact: true }).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("thread"), alpha);
+      assert.equal(await page.locator("#message").isDisabled(), true);
+      await page.locator("#parent-session").click();
+      await summary.waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("thread"), parent);
+      assert.equal(await panel.evaluate((e) => e.open), false);
+      await summary.click();
+      await panel
+        .getByRole("link", { name: `${parentPath}/beta`, exact: true })
+        .click();
+      await page.getByText("Fixture child result.", { exact: true }).waitFor();
+      await page.goBack();
+      await summary.waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("thread"), parent);
+    }
+  } finally {
+    await ctx.close();
+  }
+}
+if (require.main === module)
+  (async () => {
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    });
+    try {
+      await verify(browser, false);
+      await verify(browser, true);
+    } finally {
+      await browser.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
