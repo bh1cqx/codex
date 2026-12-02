@@ -1,3 +1,5 @@
+// The managed Unix-socket WebSocket accepts 16 MiB per unfragmented request.
+export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
@@ -193,7 +195,16 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       const id = `web-${++serial}`;
       pending.set(id, { resolve, reject, applyResult });
       try {
-        socket.send(JSON.stringify({ id, method, params }));
+        const message = JSON.stringify({ id, method, params });
+        if (
+          params?.input?.some((item) => item.type === "image") &&
+          new Blob([message]).size > MAX_WEB_FRAME_BYTES
+        ) {
+          throw new Error(
+            "The text and images exceed the 16 MiB encoded message limit. Remove an image or shorten the message.",
+          );
+        }
+        socket.send(message);
       } catch (error) {
         pending.delete(id);
         reject(error);
@@ -1041,12 +1052,13 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     return state.thread.id;
   }
 
-  async function deliver(text, queue) {
+  async function deliver(text, queue, images = []) {
     const threadId = writableThread();
     const peer = socket,
       generation = selection,
       activeTurn = state.activeTurnId;
-    if (!text.trim()) throw new Error("Enter a message first.");
+    if (!text.trim() && !images.length)
+      throw new Error("Enter a message or attach an image first.");
     const tagged = [...text.matchAll(MENTION)].some(
       (match) => !ENV_NAMES.has((match[1] || match[3]).toUpperCase()),
     );
@@ -1062,7 +1074,11 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       );
     const params = {
       threadId,
-      input: [{ type: "text", text, text_elements: [] }, ...skills],
+      input: [
+        ...(text ? [{ type: "text", text, text_elements: [] }] : []),
+        ...skills,
+        ...images.map((url) => ({ type: "image", url })),
+      ],
       clientUserMessageId: crypto.randomUUID(),
     };
     if (queue) {
@@ -1142,8 +1158,8 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         );
       return request("thread/compact/start", { threadId });
     },
-    send: (text) => deliver(text, false),
-    queue: (text) => deliver(text, true),
+    send: (text, images) => deliver(text, false, images),
+    queue: (text, images) => deliver(text, true, images),
     async removeQueued(queuedSubmissionId) {
       const threadId = writableThread();
       await request("thread/queue/delete", { threadId, queuedSubmissionId });
