@@ -137,6 +137,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
         .evaluateAll((rows) => rows.map((o) => o.value)),
       [
         "github",
+        "codex",
         "github-dimmed",
         "github-contrast",
         "catppuccin",
