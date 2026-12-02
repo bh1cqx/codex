@@ -22,6 +22,9 @@ use sha2::Sha256;
 /// The tmux pane option containing `pid:thread UUID:daemon fingerprint:process instance`.
 pub const THREAD_OPTION: &str = "@ccx_active_thread";
 
+/// Identifies a browser-launched TUI until it registers its displayed thread.
+pub const LAUNCH_OPTION: &str = "@ccx_launching_thread";
+
 /// Hashes the canonical socket pathname, including non-UTF-8 path bytes.
 pub fn daemon_fingerprint(socket: &Path) -> io::Result<String> {
     let socket = socket.canonicalize()?;
@@ -120,7 +123,20 @@ impl PaneThread {
         {
             let value = format!("{pid}:{thread}:{daemon}:{}", self.instance);
             if self
-                .run(&["set-option", "-p", "-t", &self.pane, THREAD_OPTION, &value])
+                .run(&[
+                    "set-option",
+                    "-p",
+                    "-t",
+                    &self.pane,
+                    THREAD_OPTION,
+                    &value,
+                    ";",
+                    "set-option",
+                    "-pu",
+                    "-t",
+                    &self.pane,
+                    LAUNCH_OPTION,
+                ])
                 .is_some()
             {
                 self.published = Some((thread, socket.to_owned(), value));

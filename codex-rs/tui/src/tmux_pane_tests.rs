@@ -71,7 +71,12 @@ async fn updates_only_on_thread_changes_and_clears_only_its_record() {
     let daemon = daemon_fingerprint(&socket).unwrap();
     let pid = std::process::id();
     let record = |thread| format!("{pid}:{thread}:{daemon}:{instance}");
-    let set = |thread| format!("set-option -p -t %3 {THREAD_OPTION} {}", record(thread));
+    let set = |thread| {
+        format!(
+            "set-option -p -t %3 {THREAD_OPTION} {} ; set-option -pu -t %3 {LAUNCH_OPTION}",
+            record(thread)
+        )
+    };
     let unset = |thread| {
         format!(
             "if-shell -F -t %3 #{{==:#{{{THREAD_OPTION}}},{}}} set-option -pu -t %3 {THREAD_OPTION}",
