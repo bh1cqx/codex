@@ -211,9 +211,10 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       version = contextRevision,
       peer = socket;
     request("web/threadContext", { threadId })
-      .then(({ tokenUsage }) => {
+      .then(({ tokenUsage, model }) => {
         if (
           tokenUsage?.last &&
+          (!model || state.thread?.model === model) &&
           generation === selection &&
           version === contextRevision &&
           peer === socket &&
