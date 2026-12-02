@@ -97,7 +97,8 @@ export function parsePatch(text, kind) {
   } else {
     let old,
       next,
-      sawHunk = false,
+      previousHunk,
+      hunkInFile = false,
       previousCode = false;
     for (const text of raw) {
       const line = content(text);
@@ -133,13 +134,32 @@ export function parsePatch(text, kind) {
           old = lineRange(header[1], header[2]);
           next = lineRange(header[3], header[4]);
           if (!old || !next) return model;
+          const oldIndex = old.next - Number(old.left !== 0);
+          const newIndex = next.next - Number(next.left !== 0);
+          if (
+            previousHunk &&
+            (oldIndex < previousHunk.oldEnd || newIndex < previousHunk.newEnd)
+          )
+            return model;
+          previousHunk = {
+            oldEnd: oldIndex + old.left,
+            newEnd: newIndex + next.left,
+          };
           lines.push({ type: "hunk", text });
-          sawHunk = true;
-        } else if (fileHeader.test(line)) lines.push({ type: "meta", text });
-        else return model;
+          hunkInFile = true;
+        } else if (fileHeader.test(line)) {
+          if (line.startsWith("diff --git ")) {
+            hunkInFile = false;
+            previousHunk = null;
+          } else if (hunkInFile) {
+            // Extra signed lines after the declared range are not file headers.
+            return model;
+          }
+          lines.push({ type: "meta", text });
+        } else return model;
       }
     }
-    if (!sawHunk || old.left || next.left) return model;
+    if (!hunkInFile || old.left || next.left) return model;
   }
   return { ...model, lines, rows: splitRows(lines), added, removed };
 }
@@ -177,23 +197,38 @@ export function renderPatch(model, layout = "unified") {
       ? "split"
       : "unified"
     : "raw";
+  if (model.lines) {
+    const digits = model.lines.reduce(
+      (n, line) =>
+        Math.max(
+          n,
+          String(line.oldLine ?? "").length,
+          String(line.newLine ?? "").length,
+        ),
+      3,
+    );
+    pre.style.setProperty("--gutter", `${digits + 1.5}ch`);
+  }
   if (!model.lines) {
     pre.textContent = model.text;
     return pre;
   }
   const fragment = document.createDocumentFragment();
   if (pre.dataset.layout === "split") {
+    const grid = document.createElement("span");
+    grid.className = "diff-split-grid";
     for (const { old, next, wide } of model.rows) {
       if (wide) {
-        fragment.append(lineElement(wide, "diff-wide"));
+        grid.append(lineElement(wide, "diff-wide"));
         continue;
       }
       const row = document.createElement("span");
       row.className = "diff-split-row";
       if (old) row.append(lineElement(old, "diff-old"));
       if (next) row.append(lineElement(next, "diff-new"));
-      fragment.append(row);
+      grid.append(row);
     }
+    fragment.append(grid);
   } else {
     for (const line of model.lines)
       fragment.append(lineElement(line, "diff-unified-line"));

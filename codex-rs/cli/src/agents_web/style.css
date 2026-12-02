@@ -2676,6 +2676,126 @@ dialog h2 {
   background: var(--subtle);
   color: var(--ink);
 }
+.diff-edit .diff-patch {
+  --gutter: 4.5ch;
+  padding: 3px 0;
+  border-inline-start: 0;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.diff-patch[data-layout="unified"] {
+  display: grid;
+  grid-template-columns: minmax(100%, max-content);
+}
+.diff-patch .diff-split-grid {
+  display: grid;
+  width: max-content;
+  min-width: 100%;
+  grid-template-columns: repeat(2, minmax(max-content, 1fr));
+}
+.diff-patch[data-layout="raw"] {
+  padding-inline: 8px;
+}
+.diff-patch .diff-code {
+  min-width: 0;
+  align-self: stretch;
+  color: var(--ink);
+}
+.diff-patch .diff-line-text {
+  padding-inline: 6px;
+  grid-column: 3;
+  grid-row: 1;
+}
+.diff-patch .diff-unified-line,
+.diff-patch .diff-wide {
+  display: grid;
+  grid-template-columns: var(--gutter) var(--gutter) minmax(0, 1fr);
+}
+.diff-patch .diff-code::before,
+.diff-patch .diff-code::after {
+  color: var(--muted);
+  text-align: end;
+  user-select: none;
+}
+.diff-patch .diff-code::before {
+  content: attr(data-old-line);
+  grid-column: 1;
+  grid-row: 1;
+}
+.diff-patch .diff-code::after {
+  content: attr(data-new-line);
+  grid-column: 2;
+  grid-row: 1;
+}
+.diff-patch .diff-split-row {
+  display: contents;
+}
+.diff-patch .diff-wide {
+  grid-column: 1 / -1;
+}
+.diff-patch :is(.diff-old, .diff-new) {
+  display: grid;
+  grid-template-columns: var(--gutter) minmax(0, 1fr);
+}
+.diff-patch .diff-old {
+  grid-column: 1;
+}
+.diff-patch .diff-new {
+  grid-column: 2;
+  border-inline-start: 1px solid var(--line);
+}
+.diff-patch .diff-old::after,
+.diff-patch .diff-new::before {
+  content: none;
+}
+.diff-patch .diff-new::after {
+  grid-column: 1;
+}
+.diff-patch :is(.diff-old, .diff-new) .diff-line-text {
+  grid-column: 2;
+}
+.diff-patch .added {
+  background: var(--success-bg);
+}
+.diff-patch .removed {
+  background: var(--error-bg);
+}
+.diff-patch .diff-inline-change {
+  color: inherit;
+  font-weight: 650;
+  background: color-mix(in srgb, var(--success) 24%, var(--success-bg));
+}
+.diff-patch .removed .diff-inline-change {
+  background: color-mix(in srgb, var(--error) 24%, var(--error-bg));
+}
+.diff-patch :is(.hunk, .meta, .note) .diff-line-text {
+  grid-column: 1 / -1;
+}
+.diff-patch :is(.meta, .note) {
+  color: var(--muted);
+}
+.diff-patch .hunk {
+  color: var(--working);
+  background: var(--surface);
+}
+#diff-panel[data-wrap] .diff-line-text,
+#diff-panel[data-wrap] .diff-patch[data-layout="raw"] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#diff-panel[data-wrap] .diff-patch[data-layout="unified"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+#diff-panel[data-wrap] .diff-split-grid {
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+#diff-panel:not([data-wrap]) .diff-patch .diff-code {
+  min-inline-size: max-content;
+}
+#diff-panel:not([data-wrap]) .diff-patch :is(.diff-old, .diff-new) {
+  grid-template-columns: var(--gutter) max-content;
+}
 #diff-panel :focus-visible {
   outline-offset: -2px;
 }
