@@ -575,8 +575,7 @@ function sessionRow(thread, elapsed) {
   const labels = el("span", "row-labels");
   const title = el("span", "row-title", threadTitle(thread));
   title.title = title.textContent;
-  if (thread.isPinned)
-    title.prepend(icon("pin"), el("span", "sr-only", "Pinned. "));
+  if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
   const project = el("span", "row-project");
   project.title = thread.cwd || thread.id;
   project.append(el("bdi", "", project.title));
