@@ -718,8 +718,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     return job;
   }
 
-  async function renameSession(name) {
-    const id = state.selectedId;
+  async function renameSession(name, id = state.selectedId) {
     if (!id || !name.trim()) throw new Error("Enter a session name.");
     await request("thread/name/set", { threadId: id, name: name.trim() });
     notify("thread/name/updated", { threadId: id, threadName: name.trim() });
@@ -733,8 +732,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     notify("thread/section/changed", { threadId, sectionId });
   }
 
-  async function archiveSession() {
-    const id = state.selectedId;
+  async function archiveSession(id = state.selectedId) {
     if (!id) throw new Error("Select a session first.");
     await request("thread/archive", { threadId: id });
     listing?.archived.add(id);
