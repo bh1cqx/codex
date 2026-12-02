@@ -745,6 +745,120 @@ pre {
 .tool pre {
   margin: 0 10px 10px;
 }
+/* Transcript items share a compact baseline; their labels and colors identify each role. */
+.message[data-item-type="plan"] {
+  border-inline-start: 2px solid var(--input);
+  padding-inline-start: 8px;
+}
+.message[data-item-type="plan"] .speaker,
+.tool[data-item-type="reasoning"] .tool-kind {
+  color: var(--input);
+}
+.tool[data-item-type="fileChange"] .tool-kind {
+  color: var(--attention);
+}
+.tool[data-item-type="commandExecution"] .tool-kind,
+.tool[data-item-type="mcpToolCall"] .tool-kind {
+  color: var(--terminal);
+}
+.tool[data-item-type="collabAgentToolCall"] .tool-kind,
+.tool[data-item-type="subAgentActivity"] .tool-kind {
+  color: var(--accent);
+}
+.tool-kind {
+  font-weight: 600;
+}
+.tool {
+  border: 0;
+  border-inline-start: 2px solid var(--line);
+  border-radius: 0;
+  background: var(--canvas);
+}
+.tool summary {
+  min-height: 28px;
+  padding: 3px 7px;
+  gap: 7px;
+}
+.tool summary:focus-visible {
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .tool summary {
+    min-height: 44px;
+  }
+}
+.tool-meta {
+  color: var(--muted);
+  font: 11px var(--mono);
+  white-space: nowrap;
+}
+.tool[data-outcome="failed"] .tool-meta,
+.tool[data-outcome="declined"] .tool-meta,
+.turn-error {
+  color: var(--error);
+}
+.tool[data-outcome="inProgress"] .tool-meta {
+  color: var(--working);
+}
+.tool-content {
+  padding: 1px 9px 7px;
+  min-width: 0;
+}
+.tool-content pre {
+  margin: 3px 0;
+}
+.tool-content .file-path {
+  color: var(--muted);
+  font: 12px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+.tool-content .command {
+  color: var(--terminal);
+  background: var(--subtle);
+}
+.tool .diff {
+  background: var(--subtle);
+  color: var(--ink);
+}
+.diff .added {
+  color: var(--accent);
+}
+.diff .removed {
+  color: var(--error);
+}
+.diff .hunk {
+  color: var(--working);
+}
+.thought .rich {
+  color: var(--muted);
+  font-size: 13px;
+}
+.thought > * + * {
+  margin-top: 4px;
+}
+.plan-steps {
+  margin: 3px 0;
+  padding: 0;
+  list-style: none;
+}
+.plan-steps li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.plan-marker {
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+.plan-steps [data-status="completed"] .plan-marker {
+  color: var(--accent);
+}
+.plan-steps [data-status="inProgress"] .plan-marker {
+  color: var(--working);
+}
+.turn-error {
+  font-size: 13px;
+}
 .request {
   margin-top: 15px;
   padding: 16px;
