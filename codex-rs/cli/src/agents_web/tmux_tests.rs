@@ -93,14 +93,38 @@ exec /bin/sleep 60
 "#,
     )?;
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+    let rollout = f.home.path().join("thread.jsonl");
+    let target = Target {
+        home: codex_home.clone(),
+        cwd: cwd.clone(),
+        name: None,
+        rollout: Some(rollout.clone()),
+    };
+    assert!(
+        tmux.open(first, thread, &exe, &socket, &target, &cwd)
+            .await
+            .is_err()
+    );
+    std::fs::write(&rollout, "{}\n")?;
     let created = tmux
-        .open(first, thread, &exe, &socket, &codex_home, &cwd, None)
+        .open(first, thread, &exe, &socket, &target, &cwd)
         .await?;
     assert!(!created.reused);
     let linked = tmux
-        .open(first, thread, &exe, &socket, &codex_home, &cwd, None)
+        .open(first, thread, &exe, &socket, &target, &cwd)
         .await?;
     assert!(linked.reused);
+    let blank = Target {
+        home: codex_home.clone(),
+        cwd: cwd.clone(),
+        name: None,
+        rollout: None,
+    };
+    assert!(
+        tmux.open(first, thread, &exe, &socket, &blank, &cwd)
+            .await?
+            .reused
+    );
     assert_eq!(linked.window_id, created.window_id);
     assert_eq!(linked.pane_id, created.pane_id);
     assert_eq!(
@@ -162,7 +186,7 @@ exec /bin/sleep 60
     tmux.command(&["select-window", "-t", &format!("{first}:0")])
         .await?;
     let reused = tmux
-        .open(first, other, &exe, &socket, &codex_home, &cwd, None)
+        .open(first, other, &exe, &socket, &target, &cwd)
         .await?;
     assert!(reused.reused);
     assert_eq!(reused.pane_id, split);
@@ -173,7 +197,7 @@ exec /bin/sleep 60
         split
     );
     let different_session = tmux
-        .open(second, other, &exe, &socket, &codex_home, &cwd, None)
+        .open(second, other, &exe, &socket, &target, &cwd)
         .await?;
     assert!(!different_session.reused);
     tmux.command(&[
@@ -187,7 +211,7 @@ exec /bin/sleep 60
     .await?;
     assert!(
         !tmux
-            .open(first, other, &exe, &socket, &codex_home, &cwd, None)
+            .open(first, other, &exe, &socket, &target, &cwd)
             .await?
             .reused
     );
