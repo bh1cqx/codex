@@ -91,6 +91,11 @@ const client = createAgentClient({
     new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]),
   onChange(next) {
     state = next;
+    if (selected !== next.selectedId) {
+      selected = next.selectedId;
+      messageBox.value = readDraft(selected);
+      composerState();
+    }
     schedule();
   },
 });
@@ -187,6 +192,7 @@ function timeElement(seconds, cls, text) {
 const drafts = new Map();
 let filter = "all";
 let selected;
+let renderedThread;
 let previousTurns;
 let previousRequests;
 let previousGroupsExpanded;
@@ -2909,7 +2915,7 @@ function render() {
   if (state.error && state.error !== lastError) showError(state.error);
   lastError = state.error;
   const id = state.selectedId;
-  const changedThread = selected !== id;
+  const changedThread = renderedThread !== id;
   const detail = Boolean(id);
   if ($("dialog").open) refreshDialog?.();
   else refreshDialog = null;
@@ -2918,11 +2924,12 @@ function render() {
   renderCatalog();
   rowMenu.sync();
   if (changedThread) {
-    if (!id && selected) updateUrl(null, true);
-    selected = id;
-    $("message").value = readDraft(id);
-    if (detail) $("conversation-title").focus({ preventScroll: true });
-    else if (previousTurns) $("catalog-title").focus({ preventScroll: true });
+    if (!id && renderedThread) updateUrl(null, true);
+    renderedThread = id;
+    if (detail) {
+      if (document.activeElement !== messageBox)
+        $("conversation-title").focus({ preventScroll: true });
+    } else if (previousTurns) $("catalog-title").focus({ preventScroll: true });
     previousTurns = previousRequests = previousFirst = undefined;
   }
   if (changedThread) syncDiffRoute();
