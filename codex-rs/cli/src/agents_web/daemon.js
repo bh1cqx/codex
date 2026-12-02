@@ -159,8 +159,15 @@ export function createAgentClient({
   connect,
   onChange,
   pinnedSectionId,
+  singleThreadId = null,
   scheduleHistory = (read) => setTimeout(read, 0),
 }) {
+  if (
+    singleThreadId !== null &&
+    (typeof singleThreadId !== "string" || !singleThreadId.trim())
+  )
+    throw new Error("Invalid session ID.");
+  const fixedWindow = "This window is limited to its selected session.";
   const state = {
     connection: "disconnected",
     preferences: null,
@@ -168,11 +175,12 @@ export function createAgentClient({
     wakes: {},
     threads: [],
     hasMoreThreads: false,
-    selectedId: null,
+    selectedId: singleThreadId,
+    sessionUnavailable: null,
     thread: null,
     turns: [],
     tokenUsage: null,
-    loadingThread: false,
+    loadingThread: Boolean(singleThreadId),
     hasOlderTurns: false,
     activeTurnId: null,
     requests: [],
@@ -193,6 +201,8 @@ export function createAgentClient({
   let historyChanged = false;
   let selection = 0;
   let subscription = null;
+  let removed = null;
+  let archivedRoot = null;
   let modelCatalog;
   let settingsRevision = 0;
   let openingSettings = null;
@@ -316,7 +326,7 @@ export function createAgentClient({
   }
 
   function report(error) {
-    state.error = error.message;
+    if (!state.sessionUnavailable) state.error = error.message;
     changed();
   }
 
@@ -569,7 +579,8 @@ export function createAgentClient({
   }
 
   function refresh(recentOnly = false) {
-    if (state.connection !== "connected") return Promise.resolve();
+    if (singleThreadId || state.connection !== "connected")
+      return Promise.resolve();
     if (listing) return listing.promise;
     const reuseOlder = recentOnly && !historyChanged;
     historyChanged = false;
@@ -671,6 +682,7 @@ export function createAgentClient({
   }
 
   async function loadMoreThreads() {
+    if (singleThreadId) return;
     visible += THREAD_PAGE;
     await listing?.promise;
     await refresh();
@@ -692,6 +704,29 @@ export function createAgentClient({
     });
   }
 
+  function unavailable(reason, removal = null) {
+    selection++;
+    queueRevision++;
+    clearThread();
+    removed = removal;
+    if (subscription === singleThreadId && socket?.readyState === 1)
+      request("thread/unsubscribe", { threadId: singleThreadId }).catch(
+        () => {},
+      );
+    subscription = null;
+    state.loadingThread = false;
+    state.error = state.sessionUnavailable = `Session unavailable. ${reason}`;
+    changed();
+  }
+
+  // A focused window has no row actions for other sessions, even if invoked programmatically.
+  function guardTarget(id) {
+    if (!singleThreadId) return;
+    if (id !== singleThreadId) throw new Error(fixedWindow);
+    if (state.sessionUnavailable) throw new Error(state.sessionUnavailable);
+    writableThread();
+  }
+
   function attach(id, generation, peer) {
     const current = () => selection === generation && socket === peer;
     const job = Promise.resolve()
@@ -710,6 +745,16 @@ export function createAgentClient({
         }
         if (!id || !current()) return;
         function show(thread, page) {
+          if (singleThreadId && thread.id !== singleThreadId)
+            throw new Error("The daemon returned a different session.");
+          if (
+            singleThreadId &&
+            archivedRoot &&
+            thread.path?.replaceAll("\\", "/").startsWith(archivedRoot)
+          ) {
+            unavailable("This session was archived.", "archived");
+            return;
+          }
           olderCursor = page.nextCursor;
           state.thread = {
             ...thread,
@@ -756,7 +801,7 @@ export function createAgentClient({
               if (socket !== peer) return;
               if (!current()) {
                 // A successful resume subscribes even when the user has already selected another thread.
-                if (state.selectedId !== id)
+                if (state.selectedId !== id || removed)
                   request("thread/unsubscribe", { threadId: id }).catch(
                     (error) => {
                       if (peer === socket) report(error);
@@ -770,11 +815,15 @@ export function createAgentClient({
                   "The daemon did not return a live session snapshot.",
                 );
               show(sessionMetadata(result), result.initialTurnsPage);
-              refreshQueue(id);
+              if (current()) refreshQueue(id);
             },
           );
         } catch (error) {
           if (!current()) return;
+          if (singleThreadId && /\bis archived\b/i.test(error.message)) {
+            unavailable("This session was archived.", "archived");
+            return;
+          }
           // A separate daemon may hold the writer lease while the saved transcript remains readable.
           const [metadata, history] = await Promise.all([
             request("thread/read", { threadId: id, includeTurns: false }),
@@ -788,6 +837,10 @@ export function createAgentClient({
           );
         }
       })
+      .catch((error) => {
+        if (!singleThreadId) throw error;
+        if (current()) unavailable(error.message);
+      })
       .finally(() => {
         if (current()) {
           state.loadingThread = false;
@@ -798,6 +851,10 @@ export function createAgentClient({
   }
 
   function openThread(id) {
+    if (singleThreadId && id !== singleThreadId)
+      return Promise.reject(new Error(fixedWindow));
+    if (removed) return Promise.reject(new Error(state.sessionUnavailable));
+    state.sessionUnavailable = null;
     selection++;
     clearThread();
     state.selectedId = id;
@@ -809,6 +866,7 @@ export function createAgentClient({
   }
 
   async function createSession(cwd, forkFrom = null) {
+    if (singleThreadId) throw new Error(fixedWindow);
     if (state.connection !== "connected")
       throw new Error("Wait for Codex to connect.");
     const peer = socket;
@@ -895,12 +953,14 @@ export function createAgentClient({
   }
 
   async function renameSession(name, id = state.selectedId) {
+    guardTarget(id);
     if (!id || !name.trim()) throw new Error("Enter a session name.");
     await request("thread/name/set", { threadId: id, name: name.trim() });
     notify("thread/name/updated", { threadId: id, threadName: name.trim() });
   }
 
   async function setPinned(pinned, threadId = state.selectedId) {
+    guardTarget(threadId);
     if (!threadId || !pinnedSectionId)
       throw new Error("Select a session to pin or unpin.");
     const sectionId = pinned ? pinnedSectionId : null;
@@ -909,6 +969,7 @@ export function createAgentClient({
   }
 
   async function archiveSession(id = state.selectedId) {
+    if (singleThreadId) throw new Error(fixedWindow);
     if (!id) throw new Error("Select a session first.");
     await request("thread/archive", { threadId: id });
     listing?.archived.add(id);
@@ -974,6 +1035,20 @@ export function createAgentClient({
       changed();
       return;
     }
+    if (singleThreadId) {
+      if (id !== singleThreadId) return;
+      if (method === "thread/archived" || method === "thread/deleted") {
+        const removal = method.slice("thread/".length);
+        unavailable(`This session was ${removal}.`, removal);
+        return;
+      }
+      if (method === "thread/unarchived" && removed === "archived") {
+        removed = null;
+        openThread(id).catch(report);
+        return;
+      }
+      if (state.sessionUnavailable) return;
+    }
     if (method === "thread/settings/updated" && state.selectedId === id) {
       const settings = p.threadSettings;
       const snapshot = {
@@ -999,12 +1074,13 @@ export function createAgentClient({
       return;
     }
     if (
-      method === "thread/status/changed" ||
-      method === "turn/started" ||
-      method === "turn/completed" ||
-      method === "thread/reverted" ||
-      (method === "item/completed" &&
-        ["agentMessage", "userMessage"].includes(p.item?.type))
+      !singleThreadId &&
+      (method === "thread/status/changed" ||
+        method === "turn/started" ||
+        method === "turn/completed" ||
+        method === "thread/reverted" ||
+        (method === "item/completed" &&
+          ["agentMessage", "userMessage"].includes(p.item?.type)))
     )
       invalidatePreview(id);
     if (
@@ -1036,7 +1112,11 @@ export function createAgentClient({
         if (!fields.isPinned) pinOrder = pinOrder.filter((pin) => pin !== id);
         else if (!pinOrder.includes(id)) pinOrder.push(id);
         state.threads = orderRows([...state.threads]);
-        if (fields.isPinned && !state.threads.some((row) => row.id === id))
+        if (
+          !singleThreadId &&
+          fields.isPinned &&
+          !state.threads.some((row) => row.id === id)
+        )
           refresh().catch(report);
       }
       if (state.thread?.id === id)
@@ -1122,6 +1202,7 @@ export function createAgentClient({
     if (message.method && message.id !== undefined) {
       if (
         QUESTIONS.has(message.method) &&
+        !state.sessionUnavailable &&
         message.params.threadId === state.selectedId
       ) {
         state.requests = replaceById(state.requests, message);
@@ -1162,14 +1243,14 @@ export function createAgentClient({
     state.connection = "disconnected";
     state.requests = [];
     state.activeTurnId = null;
-    state.loadingThread = Boolean(state.selectedId) && running;
+    state.loadingThread = Boolean(state.selectedId) && running && !removed;
     changed();
     if (running) retry = setTimeout(dial, 2000);
   }
 
   function dial() {
     state.connection = "connecting";
-    state.error = null;
+    state.error = state.sessionUnavailable;
     changed();
     try {
       socket = connect();
@@ -1185,11 +1266,16 @@ export function createAgentClient({
     });
     peer.addEventListener("open", async () => {
       try {
-        await request("initialize", {
+        const initialized = await request("initialize", {
           clientInfo: { name: "codex_agents_web", version: "1" },
           capabilities: { experimentalApi: true, requiredHumanApproval: true },
         });
         if (peer !== socket) return;
+        if (singleThreadId)
+          archivedRoot =
+            typeof initialized?.codexHome === "string"
+              ? `${initialized.codexHome.replaceAll("\\", "/").replace(/\/+$/, "")}/archived_sessions/`
+              : null;
         peer.send(JSON.stringify({ method: "initialized" }));
         state.connection = "connected";
         loadPreferences().catch(() => {});
@@ -1205,10 +1291,10 @@ export function createAgentClient({
             4000,
           );
         };
-        if (state.selectedId)
+        if (state.selectedId && !removed)
           openThread(state.selectedId).catch(reportIfConnected);
         // Queue the selected resume first. The catalog can still load if it takes a while.
-        queueMicrotask(catalog);
+        if (!singleThreadId) queueMicrotask(catalog);
       } catch (error) {
         if (peer === socket) {
           report(error);
@@ -1266,6 +1352,7 @@ export function createAgentClient({
   }
 
   function writableThread() {
+    if (state.sessionUnavailable) throw new Error(state.sessionUnavailable);
     if (
       state.connection !== "connected" ||
       state.loadingThread ||
@@ -1326,7 +1413,8 @@ export function createAgentClient({
     updatePreferences(patch) {
       return request("web/preferences/update", patch, applyPreferences);
     },
-    listArchived(cursor = null, limit = THREAD_PAGE) {
+    async listArchived(cursor = null, limit = THREAD_PAGE) {
+      if (singleThreadId) throw new Error(fixedWindow);
       return request("thread/list", {
         cursor,
         archived: true,
@@ -1339,11 +1427,13 @@ export function createAgentClient({
       });
     },
     async restoreSession(threadId) {
+      if (singleThreadId) throw new Error(fixedWindow);
       await request("thread/unarchive", { threadId });
       historyChanged = true;
       refresh().catch(report);
     },
     async searchSessions(searchTerm) {
+      if (singleThreadId) throw new Error(fixedWindow);
       const { data } = await request("thread/search", {
         searchTerm,
         currentAccountOnly: true,
@@ -1359,14 +1449,16 @@ export function createAgentClient({
       const { sessions } = await request("web/tmux/list", {});
       return sessions;
     },
-    openInTmux(threadId, sessionId) {
+    async openInTmux(threadId, sessionId) {
+      guardTarget(threadId);
       return request("web/tmux/open", { threadId, sessionId });
     },
     loadMoreThreads,
     openThread,
     loadOlderTurns,
     createSession,
-    forkSession() {
+    async forkSession() {
+      if (singleThreadId) throw new Error(fixedWindow);
       return createSession(undefined, writableThread());
     },
     renameSession,

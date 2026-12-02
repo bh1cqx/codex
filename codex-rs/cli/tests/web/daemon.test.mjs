@@ -1401,3 +1401,258 @@ test("tmux actions target the chosen catalog row and an immutable terminal sessi
   });
   assert.equal(client.state.selectedId, null);
 });
+
+test("single-session clients subscribe to their fixed thread without starting catalog work", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const fixed = "single",
+    elsewhere = "another";
+  const { client, peer, peers } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "thread/resume")
+        p.respond(q, {
+          thread: row(fixed, 1, {
+            cwd: "/project",
+            canAcceptDirectInput: true,
+            model: "example",
+            reasoningEffort: "high",
+          }),
+          initialTurnsPage: page([
+            turn("active", [user("u", "work")], "inProgress"),
+          ]),
+        });
+      else if (q.method === "thread/queue/list") p.respond(q, page());
+      else if (q.method === "turn/steer") p.respond(q, {});
+      else if (
+        q.method === "thread/name/set" ||
+        q.method === "thread/section/move"
+      )
+        p.respond(q, {});
+      else if (q.method === "skills/list")
+        p.respond(q, {
+          data: [
+            {
+              cwd: "/project",
+              skills: [{ name: "work", enabled: true, path: "/skills/work" }],
+            },
+          ],
+        });
+      else return;
+      return true;
+    },
+    { singleThreadId: fixed, pinnedSectionId: "pinned" },
+  );
+  await until(() => client.state.thread?.id === fixed);
+  assert.equal(client.state.selectedId, fixed);
+  for (const id of [fixed, elsewhere])
+    peer.notify("thread/section/changed", {
+      threadId: id,
+      sectionId: "pinned",
+    });
+  peer.notify("thread/name/updated", {
+    threadId: elsewhere,
+    threadName: "foreign",
+  });
+  peer.notify("thread/deleted", { threadId: elsewhere });
+  peer.notify("thread/queue/changed", { threadId: elsewhere });
+  peer.notify("item/agentMessage/delta", {
+    threadId: fixed,
+    turnId: "active",
+    itemId: "agent",
+    delta: "visible",
+  });
+  const approval = (id, threadId) =>
+    peer.receive({
+      id,
+      method: "item/fileChange/requestApproval",
+      params: { threadId },
+    });
+  approval(8, elsewhere);
+  approval(9, fixed);
+  assert.deepEqual(
+    client.state.requests.map((r) => r.id),
+    [9],
+  );
+  await client.answer(9, { decision: "decline" });
+  assert.equal(
+    client.state.turns[0].items.find((i) => i.id === "agent").text,
+    "visible",
+  );
+  assert.equal((await client.listSkills())[0].name, "work");
+  await client.send("steer my thread");
+  assert.equal(peer.messages.at(-1).method, "turn/steer");
+  assert.equal(peer.messages.at(-1).params.threadId, fixed);
+  await client.renameSession("Here");
+  await client.setPinned(true);
+  assert.equal(client.state.thread.name, "Here");
+  assert.equal(client.state.thread.isPinned, true);
+  assert.equal(client.state.sessionUnavailable, null);
+  const before = peer.messages.length;
+  for (const call of [
+    () => client.openThread(null),
+    () => client.openThread(elsewhere),
+    () => client.createSession("/new"),
+    () => client.forkSession(),
+    () => client.listArchived(),
+    () => client.searchSessions("search"),
+    () => client.restoreSession(fixed),
+    () => client.renameSession("foreign", elsewhere),
+    () => client.setPinned(false, elsewhere),
+    () => client.openInTmux(elsewhere, "$1"),
+    () => client.archiveSession(fixed),
+  ])
+    await assert.rejects(call, /limited/);
+  await client.refresh();
+  await client.loadMoreThreads();
+  t.mock.timers.tick(20000);
+  assert.equal(peer.messages.length, before);
+  peer.close();
+  t.mock.timers.tick(2000);
+  await until(
+    () =>
+      peers.length === 2 &&
+      client.state.thread?.id === fixed &&
+      !client.state.loadingThread,
+  );
+  const messages = peers.flatMap((p) => p.messages);
+  assert.deepEqual(
+    messages
+      .filter((q) => q.method === "thread/resume")
+      .map((q) => q.params.threadId),
+    [fixed, fixed],
+  );
+  assert.ok(
+    !messages.some((q) =>
+      [
+        "thread/list",
+        "thread/loaded/list",
+        "thread/items/list",
+        "web/scheduledWakes",
+        "thread/search",
+      ].includes(q.method),
+    ),
+  );
+  assert.deepEqual(client.state.threads, []);
+});
+
+test("external archival and deletion keep the fixed window unavailable across race and reconnect", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  let resume;
+  const { client, peer, peers } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "thread/resume") resume = q;
+      else return;
+      return true;
+    },
+    { singleThreadId: "fixed" },
+  );
+  await until(() => resume);
+  peer.notify("thread/archived", { threadId: "fixed" });
+  peer.respond(resume, {
+    thread: row("fixed"),
+    initialTurnsPage: page([turn("stale")]),
+  });
+  peer.receive({
+    id: 99,
+    method: "item/commandExecution/requestApproval",
+    params: { threadId: "fixed" },
+  });
+  peer.notify("thread/queue/changed", { threadId: "fixed" });
+  assert.equal(client.state.selectedId, "fixed");
+  assert.equal(client.state.thread, null);
+  assert.equal(client.state.requests.length, 0);
+  assert.match(client.state.sessionUnavailable, /archived/);
+  await assert.rejects(client.send("x"), /archived/);
+  await assert.rejects(client.renameSession("x"), /archived/);
+  await assert.rejects(client.openThread("fixed"), /archived/);
+  peer.close();
+  t.mock.timers.tick(2000);
+  await until(
+    () => peers.length === 2 && client.state.connection === "connected",
+  );
+  const second = peers[1];
+  assert.ok(!second.messages.some((q) => q.method === "thread/resume"));
+  assert.match(client.state.sessionUnavailable, /archived/);
+  second.notify("thread/unarchived", { threadId: "fixed" });
+  await until(() => second.messages.some((q) => q.method === "thread/resume"));
+  second.respond(resume, { thread: row("fixed"), initialTurnsPage: page() });
+  await until(() => client.state.thread?.id === "fixed");
+  second.notify("thread/deleted", { threadId: "fixed" });
+  assert.equal(client.state.selectedId, "fixed");
+  assert.equal(client.state.thread, null);
+  assert.match(client.state.sessionUnavailable, /deleted/);
+  assert.ok(
+    !second.messages.some(
+      (q) => q.method === "thread/list" || q.method === "thread/loaded/list",
+    ),
+  );
+});
+
+test("a failed focused attach can reconnect read-only without accepting a different thread", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  let opens = 0;
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "thread/resume") {
+        opens++;
+        p.receive({ id: q.id, error: { message: "writer unavailable" } });
+      } else if (q.method === "thread/read")
+        p.respond(q, { thread: row(opens === 1 ? "wrong" : "fixed") });
+      else if (q.method === "thread/turns/list")
+        p.respond(q, page([turn("saved")]));
+      else return;
+      return true;
+    },
+    { singleThreadId: "fixed" },
+  );
+  await until(() => client.state.sessionUnavailable);
+  assert.match(client.state.error, /Session unavailable.*different session/);
+  assert.equal(client.state.thread, null);
+  assert.equal(client.state.selectedId, "fixed");
+  peer.close();
+  t.mock.timers.tick(2000);
+  await until(() => client.state.thread?.id === "fixed");
+  assert.equal(client.state.sessionUnavailable, null);
+  assert.equal(client.state.turns[0].id, "saved");
+  await assert.rejects(client.send("x"), /read-only/);
+  await assert.rejects(client.renameSession("x"), /read-only/);
+});
+
+test("a focused window uses the confirmed Codex home's archive root and releases a resumed archive", async (t) => {
+  const home = "/data/archived_sessions/codex";
+  let path = `${home}/sessions/2026/rollout.jsonl`;
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "initialize") p.respond(q, { codexHome: home });
+      else if (q.method === "thread/resume")
+        p.respond(q, {
+          thread: row("fixed", 1, { path }),
+          initialTurnsPage: page(),
+        });
+      else if (q.method === "web/threadContext")
+        p.respond(q, { tokenUsage: null });
+      else if (q.method === "thread/queue/list") p.respond(q, page());
+      else return;
+      return true;
+    },
+    { singleThreadId: "fixed" },
+  );
+  await until(() => client.state.thread?.id === "fixed");
+  assert.equal(client.state.sessionUnavailable, null);
+  path = `${home}/archived_sessions/rollout.jsonl`;
+  await client.openThread("fixed");
+  assert.match(client.state.sessionUnavailable, /archived/);
+  assert.equal(client.state.thread, null);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "thread/unsubscribe").length,
+    1,
+  );
+  peer.notify("error", {
+    threadId: "fixed",
+    error: { message: "delayed error" },
+  });
+  assert.match(client.state.error, /archived/);
+});
