@@ -63,6 +63,10 @@ const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 #[path = "agents_web/context.rs"]
 mod context;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "agents_web/tmux.rs"]
+mod tmux;
+
 #[cfg(target_os = "linux")]
 #[path = "agents_web/schedules.rs"]
 mod schedules;
@@ -74,6 +78,8 @@ struct WebState {
     origin: String,
     auth: WebsocketAuthPolicy,
     content_policy: HeaderValue,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    tmux_opens: tokio::sync::Mutex<()>,
     #[cfg(target_os = "linux")]
     wakes: tokio::sync::watch::Receiver<schedules::Schedule>,
 }
@@ -105,6 +111,8 @@ impl WebState {
             authority,
             auth,
             content_policy,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            tmux_opens: tokio::sync::Mutex::new(()),
             #[cfg(target_os = "linux")]
             wakes: schedules::watch_timers(socket),
         })
@@ -282,7 +290,7 @@ async fn upgrade(
     };
     ws.protocols([PROTOCOL])
         .on_upgrade(move |browser| async move {
-            if let Err(error) = relay(browser, daemon, &state).await {
+            if let Err(error) = relay(browser, daemon, state).await {
                 tracing::debug!(%error, "browser connection closed");
             }
         })
@@ -291,15 +299,30 @@ async fn upgrade(
 async fn relay(
     mut browser: WebSocket,
     mut daemon: WebSocketStream<UnixStream>,
-    state: &WebState,
+    state: Arc<WebState>,
 ) -> anyhow::Result<()> {
     let mut tab = BrowserTab::default();
     let mut snapshots = tokio::task::JoinSet::new();
+    let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
     let mut next_snapshot: Option<ContextRead> = None;
     loop {
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    Ok(Some(BrowserRequest::Tmux(id, request))) => {
+                        if tmux_jobs.len() >= 4 {
+                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"tmux already has pending requests from this tab."}}).to_string())).await?;
+                        } else {
+                            let service = Arc::clone(&state);
+                            tmux_jobs.spawn(async move {
+                                match request.run(&service.socket, Path::new(&service.cwd), &service.tmux_opens).await {
+                                    Ok(result) => json!({"id":id,"result":result}).to_string(),
+                                    Err(error) => json!({"id":id,"error":{"code":-32000,"message":error.to_string()}}).to_string(),
+                                }
+                            });
+                        }
+                    }
                     Ok(Some(BrowserRequest::ThreadContext(read))) => {
                         if snapshots.is_empty() {
                             snapshots.spawn_blocking(move || read.response());
@@ -321,6 +344,9 @@ async fn relay(
                 Some(BrowserMessage::Ping(_) | BrowserMessage::Pong(_)) => (),
                 _ => break,
             },
+            Some(reply) = tmux_jobs.join_next(), if !tmux_jobs.is_empty() => {
+                browser.send(BrowserMessage::text(reply?)).await?;
+            }
             Some(snapshot) = snapshots.join_next(), if !snapshots.is_empty() => {
                 browser.send(BrowserMessage::text(snapshot?)).await?;
                 if let Some(next) = next_snapshot.take() {
@@ -343,6 +369,8 @@ async fn relay(
 }
 
 enum BrowserRequest {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Tmux(RequestId, tmux::Request),
     Forward(String),
     ScheduledWakes(RequestId),
     ThreadContext(ContextRead),
@@ -378,6 +406,15 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        JSONRPCMessage::Request(req)
+            if matches!(req.method.as_str(), "web/tmux/list" | "web/tmux/open") =>
+        {
+            let op = tmux::Request::parse(&req.method, req.params.as_ref()).ok_or_else(|| {
+                rpc_error(Some(&req.id), -32602, "Invalid tmux session or thread ID.")
+            })?;
+            return Ok(Some(BrowserRequest::Tmux(req.id.clone(), op)));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/scheduledWakes" => {
             return Ok(Some(BrowserRequest::ScheduledWakes(req.id.clone())));
         }
