@@ -210,6 +210,8 @@ h2:focus {
 #workspace {
   flex: 1;
   min-height: 0;
+  --session-list-min: 240px;
+  --conversation-min: 400px;
 }
 .catalog {
   overflow: auto;
@@ -631,10 +633,64 @@ kbd {
 }
 #workspace.reading {
   display: grid;
-  grid-template-columns: clamp(285px, 26vw, 390px) minmax(0, 1fr);
+  grid-template-columns:
+    clamp(
+      var(--session-list-min),
+      var(--session-list-width, clamp(285px, 26vw, 390px)),
+      calc(100% - var(--conversation-min))
+    )
+    0 minmax(0, 1fr);
 }
-.reading .catalog {
-  border-right: 1px solid var(--line);
+#session-divider {
+  display: none;
+}
+@media screen and (min-width: 761px) {
+  :root:not([data-session-window]) #workspace.reading > #session-divider {
+    display: grid;
+    place-items: stretch center;
+    justify-self: center;
+    width: 12px;
+    z-index: 2;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    outline: none;
+  }
+  #session-divider::before {
+    content: "";
+    width: 1px;
+    background: var(--line);
+  }
+  #session-divider:hover::before,
+  #session-divider:focus-visible::before,
+  .resizing-session-list #session-divider::before {
+    width: 3px;
+    background: var(--focus);
+  }
+  #workspace.resizing-session-list,
+  #workspace.resizing-session-list * {
+    cursor: col-resize;
+    user-select: none;
+  }
+}
+@media screen and (min-width: 761px) and (pointer: coarse) {
+  :root:not([data-session-window]) #workspace.reading > #session-divider {
+    width: 24px;
+  }
+}
+@media print {
+  #workspace.reading {
+    grid-template-columns: clamp(285px, 26vw, 390px) minmax(0, 1fr);
+  }
+}
+@media (forced-colors: active) {
+  #session-divider::before {
+    background: CanvasText;
+  }
+  #session-divider:focus-visible::before,
+  .resizing-session-list #session-divider::before {
+    background: Highlight;
+  }
 }
 .reading .catalog-inner {
   padding: 8px 8px 20px;
@@ -703,6 +759,7 @@ kbd {
 #conversation {
   display: flex;
   flex-direction: column;
+  container: conversation / inline-size;
   min-height: 0;
   min-width: 0;
   background: var(--surface);
@@ -2174,7 +2231,23 @@ dialog h2 {
     min-height: 44px;
   }
 }
-@media (max-width: 540px) {
+@container conversation (max-width: 540px) {
+  .conversation-heading {
+    padding-inline: 12px;
+  }
+  .conversation-nav {
+    gap: 4px;
+  }
+  #pop-out-session span {
+    display: none;
+  }
+  #thread-status {
+    min-width: 0;
+    overflow: hidden;
+  }
+  .composer-area {
+    padding-inline: 10px;
+  }
   .composer-tools {
     flex-wrap: wrap;
     gap: 5px;

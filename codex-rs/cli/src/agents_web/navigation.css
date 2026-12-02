@@ -214,6 +214,31 @@
     display: none;
   }
 }
+@container (max-width: 274px) {
+  .catalog .filters {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .catalog .filters button {
+    grid-column: span 2;
+  }
+  .catalog .filters button:nth-last-child(-n + 2) {
+    grid-column: span 3;
+  }
+  .catalog .catalog-heading {
+    gap: 4px;
+  }
+  .catalog .catalog-heading h1 {
+    font-size: 20px;
+  }
+  .catalog-search kbd {
+    display: none;
+  }
+  .catalog-search .search {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+}
 @media (pointer: coarse) {
   .catalog .filters button {
     min-height: 44px;
