@@ -73,6 +73,8 @@ Select a session to see its history, follow the live reply, or send a message. A
 
 Opening a session loads its latest turn first. You can reply or steer as soon as the daemon confirms the attachment while earlier turns fill in above it. Bookmark the conversation URL to open it directly.
 
+On desktop, select **Pop out** in the conversation header to open that session in its own browser window. Messages, approvals, and diffs stay in sync with the shared daemon. The pop-out stays on that session when you switch conversations in the main window or reload it. Each window keeps its own unsent draft.
+
 Open **Preferences** in the top bar to choose a color scheme and palette. The default follows your device’s light or dark mode and uses the brighter palette. Choose **Classic** for the previous colors. The web server saves your choices in `$CODEX_HOME/agents-web-preferences.json` (normally `~/.codex/agents-web-preferences.json`) and applies them to every connected browser.
 
 Within a turn, two or more consecutive activity rows share a disclosure. Its summary shows the latest activity as commands, reasoning, and diffs update. Expand it to see the individual rows. Under **Preferences → Activity groups**, **Device default** expands groups on desktop and collapses them on mobile. Choose **Expanded** or **Collapsed** to use the same default everywhere. You can still toggle any group independently.

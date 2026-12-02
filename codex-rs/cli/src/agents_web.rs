@@ -190,11 +190,15 @@ fn routes(state: Arc<WebState>) -> Router {
 async fn static_asset(uri: http::Uri) -> Response {
     let (mime, body) = match uri.path() {
         "/" => {
-            return Html(
-                include_str!("agents_web/index.html")
-                    .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID),
-            )
-            .into_response();
+            let mut html = include_str!("agents_web/index.html")
+                .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID);
+            if url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                .find(|(name, _)| name == "view")
+                .is_some_and(|(_, view)| view == "session")
+            {
+                html = html.replacen("<html ", "<html data-session-window ", 1);
+            }
+            return Html(html).into_response();
         }
         "/style.css" => (
             "text/css; charset=utf-8",

@@ -82,9 +82,19 @@ function launchToken() {
   }
 }
 const token = launchToken();
+const launchParams = new URLSearchParams(location.search);
+const sessionWindow = launchParams.get("view") === "session";
+const launchThread = launchParams.get("thread");
+const singleThreadId =
+  sessionWindow &&
+  /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(launchThread ?? "")
+    ? launchThread.toLowerCase()
+    : null;
+document.documentElement.toggleAttribute("data-session-window", sessionWindow);
 const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const client = createAgentClient({
+  singleThreadId,
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   connect: () =>
@@ -210,7 +220,9 @@ const mobileActivityLayout = matchMedia(
 );
 mobileActivityLayout.addEventListener("change", schedule);
 function updateUrl(id, replace = false) {
+  if (sessionWindow && id !== singleThreadId) return;
   const url = new URL(location.href);
+  if (sessionWindow) url.searchParams.set("view", "session");
   if (id) url.searchParams.set("thread", id);
   else url.searchParams.delete("thread");
   url.searchParams.delete("diff");
@@ -219,9 +231,25 @@ function updateUrl(id, replace = false) {
     history[replace ? "replaceState" : "pushState"]({}, "", url);
 }
 function openThread(id, push = true) {
+  if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
   if (push) updateUrl(id);
   return client.openThread(id).catch(showError);
 }
+
+$("pop-out-session").onclick = () => {
+  const id = state?.selectedId;
+  if (sessionWindow || !id) return;
+  const url = new URL(location.pathname, location.origin);
+  url.searchParams.set("thread", id);
+  url.searchParams.set("view", "session");
+  // The loopback server grants access through the launch fragment. HTTPS tunnels bootstrap their own.
+  if (url.protocol === "http:") url.hash = new URLSearchParams({ token });
+  window.open(
+    url.href,
+    "_blank",
+    "popup,noopener,noreferrer,width=920,height=760",
+  );
+};
 
 let diffTurns, diffCwd, cachedDiff;
 function currentDiff() {
@@ -383,6 +411,7 @@ const rowMenu = installRowMenu($("session-list"), {
 installSessionSwipes($("session-list"), listActions);
 const recallPrompt = installNavigator({
   client,
+  sessionWindow,
   openThread,
   threadTitle,
   pill,
@@ -397,7 +426,16 @@ const recallPrompt = installNavigator({
 });
 window.addEventListener("popstate", () => {
   $("dialog").close();
-  const id = new URL(location.href).searchParams.get("thread");
+  const params = new URLSearchParams(location.search);
+  const id = params.get("thread");
+  if (
+    sessionWindow &&
+    (id !== singleThreadId || params.get("view") !== "session")
+  ) {
+    updateUrl(singleThreadId, true);
+    diffPanel.close();
+    return;
+  }
   if (id !== state?.selectedId) openThread(id, false);
   syncDiffRoute();
 });
@@ -419,6 +457,7 @@ $("filters").onclick = (event) => {
 };
 document.addEventListener("keydown", (event) => {
   if (
+    !sessionWindow &&
     event.key === "/" &&
     !event.ctrlKey &&
     !event.metaKey &&
@@ -1634,6 +1673,13 @@ const commands = [
   ["status", "Show session settings and token usage"],
   ["pwd", "Show the working directory"],
 ];
+const otherSessionCommands = new Set([
+  "agents",
+  "new",
+  "resume",
+  "fork",
+  "archive",
+]);
 const messageBox = $("message");
 let pickerKey = "",
   dismissedPicker = "",
@@ -1810,6 +1856,7 @@ function updatePicker() {
   }
   if (command) {
     const options = commands
+      .filter(([name]) => !sessionWindow || !otherSessionCommands.has(name))
       .filter(
         ([name]) =>
           !state.activeTurnId ||
@@ -2270,6 +2317,8 @@ async function planCommand(prompt) {
   ]);
 }
 async function runCommand(name, args, manual = false) {
+  if (sessionWindow && otherSessionCommands.has(name))
+    throw new Error(`Use /${name} in the main Command Center window.`);
   if (!commands.some(([cmd]) => cmd === name))
     throw new Error(
       `Unknown web command /${name}. Type / to see available commands.`,
@@ -2524,7 +2573,8 @@ function composerState() {
   const online = state.connection === "connected";
   const writable = online && state.thread && !state.loadingThread && !readOnly;
   $("message").disabled = readOnly || !state.selectedId;
-  $("parent-session").hidden = !(readOnly && state.thread?.parentThreadId);
+  $("parent-session").hidden =
+    sessionWindow || !(readOnly && state.thread?.parentThreadId);
   const images = imagesFor(state.selectedId);
   renderImages(images);
   for (const remove of $("attachments").querySelectorAll("button"))
@@ -2768,6 +2818,7 @@ function openPreferences() {
 }
 $("preferences").onclick = openPreferences;
 function editDialog(mode, target = state?.thread) {
+  if (sessionWindow && mode !== "rename") return;
   const id = target?.id;
   const creating = mode === "create";
   const archiving = mode === "archive";
@@ -2851,19 +2902,27 @@ $("thread-actions").onclick = () => {
   const id = state.selectedId;
   dialog("Session actions", el("p", "", threadTitle(state.thread)), [
     button("Cancel", "secondary", () => $("dialog").close()),
-    button(pinned ? "Unpin" : "Pin", "secondary", (event) =>
-      busy(event.currentTarget, async () => {
-        if (state.selectedId !== id)
-          throw new Error("The selected session changed.");
-        await client.setPinned(!pinned);
-        $("dialog").close();
-      }),
-    ),
+    ...(sessionWindow
+      ? []
+      : [
+          button(pinned ? "Unpin" : "Pin", "secondary", (event) =>
+            busy(event.currentTarget, async () => {
+              if (state.selectedId !== id)
+                throw new Error("The selected session changed.");
+              await client.setPinned(!pinned);
+              $("dialog").close();
+            }),
+          ),
+        ]),
     button("Rename", "secondary", () => editDialog("rename")),
-    button("Fork", "secondary", (event) =>
-      busy(event.currentTarget, forkSelectedSession),
-    ),
-    button("Archive", "secondary danger", () => editDialog("archive")),
+    ...(sessionWindow
+      ? []
+      : [
+          button("Fork", "secondary", (event) =>
+            busy(event.currentTarget, forkSelectedSession),
+          ),
+          button("Archive", "secondary danger", () => editDialog("archive")),
+        ]),
   ]);
 };
 
@@ -2900,6 +2959,17 @@ function renderQueue() {
     }),
   );
 }
+function showWindowStatus(message) {
+  $("conversation").hidden = true;
+  $("session-window-heading").textContent = "Session unavailable";
+  $("session-window-message").textContent = message;
+  $("session-window-empty").hidden = false;
+  document.title = "Session unavailable · Codex";
+  diffPanel.close();
+  $("dialog").close();
+  $("navigator").close();
+}
+
 function render() {
   if (!state) return;
   if (state.preferences) {
@@ -2917,7 +2987,12 @@ function render() {
   connection.dataset.state = state.connection;
   $("new-session").disabled = !online;
   $("refresh").disabled = !online || pendingButtons.has($("refresh"));
-  if (state.error && state.error !== lastError) showError(state.error);
+  if (
+    state.error &&
+    state.error !== lastError &&
+    state.error !== state.sessionUnavailable
+  )
+    showError(state.error);
   lastError = state.error;
   const id = state.selectedId;
   const changedThread = renderedThread !== id;
@@ -2926,8 +3001,16 @@ function render() {
   else refreshDialog = null;
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
-  renderCatalog();
-  rowMenu.sync();
+  if (sessionWindow) {
+    if (state.sessionUnavailable) {
+      showWindowStatus(state.sessionUnavailable);
+      return;
+    }
+    $("session-window-empty").hidden = detail;
+  } else {
+    renderCatalog();
+    rowMenu.sync();
+  }
   if (changedThread) {
     if (!id && renderedThread) updateUrl(null, true);
     renderedThread = id;
@@ -2954,6 +3037,7 @@ function render() {
   renderRuntime(thread);
   $("thread-status").replaceChildren(...(thread ? [pill(thread)] : []));
   $("thread-actions").disabled = !online || !state.thread;
+  $("pop-out-session").disabled = !state.thread;
   $("older").hidden = !state.hasOlderTurns;
   $("conversation-empty").hidden =
     state.turns.some((turn) => turn.items?.length || turn.error) ||
@@ -2965,14 +3049,21 @@ function render() {
   renderQueue();
   composerState();
 }
-if (token && /^[a-zA-Z0-9_-]+$/.test(token)) {
-  const threadId = new URL(location.href).searchParams.get("thread");
-  if (threadId) openThread(threadId, false);
+if (sessionWindow && !singleThreadId) {
+  $("connection").textContent = "Disconnected";
+  showWindowStatus("This window needs a valid session link.");
+} else if (token && /^[a-zA-Z0-9_-]+$/.test(token)) {
+  if (launchThread && !sessionWindow) openThread(launchThread, false);
   client.start();
 } else {
   $("connection").textContent = "Disconnected";
-  $("list-empty").textContent =
-    "Open the private URL printed by the Codex CLI to view your sessions.";
+  if (sessionWindow)
+    showWindowStatus(
+      "Open this session from the private Command Center link to connect.",
+    );
+  else
+    $("list-empty").textContent =
+      "Open the private URL printed by the Codex CLI to view your sessions.";
   $("refresh").disabled = true;
 }
 document.addEventListener("visibilitychange", () => {
