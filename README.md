@@ -81,6 +81,8 @@ On desktop, select **Pop out** in the conversation header to open that session i
 
 Open **Preferences → Theme** to preview a theme. **GitHub** is the default for new installs. **Codex TUI** gives the transcript a monospace face and marks replies with a thin teal line. **GitHub Dimmed** uses a softer dark background, **GitHub High Contrast** emphasizes text and borders, and **Catppuccin** pairs Latte with Mocha. **Bright** and **Classic** keep the original green palettes.
 
+Choose **Nord** for cool grays and frost blue, **Solarized** for warm paper in light mode and deep blue in dark mode, or **Tokyo Night** for its Day and Night colors.
+
 Each theme follows your device’s light or dark mode unless you choose **Light** or **Dark** under **Color scheme**. **Save** applies your choices to every connected browser and stores them in `$CODEX_HOME/agents-web-preferences.json`. **Cancel** discards the preview.
 
 Within a turn, two or more consecutive activity rows share a disclosure. Its summary shows the latest activity as commands, reasoning, and diffs update. Expand it to see the individual rows. Under **Preferences → Activity groups**, **Device default** expands groups on desktop and collapses them on mobile. Choose **Expanded** or **Collapsed** to use the same default everywhere. You can still toggle any group independently.
