@@ -351,7 +351,7 @@ async fn relay(
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
-    let mut side_jobs = tokio::task::JoinSet::new();
+    let mut side_job = None;
     let mut temporary: Option<side::Temporary> = None;
     let mut next_snapshot: Option<ContextRead> = None;
     loop {
@@ -359,7 +359,7 @@ async fn relay(
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
                     Ok(Some(BrowserRequest::Side(id,request,home)))=>{
-                        if !side_jobs.is_empty() {
+                        if side_job.is_some() {
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"A side conversation operation is already in progress."}}).to_string())).await?;
                         }else{
                             let parent=request.parent();
@@ -368,7 +368,8 @@ async fn relay(
                             let generation=tab.permission_generation;
                             let local=temporary.as_ref().filter(|t|t.parent==parent).map(|t|t.chat());
                             let service=Arc::clone(&state);
-                            side_jobs.spawn(async move{(id,selected,generation,side::run(service,home,request,local,settings).await)});
+                            // Dropping a JoinHandle detaches it. A disconnect must not interrupt a fork between creation and its boundary or rollback.
+                            side_job=Some(tokio::spawn(async move{(id,selected,generation,side::run(service,home,request,local,settings).await)}));
                         }
                     }
                     Ok(Some(BrowserRequest::PermissionModes(id, scope, request))) => {
@@ -447,7 +448,8 @@ async fn relay(
             Some(reply) = tmux_jobs.join_next(), if !tmux_jobs.is_empty() => {
                 browser.send(BrowserMessage::text(reply?)).await?;
             }
-            Some(reply)=side_jobs.join_next(), if !side_jobs.is_empty()=>{
+            reply=async { side_job.as_mut().expect("guarded side operation").await }, if side_job.is_some()=>{
+                side_job=None;
                 let (id,selected,generation,result)=reply?;
                 let result = if tab.permission_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref(){
                     Err(anyhow::anyhow!("The selected session changed before opening the side conversation."))
