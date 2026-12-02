@@ -1041,3 +1041,22 @@ test("settings received during attachment survive an older resume snapshot", asy
   assert.equal(client.state.thread.model, "current");
   assert.equal(client.state.thread.reasoningEffort, "high");
 });
+
+test("tmux actions target the chosen catalog row and an immutable terminal session ID", async (t) => {
+  const sessions = [{ id: "$5", name: "project one" }];
+  const result = { reused: true, windowId: "@13", paneId: "%37" };
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/tmux/list") p.respond(q, { sessions });
+    else if (q.method === "web/tmux/open") p.respond(q, result);
+    else return;
+    return true;
+  });
+  assert.deepEqual(await client.listTmuxSessions(), sessions);
+  assert.equal(client.state.selectedId, null);
+  assert.deepEqual(await client.openInTmux("chosen-thread", "$5"), result);
+  assert.deepEqual(peer.messages.at(-1).params, {
+    threadId: "chosen-thread",
+    sessionId: "$5",
+  });
+  assert.equal(client.state.selectedId, null);
+});
