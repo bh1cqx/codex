@@ -7,6 +7,7 @@ const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
+const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const PALETTES = new Set([
   "github",
   "github-dimmed",
@@ -272,6 +273,7 @@ export function createAgentClient({
   onChange,
   pinnedSectionId,
   singleThreadId = null,
+  initialSideId = null,
   scheduleHistory = (read) => setTimeout(read, 0),
 }) {
   if (
@@ -287,7 +289,15 @@ export function createAgentClient({
     wakes: {},
     threads: [],
     hasMoreThreads: false,
-    selectedId: singleThreadId,
+    mainId: singleThreadId,
+    mainThread: null,
+    sideChats: [],
+    sideStorage: null,
+    sideLoading: false,
+    creatingSide: false,
+    sideError: null,
+    selectedId:
+      singleThreadId && initialSideId ? initialSideId : singleThreadId,
     readConflictRevision: null,
     sessionUnavailable: null,
     thread: null,
@@ -300,7 +310,11 @@ export function createAgentClient({
     queued: [],
     error: null,
   };
-  const changed = () => onChange(state);
+  const changed = () => {
+    if (state.thread && state.thread.id === state.mainId)
+      state.mainThread = state.thread;
+    onChange(state);
+  };
   const skillCatalogs = new Map();
   let socket, poll, retry;
   let running = false;
@@ -326,6 +340,10 @@ export function createAgentClient({
   const receiptReads = new Map();
   let frozenReceipt = false;
   let pendingRead = null;
+  let sideGeneration = 0,
+    sideList,
+    sideOpen,
+    activeSideStorage = null;
 
   function updateReceipt(id, readState, selected = true) {
     if (listing)
@@ -934,6 +952,9 @@ export function createAgentClient({
           }
         }
         state.threads = orderRows([...rows.values()]);
+        const parent = rows.get(state.mainId);
+        if (state.mainThread && parent && state.selectedId !== state.mainId)
+          state.mainThread = { ...state.mainThread, ...parent };
         const selected = rows.get(state.selectedId);
         if (
           state.thread &&
@@ -961,6 +982,178 @@ export function createAgentClient({
     await refresh();
   }
 
+  function setMain(id) {
+    if (state.mainId === id) return;
+    sideGeneration++;
+    sideList = sideOpen = null;
+    Object.assign(state, {
+      mainId: id,
+      mainThread: null,
+      sideChats: [],
+      sideStorage: null,
+      sideLoading: false,
+      creatingSide: false,
+      sideError: null,
+    });
+  }
+
+  function listSideChats() {
+    if (sideList) return sideList;
+    const parent = state.mainId,
+      peer = socket,
+      generation = sideGeneration;
+    if (
+      !parent ||
+      state.mainThread?.id !== parent ||
+      state.sessionUnavailable ||
+      state.connection !== "connected"
+    )
+      return Promise.reject(new Error("Open a connected main session first."));
+    const current = () => peer === socket && generation === sideGeneration;
+    state.sideLoading = true;
+    state.sideError = null;
+    const job = request("web/sideConversation/list", { threadId: parent })
+      .then(({ chats, storage }) => {
+        if (!current()) return [];
+        if (
+          !Array.isArray(chats) ||
+          !["attached", "temporary"].includes(storage)
+        )
+          throw new Error(
+            "The daemon returned an invalid side conversation list.",
+          );
+        state.sideChats = chats.filter(
+          (chat) => uuid.test(chat?.id) && chat.id !== parent,
+        );
+        state.sideStorage = storage;
+        return state.sideChats;
+      })
+      .catch((error) => {
+        if (current()) state.sideError = error.message;
+        throw error;
+      })
+      .finally(() => {
+        if (sideList === job) {
+          sideList = null;
+          state.sideLoading = false;
+          changed();
+        }
+      });
+    sideList = job;
+    changed();
+    return job;
+  }
+
+  function openSide(
+    mode,
+    requested,
+    prompt = "",
+    images = [],
+    restoring = false,
+  ) {
+    if (sideOpen) {
+      if (
+        mode === sideOpen.mode &&
+        requested === sideOpen.id &&
+        prompt === sideOpen.prompt &&
+        images.length === sideOpen.images.length &&
+        images.every((image, i) => image === sideOpen.images[i])
+      )
+        return sideOpen.job;
+      return Promise.reject(
+        new Error("Wait for the side conversation to open."),
+      );
+    }
+    const parent = state.mainId,
+      peer = socket,
+      generation = selection;
+    if (
+      !parent ||
+      (!restoring && (!state.thread || state.loadingThread)) ||
+      state.sessionUnavailable ||
+      state.connection !== "connected"
+    )
+      return Promise.reject(new Error("Open a connected main session first."));
+    if (mode === "new" && state.selectedId !== parent)
+      return Promise.reject(
+        new Error(
+          "Return to the main session before starting another side conversation.",
+        ),
+      );
+    if (state.mainThread?.canAcceptDirectInput === false && !requested)
+      return Promise.reject(new Error("This session is read-only."));
+    const operation = { mode, id: requested, prompt, images };
+    const current = () =>
+      sideOpen === operation && parent === state.mainId && peer === socket;
+    const job = (async () => {
+      if (restoring) {
+        const { thread } = await readThread(parent);
+        if (!current() || generation !== selection)
+          throw new Error("Session selection changed.");
+        if (thread.id !== parent || thread.attachedToThreadId)
+          throw new Error("The daemon returned a different main session.");
+        if (
+          archivedRoot &&
+          thread.path?.replaceAll("\\", "/").startsWith(archivedRoot)
+        ) {
+          unavailable("This session was archived.", "archived");
+          throw new Error(state.sessionUnavailable);
+        }
+        state.mainThread = thread;
+      }
+      const side = await request("web/sideConversation/open", {
+        threadId: parent,
+        mode,
+        ...(requested ? { sideThreadId: requested } : {}),
+      });
+      if (!current() || generation !== selection)
+        throw new Error("Session selection changed.");
+      if (
+        !uuid.test(side.threadId) ||
+        side.threadId === parent ||
+        (requested && requested !== side.threadId) ||
+        !["attached", "temporary"].includes(side.storage)
+      )
+        throw new Error("The daemon returned a different side conversation.");
+      const id = side.threadId;
+      sideGeneration++;
+      sideList = null;
+      state.sideLoading = false;
+      state.sideStorage = side.storage;
+      if (!state.sideChats.some((chat) => chat.id === id))
+        state.sideChats = [
+          ...state.sideChats,
+          { id, name: null, preview: prompt.slice(0, 240) },
+        ];
+      await selectThread(id, side.storage);
+      if (!current() || state.selectedId !== id || state.thread?.id !== id)
+        throw new Error("Session selection changed.");
+      if (prompt.trim() || images.length)
+        await deliver(prompt, Boolean(state.activeTurnId), images);
+      return id;
+    })()
+      .catch((error) => {
+        if (current()) {
+          state.sideError = error.message;
+          if (restoring) state.loadingThread = false;
+        }
+        throw error;
+      })
+      .finally(() => {
+        if (sideOpen === operation) {
+          sideOpen = null;
+          state.creatingSide = false;
+          changed();
+        }
+      });
+    operation.job = job;
+    sideOpen = operation;
+    state.creatingSide = true;
+    state.sideError = null;
+    changed();
+    return job;
+  }
+
   function clearThread() {
     pendingRead = null;
     frozenReceipt = false;
@@ -986,11 +1179,17 @@ export function createAgentClient({
     queueRevision++;
     clearThread();
     removed = removal;
-    if (subscription === singleThreadId && socket?.readyState === 1)
-      request("thread/unsubscribe", { threadId: singleThreadId }).catch(
-        () => {},
-      );
+    if (subscription && socket?.readyState === 1)
+      request("thread/unsubscribe", { threadId: subscription }).catch(() => {});
     subscription = null;
+    state.selectedId = state.mainId;
+    activeSideStorage = null;
+    sideGeneration++;
+    sideList = sideOpen = null;
+    state.sideChats = [];
+    state.mainThread = null;
+    state.sideLoading = state.creatingSide = false;
+    state.sideStorage = state.sideError = null;
     state.loadingThread = false;
     state.error = state.sessionUnavailable = `Session unavailable. ${reason}`;
     changed();
@@ -999,13 +1198,35 @@ export function createAgentClient({
   // A focused window has no row actions for other sessions, even if invoked programmatically.
   function guardTarget(id) {
     if (!singleThreadId) return;
-    if (id !== singleThreadId) throw new Error(fixedWindow);
+    if (
+      id !== state.selectedId ||
+      (id !== singleThreadId && !activeSideStorage)
+    )
+      throw new Error(fixedWindow);
     if (state.sessionUnavailable) throw new Error(state.sessionUnavailable);
     writableThread();
   }
 
-  function attach(id, generation, peer) {
+  function attach(id, generation, peer, sideStorage = null) {
     const current = () => selection === generation && socket === peer;
+    const parent = state.mainId;
+    function verify(thread) {
+      if (thread.id !== id)
+        throw new Error("The daemon returned a different session.");
+      if (sideStorage === "attached" && thread.attachedToThreadId !== parent)
+        throw new Error(
+          "The side conversation belongs to a different session.",
+        );
+      if (
+        sideStorage === "temporary" &&
+        (!thread.ephemeral || thread.forkedFromId !== parent)
+      )
+        throw new Error(
+          "The temporary conversation belongs to a different session.",
+        );
+      if (!sideStorage && thread.attachedToThreadId)
+        throw new Error("Open this side conversation from its main session.");
+    }
     const job = Promise.resolve()
       .then(async () => {
         if (!current()) return;
@@ -1022,13 +1243,14 @@ export function createAgentClient({
         }
         if (!id || !current()) return;
         function show(thread, page) {
-          if (singleThreadId && thread.id !== singleThreadId)
-            throw new Error("The daemon returned a different session.");
+          verify(thread);
           if (
             singleThreadId &&
             archivedRoot &&
             thread.path?.replaceAll("\\", "/").startsWith(archivedRoot)
           ) {
+            if (sideStorage)
+              throw new Error("This side conversation was archived.");
             unavailable("This session was archived.", "archived");
             return;
           }
@@ -1065,6 +1287,7 @@ export function createAgentClient({
             });
           }
         }
+        let resumed = false;
         try {
           // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
           await request(
@@ -1087,6 +1310,7 @@ export function createAgentClient({
                 return;
               }
               subscription = id;
+              resumed = true;
               if (!result.initialTurnsPage)
                 throw new Error(
                   "The daemon did not return a live session snapshot.",
@@ -1101,7 +1325,21 @@ export function createAgentClient({
           );
         } catch (error) {
           if (!current()) return;
-          if (singleThreadId && /\bis archived\b/i.test(error.message)) {
+          if (resumed) {
+            if (subscription === id) {
+              subscription = null;
+              request("thread/unsubscribe", { threadId: id }).catch(() => {});
+            }
+            throw error;
+          }
+          if (sideStorage && /\bis archived\b/i.test(error.message))
+            throw error;
+          if (sideStorage === "temporary") throw error;
+          if (
+            singleThreadId &&
+            !sideStorage &&
+            /\bis archived\b/i.test(error.message)
+          ) {
             unavailable("This session was archived.", "archived");
             return;
           }
@@ -1110,6 +1348,7 @@ export function createAgentClient({
           // Freeze the receipt before loading history so it cannot describe a later, unseen result.
           const metadata = await readThread(id);
           if (!current()) return;
+          verify(metadata.thread);
           const history = await request("thread/turns/list", {
             threadId: id,
             ...INITIAL_HISTORY,
@@ -1128,7 +1367,7 @@ export function createAgentClient({
         }
       })
       .catch((error) => {
-        if (!singleThreadId) throw error;
+        if (!singleThreadId || sideStorage) throw error;
         if (current()) unavailable(error.message);
       })
       .finally(() => {
@@ -1140,19 +1379,45 @@ export function createAgentClient({
     return job;
   }
 
-  function openThread(id) {
-    if (singleThreadId && id !== singleThreadId)
-      return Promise.reject(new Error(fixedWindow));
-    if (removed) return Promise.reject(new Error(state.sessionUnavailable));
+  function selectThread(id, sideStorage = null) {
     state.sessionUnavailable = null;
     selection++;
     clearThread();
     state.selectedId = id;
+    activeSideStorage = sideStorage;
     state.error = null;
     state.loadingThread = Boolean(id);
     changed();
     if (state.connection !== "connected") return Promise.resolve();
-    return attach(id, selection, socket);
+    return attach(id, selection, socket, sideStorage);
+  }
+
+  function openThread(id, sideId = null) {
+    if (singleThreadId && id !== singleThreadId)
+      return Promise.reject(new Error(fixedWindow));
+    if (removed) return Promise.reject(new Error(state.sessionUnavailable));
+    setMain(id);
+    sideOpen = null;
+    state.creatingSide = false;
+    if (sideId !== null) {
+      selection++;
+      clearThread();
+      state.selectedId = sideId;
+      activeSideStorage = null;
+      state.loadingThread = true;
+      state.error = state.sideError = state.sessionUnavailable = null;
+      changed();
+      if (!id || !uuid.test(sideId) || id === sideId) {
+        state.loadingThread = false;
+        state.sideError = "Invalid side conversation.";
+        changed();
+        return Promise.reject(new Error(state.sideError));
+      }
+      if (state.connection !== "connected") return Promise.resolve();
+      return openSide("reuse", sideId, "", [], true);
+    }
+    state.sideError = null;
+    return selectThread(id);
   }
 
   async function createSession(cwd, forkFrom = null) {
@@ -1186,6 +1451,8 @@ export function createAgentClient({
             if (selection !== generation || peer !== socket) return;
             adopted = true;
             clearThread();
+            setMain(id);
+            activeSideStorage = null;
             subscription = id;
             listing?.created.set(id, thread);
             state.selectedId = id;
@@ -1264,7 +1531,8 @@ export function createAgentClient({
     if (!id) throw new Error("Select a session first.");
     await request("thread/archive", { threadId: id });
     listing?.archived.add(id);
-    if (state.selectedId === id) await openThread(null);
+    if (state.selectedId === id)
+      await openThread(activeSideStorage ? state.mainId : null);
     state.threads = state.threads.filter((row) => row.id !== id);
     changed();
     await refresh();
@@ -1326,8 +1594,33 @@ export function createAgentClient({
       changed();
       return;
     }
+    const side = state.sideChats.find((chat) => chat.id === id);
+    if (side && method === "thread/name/updated")
+      state.sideChats = state.sideChats.map((chat) =>
+        chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
+      );
+    if (side && (method === "thread/archived" || method === "thread/deleted")) {
+      state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
+      if (state.selectedId === id) openThread(state.mainId).catch(report);
+      else changed();
+      return;
+    }
+    if (
+      state.mainId === id &&
+      activeSideStorage &&
+      (method === "thread/archived" || method === "thread/deleted")
+    ) {
+      if (singleThreadId)
+        unavailable(`This session was ${method.slice(7)}.`, method.slice(7));
+      else openThread(null).catch(report);
+      return;
+    }
     if (singleThreadId) {
-      if (id !== singleThreadId) return;
+      if (
+        id !== singleThreadId &&
+        (id !== state.selectedId || !activeSideStorage)
+      )
+        return;
       if (method === "thread/archived" || method === "thread/deleted") {
         const removal = method.slice("thread/".length);
         unavailable(`This session was ${removal}.`, removal);
@@ -1410,6 +1703,8 @@ export function createAgentClient({
       if (listing)
         listing.patches.set(id, { ...listing.patches.get(id), ...fields });
       updateRow(id, fields);
+      if (state.mainThread?.id === id)
+        state.mainThread = { ...state.mainThread, ...fields };
       if (method === "thread/section/changed") {
         if (!fields.isPinned) pinOrder = pinOrder.filter((pin) => pin !== id);
         else if (!pinOrder.includes(id)) pinOrder.push(id);
@@ -1438,7 +1733,7 @@ export function createAgentClient({
     } else if (method === "serverRequest/resolved") {
       state.requests = state.requests.filter((req) => req.id !== p.requestId);
     } else if (method === "thread/reverted") {
-      openThread(id).catch(report);
+      selectThread(id, activeSideStorage).catch(report);
     } else if (method === "thread/archived" || method === "thread/deleted") {
       openThread(null).catch(report);
       refresh().catch(report);
@@ -1557,6 +1852,9 @@ export function createAgentClient({
     }));
     if (state.thread) state.thread = { ...state.thread, readState: undefined };
     previewQueue = [];
+    sideGeneration++;
+    sideList = sideOpen = null;
+    state.sideLoading = state.creatingSide = false;
     creating = Promise.resolve();
     listing = null;
     subscription = null;
@@ -1611,8 +1909,11 @@ export function createAgentClient({
             4000,
           );
         };
-        if (state.selectedId && !removed)
-          openThread(state.selectedId).catch(reportIfConnected);
+        if (state.mainId && !removed) {
+          const main = state.mainId;
+          const side = state.selectedId !== main ? state.selectedId : null;
+          openThread(main, side).catch(reportIfConnected);
+        }
         // Queue the selected resume first. The catalog can still load if it takes a while.
         if (!singleThreadId) queueMicrotask(catalog);
       } catch (error) {
@@ -1776,6 +2077,11 @@ export function createAgentClient({
     },
     loadMoreThreads,
     openThread,
+    openMain: () => openThread(state.mainId),
+    openSideChat: (id = null) => openSide("reuse", id),
+    createSideChat: (prompt = "", images = []) =>
+      openSide("new", null, prompt, images),
+    listSideChats,
     loadOlderTurns,
     createSession,
     async forkSession() {
