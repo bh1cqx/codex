@@ -53,14 +53,24 @@ export function installRowMenu(
       const sessions = await listTmux();
       if (tmuxGroup !== group) return;
       if (sessions.length) {
+        const names = new Set();
+        const duplicates = new Set();
+        for (const { name } of sessions) {
+          if (names.has(name)) duplicates.add(name);
+          names.add(name);
+        }
         status.replaceWith(
-          ...sessions.map(({ id: sessionId, name }) => {
-            const label = `Open in tmux ${name}`;
+          ...sessions.map(({ id: sessionId, name, serverName }) => {
+            const destination =
+              duplicates.has(name) && serverName
+                ? `${name} (${serverName})`
+                : name;
+            const label = `Open in tmux ${destination}`;
             const item = menuItem(
               `tmux:${sessionId}`,
               label,
               "terminal",
-              (threadId) => openTmux(threadId, sessionId, name),
+              (threadId) => openTmux(threadId, sessionId, destination),
             );
             item.title = label;
             return item;
