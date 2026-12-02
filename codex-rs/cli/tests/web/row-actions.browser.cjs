@@ -353,6 +353,43 @@ async function mobile(page, ids) {
   catalog();
 }
 
+async function wideTouch(page, ids) {
+  const [active, target, next] = ids;
+  const row = session(page, target);
+  const cdp = await page.context().newCDPSession(page);
+  const reveal = async () => {
+    await touchPath(cdp, row, [[45, 0]]);
+    await action(row, "Pin").waitFor();
+  };
+  const hidden = () =>
+    entryFor(row).locator(".row-swipe-actions").waitFor({ state: "detached" });
+  await session(page, active).tap();
+  await page.locator("#message:enabled").waitFor();
+  await reveal();
+  await action(row, "Pin").focus();
+  await page.keyboard.press("Escape");
+  await hidden();
+  assert(await row.evaluate((node) => node === document.activeElement));
+  await reveal();
+  await page.locator("#message").focus();
+  await hidden();
+  assert.equal(new URL(page.url()).searchParams.get("thread"), active);
+  await reveal();
+  await page.keyboard.press("Control+k");
+  await page.locator("#navigator-search").fill(next);
+  await page.locator("#navigator [role=option]").first().waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    (id) => new URL(location.href).searchParams.get("thread") === id,
+    next,
+  );
+  await hidden();
+  assert.equal(
+    await entryFor(row).locator(".row-pin").getAttribute("aria-pressed"),
+    "false",
+  );
+}
+
 async function verify(
   browser,
   { ids, url, phone, setup, width = phone ? 390 : 1280 },
@@ -377,7 +414,8 @@ async function verify(
       await observer.goto(url);
       await session(observer, ids[1]).waitFor();
     }
-    if (phone) await mobile(page, ids);
+    if (phone && width >= 760) await wideTouch(page, ids);
+    else if (phone) await mobile(page, ids);
     else await desktop(page, ids, observer);
     assert.deepEqual(errors, []);
   } finally {
@@ -395,10 +433,10 @@ if (require.main === module) {
       (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
     );
     try {
-      for (const width of [1280, 390, 320])
+      for (const width of [1280, 390, 320, 1000])
         await verify(browser, {
           ids,
-          phone: width < 600,
+          phone: width < 1280,
           width,
           url: origin + "/#token=test",
           setup: fixture(ids),
