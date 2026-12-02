@@ -50,6 +50,8 @@ class Peer extends EventTarget {
     this.messages.push(message);
     if (this.handler(this, message) === true) return;
     if (message.method === "initialize") this.respond(message, {});
+    if (message.method === "web/scheduledWakes")
+      this.respond(message, { wakes: {} });
     if (
       message.method === "thread/list" ||
       message.method === "thread/loaded/list" ||
