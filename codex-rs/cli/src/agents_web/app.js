@@ -89,6 +89,11 @@ const client = createAgentClient({
     .content,
   connect: () =>
     new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]),
+  scheduleHistory(read) {
+    // Let the foreground tab paint the newest turn before its older page can arrive.
+    if (document.hidden) setTimeout(read, 0);
+    else requestAnimationFrame(() => setTimeout(read, 0));
+  },
   onChange(next) {
     state = next;
     if (selected !== next.selectedId) {
