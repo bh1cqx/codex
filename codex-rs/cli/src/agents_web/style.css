@@ -2192,13 +2192,6 @@ dialog h2 {
   }
 }
 
-.row-title .icon {
-  width: 15px;
-  height: 15px;
-  vertical-align: -2px;
-  margin-right: 5px;
-  color: var(--accent);
-}
 @media (pointer: coarse) {
   .filters button {
     min-height: 44px;
