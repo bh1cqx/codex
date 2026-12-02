@@ -51,6 +51,78 @@ export function skillInputs(text, catalog) {
   return [...inputs.values()];
 }
 
+const permissionLabels = {
+  ":workspace": "Ask for approval",
+  ":approve-for-me": "Approve for me",
+  ":read-only": "Read Only",
+  ":danger-full-access": "Full Access",
+};
+
+function permissionSnapshot(result) {
+  const nested = result.thread || {};
+  return {
+    activePermissionProfile: Object.hasOwn(result, "activePermissionProfile")
+      ? result.activePermissionProfile
+      : nested.activePermissionProfile,
+    approvalsReviewer: result.approvalsReviewer ?? nested.approvalsReviewer,
+    approvalPolicy: result.approvalPolicy ?? nested.approvalPolicy,
+    sandbox:
+      result.sandbox ??
+      result.sandboxPolicy ??
+      nested.sandbox ??
+      nested.sandboxPolicy,
+  };
+}
+
+function currentPermissionMode(thread) {
+  if (!thread) return { id: null, label: "Unknown" };
+  const {
+    activePermissionProfile: profile,
+    approvalPolicy: policy,
+    approvalsReviewer,
+    sandbox,
+  } = thread;
+  const reviewer =
+    approvalsReviewer === "guardian_subagent"
+      ? "auto_review"
+      : approvalsReviewer;
+  let id = profile?.id;
+  if (id && !id.startsWith(":")) return { id, label: id };
+  if (!id) {
+    // Without named-profile provenance, compare only the canonical legacy policy shapes.
+    if (sandbox?.type === "readOnly" && !sandbox.networkAccess)
+      id = ":read-only";
+    if (
+      sandbox?.type === "workspaceWrite" &&
+      !sandbox.networkAccess &&
+      !sandbox.writableRoots?.length &&
+      !sandbox.excludeTmpdirEnvVar &&
+      !sandbox.excludeSlashTmp
+    )
+      id = ":workspace";
+    if (sandbox?.type === "dangerFullAccess") id = ":danger-full-access";
+  }
+  if (
+    id === ":workspace" &&
+    policy === "on-request" &&
+    reviewer === "auto_review"
+  )
+    id = ":approve-for-me";
+  const expectedPolicy = id === ":danger-full-access" ? "never" : "on-request";
+  const expectedReviewer = id === ":approve-for-me" ? "auto_review" : "user";
+  if (
+    permissionLabels[id] &&
+    !profile?.extends &&
+    policy === expectedPolicy &&
+    reviewer === expectedReviewer
+  )
+    return { id, label: permissionLabels[id] };
+  return {
+    id: null,
+    label: profile || sandbox || policy || reviewer ? "Custom" : "Unknown",
+  };
+}
+
 function sessionMetadata(result) {
   const mode = result.collaborationMode?.settings;
   const effort =
@@ -64,8 +136,7 @@ function sessionMetadata(result) {
     reasoningEffort: effort,
     reasoningEffortSource: effort == null ? null : "session",
     collaborationMode: result.collaborationMode,
-    approvalPolicy: result.approvalPolicy,
-    sandbox: result.sandbox,
+    ...permissionSnapshot(result),
   };
 }
 
@@ -205,6 +276,8 @@ export function createAgentClient({
   let archivedRoot = null;
   let modelCatalog;
   let settingsRevision = 0;
+  let permissionsRevision = 0;
+  let permissionCatalog = null;
   let openingSettings = null;
   let contextRevision = 0;
 
@@ -692,6 +765,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    permissionCatalog = null;
     openingSettings = null;
     olderCursor = null;
     olderRequest = null;
@@ -1054,6 +1128,9 @@ export function createAgentClient({
     }
     if (method === "thread/settings/updated" && state.selectedId === id) {
       const settings = p.threadSettings;
+      permissionsRevision++;
+      if (settings.cwd && settings.cwd !== state.thread?.cwd)
+        permissionCatalog = null;
       const snapshot = {
         cwd: settings.cwd,
         model: settings.model,
@@ -1063,8 +1140,7 @@ export function createAgentClient({
           settings.effort ??
           null,
         collaborationMode: settings.collaborationMode,
-        approvalPolicy: settings.approvalPolicy,
-        sandbox: settings.sandboxPolicy,
+        ...permissionSnapshot(settings),
       };
       if (state.thread?.id === id) applySettings(snapshot);
       else openingSettings = snapshot;
@@ -1233,6 +1309,7 @@ export function createAgentClient({
     socket = null;
     skillCatalogs.clear();
     modelCatalog = null;
+    permissionCatalog = null;
     clearInterval(poll);
     for (const waiter of pending.values())
       waiter.reject(
@@ -1489,6 +1566,62 @@ export function createAgentClient({
         query,
       });
       return files;
+    },
+    permissionMode: (thread = state.thread) => currentPermissionMode(thread),
+    async listPermissionModes() {
+      const threadId = writableThread(),
+        generation = selection,
+        peer = socket,
+        cwd = state.thread.cwd;
+      permissionCatalog = null;
+      const { modes } = await request("web/permissionModes/list", { threadId });
+      if (
+        selection !== generation ||
+        peer !== socket ||
+        state.thread?.id !== threadId ||
+        state.thread.cwd !== cwd
+      )
+        throw new Error(
+          "The selected session changed while loading permissions.",
+        );
+      permissionCatalog = modes;
+      return modes;
+    },
+    async setPermissionMode(id, threadId) {
+      const generation = selection,
+        peer = socket,
+        before = permissionsRevision;
+      if (threadId !== writableThread())
+        throw new Error("The selected session changed.");
+      const choice = permissionCatalog?.find((mode) => mode.id === id);
+      if (!choice || choice.disabledReason)
+        throw new Error(
+          choice?.disabledReason || "Reload the available permission modes.",
+        );
+      await request("web/permissionModes/set", { threadId, id });
+      const current = () =>
+        selection === generation &&
+        socket === peer &&
+        state.thread?.id === threadId &&
+        !state.loadingThread;
+      if (!current()) throw new Error("The selected session changed.");
+      if (
+        permissionsRevision === before &&
+        currentPermissionMode(state.thread).id !== id
+      ) {
+        // The daemon can acknowledge the write before it publishes the settings notification.
+        const latest = await request("thread/resume", {
+          threadId,
+          excludeTurns: true,
+        });
+        if (!current() || latest.thread?.id !== threadId)
+          throw new Error("The selected session changed.");
+        if (permissionsRevision === before) {
+          state.thread = { ...state.thread, ...permissionSnapshot(latest) };
+          changed();
+        }
+      }
+      return currentPermissionMode(state.thread);
     },
     async setModel(model, effort) {
       const threadId = writableThread(),
