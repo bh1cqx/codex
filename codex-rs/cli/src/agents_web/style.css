@@ -709,6 +709,91 @@ kbd {
   text-overflow: ellipsis;
   text-align: left;
 }
+.session-info {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 1px 14px;
+}
+.session-info .thread-location {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+#session-runtime {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1px 9px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 0;
+  color: var(--muted);
+  font: 12px/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+}
+#session-runtime:hover,
+#session-runtime:focus-visible {
+  color: var(--ink);
+}
+#session-model {
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+#session-effort,
+.context-status,
+#context-counts {
+  white-space: nowrap;
+}
+#session-effort {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 8px;
+}
+.context-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+#context-meter {
+  appearance: none;
+  width: 30px;
+  height: 5px;
+  border: none;
+  border-radius: 5px;
+  background: var(--line);
+  overflow: hidden;
+}
+#context-meter::-webkit-meter-bar {
+  background: var(--line);
+  border: 0;
+  height: 5px;
+}
+#context-meter::-webkit-meter-optimum-value {
+  background: var(--accent);
+}
+#context-meter::-moz-meter-bar {
+  background: var(--accent);
+}
+#context-counts {
+  font-size: 11px;
+}
+@media (max-width: 760px) {
+  .session-info {
+    display: block;
+  }
+  #session-runtime {
+    width: 100%;
+    min-height: 36px;
+    gap: 0 7px;
+  }
+}
+@media (pointer: coarse) {
+  #session-runtime {
+    min-height: 44px;
+  }
+}
 .reading-width {
   width: min(100%, 820px);
   margin-inline: auto;
