@@ -171,7 +171,20 @@ function openThread(id, push = true) {
   if (push) updateUrl(id);
   return client.openThread(id).catch(showError);
 }
-installNavigator({ client, openThread, threadTitle, pill });
+const recallPrompt = installNavigator({
+  client,
+  openThread,
+  threadTitle,
+  pill,
+  restorePrompt(id, text) {
+    if (state?.selectedId !== id || $("message").disabled) return;
+    const field = $("message");
+    field.value = text;
+    field.setSelectionRange(text.length, text.length);
+    field.focus();
+    field.dispatchEvent(new Event("input"));
+  },
+});
 window.addEventListener("popstate", () => {
   $("dialog").close();
   openThread(new URL(location.href).searchParams.get("thread"), false);
@@ -1197,6 +1210,7 @@ const commands = [
   ["skills", "Mention an enabled skill from this workspace"],
   ["new", "Start a session in this working directory"],
   ["resume", "Open a saved session by name or ID"],
+  ["history", "Recall a previous prompt into your draft (Ctrl+R)"],
   ["fork", "Branch the current conversation"],
   ["rename", "Rename this session"],
   ["archive", "Archive this session"],
@@ -1571,6 +1585,8 @@ async function runCommand(name, args, manual = false) {
     }
     case "fork":
       return forkSelectedSession();
+    case "history":
+      return recallPrompt();
     case "resume": {
       const matches = state.threads.filter(
         (row) => row.id === args || row.name === args,
