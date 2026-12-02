@@ -144,6 +144,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     hasOlderTurns: false,
     activeTurnId: null,
     requests: [],
+    queued: [],
     error: null,
   };
   const changed = () => onChange(state);
@@ -160,6 +161,27 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   let selection = 0;
   let subscription = null;
   let switches = Promise.resolve();
+  let queueRevision = 0;
+  async function refreshQueue(threadId) {
+    const revision = ++queueRevision;
+    const peer = socket;
+    try {
+      const { data } = await request("thread/queue/list", {
+        threadId,
+        limit: 50,
+      });
+      if (
+        revision === queueRevision &&
+        peer === socket &&
+        threadId === state.selectedId
+      ) {
+        state.queued = data;
+        changed();
+      }
+    } catch {
+      // Older daemons can still serve transcripts without a submission queue.
+    }
+  }
   let olderCursor, olderRequest;
   let details = new Map();
   let previewQueue = [];
@@ -516,6 +538,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       activeTurnId: null,
       tokenUsage: null,
       requests: [],
+      queued: [],
     });
   }
 
@@ -560,6 +583,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
                   "The daemon did not return a live session snapshot.",
                 );
               show(sessionMetadata(result), result.initialTurnsPage);
+              refreshQueue(id);
             },
           );
         } catch (error) {
@@ -595,7 +619,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     return attach(id, selection, socket);
   }
 
-  async function createSession(cwd) {
+  async function createSession(cwd, forkFrom = null) {
     if (state.connection !== "connected")
       throw new Error("Wait for Codex to connect.");
     const peer = socket;
@@ -613,8 +637,12 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         let id,
           adopted = false;
         await request(
-          "thread/start",
-          cwd?.trim() ? { cwd: cwd.trim() } : {},
+          forkFrom ? "thread/fork" : "thread/start",
+          forkFrom
+            ? { threadId: forkFrom, excludeTurns: true }
+            : cwd?.trim()
+              ? { cwd: cwd.trim() }
+              : {},
           (result) => {
             const thread = sessionMetadata(result);
             id = thread.id;
@@ -641,6 +669,24 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         const release = adopted ? oldSubscription : id;
         if (peer === socket && release && release !== subscription)
           await request("thread/unsubscribe", { threadId: release });
+        if (adopted && forkFrom && peer === socket && state.selectedId === id) {
+          const page = await request("thread/turns/list", {
+            threadId: id,
+            ...HISTORY,
+          });
+          if (peer === socket && selection === generation) {
+            const snapshot = page.data.toReversed();
+            for (const live of state.turns) {
+              const i = snapshot.findIndex((turn) => turn.id === live.id);
+              if (i === -1) snapshot.push(live);
+              else snapshot[i] = mergeTurn(snapshot[i], live);
+            }
+            state.turns = snapshot;
+            olderCursor = page.nextCursor;
+            state.hasOlderTurns = Boolean(olderCursor);
+            changed();
+          }
+        }
         return id;
       })
       .finally(() => {
@@ -791,7 +837,10 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       changed();
     }
     if (!id || id !== state.selectedId) return;
-    if (method === "serverRequest/resolved") {
+    if (method === "thread/queue/changed") {
+      refreshQueue(id);
+      return;
+    } else if (method === "serverRequest/resolved") {
       state.requests = state.requests.filter((req) => req.id !== p.requestId);
     } else if (method === "thread/reverted") {
       openThread(id).catch(report);
@@ -992,6 +1041,43 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     return state.thread.id;
   }
 
+  async function deliver(text, queue) {
+    const threadId = writableThread();
+    const peer = socket,
+      generation = selection,
+      activeTurn = state.activeTurnId;
+    if (!text.trim()) throw new Error("Enter a message first.");
+    const tagged = [...text.matchAll(MENTION)].some(
+      (match) => !ENV_NAMES.has((match[1] || match[3]).toUpperCase()),
+    );
+    const skills = tagged ? skillInputs(text, await listSkills()) : [];
+    if (
+      peer !== socket ||
+      generation !== selection ||
+      writableThread() !== threadId ||
+      activeTurn !== state.activeTurnId
+    )
+      throw new Error(
+        "The session changed before delivery. Check the current turn and send again.",
+      );
+    const params = {
+      threadId,
+      input: [{ type: "text", text, text_elements: [] }, ...skills],
+      clientUserMessageId: crypto.randomUUID(),
+    };
+    if (queue) {
+      if (!activeTurn)
+        throw new Error("The turn finished. Use Send to start a turn.");
+      return request("thread/queue/add", params);
+    }
+    return state.activeTurnId
+      ? request("turn/steer", {
+          ...params,
+          expectedTurnId: state.activeTurnId,
+        })
+      : request("turn/start", params);
+  }
+
   return {
     state,
     refresh,
@@ -1011,6 +1097,9 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     openThread,
     loadOlderTurns,
     createSession,
+    forkSession() {
+      return createSession(undefined, writableThread());
+    },
     renameSession,
     setPinned,
     archiveSession,
@@ -1053,36 +1142,12 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         );
       return request("thread/compact/start", { threadId });
     },
-    async send(text) {
+    send: (text) => deliver(text, false),
+    queue: (text) => deliver(text, true),
+    async removeQueued(queuedSubmissionId) {
       const threadId = writableThread();
-      const peer = socket,
-        generation = selection,
-        activeTurn = state.activeTurnId;
-      if (!text.trim()) throw new Error("Enter a message first.");
-      const tagged = [...text.matchAll(MENTION)].some(
-        (match) => !ENV_NAMES.has((match[1] || match[3]).toUpperCase()),
-      );
-      const skills = tagged ? skillInputs(text, await listSkills()) : [];
-      if (
-        peer !== socket ||
-        generation !== selection ||
-        writableThread() !== threadId ||
-        activeTurn !== state.activeTurnId
-      )
-        throw new Error(
-          "The session changed before delivery. Check the current turn and send again.",
-        );
-      const params = {
-        threadId,
-        input: [{ type: "text", text, text_elements: [] }, ...skills],
-        clientUserMessageId: crypto.randomUUID(),
-      };
-      return state.activeTurnId
-        ? request("turn/steer", {
-            ...params,
-            expectedTurnId: state.activeTurnId,
-          })
-        : request("turn/start", params);
+      await request("thread/queue/delete", { threadId, queuedSubmissionId });
+      if (threadId === state.selectedId) await refreshQueue(threadId);
     },
     async interrupt() {
       const threadId = writableThread();
