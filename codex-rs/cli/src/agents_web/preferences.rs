@@ -70,7 +70,7 @@ impl CopyFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum DiffLayout {
     #[default]
@@ -82,6 +82,21 @@ enum DiffLayout {
 impl DiffLayout {
     fn is_auto(&self) -> bool {
         *self == Self::Auto
+    }
+}
+
+impl<'de> Deserialize<'de> for DiffLayout {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let layout = String::deserialize(deserializer)?;
+        match layout.as_str() {
+            "auto" => Ok(Self::Auto),
+            "unified" => Ok(Self::Unified),
+            "split" => Ok(Self::Split),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["auto", "unified", "split"],
+            )),
+        }
     }
 }
 
@@ -156,9 +171,11 @@ impl Operation {
             "web/preferences/get" if fields.is_empty() => Some(Self::Get),
             "web/preferences/update"
                 if !fields.is_empty()
-                    && fields
-                        .iter()
-                        .all(|(key, value)| key == "sessionListWidth" || !value.is_null()) =>
+                    && fields.iter().all(|(key, value)| match key.as_str() {
+                        "sessionListWidth" => value.is_null() || value.is_u64(),
+                        "diffWrap" => value.is_boolean(),
+                        _ => value.is_string(),
+                    }) =>
             {
                 serde_json::from_value(params?.clone())
                     .ok()
@@ -326,6 +343,8 @@ mod tests {
             json!({"diffLayout":null}),
             json!({"diffLayout":"side-by-side"}),
             json!({"diffLayout":"Split"}),
+            json!({"diffLayout":{"split":null}}),
+            json!({"copyFormat":{"markdown":null}}),
             json!({"diffWrap":null}),
             json!({"diffWrap":"true","diffLayout":"split"}),
             json!({"diffWrap":1}),
@@ -365,6 +384,7 @@ mod tests {
             br#"{"colorScheme":"dark","palette":"bright","futureOption":true}"#,
             br#"{"colorScheme":"dark","palette":"bright","copyFormat":"html"}"#,
             br#"{"colorScheme":"dark","palette":"bright","diffLayout":true}"#,
+            br#"{"colorScheme":"dark","palette":"bright","diffLayout":{"split":null}}"#,
             br#"{"colorScheme":"dark","palette":"bright","diffWrap":"false"}"#,
         ] {
             fs::write(&store.path, bytes)?;
