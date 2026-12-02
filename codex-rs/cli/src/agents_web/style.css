@@ -1077,6 +1077,123 @@ kbd {
   gap: 12px;
   justify-content: space-between;
 }
+#side-conversations {
+  flex: none;
+  gap: 4px;
+}
+#side-conversations[aria-expanded="true"],
+#conversation:has(#side-context:not([hidden])) #side-conversations {
+  color: var(--accent);
+}
+#side-context,
+.side-chooser-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#side-context {
+  font-size: 12px;
+  color: var(--muted);
+}
+#return-main {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 4px 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+#return-main .icon {
+  width: 14px;
+  height: 14px;
+}
+#side-main-name,
+#side-chat-list button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#side-main-status {
+  flex: none;
+  color: var(--working);
+}
+#side-main-status[data-status="approval"] {
+  color: var(--attention);
+}
+#side-main-status[data-status="input"] {
+  color: var(--input);
+}
+#side-main-status[data-status="error"] {
+  color: var(--error);
+}
+#side-chooser {
+  flex: none;
+  max-height: min(35dvh, 18rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px clamp(12px, 3vw, 36px) 7px;
+  border-block-end: 1px solid var(--line);
+  background: var(--subtle);
+}
+.side-chooser-heading h3 {
+  margin: 0 auto 0 0;
+  font-size: 14px;
+}
+.side-chooser-heading button,
+#retry-side-chats {
+  min-height: 30px;
+}
+#close-side-chooser {
+  width: 32px;
+  height: 32px;
+  font-size: 18px;
+}
+#side-list-status,
+#side-storage {
+  color: var(--muted);
+  font-size: 12px;
+}
+#side-chat-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+#side-chat-list button {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 5px;
+  text-align: start;
+  font-size: 13px;
+}
+#side-chat-list button:hover,
+#side-chat-list button[aria-current] {
+  background: var(--selected);
+  color: var(--accent);
+}
+@container conversation (max-width: 540px) {
+  #side-conversations span {
+    display: none;
+  }
+  #side-conversations {
+    min-width: 32px;
+  }
+  #side-context {
+    gap: 6px;
+  }
+}
+@media (pointer: coarse) {
+  #return-main,
+  #side-conversations,
+  .side-chooser-heading button,
+  #retry-side-chats,
+  #side-chat-list button {
+    min-height: 44px;
+  }
+  #close-side-chooser {
+    min-width: 44px;
+  }
+}
 .back-button {
   color: var(--muted);
   padding: 0;
