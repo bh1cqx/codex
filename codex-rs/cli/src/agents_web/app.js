@@ -1,4 +1,6 @@
 import { createAgentClient, MAX_WEB_FRAME_BYTES } from "./daemon.js";
+import { isLocalDiffTarget, resolveDiffFile, sessionDiff } from "./diff.js";
+import { installDiffPanel } from "./diff-panel.js";
 import { installNavigator, installRowMenu } from "./navigation.js";
 import { installSessionSwipes } from "./row-actions.js";
 
@@ -191,12 +193,95 @@ function updateUrl(id, replace = false) {
   const url = new URL(location.href);
   if (id) url.searchParams.set("thread", id);
   else url.searchParams.delete("thread");
+  url.searchParams.delete("diff");
+  url.searchParams.delete("turn");
   if (url.href !== location.href)
     history[replace ? "replaceState" : "pushState"]({}, "", url);
 }
 function openThread(id, push = true) {
   if (push) updateUrl(id);
   return client.openThread(id).catch(showError);
+}
+
+let diffTurns, diffCwd, cachedDiff;
+function currentDiff() {
+  const { turns, thread } = state;
+  if (turns !== diffTurns || thread?.cwd !== diffCwd) {
+    diffTurns = turns;
+    diffCwd = thread?.cwd;
+    cachedDiff = sessionDiff(turns, diffCwd);
+  }
+  return cachedDiff;
+}
+
+function diffUrl(path, turnId) {
+  const url = new URL(location.href);
+  url.searchParams.set("thread", state.selectedId);
+  url.searchParams.set("diff", path ?? "");
+  if (turnId) url.searchParams.set("turn", turnId);
+  else url.searchParams.delete("turn");
+  return url;
+}
+
+function openDiff(path = null, turnId = null) {
+  if (!state?.selectedId) return;
+  const url = diffUrl(path, turnId);
+  if (url.href !== location.href) {
+    if (new URL(location.href).searchParams.has("diff"))
+      history.replaceState(history.state, "", url);
+    else history.pushState({ fromConversation: true }, "", url);
+  }
+  diffPanel.show(path, turnId);
+}
+
+const diffPanel = installDiffPanel({
+  getState: () => state,
+  getDiff: currentDiff,
+  resolveDiffFile,
+  diffBlock,
+  loadOlder: () => client.loadOlderTurns(),
+  onSelect: openDiff,
+  onClose() {
+    if (history.state?.fromConversation) history.back();
+    else updateUrl(state.selectedId, true);
+  },
+});
+$("show-diff").onclick = () => openDiff();
+
+function syncDiffRoute() {
+  const params = new URL(location.href).searchParams;
+  if (state?.selectedId === params.get("thread") && params.has("diff"))
+    diffPanel.show(params.get("diff") || null, params.get("turn"));
+  else diffPanel.close();
+}
+
+function diffLink(path, turnId, label, literal = false) {
+  const link = el("a", "diff-file-link", label);
+  link.href = diffUrl(path, turnId).href;
+  link.title = path ?? "Full diff";
+  link.onclick = (event) => {
+    if (
+      event.button ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    const file =
+      path == null
+        ? null
+        : resolveDiffFile(
+            currentDiff().files,
+            path,
+            state.thread?.cwd,
+            literal,
+            turnId,
+          );
+    openDiff(file?.path ?? path, turnId);
+  };
+  return link;
 }
 function sessionById(id) {
   return (
@@ -288,7 +373,9 @@ const recallPrompt = installNavigator({
 });
 window.addEventListener("popstate", () => {
   $("dialog").close();
-  openThread(new URL(location.href).searchParams.get("thread"), false);
+  const id = new URL(location.href).searchParams.get("thread");
+  if (id !== state?.selectedId) openThread(id, false);
+  syncDiffRoute();
 });
 $("back").onclick = () => openThread(null);
 $("refresh").onclick = (event) =>
@@ -588,10 +675,11 @@ function inlineText(parent, text, links = true) {
       try {
         url = new URL(target);
       } catch {
-        /* A local path stays text. */
+        /* Relative paths can refer to a file in this session. */
       }
       const web = links && url && ["https:", "http:"].includes(url.protocol);
-      const link = el(web ? "a" : "span");
+      const local = links && state?.selectedId && isLocalDiffTarget(target);
+      const link = local ? diffLink(target) : el(web ? "a" : "span");
       link.title = target;
       if (web) {
         link.href = url.href;
@@ -846,8 +934,9 @@ function disclosure(kind, label, title, content, meta = "") {
   const details = el("details", "tool");
   details.dataset.itemType = kind;
   const summary = el("summary");
-  const titleNode = el("span", "tool-title", title);
-  titleNode.title = title || "";
+  const titleNode = el("span", "tool-title");
+  titleNode.append(title ?? "");
+  titleNode.title = titleNode.textContent;
   summary.append(icon("chevron"), el("span", "tool-kind", label), titleNode);
   if (meta) summary.append(el("span", "tool-meta", meta));
   details.append(summary);
@@ -909,16 +998,28 @@ function diffBlock(diff) {
   }
   return pre;
 }
-function fileChanges(item) {
+function changeLinks(change, turnId) {
+  const paths = [
+    change.path,
+    change.kind?.move_path ?? change.kind?.movePath,
+  ].filter(Boolean);
+  const links = document.createDocumentFragment();
+  for (const [i, path] of paths.entries()) {
+    if (i) links.append(" → ");
+    links.append(diffLink(path, turnId, path, true));
+  }
+  return links;
+}
+
+function fileChanges(item, turnId) {
   const body = el("div", "tool-content");
   for (const change of item.changes || []) {
     const kind = change.kind?.type;
     const label =
       { add: "Add", delete: "Delete", update: "Update" }[kind] || "Change";
-    const path = [change.path, change.kind?.move_path]
-      .filter(Boolean)
-      .join(" → ");
-    body.append(el("p", "file-path", `${label} ${path}`));
+    const path = el("p", "file-path", `${label} `);
+    path.append(changeLinks(change, turnId));
+    body.append(path);
     if (change.diff) body.append(diffBlock(change.diff));
   }
   return body;
@@ -971,15 +1072,21 @@ function renderItem(item, turn) {
       imageGeneration: "Image",
       contextCompaction: "Compaction",
     }[item.type] || readableType(item.type);
-  const title =
+  let title =
     item.command ||
     (item.server && item.tool ? `${item.server} · ${item.tool}` : item.tool) ||
     item.query ||
     item.name ||
     item.path ||
     item.agentPath ||
-    (item.changes || []).map((c) => c.path).join(", ") ||
     "";
+  if (item.type === "fileChange" && item.changes?.length) {
+    title = document.createDocumentFragment();
+    item.changes.forEach((change, index) => {
+      if (index) title.append(", ");
+      title.append(changeLinks(change, turn.id));
+    });
+  }
   let status =
     {
       inProgress: "Running",
@@ -998,7 +1105,7 @@ function renderItem(item, turn) {
     label,
     title,
     () => {
-      if (item.type === "fileChange") return fileChanges(item);
+      if (item.type === "fileChange") return fileChanges(item, turn.id);
       if (item.type === "commandExecution") {
         const body = el("div", "tool-content");
         if (item.cwd) body.append(el("p", "file-path", item.cwd));
@@ -1276,7 +1383,12 @@ function renderHistory(changedThread) {
         key: `diff/${turn.id}`,
         version: turn.diff,
         build: () =>
-          disclosure("fileChange", "Turn diff", "", () => diffBlock(turn.diff)),
+          disclosure(
+            "fileChange",
+            "Turn diff",
+            diffLink(null, turn.id, "Full diff"),
+            () => diffBlock(turn.diff),
+          ),
       });
     if (turn.error || turn.status === "interrupted") {
       const message = turn.error?.message || "Turn interrupted";
@@ -1322,7 +1434,7 @@ const commands = [
   ["model", "Choose a model and reasoning effort"],
   ["skills", "Mention an enabled skill from this workspace"],
   ["mention", "Mention a file from this workspace"],
-  ["diff", "Show the latest file changes recorded in this session"],
+  ["diff", "Show all file changes recorded in this session"],
   ["new", "Start a session in this working directory"],
   ["resume", "Open a saved session by name or ID"],
   ["history", "Recall a previous prompt into your draft (Ctrl+R)"],
@@ -1883,69 +1995,6 @@ async function modelCommand(args) {
   ]);
   model.focus();
 }
-function showTurnDiff() {
-  const threadId = state.selectedId;
-  const body = el("div", "session-diff");
-  const older = button("Load earlier turns", "secondary", () =>
-    busy(older, async () => {
-      await client.loadOlderTurns();
-      renderDiff();
-    }),
-  );
-  let lastPatch,
-    lastItems = [],
-    lastId,
-    lastActive;
-  function renderDiff() {
-    if (state.selectedId !== threadId) {
-      $("dialog").close();
-      return;
-    }
-    const changed = state.turns.findLast(
-      (turn) =>
-        turn.diff ||
-        turn.items?.some(
-          (item) => item.type === "fileChange" && item.changes?.length,
-        ),
-    );
-    const changes =
-      changed?.items?.filter(
-        (item) => item.type === "fileChange" && item.changes?.length,
-      ) || [];
-    older.hidden = Boolean(changed) || !state.hasOlderTurns;
-    if (
-      body.childElementCount &&
-      lastActive === state.activeTurnId &&
-      changed?.id === lastId &&
-      lastPatch === changed?.diff &&
-      changes.length === lastItems.length &&
-      changes.every((item, i) => item === lastItems[i])
-    )
-      return;
-    lastActive = state.activeTurnId;
-    lastId = changed?.id;
-    lastPatch = changed?.diff;
-    lastItems = changes;
-    if (!changed) {
-      body.replaceChildren(el("p", "", "No file changes in the loaded turns."));
-      return;
-    }
-    const caption =
-      changed.id === state.activeTurnId
-        ? "Current turn"
-        : "Latest turn with file changes";
-    body.replaceChildren(
-      el("p", "file-path", `${caption} · ${changed.id}`),
-      ...(changed.diff ? [diffBlock(changed.diff)] : changes.map(fileChanges)),
-    );
-  }
-  renderDiff();
-  dialog("Session diff", body, [
-    older,
-    button("Close", "primary", () => $("dialog").close()),
-  ]);
-  refreshDialog = renderDiff;
-}
 let refreshDialog = null;
 function reviewDialog() {
   const threadId = state.selectedId,
@@ -2092,7 +2141,7 @@ async function runCommand(name, args, manual = false) {
     case "mention":
       return beginMention("file", !manual);
     case "diff":
-      return showTurnDiff();
+      return openDiff();
     case "plan":
       return planCommand(args);
     case "review":
@@ -2707,6 +2756,8 @@ function render() {
     else if (previousTurns) $("catalog-title").focus({ preventScroll: true });
     previousTurns = previousRequests = previousFirst = undefined;
   }
+  if (changedThread) syncDiffRoute();
+  else diffPanel.sync();
   if (!detail) {
     document.title = "Agents · Codex";
     return;
