@@ -93,7 +93,11 @@ async function fixture(t, handler = () => {}, options = {}) {
 
 test("loads the host appearance, follows changes and reloads it on reconnect", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  let stored = { colorScheme: "light", palette: "classic" };
+  let stored = {
+    colorScheme: "light",
+    palette: "classic",
+    activityGroups: "expanded",
+  };
   const { client, peer, peers } = await fixture(t, (p, q) => {
     if (q.method === "web/preferences/update") {
       assert.deepEqual(q.params, { palette: "bright" });
@@ -107,12 +111,17 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
   assert.deepEqual(client.state.preferences, {
     colorScheme: "light",
     palette: "bright",
+    activityGroups: "expanded",
   });
-  stored = { colorScheme: "dark", palette: "classic" };
+  stored = {
+    colorScheme: "dark",
+    palette: "classic",
+    activityGroups: "collapsed",
+  };
   peer.notify("web/preferences/changed", stored);
   assert.deepEqual(client.state.preferences, stored);
   peer.close();
-  stored = { colorScheme: "system", palette: "bright" };
+  stored = { colorScheme: "system", palette: "bright", activityGroups: "auto" };
   t.mock.timers.tick(2000);
   await until(() => client.state.connection === "connected");
   assert.equal(peers.length, 2);
@@ -142,7 +151,11 @@ test("keeps host preference errors separate from the catalog and applies only co
   assert.equal(client.state.error, null);
   repaired = true;
   await client.loadPreferences();
-  const saved = { colorScheme: "system", palette: "bright" };
+  const saved = {
+    colorScheme: "system",
+    palette: "bright",
+    activityGroups: "auto",
+  };
   assert.deepEqual(client.state.preferences, saved);
   assert.equal(client.state.preferencesError, null);
   await assert.rejects(
@@ -153,6 +166,42 @@ test("keeps host preference errors separate from the catalog and applies only co
   peer.notify("web/preferences/changed", { palette: "classic" });
   assert.deepEqual(client.state.preferences, saved);
   assert.match(client.state.preferencesError, /invalid appearance/);
+});
+
+test("defaults omitted activity grouping on an older host and rejects malformed values", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/preferences/update") return;
+    p.respond(q, { colorScheme: "system", palette: "bright", ...q.params });
+    return true;
+  });
+  assert.deepEqual(client.state.preferences, {
+    colorScheme: "system",
+    palette: "bright",
+    activityGroups: "auto",
+  });
+  await client.updatePreferences({ activityGroups: "expanded" });
+  assert.equal(client.state.preferences.activityGroups, "expanded");
+  peer.notify("web/preferences/changed", {
+    colorScheme: "dark",
+    palette: "classic",
+    activityGroups: "collapsed",
+  });
+  assert.equal(client.state.preferences.activityGroups, "collapsed");
+  for (const value of [null, "all", true]) {
+    peer.notify("web/preferences/changed", {
+      colorScheme: "dark",
+      palette: "classic",
+      activityGroups: value,
+    });
+    assert.match(client.state.preferencesError, /invalid appearance/);
+    assert.equal(client.state.preferences.activityGroups, "collapsed");
+  }
+  peer.notify("web/preferences/changed", {
+    colorScheme: "light",
+    palette: "classic",
+  });
+  assert.equal(client.state.preferences.activityGroups, "auto");
+  assert.equal(client.state.preferencesError, null);
 });
 
 test("lists archived threads without adding them to the catalog and restores the chosen thread", async (t) => {

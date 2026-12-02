@@ -307,12 +307,18 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   }
 
   function applyPreferences(preferences) {
+    // Older bridges send appearance alone. Only an absent grouping field gets the default.
+    const activityGroups =
+      preferences && Object.hasOwn(preferences, "activityGroups")
+        ? preferences.activityGroups
+        : "auto";
     if (
       !["system", "light", "dark"].includes(preferences?.colorScheme) ||
-      !["bright", "classic"].includes(preferences?.palette)
+      !["bright", "classic"].includes(preferences?.palette) ||
+      !["auto", "collapsed", "expanded"].includes(activityGroups)
     )
       throw new Error("The host returned invalid appearance preferences.");
-    state.preferences = preferences;
+    state.preferences = { ...preferences, activityGroups };
     state.preferencesError = null;
     changed();
   }
