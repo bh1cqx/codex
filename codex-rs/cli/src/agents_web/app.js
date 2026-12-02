@@ -2740,6 +2740,13 @@ else {
     "Open the private URL printed by the Codex CLI to view your sessions.";
   $("refresh").disabled = true;
 }
+document.addEventListener("visibilitychange", () => {
+  if (
+    document.visibilityState === "visible" &&
+    state?.connection === "connected"
+  )
+    client.loadPreferences().catch(() => {});
+});
 window.addEventListener("pagehide", (event) => {
   if (!event.persisted) client.close();
 });
