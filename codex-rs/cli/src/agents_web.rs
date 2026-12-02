@@ -20,6 +20,7 @@ use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
 use codex_app_server_protocol::rpc::JSONRPCMessage;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
+use codex_protocol::ThreadId;
 use codex_state::PINNED_THREAD_SECTION_ID;
 use codex_websocket_auth::WebsocketAuthConfig;
 use codex_websocket_auth::WebsocketAuthPolicy;
@@ -58,6 +59,9 @@ const PROTOCOL: &str = "codex-web";
 const TOKEN_PREFIX: &str = "codex-token.";
 // Match the maximum response accepted by the native remote app-server client.
 const MAX_DAEMON_MESSAGE: usize = 128 << 20;
+
+#[path = "agents_web/context.rs"]
+mod context;
 
 #[cfg(target_os = "linux")]
 #[path = "agents_web/schedules.rs"]
@@ -290,10 +294,19 @@ async fn relay(
     state: &WebState,
 ) -> anyhow::Result<()> {
     let mut tab = BrowserTab::default();
+    let mut snapshots = tokio::task::JoinSet::new();
+    let mut next_snapshot: Option<ContextRead> = None;
     loop {
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::ThreadContext(read))) => {
+                        if snapshots.is_empty() {
+                            snapshots.spawn_blocking(move || read.response());
+                        } else if let Some(superseded) = next_snapshot.replace(read) {
+                            browser.send(BrowserMessage::text(json!({"id":superseded.id,"result":{"tokenUsage":null}}).to_string())).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::ScheduledWakes(id))) => {
                         #[cfg(target_os = "linux")]
                         let wakes = serde_json::to_value(&*state.wakes.borrow())?;
@@ -308,6 +321,12 @@ async fn relay(
                 Some(BrowserMessage::Ping(_) | BrowserMessage::Pong(_)) => (),
                 _ => break,
             },
+            Some(snapshot) = snapshots.join_next(), if !snapshots.is_empty() => {
+                browser.send(BrowserMessage::text(snapshot?)).await?;
+                if let Some(next) = next_snapshot.take() {
+                    snapshots.spawn_blocking(move || next.response());
+                }
+            }
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
                     if forward_daemon(&text, &mut tab) {
@@ -326,6 +345,22 @@ async fn relay(
 enum BrowserRequest {
     Forward(String),
     ScheduledWakes(RequestId),
+    ThreadContext(ContextRead),
+}
+
+struct ContextRead {
+    id: RequestId,
+    thread: ThreadId,
+    rollout: Option<(PathBuf, PathBuf)>,
+}
+
+impl ContextRead {
+    fn response(self) -> String {
+        let usage = self
+            .rollout
+            .and_then(|(home, path)| context::saved_usage(&home, &path, self.thread));
+        json!({"id":self.id,"result":{"tokenUsage":usage}}).to_string()
+    }
 }
 
 fn client_message(
@@ -342,7 +377,34 @@ fn client_message(
         JSONRPCMessage::Request(req) if req.method == "web/scheduledWakes" => {
             return Ok(Some(BrowserRequest::ScheduledWakes(req.id.clone())));
         }
+        JSONRPCMessage::Request(req) if req.method == "web/threadContext" => {
+            let params = req.params.as_ref().and_then(|p| p.as_object());
+            let id = params
+                .filter(|p| p.len() == 1)
+                .and_then(|p| p.get("threadId"))
+                .and_then(|v| v.as_str());
+            let thread = id
+                .and_then(|id| ThreadId::from_string(id).ok())
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Invalid session ID"))?;
+            let selected = tab
+                .thread
+                .as_ref()
+                .filter(|t| Some(t.id.as_str()) == id)
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Open the session before reading its context.",
+                    )
+                })?;
+            return Ok(Some(BrowserRequest::ThreadContext(ContextRead {
+                id: req.id.clone(),
+                thread,
+                rollout: tab.home.clone().zip(selected.path.clone()),
+            })));
+        }
         JSONRPCMessage::Request(req) if req.method == "initialize" => {
+            tab.initializing = Some(req.id.clone());
             req.params = Some(json!({
                 "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
                 "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
@@ -475,6 +537,10 @@ struct WithParams<T> {
 struct BrowserTab {
     pending: HashMap<RequestId, ReplyRule>,
     opening: Option<RequestId>,
+    initializing: Option<RequestId>,
+    reading: Option<(RequestId, String)>,
+    resume_selection: Option<String>,
+    home: Option<PathBuf>,
     thread: Option<ThreadDirectory>,
     search_token: Option<String>,
 }
@@ -482,6 +548,7 @@ struct BrowserTab {
 #[derive(Deserialize)]
 struct ThreadDirectory {
     id: String,
+    path: Option<PathBuf>,
     cwd: PathBuf,
 }
 
@@ -492,6 +559,15 @@ impl BrowserTab {
         match req.method.as_str() {
             "thread/resume" | "thread/start" | "thread/fork" => {
                 self.opening = Some(req.id.clone());
+                self.reading = None;
+                self.resume_selection = (req.method == "thread/resume")
+                    .then(|| thread_id.map(str::to_owned))
+                    .flatten();
+            }
+            "thread/read"
+                if thread_id.is_some() && self.resume_selection.as_deref() == thread_id =>
+            {
+                self.reading = self.resume_selection.clone().map(|id| (req.id.clone(), id));
             }
             "thread/unsubscribe" => {
                 if self
@@ -500,6 +576,10 @@ impl BrowserTab {
                     .is_some_and(|t| Some(t.id.as_str()) == thread_id)
                 {
                     self.thread = None;
+                }
+                if self.resume_selection.as_deref() == thread_id {
+                    self.resume_selection = None;
+                    self.reading = None;
                 }
             }
             "web/threadFileSearch" => {
@@ -525,8 +605,28 @@ impl BrowserTab {
     }
 
     fn observe_directory(&mut self, envelope: &DaemonEnvelope<'_>, text: &str) {
-        if envelope.method.is_none() && envelope.id.is_some() && self.opening == envelope.id {
-            self.opening = None;
+        if envelope.method.is_none() && envelope.id.is_some() && self.initializing == envelope.id {
+            self.initializing = None;
+            if let Ok(reply) = serde_json::from_str::<serde_json::Value>(text) {
+                self.home = reply["result"]["codexHome"]
+                    .as_str()
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute());
+            }
+        } else if envelope.method.is_none()
+            && envelope.id.is_some()
+            && (self.opening == envelope.id
+                || self
+                    .reading
+                    .as_ref()
+                    .is_some_and(|(id, _)| Some(id) == envelope.id.as_ref()))
+        {
+            let expected_id = if self.opening == envelope.id {
+                self.opening = None;
+                self.resume_selection.clone()
+            } else {
+                self.reading.take().map(|(_, id)| id)
+            };
             #[derive(Deserialize)]
             struct Opened {
                 thread: ThreadDirectory,
@@ -537,7 +637,10 @@ impl BrowserTab {
                 result: Opened,
             }
             // Skip the transcript when reading the daemon's confirmed session and directory.
-            if let Ok(OpenResponse { result }) = serde_json::from_str(text) {
+            if let Ok(OpenResponse { result }) = serde_json::from_str(text)
+                && expected_id.is_none_or(|id| id == result.thread.id)
+            {
+                self.resume_selection = None;
                 let mut thread = result.thread;
                 if let Some(cwd) = result.cwd {
                     thread.cwd = cwd;

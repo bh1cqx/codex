@@ -48,10 +48,17 @@ export function skillInputs(text, catalog) {
 }
 
 function sessionMetadata(result) {
+  const mode = result.collaborationMode?.settings;
+  const effort =
+    mode?.reasoning_effort ??
+    result.reasoningEffort ??
+    result.thread.reasoningEffort ??
+    null;
   return {
     ...result.thread,
-    model: result.model ?? result.thread.model,
-    reasoningEffort: result.reasoningEffort ?? result.thread.reasoningEffort,
+    model: result.model ?? mode?.model ?? result.thread.model,
+    reasoningEffort: effort,
+    reasoningEffortSource: effort == null ? null : "session",
     collaborationMode: result.collaborationMode,
     approvalPolicy: result.approvalPolicy,
     sandbox: result.sandbox,
@@ -144,6 +151,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     selectedId: null,
     thread: null,
     turns: [],
+    tokenUsage: null,
     loadingThread: false,
     hasOlderTurns: false,
     activeTurnId: null,
@@ -164,6 +172,75 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   let historyChanged = false;
   let selection = 0;
   let subscription = null;
+  let modelCatalog;
+  let settingsRevision = 0;
+  let contextRevision = 0;
+
+  function resolveDefaultEffort() {
+    const generation = selection,
+      revision = settingsRevision,
+      { model, reasoningEffort } = state.thread;
+    if (!model || reasoningEffort != null) return;
+    listModels()
+      .then((models) => {
+        const effort = models.find(
+          (entry) => entry.model === model || entry.id === model,
+        )?.defaultReasoningEffort;
+        if (
+          !effort ||
+          generation !== selection ||
+          revision !== settingsRevision ||
+          state.thread?.model !== model
+        )
+          return;
+        state.thread = {
+          ...state.thread,
+          reasoningEffort: effort,
+          reasoningEffortSource: "modelDefault",
+        };
+        changed();
+      })
+      .catch(() => {});
+  }
+
+  function hydrateContext() {
+    if (state.tokenUsage || !state.thread?.path) return;
+    const threadId = state.thread.id,
+      generation = selection,
+      version = contextRevision,
+      peer = socket;
+    request("web/threadContext", { threadId })
+      .then(({ tokenUsage }) => {
+        if (
+          tokenUsage?.last &&
+          generation === selection &&
+          version === contextRevision &&
+          peer === socket &&
+          state.thread?.id === threadId
+        ) {
+          state.tokenUsage = tokenUsage;
+          changed();
+        }
+      })
+      .catch(() => {});
+  }
+
+  function applySettings(settings) {
+    if (state.thread.model !== settings.model) {
+      contextRevision++;
+      state.tokenUsage = null;
+    }
+    settingsRevision++;
+    state.thread = {
+      ...state.thread,
+      ...settings,
+      reasoningEffortSource:
+        settings.reasoningEffort == null ? null : "session",
+    };
+    resolveDefaultEffort();
+    changed();
+  }
+
   let switches = Promise.resolve();
   let queueRevision = 0;
   async function refreshQueue(threadId) {
@@ -582,6 +659,8 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
             state.turns.findLast((turn) => turn.status === "inProgress")?.id ??
             null;
           state.loadingThread = false;
+          resolveDefaultEffort();
+          hydrateContext();
           changed();
         }
         try {
@@ -610,7 +689,10 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
           ]);
           if (!current()) return;
           state.error = `Opened read-only. ${error.message}`;
-          show({ ...metadata.thread, canAcceptDirectInput: false }, history);
+          show(
+            { ...sessionMetadata(metadata), canAcceptDirectInput: false },
+            history,
+          );
         }
       })
       .finally(() => {
@@ -678,6 +760,8 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
               ...state.threads.filter((row) => row.id !== id),
             ]);
             state.loadingThread = false;
+            resolveDefaultEffort();
+            hydrateContext();
             changed();
           },
         );
@@ -781,20 +865,22 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     }
     if (method === "thread/settings/updated" && state.thread?.id === id) {
       const settings = p.threadSettings;
-      state.thread = {
-        ...state.thread,
+      applySettings({
         cwd: settings.cwd,
         model: settings.model,
         modelProvider: settings.modelProvider,
-        reasoningEffort: settings.effort,
+        reasoningEffort:
+          settings.collaborationMode?.settings?.reasoning_effort ??
+          settings.effort ??
+          null,
         collaborationMode: settings.collaborationMode,
         approvalPolicy: settings.approvalPolicy,
         sandbox: settings.sandboxPolicy,
-      };
-      changed();
+      });
       return;
     }
     if (method === "thread/tokenUsage/updated" && state.selectedId === id) {
+      contextRevision++;
       state.tokenUsage = p.tokenUsage;
       changed();
       return;
@@ -947,6 +1033,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     if (peer !== socket) return;
     socket = null;
     skillCatalogs.clear();
+    modelCatalog = null;
     clearInterval(poll);
     for (const waiter of pending.values())
       waiter.reject(
@@ -1030,7 +1117,18 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     return skillCatalogs.get(cwd);
   }
 
-  async function listModels() {
+  function listModels() {
+    if (!modelCatalog) {
+      const job = loadModels().catch((error) => {
+        if (job === modelCatalog) modelCatalog = null;
+        throw error;
+      });
+      modelCatalog = job;
+    }
+    return modelCatalog;
+  }
+
+  async function loadModels() {
     const models = [];
     let cursor = null;
     do {
@@ -1163,19 +1261,27 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       return files;
     },
     async setModel(model, effort) {
-      const threadId = writableThread();
+      const threadId = writableThread(),
+        generation = selection,
+        revision = settingsRevision;
       await request("thread/settings/update", {
         threadId,
         model,
         ...(effort ? { effort } : {}),
       });
-      if (state.thread?.id === threadId) {
-        state.thread = {
-          ...state.thread,
+      if (
+        state.thread?.id === threadId &&
+        selection === generation &&
+        settingsRevision === revision
+      ) {
+        applySettings({
           model,
-          ...(effort ? { reasoningEffort: effort } : {}),
-        };
-        changed();
+          reasoningEffort:
+            effort ??
+            (state.thread.reasoningEffortSource === "session"
+              ? state.thread.reasoningEffort
+              : null),
+        });
       }
     },
     async startReview(target) {
@@ -1217,10 +1323,18 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
           developer_instructions: null,
         },
       };
+      const revision = settingsRevision;
       await request("thread/settings/update", { threadId, collaborationMode });
-      if (state.thread?.id === threadId) {
-        state.thread = { ...state.thread, collaborationMode };
-        changed();
+      if (
+        state.thread?.id === threadId &&
+        selection === generation &&
+        settingsRevision === revision
+      ) {
+        applySettings({
+          model,
+          collaborationMode,
+          reasoningEffort: collaborationMode.settings.reasoning_effort,
+        });
       }
     },
     async compact() {

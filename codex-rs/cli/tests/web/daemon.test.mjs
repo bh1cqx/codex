@@ -893,3 +893,109 @@ test("file completion names only the selected thread and preserves daemon rankin
   await client.openThread(null);
   await assert.rejects(client.searchFiles("notes"), /connect/);
 });
+
+test("warm resume restores saved context and model default before another turn", async (t) => {
+  const usage = {
+    last: { totalTokens: 3100 },
+    total: { totalTokens: 95131 },
+    modelContextWindow: 8192,
+  };
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("one", 1, { path: "rollout-one" }),
+        model: "example",
+        reasoningEffort: null,
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "model/list")
+      p.respond(
+        q,
+        page([{ model: "example", defaultReasoningEffort: "medium" }]),
+      );
+    else if (q.method === "web/threadContext")
+      p.respond(q, { tokenUsage: usage });
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  await until(() => client.state.thread?.reasoningEffort === "medium");
+  assert.deepEqual(client.state.tokenUsage, usage);
+  assert.equal(client.state.thread.reasoningEffortSource, "modelDefault");
+  assert.deepEqual(
+    peer.messages.find((q) => q.method === "web/threadContext").params,
+    { threadId: "one" },
+  );
+  peer.notify("thread/settings/updated", {
+    threadId: "one",
+    threadSettings: { model: "example", effort: "high" },
+  });
+  assert.equal(client.state.thread.reasoningEffort, "high");
+  assert.equal(client.state.thread.reasoningEffortSource, "session");
+  assert.deepEqual(client.state.tokenUsage, usage);
+  peer.notify("thread/settings/updated", {
+    threadId: "one",
+    threadSettings: {
+      model: "other",
+      effort: "high",
+      collaborationMode: {
+        mode: "plan",
+        settings: { model: "other", reasoning_effort: "max" },
+      },
+    },
+  });
+  assert.equal(client.state.thread.model, "other");
+  assert.equal(client.state.thread.reasoningEffort, "max");
+  assert.equal(client.state.tokenUsage, null);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "turn/start").length,
+    0,
+  );
+});
+
+test("late context snapshots cannot override live usage, a model change or another selection", async (t) => {
+  const snapshots = [],
+    usage = (last) => ({
+      last: { totalTokens: last },
+      total: { totalTokens: 999999 },
+      modelContextWindow: 8192,
+    });
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, { path: "verified-by-daemon" }),
+        model: "a",
+        reasoningEffort: "medium",
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "web/threadContext") snapshots.push(q);
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  peer.notify("thread/tokenUsage/updated", {
+    threadId: "one",
+    tokenUsage: usage(7000),
+  });
+  peer.respond(snapshots[0], { tokenUsage: usage(2000) });
+  await setImmediate();
+  assert.equal(client.state.tokenUsage.last.totalTokens, 7000);
+  await client.openThread("two");
+  peer.notify("thread/settings/updated", {
+    threadId: "two",
+    threadSettings: { model: "different", effort: "low" },
+  });
+  peer.respond(snapshots[1], { tokenUsage: usage(1500) });
+  await setImmediate();
+  assert.equal(client.state.tokenUsage, null);
+  await client.openThread("three");
+  await client.openThread("four");
+  peer.respond(snapshots[3], { tokenUsage: usage(2345) });
+  peer.respond(snapshots[2], { tokenUsage: usage(3456) });
+  peer.notify("thread/tokenUsage/updated", {
+    threadId: "one",
+    tokenUsage: usage(999),
+  });
+  await setImmediate();
+  assert.equal(client.state.tokenUsage.last.totalTokens, 2345);
+});
