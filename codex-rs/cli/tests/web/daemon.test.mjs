@@ -1682,3 +1682,157 @@ test("a focused window uses the confirmed Codex home's archive root and releases
   });
   assert.match(client.state.error, /archived/);
 });
+
+test("permission profiles come from effective thread settings and respect discovery rejection", async (t) => {
+  const settings = (id, policy, reviewer, sandbox) => ({
+    activePermissionProfile: id ? { id } : null,
+    approvalPolicy: policy,
+    approvalsReviewer: reviewer,
+    sandboxPolicy: sandbox,
+    model: "example",
+    cwd: "/project",
+  });
+  let current = settings(":read-only", "on-request", "user", {
+    type: "readOnly",
+  });
+  let reject = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, current),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "web/permissionModes/list")
+      p.respond(q, {
+        modes: [
+          { id: ":workspace", label: "Ask for approval" },
+          { id: "named", label: "named" },
+          {
+            id: ":danger-full-access",
+            disabledReason: "Disabled by requirements",
+          },
+        ],
+      });
+    else if (q.method === "web/permissionModes/set") {
+      if (reject)
+        p.receive({
+          id: q.id,
+          error: { message: "Policy rejected this mode" },
+        });
+      else {
+        current = settings(q.params.id, "on-request", "user", {
+          type: "workspaceWrite",
+        });
+        p.respond(q, {});
+      }
+    } else return;
+    return true;
+  });
+  await client.openThread("one");
+  assert.deepEqual(client.permissionMode(), {
+    id: ":read-only",
+    label: "Read Only",
+  });
+  await client.listPermissionModes();
+  await assert.rejects(
+    client.setPermissionMode(":danger-full-access", "one"),
+    /Disabled/,
+  );
+  await assert.rejects(
+    client.setPermissionMode(":workspace", "other"),
+    /session changed/,
+  );
+  await client.setPermissionMode(":workspace", "one");
+  assert.deepEqual(client.permissionMode(), {
+    id: ":workspace",
+    label: "Ask for approval",
+  });
+  assert.deepEqual(
+    peer.messages
+      .filter((q) => q.method === "web/permissionModes/set")
+      .map((q) => q.params),
+    [{ threadId: "one", id: ":workspace" }],
+  );
+  assert.deepEqual(peer.messages.at(-1).params, {
+    threadId: "one",
+    excludeTurns: true,
+  });
+  reject = true;
+  await assert.rejects(
+    client.setPermissionMode("named", "one"),
+    /Policy rejected/,
+  );
+  assert.equal(client.permissionMode().id, ":workspace");
+  peer.notify("thread/settings/updated", {
+    threadId: "one",
+    threadSettings: settings(":workspace", "on-request", "guardian_subagent", {
+      type: "workspaceWrite",
+    }),
+  });
+  assert.equal(client.permissionMode().id, ":approve-for-me");
+  peer.notify("thread/settings/updated", {
+    threadId: "one",
+    threadSettings: settings("named", "untrusted", "user", {
+      type: "externalSandbox",
+    }),
+  });
+  assert.deepEqual(client.permissionMode(), { id: "named", label: "named" });
+  assert.equal(
+    client.permissionMode(
+      settings(":workspace", "never", "user", { type: "workspaceWrite" }),
+    ).id,
+    null,
+  );
+  assert.deepEqual(client.permissionMode({}), { id: null, label: "Unknown" });
+});
+
+test("a pending permissions result cannot update a different selection and live settings win", async (t) => {
+  let held, last;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, { cwd: "/work" }),
+        activePermissionProfile: { id: ":read-only" },
+        approvalsReviewer: "user",
+        approvalPolicy: "on-request",
+        sandbox: { type: "readOnly" },
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "web/permissionModes/list") {
+      if (held === "list") last = q;
+      else p.respond(q, { modes: [{ id: "named" }] });
+    } else if (q.method === "web/permissionModes/set") {
+      if (held === "set") last = q;
+      else {
+        p.notify("thread/settings/updated", {
+          threadId: "one",
+          threadSettings: {
+            activePermissionProfile: { id: "externally-chosen" },
+            approvalsReviewer: "user",
+            approvalPolicy: "on-request",
+            cwd: "/work",
+          },
+        });
+        p.respond(q, {});
+      }
+    } else return;
+    return true;
+  });
+  await client.openThread("one");
+  held = "list";
+  const pending = client.listPermissionModes();
+  await client.openThread("two");
+  peer.respond(last, { modes: [{ id: "named" }] });
+  await assert.rejects(pending, /session changed/);
+  held = null;
+  await client.openThread("one");
+  await client.listPermissionModes();
+  const res = await client.setPermissionMode("named", "one");
+  assert.equal(res.id, "externally-chosen");
+  held = "set";
+  const write = client.setPermissionMode("named", "one");
+  await client.openThread("two");
+  peer.respond(last, {});
+  await assert.rejects(write, /session changed/);
+  assert.equal(client.permissionMode().id, ":read-only");
+});
