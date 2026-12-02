@@ -204,6 +204,7 @@ async function verify(browser, phone) {
     for (const label of ["Local line", "Line range", "Unrecorded"]) {
       const a = page.getByText(label, { exact: true });
       await a.click();
+      assert.equal(new URL(page.url()).searchParams.get("turn"), "last");
       const title = label === "Unrecorded" ? unrecorded : path;
       await modal.getByRole("heading", { name: title, exact: true }).waitFor();
       if (label === "Unrecorded")
