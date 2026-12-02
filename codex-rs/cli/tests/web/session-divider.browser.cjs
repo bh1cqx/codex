@@ -1,0 +1,221 @@
+// Run with Playwright installed. All committed widths belong to the mock host or an isolated test service.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const { mockPreferences } = require("./preferences.browser.cjs");
+const splitter = (page) =>
+  page.getByRole("separator", { name: "Session list width", exact: true });
+const width = (page) =>
+  page
+    .locator("#catalog")
+    .evaluate((node) => node.getBoundingClientRect().width);
+async function expectWidth(page, pixels) {
+  await page.waitForFunction(
+    (px) =>
+      Math.abs(
+        document.getElementById("catalog").getBoundingClientRect().width - px,
+      ) <= 1,
+    pixels,
+  );
+}
+async function controls(page) {
+  const box = await splitter(page).boundingBox();
+  assert(box);
+  return { x: box.x + box.width / 2, y: box.y + Math.min(box.height / 2, 250) };
+}
+async function drag(page, pixels) {
+  const { x, y } = await controls(page);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + pixels, y, { steps: 8 });
+}
+async function verifyShared(
+  browser,
+  { url, threadId, setup, getWrites, restart, setWriteFailure },
+) {
+  const wide = { width: 1500, height: 850 },
+    compact = { width: 800, height: 850 };
+  const a = await browser.newContext({ viewport: wide }),
+    b = await browser.newContext({ viewport: wide });
+  const errors = [];
+  async function open(ctx, launch) {
+    const p = await ctx.newPage();
+    if (setup) await setup(p);
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.goto(launch);
+    await p.locator(`.session-row[data-thread-id="${threadId}"]`).waitFor();
+    assert(!(await splitter(p).isVisible()));
+    await p.locator(`.session-row[data-thread-id="${threadId}"]`).click();
+    await splitter(p).waitFor();
+    return p;
+  }
+  try {
+    const left = await open(a, url),
+      right = await open(b, url),
+      handle = splitter(left);
+    const initial = await width(left);
+    assert(Math.abs(initial - 390) <= 1);
+    assert.equal(await handle.getAttribute("aria-orientation"), "vertical");
+    const start = await getWrites();
+    await drag(left, 120);
+    await expectWidth(left, initial + 120);
+    assert.deepEqual(await getWrites(), start);
+    assert.equal(await width(right), initial);
+    await left.keyboard.press("Escape");
+    await left.mouse.up();
+    await expectWidth(left, initial);
+    assert.deepEqual(await getWrites(), start);
+    if (setWriteFailure) {
+      setWriteFailure(true);
+      await drag(left, 40);
+      await left.mouse.up();
+      await left
+        .locator("#notice")
+        .getByText(/host preference storage unavailable/i)
+        .waitFor();
+      await expectWidth(left, initial);
+      assert.deepEqual(await getWrites(), start);
+      setWriteFailure(false);
+    }
+    await drag(left, 180);
+    const saved = Math.round(await width(left));
+    assert(Math.abs(saved - initial - 180) <= 1);
+    assert.deepEqual(await getWrites(), start);
+    await left.mouse.up();
+    await expectWidth(right, saved);
+    let writes = await getWrites();
+    assert.equal(writes.length, start.length + 1);
+    assert.deepEqual(writes.at(-1), { sessionListWidth: saved });
+    await right.setViewportSize(compact);
+    await right.waitForFunction(
+      () =>
+        document.getElementById("catalog").getBoundingClientRect().width <= 401,
+    );
+    const clamped = await width(right);
+    const convo = await right.locator("#conversation").boundingBox();
+    assert(clamped > 239 && clamped <= 401 && convo.width >= 399);
+    await right.waitForFunction(
+      (px) =>
+        Number(
+          document
+            .getElementById("session-divider")
+            .getAttribute("aria-valuenow"),
+        ) === px,
+      Math.round(clamped),
+    );
+    await right.setViewportSize(wide);
+    await expectWidth(right, saved);
+    assert.deepEqual(await getWrites(), writes);
+    await handle.focus();
+    await left.keyboard.press("Home");
+    await expectWidth(right, 240);
+    assert.equal(Number(await handle.getAttribute("aria-valuemin")), 240);
+    await left.keyboard.press("ArrowRight");
+    await left.waitForFunction(
+      () =>
+        document.getElementById("catalog").getBoundingClientRect().width > 240,
+    );
+    const firstStep = await width(left);
+    assert.equal(firstStep - 240, 16);
+    await expectWidth(right, firstStep);
+    await left.keyboard.press("ArrowLeft");
+    await expectWidth(right, 240);
+    await left.keyboard.press("End");
+    await left.waitForFunction(
+      () =>
+        document.getElementById("catalog").getBoundingClientRect().width > 500,
+    );
+    const max = Number(await handle.getAttribute("aria-valuemax"));
+    await expectWidth(left, max);
+    await expectWidth(right, max);
+    await left.keyboard.press("Enter");
+    await expectWidth(right, initial);
+    assert.deepEqual((await getWrites()).at(-1), { sessionListWidth: null });
+    await drag(left, -70);
+    await left.mouse.up();
+    await expectWidth(right, initial - 70);
+    await handle.dblclick();
+    await expectWidth(right, initial);
+    assert.deepEqual((await getWrites()).at(-1), { sessionListWidth: null });
+    // A persisted user choice must apply inside a new tab, even after restarting the host.
+    await drag(left, 88);
+    await left.mouse.up();
+    await expectWidth(right, initial + 88);
+    const lastSaved = Math.round(await width(left));
+    const launch = restart ? await restart(lastSaved) : url;
+    const fresh = await browser.newContext({ viewport: wide });
+    try {
+      const newPage = await open(fresh, launch);
+      await expectWidth(newPage, lastSaved);
+      await newPage.reload();
+      await expectWidth(newPage, lastSaved);
+      const popup = new URL(launch);
+      popup.searchParams.set("view", "session");
+      popup.searchParams.set("thread", threadId);
+      await newPage.goto(popup.href);
+      await newPage.locator("#conversation:not([hidden])").waitFor();
+      assert(!(await splitter(newPage).isVisible()));
+    } finally {
+      await fresh.close();
+    }
+    const touch = await browser.newContext({
+      viewport: { width: 320, height: 710 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    try {
+      const p = await touch.newPage();
+      if (setup) await setup(p);
+      await p.goto(launch);
+      await p.locator(`.session-row[data-thread-id="${threadId}"]`).tap();
+      await p.locator("#conversation:not([hidden])").waitFor();
+      assert(!(await splitter(p).isVisible()));
+    } finally {
+      await touch.close();
+    }
+    assert.deepEqual(errors, []);
+    return {
+      desktopWidth: wide.width,
+      defaultPx: initial,
+      savedPx: lastSaved,
+      clampedPx: clamped,
+      keyboardMinPx: 240,
+      keyboardMaxPx: max,
+      keyboardStepPx: firstStep - 240,
+      dragOnlyWrites: 0,
+      canceledWrites: 0,
+      liveCrossProfile: true,
+      reloadRestoresChoice: true,
+      popoutAndTouchHidden: true,
+      pageErrors: errors.length,
+    };
+  } finally {
+    await a.close();
+    await b.close();
+  }
+}
+if (require.main === module)
+  (async () => {
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    });
+    try {
+      const prefs = mockPreferences(),
+        threadId = "00000000-0000-4000-8000-000000000001";
+      await verifyShared(browser, {
+        url: origin + "/#token=test",
+        threadId,
+        setup: fixture([threadId], prefs.handle),
+        getWrites: () => [...prefs.updates],
+        setWriteFailure: (failing) => {
+          prefs.failUpdate = failing;
+        },
+      });
+    } finally {
+      await browser.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+module.exports = { verifyShared };
