@@ -442,6 +442,8 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     activityGroups: "expanded",
     copyFormat: "markdown",
     sessionListWidth: 480,
+    diffLayout: "split",
+    diffWrap: true,
   };
   const { client, peer, peers } = await fixture(t, (p, q) => {
     if (q.method === "web/preferences/update") {
@@ -471,6 +473,8 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
       activityGroups: "expanded",
       copyFormat: "markdown",
       sessionListWidth: 480,
+      diffLayout: "split",
+      diffWrap: true,
     });
   }
   stored = {
@@ -478,6 +482,8 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     palette: "catppuccin",
     activityGroups: "collapsed",
     copyFormat: "raw",
+    diffLayout: "unified",
+    diffWrap: false,
   };
   peer.notify("web/preferences/changed", stored);
   assert.deepEqual(client.state.preferences, stored);
@@ -487,6 +493,8 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     palette: "github",
     activityGroups: "auto",
     copyFormat: "markdown",
+    diffLayout: "auto",
+    diffWrap: false,
   };
   t.mock.timers.tick(2000);
   await until(() => client.state.connection === "connected");
@@ -522,6 +530,8 @@ test("keeps host preference errors separate from the catalog and applies only co
     palette: "bright",
     activityGroups: "auto",
     copyFormat: "raw",
+    diffLayout: "auto",
+    diffWrap: false,
   };
   assert.deepEqual(client.state.preferences, saved);
   assert.equal(client.state.preferencesError, null);
@@ -551,6 +561,8 @@ test("defaults omitted activity grouping on an older host and rejects malformed 
     palette: "bright",
     activityGroups: "auto",
     copyFormat: "raw",
+    diffLayout: "auto",
+    diffWrap: false,
   });
   await client.updatePreferences({ activityGroups: "expanded" });
   assert.equal(client.state.preferences.activityGroups, "expanded");
@@ -600,7 +612,12 @@ test("accepts older host widths as automatic and rejects invalid values without 
   peer.notify("web/preferences/changed", { ...base, sessionListWidth: null });
   assert.equal(client.state.preferences.sessionListWidth, null);
   peer.notify("web/preferences/changed", base);
-  assert.deepEqual(client.state.preferences, { ...base, copyFormat: "raw" });
+  assert.deepEqual(client.state.preferences, {
+    ...base,
+    copyFormat: "raw",
+    diffLayout: "auto",
+    diffWrap: false,
+  });
 });
 
 test("defaults an omitted copy format to raw and rejects malformed formats", async (t) => {
@@ -609,6 +626,8 @@ test("defaults an omitted copy format to raw and rejects malformed formats", asy
     palette: "nord",
     activityGroups: "expanded",
     sessionListWidth: 480,
+    diffLayout: "unified",
+    diffWrap: true,
   };
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "web/preferences/get") p.respond(q, other);
@@ -630,6 +649,60 @@ test("defaults an omitted copy format to raw and rejects malformed formats", asy
   peer.notify("web/preferences/changed", other);
   assert.equal(client.state.preferencesError, null);
   assert.deepEqual(client.state.preferences, { ...other, copyFormat: "raw" });
+});
+
+test("defaults missing diff options and validates saved settings and change notifications", async (t) => {
+  const original = {
+    colorScheme: "dark",
+    palette: "nord",
+    activityGroups: "expanded",
+    copyFormat: "markdown",
+    sessionListWidth: 480,
+  };
+  let stored = original;
+  const patches = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/preferences/update") {
+      patches.push(q.params);
+      stored = { ...stored, ...q.params };
+    } else if (q.method !== "web/preferences/get") return;
+    p.respond(q, stored);
+    return true;
+  });
+  assert.deepEqual(client.state.preferences, {
+    ...original,
+    diffLayout: "auto",
+    diffWrap: false,
+  });
+  await client.updatePreferences({ diffWrap: true });
+  await client.updatePreferences({ diffLayout: "split" });
+  assert.deepEqual(patches, [{ diffWrap: true }, { diffLayout: "split" }]);
+  assert.deepEqual(client.state.preferences, {
+    ...original,
+    diffWrap: true,
+    diffLayout: "split",
+  });
+  for (const invalid of [
+    { diffLayout: null },
+    { diffLayout: "aside" },
+    { diffWrap: null },
+    { diffWrap: "false" },
+    { diffWrap: 0 },
+  ]) {
+    peer.notify("web/preferences/changed", { ...stored, ...invalid });
+    assert.match(client.state.preferencesError, /invalid appearance/);
+    assert.deepEqual(client.state.preferences, stored);
+  }
+  peer.notify("web/preferences/changed", {
+    ...original,
+    diffLayout: "unified",
+  });
+  assert.deepEqual(client.state.preferences, {
+    ...original,
+    diffLayout: "unified",
+    diffWrap: false,
+  });
+  assert.equal(client.state.preferencesError, null);
 });
 
 test("lists archived threads without adding them to the catalog and restores the chosen thread", async (t) => {
