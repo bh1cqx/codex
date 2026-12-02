@@ -51,6 +51,7 @@ use std::sync::Arc;
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+mod agents_web;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod app_cmd;
 mod app_server_proxy;
@@ -1151,6 +1152,35 @@ async fn dispatch_cli(
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
     match subcommand {
+        Some(Subcommand::Agents(AgentsCommand {
+            web: true, port, ..
+        })) => {
+            anyhow::ensure!(
+                !interactive.no_daemon,
+                "`agents --web` requires the shared daemon. Omit --no-daemon."
+            );
+            anyhow::ensure!(
+                interactive.prompt.is_none() && interactive.images.is_empty(),
+                "`codex agents` does not accept an initial prompt or images"
+            );
+            let endpoint = resolve_remote_endpoint(
+                Some(root_remote.unwrap_or_else(|| "unix://".to_owned())),
+                root_remote_auth_token_env,
+            )?;
+            let Some(codex_tui::RemoteAppServerEndpoint::UnixSocket { socket_path }) = endpoint
+            else {
+                anyhow::bail!("`agents --web` requires a local daemon socket (unix://PATH)");
+            };
+            let cwd = interactive.cwd.take().unwrap_or_else(|| PathBuf::from("."));
+            anyhow::ensure!(cwd.is_dir(), "Invalid working directory: {}", cwd.display());
+            let cwd = AbsolutePathBuf::relative_to_current_dir(cwd)?;
+            Box::pin(agents_web::run(
+                socket_path.as_path(),
+                port.unwrap_or(8765),
+                cwd.as_path(),
+            ))
+            .await?;
+        }
         None | Some(Subcommand::Agents(_)) => {
             prepend_config_flags(
                 &mut interactive.config_overrides,
