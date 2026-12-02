@@ -398,7 +398,33 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         }
         "skills/list" => &["cwds"],
         "model/list" => &["cursor", "limit"],
-        "thread/settings/update" => &["threadId", "model", "effort"],
+        "review/start" => &["threadId", "target"],
+        "collaborationMode/list" => &[],
+        "thread/settings/update" => {
+            if let Some(mode) = req.params.as_ref().and_then(|p| p.get("collaborationMode")) {
+                let Some(settings) = mode.get("settings").and_then(serde_json::Value::as_object)
+                else {
+                    return false;
+                };
+                if !matches!(mode["mode"].as_str(), Some("plan" | "default"))
+                    || mode.as_object().is_none_or(|m| {
+                        m.keys().any(|k| !matches!(k.as_str(), "mode" | "settings"))
+                    })
+                    || settings.keys().any(|k| {
+                        !matches!(
+                            k.as_str(),
+                            "model" | "reasoning_effort" | "developer_instructions"
+                        )
+                    })
+                    || !mode["settings"]["developer_instructions"].is_null()
+                {
+                    return false;
+                }
+                &["threadId", "collaborationMode"]
+            } else {
+                &["threadId", "model", "effort"]
+            }
+        }
         "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
         "thread/search" => &[

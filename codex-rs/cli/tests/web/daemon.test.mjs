@@ -751,3 +751,46 @@ test("model and compaction actions use the selected thread and preserve its perm
   });
   await assert.rejects(client.compact(), /finish/);
 });
+
+test("starts native inline reviews and applies the daemon’s Plan and Default presets", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("one"),
+        model: "example",
+        reasoningEffort: "medium",
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "collaborationMode/list")
+      p.respond(q, {
+        data: [
+          { mode: "plan", model: null, reasoning_effort: "high" },
+          { mode: "default", model: "other", reasoning_effort: null },
+        ],
+      });
+    else if (["thread/settings/update", "review/start"].includes(q.method))
+      p.respond(q, {});
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  await client.setMode("plan");
+  assert.deepEqual(peer.messages.at(-1).params.collaborationMode, {
+    mode: "plan",
+    settings: {
+      model: "example",
+      reasoning_effort: "high",
+      developer_instructions: null,
+    },
+  });
+  await client.setMode("default");
+  assert.equal(peer.messages.at(-1).params.collaborationMode.mode, "default");
+  const target = { type: "baseBranch", branch: "main" };
+  await client.startReview(target);
+  assert.deepEqual(peer.messages.at(-1).params, { threadId: "one", target });
+  peer.notify("turn/started", {
+    threadId: "one",
+    turn: turn("busy", [], "inProgress"),
+  });
+  await assert.rejects(client.startReview(target), /active turn/);
+});
