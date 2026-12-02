@@ -8,6 +8,22 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const TEST_TOKEN: &str = "browser-capability-in-tests";
 
+#[tokio::test]
+async fn session_window_is_marked_before_scripts_load() -> anyhow::Result<()> {
+    for (url, focused) in [
+        ("/?thread=one", false),
+        ("/?view=other", false),
+        ("/?view=session", true),
+        ("/?open=1&thread=one&diff=src%2Fa.rs&view=session", true),
+    ] {
+        let response = static_asset(url.parse()?).await;
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
+        let html = std::str::from_utf8(&bytes)?;
+        assert_eq!(html.contains("<html data-session-window "), focused);
+    }
+    Ok(())
+}
+
 async fn start_web(socket: &Path) -> anyhow::Result<SocketAddr> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
