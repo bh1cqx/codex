@@ -9,24 +9,27 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 const TEST_TOKEN: &str = "browser-capability-in-tests";
 
 #[tokio::test]
-async fn serves_the_selection_copy_module_at_its_exact_path() -> anyhow::Result<()> {
-    let response = static_asset("/copy-markdown.js".parse()?).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()[header::CONTENT_TYPE],
-        "text/javascript; charset=utf-8"
-    );
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
-    assert_eq!(
-        bytes.as_ref(),
-        include_bytes!("copy-markdown.js").as_slice()
-    );
-    assert_eq!(
-        static_asset("/copy-markdown.js.map".parse()?)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> {
+    for (path, contents) in [
+        (
+            "/copy-markdown.js",
+            include_bytes!("copy-markdown.js").as_slice(),
+        ),
+        ("/diff-patch.js", include_bytes!("diff-patch.js").as_slice()),
+    ] {
+        let response = static_asset(path.parse()?).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        assert_eq!(bytes.as_ref(), contents);
+        assert_eq!(
+            static_asset(format!("{path}.map").parse()?).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
     Ok(())
 }
 
