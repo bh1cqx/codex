@@ -50,6 +50,8 @@ class Peer extends EventTarget {
     this.messages.push(message);
     if (this.handler(this, message) === true) return;
     if (message.method === "initialize") this.respond(message, {});
+    if (message.method === "web/preferences/get")
+      this.respond(message, { colorScheme: "system", palette: "bright" });
     if (message.method === "web/scheduledWakes")
       this.respond(message, { wakes: {} });
     if (
@@ -88,6 +90,70 @@ async function fixture(t, handler = () => {}, options = {}) {
   await until(() => client.state.connection === "connected");
   return { client, peer: peers[0], peers };
 }
+
+test("loads the host appearance, follows changes and reloads it on reconnect", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let stored = { colorScheme: "light", palette: "classic" };
+  const { client, peer, peers } = await fixture(t, (p, q) => {
+    if (q.method === "web/preferences/update") {
+      assert.deepEqual(q.params, { palette: "bright" });
+      stored = { ...stored, ...q.params };
+    } else if (q.method !== "web/preferences/get") return;
+    p.respond(q, stored);
+    return true;
+  });
+  assert.deepEqual(client.state.preferences, stored);
+  await client.updatePreferences({ palette: "bright" });
+  assert.deepEqual(client.state.preferences, {
+    colorScheme: "light",
+    palette: "bright",
+  });
+  stored = { colorScheme: "dark", palette: "classic" };
+  peer.notify("web/preferences/changed", stored);
+  assert.deepEqual(client.state.preferences, stored);
+  peer.close();
+  stored = { colorScheme: "system", palette: "bright" };
+  t.mock.timers.tick(2000);
+  await until(() => client.state.connection === "connected");
+  assert.equal(peers.length, 2);
+  assert.deepEqual(client.state.preferences, stored);
+  peer.notify("web/preferences/changed", {
+    colorScheme: "dark",
+    palette: "classic",
+  });
+  assert.deepEqual(client.state.preferences, stored);
+});
+
+test("keeps host preference errors separate from the catalog and applies only confirmed saves", async (t) => {
+  let repaired = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/preferences/get" && !repaired)
+      p.receive({
+        id: q.id,
+        error: { message: "Preference file is unreadable" },
+      });
+    else if (q.method === "web/preferences/update")
+      p.receive({ id: q.id, error: { message: "Disk full" } });
+    else return;
+    return true;
+  });
+  await until(() => client.state.preferencesError?.includes("unreadable"));
+  assert.equal(client.state.preferences, null);
+  assert.equal(client.state.error, null);
+  repaired = true;
+  await client.loadPreferences();
+  const saved = { colorScheme: "system", palette: "bright" };
+  assert.deepEqual(client.state.preferences, saved);
+  assert.equal(client.state.preferencesError, null);
+  await assert.rejects(
+    client.updatePreferences({ palette: "classic" }),
+    /Disk full/,
+  );
+  assert.deepEqual(client.state.preferences, saved);
+  peer.notify("web/preferences/changed", { palette: "classic" });
+  assert.deepEqual(client.state.preferences, saved);
+  assert.match(client.state.preferencesError, /invalid appearance/);
+});
 
 test("lists archived threads without adding them to the catalog and restores the chosen thread", async (t) => {
   let archived = true;
