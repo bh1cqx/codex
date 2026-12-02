@@ -283,3 +283,39 @@ fn human_command_requires_one_listed_one_time_decision() {
         ));
     }
 }
+
+#[test]
+fn composer_commands_only_allow_catalog_reads_compaction_and_model_settings() -> anyhow::Result<()>
+{
+    for (method, params, allowed) in [
+        ("skills/list", json!({"cwds":["/work"]}), true),
+        ("skills/list", json!({"forceReload":true}), false),
+        ("skills/config/write", json!({"path":"/tmp/skill"}), false),
+        ("model/list", json!({"limit":50,"cursor":null}), true),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","model":"m","effort":"high"}),
+            true,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","approvalPolicy":"never"}),
+            false,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","sandboxPolicy":{"type":"dangerFullAccess"}}),
+            false,
+        ),
+        ("thread/compact/start", json!({"threadId":"t"}), true),
+        (
+            "thread/shellCommand",
+            json!({"threadId":"t","command":"pwd"}),
+            false,
+        ),
+    ] {
+        let req = json!({"method":method,"id":1,"params":params});
+        assert_eq!(allow_client_request(&serde_json::from_value(req)?), allowed);
+    }
+    Ok(())
+}
