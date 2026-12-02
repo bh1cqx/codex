@@ -1154,6 +1154,27 @@ kbd {
   color: var(--muted);
   font-size: 12px;
 }
+#side-draft-recovery {
+  flex: none;
+  max-height: 30dvh;
+  overflow: auto;
+  padding: 4px clamp(12px, 3vw, 36px);
+  border-block-end: 1px solid var(--line);
+  background: var(--attention-bg);
+}
+#side-draft-recovery li {
+  display: block;
+  margin-block: 4px;
+}
+#side-draft-recovery pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.side-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
 #side-chat-list {
   list-style: none;
   padding: 0;
