@@ -233,7 +233,30 @@
             </button>
           </div>
           <h2 id="conversation-title" tabindex="-1">Conversation</h2>
-          <div id="thread-location" class="thread-location"></div>
+          <div class="session-info">
+            <div id="thread-location" class="thread-location"></div>
+            <button
+              id="session-runtime"
+              type="button"
+              aria-haspopup="dialog"
+              aria-controls="dialog"
+              title="Session status"
+            >
+              <span id="session-model" dir="auto"></span>
+              <span id="session-effort"></span>
+              <span class="context-status">
+                <meter
+                  id="context-meter"
+                  min="0"
+                  max="100"
+                  aria-hidden="true"
+                  hidden
+                ></meter>
+                <span id="session-context"></span>
+                <span id="context-counts" hidden></span>
+              </span>
+            </button>
+          </div>
         </header>
         <div
           id="history"

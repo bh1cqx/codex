@@ -1618,21 +1618,164 @@ $("composer").addEventListener("focusout", (event) => {
     dismissPicker();
 });
 
-function showFacts(title, facts) {
-  const body = el("dl", "command-facts");
+function factRows(facts) {
+  const rows = new DocumentFragment();
   for (const [label, value] of facts)
     if (value != null && value !== "")
-      body.append(
+      rows.append(
         el("dt", "", label),
         el("dd", "", typeof value === "object" ? JSON.stringify(value) : value),
       );
+  return rows;
+}
+function showFacts(title, facts) {
+  const body = el("dl", "command-facts");
+  body.append(factRows(facts));
   const close = button("Close", "secondary", () => $("dialog").close());
   $("dialog-form").onsubmit = (event) => {
     event.preventDefault();
     $("dialog").close();
   };
   dialog(title, body, [close]);
+  return body;
 }
+const compactTokens = new Intl.NumberFormat(undefined, {
+  notation: "compact",
+  maximumSignificantDigits: 3,
+});
+const exactTokens = new Intl.NumberFormat();
+function contextWindow(usage) {
+  // Match TokenUsage::percent_of_context_window_remaining in codex-protocol.
+  const baseline = 12000;
+  const last = usage?.last?.totalTokens;
+  const used = Number.isSafeInteger(last) && last >= 0 ? last : null;
+  const capacity = usage?.modelContextWindow;
+  const size = Number.isSafeInteger(capacity) && capacity > 0 ? capacity : null;
+  let percent = null;
+  if (used !== null && size !== null) {
+    percent =
+      size <= baseline
+        ? 0
+        : Math.round(
+            (100 * Math.max(0, size - Math.max(used, baseline))) /
+              (size - baseline),
+          );
+  }
+  const label =
+    percent !== null
+      ? `${percent}% left`
+      : used !== null
+        ? `${compactTokens.format(used)} used`
+        : size !== null
+          ? `${compactTokens.format(size)} window`
+          : "unavailable";
+  return { used, size, percent, label };
+}
+let lastRuntime;
+function renderRuntime(thread) {
+  const model = thread?.model || null;
+  const effort = thread?.reasoningEffort || null;
+  const usage = state.tokenUsage;
+  const button = $("session-runtime");
+  const disabled = !state.thread;
+  if (
+    lastRuntime &&
+    lastRuntime.id === state.selectedId &&
+    lastRuntime.model === model &&
+    lastRuntime.effort === effort &&
+    lastRuntime.usage === usage &&
+    lastRuntime.disabled === disabled
+  )
+    return;
+  lastRuntime = { id: state.selectedId, model, effort, usage, disabled };
+  const { used, size, percent, label } = contextWindow(usage);
+  button.disabled = disabled;
+  $("session-model").textContent = model || "Model unavailable";
+  $("session-effort").textContent = effort
+    ? `${effort} effort`
+    : model
+      ? "Default effort"
+      : "Effort unavailable";
+  $("session-context").textContent = `Context ${label}`;
+  const counts = $("context-counts");
+  counts.hidden = percent === null;
+  counts.textContent =
+    percent === null
+      ? ""
+      : `${compactTokens.format(used)} / ${compactTokens.format(size)}`;
+  const meter = $("context-meter");
+  meter.hidden = percent === null;
+  if (percent !== null) meter.value = percent;
+  // Counts are abbreviated in the strip and spelled out in the accessible name and /status.
+  button.setAttribute(
+    "aria-label",
+    [
+      "Session status",
+      model ? `Model ${model}` : "Model unavailable",
+      effort ? `Reasoning effort ${effort}` : $("session-effort").textContent,
+      `Context ${label}`,
+      used === null ? "" : `${exactTokens.format(used)} tokens in context`,
+      size === null ? "" : `${exactTokens.format(size)} token window`,
+    ]
+      .filter(Boolean)
+      .join(", "),
+  );
+}
+function statusFacts(thread) {
+  const usage = state.tokenUsage;
+  const { used, size, percent } = contextWindow(usage);
+  const effort = thread.reasoningEffort;
+  return [
+    ["Session", threadTitle(thread)],
+    ["Thread ID", thread.id],
+    ["Directory", thread.cwd],
+    ["State", status(thread)[1]],
+    ["Model", thread.model || "Unavailable"],
+    ["Provider", thread.modelProvider],
+    ["Mode", thread.collaborationMode?.mode],
+    [
+      "Reasoning",
+      effort
+        ? `${effort}${thread.reasoningEffortSource === "modelDefault" ? " (model default)" : ""}`
+        : thread.model
+          ? "Model default"
+          : "Unavailable",
+    ],
+    ["Context remaining", percent !== null ? `${percent}%` : "Unavailable"],
+    [
+      "Tokens in context",
+      used !== null ? exactTokens.format(used) : "Unavailable",
+    ],
+    [
+      "Context window",
+      size !== null ? exactTokens.format(size) : "Unavailable",
+    ],
+    ["Total tokens", usage?.total?.totalTokens?.toLocaleString()],
+    ["Approval", thread.approvalPolicy],
+    ["Sandbox", thread.sandbox?.type],
+  ];
+}
+function showSessionStatus() {
+  if (!state.thread) return;
+  const id = state.thread.id;
+  const facts = statusFacts(state.thread);
+  let last = JSON.stringify(facts);
+  const body = showFacts("Session status", facts);
+  refreshDialog = () => {
+    if (state.selectedId !== id) {
+      $("dialog").close();
+      return;
+    }
+    if (!state.thread) return;
+    const next = statusFacts(state.thread);
+    const version = JSON.stringify(next);
+    if (last !== version) {
+      last = version;
+      body.replaceChildren(factRows(next));
+    }
+  };
+}
+$("session-runtime").onclick = showSessionStatus;
 async function modelCommand(args) {
   const thread = state.thread;
   const models = await client.listModels();
@@ -1777,16 +1920,9 @@ function showTurnDiff() {
     older,
     button("Close", "primary", () => $("dialog").close()),
   ]);
-  renderOpenDiff = renderDiff;
-  $("dialog").addEventListener(
-    "close",
-    () => {
-      renderOpenDiff = null;
-    },
-    { once: true },
-  );
+  refreshDialog = renderDiff;
 }
-let renderOpenDiff = null;
+let refreshDialog = null;
 function reviewDialog() {
   const threadId = state.selectedId,
     body = el("div", "model-choices"),
@@ -1946,26 +2082,7 @@ async function runCommand(name, args, manual = false) {
     case "pwd":
       return showFacts("Working directory", [["Directory", thread.cwd]]);
     case "status":
-      return showFacts("Session status", [
-        ["Session", threadTitle(thread)],
-        ["Thread ID", thread.id],
-        ["Directory", thread.cwd],
-        ["State", status(thread)[1]],
-        ["Model", thread.model],
-        ["Provider", thread.modelProvider],
-        ["Mode", thread.collaborationMode?.mode],
-        ["Reasoning", thread.reasoningEffort],
-        ["Approval", thread.approvalPolicy],
-        ["Sandbox", thread.sandbox?.type],
-        [
-          "Total tokens",
-          state.tokenUsage?.total?.totalTokens?.toLocaleString(),
-        ],
-        [
-          "Context window",
-          state.tokenUsage?.modelContextWindow?.toLocaleString(),
-        ],
-      ]);
+      return showSessionStatus();
     case "copy": {
       const reply = state.turns
         .toReversed()
@@ -2288,6 +2405,7 @@ $("stop").onclick = (event) =>
 
 function dialog(title, body, buttons) {
   const node = $("dialog");
+  refreshDialog = null;
   $("dialog-title").textContent = title;
   $("dialog-body").replaceChildren(body);
   $("dialog-actions").replaceChildren(...buttons);
@@ -2453,7 +2571,8 @@ function render() {
   const id = state.selectedId;
   const changedThread = selected !== id;
   const detail = Boolean(id);
-  if (renderOpenDiff) renderOpenDiff();
+  if ($("dialog").open) refreshDialog?.();
+  else refreshDialog = null;
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
   renderCatalog();
@@ -2478,6 +2597,7 @@ function render() {
   $("conversation-title").title = title;
   $("thread-location").textContent = thread?.cwd || "";
   $("thread-location").title = thread?.cwd || "";
+  renderRuntime(thread);
   $("thread-status").replaceChildren(...(thread ? [pill(thread)] : []));
   $("thread-actions").disabled = !online || !state.thread;
   $("older").hidden = !state.hasOlderTurns;
