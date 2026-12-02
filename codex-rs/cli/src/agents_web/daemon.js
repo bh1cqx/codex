@@ -588,14 +588,12 @@ export function createAgentClient({
 
   function applyPreferences(preferences) {
     // Older bridges omit preferences added in newer releases.
-    const activityGroups =
-      preferences && Object.hasOwn(preferences, "activityGroups")
-        ? preferences.activityGroups
-        : "auto";
-    const copyFormat =
-      preferences && Object.hasOwn(preferences, "copyFormat")
-        ? preferences.copyFormat
-        : "raw";
+    const {
+      activityGroups = "auto",
+      copyFormat = "raw",
+      diffLayout = "auto",
+      diffWrap = false,
+    } = preferences || {};
     const width = preferences?.sessionListWidth;
     if (
       (width != null &&
@@ -603,10 +601,18 @@ export function createAgentClient({
       !["system", "light", "dark"].includes(preferences?.colorScheme) ||
       !PALETTES.has(preferences?.palette) ||
       !["auto", "collapsed", "expanded"].includes(activityGroups) ||
-      !["raw", "markdown"].includes(copyFormat)
+      !["raw", "markdown"].includes(copyFormat) ||
+      !["auto", "unified", "split"].includes(diffLayout) ||
+      typeof diffWrap !== "boolean"
     )
       throw new Error("The host returned invalid appearance preferences.");
-    state.preferences = { ...preferences, activityGroups, copyFormat };
+    state.preferences = {
+      ...preferences,
+      activityGroups,
+      copyFormat,
+      diffLayout,
+      diffWrap,
+    };
     state.preferencesError = null;
     changed();
   }

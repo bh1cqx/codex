@@ -70,6 +70,21 @@ impl CopyFormat {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum DiffLayout {
+    #[default]
+    Auto,
+    Unified,
+    Split,
+}
+
+impl DiffLayout {
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "u16", into = "u16")]
 struct SessionListWidth(u16);
@@ -108,6 +123,10 @@ pub(super) struct Preferences {
     activity_groups: ActivityGroups,
     #[serde(default, skip_serializing_if = "CopyFormat::is_raw")]
     copy_format: CopyFormat,
+    #[serde(default, skip_serializing_if = "DiffLayout::is_auto")]
+    diff_layout: DiffLayout,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    diff_wrap: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_list_width: Option<SessionListWidth>,
 }
@@ -119,6 +138,8 @@ pub(super) struct Patch {
     palette: Option<Palette>,
     activity_groups: Option<ActivityGroups>,
     copy_format: Option<CopyFormat>,
+    diff_layout: Option<DiffLayout>,
+    diff_wrap: Option<bool>,
     #[serde(default, deserialize_with = "width_patch")]
     session_list_width: Option<Option<SessionListWidth>>,
 }
@@ -137,7 +158,7 @@ impl Operation {
                 if !fields.is_empty()
                     && fields
                         .iter()
-                        .all(|(key, value)| key == "sessionListWidth" || value.is_string()) =>
+                        .all(|(key, value)| key == "sessionListWidth" || !value.is_null()) =>
             {
                 serde_json::from_value(params?.clone())
                     .ok()
@@ -188,6 +209,8 @@ impl Store {
                     palette: patch.palette.unwrap_or(saved.palette),
                     activity_groups: patch.activity_groups.unwrap_or(saved.activity_groups),
                     copy_format: patch.copy_format.unwrap_or(saved.copy_format),
+                    diff_layout: patch.diff_layout.unwrap_or(saved.diff_layout),
+                    diff_wrap: patch.diff_wrap.unwrap_or(saved.diff_wrap),
                     session_list_width: patch
                         .session_list_width
                         .unwrap_or(saved.session_list_width),
@@ -300,6 +323,13 @@ mod tests {
             json!({"activityGroups":"unknown"}),
             json!({"copyFormat":null}),
             json!({"copyFormat":"html"}),
+            json!({"diffLayout":null}),
+            json!({"diffLayout":"side-by-side"}),
+            json!({"diffLayout":"Split"}),
+            json!({"diffWrap":null}),
+            json!({"diffWrap":"true","diffLayout":"split"}),
+            json!({"diffWrap":1}),
+            json!({"diffWrap":true,"wrap":false}),
             json!({"colorScheme":"dark","path":"/other"}),
         ] {
             assert!(Operation::parse("web/preferences/update", Some(&value)).is_none());
@@ -313,6 +343,8 @@ mod tests {
                 palette: Palette::Github,
                 activity_groups: ActivityGroups::Auto,
                 copy_format: CopyFormat::Raw,
+                diff_layout: DiffLayout::Auto,
+                diff_wrap: false,
                 session_list_width: None,
             }
         );
@@ -332,6 +364,8 @@ mod tests {
             br#"{"colorScheme":"dark"}"#,
             br#"{"colorScheme":"dark","palette":"bright","futureOption":true}"#,
             br#"{"colorScheme":"dark","palette":"bright","copyFormat":"html"}"#,
+            br#"{"colorScheme":"dark","palette":"bright","diffLayout":true}"#,
+            br#"{"colorScheme":"dark","palette":"bright","diffWrap":"false"}"#,
         ] {
             fs::write(&store.path, bytes)?;
             assert!(store.execute(Operation::Get).is_err());
@@ -389,6 +423,8 @@ mod tests {
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Auto,
                 copy_format: CopyFormat::Raw,
+                diff_layout: DiffLayout::Auto,
+                diff_wrap: false,
                 session_list_width: None,
             }
         );
@@ -511,6 +547,54 @@ mod tests {
     }
 
     #[test]
+    fn diff_settings_migrate_without_writing_then_save_and_reset_independently()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path());
+        let old = br#"{"colorScheme":"light","palette":"nord","activityGroups":"expanded","sessionListWidth":580,"copyFormat":"markdown"}"#;
+        fs::write(&store.path, old)?;
+        let baseline = store.execute(Operation::Get)?;
+        assert_eq!(baseline.diff_layout, DiffLayout::Auto);
+        assert!(!baseline.diff_wrap);
+        assert_eq!(fs::read(&store.path)?, old);
+
+        let wrapped = store.execute(update(json!({"diffLayout":"split","diffWrap":true})))?;
+        assert_eq!(
+            wrapped,
+            Preferences {
+                diff_layout: DiffLayout::Split,
+                diff_wrap: true,
+                ..baseline
+            }
+        );
+        let reopened = Store::new(dir.path());
+        assert_eq!(reopened.execute(Operation::Get)?, wrapped);
+        let unified = reopened.execute(update(json!({"diffLayout":"unified"})))?;
+        assert_eq!(
+            unified,
+            Preferences {
+                diff_layout: DiffLayout::Unified,
+                ..wrapped
+            }
+        );
+        let nowrap = reopened.execute(update(json!({"diffWrap":false})))?;
+        assert_eq!(
+            nowrap,
+            Preferences {
+                diff_wrap: false,
+                ..unified
+            }
+        );
+        assert_eq!(
+            reopened.execute(update(json!({"diffLayout":"auto"})))?,
+            baseline
+        );
+        let disk: Value = serde_json::from_slice(&fs::read(&store.path)?)?;
+        assert_eq!(disk, serde_json::from_slice::<Value>(old)?);
+        Ok(())
+    }
+
+    #[test]
     fn separate_stores_merge_concurrent_partial_updates() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let first = Store::new(dir.path());
@@ -519,11 +603,11 @@ mod tests {
         std::thread::scope(|s| -> anyhow::Result<()> {
             let dark = s.spawn(|| {
                 both_ready.wait();
-                first.execute(update(json!({"colorScheme":"dark"})))
+                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split"})))
             });
             let classic = s.spawn(|| {
                 both_ready.wait();
-                second.execute(update(json!({"palette":"classic"})))
+                second.execute(update(json!({"palette":"classic","diffWrap":true})))
             });
             dark.join().unwrap()?;
             classic.join().unwrap()?;
@@ -536,6 +620,8 @@ mod tests {
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Auto,
                 copy_format: CopyFormat::Raw,
+                diff_layout: DiffLayout::Split,
+                diff_wrap: true,
                 session_list_width: None,
             }
         );
