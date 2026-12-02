@@ -237,6 +237,14 @@
               aria-haspopup="dialog"
             >
               <svg class="icon"><use href="#search" /></svg></button
+            ><button
+              id="show-diff"
+              class="back-button"
+              type="button"
+              aria-haspopup="dialog"
+              aria-controls="diff-panel"
+            >
+              Full diff</button
             ><span id="thread-status"></span
             ><button
               id="thread-actions"
@@ -437,6 +445,33 @@
         class="more-button"
         hidden
       ></button>
+    </dialog>
+    <dialog id="diff-panel" aria-labelledby="diff-title">
+      <header class="diff-panel-header">
+        <h2 id="diff-title">Session diff</h2>
+        <span id="diff-count"></span>
+        <button id="diff-close" class="secondary" type="button" autofocus>
+          Close
+        </button>
+      </header>
+      <div id="diff-progress" role="status" hidden></div>
+      <div id="diff-problem" hidden>
+        <span id="diff-error" role="alert"></span>
+        <button type="button" class="secondary" id="diff-retry">Retry</button>
+      </div>
+      <div class="diff-workspace">
+        <nav aria-label="Changed files" class="diff-navigation">
+          <button id="diff-all" type="button" aria-pressed="true">
+            Full diff
+          </button>
+          <ul id="diff-files"></ul>
+        </nav>
+        <section id="diff-details" aria-label="Recorded changes" tabindex="0">
+          <h3 id="diff-missing-file" dir="auto" hidden></h3>
+          <p id="diff-empty" class="empty" hidden></p>
+          <div id="diff-changes"></div>
+        </section>
+      </div>
     </dialog>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form id="dialog-form">
