@@ -164,3 +164,21 @@
 }
 .pill.scheduled::before { display: none; }
 .wake-date { white-space: nowrap; }
+.catalog { container-type: inline-size; }
+@container (max-width: 540px) {
+  .catalog .filters { width: 100%; gap: 0; }
+  .catalog .filters button {
+    flex: 1;
+    gap: 3px;
+    padding-inline: 3px;
+    font-size: 12px;
+    min-height: 32px;
+  }
+  .catalog .filters .icon, .catalog .filters [data-empty="true"] .count { display: none; }
+}
+@container (max-width: 335px) {
+  .catalog .filters .count { display: none; }
+}
+@media (pointer: coarse) {
+  .catalog .filters button { min-height: 44px; }
+}
