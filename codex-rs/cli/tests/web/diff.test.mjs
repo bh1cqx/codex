@@ -1,0 +1,244 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  sessionDiff,
+  resolveDiffFile,
+  isLocalDiffTarget,
+} from "../../src/agents_web/diff.js";
+
+const cwd = "/repo";
+const change = (path, type, diff, move_path = null) => ({
+  path,
+  kind: type === "update" ? { type, move_path } : { type },
+  diff,
+});
+const turn = (id, changes = [], diff = "") => ({
+  id,
+  items: [
+    { id: `item-${id}`, type: "fileChange", status: "completed", changes },
+  ],
+  diff,
+});
+const patch = (path, lines) =>
+  `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${lines}`;
+
+// The native item builder supplies raw add/delete bodies and unified update hunks. TurnDiffTracker has the aggregate.
+test("combines aggregate and persisted changes per file and preserves edits across turns", () => {
+  const aggregate = patch("src/read me.rs", "@@ -1 +1 @@\n-old\n+new\n");
+  const observed = sessionDiff(
+    [
+      turn("t1", [change("/repo/src/read me.rs", "add", "+exists\r\ntwo")]),
+      turn(
+        "t2",
+        [
+          change("src/read me.rs", "update", "@@ -1 +1 @@\n-older\n+new\n"),
+          change("src/other", "delete", "a\r\nb\n\n"),
+        ],
+        aggregate,
+      ),
+      turn("t3", [
+        change("src/read me.rs", "update", "@@ more"),
+        change("src/read me.rs", "update", "@@ again"),
+      ]),
+      turn("t4", [
+        change("empty", "add", ""),
+        change("also-empty", "delete", ""),
+      ]),
+    ],
+    cwd,
+  );
+  assert.deepEqual(
+    observed.files.map((f) => f.path),
+    ["src/read me.rs", "src/other", "empty", "also-empty"],
+  );
+  assert.deepEqual(
+    observed.files[0].patches.map((p) => [p.turnId, p.kind, p.text]),
+    [
+      ["t1", "add", "++exists\r\n+two"],
+      ["t2", "update", aggregate],
+      ["t3", "update", "@@ more"],
+      ["t3", "update", "@@ again"],
+    ],
+  );
+  assert.equal(observed.files[1].patches[0].text, "-a\r\n-b\n-\n");
+  assert.deepEqual(
+    observed.files.slice(2).map((f) => f.patches[0].text),
+    ["", ""],
+  );
+  assert.deepEqual(observed.other, []);
+});
+
+test("parses native moves and Git quoted rename/edit headers, including reused aliases", () => {
+  const raw = String.raw`diff --git "a/old \303\251" "b/new \303\251"
+similarity index 90%
+rename from "old \303\251"
+rename to "new \303\251"
+--- "a/old \303\251"
++++ "b/new \303\251"
+@@ -1 +1 @@
+-old
++new
+`;
+  const { files } = sessionDiff(
+    [
+      turn("before", [change("old é", "add", "hi\n")]),
+      turn(
+        "rename",
+        [
+          change(
+            "/repo/old é",
+            "update",
+            "@@ x\n\nMoved to: /repo/new é",
+            "/repo/new é",
+          ),
+        ],
+        raw,
+      ),
+      turn("later", [change("old é", "add", "unrelated")]),
+    ],
+    cwd,
+  );
+  assert.deepEqual(
+    files.map((f) => f.path),
+    ["new é", "old é"],
+  );
+  assert.deepEqual(files[0].aliases, ["old é", "new é"]);
+  assert.deepEqual(files[0].patches[1], {
+    turnId: "rename",
+    kind: "rename",
+    text: raw,
+  });
+  assert.equal(resolveDiffFile(files, "old%20%C3%A9", cwd), null);
+  assert.equal(resolveDiffFile(files, "old é", cwd, true, "before"), files[0]);
+  assert.equal(resolveDiffFile(files, "old é", cwd, true, "later"), files[1]);
+  const native =
+    "diff --git a/src.txt b/dst.txt\nindex abc..def\n--- a/src.txt\n+++ b/dst.txt\n@@ -1 +1 @@\n-line\n+line2\n";
+  assert.equal(
+    sessionDiff([turn("n", [], native)], cwd).files[0].patches[0].kind,
+    "rename",
+  );
+  const moveOnly = sessionDiff(
+    [turn("m", [change("old", "update", "\n\nMoved to: new", "new")])],
+    cwd,
+  ).files[0];
+  assert.deepEqual(moveOnly.aliases, ["old", "new"]);
+  assert.equal(moveOnly.path, "new");
+});
+
+test("mode-only, binary, /dev/null and Git paths containing a literal b/ are attributable without text", () => {
+  const tricky = "file b/more.txt";
+  const move = `diff --git a/${tricky} b/${tricky}\nold mode 100644\nnew mode 100755\n`;
+  const del =
+    "diff --git a/blob.bin b/blob.bin\ndeleted file mode 100644\nBinary files a/blob.bin and /dev/null differ\n";
+  const add = String.raw`diff --git "a/\316\273.bin" "b/\316\273.bin"
+GIT binary patch
+literal 0
+HcmV?d00001
+`;
+  const empty =
+    "diff --git a/foo b/foo\nnew file mode 100644\nindex 000..abc\n";
+  const both =
+    "diff --git a/run b/run\nold mode 100644\nnew mode 100755\n--- a/run\n+++ b/run\n@@ -1 +1 @@\n-x\n+y\n";
+  const { files, other } = sessionDiff(
+    [turn("one", [], move + del + add + empty + both)],
+    cwd,
+  );
+  assert.deepEqual(
+    files.map((f) => [f.path, f.patches[0].kind]),
+    [
+      [tricky, "mode"],
+      ["blob.bin", "delete"],
+      ["λ.bin", "binary"],
+      ["foo", "add"],
+      ["run", "update"],
+    ],
+  );
+  assert.deepEqual(
+    files.map((f) => f.patches[0].text),
+    [move, del, add, empty, both],
+  );
+  assert.deepEqual(other, []);
+});
+
+test("unidentified hunks remain copyable, acquire only unique positive item evidence", () => {
+  const text = "@@ -1 +1 @@\n--- old header lookalike\n+++ new lookalike\n";
+  const data = sessionDiff(
+    [
+      turn("t1", [], text),
+      turn("t2", [change("a", "update", "single")], text),
+      turn(
+        "t3",
+        [change("a", "update", "both A"), change("b", "update", "both B")],
+        text,
+      ),
+    ],
+    cwd,
+  );
+  assert.deepEqual(data.other, [
+    { turnId: "t1", text },
+    { turnId: "t3", text },
+  ]);
+  assert.deepEqual(
+    data.files[0].patches.map((x) => x.text),
+    [text, "both A"],
+  );
+  const anon = "record with unknown headers\r\n";
+  const headed = "--- a/a\r\n+++ b/a\r\n@@ -1 +1 @@\r\n--- X\r\n+++ Y\r\n";
+  const second = "--- /dev/null\n+++ b/b\n@@ -0,0 +1 @@\n+text";
+  const parsed = sessionDiff([turn("t", [], anon + headed + second)], cwd);
+  assert.deepEqual(parsed.other, [{ turnId: "t", text: anon }]);
+  assert.deepEqual(
+    parsed.files.map((f) => f.patches[0].text),
+    [headed, second],
+  );
+});
+
+test("resolves local exact links and source line anchors without guessing a basename or allowing external hosts", () => {
+  const { files } = sessionDiff(
+    [
+      turn("t", [
+        change("/repo/dir/a b.md", "add", ""),
+        change("/repo/dir/%20.md", "add", ""),
+        change("/repo/dir/a:3", "add", ""),
+        change("/repository/outside", "update", ""),
+      ]),
+    ],
+    cwd,
+  );
+  for (const href of [
+    "dir/a%20b.md",
+    "/repo/dir/./a b.md:12:5",
+    "file:///repo/dir/a%20b.md#L1-L10",
+    "file://localhost/repo/dir/a%20b.md#L12",
+    "./dir/sub/../a b.md#L8C4-L10C9",
+  ])
+    assert.equal(resolveDiffFile(files, href, cwd), files[0], href);
+  assert.equal(resolveDiffFile(files, "dir/%2520.md", cwd), files[1]);
+  assert.equal(resolveDiffFile(files, "dir/a:3", cwd, true), files[2]);
+  assert.equal(
+    resolveDiffFile(files, "../repository/outside:2", cwd),
+    files[3],
+  );
+  assert.equal(resolveDiffFile(files, "a b.md", cwd), null);
+  for (const href of [
+    "https://example.org/repo/dir/a%20b.md",
+    "file://server/repo/dir/a%20b.md",
+    "//repo/dir/a.md",
+    "javascript:alert(1)",
+    "data:,x",
+    "#L12",
+    "/dir/",
+    "file:////server/repo",
+  ]) {
+    assert.equal(isLocalDiffTarget(href), false, href);
+    assert.equal(resolveDiffFile(files, href, cwd), null, href);
+  }
+  const windows = sessionDiff(
+    [turn("t", [change("C:\\Repo\\main.ts", "update", "")])],
+    "C:\\Repo",
+  ).files;
+  assert.equal(
+    resolveDiffFile(windows, "file:///C:/Repo/main.ts#L1", "C:\\Repo"),
+    windows[0],
+  );
+});
