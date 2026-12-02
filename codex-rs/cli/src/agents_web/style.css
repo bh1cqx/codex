@@ -1002,6 +1002,48 @@ pre {
   font-size: 16px;
   line-height: 1.5;
 }
+#attachments {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0 0 3px;
+}
+.attachment-draft {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  padding-inline-start: 4px;
+  background: var(--subtle);
+  border-radius: 5px;
+}
+.attachment-draft img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+}
+.attachment-name {
+  font: 12px var(--mono);
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remove-image {
+  min-width: 28px;
+  min-height: 32px;
+}
+@media (pointer: coarse) {
+  .remove-image {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+.drop-images {
+  outline: 2px dashed var(--focus);
+}
 .composer-tools {
   gap: 8px;
 }
