@@ -63,7 +63,7 @@ function fixture(ids, onRequest) {
         if (method === "web/preferences/get")
           result = {
             colorScheme: "system",
-            palette: "bright",
+            palette: "github",
             activityGroups: "auto",
           };
         if (
