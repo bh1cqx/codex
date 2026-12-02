@@ -341,6 +341,17 @@ test("a read-only view freezes its revision before requesting the transcript", a
   await until(() => !client.state.loadingThread);
   assert.deepEqual(client.state.thread.readState, unread("v1"));
   assert.equal(await client.acknowledgeRead("a", "v2"), null);
+  peer.notify("item/agentMessage/delta", {
+    threadId: "a",
+    turnId: "later",
+    itemId: "later-result",
+    delta: "Unseen reply",
+  });
+  peer.notify("turn/completed", { threadId: "a", turn: turn("later") });
+  assert.deepEqual(
+    client.state.turns.map((t) => t.id),
+    ["result"],
+  );
 });
 
 test("the latest selected thread can attach while a slow previous resume is outstanding", async (t) => {
