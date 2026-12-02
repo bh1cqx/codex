@@ -106,6 +106,7 @@ socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const client = createAgentClient({
   singleThreadId,
   initialSideId: launchSide,
+  onSideDraft: recordSideDraft,
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   connect: () =>
@@ -216,6 +217,36 @@ function timeElement(seconds, cls, text) {
   return time;
 }
 const drafts = new Map();
+const sideDraftKey = "codex-pending-side-drafts";
+const sideDrafts = new Map();
+try {
+  for (const draft of JSON.parse(sessionStorage.getItem(sideDraftKey) || "[]"))
+    if (
+      typeof draft?.mainId === "string" &&
+      typeof draft.sideId === "string" &&
+      typeof draft.id === "string" &&
+      typeof draft.text === "string" &&
+      Array.isArray(draft.images)
+    )
+      sideDrafts.set(draft.id, { ...draft, status: "recover" });
+} catch {
+  // Current-tab drafts still work if browser storage is unavailable.
+}
+function recordSideDraft(change) {
+  if (change.status === "settled") sideDrafts.delete(change.id);
+  else sideDrafts.set(change.id, { ...sideDrafts.get(change.id), ...change });
+  try {
+    if (sideDrafts.size)
+      sessionStorage.setItem(
+        sideDraftKey,
+        JSON.stringify([...sideDrafts.values()]),
+      );
+    else sessionStorage.removeItem(sideDraftKey);
+  } catch {
+    // Large images can exceed the tab's storage quota; keep the full draft in memory.
+  }
+  schedule();
+}
 let filter = "all";
 let selected;
 let renderedThread;
@@ -353,6 +384,7 @@ async function enterSide(mode, value = "", images = []) {
       }
     }
   }
+  return opened;
 }
 function returnMain() {
   const id = state.mainId;
@@ -445,6 +477,105 @@ function renderSideNavigation() {
         if (state.selectedId === chat.id)
           pick.setAttribute("aria-current", "true");
         else pick.removeAttribute("aria-current");
+      },
+    })),
+  );
+}
+async function useRecoveredDraft(draft) {
+  const parent = draft.mainId;
+  if (state.mainId !== parent || !sideDrafts.has(draft.id)) return;
+  let target = state.selectedId;
+  if (
+    !sideSelected() ||
+    !state.thread ||
+    state.thread.canAcceptDirectInput === false
+  ) {
+    if (sideSelected()) await client.openMain();
+    if (state.mainId !== parent || state.thread?.id !== parent) return;
+    target = await enterSide("new");
+  }
+  if (
+    target === parent ||
+    !target ||
+    state.mainId !== parent ||
+    state.thread?.id !== target ||
+    state.thread.canAcceptDirectInput === false ||
+    !sideDrafts.has(draft.id)
+  )
+    return;
+  const text = [readDraft(target), draft.text].filter(Boolean).join("\n\n");
+  const images = [
+    ...imagesFor(target),
+    ...draft.images.map((url, i) => ({
+      id: crypto.randomUUID(),
+      name: `Recovered image ${i + 1}`,
+      url,
+      size: url.length,
+    })),
+  ];
+  if (
+    images.reduce(
+      (total, image) => total + image.size,
+      new TextEncoder().encode(text).length,
+    ) >= MAX_WEB_FRAME_BYTES
+  )
+    throw new Error(
+      "The combined drafts exceed the message size limit. Shorten the current draft and try again.",
+    );
+  writeDraft(target, text);
+  messageBox.value = text;
+  setImages(target, images);
+  recordSideDraft({ id: draft.id, status: "settled" });
+  messageBox.focus({ preventScroll: true });
+}
+function renderSideDrafts() {
+  const drafts = [...sideDrafts.values()].filter(
+    (draft) => draft.status === "recover" && draft.mainId === state.mainId,
+  );
+  const panel = $("side-draft-recovery");
+  panel.hidden = !drafts.length;
+  if (!drafts.length) return;
+  panel.firstElementChild.textContent = `Unconfirmed side ${drafts.length === 1 ? "draft" : "drafts"} (${drafts.length})`;
+  reconcile(
+    $("side-draft-list"),
+    drafts.map((draft) => ({
+      key: draft.id,
+      version: [draft, state.connection, state.creatingSide],
+      build() {
+        const row = el("li");
+        row.dataset.sideId = draft.sideId;
+        if (draft.text) row.append(el("pre", "plain", draft.text));
+        if (draft.images.length)
+          row.append(
+            el(
+              "span",
+              "file-path",
+              `${draft.images.length} attached ${draft.images.length === 1 ? "image" : "images"}`,
+            ),
+          );
+        const actions = el("div", "side-draft-actions");
+        if (draft.text)
+          actions.append(
+            button("Copy text", "secondary", () =>
+              navigator.clipboard
+                .writeText(draft.text)
+                .then(() => rowFeedback("Draft copied"))
+                .catch(showError),
+            ),
+          );
+        const restore = button("Use in side chat", "secondary", (event) =>
+          busy(event.currentTarget, () => useRecoveredDraft(draft)),
+        );
+        restore.disabled =
+          state.connection !== "connected" || state.creatingSide;
+        actions.append(
+          restore,
+          button("Dismiss", "secondary", () =>
+            recordSideDraft({ id: draft.id, status: "settled" }),
+          ),
+        );
+        row.append(actions);
+        return row;
       },
     })),
   );
@@ -4017,6 +4148,7 @@ function render() {
   const changedThread = renderedThread !== id;
   const detail = Boolean(id);
   renderSideNavigation();
+  renderSideDrafts();
   if ($("dialog").open) refreshDialog?.();
   else refreshDialog = null;
   $("workspace").classList.toggle("reading", detail);
