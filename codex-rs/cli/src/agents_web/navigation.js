@@ -234,6 +234,7 @@ export function installRowMenu(
 
 export function installNavigator({
   client,
+  sessionWindow,
   openThread,
   threadTitle,
   pill,
@@ -481,6 +482,7 @@ export function installNavigator({
 
   function show(next) {
     if (
+      (sessionWindow && next === "sessions") ||
       document.querySelector("dialog[open]") ||
       (next !== "sessions" && !client.state.thread) ||
       (next === "recall" && client.state.thread.canAcceptDirectInput === false)
@@ -508,6 +510,7 @@ export function installNavigator({
   byId("switch-session").onclick = () => show("sessions");
   byId("find-prompt").onclick = () => show("prompts");
   archive.onclick = () => {
+    if (sessionWindow) return;
     mode = mode === "archived" ? "sessions" : "archived";
     const archived = mode === "archived";
     archive.setAttribute("aria-pressed", String(archived));
@@ -583,6 +586,7 @@ export function installNavigator({
       event.key.toLowerCase() === "k"
     ) {
       event.preventDefault();
+      if (sessionWindow) return;
       if (dialog.open) dialog.close();
       else show("sessions");
     }
