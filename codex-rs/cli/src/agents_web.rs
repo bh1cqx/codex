@@ -363,10 +363,12 @@ async fn relay(
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"A side conversation operation is already in progress."}}).to_string())).await?;
                         }else{
                             let parent=request.parent();
+                            let selected=tab.thread.as_ref().map(|t|t.id.clone());
+                            let settings=tab.thread.as_ref().filter(|t|t.id==parent.to_string()).map(|t|t.side_settings.clone());
                             let generation=tab.permission_generation;
                             let local=temporary.as_ref().filter(|t|t.parent==parent).map(|t|t.chat());
                             let service=Arc::clone(&state);
-                            side_jobs.spawn(async move{(id,parent,generation,side::run(service,home,request,local).await)});
+                            side_jobs.spawn(async move{(id,selected,generation,side::run(service,home,request,local,settings).await)});
                         }
                     }
                     Ok(Some(BrowserRequest::PermissionModes(id, scope, request))) => {
@@ -446,8 +448,8 @@ async fn relay(
                 browser.send(BrowserMessage::text(reply?)).await?;
             }
             Some(reply)=side_jobs.join_next(), if !side_jobs.is_empty()=>{
-                let (id,parent,generation,result)=reply?;
-                let result = if tab.permission_generation!=generation || !tab.thread.as_ref().is_some_and(|t|t.id==parent.to_string()){
+                let (id,selected,generation,result)=reply?;
+                let result = if tab.permission_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref(){
                     Err(anyhow::anyhow!("The selected session changed before opening the side conversation."))
                 }else{result};
                 let reply=match result {
@@ -467,6 +469,9 @@ async fn relay(
                     Some(Ok(DaemonMessage::Pong(_) | DaemonMessage::Ping(_)))=>(),
                     _=>{
                         let temp=temporary.take().expect("active temporary side");
+                        for id in temp.requests {
+                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"The temporary side conversation disconnected."}}).to_string())).await?;
+                        }
                         let closed=json!({"method":"thread/closed","params":{"threadId":temp.id}}).to_string();
                         if forward_daemon(&closed,&mut tab) {browser.send(BrowserMessage::text(closed)).await?;}
                     }
@@ -862,10 +867,7 @@ fn client_message(
                 rpc_error(Some(&req.id), -32602, "Invalid side conversation request.")
             })?;
             let id = side.parent().to_string();
-            if tab.opening.is_some()
-                || !tab.interactive_attachment
-                || !tab.thread.as_ref().is_some_and(|t| t.id == id)
-            {
+            if !tab.side_owner(&id) {
                 return Err(rpc_error(
                     Some(&req.id),
                     -32602,
@@ -1155,12 +1157,19 @@ struct BrowserTab {
     home: Option<PathBuf>,
     thread: Option<ThreadDirectory>,
     search_token: Option<String>,
+    temporary_owner: Option<(String, String)>,
 }
 
 #[derive(Deserialize)]
 struct ThreadDirectory {
+    #[serde(skip)]
+    side_settings: side::ParentSettings,
     #[serde(rename = "canAcceptDirectInput")]
     direct_input: Option<bool>,
+    #[serde(rename = "attachedToThreadId")]
+    attached_to: Option<String>,
+    #[serde(rename = "threadSource")]
+    source: Option<String>,
     id: String,
     path: Option<PathBuf>,
     model: Option<String>,
@@ -1175,6 +1184,8 @@ struct ThreadViewReply {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadView {
+    #[serde(flatten)]
+    side_settings: side::ParentSettings,
     thread: ThreadDirectory,
     model: Option<String>,
     cwd: Option<PathBuf>,
@@ -1182,6 +1193,23 @@ struct ThreadView {
 }
 
 impl BrowserTab {
+    fn side_owner(&self, id: &str) -> bool {
+        if self.opening.is_some() || !self.interactive_attachment {
+            return false;
+        }
+        let Some(thread) = &self.thread else {
+            return false;
+        };
+        if let Some((child, parent)) = &self.temporary_owner
+            && &thread.id == child
+        {
+            return id == parent;
+        }
+        if let Some(parent) = &thread.attached_to {
+            return thread.source.as_deref() == Some(side::SOURCE) && parent == id;
+        }
+        thread.id == id
+    }
     fn permission_thread(&self, id: &str) -> Option<&ThreadDirectory> {
         self.thread.as_ref().filter(|t| {
             self.interactive_attachment
@@ -1324,6 +1352,7 @@ impl BrowserTab {
                 self.resume_selection = None;
                 self.read_state = result.read_state;
                 let mut thread = result.thread;
+                thread.side_settings = result.side_settings;
                 if result.model.is_some() {
                     thread.model = result.model;
                 }
@@ -1360,6 +1389,7 @@ impl BrowserTab {
             && note.params["threadId"].as_str() == Some(thread.id.as_str())
         {
             let settings = &note.params["threadSettings"];
+            thread.side_settings.update(settings);
             if let Some(cwd) = settings["cwd"].as_str() {
                 if thread.cwd != Path::new(cwd) {
                     self.permission_generation += 1;
