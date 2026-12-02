@@ -93,6 +93,15 @@ function fixture(ids, onRequest) {
 const session = (page, id) =>
   page.locator(`.session-row[data-thread-id="${id}"]`);
 const entryFor = (row) => row.locator("xpath=ancestor::li[1]");
+async function verifyPinSpacing(row, buttonSize) {
+  const { size, gap } = await entryFor(row).evaluate((entry) => {
+    const pin = entry.querySelector(".row-pin").getBoundingClientRect();
+    const title = entry.querySelector(".row-title").getBoundingClientRect();
+    return { size: pin.width, gap: title.left - pin.right };
+  });
+  assert.equal(size, buttonSize);
+  assert.equal(gap, 8);
+}
 const item = (page, name) => page.getByRole("menuitem", { name, exact: true });
 const action = (row, name) =>
   entryFor(row)
@@ -144,6 +153,7 @@ async function desktop(page, ids, observer) {
     (id) => document.querySelector(".session-row")?.dataset.threadId === id,
     target,
   );
+  await verifyPinSpacing(row, 32);
   const entry = entryFor(row);
   await entry
     .locator('.row-pin[aria-pressed="true"] use[href="#pin"]')
@@ -568,6 +578,7 @@ async function verify(
     if (setup) await setup(page);
     await page.goto(url);
     await session(page, ids[2]).waitFor();
+    await verifyPinSpacing(session(page, ids[2]), phone ? 44 : 32);
     if (!phone) {
       observer = await context.newPage();
       if (setup) await setup(observer);
