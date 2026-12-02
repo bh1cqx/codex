@@ -71,6 +71,8 @@ Run `ccx agents --web` and open the private URL printed in the terminal. From a 
 
 Select a session to see its history, follow the live reply, or send a message. A TUI attached to the same daemon and thread sees the same submitted conversation. New sessions start in the directory where you launched the web server unless you choose another. Pin a row to keep it at the top across all groupings. Press Ctrl+K or ⌘K to switch sessions. In the composer, type `/` for commands or `$` for skills. While a turn is running, **Steer** sends input to that turn and **Queue** saves a follow-up in the daemon.
 
+Open **Preferences** in the top bar to choose a color scheme and palette. The default follows your device’s light or dark mode and uses the brighter palette. Choose **Classic** for the previous colors. The web server saves your choices in `$CODEX_HOME/agents-web-preferences.json` (normally `~/.codex/agents-web-preferences.json`) and applies them to every connected browser.
+
 Right-click a session row, press Shift+F10 on a focused row, or use its **•••** button for quick actions. On touchscreens, a short swipe reveals buttons. Swipe right to copy the session ID, or farther to pin or unpin. Swipe left to rename, or farther to open the archive confirmation. The row shows what releasing will do. Drag back toward the starting point to cancel.
 
 On desktop, **Open in tmux** lists the existing tmux sessions on the host running the web server. Choose a destination to focus the window and pane showing that Codex thread. If the thread is not open there, `ccx` resumes it in a new window in the chosen tmux session, using the same daemon as the browser.
