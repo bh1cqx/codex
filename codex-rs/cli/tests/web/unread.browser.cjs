@@ -385,6 +385,58 @@ async function delayedSuccess(browser) {
   }
 }
 
+async function replyBehindExpandedDiff(browser) {
+  const p = await browser.newPage({ viewport: { width: 1280, height: 660 } });
+  try {
+    const data = source();
+    const first = data.turns[threadId][0];
+    first.diff = Array.from({ length: 100 }, (_, i) => `+added line ${i}`).join(
+      "\n",
+    );
+    await fixture([threadId, otherId], data.handle)(p);
+    await p.goto(origin + "/#token=test");
+    await row(p).locator(".unread-dot").waitFor();
+    await windowState(p, false, false);
+    await row(p).click();
+    await visibleResult(p, "First final result");
+    const tool = p
+      .locator("#messages details")
+      .filter({ hasText: "Turn diff" });
+    await tool.locator("summary").click();
+    await tool.locator("pre").waitFor();
+    await p
+      .locator("#history")
+      .evaluate((node) => node.scrollTo(0, node.scrollHeight));
+    await settled(p);
+    assert(
+      await p
+        .locator('[data-item-id="first-result"]')
+        .evaluate(
+          (el) =>
+            el.getBoundingClientRect().bottom <=
+            document.getElementById("history").getBoundingClientRect().top,
+        ),
+    );
+    await windowState(p, true, false);
+    await settled(p);
+    assert.equal(
+      data.requests.length,
+      0,
+      "Seeing only the diff must preserve the unread final reply",
+    );
+    await p
+      .locator('[data-item-id="first-result"]')
+      .evaluate((node) => node.scrollIntoView({ block: "end" }));
+    await row(p).locator(".unread-dot").waitFor({ state: "detached" });
+    assert.deepEqual(
+      data.requests.map((q) => q.expectedRevision),
+      ["v1"],
+    );
+  } finally {
+    await p.close();
+  }
+}
+
 (async () => {
   const b = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
@@ -393,6 +445,7 @@ async function delayedSuccess(browser) {
     for (const mobile of [false, true]) await view(b, mobile);
     await staleSnapshot(b);
     await delayedSuccess(b);
+    await replyBehindExpandedDiff(b);
   } finally {
     await b.close();
   }
