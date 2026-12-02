@@ -819,3 +819,26 @@ test("starts native inline reviews and applies the daemon’s Plan and Default p
   });
   await assert.rejects(client.startReview(target), /active turn/);
 });
+
+test("file completion names only the selected thread and preserves daemon ranking", async (t) => {
+  const files = [
+    { path: "src/notes for users.md", match_type: "file" },
+    { path: "notes", match_type: "directory" },
+  ];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row("one"), initialTurnsPage: page() });
+    else if (q.method === "thread/queue/list") p.respond(q, page());
+    else if (q.method === "web/threadFileSearch") p.respond(q, { files });
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  assert.deepEqual(await client.searchFiles("notes"), files);
+  assert.deepEqual(peer.messages.at(-1).params, {
+    threadId: "one",
+    query: "notes",
+  });
+  await client.openThread(null);
+  await assert.rejects(client.searchFiles("notes"), /connect/);
+});

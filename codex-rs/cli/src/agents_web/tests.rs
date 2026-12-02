@@ -124,7 +124,7 @@ async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()>
 
 #[test]
 fn browser_actions_preserve_the_threads_permissions() {
-    let mut pending = HashMap::new();
+    let mut tab = BrowserTab::default();
     for (method, params) in [
         ("thread/delete", json!({"threadId":"sample"})),
         (
@@ -134,13 +134,13 @@ fn browser_actions_preserve_the_threads_permissions() {
         ("thread/resume", json!({"threadId":"sample","config":{}})),
     ] {
         let req = json!({"id":1,"method":method,"params":params}).to_string();
-        assert!(client_message(&req, &mut pending, "/workspace").is_err());
+        assert!(client_message(&req, &mut tab, "/workspace").is_err());
     }
     let prompt = r#"{"id":3,"method":"turn/steer","params":{"threadId":"t","expectedTurnId":"a","input":[{"type":"text","text":"hi"}]}}"#;
     let preview = r#"{"id":4,"method":"thread/items/list","params":{"threadId":"t","turnId":"a","limit":16,"sortDirection":"desc","deferOutput":{"commandExecution":true,"mcpToolCall":true}}}"#;
     for request in [prompt, preview] {
         assert!(matches!(
-            client_message(request, &mut pending, "/workspace"),
+            client_message(request, &mut tab, "/workspace"),
             Ok(Some(_))
         ));
     }
@@ -148,38 +148,38 @@ fn browser_actions_preserve_the_threads_permissions() {
 
 #[test]
 fn only_outstanding_browser_approval_requests_can_be_answered() {
-    let mut pending = HashMap::new();
+    let mut tab = BrowserTab::default();
     let approval =
         r#"{"id":77,"method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}"#;
     let answer = r#"{"id":77,"result":{"decision":"accept"}}"#;
     assert!(matches!(
-        client_message(answer, &mut pending, "/workspace"),
+        client_message(answer, &mut tab, "/workspace"),
         Ok(None)
     ));
     assert!(!forward_daemon(
         r#"{"id":77,"method":"account/chatgptAuthTokens/refresh"}"#,
-        &mut pending
+        &mut tab
     ));
     assert!(matches!(
-        client_message(answer, &mut pending, "/workspace"),
+        client_message(answer, &mut tab, "/workspace"),
         Ok(None)
     ));
-    assert!(forward_daemon(approval, &mut pending));
+    assert!(forward_daemon(approval, &mut tab));
     assert!(matches!(
-        client_message(answer, &mut pending, "/workspace"),
+        client_message(answer, &mut tab, "/workspace"),
         Ok(Some(_))
     ));
     assert!(matches!(
-        client_message(answer, &mut pending, "/workspace"),
+        client_message(answer, &mut tab, "/workspace"),
         Ok(None)
     ));
-    assert!(forward_daemon(approval, &mut pending));
+    assert!(forward_daemon(approval, &mut tab));
     assert!(forward_daemon(
         r#"{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":77}}"#,
-        &mut pending
+        &mut tab
     ));
     assert!(matches!(
-        client_message(answer, &mut pending, "/workspace"),
+        client_message(answer, &mut tab, "/workspace"),
         Ok(None)
     ));
 }
@@ -192,8 +192,8 @@ fn new_threads_start_in_the_cli_working_directory() -> anyhow::Result<()> {
         (json!({"cwd":"/selected"}), "/selected"),
     ] {
         let payload = json!({"id":11,"method":"thread/start","params":params}).to_string();
-        let mut pending = HashMap::new();
-        let BrowserRequest::Forward(text) = client_message(&payload, &mut pending, "/workspace")
+        let mut tab = BrowserTab::default();
+        let BrowserRequest::Forward(text) = client_message(&payload, &mut tab, "/workspace")
             .map_err(anyhow::Error::msg)?
             .context("request dropped")?
         else {
@@ -236,52 +236,49 @@ async fn serves_the_same_pinned_section_as_the_tui_and_limits_section_edits() ->
 
 #[test]
 fn human_command_requires_one_listed_one_time_decision() {
-    let mut pending = HashMap::new();
+    let mut tab = BrowserTab::default();
     let request = |command: &str, choices: Value| {
         json!({"id":91,"method":"item/commandExecution/requestApproval","params":{"kind":"humanCommand","command":command,"availableDecisions":choices}}).to_string()
     };
     let answer = |decision: Value| json!({"id":91,"result":{"decision":decision}}).to_string();
     let choices = json!(["accept", "decline", "cancel"]);
     for decision in ["accept", "decline", "cancel"] {
-        assert!(forward_daemon(
-            &request("pwd", choices.clone()),
-            &mut pending
-        ));
+        assert!(forward_daemon(&request("pwd", choices.clone()), &mut tab));
         for invalid in [
             json!("acceptForSession"),
             json!({"acceptWithExecpolicyAmendment":{"execpolicyAmendment":["pwd"]}}),
             json!({"applyNetworkPolicyAmendment":{}}),
         ] {
             assert!(matches!(
-                client_message(&answer(invalid), &mut pending, "/workspace"),
+                client_message(&answer(invalid), &mut tab, "/workspace"),
                 Ok(None)
             ));
         }
         assert!(matches!(
             client_message(
                 r#"{"id":91,"result":{"decision":"accept","grant":true}}"#,
-                &mut pending,
+                &mut tab,
                 "/workspace"
             ),
             Ok(None)
         ));
         assert!(matches!(
-            client_message(&answer(json!(decision)), &mut pending, "/workspace"),
+            client_message(&answer(json!(decision)), &mut tab, "/workspace"),
             Ok(Some(_))
         ));
         assert!(matches!(
-            client_message(&answer(json!(decision)), &mut pending, "/workspace"),
+            client_message(&answer(json!(decision)), &mut tab, "/workspace"),
             Ok(None)
         ));
     }
     for (command, offers) in [("", choices), ("pwd", json!(["decline"]))] {
-        assert!(forward_daemon(&request(command, offers), &mut pending));
+        assert!(forward_daemon(&request(command, offers), &mut tab));
         assert!(matches!(
-            client_message(&answer(json!("accept")), &mut pending, "/workspace"),
+            client_message(&answer(json!("accept")), &mut tab, "/workspace"),
             Ok(None)
         ));
         assert!(matches!(
-            client_message(&answer(json!("decline")), &mut pending, "/workspace"),
+            client_message(&answer(json!("decline")), &mut tab, "/workspace"),
             Ok(Some(_))
         ));
     }
@@ -329,5 +326,70 @@ fn web_plan_mode_preserves_native_developer_instructions() -> anyhow::Result<()>
     assert!(allow_client_request(&serde_json::from_value(req.clone())?));
     req["params"]["collaborationMode"]["settings"]["developer_instructions"] = json!("custom");
     assert!(!allow_client_request(&serde_json::from_value(req)?));
+    Ok(())
+}
+
+#[test]
+fn file_mentions_search_only_the_daemon_confirmed_directory() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let temp = tempfile::tempdir()?;
+    let repo = temp.path().join("repo");
+    let sub = repo.join("sub");
+    let send =
+        |tab: &mut BrowserTab, id: i64, method: &str, params: Value| -> anyhow::Result<Value> {
+            let text = json!({"id":id,"method":method,"params":params}).to_string();
+            let Some(BrowserRequest::Forward(message)) =
+                client_message(&text, tab, "/work").map_err(anyhow::Error::msg)?
+            else {
+                bail!("request was not forwarded");
+            };
+            Ok(serde_json::from_str(&message)?)
+        };
+    let mention = json!({"threadId":"one","query":"notes"});
+    send(&mut tab, 1, "thread/resume", json!({"threadId":"one"}))?;
+    assert!(forward_daemon(
+        r#"{"id":9,"result":{"thread":{"id":"one","cwd":"/other"}}}"#,
+        &mut tab
+    ));
+    assert!(send(&mut tab, 2, "web/threadFileSearch", mention.clone()).is_err());
+    assert!(forward_daemon(
+        &json!({"id":1,"result":{"thread":{"id":"one","cwd":repo}}}).to_string(),
+        &mut tab
+    ));
+    let result = send(&mut tab, 2, "web/threadFileSearch", mention.clone())?;
+    assert_eq!(result["method"], "fuzzyFileSearch");
+    assert_eq!(result["params"]["roots"], json!([repo]));
+    assert_eq!(result["params"]["query"], "notes");
+    let again = send(&mut tab, 3, "web/threadFileSearch", mention.clone())?;
+    assert!(result["params"]["cancellationToken"].is_string());
+    assert_eq!(
+        result["params"]["cancellationToken"],
+        again["params"]["cancellationToken"]
+    );
+    for (method, params) in [
+        ("fuzzyFileSearch", json!({"roots":["/"],"query":"notes"})),
+        (
+            "web/threadFileSearch",
+            json!({"threadId":"one","query":"notes","roots":["/"]}),
+        ),
+        (
+            "web/threadFileSearch",
+            json!({"threadId":"one","query":"a".repeat(257)}),
+        ),
+        (
+            "web/threadFileSearch",
+            json!({"threadId":"two","query":"notes"}),
+        ),
+    ] {
+        assert!(send(&mut tab, 4, method, params).is_err());
+    }
+    assert!(forward_daemon(
+        &json!({"method":"thread/settings/updated","params":{"threadId":"one","threadSettings":{"cwd":sub}}}).to_string(),
+        &mut tab
+    ));
+    let current = send(&mut tab, 4, "web/threadFileSearch", mention.clone())?;
+    assert_eq!(current["params"]["roots"], json!([sub]));
+    send(&mut tab, 5, "thread/unsubscribe", json!({"threadId":"one"}))?;
+    assert!(send(&mut tab, 6, "web/threadFileSearch", mention).is_err());
     Ok(())
 }

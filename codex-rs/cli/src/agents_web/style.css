@@ -1360,6 +1360,17 @@ dialog h2 {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+dialog:has(.session-diff) {
+  width: min(860px, calc(100% - 24px));
+}
+.session-diff .diff {
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  white-space: pre;
+  background: var(--subtle);
+  color: var(--ink);
+}
 #dialog-body label {
   display: grid;
   gap: 5px;
