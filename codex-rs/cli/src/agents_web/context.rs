@@ -10,6 +10,7 @@ use codex_rollout::open_rollout_seekable_reader;
 use codex_rollout::plain_rollout_path;
 use codex_rollout::thread_id_from_rollout_path;
 use std::path::Path;
+use std::path::PathBuf;
 
 const RECORD_BYTES: usize = 128 * 1024;
 
@@ -21,25 +22,7 @@ pub(super) fn saved_usage(
     expected_model: Option<&str>,
     is_cancelled: impl Fn() -> bool,
 ) -> Option<ThreadTokenUsage> {
-    if thread_id_from_rollout_path(path) != Some(id) || !path.is_absolute() {
-        return None;
-    }
-    let plain = plain_rollout_path(path);
-    let stored = std::fs::canonicalize(&plain)
-        .or_else(|_| std::fs::canonicalize(plain.with_extension("jsonl.zst")))
-        .ok()?;
-    if thread_id_from_rollout_path(&stored) != Some(id)
-        || ![SESSIONS_SUBDIR, ARCHIVED_SESSIONS_SUBDIR]
-            .iter()
-            .any(|root| {
-                home.join(root)
-                    .canonicalize()
-                    .is_ok_and(|root| stored.starts_with(root))
-            })
-        || !stored.metadata().ok()?.is_file()
-    {
-        return None;
-    }
+    let stored = owned_rollout(home, path, id)?;
     let reader = open_rollout_seekable_reader(&stored, is_cancelled).ok()?;
     let mut scanner = ReverseJsonlScanner::new(reader)
         .ok()?
@@ -77,4 +60,24 @@ pub(super) fn saved_usage(
         }
     }
     usage
+}
+
+pub(super) fn owned_rollout(home: &Path, path: &Path, id: ThreadId) -> Option<PathBuf> {
+    if thread_id_from_rollout_path(path) != Some(id) || !path.is_absolute() {
+        return None;
+    }
+    let plain = plain_rollout_path(path);
+    let stored = std::fs::canonicalize(&plain)
+        .or_else(|_| std::fs::canonicalize(plain.with_extension("jsonl.zst")))
+        .ok()?;
+    (thread_id_from_rollout_path(&stored) == Some(id)
+        && [SESSIONS_SUBDIR, ARCHIVED_SESSIONS_SUBDIR]
+            .iter()
+            .any(|root| {
+                home.join(root)
+                    .canonicalize()
+                    .is_ok_and(|root| stored.starts_with(root))
+            })
+        && stored.metadata().ok()?.is_file())
+    .then_some(stored)
 }

@@ -2616,6 +2616,7 @@ dependencies = [
  "codex-cloud-config",
  "codex-cloud-tasks",
  "codex-config",
+ "codex-context-fragments",
  "codex-core",
  "codex-core-plugins",
  "codex-exec",
