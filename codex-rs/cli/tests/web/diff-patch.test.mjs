@@ -100,6 +100,8 @@ test("unsupported, malformed and oversized records retain source without fabrica
     ["+++ unknown update\n-foo\n", "update"],
     ["@@ -1,3 +2 @@\n-old\n+new\n", "update"],
     ["@@ -1 +1 @@\n-old\n+new\n-extra\n", "update"],
+    ["@@ -1 +1 @@\n-old\n+new\n--- extra\n+++ surplus\n", "update"],
+    ["@@ -10 +12 @@\n-one\n+two\n@@ -9 +13 @@\n-one\n+two\n", "update"],
     ["@@ -0 +0 @@\n-old\n+new", "update"],
     ["@@ -9007199254740991 +2 @@\n-x\n+y", "update"],
     ["@@@ -1,1 -2,2 +3,3 @@@\n-a\n+b", "update"],
