@@ -98,6 +98,7 @@
   --markdown-strong: light-dark(#99286e, #ffb3d8);
 }
 :root[data-palette="github-contrast"] {
+  --catalog-selected-muted: light-dark(#393f46, #d1d7e0);
   --transcript-bg: light-dark(#ffffff, #010409);
   --tool-bg: light-dark(#dce0e3, #22282e);
   --output-bg: light-dark(#ffffff, #090d12);
@@ -129,6 +130,7 @@
 }
 /* Catppuccin Latte / Mocha. Latte accents are darkened for readable small text. */
 :root[data-palette="catppuccin"] {
+  --catalog-selected-muted: light-dark(#4c4f69, #bac2de);
   --transcript-bg: light-dark(#f9f8fa, #181825);
   --tool-bg: light-dark(#d8dbe0, #313244);
   --output-bg: light-dark(#f4f4f7, #171722);
@@ -157,6 +159,100 @@
   --code: light-dark(#e6e9ef, #181825);
   --agent: var(--terminal);
   --markdown-strong: light-dark(#922657, #f5c2e7);
+}
+/* Nord's Snow Storm and Polar Night surfaces, with Frost and Aurora accents. */
+:root[data-palette="nord"] {
+  --transcript-bg: light-dark(#f4f6f9, #2a303b);
+  --tool-bg: light-dark(#d6dce7, #414757);
+  --output-bg: light-dark(#f1f3f7, #272d38);
+  --catalog-selected: light-dark(#bccee0, #425775);
+  --catalog-hover: light-dark(#dce4ed, #3b4555);
+  --user-bg: light-dark(#d7e4ee, #414e65);
+  --agent-bg: light-dark(#e6ecef, #37454c);
+  --canvas: light-dark(#eceff4, #2e3440);
+  --surface: light-dark(#f7f8fa, #353c49);
+  --subtle: light-dark(#e5e9f0, #3b4252);
+  --ink: light-dark(#2e3440, #eceff4);
+  --muted: light-dark(#434c5e, #d8dee9);
+  --line: light-dark(#b4bece, #4c566a);
+  --bar: light-dark(#d8dee9, #252a34);
+  --accent: light-dark(#304e75, #b5d3f6);
+  --selected: light-dark(#dde7f0, #344357);
+  --input: light-dark(#684761, #e3bcdc);
+  --input-bg: light-dark(#ede3ea, #493c49);
+  --success: light-dark(#3e5935, #c0d8a5);
+  --success-bg: light-dark(#e1eadc, #3a453d);
+  --attention: light-dark(#735622, #ebcb8b);
+  --attention-bg: light-dark(#f3ecd8, #4b4337);
+  --error: light-dark(#893e49, #f0a4ad);
+  --error-bg: light-dark(#f2dfe1, #483840);
+  --terminal: light-dark(#365d60, #a8d9d7);
+  --code: light-dark(#e5e9f0, #292f39);
+  --agent: var(--terminal);
+  --markdown-strong: light-dark(#8b3a59, #f1b0c4);
+}
+/* Solarized's paired base tones and warm, cool and magenta accents. */
+:root[data-palette="solarized"] {
+  --transcript-bg: light-dark(#fffaf0, #002832);
+  --tool-bg: light-dark(#e2dfcf, #254951);
+  --output-bg: light-dark(#f9f3e3, #052c35);
+  --catalog-selected: light-dark(#c4d9de, #1e5366);
+  --catalog-hover: light-dark(#e6e7da, #123f4a);
+  --user-bg: light-dark(#d7e6e6, #1c485a);
+  --agent-bg: light-dark(#edeedd, #103d44);
+  --canvas: light-dark(#fdf6e3, #002b36);
+  --surface: light-dark(#fffbef, #073642);
+  --subtle: light-dark(#eee8d5, #123b45);
+  --ink: light-dark(#073642, #eee8d5);
+  --muted: light-dark(#405961, #bad0cb);
+  --line: light-dark(#bdc3b6, #43616a);
+  --bar: light-dark(#eee8d5, #00232d);
+  --accent: light-dark(#145b8c, #85c8f0);
+  --selected: light-dark(#dce9e7, #0d4254);
+  --input: light-dark(#554d8a, #c2b5ef);
+  --input-bg: light-dark(#ebe5ef, #363749);
+  --success: light-dark(#496323, #bccf75);
+  --success-bg: light-dark(#e4ebcd, #334733);
+  --attention: light-dark(#765300, #e9c774);
+  --attention-bg: light-dark(#f6e9c7, #4b4230);
+  --error: light-dark(#9f3030, #f5a293);
+  --error-bg: light-dark(#f4dfd3, #46373a);
+  --terminal: light-dark(#17615b, #96d5bf);
+  --code: light-dark(#eee8d5, #052c35);
+  --agent: var(--terminal);
+  --markdown-strong: light-dark(#9e2a63, #f1a7c2);
+}
+/* Tokyo Night Day and Night use the published blue-violet canvas pair. */
+:root[data-palette="tokyo-night"] {
+  --transcript-bg: light-dark(#edf0f5, #171822);
+  --tool-bg: light-dark(#d2d5df, #323445);
+  --output-bg: light-dark(#e9ecf4, #131520);
+  --catalog-selected: light-dark(#b4c3e8, #344569);
+  --catalog-selected-muted: light-dark(#3b4667, #afbade);
+  --catalog-hover: light-dark(#d8ddec, #2b3041);
+  --user-bg: light-dark(#d1dcf0, #303a53);
+  --agent-bg: light-dark(#e0e7ed, #252f3a);
+  --canvas: light-dark(#e1e2e7, #1a1b26);
+  --surface: light-dark(#f2f2f6, #222433);
+  --subtle: light-dark(#dce0ea, #292e42);
+  --ink: light-dark(#343b58, #c0caf5);
+  --muted: light-dark(#485477, #afbade);
+  --line: light-dark(#acb1c2, #444b68);
+  --bar: light-dark(#d0d5e3, #16161e);
+  --accent: light-dark(#284b96, #95b9ff);
+  --selected: light-dark(#d4def3, #283457);
+  --input: light-dark(#61368c, #bb9af7);
+  --input-bg: light-dark(#e6dfed, #39304c);
+  --success: light-dark(#39562b, #b1dc83);
+  --success-bg: light-dark(#dde7d9, #303a30);
+  --attention: light-dark(#784900, #e0af68);
+  --attention-bg: light-dark(#f2e5d3, #41382c);
+  --error: light-dark(#9c3445, #ff9ba8);
+  --error-bg: light-dark(#f1dce0, #432f3c);
+  --terminal: light-dark(#225f65, #7fdbca);
+  --code: light-dark(#dce0ea, #16161e);
+  --agent: var(--terminal);
+  --markdown-strong: light-dark(#97245a, #f7a1be);
 }
 /* The terminal-style palette keeps the background neutral and the reply gutter teal. */
 :root[data-palette="codex"] {
@@ -704,6 +800,9 @@ kbd {
 .session-row[aria-current="true"] {
   background: var(--catalog-selected);
   box-shadow: inset 3px 0 var(--accent);
+}
+.session-row[aria-current="true"] :is(.row-project, .row-time, .snippet-line) {
+  color: var(--catalog-selected-muted, var(--muted));
 }
 .identity,
 .row-title,
