@@ -404,6 +404,45 @@ test("keeps the latest live plan and combined diff on their turn", async (t) => 
   });
 });
 
+test("tracks the latest activity without reordering parallel tools", async (t) => {
+  const tools = ["first", "second"].map((id) => ({
+    id,
+    type: "commandExecution",
+    command: id,
+  }));
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return;
+    p.respond(q, {
+      thread: row("one"),
+      initialTurnsPage: page([turn("t", tools, "inProgress")]),
+    });
+    return true;
+  });
+  await client.openThread("one");
+  const event = { threadId: "one", turnId: "t" };
+  peer.notify("item/started", { ...event, item: tools[1] });
+  peer.notify("turn/diff/updated", { ...event, diff: "@@ patch" });
+  peer.notify("item/commandExecution/outputDelta", {
+    ...event,
+    itemId: "first",
+    delta: "Ready",
+  });
+  function checkOrder() {
+    const { items, diffActivityOrder } = client.state.turns[0];
+    assert.deepEqual(
+      items.map((item) => item.id),
+      ["first", "second"],
+    );
+    assert.ok(
+      items[0].activityOrder > diffActivityOrder &&
+        diffActivityOrder > items[1].activityOrder,
+    );
+  }
+  checkOrder();
+  peer.notify("turn/completed", { threadId: "one", turn: turn("t", tools) });
+  checkOrder();
+});
+
 test("stops a cycle in earlier history and resumes from the same page on retry", async (t) => {
   let retry = false;
   const { client } = await fixture(t, (peer, q) => {

@@ -97,7 +97,11 @@ function replaceById(items, item) {
 // A turn notification can omit its items even after the server has streamed them.
 function mergeTurn(old, next) {
   const items = new Map((old?.items ?? []).map((item) => [item.id, item]));
-  for (const item of next.items ?? []) items.set(item.id, item);
+  for (const item of next.items ?? []) {
+    const activityOrder =
+      item.activityOrder ?? items.get(item.id)?.activityOrder;
+    items.set(item.id, activityOrder ? { ...item, activityOrder } : item);
+  }
   return { ...old, ...next, items: [...items.values()] };
 }
 
@@ -166,6 +170,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   let socket, poll, retry;
   let running = false;
   let serial = 0;
+  let activityOrder = 0;
   const pending = new Map();
   let visible = THREAD_PAGE;
   let listing;
@@ -1037,7 +1042,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       const change =
         method === "turn/plan/updated"
           ? { plan: { steps: p.plan, explanation: p.explanation } }
-          : { diff: p.diff };
+          : { diff: p.diff, diffActivityOrder: ++activityOrder };
       state.turns = replaceById(state.turns, { ...turn, ...change });
     } else if (
       method.startsWith("item/") &&
@@ -1055,6 +1060,8 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         turn.items.find((old) => old.id === (p.itemId ?? p.item?.id)),
       );
       if (!item) return;
+      // Parallel tools can finish or stream output after a later row has appeared.
+      item.activityOrder = ++activityOrder;
       state.turns = replaceById(state.turns, {
         ...turn,
         items: replaceById(turn.items, item),
