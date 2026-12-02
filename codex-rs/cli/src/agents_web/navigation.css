@@ -112,16 +112,20 @@
 .session-entry {
   position: relative;
 }
+.session-index {
+  --row-pin-size: 32px;
+}
+.column-labels,
 #session-list .session-entry .session-row {
-  padding-inline-start: 33px;
+  padding-inline-start: calc(var(--row-pin-size) + 8px);
 }
 .row-pin {
   position: absolute;
   inset-inline-start: 0;
   top: 50%;
   transform: translateY(-50%);
-  width: 32px;
-  height: 32px;
+  width: var(--row-pin-size);
+  height: var(--row-pin-size);
   padding: 0;
   display: grid;
   place-items: center;
@@ -138,12 +142,8 @@
   background: var(--selected);
 }
 @media (pointer: coarse) {
-  #session-list .session-entry .session-row {
-    padding-inline-start: 44px;
-  }
-  .row-pin {
-    width: 44px;
-    height: 44px;
+  .session-index {
+    --row-pin-size: 44px;
   }
 }
 .queued {
