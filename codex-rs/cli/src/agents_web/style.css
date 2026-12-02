@@ -1104,9 +1104,6 @@ pre {
   white-space: nowrap;
   color: var(--muted);
 }
-.activity-group[open] > .activity-summary .activity-latest {
-  display: none;
-}
 .activity-summary:focus-visible {
   outline-offset: -2px;
 }
