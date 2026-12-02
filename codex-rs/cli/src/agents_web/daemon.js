@@ -8,6 +8,53 @@ const QUESTIONS = new Set([
   "item/tool/requestUserInput",
 ]);
 
+const MENTION = /\[\$([\w:-]+)\]\(([^)\n]+)\)|\$([\w:-]+)/g;
+// The native mention parser treats common shell variables as ordinary text.
+const ENV_NAMES = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "SHELL",
+  "PWD",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "TERM",
+  "XDG_CONFIG_HOME",
+]);
+
+export function skillInputs(text, catalog) {
+  const inputs = new Map();
+  for (const [, linked, path, plain] of text.matchAll(MENTION)) {
+    const name = linked || plain;
+    if (ENV_NAMES.has(name.toUpperCase())) continue;
+    const skill = catalog.find(
+      (s) =>
+        s.enabled &&
+        s.name === name &&
+        (!linked || s.path === path.replace(/^skill:\/\//, "")),
+    );
+    if (skill)
+      inputs.set(skill.path, {
+        type: "skill",
+        name: skill.name,
+        path: skill.path,
+      });
+  }
+  return [...inputs.values()];
+}
+
+function sessionMetadata(result) {
+  return {
+    ...result.thread,
+    model: result.model ?? result.thread.model,
+    reasoningEffort: result.reasoningEffort ?? result.thread.reasoningEffort,
+    approvalPolicy: result.approvalPolicy,
+    sandbox: result.sandbox,
+  };
+}
+
 function recency(thread) {
   return thread.recencyAt ?? thread.updatedAt;
 }
@@ -100,6 +147,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     error: null,
   };
   const changed = () => onChange(state);
+  const skillCatalogs = new Map();
   let socket, poll, retry;
   let running = false;
   let serial = 0;
@@ -466,6 +514,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       turns: [],
       hasOlderTurns: false,
       activeTurnId: null,
+      tokenUsage: null,
       requests: [],
     });
   }
@@ -510,7 +559,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
                 throw new Error(
                   "The daemon did not return a live session snapshot.",
                 );
-              show(result.thread, result.initialTurnsPage);
+              show(sessionMetadata(result), result.initialTurnsPage);
             },
           );
         } catch (error) {
@@ -566,7 +615,8 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         await request(
           "thread/start",
           cwd?.trim() ? { cwd: cwd.trim() } : {},
-          ({ thread }) => {
+          (result) => {
+            const thread = sessionMetadata(result);
             id = thread.id;
             if (selection !== generation || peer !== socket) return;
             adopted = true;
@@ -665,6 +715,31 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
 
   function notify(method, p) {
     const id = p.threadId;
+    if (method === "skills/changed") {
+      skillCatalogs.clear();
+      state.skillsRevision = (state.skillsRevision ?? 0) + 1;
+      changed();
+      return;
+    }
+    if (method === "thread/settings/updated" && state.thread?.id === id) {
+      const settings = p.threadSettings;
+      state.thread = {
+        ...state.thread,
+        cwd: settings.cwd,
+        model: settings.model,
+        modelProvider: settings.modelProvider,
+        reasoningEffort: settings.effort,
+        approvalPolicy: settings.approvalPolicy,
+        sandbox: settings.sandboxPolicy,
+      };
+      changed();
+      return;
+    }
+    if (method === "thread/tokenUsage/updated" && state.selectedId === id) {
+      state.tokenUsage = p.tokenUsage;
+      changed();
+      return;
+    }
     if (
       method === "thread/status/changed" ||
       method === "turn/started" ||
@@ -795,6 +870,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   function disconnected(peer) {
     if (peer !== socket) return;
     socket = null;
+    skillCatalogs.clear();
     clearInterval(poll);
     for (const waiter of pending.values())
       waiter.reject(
@@ -855,6 +931,42 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     });
   }
 
+  function listSkills() {
+    const cwd = state.thread?.cwd;
+    if (!cwd || state.connection !== "connected")
+      return Promise.reject(
+        new Error("Open a connected session to list skills."),
+      );
+    if (!skillCatalogs.has(cwd)) {
+      const job = request("skills/list", { cwds: [cwd] })
+        .then(({ data }) => {
+          const entry =
+            data.find((entry) => entry.cwd === cwd) ??
+            (data.length === 1 ? data[0] : null);
+          return (entry?.skills ?? []).filter((skill) => skill.enabled);
+        })
+        .catch((error) => {
+          if (skillCatalogs.get(cwd) === job) skillCatalogs.delete(cwd);
+          throw error;
+        });
+      skillCatalogs.set(cwd, job);
+    }
+    return skillCatalogs.get(cwd);
+  }
+
+  async function listModels() {
+    const models = [];
+    let cursor = null;
+    do {
+      const page = await request("model/list", { cursor, limit: 50 });
+      models.push(...page.data.filter((model) => !model.hidden));
+      if (cursor && page.nextCursor === cursor)
+        throw new Error("Codex returned a repeated model cursor.");
+      cursor = page.nextCursor;
+    } while (cursor);
+    return models;
+  }
+
   function writableThread() {
     if (
       state.connection !== "connected" ||
@@ -890,12 +1002,54 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       peer?.close();
       disconnected(peer);
     },
+    listSkills,
+    listModels,
+    async setModel(model, effort) {
+      const threadId = writableThread();
+      await request("thread/settings/update", {
+        threadId,
+        model,
+        ...(effort ? { effort } : {}),
+      });
+      if (state.thread?.id === threadId) {
+        state.thread = {
+          ...state.thread,
+          model,
+          ...(effort ? { reasoningEffort: effort } : {}),
+        };
+        changed();
+      }
+    },
+    async compact() {
+      const threadId = writableThread();
+      if (state.activeTurnId)
+        throw new Error(
+          "Wait for the current turn to finish before compacting.",
+        );
+      return request("thread/compact/start", { threadId });
+    },
     async send(text) {
       const threadId = writableThread();
+      const peer = socket,
+        generation = selection,
+        activeTurn = state.activeTurnId;
       if (!text.trim()) throw new Error("Enter a message first.");
+      const tagged = [...text.matchAll(MENTION)].some(
+        (match) => !ENV_NAMES.has((match[1] || match[3]).toUpperCase()),
+      );
+      const skills = tagged ? skillInputs(text, await listSkills()) : [];
+      if (
+        peer !== socket ||
+        generation !== selection ||
+        writableThread() !== threadId ||
+        activeTurn !== state.activeTurnId
+      )
+        throw new Error(
+          "The session changed before delivery. Check the current turn and send again.",
+        );
       const params = {
         threadId,
-        input: [{ type: "text", text, text_elements: [] }],
+        input: [{ type: "text", text, text_elements: [] }, ...skills],
         clientUserMessageId: crypto.randomUUID(),
       };
       return state.activeTurnId
