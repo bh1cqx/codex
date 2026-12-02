@@ -259,6 +259,8 @@ mod thread_color;
 mod thread_label;
 mod thread_links;
 mod thread_transcript;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod tmux_pane;
 mod token_usage;
 mod tool_output;
 mod tooltips;
