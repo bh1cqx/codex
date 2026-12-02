@@ -825,6 +825,48 @@ kbd {
 #session-runtime:focus-visible {
   color: var(--ink);
 }
+.permission-field {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  font: 12px/1.4 var(--mono);
+  color: var(--muted);
+}
+#session-permissions {
+  field-sizing: content;
+  min-width: 0;
+  max-width: min(19em, 100%);
+  min-height: 28px;
+  padding-inline: 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+#session-permissions:disabled {
+  color: var(--muted);
+  opacity: 1;
+  cursor: default;
+}
+#retry-permissions {
+  color: var(--accent);
+  text-decoration: underline;
+  min-height: 28px;
+}
+#permission-status {
+  flex: 1 0 100%;
+  margin: 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#permission-status[data-error] {
+  color: var(--error);
+}
 #session-model {
   color: var(--ink);
   font-weight: 600;
@@ -884,7 +926,9 @@ kbd {
   }
 }
 @media (pointer: coarse) {
-  #session-runtime {
+  #session-runtime,
+  #session-permissions,
+  #retry-permissions {
     min-height: 44px;
   }
 }

@@ -2093,6 +2093,192 @@ function renderRuntime(thread) {
       .join(", "),
   );
 }
+
+const permissions = $("session-permissions");
+const emptyPermissionChoices = [];
+let permissionView;
+function currentPermission() {
+  return state?.thread
+    ? client.permissionMode(state.thread)
+    : { id: null, label: "Unknown" };
+}
+function canChangePermissions(id) {
+  return Boolean(
+    id &&
+      id === state?.selectedId &&
+      state.thread?.id === id &&
+      state.connection === "connected" &&
+      !state.loadingThread &&
+      !state.sessionUnavailable &&
+      state.thread.canAcceptDirectInput !== false,
+  );
+}
+async function loadPermissionChoices(view) {
+  view.loading = true;
+  view.error = "";
+  schedule();
+  try {
+    view.choices = await client.listPermissionModes();
+  } catch (error) {
+    view.choices = null;
+    view.error = error.message || "Could not load permission choices.";
+  } finally {
+    view.loading = false;
+    if (view === permissionView) schedule();
+  }
+}
+function renderPermissions() {
+  const id = state.selectedId;
+  const current = currentPermission();
+  const writable = canChangePermissions(id);
+  // Re-read policy choices after a reconnect or a change of model or workspace.
+  const model = state.thread?.model,
+    cwd = state.thread?.cwd;
+  if (
+    permissionView?.id !== id ||
+    permissionView.model !== model ||
+    permissionView.cwd !== cwd ||
+    permissionView.writable !== writable
+  ) {
+    permissionView = { id, model, cwd, writable };
+    if (writable) void loadPermissionChoices(permissionView);
+  }
+  const active = permissionView;
+  const options = active.choices ?? emptyPermissionChoices;
+  if (
+    active.rendered !== options ||
+    active.currentId !== current.id ||
+    active.currentLabel !== current.label
+  ) {
+    const nodes = options.map((choice) => {
+      const option = new Option(choice.label, choice.id);
+      option.disabled = Boolean(choice.disabledReason);
+      option.title = choice.disabledReason || choice.description || "";
+      return option;
+    });
+    if (!options.some((choice) => choice.id === current.id))
+      nodes.unshift(new Option(current.label, current.id ?? ""));
+    permissions.replaceChildren(...nodes);
+    Object.assign(active, {
+      rendered: options,
+      currentId: current.id,
+      currentLabel: current.label,
+    });
+  }
+  permissions.value = current.id ?? "";
+  permissions.disabled =
+    !writable ||
+    !active.choices ||
+    active.loading ||
+    active.saving ||
+    !options.some(
+      (choice) => !choice.disabledReason && choice.id !== current.id,
+    );
+  const reason = !id
+    ? "Open a session to change permissions."
+    : state.thread?.canAcceptDirectInput === false
+      ? "This session is read-only."
+      : !writable
+        ? "Wait for the session to connect."
+        : options.find((choice) => choice.id === current.id)?.description || "";
+  permissions.title = reason ? `${current.label} · ${reason}` : current.label;
+  const status = $("permission-status");
+  const text =
+    active.error ||
+    (active.saving
+      ? "Updating session permissions…"
+      : active.loading
+        ? "Loading permission choices…"
+        : "");
+  if (status.textContent !== text) status.textContent = text;
+  status.hidden = !text;
+  status.toggleAttribute("data-error", Boolean(active.error));
+  $("retry-permissions").hidden =
+    !active.error || Boolean(active.choices) || !writable;
+}
+
+async function applyPermission(view, choice) {
+  if (
+    view !== permissionView ||
+    view.saving ||
+    !canChangePermissions(view.id) ||
+    choice.disabledReason
+  )
+    return;
+  view.saving = true;
+  view.error = "";
+  renderPermissions();
+  try {
+    await client.setPermissionMode(choice.id, view.id);
+    if (view === permissionView && canChangePermissions(view.id)) {
+      const applied = currentPermission();
+      rowFeedback(
+        applied.id === choice.id
+          ? `Permissions updated to ${applied.label}`
+          : "Permission change accepted.",
+      );
+    }
+  } catch (error) {
+    if (view === permissionView)
+      view.error = error.message || "Could not update session permissions.";
+  } finally {
+    view.saving = false;
+    if (view === permissionView) schedule();
+  }
+}
+
+permissions.onchange = () => {
+  const view = permissionView;
+  const current = currentPermission();
+  const choice = view?.choices?.find(
+    (option) => option.id === permissions.value,
+  );
+  permissions.value = current.id ?? "";
+  if (
+    !choice ||
+    choice.disabledReason ||
+    choice.id === current.id ||
+    !canChangePermissions(view.id)
+  )
+    return;
+  if (!choice.requiresConfirmation) {
+    void applyPermission(view, choice);
+    return;
+  }
+  const node = $("dialog");
+  const cancel = button("Cancel", "secondary", () => node.close());
+  const confirm = button("Enable full access", "secondary danger", () => {
+    node.close();
+    if (
+      currentPermission().id === current.id &&
+      currentPermission().label === current.label
+    )
+      void applyPermission(view, choice);
+  });
+  const message = el(
+    "p",
+    "",
+    "Full access allows Codex to edit files outside this workspace and run commands with network access without asking for approval.",
+  );
+  $("dialog-form").onsubmit = (event) => event.preventDefault();
+  dialog("Enable full access?", message, [cancel, confirm]);
+  cancel.focus();
+  refreshDialog = () => {
+    const latest = currentPermission();
+    if (
+      permissionView !== view ||
+      !canChangePermissions(view.id) ||
+      latest.id !== current.id ||
+      latest.label !== current.label
+    )
+      node.close();
+  };
+};
+$("retry-permissions").onclick = () => {
+  if (canChangePermissions(permissionView?.id) && !permissionView.loading)
+    void loadPermissionChoices(permissionView);
+};
+
 function statusFacts(thread) {
   const usage = state.tokenUsage;
   const { used, size, percent } = contextWindow(usage);
@@ -2123,7 +2309,15 @@ function statusFacts(thread) {
       size !== null ? exactTokens.format(size) : "Unavailable",
     ],
     ["Total tokens", usage?.total?.totalTokens?.toLocaleString()],
-    ["Approval", thread.approvalPolicy],
+    ["Permissions", currentPermission().label],
+    [
+      "Approval",
+      thread.approvalPolicy && typeof thread.approvalPolicy === "object"
+        ? "Custom"
+        : thread.approvalPolicy,
+    ],
+    ["Approval reviewer", thread.approvalsReviewer],
+    ["Permission profile", thread.activePermissionProfile?.id],
     ["Sandbox", thread.sandbox?.type],
   ];
 }
@@ -3048,6 +3242,7 @@ function render() {
   $("thread-location").textContent = thread?.cwd || "";
   $("thread-location").title = thread?.cwd || "";
   renderRuntime(thread);
+  renderPermissions();
   $("thread-status").replaceChildren(...(thread ? [pill(thread)] : []));
   $("thread-actions").disabled = !online || !state.thread;
   $("pop-out-session").disabled = !state.thread;
