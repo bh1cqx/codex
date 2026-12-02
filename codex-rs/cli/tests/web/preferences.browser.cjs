@@ -30,9 +30,12 @@ async function applied(page, { colorScheme, palette }) {
 async function save(page, changes) {
   const dialog = await showSettings(page);
   for (const [key, value] of Object.entries(changes)) {
-    if (key === "palette")
+    if (key === "palette" || key === "copyFormat")
       await dialog
-        .getByRole("combobox", { name: "Theme", exact: true })
+        .getByRole("combobox", {
+          name: key === "palette" ? "Theme" : "Default copy format",
+          exact: true,
+        })
         .selectOption(value);
     else
       await dialog
@@ -102,6 +105,26 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     assert.notEqual(light.bar, dark.bar);
     await phone.locator(`.session-row[data-thread-id="${threadId}"]`).tap();
     await phone.locator("#conversation:not([hidden])").waitFor();
+    const initial = await showSettings(phone);
+    const copyFormat = initial.getByRole("combobox", {
+      name: "Default copy format",
+      exact: true,
+    });
+    assert.equal(await copyFormat.inputValue(), "raw");
+    assert.deepEqual(
+      await copyFormat
+        .locator("option")
+        .evaluateAll((options) => options.map((o) => o.value)),
+      ["raw", "markdown"],
+    );
+    await copyFormat.selectOption("markdown");
+    await initial.getByRole("button", { name: "Cancel", exact: true }).click();
+    await save(home, { copyFormat: "markdown" });
+    await showSettings(phone);
+    await phone.waitForFunction(
+      () => document.getElementById("copy-format").value === "markdown",
+    );
+    await initial.getByRole("button", { name: "Cancel", exact: true }).click();
     await save(home, { colorScheme: "dark", activityGroups: "collapsed" });
     await applied(home, { colorScheme: "dark", palette: "github" });
     await applied(phone, { colorScheme: "dark", palette: "github" });
@@ -117,6 +140,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
       colorScheme: "light",
       palette: "classic",
       activityGroups: "collapsed",
+      copyFormat: "markdown",
     };
     await applied(home, choice);
     await applied(phone, choice);
@@ -239,6 +263,12 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
         await saved
           .getByRole("radio", { name: "Collapsed", exact: true })
           .isChecked(),
+      );
+      assert.equal(
+        await saved
+          .getByRole("combobox", { name: "Default copy format", exact: true })
+          .inputValue(),
+        "markdown",
       );
       await saved.getByRole("button", { name: "Cancel", exact: true }).click();
       assert.deepEqual(await storage(fresh), {
@@ -402,6 +432,7 @@ if (require.main === module) {
         setup: fixture([id], state.handle),
       });
       assert.deepEqual(state.updates, [
+        { copyFormat: "markdown" },
         { colorScheme: "dark", activityGroups: "collapsed" },
         { palette: "classic" },
         { colorScheme: "light" },
