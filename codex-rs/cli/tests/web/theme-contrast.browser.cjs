@@ -4,6 +4,7 @@ const { chromium } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const themes = [
   "github",
+  "codex",
   "github-dimmed",
   "github-contrast",
   "catppuccin",
@@ -47,14 +48,20 @@ const turn = {
       content: [
         {
           type: "text",
-          text: "Show how the parser handles an empty response.",
+          text: "What happens when the body is empty?",
         },
       ],
     },
     {
       id: "agent",
       type: "agentMessage",
-      text: 'The parser now returns an empty result when the body is missing. The [request guide](https://example.org/guide) describes the `body` field.\n\n```js\nconst body = response.body ?? "";\nreturn parse(body);\n```',
+      text: '# Parser changes\n\n**Empty bodies** return an *empty result*. See the [request guide](https://example.org/guide) for `body`.\n\n> Earlier clients omit the field.\n\n```js\nreturn parse(response.body ?? "");\n```',
+    },
+    {
+      id: "reasoning",
+      type: "reasoning",
+      summary: ["Checked the optional body field."],
+      content: [],
     },
     {
       id: "patch",
@@ -219,6 +226,10 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
                 agent + " p",
                 agent + " p a",
                 agent + " p code",
+                agent + " h3",
+                agent + " p strong",
+                agent + " p em",
+                agent + " blockquote",
                 agent + " pre code",
                 ".code-header .copy-code",
               ],
@@ -226,6 +237,29 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             )),
           );
           await capture(page, { theme, scheme, width, stage: "transcript" });
+          const reasoning = page.locator(
+            '#messages details[data-item-type="reasoning"]',
+          );
+          const grouped = reasoning.locator(
+            'xpath=ancestor::details[contains(@class,"activity-group")]',
+          );
+          if (
+            (await grouped.count()) &&
+            !(await grouped.evaluate((el) => el.open))
+          )
+            await grouped.locator(":scope > summary").click();
+          await reasoning.locator(":scope > summary").click();
+          await reasoning.locator(".thought .rich p").waitFor();
+          all.push(
+            ...(await renderedContrast(
+              page,
+              [
+                ".thought .rich p",
+                'details[data-item-type="reasoning"] .tool-kind',
+              ],
+              "reasoning",
+            )),
+          );
           await page.locator("#show-diff").click();
           await page.locator("#diff-changes .added").waitFor();
           all.push(
@@ -264,6 +298,61 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             sample("transcript " + user + " .speaker").bg,
             sample("transcript " + agent + " .speaker").bg,
           );
+          if (!["bright", "classic"].includes(theme)) {
+            const body = sample("transcript " + agent + " p").fg;
+            for (const role of ["p strong", "p code", "p a"])
+              assert.notDeepEqual(
+                sample("transcript " + agent + " " + role).fg,
+                body,
+                `${theme} ${scheme} ${role} should differ from body text`,
+              );
+            assert.notDeepEqual(
+              sample("transcript " + agent + " p code").fg,
+              sample("transcript " + agent + " p a").fg,
+              `${theme} distinguishes inline code from links`,
+            );
+            assert.notDeepEqual(
+              sample("reasoning .thought .rich p").fg,
+              body,
+              `${theme} mutes reasoning`,
+            );
+            for (const selector of ["h3", "blockquote"])
+              assert.notDeepEqual(
+                sample("transcript " + agent + " " + selector).fg,
+                body,
+                `${theme} subdues ${selector}`,
+              );
+            assert.equal(
+              primary(sample("transcript " + agent + " p strong").fg),
+              0,
+              "Bold uses a rose accent",
+            );
+            assert.equal(
+              primary(sample("transcript " + agent + " p code").fg),
+              1,
+              "Inline code is green",
+            );
+            assert.equal(
+              primary(sample("transcript " + agent + " p a").fg),
+              2,
+              "Links are blue",
+            );
+            const semantics = await page.locator(agent).evaluate((node) => {
+              const style = getComputedStyle(node);
+              return {
+                railWidth: style.borderInlineStartWidth,
+                rail: style.borderInlineStartColor,
+                background: style.backgroundColor,
+                italic: getComputedStyle(node.querySelector("em")).fontStyle,
+                underline: getComputedStyle(node.querySelector("a"))
+                  .textDecorationLine,
+              };
+            });
+            assert.equal(semantics.railWidth, "2px");
+            assert.notEqual(semantics.rail, semantics.background);
+            assert.equal(semantics.italic, "italic");
+            assert(semantics.underline.includes("underline"));
+          }
           await capture(page, { theme, scheme, width, stage: "diff" });
           assert(
             await page.evaluate(
