@@ -60,7 +60,10 @@ impl Queue {
 }
 
 impl Temporary {
-    pub(super) async fn forget_queue(&self, browser: &mut WebSocket) -> anyhow::Result<()> {
+    pub(in crate::agents_web) async fn forget_queue(
+        &self,
+        browser: &mut WebSocket,
+    ) -> anyhow::Result<()> {
         for (entry, _) in &self.queue.entries {
             self.queue_result(&entry["id"], false, browser).await?;
         }
