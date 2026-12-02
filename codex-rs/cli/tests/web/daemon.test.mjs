@@ -95,7 +95,9 @@ test("lists archived threads without adding them to the catalog and restores the
   const { client } = await fixture(t, (p, q) => {
     if (q.method === "thread/list" && q.params.archived) {
       assert.equal(q.params.currentAccountOnly, true);
-      assert.equal(q.params.searchTerm, "draft");
+      assert.equal(q.params.searchTerm, undefined);
+      assert.equal(q.params.useStateDbOnly, true);
+      assert.equal(q.params.limit, 100);
       p.respond(q, page([archivedThread]));
     } else if (q.method === "thread/unarchive") {
       assert.deepEqual(q.params, { threadId: "old" });
@@ -106,7 +108,9 @@ test("lists archived threads without adding them to the catalog and restores the
     } else return;
     return true;
   });
-  assert.deepEqual((await client.listArchived("draft")).data, [archivedThread]);
+  assert.deepEqual((await client.listArchived(null, 100)).data, [
+    archivedThread,
+  ]);
   assert.equal(client.state.threads.length, 0);
   await client.restoreSession("old");
   await until(() => client.state.threads.some((thread) => thread.id === "old"));

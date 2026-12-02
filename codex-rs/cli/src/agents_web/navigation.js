@@ -207,19 +207,41 @@ export function installNavigator({
 
   async function loadArchived(current, query, cursor) {
     try {
-      const page = await client.listArchived(query, cursor);
-      if (generation !== current) return;
       const rows = new Map((cursor ? matches : []).map((row) => [row.id, row]));
-      for (const thread of page.data)
-        rows.set(thread.id, {
-          id: thread.id,
-          title: threadTitle(thread),
-          detail: thread.cwd,
-        });
-      archiveCursor =
-        page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+      const seen = new Set();
+      const before = rows.size;
+      // The daemon's metadata title filter is case-sensitive. Search indexed pages like the catalog.
+      do {
+        seen.add(cursor);
+        const page = await client.listArchived(cursor, query ? 100 : 25);
+        if (generation !== current || !dialog.open) return;
+        for (const thread of page.data) {
+          const title = threadTitle(thread);
+          if (query && !title.toLowerCase().includes(query.toLowerCase()))
+            continue;
+          rows.set(thread.id, { id: thread.id, title, detail: thread.cwd });
+        }
+        cursor = page.nextCursor;
+      } while (
+        query &&
+        cursor &&
+        !seen.has(cursor) &&
+        rows.size - before < 25 &&
+        seen.size < 5
+      );
+      archiveCursor = seen.has(cursor) ? null : cursor;
       more.hidden = !archiveCursor;
-      draw([...rows.values()], rows.size ? "" : "No archived sessions match.");
+      more.textContent = query
+        ? "Search more archived sessions"
+        : "Load more archived sessions";
+      draw(
+        [...rows.values()],
+        rows.size
+          ? ""
+          : archiveCursor
+            ? "No matches on these pages."
+            : "No archived sessions match.",
+      );
     } catch (error) {
       if (generation === current) draw(matches ?? [], error.message);
     }

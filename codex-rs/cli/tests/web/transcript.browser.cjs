@@ -141,6 +141,18 @@ function mockDaemon() {
         };
       if (method === "thread/section/move")
         pinnedId = params.sectionId ? params.threadId : null;
+      if (method === "thread/list" && params.archived)
+        result = params.cursor
+          ? {
+              data: [
+                { id: "archived", name: "Mixed CASE archive", cwd: "/fixture" },
+              ],
+              nextCursor: null,
+            }
+          : {
+              data: [{ id: "other", name: "Other session" }],
+              nextCursor: "older",
+            };
       if (method === "web/scheduledWakes") {
         const future = new Date();
         future.setDate(future.getDate() + 1);
@@ -221,6 +233,13 @@ async function verify(browser, width, colorScheme) {
     const rows = page.locator("#session-list .session-row");
     await rows.first().waitFor();
     assert.equal(await rows.count(), 6);
+    await page.locator("#switch-session").click();
+    await page.locator("#navigator-archive").click();
+    await page.locator("#navigator-search").fill("mIxEd CaSe");
+    await page
+      .getByRole("option", { name: "Restore and open Mixed CASE archive" })
+      .waitFor();
+    await page.locator("#navigator-search").press("Escape");
     assert.match(
       await page.locator('[data-thread-id="thread-3"] .pill').textContent(),
       /Wakes at 21:02:03 · /,

@@ -1102,16 +1102,16 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   return {
     state,
     refresh,
-    listArchived(query, cursor = null) {
+    listArchived(cursor = null, limit = THREAD_PAGE) {
       return request("thread/list", {
         cursor,
         archived: true,
-        limit: THREAD_PAGE,
+        limit,
         sourceKinds: ["cli", "vscode", "exec", "appServer", "subAgent"],
         currentAccountOnly: true,
         modelProviders: [],
         sortKey: "recency_at",
-        ...(query && { searchTerm: query }),
+        useStateDbOnly: true,
       });
     },
     async restoreSession(threadId) {
