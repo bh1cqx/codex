@@ -73,6 +73,8 @@ Select a session to see its history, follow the live reply, or send a message. A
 
 Open **Preferences** in the top bar to choose a color scheme and palette. The default follows your device’s light or dark mode and uses the brighter palette. Choose **Classic** for the previous colors. The web server saves your choices in `$CODEX_HOME/agents-web-preferences.json` (normally `~/.codex/agents-web-preferences.json`) and applies them to every connected browser.
 
+Click a filename in a **Files** entry or a local file link in a reply to open its diff in the same tab. Choose **Full diff** in the conversation header or type `/diff` to see every file change recorded in the session, including earlier turns. The panel groups edits by file and shows them in turn order. Close it or use the browser’s Back button to return to your conversation.
+
 Right-click a session row, press Shift+F10 on a focused row, or use its **•••** button for quick actions. On touchscreens, a short swipe reveals buttons. Swipe right to copy the session ID, or farther to pin or unpin. Swipe left to rename, or farther to open the archive confirmation. The row shows what releasing will do. Drag back toward the starting point to cancel.
 
 On desktop, **Open in tmux** lists the existing tmux sessions on the host running the web server. Choose a destination to focus the window and pane showing that Codex thread. If the thread is not open there, `ccx` resumes it in a new window in the chosen tmux session, using the same daemon as the browser.
