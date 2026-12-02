@@ -1,0 +1,241 @@
+const byId = (id) => document.getElementById(id);
+
+export function installNavigator({ client, openThread, threadTitle, pill }) {
+  const dialog = byId("navigator");
+  const input = byId("navigator-search");
+  const list = byId("navigator-list");
+  const more = byId("navigator-more");
+  const empty = byId("navigator-empty");
+  let mode,
+    selected,
+    matches,
+    generation = 0,
+    timer;
+
+  function highlight(index, scroll = false) {
+    const old = list.children[selected];
+    if (old) old.setAttribute("aria-selected", "false");
+    selected = Math.min(Math.max(index, 0), list.children.length - 1);
+    const active = list.children[selected];
+    if (!active) {
+      input.removeAttribute("aria-activedescendant");
+      return;
+    }
+    active.setAttribute("aria-selected", "true");
+    input.setAttribute("aria-activedescendant", active.id);
+    if (scroll) active.scrollIntoView({ block: "nearest" });
+  }
+
+  function choose(index) {
+    const item = matches[index];
+    if (!item) return;
+    dialog.close();
+    if (mode === "sessions") openThread(item.id);
+    else {
+      const target = byId("messages").querySelector(
+        `[data-item-id="${CSS.escape(item.id)}"]`,
+      );
+      if (!target) return;
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+    }
+  }
+
+  function draw(rows, message) {
+    const previous = matches?.[selected]?.id;
+    matches = rows;
+    const elements = rows.map((row, index) => {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.tabIndex = -1;
+      option.className = "navigator-option";
+      option.id = `navigator-option-${index}`;
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", "false");
+      const name = document.createElement("span");
+      name.className = "option-name";
+      const title = document.createElement("strong");
+      title.textContent = row.title;
+      name.append(title);
+      if (row.detail) {
+        const detail = document.createElement("small");
+        detail.textContent = row.detail;
+        name.append(detail);
+      }
+      option.append(name);
+      if (row.thread) option.append(pill(row.thread));
+      option.onclick = () => choose(index);
+      return option;
+    });
+    list.replaceChildren(...elements);
+    highlight(
+      Math.max(
+        0,
+        rows.findIndex((row) => row.id === previous),
+      ),
+    );
+    empty.textContent = message;
+    empty.hidden = !message;
+  }
+
+  function update() {
+    const current = ++generation;
+    clearTimeout(timer);
+    const query = input.value.trim().toLowerCase();
+    more.hidden =
+      mode === "prompts"
+        ? !client.state.hasOlderTurns
+        : Boolean(query) || !client.state.hasMoreThreads;
+    more.textContent =
+      mode === "prompts" ? "Load earlier turns" : "Load more sessions";
+    if (mode === "prompts") {
+      const prompts = client.state.turns
+        .flatMap((turn) =>
+          (turn.items ?? [])
+            .filter((item) => item.type === "userMessage")
+            .map((item) => ({
+              id: item.id,
+              title: item.content
+                .map((part) =>
+                  part.type === "text" ? part.text : part.name || part.type,
+                )
+                .join(" "),
+            })),
+        )
+        .reverse()
+        .filter((item) => item.title.toLowerCase().includes(query));
+      draw(
+        prompts,
+        prompts.length ? "" : "No matching prompts in the loaded turns.",
+      );
+      return;
+    }
+    const entry = (thread) => ({
+      id: thread.id,
+      title: threadTitle(thread),
+      detail: thread.searchSnippet || thread.cwd,
+      thread,
+    });
+    const local = client.state.threads
+      .filter(
+        (thread) =>
+          !query ||
+          [
+            threadTitle(thread),
+            thread.cwd,
+            thread.id,
+            thread.latestPrompt,
+            thread.lastMessage,
+          ].some((value) => value?.toLowerCase().includes(query)),
+      )
+      .map(entry);
+    draw(
+      local,
+      local.length ? "" : query ? "Searching sessions…" : "No sessions loaded.",
+    );
+    if (!query) return;
+    timer = setTimeout(async () => {
+      try {
+        const found = await client.searchSessions(query);
+        if (generation !== current) return;
+        const known = new Set(local.map((item) => item.id));
+        const combined = [
+          ...local,
+          ...found.filter((item) => !known.has(item.id)).map(entry),
+        ];
+        draw(combined, combined.length ? "" : "No matching sessions.");
+      } catch {
+        if (generation === current)
+          draw(local, "Could not search older sessions.");
+      }
+    }, 220);
+  }
+
+  function show(next) {
+    if (
+      document.querySelector("dialog[open]") ||
+      (next === "prompts" && !client.state.thread)
+    )
+      return;
+    mode = next;
+    matches = [];
+    input.value = "";
+    const sessions = mode === "sessions";
+    byId("navigator-title").textContent = sessions
+      ? "Switch sessions"
+      : "Find a prompt";
+    input.placeholder = sessions
+      ? "Search sessions and conversations"
+      : "Search this session’s prompts";
+    dialog.showModal();
+    update();
+    input.focus();
+  }
+  byId("switch-session").onclick = () => show("sessions");
+  byId("find-prompt").onclick = () => show("prompts");
+  byId("close-navigator").onclick = () => dialog.close();
+  input.oninput = update;
+  input.onkeydown = (event) => {
+    if (event.isComposing) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      highlight(selected + (event.key === "ArrowDown" ? 1 : -1), true);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      choose(selected);
+    }
+  };
+  more.onclick = async () => {
+    more.disabled = true;
+    try {
+      await (mode === "prompts"
+        ? client.loadOlderTurns()
+        : client.loadMoreThreads());
+      if (dialog.open) update();
+    } catch (error) {
+      if (dialog.open) {
+        empty.textContent = error.message;
+        empty.hidden = false;
+      }
+    } finally {
+      more.disabled = false;
+    }
+  };
+  dialog.addEventListener("close", () => {
+    generation++;
+    clearTimeout(timer);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      !event.isComposing &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "k"
+    ) {
+      event.preventDefault();
+      if (dialog.open) dialog.close();
+      else show("sessions");
+    }
+  });
+  byId("catalog").addEventListener("keydown", (event) => {
+    if (event.isComposing || !["ArrowUp", "ArrowDown"].includes(event.key))
+      return;
+    const rows = [...byId("session-list").querySelectorAll("[data-thread-id]")];
+    const index = rows.indexOf(document.activeElement);
+    if (!rows.length || (index < 0 && document.activeElement !== byId("query")))
+      return;
+    const target =
+      index < 0
+        ? event.key === "ArrowDown"
+          ? 0
+          : rows.length - 1
+        : Math.min(
+            Math.max(index + (event.key === "ArrowDown" ? 1 : -1), 0),
+            rows.length - 1,
+          );
+    event.preventDefault();
+    rows[target].focus();
+  });
+}

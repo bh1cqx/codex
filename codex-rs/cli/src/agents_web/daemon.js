@@ -982,6 +982,18 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   return {
     state,
     refresh,
+    async searchSessions(searchTerm) {
+      const { data } = await request("thread/search", {
+        searchTerm,
+        currentAccountOnly: true,
+        sourceKinds: ["cli", "vscode", "exec", "appServer", "subAgent"],
+        sortKey: "recency_at",
+        limit: THREAD_PAGE,
+      });
+      return data
+        .filter(({ thread }) => visibleThread(thread))
+        .map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet }));
+    },
     loadMoreThreads,
     openThread,
     loadOlderTurns,
