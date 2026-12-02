@@ -6,6 +6,7 @@ export const reasoningPreview = Symbol("latest reasoning part");
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
+const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
 const QUESTIONS = new Set([
   "item/commandExecution/requestApproval",
   "item/fileChange/requestApproval",
@@ -258,7 +259,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     changed();
   }
 
-  let switches = Promise.resolve();
+  let creating = Promise.resolve();
   let queueRevision = 0;
   async function refreshQueue(threadId) {
     const revision = ++queueRevision;
@@ -688,8 +689,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
 
   function attach(id, generation, peer) {
     const current = () => selection === generation && socket === peer;
-    const job = switches
-      .catch(() => {})
+    const job = Promise.resolve()
       .then(async () => {
         if (!current()) return;
         if (subscription && subscription !== id) {
@@ -727,16 +727,39 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
           }
           hydrateContext();
           changed();
+          const remaining = HISTORY.limit - page.data.length;
+          if (olderCursor && remaining > 0) {
+            const cursor = olderCursor;
+            setTimeout(() => {
+              if (current() && olderCursor === cursor && !olderRequest)
+                loadOlderTurns(remaining).catch((error) => {
+                  if (current()) report(error);
+                });
+            }, 0);
+          }
         }
         try {
           // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
           await request(
             "thread/resume",
-            { threadId: id, excludeTurns: true, initialTurnsPage: HISTORY },
+            {
+              threadId: id,
+              excludeTurns: true,
+              initialTurnsPage: INITIAL_HISTORY,
+            },
             (result) => {
               if (socket !== peer) return;
+              if (!current()) {
+                // A successful resume subscribes even when the user has already selected another thread.
+                if (state.selectedId !== id)
+                  request("thread/unsubscribe", { threadId: id }).catch(
+                    (error) => {
+                      if (peer === socket) report(error);
+                    },
+                  );
+                return;
+              }
               subscription = id;
-              if (!current()) return;
               if (!result.initialTurnsPage)
                 throw new Error(
                   "The daemon did not return a live session snapshot.",
@@ -750,7 +773,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
           // A separate daemon may hold the writer lease while the saved transcript remains readable.
           const [metadata, history] = await Promise.all([
             request("thread/read", { threadId: id, includeTurns: false }),
-            request("thread/turns/list", { threadId: id, ...HISTORY }),
+            request("thread/turns/list", { threadId: id, ...INITIAL_HISTORY }),
           ]);
           if (!current()) return;
           state.error = `Opened read-only. ${error.message}`;
@@ -766,7 +789,6 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
           changed();
         }
       });
-    switches = job;
     return job;
   }
 
@@ -790,7 +812,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     state.loadingThread = true;
     state.error = null;
     changed();
-    const job = switches
+    const job = creating
       .catch(() => {})
       .then(async () => {
         if (peer !== socket || selection !== generation)
@@ -863,7 +885,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
           changed();
         }
       });
-    switches = job;
+    creating = job;
     return job;
   }
 
@@ -891,7 +913,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
     await refresh();
   }
 
-  function loadOlderTurns() {
+  function loadOlderTurns(limit = HISTORY.limit) {
     if (olderRequest) return olderRequest;
     if (!olderCursor || state.connection !== "connected")
       return Promise.resolve();
@@ -902,6 +924,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       threadId: state.selectedId,
       cursor,
       ...HISTORY,
+      limit,
     })
       .then((page) => {
         if (generation !== selection || peer !== socket) return;
@@ -1128,7 +1151,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       );
     pending.clear();
     previewQueue = [];
-    switches = Promise.resolve();
+    creating = Promise.resolve();
     listing = null;
     subscription = null;
     state.connection = "disconnected";
@@ -1169,10 +1192,18 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         const reportIfConnected = (error) => {
           if (socket === peer) report(error);
         };
+        const catalog = () => {
+          if (peer !== socket) return;
+          refresh().catch(reportIfConnected);
+          poll = setInterval(
+            () => refresh(true).catch(reportIfConnected),
+            4000,
+          );
+        };
         if (state.selectedId)
           openThread(state.selectedId).catch(reportIfConnected);
-        refresh().catch(reportIfConnected);
-        poll = setInterval(() => refresh(true).catch(reportIfConnected), 4000);
+        // Queue the selected resume first. The catalog can still load if it takes a while.
+        queueMicrotask(catalog);
       } catch (error) {
         if (peer === socket) {
           report(error);
