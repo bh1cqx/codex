@@ -15,8 +15,8 @@ const themes = [
   "classic",
 ];
 const namedCanvases = {
-  nord: { light: "rgb(236, 239, 244)", dark: "rgb(46, 52, 64)" },
-  solarized: { light: "rgb(253, 246, 227)", dark: "rgb(0, 43, 54)" },
+  "nord": { light: "rgb(236, 239, 244)", dark: "rgb(46, 52, 64)" },
+  "solarized": { light: "rgb(253, 246, 227)", dark: "rgb(0, 43, 54)" },
   "tokyo-night": { light: "rgb(225, 226, 231)", dark: "rgb(26, 27, 38)" },
 };
 const names = [
