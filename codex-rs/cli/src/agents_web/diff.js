@@ -1,0 +1,341 @@
+// Keep path matching lexical. A session diff never reads a file from the browser or the host.
+function normalizedPath(path, cwd = "") {
+  if (typeof path !== "string" || !path || path === "/dev/null") return null;
+  const win = /^[A-Za-z]:[/\\]/.test(path) || /^[A-Za-z]:[/\\]/.test(cwd);
+  if (win) {
+    path = path.replaceAll("\\", "/");
+    cwd = cwd.replaceAll("\\", "/");
+  }
+  const absolute = /^\/|^[A-Za-z]:\//.test(path);
+  const joined = absolute || !cwd ? path : `${cwd}/${path}`;
+  const root = joined.match(/^(?:[A-Za-z]:)?\//)?.[0] || "";
+  const parts = [];
+  for (const part of joined.slice(root.length).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === ".." && parts.length && parts.at(-1) !== "..") parts.pop();
+    else if (part !== ".." || !root) parts.push(part);
+  }
+  const result = root + parts.join("/");
+  if (cwd && root) {
+    const prefix = (normalizedPath(cwd) || "").replace(/\/?$/, "/");
+    if (
+      (win ? result.toLowerCase() : result).startsWith(
+        win ? prefix.toLowerCase() : prefix,
+      )
+    )
+      return result.slice(prefix.length) || null;
+  }
+  return result || null;
+}
+
+function pathKey(path, cwd) {
+  return /^[A-Za-z]:[/\\]/.test(cwd) ? path.toLowerCase() : path;
+}
+
+function localTarget(href) {
+  if (
+    typeof href !== "string" ||
+    !href ||
+    /[\u0000-\u001f\u007f]/.test(href) ||
+    /^[#?]|^[/\\]{2}/.test(href) ||
+    href.endsWith("/")
+  )
+    return null;
+  if (/^[A-Za-z]:[/\\]/.test(href)) return href;
+  if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(href)) return href;
+  // A single filename can end in a line number, e.g. README:14.
+  if (
+    !/^(?:javascript|data|https?|ftp|mailto|tel|about|blob):/i.test(href) &&
+    /^[^:/\\]+:\d+(?::\d+)?(?:#L\d+(?:-L?\d+)?)?$/.test(href)
+  )
+    return href;
+  if (!/^file:\//i.test(href) || /^file:\/{4}|\\/i.test(href)) return null;
+  try {
+    const url = new URL(href);
+    if (
+      url.protocol !== "file:" ||
+      url.hostname ||
+      url.search ||
+      url.pathname.endsWith("/")
+    )
+      return null;
+    return url.pathname.replace(/^\/(?=[A-Za-z]:\/)/, "") + url.hash;
+  } catch {
+    return null;
+  }
+}
+
+export function isLocalDiffTarget(href) {
+  return localTarget(href) !== null;
+}
+
+export function resolveDiffFile(
+  files,
+  href,
+  cwd = "",
+  literal = false,
+  turnId = null,
+) {
+  const target = literal ? href : localTarget(href);
+  if (!target) return null;
+  const candidates = [target];
+  if (!literal) {
+    try {
+      candidates.push(decodeURIComponent(target));
+    } catch {
+      /* An undecodable % can be part of a filename. */
+    }
+    for (const path of [...candidates])
+      candidates.push(
+        path.replace(
+          /(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?::\d+)?)$/i,
+          "",
+        ),
+      );
+  }
+  for (const path of new Set(candidates)) {
+    if (!literal && /[\u0000-\u001f\u007f]/.test(path)) continue;
+    const normalized = normalizedPath(path, cwd);
+    if (!normalized) continue;
+    const key = pathKey(normalized, cwd);
+    const matches = files.filter((file) =>
+      file.aliases.some((alias) => pathKey(alias, cwd) === key),
+    );
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) {
+      const inTurn = matches.filter((file) =>
+        file.patches.some((patch) => patch.turnId === turnId),
+      );
+      return inTurn.length === 1 ? inTurn[0] : null;
+    }
+  }
+  return null;
+}
+
+// Git quotes paths byte-by-byte, including UTF-8 bytes written as octal escapes.
+function gitPath(input) {
+  if (!input.startsWith('"')) return input || null;
+  if (!/^"(?:[^"\\]|\\(?:[0-7]{3}|["\\abfnrtv]))*"$/.test(input)) return null;
+  const bytes = [];
+  const escapes = {
+    "a": 7,
+    "b": 8,
+    "f": 12,
+    "n": 10,
+    "r": 13,
+    "t": 9,
+    "v": 11,
+    '"': 34,
+    "\\": 92,
+  };
+  for (const [, plain, octal, escaped] of input
+    .slice(1, -1)
+    .matchAll(/([^\\]+)|\\([0-7]{3})|\\(.)/gs)) {
+    if (plain)
+      for (const byte of new TextEncoder().encode(plain)) bytes.push(byte);
+    else bytes.push(octal ? parseInt(octal, 8) : escapes[escaped]);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      new Uint8Array(bytes),
+    );
+  } catch {
+    return null;
+  }
+}
+
+function unprefix(path, prefix) {
+  return path == null || path === "/dev/null"
+    ? null
+    : path.startsWith(prefix)
+      ? path.slice(2)
+      : path;
+}
+
+function gitPair(input) {
+  const quoted = input.match(/^"(?:[^"\\]|\\.)*"(?= )/)?.[0];
+  if (quoted) return [gitPath(quoted), gitPath(input.slice(quoted.length + 1))];
+  const separators = [...input.matchAll(/ (?=b\/|"b\/)/g)];
+  for (const separator of separators) {
+    const first = input.slice(0, separator.index),
+      second = gitPath(input.slice(separator.index + 1));
+    if (
+      first.startsWith("a/") &&
+      second?.startsWith("b/") &&
+      first.slice(2) === second.slice(2)
+    )
+      return [first, second];
+  }
+  if (separators.length !== 1 || !input.startsWith("a/")) return [null, null];
+  const i = separators[0].index;
+  return [input.slice(0, i), gitPath(input.slice(i + 1))];
+}
+
+function rawChange(text, cwd) {
+  let left = null,
+    right = null,
+    kind = "update",
+    from,
+    to;
+  // A removed source line can itself begin with "--- ". Only interpret actual headers.
+  for (const [line] of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+    const header = line.replace(/\r?\n$/, "");
+    if (header.startsWith("@@")) {
+      if (kind === "mode") kind = "update";
+      break;
+    }
+    if (header === "GIT binary patch" || header.startsWith("Binary files ")) {
+      if (kind === "update") kind = "binary";
+      break;
+    }
+    if (header.startsWith("diff --git ")) {
+      const [a, b] = gitPair(header.slice(11));
+      left = unprefix(a, "a/");
+      right = unprefix(b, "b/");
+    } else if (header.startsWith("--- ")) {
+      const path = gitPath(header.slice(4).split("\t", 1)[0]);
+      left = unprefix(path, "a/");
+      if (path === "/dev/null") kind = "add";
+    } else if (header.startsWith("+++ ")) {
+      const path = gitPath(header.slice(4).split("\t", 1)[0]);
+      right = unprefix(path, "b/");
+      if (path === "/dev/null") kind = "delete";
+    } else if (header.startsWith("rename from "))
+      from = gitPath(header.slice(12));
+    else if (header.startsWith("rename to ")) to = gitPath(header.slice(10));
+    else if (header.startsWith("new file mode ")) kind = "add";
+    else if (header.startsWith("deleted file mode ")) kind = "delete";
+    else if (header.startsWith("old mode ") || header.startsWith("new mode "))
+      kind = "mode";
+  }
+  if (kind === "add") left = null;
+  if (kind === "delete") right = null;
+  const oldPath = normalizedPath(from ?? left, cwd),
+    newPath = normalizedPath(to ?? right, cwd);
+  if (oldPath && newPath && oldPath !== newPath) kind = "rename";
+  return { oldPath, newPath, kind, text };
+}
+
+function rawBlocks(text) {
+  if (!text) return [];
+  const starts = [...text.matchAll(/^diff --git /gm)].map(
+    (match) => match.index,
+  );
+  if (!starts.length) {
+    // Without a git file header, use hunk counts to distinguish ---/+++ in file contents.
+    let old = 0,
+      added = 0,
+      oldHeader = -1;
+    for (const match of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+      const line = match[0];
+      const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (hunk) {
+        old = Number(hunk[1] ?? 1);
+        added = Number(hunk[2] ?? 1);
+        oldHeader = -1;
+      } else if (old > 0 || added > 0) {
+        if (line[0] === "-" || line[0] === " ") old--;
+        if (line[0] === "+" || line[0] === " ") added--;
+      } else if (line.startsWith("--- ")) oldHeader = match.index;
+      else {
+        if (oldHeader >= 0 && line.startsWith("+++ ")) starts.push(oldHeader);
+        oldHeader = -1;
+      }
+    }
+  }
+  if (!starts.length || starts[0] !== 0) starts.unshift(0);
+  return starts.map((start, i) => text.slice(start, starts[i + 1]));
+}
+
+function itemChange(change, cwd) {
+  const path = normalizedPath(change.path, cwd);
+  const move = normalizedPath(change.kind?.move_path, cwd);
+  let kind = change.kind?.type || "update",
+    text = change.diff || "";
+  if (move) kind = "rename";
+  if ((kind === "add" || kind === "delete") && text) {
+    const prefix = kind === "add" ? "+" : "-";
+    text = text.replace(/[^\n]*\n|[^\n]+$/g, (line) => prefix + line);
+  }
+  return {
+    oldPath: kind === "add" ? null : path,
+    newPath: kind === "delete" ? null : move || path,
+    kind,
+    text,
+  };
+}
+
+export function sessionDiff(turns, cwd = "") {
+  const files = [],
+    other = [],
+    current = new Map();
+  function record(change, turnId) {
+    const { oldPath, newPath, kind, text } = change;
+    const path = newPath || oldPath;
+    if (!path) {
+      if (text) other.push({ turnId, text });
+      return;
+    }
+    const oldKey = oldPath && pathKey(oldPath, cwd),
+      key = pathKey(path, cwd);
+    // If an old name is reused after a rename it denotes another file. Both retain the alias.
+    let file = current.get(oldKey || key);
+    if (!file) {
+      file = { path, aliases: [], patches: [] };
+      files.push(file);
+    }
+    if (oldKey && oldKey !== key) current.delete(oldKey);
+    file.path = path;
+    for (const alias of [oldPath, newPath])
+      if (alias && !file.aliases.includes(alias)) file.aliases.push(alias);
+    file.patches.push({ turnId, text, kind });
+    current.set(key, file);
+  }
+  for (const turn of turns) {
+    const raw = rawBlocks(turn.diff).map((block) => rawChange(block, cwd));
+    const items = (turn.items || [])
+      .filter(
+        (item) =>
+          item.type === "fileChange" &&
+          item.status !== "failed" &&
+          item.status !== "declined",
+      )
+      .flatMap((item) =>
+        (item.changes || []).map((change) => itemChange(change, cwd)),
+      );
+    // Older producers sometimes stream a hunk without file headers. Attribute it only with unique evidence.
+    if (
+      items.length &&
+      raw.length === 1 &&
+      !raw[0].oldPath &&
+      !raw[0].newPath &&
+      /^@@ [-+]/.test(raw[0].text)
+    ) {
+      const first = items[0];
+      if (
+        items.every(
+          (change) =>
+            change.oldPath === first.oldPath &&
+            change.newPath === first.newPath,
+        )
+      )
+        raw[0] = { ...first, text: raw[0].text };
+    }
+    const covered = new Set(
+      raw
+        .flatMap(({ oldPath, newPath }) => [oldPath, newPath])
+        .filter(Boolean)
+        .map((path) => pathKey(path, cwd)),
+    );
+    for (const change of raw) record(change, turn.id);
+    for (const change of items) {
+      if (
+        ![change.oldPath, change.newPath].some(
+          (path) => path && covered.has(pathKey(path, cwd)),
+        )
+      )
+        record(change, turn.id);
+    }
+  }
+  return { files, other };
+}
