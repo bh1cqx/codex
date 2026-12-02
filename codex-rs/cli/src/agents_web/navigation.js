@@ -307,7 +307,10 @@ export function installNavigator({
   input.oninput = update;
   input.onkeydown = (event) => {
     if (event.isComposing) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dialog.close();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       highlight(selected + (event.key === "ArrowDown" ? 1 : -1), true);
     } else if (event.key === "Enter") {
