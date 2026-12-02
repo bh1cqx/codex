@@ -14,9 +14,30 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
 
-const SOURCE: &str = "tui_side_chat";
+pub(super) const SOURCE: &str = "tui_side_chat";
 const INVALID_RELATION: &str =
     "attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId";
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ParentSettings {
+    runtime_workspace_roots: Option<Vec<String>>,
+    service_tier: Option<String>,
+}
+
+impl ParentSettings {
+    pub(super) fn update(&mut self, settings: &Value) {
+        if let Some(tier) = settings.get("serviceTier") {
+            self.service_tier = tier.as_str().map(str::to_owned);
+        }
+        if let Some(roots) = settings
+            .get("runtimeWorkspaceRoots")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+        {
+            self.runtime_workspace_roots = Some(roots);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct CreationLocks(
@@ -96,11 +117,13 @@ pub(super) struct Temporary {
     pub(super) parent: ThreadId,
     pub(super) id: ThreadId,
     pub(super) socket: WebSocketStream<UnixStream>,
-    pub(super) snapshot: Value,
-    pub(super) events: Vec<String>,
-    pub(super) bytes: usize,
-    pub(super) visible: bool,
-    pub(super) overflow: bool,
+    snapshot: Value,
+    events: Vec<String>,
+    bytes: usize,
+    visible: bool,
+    overflow: bool,
+    active_turn: Option<Value>,
+    preview: String,
     pub(super) requests: HashSet<RequestId>,
     approvals: HashMap<RequestId, (RequestId, String)>,
 }
@@ -110,7 +133,7 @@ impl Temporary {
         Chat {
             id: self.id,
             name: None,
-            preview: String::new(),
+            preview: self.preview.clone(),
         }
     }
 
@@ -161,6 +184,9 @@ impl Temporary {
                     return Ok(true);
                 }
                 self.visible = true;
+                tab.temporary_owner = Some((self.id.to_string(), self.parent.to_string()));
+                self.snapshot["initialTurnsPage"]["data"] =
+                    json!(self.active_turn.iter().collect::<Vec<_>>());
                 let response = json!({"id":id,"result":self.snapshot}).to_string();
                 forward_daemon(&response, tab);
                 browser.send(BrowserMessage::text(response)).await?;
@@ -176,16 +202,31 @@ impl Temporary {
             }
             Some("thread/unsubscribe") => {
                 self.visible = false;
+                for id in self.approvals.keys() {
+                    tab.pending.remove(id);
+                }
                 browser
                     .send(BrowserMessage::text(
                         json!({"id":id,"result":{"status":"unsubscribed"}}).to_string(),
                     ))
                     .await?;
             }
+            Some("thread/name/set" | "thread/archive" | "thread/section/move") => {
+                browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32602,"message":"Temporary side conversations cannot be renamed, pinned, or archived."}}).to_string())).await?;
+            }
             Some("thread/turns/list" | "thread/items/list" | "thread/items/read") => {
                 browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32600,"message":"Temporary side conversations have no stored history pages."}}).to_string())).await?;
             }
             _ => {
+                if !self.visible
+                    && matches!(
+                        method,
+                        Some("turn/start" | "turn/steer" | "thread/queue/add")
+                    )
+                {
+                    browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32602,"message":"Open the side conversation before sending a message."}}).to_string())).await?;
+                    return Ok(true);
+                }
                 self.requests.insert(id);
                 self.socket
                     .send(DaemonMessage::text(message.to_owned()))
@@ -252,6 +293,23 @@ impl Temporary {
                     | "thread/queue/changed"
             )
         {
+            let params = &msg["params"];
+            if method == "turn/started" {
+                self.active_turn =
+                    Some(json!({"id":params["turn"]["id"],"status":"inProgress","items":[]}));
+            } else if method == "turn/completed"
+                && self
+                    .active_turn
+                    .as_ref()
+                    .is_some_and(|t| t["id"] == params["turn"]["id"])
+            {
+                self.active_turn = None;
+            } else if self.preview.is_empty()
+                && method == "item/completed"
+                && params["item"]["type"] == "userMessage"
+            {
+                self.preview = prompt_preview(&params["item"]).unwrap_or_default();
+            }
             self.record(text);
             if self.visible && forward_daemon(text, tab) {
                 browser.send(BrowserMessage::text(text.to_owned())).await?
@@ -284,6 +342,12 @@ async fn checkpoint(
                 if meta.meta.id != child
                     || !meta.meta.attached_thread
                     || meta.meta.forked_from_id != Some(parent)
+                    || meta
+                        .meta
+                        .thread_source
+                        .as_ref()
+                        .map(|source| source.as_str())
+                        != Some(SOURCE)
                 {
                     return Ok(None);
                 }
@@ -405,30 +469,38 @@ async fn first_prompt(peer: &mut Rpc, id: ThreadId) -> anyhow::Result<String> {
         if item["type"] != "userMessage" {
             continue;
         }
-        for part in item["content"].as_array().into_iter().flatten() {
-            match part["type"].as_str() {
-                Some("text") => {
-                    let text = codex_protocol::protocol::strip_user_message_prefix(
-                        part["text"].as_str().unwrap_or_default(),
-                    )
-                    .trim();
-                    if !text.is_empty() {
-                        return Ok(text
-                            .lines()
+        if let Some(text) = prompt_preview(item) {
+            return Ok(text);
+        }
+    }
+    Ok(String::new())
+}
+
+fn prompt_preview(item: &Value) -> Option<String> {
+    for part in item["content"].as_array().into_iter().flatten() {
+        match part["type"].as_str() {
+            Some("text") => {
+                let text = codex_protocol::protocol::strip_user_message_prefix(
+                    part["text"].as_str().unwrap_or_default(),
+                )
+                .trim();
+                if !text.is_empty() {
+                    return Some(
+                        text.lines()
                             .next()
                             .unwrap_or_default()
                             .chars()
                             .take(240)
-                            .collect());
-                    }
+                            .collect(),
+                    );
                 }
-                Some("image" | "localImage") => return Ok("[Image]".into()),
-                Some("audio" | "localAudio") => return Ok("[Audio]".into()),
-                _ => {}
             }
+            Some("image" | "localImage") => return Some("[Image]".into()),
+            Some("audio" | "localAudio") => return Some("[Audio]".into()),
+            _ => {}
         }
     }
-    Ok(String::new())
+    None
 }
 
 async fn saved_chats(peer: &mut Rpc, home: &Path, parent: ThreadId) -> anyhow::Result<Vec<Chat>> {
@@ -448,7 +520,8 @@ async fn saved_chats(peer: &mut Rpc, home: &Path, parent: ThreadId) -> anyhow::R
             .collect();
         let names = codex_rollout::find_thread_name_entries_by_ids(home, &named).await?;
         for row in rows {
-            if row["attachedToThreadId"] != parent.to_string() || row["threadSource"] != SOURCE {
+            // State-DB-only lists can omit threadSource. The child's own metadata identifies it.
+            if row["attachedToThreadId"] != parent.to_string() {
                 continue;
             }
             let id = ThreadId::from_string(row["id"].as_str().context("Missing side chat ID")?)?;
@@ -497,6 +570,7 @@ pub(super) async fn run(
     home: PathBuf,
     request: Request,
     temporary: Option<Chat>,
+    settings: Option<ParentSettings>,
 ) -> anyhow::Result<ResultView> {
     let parent = request.parent();
     let lock = service.sides.parent(parent);
@@ -519,7 +593,14 @@ pub(super) async fn run(
         "Open the main conversation before starting a side chat."
     );
     let attached = supports_attached(&mut peer, parent, meta).await?;
-    let (mut chats, attached) = if attached {
+    let discover = !matches!(
+        &request,
+        Request::Open(Open {
+            mode: Mode::New,
+            ..
+        })
+    );
+    let (mut chats, attached) = if attached && discover {
         match saved_chats(&mut peer, &home, parent).await {
             Err(e)
                 if e.downcast_ref::<DaemonError>().is_some_and(|d| {
@@ -531,7 +612,7 @@ pub(super) async fn run(
             other => (other?, true),
         }
     } else {
-        (Vec::new(), false)
+        (Vec::new(), attached)
     };
     if let Some(ref saved) = temporary {
         chats.push(saved.clone());
@@ -565,6 +646,22 @@ pub(super) async fn run(
         )));
     }
     let cwd = meta["cwd"].as_str().context("Missing parent directory")?;
+    // A user can open a second side while focused on the first. Read the main's settings in that case.
+    let settings = if let Some(settings) = settings {
+        settings
+    } else {
+        let current = peer
+            .call(
+                "thread/resume",
+                json!({"threadId":parent,"excludeTurns":true}),
+            )
+            .await?;
+        ensure!(
+            current["thread"]["id"] == parent.to_string(),
+            "The daemon returned a different parent."
+        );
+        serde_json::from_value(current)?
+    };
     let config = peer
         .call("config/read", json!({"cwd":cwd,"includeLayers":false}))
         .await?;
@@ -580,6 +677,11 @@ pub(super) async fn run(
             SideConversationPolicy::Temporary
         };
         let mut params = json!({"threadId":parent,"excludeTurns":true,"developerInstructions":policy.instructions(configured),"ephemeral":!attached});
+        params["cwd"] = json!(cwd);
+        if let Some(roots) = &settings.runtime_workspace_roots {
+            params["runtimeWorkspaceRoots"] = json!(roots)
+        }
+        params["serviceTier"] = json!(settings.service_tier);
         if attached {
             params["attachToSource"] = json!(true);
             params["threadSource"] = json!(SOURCE)
@@ -668,7 +770,13 @@ pub(super) async fn run(
         bytes: 0,
         visible: false,
         overflow: false,
+        active_turn: None,
+        preview: String::new(),
         requests: HashSet::new(),
         approvals: HashMap::new(),
     }))
 }
+
+#[cfg(test)]
+#[path = "side_tests.rs"]
+mod tests;
