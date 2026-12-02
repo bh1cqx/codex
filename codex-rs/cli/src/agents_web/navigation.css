@@ -9,6 +9,26 @@
   font-size: 13px;
   min-height: 36px;
 }
+.bar-preferences {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--on-bar);
+  font-size: 13px;
+}
+.appbar button:focus-visible {
+  outline-color: var(--mark);
+  outline-offset: -3px;
+  border-radius: 6px;
+}
+@media (hover: hover) {
+  .appbar button:hover {
+    color: var(--mark);
+  }
+}
 #navigator {
   padding: 14px;
   width: min(520px, calc(100% - 24px));
@@ -71,6 +91,7 @@
   margin-block: 4px 0;
 }
 @media (max-width: 760px) {
+  .bar-preferences span,
   .switch-session span {
     display: none;
   }
@@ -210,6 +231,11 @@
   }
   .appbar .product {
     padding-inline-start: 6px;
+  }
+}
+@media (max-width: 430px) {
+  .appbar .product {
+    display: none;
   }
 }
 #navigator-archive {
