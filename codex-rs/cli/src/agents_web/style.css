@@ -1887,6 +1887,7 @@ dialog h2 {
   font-size: 19px;
 }
 #diff-count,
+#diff-close-help,
 #diff-progress {
   font-size: 12px;
   color: var(--muted);
@@ -1900,6 +1901,7 @@ dialog h2 {
   white-space: nowrap;
 }
 #diff-progress,
+#diff-close-help,
 #diff-problem {
   padding: 5px 12px;
   border-bottom: 1px solid var(--line);
