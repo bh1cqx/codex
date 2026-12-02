@@ -767,6 +767,77 @@ fn permission_discovery_and_write_require_the_same_live_interactive_attachment()
 }
 
 #[test]
+fn read_receipts_require_the_selected_view_and_its_observed_revision() -> anyhow::Result<()> {
+    let req = |tab: &mut BrowserTab, id: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":id,"method":method,"params":params}).to_string(),
+            tab,
+            "/work",
+        )
+    };
+    let receipt =
+        |rev: &str| json!({"firstUnread":{"type":"turn","turnId":"result"},"revision":rev});
+    let params = |thread: &str, rev: &str| json!({"threadId":thread,"operation":{"type":"read"},"expectedRevision":rev});
+    let reply = |tab: &mut BrowserTab, id: i64, thread: &str, rev: &str| {
+        forward_daemon(&json!({"id":id,"result":{"thread":{"id":thread,"cwd":"/work"},"readState":receipt(rev)}}).to_string(),tab);
+    };
+    let push = |tab: &mut BrowserTab, thread: &str, rev: &str| {
+        forward_daemon(&json!({"method":"thread/readState/changed","params":{"threadId":thread,"readState":receipt(rev)}}).to_string(),tab);
+    };
+    let update = "thread/readState/update";
+    let mut tab = BrowserTab::default();
+    req(&mut tab, 1, "thread/read", json!({"threadId":"a"})).map_err(anyhow::Error::msg)?;
+    reply(&mut tab, 1, "a", "v1");
+    assert!(req(&mut tab, 2, update, params("a", "v1")).is_err());
+    req(&mut tab, 3, "thread/resume", json!({"threadId":"a"})).map_err(anyhow::Error::msg)?;
+    reply(&mut tab, 3, "a", "v1");
+    req(&mut tab, 4, "thread/read", json!({"threadId":"a"})).map_err(anyhow::Error::msg)?;
+    push(&mut tab, "a", "v2");
+    reply(&mut tab, 4, "a", "v1");
+    for malformed in [
+        params("other", "v2"),
+        params("a", ""),
+        json!({"threadId":"a","operation":{"type":"unread"},"expectedRevision":"v2"}),
+        json!({"threadId":"a","operation":{"type":"read","extra":true},"expectedRevision":"v2"}),
+        json!({"threadId":"a","operation":{"type":"read"},"expectedRevision":"v2","extra":true}),
+    ] {
+        assert!(req(&mut tab, 5, update, malformed).is_err());
+    }
+    let Err(stale) = req(&mut tab, 6, update, params("a", "v1")) else {
+        bail!("forwarded stale receipt")
+    };
+    let error: Value = serde_json::from_str(&stale)?;
+    assert_eq!(
+        error["error"]["data"],
+        json!({"reason":"readStateConflict","readState":receipt("v2")})
+    );
+    assert!(matches!(
+        req(&mut tab, 7, update, params("a", "v2")),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+    req(&mut tab, 8, "thread/resume", json!({"threadId":"b"})).map_err(anyhow::Error::msg)?;
+    assert!(req(&mut tab, 9, update, params("a", "v2")).is_err());
+    forward_daemon(
+        r#"{"id":8,"error":{"code":-1,"message":"writer unavailable"}}"#,
+        &mut tab,
+    );
+    req(&mut tab, 10, "thread/read", json!({"threadId":"b"})).map_err(anyhow::Error::msg)?;
+    reply(&mut tab, 10, "b", "frozen");
+    push(&mut tab, "b", "unseen");
+    assert!(req(&mut tab, 11, update, params("b", "unseen")).is_err());
+    assert!(matches!(
+        req(&mut tab, 12, update, params("b", "frozen")),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+    forward_daemon(
+        r#"{"method":"thread/archived","params":{"threadId":"b"}}"#,
+        &mut tab,
+    );
+    assert!(req(&mut tab, 13, update, params("b", "frozen")).is_err());
+    Ok(())
+}
+
+#[test]
 fn permission_catalog_preserves_managed_constraints_and_guardian_selection() -> anyhow::Result<()> {
     let catalog = || {
         [
