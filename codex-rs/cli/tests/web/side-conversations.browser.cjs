@@ -71,6 +71,17 @@ function backend() {
     sends,
     rpc,
     fail: false,
+    startTemporaryTurn() {
+      const turn = { id: "in-flight", status: "inProgress", items: [] };
+      turns.get(temp).push(turn);
+      for (const peer of peers)
+        peer.send(
+          JSON.stringify({
+            method: "turn/started",
+            params: { threadId: temp, turn },
+          }),
+        );
+    },
     status(threadId, status) {
       rows.find((r) => r.id === threadId).status = status;
       for (const peer of peers)
@@ -142,7 +153,10 @@ function backend() {
                 : savedIds.at(-1)
               : temp);
           if (tid === main && !savedIds.includes(child)) savedIds.push(child);
-          if (tid === other) temps.add(peer);
+          if (tid === other && !temps.has(peer)) {
+            temps.add(peer);
+            turns.set(temp, []);
+          }
           result = {
             threadId: child,
             storage: tid === main ? "attached" : "temporary",
@@ -175,6 +189,13 @@ function backend() {
           }),
         );
         return true;
+      } else if (method === "thread/queue/add") {
+        result = {
+          queuedSubmission: {
+            id: params.clientUserMessageId,
+            input: params.input,
+          },
+        };
       } else return false;
       peer.send(
         JSON.stringify(
@@ -413,6 +434,75 @@ async function temporary(browser) {
     await ctx.close();
   }
 }
+async function recoverQueued(browser) {
+  const ctx = await browser.newContext();
+  try {
+    const api = backend(),
+      p = await ctx.newPage();
+    await fixture([main, other], api.handle)(p);
+    await p.goto(`${origin}/?thread=${other}#token=test`);
+    await body(p, "Other parent answer");
+    await input(p).fill("Unsent draft for main");
+    await chooser(p).click();
+    await p.locator("#new-side").click();
+    await route(p, other, temp);
+    api.startTemporaryTurn();
+    await input(p).fill("Queued temporary-side draft");
+    await p.locator("#queue-message").click();
+    await p.waitForFunction(
+      () => document.getElementById("message").value === "",
+    );
+    assert.equal(
+      api.rpc.filter(
+        (r) => r.method === "thread/queue/add" && r.params.threadId === temp,
+      ).length,
+      1,
+    );
+    const storage = await p.evaluate(() =>
+      sessionStorage.getItem("codex-pending-side-drafts"),
+    );
+    assert(storage?.includes("Queued temporary-side draft"));
+    await p.goto(`${origin}/?thread=${main}#token=test`);
+    await body(p, "Parent reference only");
+    const recovery = p.locator("#side-draft-recovery");
+    assert(!(await recovery.isVisible()), "Recovery is scoped to its main");
+    await p.goto(`${origin}/?thread=${other}#token=test`);
+    await body(p, "Other parent answer");
+    await recovery.waitFor();
+    if (!(await recovery.evaluate((n) => n.open)))
+      await recovery.locator("summary").click();
+    const draft = p
+      .locator(`#side-draft-list li[data-side-id="${temp}"]`)
+      .filter({ hasText: "Queued temporary-side draft" });
+    await draft.waitFor();
+    assert.equal(await input(p).inputValue(), "Unsent draft for main");
+    assert.deepEqual(api.sends, [], "Showing a recovered draft must not send");
+    await draft
+      .getByRole("button", { name: "Use in side chat", exact: true })
+      .click();
+    await route(p, other, temp);
+    await p.waitForFunction(() =>
+      document
+        .getElementById("message")
+        .value.includes("Queued temporary-side draft"),
+    );
+    assert.deepEqual(
+      api.sends,
+      [],
+      "Restoring a draft leaves delivery to the user",
+    );
+    await input(p).press("Control+Enter");
+    await body(p, "Reply to Queued temporary-side draft");
+    assert.deepEqual(api.sends, [
+      { tid: temp, text: "Queued temporary-side draft" },
+    ]);
+    await goMain(p).click();
+    await body(p, "Other parent answer");
+    assert.equal(await input(p).inputValue(), "Unsent draft for main");
+  } finally {
+    await ctx.close();
+  }
+}
 (async () => {
   const b = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
@@ -421,6 +511,7 @@ async function temporary(browser) {
     for (const mobile of [false, true]) await check(b, mobile);
     await newFromChooser(b);
     await temporary(b);
+    await recoverQueued(b);
   } finally {
     await b.close();
   }
