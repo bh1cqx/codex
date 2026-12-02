@@ -137,6 +137,7 @@ function updateItem(method, params, item) {
 export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   const state = {
     connection: "disconnected",
+    wakes: {},
     threads: [],
     hasMoreThreads: false,
     selectedId: null,
@@ -457,9 +458,11 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
             SOURCES.map((sources) => listSource(sources, Infinity, true)),
           )
         : [],
+      request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
     ])
-      .then(async ([pages, loaded, pinnedPages]) => {
+      .then(async ([pages, loaded, pinnedPages, schedules]) => {
         if (socket !== peer) return;
+        state.wakes = schedules.wakes ?? {};
         const stored = new Map(
           pages.flatMap((page) => page.rows.map((row) => [row.id, row])),
         );
