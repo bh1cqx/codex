@@ -81,6 +81,10 @@
         <rect x="8" y="8" width="12" height="13" rx="2" />
         <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
       </symbol>
+      <symbol id="pop-out" viewBox="0 0 24 24">
+        <path d="M13 4h7v7m0-7-10 10" />
+        <path d="M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5" />
+      </symbol>
       <symbol id="all" viewBox="0 0 24 24">
         <rect x="3.5" y="4" width="7" height="6.5" rx="1" />
         <rect x="13.5" y="4" width="7" height="6.5" rx="1" />
@@ -223,6 +227,14 @@
           </div>
         </div>
       </section>
+      <section
+        id="session-window-empty"
+        aria-labelledby="session-window-heading"
+        hidden
+      >
+        <h2 id="session-window-heading" tabindex="-1">Opening session…</h2>
+        <p id="session-window-message" role="status"></p>
+      </section>
       <section id="conversation" aria-labelledby="conversation-title" hidden>
         <header class="conversation-heading">
           <div class="conversation-nav">
@@ -245,6 +257,15 @@
               aria-controls="diff-panel"
             >
               Full diff</button
+            ><button
+              id="pop-out-session"
+              class="back-button"
+              type="button"
+              aria-label="Pop out session"
+              title="Pop out session"
+            >
+              <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg
+              ><span>Pop out</span></button
             ><span id="thread-status"></span
             ><button
               id="thread-actions"
