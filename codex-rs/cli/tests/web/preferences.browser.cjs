@@ -203,6 +203,9 @@ function mockPreferences() {
     get current() {
       return value;
     },
+    replaceOnDisk(next) {
+      value = next;
+    },
     updates,
   };
   state.handle = ({ peer, id, method, params }) => {
@@ -288,6 +291,26 @@ async function verifyFailure(browser, threadId) {
     await ctx.close();
   }
 }
+async function verifyReturningTab(browser, threadId) {
+  const state = mockPreferences();
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await fixture([threadId], state.handle)(page);
+    await page.goto(origin + "/#token=test");
+    await applied(page, defaults);
+    const changedElsewhere = { colorScheme: "dark", palette: "classic" };
+    state.replaceOnDisk(changedElsewhere);
+    await page.evaluate(() => {
+      if (document.hidden) throw new Error("Expected a visible test tab");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await applied(page, changedElsewhere);
+    assert.deepEqual(state.updates, []);
+  } finally {
+    await context.close();
+  }
+}
 if (require.main === module) {
   (async () => {
     const b = await chromium.launch({
@@ -307,6 +330,7 @@ if (require.main === module) {
         { colorScheme: "light" },
       ]);
       await verifyFailure(b, id);
+      await verifyReturningTab(b, id);
     } finally {
       await b.close();
     }
