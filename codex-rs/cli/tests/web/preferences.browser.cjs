@@ -3,7 +3,11 @@ const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
-const defaults = { colorScheme: "system", palette: "bright" };
+const defaults = {
+  colorScheme: "system",
+  palette: "bright",
+  activityGroups: "auto",
+};
 const capitalize = (value) => value[0].toUpperCase() + value.slice(1);
 
 function settings(page) {
@@ -93,7 +97,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     assert.notEqual(light.bar, dark.bar);
     await phone.locator(`.session-row[data-thread-id="${threadId}"]`).tap();
     await phone.locator("#conversation:not([hidden])").waitFor();
-    await save(home, { colorScheme: "dark" });
+    await save(home, { colorScheme: "dark", activityGroups: "collapsed" });
     await applied(home, { colorScheme: "dark", palette: "bright" });
     await applied(phone, { colorScheme: "dark", palette: "bright" });
     assert.deepEqual(await appearance(home), await appearance(phone));
@@ -105,7 +109,11 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     assert(luminance(dark.canvas) > luminance(classicDark.canvas));
     assert(luminance(dark.bar) > luminance(classicDark.bar));
     await save(phone, { colorScheme: "light" });
-    const choice = { colorScheme: "light", palette: "classic" };
+    const choice = {
+      colorScheme: "light",
+      palette: "classic",
+      activityGroups: "collapsed",
+    };
     await applied(home, choice);
     await applied(phone, choice);
     const classic = await appearance(phone);
@@ -115,7 +123,12 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     assert.deepEqual(classic, await appearance(home));
     const dialog = await showSettings(phone);
     const controls = dialog.getByRole("radio");
-    assert.equal(await controls.count(), 5);
+    assert.equal(await controls.count(), 8);
+    assert(
+      await dialog
+        .getByRole("radio", { name: "Collapsed", exact: true })
+        .isChecked(),
+    );
     assert(
       await dialog
         .getByRole("radio", { name: "Light", exact: true })
@@ -164,6 +177,13 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
       const fresh = await visit(clean, nextUrl);
       await applied(fresh, choice);
       assert.deepEqual(await appearance(fresh), classic);
+      const saved = await showSettings(fresh);
+      assert(
+        await saved
+          .getByRole("radio", { name: "Collapsed", exact: true })
+          .isChecked(),
+      );
+      await saved.getByRole("button", { name: "Cancel", exact: true }).click();
       assert.deepEqual(await storage(fresh), {
         local: [],
         session: [],
@@ -325,7 +345,7 @@ if (require.main === module) {
         setup: fixture([id], state.handle),
       });
       assert.deepEqual(state.updates, [
-        { colorScheme: "dark" },
+        { colorScheme: "dark", activityGroups: "collapsed" },
         { palette: "classic" },
         { colorScheme: "light" },
       ]);
@@ -339,4 +359,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = { verifyShared };
+module.exports = { verifyShared, mockPreferences, save };

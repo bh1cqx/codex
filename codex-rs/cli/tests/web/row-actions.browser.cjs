@@ -60,7 +60,11 @@ function fixture(ids, onRequest) {
         const thread = threads.find((row) => row.id === params?.threadId);
         let result = { data: [], nextCursor: null };
         if (method === "web/preferences/get")
-          result = { colorScheme: "system", palette: "bright" };
+          result = {
+            colorScheme: "system",
+            palette: "bright",
+            activityGroups: "auto",
+          };
         if (
           method === "thread/list" &&
           !params.archived &&

@@ -132,7 +132,11 @@ function mockDaemon() {
       const thread = threads.find((t) => t.id === params?.threadId);
       let result = {};
       if (method === "web/preferences/get")
-        result = { colorScheme: "system", palette: "bright" };
+        result = {
+          colorScheme: "system",
+          palette: "bright",
+          activityGroups: "auto",
+        };
       if (method === "model/list") result = { data: [], nextCursor: null };
       if (method === "thread/list")
         result = {
@@ -341,6 +345,12 @@ async function verify(browser, width, colorScheme) {
     const reasoning = page.locator(
       '#messages details[data-item-type="reasoning"]',
     );
+    const activities = reasoning
+      .first()
+      .locator('xpath=ancestor::details[contains(@class,"activity-group")][1]');
+    await activities.waitFor();
+    if (!(await activities.evaluate((group) => group.open)))
+      await activities.locator(":scope > summary").click();
     await reasoning.first().waitFor();
     assert.equal(await reasoning.count(), 2);
     assert.equal(await reasoning.first().getAttribute("open"), null);
