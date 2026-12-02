@@ -88,6 +88,109 @@ async fn start_web(socket: &Path) -> anyhow::Result<SocketAddr> {
     Ok(addr)
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_disconnected_browser_finishes_rolling_back_its_incomplete_side_fork()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("side.sock");
+    let source = tokio::net::UnixListener::bind(&socket)?;
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let (reached, ready) = tokio::sync::oneshot::channel();
+    let (abandon, abandoned) = tokio::sync::oneshot::channel();
+    let home = dir.path().to_path_buf();
+    let fake = tokio::spawn(async move {
+        let (connection, _) = source.accept().await?;
+        let mut primary = tokio_tungstenite::accept_async(connection).await?;
+        let _primary = tokio::spawn(async move {
+            while let Some(Ok(DaemonMessage::Text(message))) = primary.next().await {
+                let q: Value = serde_json::from_str(&message)?;
+                let result = match q["method"].as_str() {
+                    Some("initialize") => json!({"codexHome":home}),
+                    Some("thread/resume") => {
+                        json!({"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true}})
+                    }
+                    _ => continue,
+                };
+                primary
+                    .send(DaemonMessage::text(
+                        json!({"id":q["id"],"result":result}).to_string(),
+                    ))
+                    .await?;
+            }
+            anyhow::Ok(())
+        });
+        let (connection, _) = source.accept().await?;
+        let mut side = tokio_tungstenite::accept_async(connection).await?;
+        let mut gate = Some((reached, abandoned));
+        while let Some(frame) = side.next().await {
+            let msg: Value = serde_json::from_str(&frame?.into_text()?)?;
+            let method = msg["method"].as_str().context("missing method")?;
+            let reply = match method {
+                "initialize" => json!({"result":{}}),
+                "initialized" => continue,
+                "thread/read" => {
+                    json!({"result":{"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true,"historyMode":"paginated"}}})
+                }
+                "experimentalFeature/list" => {
+                    json!({"result":{"data":[{"name":"tui_workspace","enabled":true}]}})
+                }
+                "thread/list" => {
+                    json!({"error":{"code":-32600,"message":"attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId"}})
+                }
+                "config/read" => json!({"result":{"config":{}}}),
+                "thread/fork" => {
+                    json!({"result":{"thread":{"id":child,"forkedFromId":parent,"attachedToThreadId":parent,"threadSource":"tui_side_chat","ephemeral":false}}})
+                }
+                "thread/inject_items" => {
+                    let (notify, released) = gate.take().context("repeated injection")?;
+                    notify.send(()).ok();
+                    released.await?;
+                    json!({"error":{"code":-32603,"message":"fixture injection failure"}})
+                }
+                "thread/delete" => {
+                    assert_eq!(msg["params"]["threadId"], child.to_string());
+                    return anyhow::Ok(());
+                }
+                method => bail!("unexpected side RPC {method}"),
+            };
+            let mut reply = reply;
+            reply["id"] = msg["id"].clone();
+            side.send(DaemonMessage::text(reply.to_string())).await?;
+        }
+        bail!("side socket closed before rollback");
+    });
+    let addr = start_web(&socket).await?;
+    let (mut tab, _) = connect_async(request(
+        addr,
+        &addr.to_string(),
+        &format!("http://{addr}"),
+        &format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}"),
+    )?)
+    .await?;
+    for (id, method, params) in [
+        (1, "initialize", json!({})),
+        (2, "thread/resume", json!({"threadId":parent})),
+    ] {
+        tab.send(DaemonMessage::text(
+            json!({"id":id,"method":method,"params":params}).to_string(),
+        ))
+        .await?;
+        let reply: Value =
+            serde_json::from_str(&tab.next().await.context("closed test tab")??.into_text()?)?;
+        assert_eq!(reply["id"], id);
+    }
+    tab.send(DaemonMessage::text(json!({"id":3,"method":"web/sideConversation/open","params":{"threadId":parent,"mode":"new"}}).to_string())).await?;
+    tokio::time::timeout(Duration::from_secs(3), ready).await??;
+    tab.close(None).await?;
+    // A completed close handshake proves the relay is gone before injection fails.
+    let _ = tokio::time::timeout(Duration::from_secs(3), tab.next()).await?;
+    abandon.send(()).ok();
+    tokio::time::timeout(Duration::from_secs(3), fake).await???;
+    Ok(())
+}
+
 fn request(
     addr: SocketAddr,
     host: &str,
