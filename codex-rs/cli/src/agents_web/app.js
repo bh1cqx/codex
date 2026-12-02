@@ -442,75 +442,198 @@ function renderCatalog() {
   }
 }
 
-function inlineText(parent, text) {
-  const tokens = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+function inlineText(parent, text, links = true) {
+  const tokens =
+    /\\([\\`*_{}\[\]()#+.!|>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|\[([^\]\n]+)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
   let offset = 0;
   for (const match of text.matchAll(tokens)) {
     parent.append(text.slice(offset, match.index));
-    if (match[1]) parent.append(el("code", "", match[1]));
-    else if (match[2]) parent.append(el("strong", "", match[2]));
-    else {
+    if (match[1]) parent.append(match[1]);
+    else if (match[2]) parent.append(el("code", "", match[3]));
+    else if (match[4] || match[6]) {
+      const span = el(match[4] === "~~" ? "del" : match[4] ? "strong" : "em");
+      inlineText(span, match[5] || match[7], links);
+      parent.append(span);
+    } else {
+      const target = (match[9] || match[10]).replace(/^<|>$/g, "");
       let url;
       try {
-        url = new URL(match[4]);
+        url = new URL(target);
       } catch {
-        /* Local paths remain text. */
+        /* A local path stays text. */
       }
-      const isWebLink = url && ["https:", "http:"].includes(url.protocol);
-      const link = el(isWebLink ? "a" : "span", "", match[3]);
-      link.title = match[4];
-      if (isWebLink) {
+      const web = links && url && ["https:", "http:"].includes(url.protocol);
+      const link = el(web ? "a" : "span");
+      link.title = target;
+      if (web) {
         link.href = url.href;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
       }
+      if (match[8]) inlineText(link, match[8], false);
+      else link.textContent = target;
       parent.append(link);
     }
     offset = match.index + match[0].length;
   }
   parent.append(text.slice(offset));
 }
+function fencedCode(language, text) {
+  const block = el("div", "code-block");
+  const header = el("div", "code-header");
+  if (language) header.append(el("span", "", language));
+  if (navigator.clipboard?.writeText) {
+    const copy = button("Copy", "copy-code", async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        copy.textContent = "Copied";
+        copy.setAttribute("aria-label", "Code copied");
+      } catch (error) {
+        showError(error);
+      }
+    });
+    copy.setAttribute("aria-label", "Copy code");
+    header.append(copy);
+  }
+  if (header.childNodes.length) block.append(header);
+  if (["diff", "patch"].includes(language)) block.append(diffBlock(text));
+  else {
+    const pre = el("pre");
+    pre.append(el("code", "", text));
+    block.append(pre);
+  }
+  return block;
+}
+function tableCells(line) {
+  if (!line?.includes("|")) return null;
+  const cells = [""];
+  let fence = 0;
+  for (const [chunk] of line.trim().matchAll(/\\.|`+|\||[^\\`|]+|\\/g)) {
+    if (chunk === "|" && !fence) cells.push("");
+    else {
+      if (chunk.startsWith("`") && (!fence || fence === chunk.length))
+        fence = fence ? 0 : chunk.length;
+      cells[cells.length - 1] += chunk;
+    }
+  }
+  if (cells.length < 2) return null;
+  if (!cells[0]) cells.shift();
+  if (!cells.at(-1)) cells.pop();
+  return cells.map((cell) => cell.trim());
+}
 function markdown(text) {
   const body = el("div", "rich");
-  let pre, list, paragraph, fence;
-  for (const line of String(text || "").split("\n")) {
-    const start = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (pre) {
-      if (start && start[1][0] === fence[0] && start[1].length >= fence.length)
-        pre = null;
-      else pre.append(line + "\n");
+  const lines = String(text || "").split(/\r?\n/);
+  let paragraph, quote;
+  const lists = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = /^ {0,3}(`{3,}|~{3,})[\t ]*([^`\s]*)/.exec(line);
+    if (fence) {
+      const code = [];
+      const close = new RegExp(
+        `^ {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`,
+      );
+      while (++i < lines.length && !close.test(lines[i])) code.push(lines[i]);
+      body.append(
+        fencedCode(
+          fence[2],
+          code.join("\n") + (i < lines.length && code.length ? "\n" : ""),
+        ),
+      );
+      paragraph = quote = null;
+      lists.length = 0;
       continue;
     }
-    if (start) {
-      fence = start[1];
-      pre = el("pre");
-      body.append(pre);
-      list = paragraph = null;
-      continue;
-    }
-    if (!line.trim()) {
-      list = paragraph = null;
-      continue;
-    }
-    const item = /^\s*([-+*]|\d+[.)])\s+(.+)$/.exec(line);
-    if (item) {
-      const tag = /^\d/.test(item[1]) ? "ol" : "ul";
-      if (!list || list.localName !== tag) {
-        list = el(tag);
-        body.append(list);
+    const divider =
+      /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(
+        lines[i + 1] ?? "",
+      ) && tableCells(lines[i + 1]);
+    const headings = divider && tableCells(line);
+    if (headings && headings.length === divider.length) {
+      const wrap = el("div", "table-scroll");
+      const table = el("table");
+      const headers = table.createTHead().insertRow();
+      for (const heading of headings) {
+        const th = el("th");
+        th.scope = "col";
+        inlineText(th, heading);
+        headers.append(th);
       }
-      const li = el("li");
-      inlineText(li, item[2]);
-      list.append(li);
+      const rows = table.createTBody();
+      i++;
+      let cells;
+      while ((cells = tableCells(lines[i + 1]))) {
+        i++;
+        const row = rows.insertRow();
+        headings.forEach((_, index) =>
+          inlineText(row.insertCell(), cells[index] || ""),
+        );
+      }
+      wrap.append(table);
+      body.append(wrap);
+      paragraph = quote = null;
+      lists.length = 0;
+      continue;
+    }
+    const li = /^(\s*)([-+*]|\d+[.)])\s+(.+)$/.exec(line);
+    if (li) {
+      const indent = li[1].replace(/\t/g, "    ").length;
+      while (lists.length && lists.at(-1).indent > indent) lists.pop();
+      const ordered = /^\d/.test(li[2]);
+      const tag = ordered ? "ol" : "ul";
+      if (
+        lists.at(-1)?.indent === indent &&
+        lists.at(-1).node.localName !== tag
+      )
+        lists.pop();
+      if (lists.at(-1)?.indent !== indent) {
+        const node = el(tag);
+        if (ordered) node.start = parseInt(li[2], 10);
+        (lists.at(-1)?.node.lastElementChild || body).append(node);
+        lists.push({ indent, node });
+      }
+      const entry = el("li");
+      const check = /^\[([ xX])\]\s+(.+)$/.exec(li[3]);
+      if (check) {
+        entry.className = "task-line";
+        const box = el("input");
+        box.type = "checkbox";
+        box.disabled = true;
+        box.checked = check[1] !== " ";
+        box.setAttribute("aria-label", check[2]);
+        entry.append(box);
+      }
+      inlineText(entry, check ? check[2] : li[3]);
+      lists.at(-1).node.append(entry);
+      paragraph = quote = null;
+      continue;
+    }
+    lists.length = 0;
+    if (line.startsWith(">")) {
+      if (!quote) {
+        quote = el("blockquote");
+        body.append(quote);
+      } else quote.append("\n");
+      inlineText(quote, line.replace(/^> ?/, ""));
       paragraph = null;
       continue;
     }
-    list = null;
-    const heading = /^(?:#{1,6}\s+|>\s?)(.+)$/.exec(line);
+    quote = null;
+    if (!line.trim()) {
+      paragraph = null;
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(line);
     if (heading) {
-      const node = el(line.startsWith(">") ? "blockquote" : "h3");
-      inlineText(node, heading[1]);
+      const node = el(`h${Math.min(6, heading[1].length + 2)}`);
+      inlineText(node, heading[2]);
       body.append(node);
+      paragraph = null;
+    } else if (
+      /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/.test(line)
+    ) {
+      body.append(el("hr"));
       paragraph = null;
     } else {
       if (!paragraph) {
@@ -522,10 +645,50 @@ function markdown(text) {
   }
   return body;
 }
-function userText(content) {
-  return (content || [])
-    .map((part) => part.text || part.name || part.path || part.type)
-    .join("\n");
+function userContent(inputs = []) {
+  const body = el("div", "rich user-content");
+  for (const part of inputs) {
+    if (part.type === "text") {
+      body.append(el("p", "plain", part.text));
+      continue;
+    }
+    if (part.type === "skill" || part.type === "mention") {
+      if (
+        !inputs.some(
+          (input) => input.type === "text" && input.text.includes(part.name),
+        )
+      )
+        body.append(el("code", "", part.name));
+      continue;
+    }
+    if (
+      part.type === "image" &&
+      /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(part.url || "")
+    ) {
+      const img = el("img", "attachment");
+      img.alt = "Attached image";
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.src = part.url;
+      body.append(img);
+    } else {
+      const label =
+        {
+          image: "Image",
+          localImage: "Image",
+          audio: "Audio",
+          localAudio: "Audio",
+        }[part.type] || readableType(part.type);
+      const target =
+        part.path ||
+        part.fileId ||
+        (/^https?:\/\//i.test(part.url || "") && part.url);
+      body.append(
+        el("p", "file-path", [label, target].filter(Boolean).join(" · ")),
+      );
+    }
+  }
+  return body;
 }
 function readableType(type) {
   return String(type || "Tool").replace(/([a-z])([A-Z])/g, "$1 $2");
@@ -570,8 +733,14 @@ function reasoningGroup(items) {
   const parts = items
     .flatMap((item) => [...(item.summary || []), ...(item.content || [])])
     .filter(Boolean);
-  const last = items.at(-1);
-  const preview = (last.summary?.at(-1) || last.content?.at(-1) || "")
+  const last = items.findLast(
+    (item) => item.summary?.some(Boolean) || item.content?.some(Boolean),
+  );
+  const preview = (
+    last?.summary?.findLast(Boolean) ||
+    last?.content?.findLast(Boolean) ||
+    ""
+  )
     .trim()
     .split("\n", 1)[0]
     .replace(/^#+\s*|\*\*|__|`/g, "");
@@ -657,7 +826,7 @@ function renderItem(item, turn) {
     article.append(
       byline,
       user
-        ? el("p", "rich plain", userText(item.content))
+        ? userContent(item.content)
         : markdown(item.text),
     );
     return article;
@@ -735,13 +904,12 @@ function renderPlan(plan) {
       "plan-marker",
       { completed: "✓", inProgress: "►", pending: "○" }[status] || "•",
     );
-    marker.setAttribute(
-      "aria-label",
+    marker.setAttribute("aria-hidden", "true");
+    const spokenStatus =
       { completed: "Completed", inProgress: "In progress", pending: "Pending" }[
         status
-      ] || status,
-    );
-    li.append(marker, step);
+      ] || status;
+    li.append(marker, el("span", "sr-only", `${spokenStatus}. `), step);
     steps.append(li);
   }
   box.append(steps);
