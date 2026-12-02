@@ -1,0 +1,301 @@
+// Run with Playwright installed. Native notifications arrive through the mocked WebSocket.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const { mockPreferences, save } = require("./preferences.browser.cjs");
+const id = "00000000-0000-4000-8000-000000000001";
+const other = "00000000-0000-4000-8000-000000000002";
+const command = (id, cmd) => ({
+  id,
+  type: "commandExecution",
+  command: cmd,
+  cwd: "/project",
+  status: "inProgress",
+  aggregatedOutput: "",
+});
+const thought = (id, text) => ({
+  id,
+  type: "reasoning",
+  summary: [text],
+  content: [],
+});
+const user = (id, text) => ({
+  id,
+  type: "userMessage",
+  content: [{ type: "text", text }],
+});
+function source(prefs) {
+  const older = {
+    id: "old",
+    status: "completed",
+    items: [command("one", "ls old")],
+  };
+  const turn = {
+    id: "live",
+    status: "inProgress",
+    items: [
+      command("single", "ls alone"),
+      { id: "plan", type: "plan", text: "Review findings" },
+      command("single-after-plan", "pwd"),
+      user("question", "Work"),
+      command("one-new", "scan files"),
+      thought("r1", "First thought"),
+      thought("r2", "Recent thought"),
+    ],
+  };
+  const state = {};
+  state.handle = (frame) => {
+    if (prefs.handle(frame)) return true;
+    const { id: rpc, method, params, peer } = frame;
+    if (method !== "thread/resume") return false;
+    const active = params.threadId === id;
+    const thread = {
+      id: params.threadId,
+      name: active ? "Explorer" : "Another session",
+      cwd: "/project",
+      status: { type: active ? "active" : "idle" },
+      canAcceptDirectInput: true,
+    };
+    const page = active
+      ? [turn, older]
+      : [
+          {
+            id: "alt",
+            status: "completed",
+            items: [command("alt1", "pwd"), command("alt2", "ls")],
+          },
+        ];
+    state.peer = peer;
+    peer.send(
+      JSON.stringify({
+        id: rpc,
+        result: { thread, initialTurnsPage: { data: page, nextCursor: null } },
+      }),
+    );
+    return true;
+  };
+  state.notify = (method, params, requestId) =>
+    state.peer.send(
+      JSON.stringify({
+        id: requestId,
+        method,
+        params: { threadId: id, turnId: "live", ...params },
+      }),
+    );
+  return state;
+}
+const groups = (page) => page.locator("#messages details.activity-group");
+const summary = (group) => group.locator(":scope > summary.activity-summary");
+async function openState(group, opened) {
+  await group
+    .locator("xpath=self::*[" + (opened ? "@open" : "not(@open)") + "]")
+    .waitFor({ state: "attached" });
+}
+async function latest(group, text) {
+  await group
+    .locator(":scope > summary .activity-latest")
+    .filter({ hasText: text })
+    .waitFor({ state: "attached" });
+}
+async function count(group, n) {
+  await group
+    .locator(":scope > summary .activity-count")
+    .filter({ hasText: new RegExp("\\b" + n + "\\b") })
+    .waitFor();
+}
+async function bodyIds(group) {
+  return group
+    .locator(":scope > .activity-items > [data-item-id]")
+    .evaluateAll((nodes) => nodes.map((x) => x.dataset.itemId));
+}
+async function verify(browser, width, touch) {
+  const context = await browser.newContext({
+    viewport: { width, height: 760 },
+    hasTouch: touch,
+    isMobile: touch,
+  });
+  try {
+    const page = await context.newPage(),
+      prefs = mockPreferences(),
+      sourceData = source(prefs),
+      errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await fixture([id, other], sourceData.handle)(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator(`[data-thread-id="${id}"]`).click();
+    const first = groups(page).first();
+    await first.waitFor();
+    await openState(first, width > 760 && !touch);
+    assert.equal(await groups(page).count(), 1);
+    await count(first, 2);
+    assert.deepEqual(await bodyIds(first), ["one-new", "r1"]);
+    for (const single of [
+      "one",
+      "single",
+      "plan",
+      "single-after-plan",
+      "question",
+    ])
+      assert.equal(
+        await page.locator(`#messages > [data-item-id="${single}"]`).count(),
+        1,
+      );
+    const toggle = summary(first);
+    if (!(await first.evaluate((x) => x.open))) await toggle.click();
+    const reasoning = first.locator('details[data-item-id="r1"]');
+    await reasoning.locator("summary").click();
+    await reasoning.getByText("First thought", { exact: true }).waitFor();
+    await reasoning.locator("summary").focus();
+    sourceData.notify("item/reasoning/summaryTextDelta", {
+      itemId: "r2",
+      summaryIndex: 0,
+      delta: " revised",
+    });
+    await latest(first, /Recent thought revised/);
+    await reasoning
+      .locator(".tool-content")
+      .getByText("Recent thought revised", { exact: true })
+      .waitFor();
+    assert(
+      await reasoning
+        .locator("summary")
+        .evaluate((x) => x === document.activeElement),
+    );
+    await toggle.click();
+    await openState(first, false);
+    assert(await first.locator(".activity-latest").isVisible());
+    sourceData.notify("item/started", {
+      item: command("next", "parallel task"),
+    });
+    await count(first, 3);
+    await latest(first, /parallel task/);
+    await openState(first, false);
+    sourceData.notify("item/commandExecution/outputDelta", {
+      itemId: "one-new",
+      delta: "first output\nmost recent scan result\n",
+    });
+    await latest(first, /most recent scan result/);
+    await latest(first, /scan files/);
+    sourceData.notify("item/commandExecution/outputDelta", {
+      itemId: "one-new",
+      delta: "different last output\n\n",
+    });
+    await latest(first, /different last output/);
+    assert(
+      !/most recent scan result/.test(
+        await first.locator(".activity-latest").textContent(),
+      ),
+    );
+    assert.deepEqual(await bodyIds(first), ["one-new", "r1", "next"]);
+    await openState(first, false);
+    sourceData.notify("item/started", {
+      item: { id: "out", type: "agentMessage", text: "Observation" },
+    });
+    sourceData.notify("item/started", { item: command("second", "prepare") });
+    const singleton = page.locator(
+      '#messages > details[data-item-id="second"]',
+    );
+    const innerNode = await singleton.elementHandle();
+    await singleton.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    assert(await singleton.evaluate((el) => el.open));
+    sourceData.notify("turn/diff/updated", {
+      diff: "diff --git a/lib/marked.js b/lib/marked.js\n--- a/lib/marked.js\n+++ b/lib/marked.js\n@@ -1 +1 @@\n-old\n+new\n",
+    });
+    const second = groups(page).nth(1);
+    await second.waitFor();
+    await count(second, 2);
+    await latest(second, /marked\.js/);
+    const defaultOpen = width > 760 && !touch;
+    await openState(second, defaultOpen);
+    assert(
+      await second.evaluate(
+        (outer, inner) => outer.contains(inner) && inner.open,
+        innerNode,
+      ),
+    );
+    const focusAfterPromotion = await second.evaluate((outer) => {
+      const focus = document.activeElement;
+      return focus === outer.firstElementChild
+        ? "group"
+        : focus === outer.querySelector('[data-item-id="second"] summary')
+          ? "original summary"
+          : focus.tagName;
+    });
+    assert.equal(
+      focusAfterPromotion,
+      defaultOpen ? "original summary" : "group",
+      `promoted singleton focus at ${width}px (touch ${touch})`,
+    );
+    await innerNode.dispose();
+    assert.equal(
+      await page.locator('#messages > [data-item-id="out"]').count(),
+      1,
+    );
+    await save(page, { activityGroups: "expanded" });
+    await openState(second, true);
+    await openState(first, false);
+    await toggle.click();
+    await openState(first, true);
+    assert(await reasoning.evaluate((x) => x.open));
+    await save(page, { activityGroups: "collapsed" });
+    await openState(second, false);
+    await openState(first, true);
+    await summary(second).click();
+    await second.getByRole("link", { name: "Full diff", exact: true }).click();
+    const diff = page.getByRole("dialog", { name: "Session diff" });
+    await diff
+      .getByRole("heading", { name: "lib/marked.js", exact: true })
+      .waitFor();
+    await diff.getByRole("button", { name: "Close", exact: true }).click();
+    await diff.waitFor({ state: "hidden" });
+    sourceData.notify(
+      "item/tool/requestUserInput",
+      {
+        questions: [
+          {
+            id: "confirm",
+            header: "Confirm",
+            question: "Choose an answer",
+            options: [
+              { label: "Yes", description: "Continue" },
+              { label: "No", description: "Stop" },
+            ],
+          },
+        ],
+      },
+      9001,
+    );
+    await page.locator("#requests form").waitFor();
+    assert.equal(await page.locator(".activity-items form").count(), 0);
+    assert.equal(await groups(page).count(), 2);
+    await page.locator("#back").click();
+    await page.locator(`[data-thread-id="${other}"]`).click();
+    await groups(page).first().waitFor();
+    await openState(groups(page).first(), false);
+    assert.deepEqual(await bodyIds(groups(page).first()), ["alt1", "alt2"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+if (require.main === module)
+  (async () => {
+    const b = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    });
+    try {
+      for (const [width, touch] of [
+        [1280, false],
+        [390, false],
+        [320, true],
+        [990, true],
+      ])
+        await verify(b, width, touch);
+    } finally {
+      await b.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
