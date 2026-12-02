@@ -174,6 +174,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   let subscription = null;
   let modelCatalog;
   let settingsRevision = 0;
+  let openingSettings = null;
   let contextRevision = 0;
 
   function resolveDefaultEffort() {
@@ -621,6 +622,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
   }
 
   function clearThread() {
+    openingSettings = null;
     olderCursor = null;
     olderRequest = null;
     Object.assign(state, {
@@ -659,7 +661,13 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
             state.turns.findLast((turn) => turn.status === "inProgress")?.id ??
             null;
           state.loadingThread = false;
-          resolveDefaultEffort();
+          if (openingSettings) {
+            const settings = openingSettings;
+            openingSettings = null;
+            applySettings(settings);
+          } else {
+            resolveDefaultEffort();
+          }
           hydrateContext();
           changed();
         }
@@ -863,9 +871,9 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
       changed();
       return;
     }
-    if (method === "thread/settings/updated" && state.thread?.id === id) {
+    if (method === "thread/settings/updated" && state.selectedId === id) {
       const settings = p.threadSettings;
-      applySettings({
+      const snapshot = {
         cwd: settings.cwd,
         model: settings.model,
         modelProvider: settings.modelProvider,
@@ -876,7 +884,9 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         collaborationMode: settings.collaborationMode,
         approvalPolicy: settings.approvalPolicy,
         sandbox: settings.sandboxPolicy,
-      });
+      };
+      if (state.thread?.id === id) applySettings(snapshot);
+      else openingSettings = snapshot;
       return;
     }
     if (method === "thread/tokenUsage/updated" && state.selectedId === id) {
