@@ -393,7 +393,7 @@ button {
   border: 0;
 }
 #dialog-actions button,
-#row-menu button,
+.context-menu button,
 .row-swipe-actions button {
   touch-action: manipulation;
 }
@@ -712,7 +712,7 @@ kbd {
   width: 15px;
   height: 15px;
 }
-#row-menu {
+.context-menu {
   position: fixed;
   z-index: 10;
   min-width: 146px;
@@ -726,7 +726,7 @@ kbd {
   color: var(--ink);
   background: var(--surface);
 }
-#row-menu button {
+.context-menu button {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -737,11 +737,11 @@ kbd {
   font-size: 13px;
   text-align: start;
 }
-#row-menu button:focus-visible {
+.context-menu button:focus-visible {
   outline-offset: -2px;
 }
-#row-menu button:hover,
-#row-menu button:focus {
+.context-menu button:hover,
+.context-menu button:focus {
   background: var(--subtle);
 }
 #row-menu button[data-action="archive"] {
@@ -792,7 +792,7 @@ kbd {
     width: 44px;
     height: 44px;
   }
-  #row-menu button {
+  .context-menu button {
     min-height: 44px;
   }
 }
@@ -2613,7 +2613,8 @@ dialog h2 {
   font-weight: 650;
   color: var(--ink);
 }
-#web-theme {
+#web-theme,
+#copy-format {
   width: 100%;
   min-height: 38px;
   padding-inline: 8px;
@@ -2687,7 +2688,8 @@ dialog h2 {
 }
 @media (pointer: coarse) {
   #dialog-body .appearance-options label,
-  #web-theme {
+  #web-theme,
+  #copy-format {
     min-height: 44px;
   }
 }
