@@ -780,7 +780,11 @@ export function installNavigator({
   byId("catalog").addEventListener("keydown", (event) => {
     if (event.isComposing || !["ArrowUp", "ArrowDown"].includes(event.key))
       return;
-    const rows = [...byId("session-list").querySelectorAll("[data-thread-id]")];
+    const rows = [
+      ...byId("session-list").querySelectorAll(
+        ".group-toggle, .session-entry:not([hidden]) .session-row",
+      ),
+    ];
     const index = rows.indexOf(document.activeElement);
     if (!rows.length || (index < 0 && document.activeElement !== byId("query")))
       return;

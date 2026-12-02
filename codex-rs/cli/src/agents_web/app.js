@@ -564,6 +564,7 @@ function reconcile(container, entries) {
 }
 function sessionRow(thread, elapsed) {
   const li = el("li", "session-entry");
+  li.id = `session-entry-${thread.id}`;
   const face = el("div", "session-face");
   const row = button("", "session-row", () => openThread(thread.id));
   row.dataset.threadId = thread.id;
@@ -635,7 +636,10 @@ const groupNames = {
   saved: "Inactive",
   unknown: "Unknown",
 };
-function catalogEntries(visible, grouping) {
+const collapsedCatalogGroups = new Set();
+const collapsedSearchGroups = new Set();
+let previousCatalogQuery = "";
+function catalogEntries(visible, grouping, collapsed) {
   const groups = new Map();
   for (const { thread, row } of visible) {
     let label, key;
@@ -661,8 +665,7 @@ function catalogEntries(visible, grouping) {
     if (!groups.has(key)) groups.set(key, { label, rows: [] });
     groups.get(key).rows.push(row);
   }
-  if (grouping === "recent" && !groups.has("pinned"))
-    return groups.get("recent")?.rows ?? [];
+  const showHeadings = grouping !== "recent" || groups.has("pinned");
   const order = Object.keys(groupNames);
   return [...groups]
     .sort(([a, left], [b, right]) => {
@@ -670,23 +673,72 @@ function catalogEntries(visible, grouping) {
       if (grouping === "status") return order.indexOf(a) - order.indexOf(b);
       return left.label.localeCompare(right.label);
     })
-    .flatMap(([key, { label, rows }]) => [
-      {
+    .flatMap(([key, { label, rows }]) => {
+      const expanded = !showHeadings || !collapsed.has(key);
+      const entries = rows.map((row) => ({
+        ...row,
+        update(node) {
+          node.hidden = !expanded;
+        },
+      }));
+      if (!showHeadings) return entries;
+      const heading = {
         key: `group/${key}`,
         version: label,
-        build: () => {
-          const heading = el("li", "group-row");
-          heading.append(el("h2", "", label));
-          return heading;
+        build() {
+          const item = el("li", "group-row");
+          const h2 = el("h2");
+          const toggle = el("button", "group-toggle");
+          toggle.type = "button";
+          toggle.dataset.group = key;
+          const chevron = icon("chevron");
+          chevron.classList.add("group-chevron");
+          toggle.append(
+            chevron,
+            el("span", "group-label", label),
+            el("span", "group-count"),
+          );
+          h2.append(toggle);
+          item.append(h2);
+          return item;
         },
-      },
-      ...rows,
-    ]);
+        update(item) {
+          const toggle = item.querySelector("button");
+          toggle.setAttribute("aria-expanded", String(expanded));
+          toggle.setAttribute(
+            "aria-controls",
+            rows.map((row) => `session-entry-${row.key}`).join(" "),
+          );
+          toggle.setAttribute(
+            "aria-label",
+            `${label}, ${rows.length} ${rows.length === 1 ? "session" : "sessions"}`,
+          );
+          toggle.lastElementChild.textContent = String(rows.length);
+        },
+      };
+      return [heading, ...entries];
+    });
 }
 let catalogThreads, catalogOptions;
+$("session-list").addEventListener("click", (event) => {
+  const toggle = event.target.closest(".group-toggle");
+  if (!toggle) return;
+  const collapsed = $("query").value.trim()
+    ? collapsedSearchGroups
+    : collapsedCatalogGroups;
+  const key = toggle.dataset.group;
+  if (collapsed.has(key)) collapsed.delete(key);
+  else collapsed.add(key);
+  catalogOptions = null;
+  renderCatalog();
+});
 function renderCatalog() {
   const threads = state.threads;
   const query = $("query").value.trim().toLowerCase();
+  if (query !== previousCatalogQuery) {
+    collapsedSearchGroups.clear();
+    previousCatalogQuery = query;
+  }
   const grouping = $("grouping").value;
   const options = JSON.stringify([
     query,
@@ -752,7 +804,22 @@ function renderCatalog() {
     node.querySelector(".count").textContent = count;
     node.dataset.empty = String(count === 0);
   }
-  reconcile($("session-list"), catalogEntries(visible, grouping));
+  const list = $("session-list");
+  const focusedRow = document.activeElement?.closest(".session-entry")?.id;
+  reconcile(
+    list,
+    catalogEntries(
+      visible,
+      grouping,
+      query ? collapsedSearchGroups : collapsedCatalogGroups,
+    ),
+  );
+  if (focusedRow && $(focusedRow)?.hidden)
+    list
+      .querySelector(
+        `.group-toggle[aria-controls~="${CSS.escape(focusedRow)}"]`,
+      )
+      ?.focus({ preventScroll: true });
   $("more-sessions").hidden = !state.hasMoreThreads;
   const empty = $("list-empty");
   empty.hidden = visible.length > 0;
