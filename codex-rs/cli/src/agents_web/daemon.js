@@ -52,6 +52,7 @@ function sessionMetadata(result) {
     ...result.thread,
     model: result.model ?? result.thread.model,
     reasoningEffort: result.reasoningEffort ?? result.thread.reasoningEffort,
+    collaborationMode: result.collaborationMode,
     approvalPolicy: result.approvalPolicy,
     sandbox: result.sandbox,
   };
@@ -788,6 +789,7 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
         model: settings.model,
         modelProvider: settings.modelProvider,
         reasoningEffort: settings.effort,
+        collaborationMode: settings.collaborationMode,
         approvalPolicy: settings.approvalPolicy,
         sandbox: settings.sandboxPolicy,
       };
@@ -1150,6 +1152,51 @@ export function createAgentClient({ connect, onChange, pinnedSectionId }) {
           model,
           ...(effort ? { reasoningEffort: effort } : {}),
         };
+        changed();
+      }
+    },
+    async startReview(target) {
+      const threadId = writableThread();
+      if (state.activeTurnId || state.queued.length)
+        throw new Error(
+          "Finish the active turn and queued messages before starting a review.",
+        );
+      return request("review/start", { threadId, target });
+    },
+    async setMode(kind) {
+      const threadId = writableThread(),
+        generation = selection;
+      if (state.activeTurnId)
+        throw new Error(
+          "Wait for the current turn to finish before switching modes.",
+        );
+      const { data } = await request("collaborationMode/list", {});
+      const preset = data.find((entry) => entry.mode === kind);
+      if (!preset)
+        throw new Error(
+          `${kind === "plan" ? "Plan" : "Default"} mode is unavailable on this daemon.`,
+        );
+      if (
+        generation !== selection ||
+        writableThread() !== threadId ||
+        state.activeTurnId
+      )
+        throw new Error("Session changed before switching modes.");
+      const model = preset.model || state.thread.model;
+      if (!model)
+        throw new Error("The daemon did not return a model for this session.");
+      const collaborationMode = {
+        mode: kind,
+        settings: {
+          model,
+          reasoning_effort:
+            preset.reasoning_effort ?? state.thread.reasoningEffort ?? null,
+          developer_instructions: null,
+        },
+      };
+      await request("thread/settings/update", { threadId, collaborationMode });
+      if (state.thread?.id === threadId) {
+        state.thread = { ...state.thread, collaborationMode };
         changed();
       }
     },
