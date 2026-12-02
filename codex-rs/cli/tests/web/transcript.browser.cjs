@@ -399,8 +399,12 @@ async function verify(browser, width, colorScheme) {
     const answer = page.locator('[data-item-id="a"]');
     const messageStyle = (node) => {
       const style = getComputedStyle(node);
+      // Chromium may serialize an opaque CSS color-mix() as color(srgb ...) instead of rgb(...).
+      const sample = document.createElement("canvas").getContext("2d");
+      sample.fillStyle = style.backgroundColor;
+      sample.fillRect(0, 0, 1, 1);
       return {
-        background: style.backgroundColor,
+        background: Array.from(sample.getImageData(0, 0, 1, 1).data),
         edge: style.borderInlineStartColor,
         spacing: [
           style.borderInlineStartWidth,
@@ -411,12 +415,12 @@ async function verify(browser, width, colorScheme) {
     };
     const promptStyle = await user.evaluate(messageStyle);
     const replyStyle = await answer.evaluate(messageStyle);
-    assert.match(
-      replyStyle.background,
-      /^rgb\(/,
+    assert.equal(
+      replyStyle.background[3],
+      255,
       "Codex reply has an opaque background",
     );
-    assert.notEqual(replyStyle.background, promptStyle.background);
+    assert.notDeepEqual(replyStyle.background, promptStyle.background);
     assert.notEqual(replyStyle.edge, promptStyle.edge);
     assert.deepEqual(replyStyle.spacing, promptStyle.spacing);
     assert.equal(
