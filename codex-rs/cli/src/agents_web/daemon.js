@@ -341,7 +341,10 @@ export function createAgentClient({
       preferences && Object.hasOwn(preferences, "activityGroups")
         ? preferences.activityGroups
         : "auto";
+    const width = preferences?.sessionListWidth;
     if (
+      (width != null &&
+        (!Number.isInteger(width) || width < 240 || width > 4096)) ||
       !["system", "light", "dark"].includes(preferences?.colorScheme) ||
       !["bright", "classic"].includes(preferences?.palette) ||
       !["auto", "collapsed", "expanded"].includes(activityGroups)
