@@ -40,10 +40,21 @@ enum Palette {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ActivityGroups {
+    #[default]
+    Auto,
+    Expanded,
+    Collapsed,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Preferences {
     color_scheme: ColorScheme,
     palette: Palette,
+    #[serde(default)]
+    activity_groups: ActivityGroups,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -51,6 +62,7 @@ pub(super) struct Preferences {
 pub(super) struct Patch {
     color_scheme: Option<ColorScheme>,
     palette: Option<Palette>,
+    activity_groups: Option<ActivityGroups>,
 }
 
 pub(super) enum Operation {
@@ -113,6 +125,7 @@ impl Store {
                 let updated = Preferences {
                     color_scheme: patch.color_scheme.unwrap_or(saved.color_scheme),
                     palette: patch.palette.unwrap_or(saved.palette),
+                    activity_groups: patch.activity_groups.unwrap_or(saved.activity_groups),
                 };
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
                 codex_utils_path::write_atomically(&self.path, &contents)
@@ -216,6 +229,8 @@ mod tests {
             json!({}),
             json!({"colorScheme":null}),
             json!({"palette":"unknown"}),
+            json!({"activityGroups":null}),
+            json!({"activityGroups":"unknown"}),
             json!({"colorScheme":"dark","path":"/other"}),
         ] {
             assert!(Operation::parse("web/preferences/update", Some(&value)).is_none());
@@ -226,7 +241,8 @@ mod tests {
             saved,
             Preferences {
                 color_scheme: ColorScheme::Dark,
-                palette: Palette::Bright
+                palette: Palette::Bright,
+                activity_groups: ActivityGroups::Auto,
             }
         );
         assert!(receiver.has_changed()?);
@@ -255,6 +271,43 @@ mod tests {
     }
 
     #[test]
+    fn reads_older_preferences_then_merges_activity_and_appearance_updates() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let before = br#"{"colorScheme":"dark","palette":"classic"}"#;
+        fs::write(&store.path, before)?;
+        let migrated = store.execute(Operation::Get)?;
+        assert_eq!(
+            migrated,
+            Preferences {
+                color_scheme: ColorScheme::Dark,
+                palette: Palette::Classic,
+                activity_groups: ActivityGroups::Auto
+            }
+        );
+        assert_eq!(fs::read(&store.path)?, before);
+        let expanded = store.execute(update(json!({"activityGroups":"expanded"})))?;
+        assert_eq!(
+            expanded,
+            Preferences {
+                activity_groups: ActivityGroups::Expanded,
+                ..migrated
+            }
+        );
+        let fresh = Store::new(home.path());
+        assert_eq!(fresh.execute(Operation::Get)?, expanded);
+        let saved = fresh.execute(update(json!({"colorScheme":"light"})))?;
+        assert_eq!(
+            saved,
+            Preferences {
+                color_scheme: ColorScheme::Light,
+                ..expanded
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
     fn separate_stores_merge_concurrent_partial_updates() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let first = Store::new(dir.path());
@@ -277,7 +330,8 @@ mod tests {
             first.execute(Operation::Get)?,
             Preferences {
                 color_scheme: ColorScheme::Dark,
-                palette: Palette::Classic
+                palette: Palette::Classic,
+                activity_groups: ActivityGroups::Auto,
             }
         );
         Ok(())
