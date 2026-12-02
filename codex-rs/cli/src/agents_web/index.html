@@ -520,6 +520,33 @@
             >
           </div>
         </fieldset>
+        <fieldset disabled aria-describedby="activity-default-hint">
+          <legend>Activity groups</legend>
+          <div class="appearance-options activity-preferences">
+            <label
+              ><input type="radio" name="activityGroups" value="auto" />Device
+              default</label
+            >
+            <label
+              ><input
+                type="radio"
+                name="activityGroups"
+                value="expanded"
+              />Expanded</label
+            >
+            <label
+              ><input
+                type="radio"
+                name="activityGroups"
+                value="collapsed"
+              />Collapsed</label
+            >
+          </div>
+          <p id="activity-default-hint" class="appearance-hint">
+            Device default expands groups on desktop and collapses them on
+            mobile.
+          </p>
+        </fieldset>
         <p class="appearance-status" role="status"></p>
         <p class="appearance-error" role="alert"></p>
       </div>
