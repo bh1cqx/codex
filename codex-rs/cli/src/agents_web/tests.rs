@@ -322,3 +322,12 @@ fn composer_commands_only_allow_catalog_reads_compaction_and_model_settings() ->
     }
     Ok(())
 }
+
+#[test]
+fn web_plan_mode_preserves_native_developer_instructions() -> anyhow::Result<()> {
+    let mut req = json!({"method":"thread/settings/update","id":1,"params":{"threadId":"t","collaborationMode":{"mode":"plan","settings":{"model":"current","reasoning_effort":"high","developer_instructions":null}}}});
+    assert!(allow_client_request(&serde_json::from_value(req.clone())?));
+    req["params"]["collaborationMode"]["settings"]["developer_instructions"] = json!("custom");
+    assert!(!allow_client_request(&serde_json::from_value(req)?));
+    Ok(())
+}
