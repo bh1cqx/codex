@@ -598,6 +598,36 @@ test("forwards once-only approvals and clears a question answered from another c
   await assert.rejects(client.answer(22, {}));
 });
 
+test("switching to another thread sends its resume before the old unsubscribe acknowledges", async (t) => {
+  let release;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/unsubscribe") {
+      release = q;
+    } else if (q.method === "thread/resume") {
+      const id = q.params.threadId;
+      p.respond(q, {
+        thread: row(id),
+        initialTurnsPage: page([turn(`${id}-turn`)]),
+      });
+    } else return;
+    return true;
+  });
+  await client.openThread("first");
+  const opened = client.openThread("next");
+  await until(() => release);
+  const resumed = peer.messages.some(
+    (q) => q.method === "thread/resume" && q.params.threadId === "next",
+  );
+  peer.respond(release, {});
+  await opened;
+  assert.equal(
+    resumed,
+    true,
+    "the new attachment waited for a separate network round trip",
+  );
+  assert.equal(client.state.turns[0].id, "next-turn");
+});
+
 test("a slow previous resume releases its subscription without replacing the new selection", async (t) => {
   let first;
   const { client, peer } = await fixture(t, (p, q) => {
