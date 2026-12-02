@@ -107,9 +107,8 @@ function status(thread) {
   switch (thread?.status?.type) {
     case "active": {
       const flags = thread.status.activeFlags || [];
-      if (flags.includes("waitingOnApproval")) return ["attention", "Approval"];
-      if (flags.includes("waitingOnUserInput"))
-        return ["attention", "Needs input"];
+      if (flags.includes("waitingOnApproval")) return ["approval", "Approval"];
+      if (flags.includes("waitingOnUserInput")) return ["input", "Needs input"];
       return ["working", "Working"];
     }
     case "idle":
@@ -183,6 +182,7 @@ $("more-sessions").onclick = (event) =>
 $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 $("query").oninput = schedule;
+$("grouping").onchange = schedule;
 $("filters").onclick = (event) => {
   const target = event.target.closest("button[data-filter]");
   if (target) {
@@ -242,8 +242,6 @@ function sessionRow(thread, elapsed) {
   row.dataset.threadId = thread.id;
   if (thread.id === state.selectedId) row.setAttribute("aria-current", "true");
   const identity = el("span", "identity");
-  const tile = el("span", "folder-tile");
-  tile.append(icon("folder"));
   const labels = el("span", "row-labels");
   const title = el("span", "row-title", threadTitle(thread));
   title.title = title.textContent;
@@ -253,14 +251,17 @@ function sessionRow(thread, elapsed) {
   project.title = thread.cwd || thread.id;
   project.append(el("bdi", "", project.title));
   labels.append(title, project);
-  identity.append(tile, labels);
+  identity.append(labels);
   const snippet = el("span", "snippet");
   for (const [label, text] of [
     ["You", thread.latestPrompt],
     ["Codex", thread.lastMessage],
   ]) {
     if (!text) continue;
-    const line = el("span", "snippet-line");
+    const line = el(
+      "span",
+      `snippet-line ${label === "You" ? "user" : "agent"}`,
+    );
     const firstParagraph = text.trim().split(/\n\s*\n/, 1)[0];
     line.append(
       el("b", "", label),
@@ -280,12 +281,68 @@ function sessionRow(thread, elapsed) {
   li.append(row);
   return li;
 }
+function statusGroup(key) {
+  return ["approval", "input", "error"].includes(key) ? "attention" : key;
+}
+const groupNames = {
+  attention: "Needs you",
+  working: "Working",
+  idle: "Ready",
+  saved: "Inactive",
+  unknown: "Unknown",
+};
+function catalogEntries(visible, grouping) {
+  if (grouping === "recent") return visible.map(({ row }) => row);
+  const groups = new Map();
+  for (const { thread, row } of visible) {
+    let label, key;
+    if (grouping === "status") {
+      key = statusGroup(status(thread)[0]);
+      label = groupNames[key];
+    } else if (thread.isPinned) {
+      key = "pinned";
+      label = "Pinned";
+    } else if (grouping === "model") {
+      label = thread.model || "Unknown model";
+      key = `model/${label}`;
+    } else {
+      label = thread.cwd || "Unknown directory";
+      key =
+        grouping === "project" && thread.projectId
+          ? `project/${thread.projectId}`
+          : `directory/${label}`;
+    }
+    if (!groups.has(key)) groups.set(key, { label, rows: [] });
+    groups.get(key).rows.push(row);
+  }
+  const order = Object.keys(groupNames);
+  return [...groups]
+    .sort(([a, left], [b, right]) => {
+      if (grouping === "status") return order.indexOf(a) - order.indexOf(b);
+      if (a === "pinned" || b === "pinned") return a === "pinned" ? -1 : 1;
+      return left.label.localeCompare(right.label);
+    })
+    .flatMap(([key, { label, rows }]) => [
+      {
+        key: `group/${key}`,
+        version: label,
+        build: () => {
+          const heading = el("li", "group-row");
+          heading.append(el("h2", "", label));
+          return heading;
+        },
+      },
+      ...rows,
+    ]);
+}
 let catalogThreads, catalogOptions;
 function renderCatalog() {
   const threads = state.threads;
   const query = $("query").value.trim().toLowerCase();
+  const grouping = $("grouping").value;
   const options = JSON.stringify([
     query,
+    grouping,
     filter,
     state.connection,
     state.selectedId,
@@ -294,12 +351,19 @@ function renderCatalog() {
   if (catalogThreads === threads && catalogOptions === options) return;
   catalogThreads = threads;
   catalogOptions = options;
-  const counts = { all: threads.length, working: 0, attention: 0 };
-  const entries = [];
+  const counts = {
+    all: threads.length,
+    working: 0,
+    attention: 0,
+    idle: 0,
+    saved: 0,
+  };
+  const visible = [];
   for (const thread of threads) {
     const [key, label] = status(thread);
-    if (key in counts) counts[key]++;
-    if (filter !== "all" && key !== filter) continue;
+    const group = statusGroup(key);
+    if (group in counts) counts[group]++;
+    if (filter !== "all" && group !== filter) continue;
     if (
       query &&
       ![
@@ -312,32 +376,35 @@ function renderCatalog() {
     )
       continue;
     const elapsed = shortTime(thread.updatedAt);
-    entries.push({
-      key: thread.id,
-      version: JSON.stringify([
-        thread.isPinned,
-        thread.name,
-        thread.preview,
-        thread.agentNickname,
-        thread.cwd,
-        thread.latestPrompt,
-        thread.lastMessage,
-        thread.updatedAt,
-        elapsed,
-        label,
-        thread.id === state.selectedId,
-      ]),
-      build: () => sessionRow(thread, elapsed),
+    visible.push({
+      thread,
+      row: {
+        key: thread.id,
+        version: JSON.stringify([
+          thread.isPinned,
+          thread.name,
+          thread.preview,
+          thread.agentNickname,
+          thread.cwd,
+          thread.latestPrompt,
+          thread.lastMessage,
+          thread.updatedAt,
+          elapsed,
+          label,
+          thread.id === state.selectedId,
+        ]),
+        build: () => sessionRow(thread, elapsed),
+      },
     });
   }
   for (const node of $("filters").querySelectorAll("button")) {
     node.setAttribute("aria-pressed", String(node.dataset.filter === filter));
     node.querySelector(".count").textContent = counts[node.dataset.filter];
   }
-  reconcile($("session-list"), entries);
+  reconcile($("session-list"), catalogEntries(visible, grouping));
   $("more-sessions").hidden = !state.hasMoreThreads;
   const empty = $("list-empty");
-  empty.hidden = entries.length > 0;
+  empty.hidden = visible.length > 0;
   if (!empty.hidden) {
     if (state.connection !== "connected")
       empty.textContent =

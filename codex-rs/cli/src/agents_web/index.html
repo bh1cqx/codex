@@ -139,18 +139,34 @@
                   class="count"
                 ></span>
               </button>
+              <button type="button" data-filter="idle" aria-pressed="false">
+                Ready<span class="count"></span>
+              </button>
+              <button type="button" data-filter="saved" aria-pressed="false">
+                Inactive<span class="count"></span>
+              </button>
             </div>
-            <label class="search"
-              ><svg class="icon"><use href="#search" /></svg
-              ><input
-                id="query"
-                type="search"
-                aria-label="Search loaded sessions"
-                placeholder="Search sessions"
-                autocomplete="off"
-                spellcheck="false"
-              /><kbd aria-hidden="true">/</kbd></label
-            >
+            <div class="catalog-search">
+              <label class="sr-only" for="grouping">Group sessions</label>
+              <select id="grouping">
+                <option value="recent">By recency</option>
+                <option value="status">By status</option>
+                <option value="project">By project</option>
+                <option value="directory">By directory</option>
+                <option value="model">By model</option>
+              </select>
+              <label class="search"
+                ><svg class="icon"><use href="#search" /></svg
+                ><input
+                  id="query"
+                  type="search"
+                  aria-label="Search loaded sessions"
+                  placeholder="Search sessions"
+                  autocomplete="off"
+                  spellcheck="false"
+                /><kbd aria-hidden="true">/</kbd></label
+              >
+            </div>
           </div>
           <div class="session-index">
             <div class="column-labels" aria-hidden="true">
