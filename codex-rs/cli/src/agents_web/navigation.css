@@ -227,3 +227,78 @@
     min-height: 44px;
   }
 }
+
+.session-entry .session-face {
+  position: relative;
+  touch-action: pan-y pinch-zoom;
+}
+.session-entry[data-swipe-stage] {
+  overflow: hidden;
+  isolation: isolate;
+}
+.session-entry[data-swipe-stage] .session-face {
+  z-index: 1;
+  background: var(--surface);
+  transform: translateX(var(--swipe-offset));
+}
+.session-entry[data-swipe-stage="dragging"] .session-face {
+  user-select: none;
+}
+.row-swipe-actions {
+  position: absolute;
+  inset-block: 0;
+  display: flex;
+  width: var(--swipe-distance);
+  overflow: hidden;
+}
+.row-swipe-actions[data-side="left"] {
+  left: 0;
+}
+.row-swipe-actions[data-side="right"] {
+  right: 0;
+  flex-direction: row-reverse;
+}
+.row-swipe-actions button {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--working);
+  background: var(--working-bg);
+  font-size: 12px;
+  font-weight: 650;
+}
+.row-swipe-actions [data-swipe-action="pin"] {
+  color: var(--accent);
+  background: var(--selected);
+}
+.row-swipe-actions [data-swipe-action="rename"] {
+  color: var(--input);
+  background: var(--input-bg);
+}
+.row-swipe-actions [data-swipe-action="archive"] {
+  color: var(--error);
+  background: var(--error-bg);
+}
+.row-swipe-actions .icon {
+  width: 15px;
+  height: 15px;
+}
+.row-swipe-actions :focus-visible {
+  outline-offset: -3px;
+}
+.session-entry[data-swipe-armed] .row-swipe-actions button {
+  box-shadow: inset 0 -3px currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .session-entry[data-swipe-stage="revealed"] .session-face {
+    transition: transform 120ms ease-out;
+  }
+}
