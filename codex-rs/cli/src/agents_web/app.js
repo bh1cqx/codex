@@ -1300,6 +1300,7 @@ function updatePicker() {
         selected,
         state.thread.cwd,
         state.skillsRevision,
+        Boolean(state.activeTurnId),
         context,
       ])
     : "";
@@ -1386,6 +1387,13 @@ function beginSkill(replaceCommand = false) {
   manualCommands = false;
   dismissedPicker = "";
   pickerKey = "";
+  if (!replaceCommand) {
+    messageBox.focus({ preventScroll: true });
+    if (completionAtCaret()?.kind === "skill") {
+      updatePicker();
+      return;
+    }
+  }
   const start = replaceCommand ? 0 : messageBox.selectionStart;
   const end = replaceCommand
     ? messageBox.value.length
@@ -1401,11 +1409,9 @@ function chooseOption(completeOnly) {
   if (context.kind === "skill" || (completeOnly && !context.manual)) {
     const insert = option.insert || option.label;
     const tail = messageBox.value.slice(context.end);
-    replaceRange(
-      insert + (!tail || !/^\s|^[,.;!?)]/.test(tail) ? " " : ""),
-      context.start,
-      context.end,
-    );
+    const existingSpace = tail.startsWith(" ");
+    const separator = existingSpace || !tail || !/^[\s,.;!?)]/.test(tail) ? " " : "";
+    replaceRange(insert + separator, context.start, context.end + Number(existingSpace));
   } else if (context.manual) {
     runCommand(option.name, "", true).catch(showError);
   } else {
