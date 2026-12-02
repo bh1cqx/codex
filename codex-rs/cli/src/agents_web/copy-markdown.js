@@ -1,5 +1,5 @@
 const excluded =
-  '[hidden],[inert],[aria-hidden="true"],.sr-only,.code-header,input,textarea,svg,script,style,template';
+  '[hidden],[inert],[aria-hidden="true"],.sr-only,.copy-code,input,textarea,svg,script,style,template';
 const blocks = new Set(
   "article aside blockquote details dialog div fieldset figure figcaption footer form h1 h2 h3 h4 h5 h6 header hr legend li main nav ol p pre section summary table ul".split(
     " ",
@@ -114,6 +114,21 @@ export function selectionMarkdown(root, range) {
     }
     return result;
   }
+  function selectedCode(block) {
+    for (const child of selectedChildren(block))
+      if (child.localName === "pre" && visible(child)) {
+        const text = flow(child, false, true);
+        if (text) return fenced(child, text);
+      }
+    return "";
+  }
+  function fenced(pre, text) {
+    const lang =
+      pre.closest(".code-block")?.dataset.language ??
+      (pre.matches(".diff") ? "diff" : pre.matches(".command") ? "sh" : "text");
+    const fence = backticks(text, 3);
+    return `${fence}${lang}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
+  }
   function list(node, rich, depth = 0) {
     const rows = [];
     let ordinal;
@@ -146,6 +161,8 @@ export function selectionMarkdown(root, range) {
   }
   function table(node, rich) {
     const rows = [];
+    let first = Infinity,
+      last = -1;
     for (const section of selectedChildren(node)) {
       if (!section.matches?.("thead,tbody,tfoot") || !visible(section))
         continue;
@@ -155,6 +172,8 @@ export function selectionMarkdown(root, range) {
         for (const cell of selectedChildren(row)) {
           if (!cell.matches?.("td,th") || !visible(cell)) continue;
           const text = flow(cell, rich, false);
+          first = Math.min(first, cell.cellIndex);
+          last = Math.max(last, cell.cellIndex);
           cells.push({
             index: cell.cellIndex,
             text,
@@ -167,8 +186,6 @@ export function selectionMarkdown(root, range) {
     }
     if (!rows.some((cells) => cells.some((cell) => cell.text))) return "";
     if (rows.length === 1 && rows[0].length === 1) return rows[0][0].text;
-    const first = Math.min(...rows.map((cells) => cells[0].index));
-    const last = Math.max(...rows.map((cells) => cells.at(-1).index));
     const blank = Array(last - first + 1).fill("");
     const line = (cells) => `| ${cells.join(" | ")} |`;
     const lines = [];
@@ -197,14 +214,17 @@ export function selectionMarkdown(root, range) {
       // Whitespace between block elements in the HTML source is not transcript content.
       if (
         !raw &&
-        !/\S/.test(text) &&
+        !/\S/.test(node.data) &&
         node.parentElement.childElementCount &&
         (blocks.has(node.previousElementSibling?.localName) ||
           blocks.has(node.nextElementSibling?.localName))
       )
         return "";
       if (!rich || raw) return text;
-      return text.replace(/[\\`*_[\]~<>]/g, "\\$&");
+      return text
+        .replace(/[\\`*_[\]~<>]/g, "\\$&")
+        .replace(/^( {0,3})([#>+-])(?=[\t ]|$)/gm, "$1\\$2")
+        .replace(/^( {0,3}\d{1,9})([.)])(?=[\t ])/gm, "$1\\$2");
     }
     if (node.nodeType !== 1 || !visible(node)) return "";
     const tag = node.localName;
@@ -218,18 +238,13 @@ export function selectionMarkdown(root, range) {
         }
       return labels.join(" ");
     }
+    if (rich && node.matches(".code-block")) {
+      const code = selectedCode(node);
+      if (code) return code;
+    }
     if (!raw && tag === "pre") {
       const text = flow(node, false, true);
-      if (!text) return "";
-      const lang =
-        node.closest(".code-block")?.dataset.language ??
-        (node.matches(".diff")
-          ? "diff"
-          : node.matches(".command")
-            ? "sh"
-            : "text");
-      const fence = backticks(text, 3);
-      return `${fence}${lang || ""}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
+      return text ? fenced(node, text) : "";
     }
     if (!raw && rich && tag === "code") {
       const text = flow(node, false, true);
