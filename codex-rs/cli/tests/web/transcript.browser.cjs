@@ -92,6 +92,7 @@ function mockDaemon() {
     },
   ];
   const turn = { id: "turn", status: "inProgress", items };
+  window.sentInputs = [];
   window.WebSocket = class extends EventTarget {
     constructor() {
       super();
@@ -113,6 +114,19 @@ function mockDaemon() {
     send(input) {
       const { id, method, params } = JSON.parse(input);
       if (id == null || !method) return;
+      if (["turn/start", "turn/steer", "thread/queue/add"].includes(method)) {
+        if (window.rejectImage) {
+          window.rejectImage = false;
+          queueMicrotask(() =>
+            this.deliver({
+              id,
+              error: { message: "Synthetic pre-submit rejection" },
+            }),
+          );
+          return;
+        }
+        window.sentInputs.push(params.input);
+      }
       const thread = threads.find((t) => t.id === params?.threadId);
       let result = {};
       if (method === "thread/list")
@@ -313,6 +327,90 @@ async function verify(browser, width, colorScheme) {
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     );
+    const fileInput = page.locator("#image-files");
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X6bUAAAAASUVORK5CYII=",
+      "base64",
+    );
+    await fileInput.setInputFiles({
+      name: "sample.png",
+      mimeType: "image/png",
+      buffer: png,
+    });
+    const previews = page.locator("#attachments img");
+    await previews.first().waitFor();
+    await page.locator("#back").click();
+    await page.locator('[data-thread-id="thread-1"]').click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#conversation-title").textContent ===
+        "Session 1",
+    );
+    assert.equal(await previews.count(), 0);
+    await page.locator("#back").click();
+    await page.locator('[data-thread-id="thread-0"]').click();
+    await previews.first().waitFor();
+    await page.getByRole("button", { name: "Remove sample.png" }).click();
+    await page.evaluate(
+      (bytes) => {
+        function attach(name, event) {
+          const data = new DataTransfer();
+          data.items.add(
+            new File([new Uint8Array(bytes)], name, { type: "image/png" }),
+          );
+          if (event === "paste")
+            document
+              .querySelector("#message")
+              .dispatchEvent(
+                new ClipboardEvent("paste", {
+                  clipboardData: data,
+                  bubbles: true,
+                  cancelable: true,
+                }),
+              );
+          else
+            document
+              .querySelector("#composer")
+              .dispatchEvent(
+                new DragEvent("drop", {
+                  dataTransfer: data,
+                  bubbles: true,
+                  cancelable: true,
+                }),
+              );
+        }
+        attach("pasted.png", "paste");
+        attach("dropped.png", "drop");
+      },
+      [...png],
+    );
+    await page.waitForFunction(
+      () => document.querySelectorAll("#attachments img").length === 2,
+    );
+    await page.getByRole("button", { name: "Remove dropped.png" }).click();
+    await fileInput.setInputFiles({
+      name: "wrong.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("not a picture"),
+    });
+    await page.getByText(/wrong.png.*needs a PNG/).waitFor();
+    await page.getByRole("button", { name: "Dismiss notice" }).click();
+    await page.evaluate(() => {
+      window.rejectImage = true;
+    });
+    await page.locator("#send").click();
+    await page.getByText("Synthetic pre-submit rejection").waitFor();
+    assert.equal(await previews.count(), 1);
+    await page.getByRole("button", { name: "Dismiss notice" }).click();
+    await page.locator("#send").click();
+    await page.waitForFunction(
+      () =>
+        window.sentInputs.length &&
+        document.querySelector("#attachments").hidden,
+    );
+    assert.deepEqual(await page.evaluate(() => window.sentInputs.at(-1)), [
+      { type: "image", url: `data:image/png;base64,${png.toString("base64")}` },
+    ]);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

@@ -1,4 +1,4 @@
-import { createAgentClient } from "./daemon.js";
+import { createAgentClient, MAX_WEB_FRAME_BYTES } from "./daemon.js";
 import { installNavigator } from "./navigation.js";
 
 const $ = (id) => document.getElementById(id);
@@ -1637,14 +1637,184 @@ async function runCommand(name, args, manual = false) {
   }
 }
 
+const imageDrafts = new Map();
+const emptyImages = [];
+function imagesFor(id) {
+  return imageDrafts.get(id) || emptyImages;
+}
+function setImages(id, images) {
+  if (images.length) imageDrafts.set(id, images);
+  else imageDrafts.delete(id);
+  if (state?.selectedId === id) composerState();
+}
+async function imageUrl(file) {
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const ascii = String.fromCharCode(...header);
+  let mime;
+  if (ascii.startsWith("\x89PNG\r\n\x1a\n")) mime = "image/png";
+  else if (ascii.startsWith("\xff\xd8\xff")) mime = "image/jpeg";
+  else if (/^GIF8[79]a/.test(ascii)) mime = "image/gif";
+  else if (ascii.startsWith("RIFF") && ascii.slice(8) === "WEBP")
+    mime = "image/webp";
+  else throw new Error(`“${file.name}” needs a PNG, JPEG, GIF, or WebP image.`);
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error(`Could not read “${file.name}”.`));
+    reader.readAsDataURL(file.slice(0, file.size, mime));
+  });
+}
+function addImages(files) {
+  const thread = state?.thread;
+  if (
+    !files.length ||
+    !thread ||
+    thread.canAcceptDirectInput === false ||
+    state.loadingThread
+  )
+    return;
+  const id = thread.id;
+  const old = imagesFor(id);
+  const batch = Array.from(files, (file) => ({
+    id: crypto.randomUUID(),
+    name: file.name,
+    size: Math.ceil(file.size / 3) * 4 + 23,
+  }));
+  if (
+    [...old, ...batch].reduce((total, image) => total + image.size, 0) >=
+    MAX_WEB_FRAME_BYTES
+  ) {
+    showError(
+      "These images exceed the 16 MiB encoded message limit. Remove an image or use a smaller file.",
+    );
+    return;
+  }
+  setImages(id, [...old, ...batch]);
+  batch.forEach(async (entry, index) => {
+    try {
+      const url = await imageUrl(files[index]);
+      setImages(
+        id,
+        imagesFor(id).map((image) =>
+          image === entry ? { ...entry, url } : image,
+        ),
+      );
+    } catch (error) {
+      if (imagesFor(id).includes(entry)) {
+        setImages(
+          id,
+          imagesFor(id).filter((image) => image !== entry),
+        );
+        if (selected === id) showError(error);
+      }
+    }
+  });
+}
+function renderImages(images) {
+  const list = $("attachments");
+  list.hidden = !images.length;
+  reconcile(
+    list,
+    images.map((image) => ({
+      key: image.id,
+      version: image,
+      build() {
+        const row = el("li", "attachment-draft");
+        if (image.url) {
+          const img = el("img");
+          img.src = image.url;
+          img.alt = "";
+          row.append(img);
+        }
+        const name = el(
+          "span",
+          "attachment-name",
+          image.url ? image.name : `Reading ${image.name}…`,
+        );
+        name.title = image.name;
+        const remove = button("×", "remove-image", () => {
+          setImages(
+            selected,
+            imagesFor(selected).filter((entry) => entry.id !== image.id),
+          );
+          (list.querySelector("button") || $("attach-image")).focus();
+        });
+        remove.setAttribute("aria-label", `Remove ${image.name}`);
+        row.append(name, remove);
+        return row;
+      },
+    })),
+  );
+}
+let filePickerThread;
+$("attach-image").onclick = () => {
+  filePickerThread = selected;
+  $("image-files").click();
+};
+$("image-files").oncancel = () => {
+  filePickerThread = null;
+};
+$("image-files").onchange = (event) => {
+  const files = Array.from(event.target.files);
+  event.target.value = "";
+  const sameThread = !filePickerThread || filePickerThread === selected;
+  filePickerThread = null;
+  if (sameThread) addImages(files);
+  else
+    showError(
+      "The session changed while choosing images. Select the files again in this session.",
+    );
+};
+messageBox.addEventListener("paste", (event) => {
+  const files = Array.from(event.clipboardData?.files || []);
+  if (!files.length) return;
+  event.preventDefault();
+  const text = event.clipboardData.getData("text/plain");
+  if (text) {
+    messageBox.setRangeText(
+      text,
+      messageBox.selectionStart,
+      messageBox.selectionEnd,
+      "end",
+    );
+    messageBox.dispatchEvent(new Event("input"));
+  }
+  addImages(files);
+});
+const composer = $("composer");
+composer.addEventListener("dragover", (event) => {
+  if (event.dataTransfer.types.includes("Files")) {
+    event.preventDefault();
+    composer.classList.add("drop-images");
+  }
+});
+composer.addEventListener("dragleave", (event) => {
+  if (!composer.contains(event.relatedTarget))
+    composer.classList.remove("drop-images");
+});
+composer.addEventListener("drop", (event) => {
+  composer.classList.remove("drop-images");
+  if (event.dataTransfer.files.length) {
+    event.preventDefault();
+    addImages(Array.from(event.dataTransfer.files));
+  }
+});
 function composerState() {
   const readOnly = state.thread?.canAcceptDirectInput === false;
   const online = state.connection === "connected";
   const writable = online && state.thread && !state.loadingThread && !readOnly;
   $("message").disabled = readOnly || !state.selectedId;
   $("parent-session").hidden = !(readOnly && state.thread?.parentThreadId);
+  const images = imagesFor(state.selectedId);
+  renderImages(images);
+  for (const remove of $("attachments").querySelectorAll("button"))
+    remove.disabled = sending.has(state.selectedId);
+  $("attach-image").disabled = !writable;
   $("send").disabled =
-    !writable || !$("message").value.trim() || sending.has(state.selectedId);
+    !writable ||
+    (!messageBox.value.trim() && !images.length) ||
+    images.some((image) => !image.url) ||
+    sending.has(state.selectedId);
   $("command-trigger").disabled = $("skill-trigger").disabled = !writable;
   $("queue-message").hidden = !state.activeTurnId || readOnly;
   $("queue-message").disabled =
@@ -1729,6 +1899,7 @@ $("composer").onsubmit = async (event) => {
   if ($("send").disabled || (queue && $("queue-message").disabled)) return;
   const id = state.selectedId;
   const text = $("message").value;
+  const images = imagesFor(id);
   sending.add(id);
   composerState();
   try {
@@ -1738,8 +1909,16 @@ $("composer").onsubmit = async (event) => {
     if (command) {
       dismissPicker();
       await runCommand(command[1].toLowerCase(), (command[2] || "").trim());
-    } else if (queue) await client.queue(text);
-    else await client.send(text);
+    } else {
+      const urls = images.map((image) => image.url);
+      if (queue) await client.queue(text, urls);
+      else await client.send(text, urls);
+      if (images.length)
+        setImages(
+          id,
+          imagesFor(id).filter((image) => !images.includes(image)),
+        );
+    }
     if (readDraft(id) === text) {
       writeDraft(id, "");
       if (state.selectedId === id && $("message").value === text)

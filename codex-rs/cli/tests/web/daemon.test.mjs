@@ -188,6 +188,43 @@ test("lists recent sessions, loaded children, current last interactions, and old
   assert.equal(previewCalls.filter((id) => id === "interactive").length, 1);
 });
 
+test("delivers native image inputs for new turns, steering, and queued follow-ups", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row("one"), initialTurnsPage: page([]) });
+    else if (
+      ["turn/start", "turn/steer", "thread/queue/add"].includes(q.method)
+    )
+      p.respond(q, {});
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  const url = "data:image/png;base64,AA==";
+  const image = { type: "image", url };
+  await client.send("", [url]);
+  assert.deepEqual(peer.messages.at(-1).params.input, [image]);
+  peer.notify("turn/started", {
+    threadId: "one",
+    turn: turn("running", [], "inProgress"),
+  });
+  await client.send("Look", [url]);
+  assert.deepEqual(peer.messages.at(-1).params.input, [
+    { type: "text", text: "Look", text_elements: [] },
+    image,
+  ]);
+  assert.equal(peer.messages.at(-1).params.expectedTurnId, "running");
+  await client.queue("", [url]);
+  assert.equal(peer.messages.at(-1).method, "thread/queue/add");
+  assert.deepEqual(peer.messages.at(-1).params.input, [image]);
+  const count = peer.messages.length;
+  await assert.rejects(
+    client.send("é".repeat(8 * 1024 * 1024), [url]),
+    /16 MiB encoded message/,
+  );
+  assert.equal(peer.messages.length, count);
+});
+
 test("keeps the latest live plan and combined diff on their turn", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method !== "thread/resume") return;
