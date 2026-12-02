@@ -242,3 +242,23 @@ test("resolves local exact links and source line anchors without guessing a base
     windows[0],
   );
 });
+
+test("a persisted move overwriting an edited destination keeps one file panel", () => {
+  const { files } = sessionDiff(
+    [
+      turn("first", [change("dst", "update", "@@ prior destination")]),
+      turn("second", [change("src", "update", "@@ prior source")]),
+      turn("move", [
+        change("src", "update", "@@ edit\n\nMoved to: dst", "dst"),
+      ]),
+    ],
+    cwd,
+  );
+  assert.equal(files.length, 1);
+  assert.equal(files[0].path, "dst");
+  assert.deepEqual(
+    files[0].patches.map(({ turnId }) => turnId),
+    ["first", "second", "move"],
+  );
+  assert.equal(resolveDiffFile(files, "src", cwd), files[0]);
+});
