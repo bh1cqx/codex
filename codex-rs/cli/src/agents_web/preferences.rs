@@ -56,6 +56,20 @@ enum ActivityGroups {
     Collapsed,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum CopyFormat {
+    #[default]
+    Raw,
+    Markdown,
+}
+
+impl CopyFormat {
+    fn is_raw(&self) -> bool {
+        *self == Self::Raw
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "u16", into = "u16")]
 struct SessionListWidth(u16);
@@ -92,6 +106,8 @@ pub(super) struct Preferences {
     palette: Palette,
     #[serde(default)]
     activity_groups: ActivityGroups,
+    #[serde(default, skip_serializing_if = "CopyFormat::is_raw")]
+    copy_format: CopyFormat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_list_width: Option<SessionListWidth>,
 }
@@ -102,6 +118,7 @@ pub(super) struct Patch {
     color_scheme: Option<ColorScheme>,
     palette: Option<Palette>,
     activity_groups: Option<ActivityGroups>,
+    copy_format: Option<CopyFormat>,
     #[serde(default, deserialize_with = "width_patch")]
     session_list_width: Option<Option<SessionListWidth>>,
 }
@@ -170,6 +187,7 @@ impl Store {
                     color_scheme: patch.color_scheme.unwrap_or(saved.color_scheme),
                     palette: patch.palette.unwrap_or(saved.palette),
                     activity_groups: patch.activity_groups.unwrap_or(saved.activity_groups),
+                    copy_format: patch.copy_format.unwrap_or(saved.copy_format),
                     session_list_width: patch
                         .session_list_width
                         .unwrap_or(saved.session_list_width),
@@ -280,6 +298,8 @@ mod tests {
             json!({"palette":null}),
             json!({"activityGroups":null}),
             json!({"activityGroups":"unknown"}),
+            json!({"copyFormat":null}),
+            json!({"copyFormat":"html"}),
             json!({"colorScheme":"dark","path":"/other"}),
         ] {
             assert!(Operation::parse("web/preferences/update", Some(&value)).is_none());
@@ -292,6 +312,7 @@ mod tests {
                 color_scheme: ColorScheme::Dark,
                 palette: Palette::Github,
                 activity_groups: ActivityGroups::Auto,
+                copy_format: CopyFormat::Raw,
                 session_list_width: None,
             }
         );
@@ -310,6 +331,7 @@ mod tests {
             b"bad json".as_slice(),
             br#"{"colorScheme":"dark"}"#,
             br#"{"colorScheme":"dark","palette":"bright","futureOption":true}"#,
+            br#"{"colorScheme":"dark","palette":"bright","copyFormat":"html"}"#,
         ] {
             fs::write(&store.path, bytes)?;
             assert!(store.execute(Operation::Get).is_err());
@@ -366,6 +388,7 @@ mod tests {
                 color_scheme: ColorScheme::Dark,
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Auto,
+                copy_format: CopyFormat::Raw,
                 session_list_width: None,
             }
         );
@@ -448,6 +471,46 @@ mod tests {
     }
 
     #[test]
+    fn copy_format_defaults_to_raw_without_rewriting_existing_preferences() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let original = br#"{"colorScheme":"dark","palette":"bright","activityGroups":"expanded","sessionListWidth":480}"#;
+        fs::write(&store.path, original)?;
+        let prefs = store.execute(Operation::Get)?;
+        assert_eq!(prefs.copy_format, CopyFormat::Raw);
+        assert_eq!(fs::read(&store.path)?, original);
+        let markdown = store.execute(update(json!({"copyFormat":"markdown"})))?;
+        assert_eq!(
+            markdown,
+            Preferences {
+                copy_format: CopyFormat::Markdown,
+                ..prefs
+            }
+        );
+        let reopened = Store::new(home.path());
+        assert_eq!(reopened.execute(Operation::Get)?, markdown);
+        let changed = reopened.execute(update(json!({"palette":"nord"})))?;
+        assert_eq!(
+            changed,
+            Preferences {
+                palette: Palette::Nord,
+                ..markdown
+            }
+        );
+        let raw = reopened.execute(update(json!({"copyFormat":"raw"})))?;
+        assert_eq!(
+            raw,
+            Preferences {
+                palette: Palette::Nord,
+                ..prefs
+            }
+        );
+        let disk: Value = serde_json::from_slice(&fs::read(&store.path)?)?;
+        assert!(disk.get("copyFormat").is_none());
+        Ok(())
+    }
+
+    #[test]
     fn separate_stores_merge_concurrent_partial_updates() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let first = Store::new(dir.path());
@@ -472,6 +535,7 @@ mod tests {
                 color_scheme: ColorScheme::Dark,
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Auto,
+                copy_format: CopyFormat::Raw,
                 session_list_width: None,
             }
         );
