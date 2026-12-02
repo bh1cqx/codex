@@ -310,6 +310,32 @@ test("defaults omitted activity grouping on an older host and rejects malformed 
   assert.equal(client.state.preferencesError, null);
 });
 
+test("accepts older host widths as automatic and rejects invalid values without changing the saved size", async (t) => {
+  const { client, peer } = await fixture(t);
+  const base = {
+    colorScheme: "dark",
+    palette: "classic",
+    activityGroups: "collapsed",
+  };
+  assert.equal(client.state.preferences.sessionListWidth, undefined);
+  peer.notify("web/preferences/changed", { ...base, sessionListWidth: 240 });
+  assert.equal(client.state.preferences.sessionListWidth, 240);
+  for (const width of [239, 4097, 400.5, "400", true]) {
+    peer.notify("web/preferences/changed", {
+      ...base,
+      sessionListWidth: width,
+    });
+    assert.match(client.state.preferencesError, /invalid appearance/);
+    assert.equal(client.state.preferences.sessionListWidth, 240);
+  }
+  peer.notify("web/preferences/changed", { ...base, sessionListWidth: 4096 });
+  assert.equal(client.state.preferences.sessionListWidth, 4096);
+  peer.notify("web/preferences/changed", { ...base, sessionListWidth: null });
+  assert.equal(client.state.preferences.sessionListWidth, null);
+  peer.notify("web/preferences/changed", base);
+  assert.deepEqual(client.state.preferences, base);
+});
+
 test("lists archived threads without adding them to the catalog and restores the chosen thread", async (t) => {
   let archived = true;
   const archivedThread = row("old", 5, { name: "Draft" });

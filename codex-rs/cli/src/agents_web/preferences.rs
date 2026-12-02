@@ -48,6 +48,35 @@ enum ActivityGroups {
     Collapsed,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "u16", into = "u16")]
+struct SessionListWidth(u16);
+
+impl TryFrom<u16> for SessionListWidth {
+    type Error = &'static str;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        if (240..=4096).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err("Session list width must be between 240 and 4096 pixels.")
+        }
+    }
+}
+
+impl From<SessionListWidth> for u16 {
+    fn from(value: SessionListWidth) -> Self {
+        value.0
+    }
+}
+
+// An omitted patch leaves the width alone. A present null restores automatic sizing.
+fn width_patch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<SessionListWidth>>, D::Error> {
+    Option::<SessionListWidth>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Preferences {
@@ -55,6 +84,8 @@ pub(super) struct Preferences {
     palette: Palette,
     #[serde(default)]
     activity_groups: ActivityGroups,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_list_width: Option<SessionListWidth>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -63,6 +94,8 @@ pub(super) struct Patch {
     color_scheme: Option<ColorScheme>,
     palette: Option<Palette>,
     activity_groups: Option<ActivityGroups>,
+    #[serde(default, deserialize_with = "width_patch")]
+    session_list_width: Option<Option<SessionListWidth>>,
 }
 
 pub(super) enum Operation {
@@ -76,7 +109,10 @@ impl Operation {
         match method {
             "web/preferences/get" if fields.is_empty() => Some(Self::Get),
             "web/preferences/update"
-                if !fields.is_empty() && fields.values().all(Value::is_string) =>
+                if !fields.is_empty()
+                    && fields
+                        .iter()
+                        .all(|(key, value)| key == "sessionListWidth" || value.is_string()) =>
             {
                 serde_json::from_value(params?.clone())
                     .ok()
@@ -126,6 +162,9 @@ impl Store {
                     color_scheme: patch.color_scheme.unwrap_or(saved.color_scheme),
                     palette: patch.palette.unwrap_or(saved.palette),
                     activity_groups: patch.activity_groups.unwrap_or(saved.activity_groups),
+                    session_list_width: patch
+                        .session_list_width
+                        .unwrap_or(saved.session_list_width),
                 };
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
                 codex_utils_path::write_atomically(&self.path, &contents)
@@ -243,6 +282,7 @@ mod tests {
                 color_scheme: ColorScheme::Dark,
                 palette: Palette::Bright,
                 activity_groups: ActivityGroups::Auto,
+                session_list_width: None,
             }
         );
         assert!(receiver.has_changed()?);
@@ -282,7 +322,8 @@ mod tests {
             Preferences {
                 color_scheme: ColorScheme::Dark,
                 palette: Palette::Classic,
-                activity_groups: ActivityGroups::Auto
+                activity_groups: ActivityGroups::Auto,
+                session_list_width: None,
             }
         );
         assert_eq!(fs::read(&store.path)?, before);
@@ -304,6 +345,62 @@ mod tests {
                 ..expanded
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn saves_and_resets_width_without_changing_other_preferences() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let old = br#"{"colorScheme":"dark","palette":"classic","activityGroups":"expanded"}"#;
+        fs::write(&store.path, old)?;
+        let auto = store.execute(Operation::Get)?;
+        assert_eq!(auto.session_list_width, None);
+        assert_eq!(fs::read(&store.path)?, old);
+        for width in [240, 401, 4096] {
+            let set = store.execute(update(json!({"sessionListWidth":width})))?;
+            assert_eq!(
+                set,
+                Preferences {
+                    session_list_width: Some(SessionListWidth(width)),
+                    ..auto
+                }
+            );
+            assert_eq!(Store::new(home.path()).execute(Operation::Get)?, set);
+        }
+        for bad in [
+            json!(0),
+            json!(239),
+            json!(4097),
+            json!(-1),
+            json!(500.5),
+            json!("500"),
+            json!(true),
+        ] {
+            assert!(
+                Operation::parse(
+                    "web/preferences/update",
+                    Some(&json!({"sessionListWidth":bad}))
+                )
+                .is_none()
+            );
+            let mut disk = serde_json::to_value(auto)?;
+            disk["sessionListWidth"] = bad;
+            assert!(serde_json::from_value::<Preferences>(disk).is_err());
+        }
+        let retained = store.execute(update(json!({"colorScheme":"light"})))?;
+        assert_eq!(retained.session_list_width, Some(SessionListWidth(4096)));
+        let cleared = store.execute(update(json!({"sessionListWidth":null})))?;
+        assert_eq!(
+            cleared,
+            Preferences {
+                color_scheme: ColorScheme::Light,
+                ..auto
+            }
+        );
+        assert_eq!(Store::new(home.path()).execute(Operation::Get)?, cleared);
+        let saved: Value = serde_json::from_slice(&fs::read(&store.path)?)?;
+        assert!(!saved.as_object().unwrap().contains_key("sessionListWidth"));
         Ok(())
     }
 
@@ -332,6 +429,7 @@ mod tests {
                 color_scheme: ColorScheme::Dark,
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Auto,
+                session_list_width: None,
             }
         );
         Ok(())
