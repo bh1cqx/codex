@@ -349,6 +349,8 @@ enum BrowserRequest {
 }
 
 struct ContextRead {
+    cancel: tokio::sync::oneshot::Sender<()>,
+    model: Option<String>,
     id: RequestId,
     thread: ThreadId,
     rollout: Option<(PathBuf, PathBuf)>,
@@ -356,10 +358,12 @@ struct ContextRead {
 
 impl ContextRead {
     fn response(self) -> String {
-        let usage = self
-            .rollout
-            .and_then(|(home, path)| context::saved_usage(&home, &path, self.thread));
-        json!({"id":self.id,"result":{"tokenUsage":usage}}).to_string()
+        let usage = self.rollout.and_then(|(home, path)| {
+            context::saved_usage(&home, &path, self.thread, self.model.as_deref(), || {
+                self.cancel.is_closed()
+            })
+        });
+        json!({"id":self.id,"result":{"tokenUsage":usage,"model":self.model}}).to_string()
     }
 }
 
@@ -397,7 +401,11 @@ fn client_message(
                         "Open the session before reading its context.",
                     )
                 })?;
+            let (cancel, lifetime) = tokio::sync::oneshot::channel();
+            tab.context_lifetime = Some(lifetime);
             return Ok(Some(BrowserRequest::ThreadContext(ContextRead {
+                cancel,
+                model: selected.model.clone(),
                 id: req.id.clone(),
                 thread,
                 rollout: tab.home.clone().zip(selected.path.clone()),
@@ -538,6 +546,7 @@ struct BrowserTab {
     pending: HashMap<RequestId, ReplyRule>,
     opening: Option<RequestId>,
     initializing: Option<RequestId>,
+    context_lifetime: Option<tokio::sync::oneshot::Receiver<()>>,
     reading: Option<(RequestId, String)>,
     resume_selection: Option<String>,
     home: Option<PathBuf>,
@@ -549,6 +558,7 @@ struct BrowserTab {
 struct ThreadDirectory {
     id: String,
     path: Option<PathBuf>,
+    model: Option<String>,
     cwd: PathBuf,
 }
 
@@ -558,6 +568,7 @@ impl BrowserTab {
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
             "thread/resume" | "thread/start" | "thread/fork" => {
+                self.context_lifetime = None;
                 self.opening = Some(req.id.clone());
                 self.reading = None;
                 self.resume_selection = (req.method == "thread/resume")
@@ -576,6 +587,7 @@ impl BrowserTab {
                     .is_some_and(|t| Some(t.id.as_str()) == thread_id)
                 {
                     self.thread = None;
+                    self.context_lifetime = None;
                 }
                 if self.resume_selection.as_deref() == thread_id {
                     self.resume_selection = None;
@@ -630,6 +642,7 @@ impl BrowserTab {
             #[derive(Deserialize)]
             struct Opened {
                 thread: ThreadDirectory,
+                model: Option<String>,
                 cwd: Option<PathBuf>,
             }
             #[derive(Deserialize)]
@@ -642,6 +655,9 @@ impl BrowserTab {
             {
                 self.resume_selection = None;
                 let mut thread = result.thread;
+                if result.model.is_some() {
+                    thread.model = result.model;
+                }
                 if let Some(cwd) = result.cwd {
                     thread.cwd = cwd;
                 }
@@ -651,9 +667,17 @@ impl BrowserTab {
             && let Some(thread) = self.thread.as_mut()
             && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
             && note.params["threadId"].as_str() == Some(thread.id.as_str())
-            && let Some(cwd) = note.params["threadSettings"]["cwd"].as_str()
         {
-            thread.cwd = PathBuf::from(cwd);
+            let settings = &note.params["threadSettings"];
+            if let Some(cwd) = settings["cwd"].as_str() {
+                thread.cwd = PathBuf::from(cwd);
+            }
+            if let Some(model) = settings["model"].as_str()
+                && thread.model.as_deref() != Some(model)
+            {
+                thread.model = Some(model.to_owned());
+                self.context_lifetime = None;
+            }
         }
     }
 }
