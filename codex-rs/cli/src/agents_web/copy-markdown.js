@@ -1,0 +1,262 @@
+const excluded =
+  '[hidden],[inert],[aria-hidden="true"],.sr-only,.code-header,input,textarea,svg,script,style,template';
+const blocks = new Set(
+  "article aside blockquote details dialog div fieldset figure figcaption footer form h1 h2 h3 h4 h5 h6 header hr legend li main nav ol p pre section summary table ul".split(
+    " ",
+  ),
+);
+
+function backticks(text, minimum) {
+  let count = minimum;
+  for (const match of text.matchAll(/`+/g))
+    count = Math.max(count, match[0].length + 1);
+  return "`".repeat(count);
+}
+
+function codeSpan(text) {
+  const fence = backticks(text, 1);
+  const pad = /^`|`$/.test(text) || (/^ .* $/s.test(text) && /\S/.test(text));
+  return pad ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
+function linkTarget(link) {
+  const target = link.dataset.markdownHref;
+  if (!target || /[\x00-\x1f\x7f]/.test(target)) return "";
+  // A local path has an in-app navigation href. Only emit the author's destination.
+  if (new URLSearchParams(target.split("#", 2)[1] || "").has("token"))
+    return "";
+  if (!link.classList.contains("diff-file-link")) {
+    let url;
+    try {
+      url = new URL(target);
+    } catch {
+      return "";
+    }
+    if (
+      !["https:", "http:"].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      return "";
+  }
+  return /[\s()<>\\]/.test(target)
+    ? `<${target.replace(/[\\<>]/g, "\\$&")}>`
+    : target;
+}
+
+// Follow the two boundary paths to avoid visiting unselected siblings in a long transcript.
+export function selectionMarkdown(root, range) {
+  if (
+    !root ||
+    !range ||
+    range.collapsed ||
+    !root.contains(range.startContainer) ||
+    !root.contains(range.endContainer)
+  )
+    return "";
+  function boundary(node) {
+    const path = new Map();
+    while (node !== root) {
+      path.set(node.parentNode, node);
+      node = node.parentNode;
+    }
+    return path;
+  }
+  const starts = boundary(range.startContainer);
+  const ends = boundary(range.endContainer);
+  function* selectedChildren(node) {
+    let child =
+      node === range.startContainer
+        ? node.childNodes[range.startOffset]
+        : starts.get(node) || node.firstChild;
+    const end =
+      node === range.endContainer
+        ? node.childNodes[range.endOffset]
+        : ends.get(node)?.nextSibling;
+    for (; child && child !== end; child = child.nextSibling) yield child;
+  }
+  function visible(node) {
+    if (node.matches(excluded)) return false;
+    const style = getComputedStyle(node);
+    return (
+      style.display !== "none" &&
+      style.visibility === "visible" &&
+      style.contentVisibility !== "hidden" &&
+      style.opacity !== "0"
+    );
+  }
+  function flow(node, rich, raw) {
+    let result = "",
+      previousBlock = false;
+    const display = !rich && !raw && getComputedStyle(node).display;
+    const spaced =
+      node.localName === "summary" ||
+      display === "flex" ||
+      display === "inline-flex" ||
+      display === "grid";
+    for (const child of selectedChildren(node)) {
+      if (
+        node.localName === "details" &&
+        !node.open &&
+        !(child.nodeType === 1 && child.matches("summary:first-of-type"))
+      )
+        continue;
+      const content = render(child, rich, raw);
+      if (!content) continue;
+      const block = blocks.has(child.localName);
+      if (!raw && result) {
+        if (block || previousBlock) result += "\n\n";
+        else if (spaced && !/\s$/.test(result) && !/^\s/.test(content))
+          result += " ";
+      }
+      result += content;
+      previousBlock = block;
+    }
+    return result;
+  }
+  function list(node, rich, depth = 0) {
+    const rows = [];
+    let ordinal;
+    for (const li of selectedChildren(node)) {
+      if (li.localName !== "li" || !visible(li)) continue;
+      const indent = "    ".repeat(depth);
+      let marker = "-";
+      if (node.localName === "ol") {
+        // Ordered lists in the renderer only set a start value on the list.
+        ordinal ??=
+          node.start + Array.prototype.indexOf.call(node.children, li);
+        marker = `${ordinal++}.`;
+      }
+      const check = li.querySelector(":scope > input[type=checkbox]");
+      if (check) marker += check.checked ? " [x]" : " [ ]";
+      let text = "";
+      let nested;
+      for (const child of selectedChildren(li)) {
+        if (child.localName === "ol" || child.localName === "ul") {
+          if (visible(child)) (nested ??= []).push(child);
+        } else text += render(child, rich, false);
+      }
+      if (text) rows.push(`${indent}${marker} ${text}`);
+      for (const child of nested ?? []) {
+        const content = list(child, rich, text ? depth + 1 : depth);
+        if (content) rows.push(content);
+      }
+    }
+    return rows.join("\n");
+  }
+  function table(node, rich) {
+    const rows = [];
+    for (const section of selectedChildren(node)) {
+      if (!section.matches?.("thead,tbody,tfoot") || !visible(section))
+        continue;
+      for (const row of selectedChildren(section)) {
+        if (row.localName !== "tr" || !visible(row)) continue;
+        const cells = [];
+        for (const cell of selectedChildren(row)) {
+          if (!cell.matches?.("td,th") || !visible(cell)) continue;
+          const text = flow(cell, rich, false);
+          cells.push({
+            index: cell.cellIndex,
+            text,
+            header: cell.localName === "th",
+            align: cell.dataset.markdownAlign,
+          });
+        }
+        if (cells.length) rows.push(cells);
+      }
+    }
+    if (!rows.some((cells) => cells.some((cell) => cell.text))) return "";
+    if (rows.length === 1 && rows[0].length === 1) return rows[0][0].text;
+    const first = Math.min(...rows.map((cells) => cells[0].index));
+    const last = Math.max(...rows.map((cells) => cells.at(-1).index));
+    const blank = Array(last - first + 1).fill("");
+    const line = (cells) => `| ${cells.join(" | ")} |`;
+    const lines = [];
+    if (!rows[0][0].header) lines.push(line(blank));
+    for (const cells of rows) {
+      const values = [...blank];
+      for (const { index, text } of cells)
+        values[index - first] = text
+          .replace(/\|/g, "\\|")
+          .replace(/\n/g, "<br>");
+      lines.push(line(values));
+    }
+    const dividers = blank.map(() => "---");
+    for (const { index, header, align } of rows[0])
+      if (header)
+        dividers[index - first] =
+          { left: ":---", center: ":---:", right: "---:" }[align] || "---";
+    lines.splice(1, 0, line(dividers));
+    return lines.join("\n");
+  }
+  function render(node, rich, raw) {
+    if (node.nodeType === 3) {
+      const start = node === range.startContainer ? range.startOffset : 0;
+      const end = node === range.endContainer ? range.endOffset : node.length;
+      const text = node.data.slice(start, end);
+      // Whitespace between block elements in the HTML source is not transcript content.
+      if (
+        !raw &&
+        !/\S/.test(text) &&
+        node.parentElement.childElementCount &&
+        (blocks.has(node.previousElementSibling?.localName) ||
+          blocks.has(node.nextElementSibling?.localName))
+      )
+        return "";
+      if (!rich || raw) return text;
+      return text.replace(/[\\`*_[\]~<>]/g, "\\$&");
+    }
+    if (node.nodeType !== 1 || !visible(node)) return "";
+    const tag = node.localName;
+    rich ||= node.matches(".rich:not(.user-content)");
+    if (tag === "select") {
+      const labels = [];
+      for (const option of node.selectedOptions)
+        if (range.intersectsNode(option) && !option.matches(excluded)) {
+          const label = flow(option, false, false);
+          if (label) labels.push(label);
+        }
+      return labels.join(" ");
+    }
+    if (!raw && tag === "pre") {
+      const text = flow(node, false, true);
+      if (!text) return "";
+      const lang =
+        node.closest(".code-block")?.dataset.language ??
+        (node.matches(".diff")
+          ? "diff"
+          : node.matches(".command")
+            ? "sh"
+            : "text");
+      const fence = backticks(text, 3);
+      return `${fence}${lang || ""}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
+    }
+    if (!raw && rich && tag === "code") {
+      const text = flow(node, false, true);
+      return text ? codeSpan(text) : "";
+    }
+    if (!raw && rich && (tag === "ol" || tag === "ul")) return list(node, rich);
+    if (!raw && rich && tag === "table") return table(node, rich);
+    if (tag === "br") return "\n";
+    if (tag === "hr") return rich ? "---" : "";
+    const text = flow(node, rich, raw);
+    if (!rich || raw || !text) return text;
+    if (tag === "a") {
+      const target = linkTarget(node);
+      return target ? `[${text}](${target})` : text;
+    }
+    if (tag === "blockquote") return text.replace(/^/gm, "> ");
+    if (/^h[1-6]$/.test(tag)) {
+      const level = Number(node.dataset.markdownLevel) || Number(tag[1]);
+      return `${"#".repeat(Math.max(1, Math.min(6, level)))} ${text}`;
+    }
+    const mark = { strong: "**", em: "*", del: "~~" }[tag];
+    if (mark && /\S/.test(text))
+      return text.replace(
+        /^(\s*)([\s\S]*?\S)(\s*)$/,
+        (_, start, middle, end) => `${start}${mark}${middle}${mark}${end}`,
+      );
+    return text;
+  }
+  return render(root, false, false);
+}
