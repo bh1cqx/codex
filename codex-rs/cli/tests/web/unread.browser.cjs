@@ -24,7 +24,7 @@ const turn = (id, text) => ({
   ],
 });
 
-function source({ external = false } = {}) {
+function source({ external = false, onRead } = {}) {
   const turns = {
     [threadId]: [turn("first", "First final result")],
     [otherId]: [turn("other", "Other final result")],
@@ -101,6 +101,7 @@ function source({ external = false } = {}) {
       } else if (method === "thread/readState/update") {
         requests.push(params);
         assert.deepEqual(params.operation, { type: "read" });
+        if (onRead?.({ peer, id, params })) return true;
         if (params.expectedRevision !== receipts[tid].revision) {
           error = {
             code: -32000,
@@ -261,6 +262,15 @@ async function view(browser, mobile) {
       "A reader above the result keeps its unread marker",
     );
     await row(monitor).locator(".unread-dot").waitFor();
+    assert(
+      await p
+        .locator('[data-item-id="second-result"]')
+        .evaluate(
+          (el) =>
+            el.getBoundingClientRect().top >=
+            document.getElementById("history").getBoundingClientRect().bottom,
+        ),
+    );
     await p.locator("#jump").click();
     await row(monitor).locator(".unread-dot").waitFor({ state: "detached" });
     assert.deepEqual(
@@ -332,6 +342,49 @@ async function staleSnapshot(browser) {
   }
 }
 
+async function delayedSuccess(browser) {
+  const p = await browser.newPage();
+  try {
+    let resolveFirst;
+    const data = source({
+      onRead({ peer, id, params }) {
+        if (params.expectedRevision !== "v1") return false;
+        resolveFirst = () =>
+          peer.send(
+            JSON.stringify({ id, result: { readState: read("old-success") } }),
+          );
+        return true;
+      },
+    });
+    await fixture([threadId, otherId], data.handle)(p);
+    await p.goto(`${origin}/?thread=${threadId}#token=test`);
+    await visibleResult(p, "First final result");
+    await settled(p);
+    assert.equal(typeof resolveFirst, "function");
+    const next = turn("next", "Next visible result");
+    data.notify("turn/started", {
+      threadId,
+      turn: { ...next, status: "inProgress", items: [] },
+    });
+    data.receipt(threadId, unread("v2", next.id));
+    data.turns[threadId].unshift(next);
+    data.notify("turn/completed", { threadId, turn: next });
+    await visibleResult(p, "Next visible result");
+    assert.deepEqual(
+      data.requests.map((q) => q.expectedRevision),
+      ["v1"],
+    );
+    resolveFirst();
+    await row(p).locator(".unread-dot").waitFor({ state: "detached" });
+    assert.deepEqual(
+      data.requests.map((q) => q.expectedRevision),
+      ["v1", "v2"],
+    );
+  } finally {
+    await p.close();
+  }
+}
+
 (async () => {
   const b = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
@@ -339,6 +392,7 @@ async function staleSnapshot(browser) {
   try {
     for (const mobile of [false, true]) await view(b, mobile);
     await staleSnapshot(b);
+    await delayedSuccess(b);
   } finally {
     await b.close();
   }
