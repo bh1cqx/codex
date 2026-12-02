@@ -1580,6 +1580,8 @@ See the Codex keymap documentation for supported actions and examples."
 
         let mut parked_side_completions = HashMap::<_, Vec<AppEvent>>::new();
         let mut previous_view = app.chat_widget.view_id().clone();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let mut tmux_pane = crate::tmux_pane::PaneThread::detect().await;
         let exit_reason_result = if let Some(exit_reason) = pre_loop_exit_reason {
             Ok(exit_reason)
         } else {
@@ -1587,9 +1589,17 @@ See the Codex keymap documentation for supported actions and examples."
                 if managed_worktree.is_none() {
                     app.release_abandoned_startup(&mut backends).await;
                 }
-                let displayed_owner = app.selected_backend_id();
-                let displayed_session = backends.registered_slot(displayed_owner);
-                app.refresh_model_policy(backends.session_at(displayed_session));
+                let displayed_session = backends.displayed;
+                let displayed_owner = backends.displayed_owner();
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(pane) = &mut tmux_pane {
+                    let thread = app.current_displayed_thread_id().filter(|_| {
+                        !app.reconnect.offline
+                            && backends.is_listening(displayed_owner)
+                            && !app.chat_widget.active_view_is(AGENTS_OVERVIEW_VIEW_ID)
+                    });
+                    pane.update(&app.app_server_target, thread);
+                }
                 if let Some(events) = parked_side_completions.remove(&displayed_owner) {
                     for event in events {
                         app.app_event_tx.send(event);
@@ -1980,12 +1990,11 @@ See the Codex keymap documentation for supported actions and examples."
                     }
                     event = tui_events.next_event(draw_only), if can_read_terminal
                         && (app.reconnect.offline || !block_terminal_input_for_pending_startup_events) => {
-                        if let Some(crate::tui::TerminalInput::SelectMention) = event {
-                            if app.overlay.is_none() {
-                                app.chat_widget.complete_deferred_mention();
+                        if let Some(event) = event {
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            if matches!(event, TuiEvent::Resume) && let Some(pane) = &mut tmux_pane {
+                                pane.clear();
                             }
-                            AppRunControl::Continue
-                        } else if let Some(crate::tui::TerminalInput::Event(event)) = event {
                             if (matches!(
                                 &event,
                                 TuiEvent::Key(key)
@@ -2260,6 +2269,8 @@ See the Codex keymap documentation for supported actions and examples."
         {
             reporter.clear(&mut std::io::stdout());
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        drop(tmux_pane);
         // Let the pending terminal poll unwind while the app server shuts down.
         tui.pause_events();
         drop(cloud_discovery);
