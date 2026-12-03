@@ -45,10 +45,18 @@ export function previewLanguage(name) {
   return Object.hasOwn(languages, ext) ? languages[ext] : ["Plain text", ""];
 }
 
+function displayPath(path) {
+  return /^[a-z]:[/\\]/i.test(path) ? path.replaceAll("\\", "/") : path;
+}
+
 export function previewParent(path) {
-  const clean = path.replace(/\/+$/, "");
-  if (!clean || !clean.startsWith("/")) return null;
-  return clean.slice(0, clean.lastIndexOf("/")) || "/";
+  const value = displayPath(path);
+  const root = value.match(/^(?:[a-z]:)?\//i)?.[0];
+  if (!root) return null;
+  const clean = value.replace(/\/+$/, "");
+  if (clean.length < root.length) return null;
+  const boundary = clean.lastIndexOf("/");
+  return boundary < root.length ? root : clean.slice(0, boundary);
 }
 
 function childTarget(target, path) {
@@ -252,7 +260,9 @@ export function installFilePreview({
   function sourceTarget() {
     // Keep the route stable when the host expands ~ to its local home.
     const path = source?.data.path;
-    return typeof path === "string" && path ? { ...current, path } : current;
+    return typeof path === "string" && path
+      ? { ...current, path: displayPath(path) }
+      : current;
   }
   function directory(data, target) {
     const list = node("ul", "preview-entries");
