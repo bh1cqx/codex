@@ -424,3 +424,22 @@ export function sessionDiff(turns, cwd = "") {
   }
   return { files, other };
 }
+
+// Git supplies one snapshot with file headers. Unrecognized records retain their raw patch.
+export function worktreeDiff(text, root) {
+  const files = [],
+    other = [];
+  for (const block of rawBlocks(text)) {
+    const { oldPath, newPath, kind, text: raw } = rawChange(block, root);
+    const path = newPath || oldPath;
+    const patch = { text: raw, oldPath, newPath, kind };
+    if (path)
+      files.push({
+        path,
+        aliases: [...new Set([oldPath, newPath].filter(Boolean))],
+        patches: [patch],
+      });
+    else other.push(patch);
+  }
+  return { files, other };
+}

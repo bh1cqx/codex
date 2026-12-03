@@ -3697,6 +3697,61 @@ dialog h2 {
 #diff-options {
   display: contents;
 }
+#diff-options :is(.diff-source-label, .diff-compare-label) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#diff-source,
+#diff-compare {
+  min-width: 0;
+  max-width: min(23vw, 25rem);
+  padding: 3px 5px;
+  min-height: 32px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+#diff-git-refresh {
+  min-height: 32px;
+  white-space: nowrap;
+}
+#diff-git-source-info {
+  flex: none;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font: 12px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+#diff-git-warnings {
+  color: var(--attention);
+  max-height: 5em;
+  overflow: auto;
+}
+@media (max-width: 760px) {
+  #diff-options :is(.diff-source-label, .diff-compare-label) {
+    display: grid;
+    grid-template-columns: 6rem minmax(0, 1fr);
+  }
+  #diff-source,
+  #diff-compare {
+    width: 100%;
+    max-width: none;
+    min-height: 44px;
+  }
+  #diff-git-refresh {
+    min-height: 44px;
+  }
+  #diff-git-source-info {
+    max-height: 19dvh;
+    overflow: auto;
+    padding-inline: 8px;
+  }
+}
 .viewer-wrap {
   flex: none;
   white-space: nowrap;
