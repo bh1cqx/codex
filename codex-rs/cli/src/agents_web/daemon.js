@@ -557,6 +557,7 @@ export function createAgentClient({
   singleThreadId = null,
   initialSideId = null,
   onSideDraft = () => {},
+  onSideArchived = () => {},
   scheduleHistory = (read) => setTimeout(read, 0),
 }) {
   if (
@@ -656,8 +657,11 @@ export function createAgentClient({
   }
   let sideGeneration = 0,
     sideList,
+    sideListRemovals,
     sideOpen,
     activeSideStorage = null;
+  const archivedSides = new Set();
+  const sideArchives = new Map();
 
   function updateReceipt(id, readState, selected = true) {
     if (listing)
@@ -1416,6 +1420,9 @@ export function createAgentClient({
   function setMain(id) {
     if (state.mainId === id) return;
     sideGeneration++;
+    archivedSides.clear();
+    sideArchives.clear();
+    sideListRemovals = null;
     sideList = sideOpen = null;
     Object.assign(state, {
       mainId: id,
@@ -1441,6 +1448,9 @@ export function createAgentClient({
     )
       return Promise.reject(new Error("Open a connected main session first."));
     const current = () => peer === socket && generation === sideGeneration;
+    // A notification can arrive before a first listing reveals that this ID is a side.
+    const removals = new Set();
+    sideListRemovals = removals;
     state.sideLoading = true;
     state.sideError = null;
     const job = request("web/sideConversation/list", { threadId: parent })
@@ -1453,9 +1463,11 @@ export function createAgentClient({
           throw new Error(
             "The daemon returned an invalid side conversation list.",
           );
-        state.sideChats = chats.filter(
-          (chat) => uuid.test(chat?.id) && chat.id !== parent,
-        );
+        state.sideChats = chats.filter((chat) => {
+          if (!uuid.test(chat?.id) || chat.id === parent) return false;
+          if (removals.has(chat.id)) archivedSides.add(chat.id);
+          return !archivedSides.has(chat.id);
+        });
         state.sideStorage = storage;
         return state.sideChats;
       })
@@ -1467,6 +1479,7 @@ export function createAgentClient({
       .finally(() => {
         if (sideList === job) {
           sideList = null;
+          sideListRemovals = null;
           state.sideLoading = false;
           changed();
         }
@@ -1512,6 +1525,15 @@ export function createAgentClient({
           "Return to the main session before starting another side conversation.",
         ),
       );
+    if (requested && archivedSides.has(requested)) {
+      const error = new Error("This side conversation was archived.");
+      if (restoring) {
+        state.loadingThread = false;
+        state.sideError = error.message;
+        changed();
+      }
+      return Promise.reject(error);
+    }
     if (state.mainThread?.canAcceptDirectInput === false && !requested)
       return Promise.reject(new Error("This session is read-only."));
     const operation = { mode, id: requested, prompt, images };
@@ -1560,8 +1582,13 @@ export function createAgentClient({
       )
         throw new Error("The daemon returned a different side conversation.");
       const id = side.threadId;
+      if (archivedSides.has(id))
+        throw new Error("This side conversation was archived.");
+      operation.childId = id;
+      state.sideError = null;
       sideGeneration++;
       sideList = null;
+      sideListRemovals = null;
       state.sideLoading = false;
       state.sideStorage = side.storage;
       if (!state.sideChats.some((chat) => chat.id === id))
@@ -1640,6 +1667,9 @@ export function createAgentClient({
     activeSideStorage = null;
     sideGeneration++;
     sideList = sideOpen = null;
+    sideListRemovals = null;
+    sideArchives.clear();
+    archivedSides.clear();
     state.sideChats = [];
     state.mainThread = null;
     state.sideLoading = state.creatingSide = false;
@@ -2030,17 +2060,127 @@ export function createAgentClient({
   async function archiveSession(id = state.selectedId) {
     if (singleThreadId) throw new Error(fixedWindow);
     if (!id) throw new Error("Select a session first.");
+    if (
+      id !== state.mainId &&
+      (id === state.selectedId ||
+        state.sideChats.some((chat) => chat.id === id))
+    )
+      return archiveSideConversation(state.mainId, id);
     guardTarget(id);
     await request("thread/archive", { threadId: id });
     listing?.archived.add(id);
-    if (state.selectedId === id) {
-      if (state.selectedId !== state.mainId)
-        notify("thread/archived", { threadId: id });
-      else await openThread(null);
-    }
+    if (state.selectedId === id) await openThread(null);
     state.threads = state.threads.filter((row) => row.id !== id);
     changed();
     await refresh();
+  }
+
+  function removeSide(id, removal) {
+    const parent = state.mainId;
+    const active = state.selectedId === id;
+    const openingAnother = sideOpen && (sideOpen.childId ?? sideOpen.id) !== id;
+    const attached =
+      active &&
+      activeSideStorage === "attached" &&
+      state.thread?.id === id &&
+      state.thread.attachedToThreadId === parent &&
+      !state.loadingThread;
+    archivedSides.add(id);
+    state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
+    clearQuestionDelivery(id);
+    if (removal === "archived" && attached && !openingAnother) {
+      const operation = sideArchives.get(id);
+      if (operation) operation.returnedToMain = true;
+      openThread(parent).catch((error) => {
+        if (state.mainId === parent && state.selectedId === parent)
+          report(error);
+      });
+      onSideArchived(parent, id);
+    } else if (active) {
+      // Deep links whose ownership is unconfirmed and deleted children stay read-only.
+      if (!openingAnother) {
+        selection++;
+        sideGeneration++;
+        sideOpen = sideList = null;
+        sideListRemovals = null;
+        state.creatingSide = state.sideLoading = false;
+      }
+      clearThread();
+      activeSideStorage = null;
+      state.loadingThread = false;
+      state.sideError = `This side conversation was ${removal}.`;
+      if (subscription === id) {
+        subscription = null;
+        request("thread/unsubscribe", { threadId: id }).catch(() => {});
+      }
+      changed();
+    } else changed();
+  }
+
+  function archiveSideConversation(parentId, sideId) {
+    if (
+      !uuid.test(parentId) ||
+      !uuid.test(sideId) ||
+      sideId === parentId ||
+      state.mainId !== parentId ||
+      state.mainThread?.id !== parentId ||
+      state.connection !== "connected" ||
+      state.sessionUnavailable
+    )
+      return Promise.reject(
+        new Error("Open the side conversation's main session first."),
+      );
+    const inFlight = sideArchives.get(sideId);
+    if (inFlight) return inFlight.job;
+    if (
+      state.mainThread.canAcceptDirectInput === false ||
+      state.thread?.canAcceptDirectInput === false
+    )
+      return Promise.reject(new Error("This session is read-only."));
+    if (state.sideStorage !== "attached")
+      return Promise.reject(
+        new Error("Only saved side conversations can be archived."),
+      );
+    const active = state.selectedId === sideId;
+    if (
+      state.loadingThread ||
+      state.thread?.id !== state.selectedId ||
+      (state.selectedId !== parentId &&
+        (activeSideStorage !== "attached" ||
+          state.thread.attachedToThreadId !== parentId)) ||
+      (!active &&
+        !archivedSides.has(sideId) &&
+        !state.sideChats.some((chat) => chat.id === sideId))
+    )
+      return Promise.reject(
+        new Error(
+          "This side conversation is no longer available for this main session.",
+        ),
+      );
+    if (archivedSides.has(sideId))
+      return Promise.resolve({ parentId, sideId, returnedToMain: false });
+    const operation = { returnedToMain: false, confirmed: false };
+    sideArchives.set(sideId, operation);
+    operation.job = request("web/sideConversation/archive", {
+      threadId: parentId,
+      sideThreadId: sideId,
+    })
+      .then(() => {
+        if (sideArchives.get(sideId) === operation && !operation.confirmed)
+          removeSide(sideId, "archived");
+      })
+      .catch((error) => {
+        if (!operation.confirmed) throw error;
+      })
+      .then(() => ({
+        parentId,
+        sideId,
+        returnedToMain: operation.returnedToMain,
+      }))
+      .finally(() => {
+        if (sideArchives.get(sideId) === operation) sideArchives.delete(sideId);
+      });
+    return operation.job;
   }
 
   function loadOlderTurns(limit = HISTORY.limit) {
@@ -2156,31 +2296,22 @@ export function createAgentClient({
     }
     const side = state.sideChats.some((chat) => chat.id === id);
     const viewingSide = id === state.selectedId && id !== state.mainId;
+    if (method === "thread/unarchived") {
+      archivedSides.delete(id);
+      sideListRemovals?.delete(id);
+    }
     if ((side || viewingSide) && method === "thread/name/updated")
       state.sideChats = state.sideChats.map((chat) =>
         chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
       );
-    if (
-      (side || viewingSide) &&
-      (method === "thread/archived" || method === "thread/deleted")
-    ) {
-      state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
-      if (viewingSide) {
-        selection++;
-        sideGeneration++;
-        sideOpen = sideList = null;
-        state.creatingSide = state.sideLoading = false;
-        clearThread();
-        activeSideStorage = null;
-        state.loadingThread = false;
-        state.sideError = `This side conversation was ${method.slice(7)}.`;
-        if (subscription === id) {
-          subscription = null;
-          request("thread/unsubscribe", { threadId: id }).catch(() => {});
-        }
+    if (method === "thread/archived" || method === "thread/deleted") {
+      sideListRemovals?.add(id);
+      const archive = sideArchives.get(id);
+      if (archive) archive.confirmed = true;
+      if (side || viewingSide || archive || sideOpen?.id === id) {
+        removeSide(id, method.slice("thread/".length));
+        return;
       }
-      changed();
-      return;
     }
     if (
       state.mainId === id &&
@@ -2474,7 +2605,12 @@ export function createAgentClient({
     if (state.thread) state.thread = { ...state.thread, readState: undefined };
     previewQueue = [];
     sideGeneration++;
+    sideArchives.clear();
+    archivedSides.clear();
+    sideListRemovals = null;
     sideList = sideOpen = null;
+    state.sideChats = [];
+    state.sideStorage = null;
     state.sideLoading = state.creatingSide = false;
     creating = Promise.resolve();
     listing = null;
@@ -2801,6 +2937,7 @@ export function createAgentClient({
     createSideChat: (prompt = "", images = []) =>
       openSide("new", null, prompt, images),
     listSideChats,
+    archiveSideConversation,
     loadOlderTurns,
     createSession,
     async forkSession() {
