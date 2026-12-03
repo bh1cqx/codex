@@ -12,11 +12,13 @@ import { fencedMarkdown } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
 import {
   asyncQuestionNarrative,
+  feedbackCard,
   isAsyncQuestionOnly,
   isQuestionOutput,
   observedRows,
   questionDetails,
   questionProjection,
+  recordedQuestion,
 } from "./questions.js";
 import {
   installDiffNavigation,
@@ -265,6 +267,9 @@ let renderedThread;
 let previousTurns;
 let previousRequests;
 let previousQuestions;
+let previousSubmittedQuestions,
+  previousUnconfirmedQuestions,
+  previousQuestionAvailability;
 let previousGroupsExpanded;
 let previousFirst;
 let lastError;
@@ -1992,7 +1997,10 @@ function renderItem(item, turn, questions) {
     if (questions) {
       if (!user && !isAsyncQuestionOnly(item))
         article.append(markdown(asyncQuestionNarrative(item), turn.id));
-      if (questions.length) article.append(questionDetails(questions));
+      if (questions.length)
+        article.append(
+          user ? questionDetails(questions) : el("div", "question-list"),
+        );
       if (user && item.content.some((part) => part.type !== "text"))
         article.append(
           userContent(item.content.filter((part) => part.type !== "text")),
@@ -2241,177 +2249,89 @@ function renderApproval(request) {
     );
   return form;
 }
-function renderRequest(request) {
-  const { id, method, params } = request;
-  const form = el("form", "request");
-  const actions = el("div", "actions");
-  const submit = el("button", "primary");
-  submit.type = "submit";
-  const userInput = method === "item/tool/requestUserInput";
-  const permissions = method === "item/permissions/requestApproval";
-  const files = method === "item/fileChange/requestApproval";
-  const humanCommand =
-    method === "item/commandExecution/requestApproval" &&
-    params.kind === "humanCommand";
-  const hasCommand =
-    typeof params.command === "string" && params.command.trim().length > 0;
-  const readers = [];
-  if (userInput) {
-    form.append(el("h3", "", "Codex needs your input"));
-    for (const [i, question] of (params.questions || []).entries()) {
-      const field = el("fieldset");
-      const prompt = question.question || question.header;
-      field.append(el("legend", "", prompt));
-      const radios = [];
-      const addChoice = (label, description) => {
-        const choice = el("label", "choice");
-        const input = el("input");
-        input.type = "radio";
-        input.name = `q${i}`;
-        input.required = true;
-        input.value = label;
-        radios.push(input);
-        const name = el("span", "", label);
-        if (description) name.append(el("small", "", description));
-        choice.append(input, name);
-        field.append(choice);
-        return input;
+function questionAvailability(threadId, turnId) {
+  if (state.connection !== "connected") return "Reconnect to answer.";
+  if (state.loadingThread || state.thread?.id !== threadId)
+    return "Opening session…";
+  if (state.thread.canAcceptDirectInput === false)
+    return "This session is read-only.";
+  if (turnId && state.activeTurnId && state.activeTurnId !== turnId)
+    return "Answer after the current turn.";
+  return "";
+}
+function renderAsyncQuestions(container, rows, threadId, turnId) {
+  reconcile(
+    container,
+    rows.map((row, index) => {
+      const id = row.questionItemId;
+      let outcome = row.outcome;
+      if (id && state.submittedQuestions.has(id)) outcome = "Answer submitted";
+      else if (id && state.unconfirmedQuestions.has(id))
+        outcome = "Delivery unconfirmed";
+      const blocked = questionAvailability(threadId, turnId);
+      return {
+        key: index,
+        version: JSON.stringify([
+          id,
+          row.prompt,
+          row.options,
+          row.answers,
+          outcome,
+          blocked,
+          rows.length,
+        ]),
+        build() {
+          if (!id || outcome || blocked)
+            return recordedQuestion({ ...row, outcome }, blocked);
+          const question = {
+            prompt: row.prompt,
+            choices: row.options?.map((label) => ({ label })),
+            allowOther: true,
+          };
+          return feedbackCard(
+            [question],
+            ([answer]) =>
+              client.answerAsyncQuestion(threadId, turnId, id, answer),
+            {
+              index: index + 1,
+              count: rows.length,
+              availability: () => questionAvailability(threadId, turnId),
+            },
+          );
+        },
       };
-      if (!question.isSecret)
-        for (const option of question.options || [])
-          addChoice(option.label, option.description);
-      let text;
-      let other;
-      if (!radios.length || question.isOther) {
-        if (radios.length) other = addChoice("Other", "");
-        text = el("input", "answer-field");
-        text.type = question.isSecret ? "password" : "text";
-        text.autocomplete = "off";
-        text.setAttribute("aria-label", other ? "Your own answer" : prompt);
-        text.required = !other;
-        if (other) {
-          text.placeholder = "Your own answer";
-          text.oninput = () => {
-            other.checked = true;
-            text.required = true;
-          };
-          field.onchange = () => {
-            text.required = other.checked;
-          };
-        }
-        field.append(text);
-      }
-      readers.push([
-        question.id,
-        () =>
-          !radios.length || other?.checked
-            ? text.value.trim()
-            : radios.find((r) => r.checked)?.value,
-      ]);
-      form.append(field);
-    }
-    submit.textContent = "Submit answers";
-  } else {
-    form.append(
-      el(
-        "h3",
-        "",
-        permissions
-          ? "Review requested permissions"
-          : humanCommand
-            ? "Human approval required"
-            : files
-              ? "Review file changes"
-              : params.kind === "writeStdin"
-                ? "Review terminal input"
-                : "Review command",
+    }),
+  );
+}
+function renderRequest(request) {
+  if (request.method !== "item/tool/requestUserInput")
+    return renderApproval(request);
+  const questions = (request.params.questions ?? []).map((q) => ({
+    prompt: q.question || q.header,
+    header: q.header,
+    choices: q.options,
+    secret: q.isSecret,
+    allowOther: q.isOther,
+  }));
+  if (!questions.length)
+    return el("p", "question-card-note", "This request contains no questions.");
+  return feedbackCard(
+    questions,
+    (answers) =>
+      client.answer(
+        request.id,
+        {
+          answers: Object.fromEntries(
+            request.params.questions.map((q, i) => [
+              q.id,
+              { answers: [answers[i]] },
+            ]),
+          ),
+        },
+        request,
       ),
-    );
-    if (params.reason) form.append(el("p", "plain", params.reason));
-    if (permissions) form.append(el("pre", "", pretty(params.permissions)));
-    if (params.cwd) form.append(el("p", "plain", params.cwd));
-    if (hasCommand) form.append(el("pre", "", params.command));
-    else if (humanCommand)
-      form.append(
-        el("p", "", "The daemon did not provide the exact command for review."),
-      );
-    else if (params.commandActions?.length)
-      form.append(el("pre", "", pretty(params.commandActions)));
-    if (params.additionalPermissions)
-      form.append(el("pre", "", pretty(params.additionalPermissions)));
-    if (params.grantRoot)
-      form.append(
-        el("p", "plain", `Write access for this session: ${params.grantRoot}`),
-      );
-    if (params.networkApprovalContext)
-      form.append(el("pre", "", pretty(params.networkApprovalContext)));
-    if (files) {
-      const item = state.turns
-        .find((turn) => turn.id === params.turnId)
-        ?.items.find((item) => item.id === params.itemId);
-      if (item?.changes?.length) form.append(el("pre", "", pretty(item)));
-    }
-    const allowed =
-      params.availableDecisions ??
-      (humanCommand ? ["accept", "decline", "cancel"] : null);
-    if (!allowed || allowed.includes("decline")) {
-      actions.append(
-        button("Decline", "secondary", (event) =>
-          busy(event.currentTarget, () =>
-            client.answer(
-              id,
-              permissions
-                ? { permissions: {}, scope: "turn" }
-                : { decision: "decline" },
-            ),
-          ),
-        ),
-      );
-    }
-    if (allowed?.includes("cancel")) {
-      actions.append(
-        button("Cancel turn", "secondary", (event) =>
-          busy(event.currentTarget, () =>
-            client.answer(id, { decision: "cancel" }),
-          ),
-        ),
-      );
-    }
-    submit.hidden =
-      (allowed && !allowed.includes("accept")) || (humanCommand && !hasCommand);
-    submit.textContent = humanCommand
-      ? "Approve once"
-      : permissions
-        ? "Allow for this turn"
-        : "Approve";
-  }
-  actions.append(submit);
-  form.append(actions);
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    if (
-      submit.hidden ||
-      (humanCommand && (!hasCommand || event.submitter !== submit))
-    )
-      return;
-    busy(submit, async () => {
-      let response;
-      if (userInput) {
-        const answers = Object.create(null);
-        for (const [key, read] of readers) {
-          const value = read();
-          if (!value) throw new Error("Enter an answer for each question.");
-          answers[key] = { answers: [value] };
-        }
-        response = { answers };
-      } else
-        response = permissions
-          ? { permissions: params.permissions, scope: "turn" }
-          : { decision: "accept" };
-      await client.answer(id, response);
-    });
-  };
-  return form;
+    { availability: () => questionAvailability(request.params.threadId) },
+  );
 }
 const scroller = $("history");
 let followingLatest = true;
@@ -3221,11 +3141,15 @@ function renderHistory(changedThread) {
   const expanded = mobileActivityLayout.matches
     ? state.preferences?.mobileActivityGroups === "expanded"
     : state.preferences?.desktopActivityGroups !== "collapsed";
+  const availability = questionAvailability(state.selectedId);
   if (
     !changedThread &&
     previousTurns === state.turns &&
     previousRequests === state.requests &&
     previousQuestions === state.observedQuestions &&
+    previousSubmittedQuestions === state.submittedQuestions &&
+    previousUnconfirmedQuestions === state.unconfirmedQuestions &&
+    previousQuestionAvailability === availability &&
     previousGroupsExpanded === expanded &&
     previousLiveTurn === liveTurn &&
     $("older").hidden === !state.hasOlderTurns
@@ -3245,6 +3169,9 @@ function renderHistory(changedThread) {
   previousFirst = first;
   previousRequests = state.requests;
   previousQuestions = state.observedQuestions;
+  previousSubmittedQuestions = state.submittedQuestions;
+  previousUnconfirmedQuestions = state.unconfirmedQuestions;
+  previousQuestionAvailability = availability;
   previousGroupsExpanded = expanded;
   previousLiveTurn = liveTurn;
   const entries = [];
@@ -3311,16 +3238,33 @@ function renderHistory(changedThread) {
           build: () => reasoningGroup(group, turn.id),
         });
       } else {
+        const asyncRows = questions.sources.get(item);
         const entry = {
           key,
-          version: rows
-            ? [item, JSON.stringify(rows.map((q) => q.answers))]
-            : item,
+          version: asyncRows
+            ? [
+                "async-questions",
+                item.phase,
+                item.startedAtMs,
+                asyncQuestionNarrative(item),
+              ]
+            : rows
+              ? [item, JSON.stringify(rows)]
+              : item,
           build: () => renderItem(item, turn, rows),
         };
-        if (item.type === "agentMessage")
-          entry.update = (node) =>
+        if (item.type === "agentMessage") {
+          entry.update = (node) => {
             node.classList.toggle("turn-final-answer", item === finalItem);
+            if (asyncRows)
+              renderAsyncQuestions(
+                node.lastElementChild,
+                asyncRows,
+                state.selectedId,
+                turn.id,
+              );
+          };
+        }
         if (
           ["userMessage", "agentMessage", "plan", "hookPrompt"].includes(
             item.type,
@@ -3411,7 +3355,11 @@ function renderHistory(changedThread) {
     $("requests"),
     state.requests
       .filter((r) => r.params.threadId === state.selectedId)
-      .map((r) => ({ key: r.id, version: r, build: () => renderRequest(r) })),
+      .map((r) => ({
+        key: r.id,
+        version: [r, availability],
+        build: () => renderRequest(r),
+      })),
   );
   if (followingLatest) alignHistoryBottom();
   else if (!restoreHistoryReadingAnchor(anchor) && prepended)
