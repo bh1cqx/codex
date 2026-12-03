@@ -1799,7 +1799,7 @@ function markCatalogMatch(parent, text, match, excerpt = false) {
     return false;
   }
   const { index } = found;
-  const start = excerpt ? Math.max(0, index - 16) : 0;
+  const start = excerpt ? Math.max(0, index - 6) : 0;
   parent.append(
     (start ? "…" : "") + text.slice(start, index),
     el("mark", "", found[0]),
@@ -1829,7 +1829,7 @@ function sessionRow(thread, elapsed, displayStatus, operation, match) {
   const labels = el("span", "row-labels");
   const title = el("span", "row-title");
   title.title = threadTitle(thread);
-  const titleMatches = markCatalogMatch(title, title.title, match);
+  const titleMatches = markCatalogMatch(title, title.title, match, true);
   if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
   if (thread.readState?.firstUnread) {
     const dot = el("span", "unread-dot");
@@ -1840,7 +1840,7 @@ function sessionRow(thread, elapsed, displayStatus, operation, match) {
   const project = el("span", "row-project");
   project.title = thread.cwd || thread.id;
   const directory = el("bdi");
-  const pathMatches = markCatalogMatch(directory, project.title, match);
+  const pathMatches = markCatalogMatch(directory, project.title, match, true);
   project.append(directory);
   labels.append(title, project);
   identity.append(labels);
