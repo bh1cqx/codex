@@ -1094,7 +1094,7 @@ function addWorktreeLink(anchor) {
   link.href = worktreeDiffUrl(path).href;
   link.title = `View worktree diff for ${path}`;
   link.setAttribute("aria-label", "View worktree diff");
-  link.append(icon("diff-icon"));
+  link.append(icon("diff-icon"), "View diff");
   link.onclick = (event) => {
     if (
       event.altKey ||
