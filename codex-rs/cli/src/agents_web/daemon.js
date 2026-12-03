@@ -2898,13 +2898,12 @@ export function createAgentClient({
         turnId: state.activeTurnId,
       });
     },
-    async answer(id, result) {
-      if (
-        state.connection !== "connected" ||
-        (state.selectedId !== state.mainId &&
-          state.thread?.id !== state.selectedId) ||
-        !state.requests.some((req) => req.id === id)
-      )
+    async answer(id, result, expectedRequest) {
+      const pending = state.requests.find((request) => request.id === id);
+      if (!pending || (expectedRequest && pending !== expectedRequest))
+        throw new Error("This request has already closed.");
+      const threadId = writableThread();
+      if (threadId !== state.selectedId || threadId !== pending.params.threadId)
         throw new Error("This request has already closed.");
       socket.send(JSON.stringify({ id, result }));
       state.observedQuestions = state.observedQuestions.map((q) =>
