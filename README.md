@@ -91,7 +91,7 @@ In the desktop split view, drag the divider to resize the session list. Releasin
 
 On desktop, select **Pop out** in the conversation header to open that session in its own browser window. Messages, approvals, and diffs stay in sync with the shared daemon. The pop-out stays on that session when you switch conversations in the main window or reload it. Each window keeps its own unsent draft.
 
-Open **Preferences → Theme** to preview a theme. **GitHub** is the default for new installs. **Codex TUI** gives the transcript a monospace face and marks replies with a thin teal line. **GitHub Dimmed** uses a softer dark background, **GitHub High Contrast** emphasizes text and borders, and **Catppuccin** pairs Latte with Mocha. **Bright** and **Classic** keep the original green palettes.
+Open **Preferences → Theme** to preview a theme. **GitHub** is the default for new installs. **Aurora** pairs violet, cyan, and rose accents with a cool ivory canvas in light mode and deep indigo in dark mode. **Codex TUI** gives the transcript a monospace face and marks replies with a thin teal line. **GitHub Dimmed** uses a softer dark background, **GitHub High Contrast** emphasizes text and borders, and **Catppuccin** pairs Latte with Mocha. **Bright** and **Classic** keep the original green palettes.
 
 Choose **Nord** for cool grays and frost blue, **Solarized** for warm paper in light mode and deep blue in dark mode, or **Tokyo Night** for its Day and Night colors.
 

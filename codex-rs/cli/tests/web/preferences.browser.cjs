@@ -187,6 +187,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
         .evaluateAll((rows) => rows.map((o) => [o.value, o.label])),
       [
         ["github", "GitHub"],
+        ["aurora", "Aurora"],
         ["codex", "Codex TUI"],
         ["github-dimmed", "GitHub Dimmed"],
         ["github-contrast", "GitHub High Contrast"],
@@ -226,13 +227,13 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     );
     await dialog.getByRole("radio", { name: "Dark", exact: true }).check();
     const previews = new Set();
-    for (const palette of ["catppuccin", "nord", "solarized", "tokyo-night"]) {
+    for (const palette of ["aurora", "catppuccin", "nord", "solarized", "tokyo-night"]) {
       await selector.selectOption(palette);
       await applied(phone, { colorScheme: "dark", palette });
       await applied(home, choice);
       previews.add((await appearance(phone)).canvas);
     }
-    assert.equal(previews.size, 4);
+    assert.equal(previews.size, 5);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await applied(phone, choice);
     assert.deepEqual(await appearance(phone), classic);
@@ -246,6 +247,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     await phone.keyboard.press("Escape");
     await applied(phone, { colorScheme: "light", palette: "bright" });
     for (const [page, palette] of [
+      [phone, "aurora"],
       [home, "catppuccin"],
       [phone, "nord"],
       [home, "solarized"],
@@ -456,6 +458,7 @@ if (require.main === module) {
         { palette: "classic" },
         { colorScheme: "light" },
         { palette: "bright" },
+        { palette: "aurora" },
         { palette: "catppuccin" },
         { palette: "nord" },
         { palette: "solarized" },
