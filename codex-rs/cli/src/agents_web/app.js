@@ -273,6 +273,25 @@ const mobileActivityLayout = matchMedia(
   "(max-width: 760px), (pointer: coarse)",
 );
 mobileActivityLayout.addEventListener("change", schedule);
+const phoneHeader = matchMedia("(max-width: 760px)");
+const titleRow = $("conversation-title").parentElement;
+const detailsToggle = $("session-details-toggle");
+detailsToggle.onclick = () => {
+  const expanded = detailsToggle.getAttribute("aria-expanded") === "false";
+  detailsToggle.setAttribute("aria-expanded", String(expanded));
+};
+function placeSessionTitle() {
+  const compact = phoneHeader.matches && !$("conversation").hidden;
+  const connection = $("connection");
+  const target = compact ? connection : $("session-info");
+  if (titleRow.parentElement !== target.parentElement) {
+    const focused =
+      titleRow.contains(document.activeElement) && document.activeElement;
+    target.before(titleRow);
+    if (focused) focused.focus({ preventScroll: true });
+  }
+}
+phoneHeader.addEventListener("change", placeSessionTitle);
 function sideSelected() {
   return Boolean(state?.mainId && state.selectedId !== state.mainId);
 }
@@ -4734,6 +4753,7 @@ function renderQueue() {
 function showWindowStatus(message) {
   renderTurnStatus();
   $("conversation").hidden = true;
+  placeSessionTitle();
   $("session-window-heading").textContent = "Session unavailable";
   $("session-window-message").textContent = message;
   $("session-window-empty").hidden = false;
@@ -4753,11 +4773,15 @@ function render() {
   applyTheme(state.preferences);
   const online = state.connection === "connected";
   const connection = $("connection");
-  connection.textContent = online
+  const connectionText = online
     ? "Connected"
     : state.connection === "connecting"
       ? "Connecting"
       : "Reconnecting";
+  if ($("connection-label").textContent !== connectionText) {
+    $("connection-label").textContent = connectionText;
+  }
+  connection.title = connectionText;
   connection.dataset.state = state.connection;
   if (diffWindow) {
     if (
@@ -4793,6 +4817,8 @@ function render() {
   else refreshDialog = null;
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
+  if (changedThread) detailsToggle.setAttribute("aria-expanded", "false");
+  placeSessionTitle();
   syncSessionDivider?.();
   if (sessionWindow) {
     if (state.sessionUnavailable) {
@@ -4832,6 +4858,8 @@ function render() {
   document.title = `${title} · Codex`;
   $("conversation-title").textContent = title;
   $("conversation-title").title = title;
+  if ($("session-full-title").textContent !== title)
+    $("session-full-title").textContent = title;
   $("rename-title").disabled = !canRenameTitle();
   $("rename-title").hidden = sideSelected() && state.sideStorage !== "attached";
   $("thread-location").textContent = thread?.cwd || "";
@@ -4883,14 +4911,14 @@ function render() {
   }
 }
 if (sessionWindow && !singleThreadId) {
-  $("connection").textContent = "Disconnected";
+  $("connection-label").textContent = "Disconnected";
   showWindowStatus("This window needs a valid session link.");
 } else if (token && /^[a-zA-Z0-9_-]+$/.test(token)) {
   if (launchThread && !sessionWindow)
     openThread(launchThread, false, launchSide);
   client.start();
 } else {
-  $("connection").textContent = "Disconnected";
+  $("connection-label").textContent = "Disconnected";
   if (sessionWindow)
     showWindowStatus(
       "Open this session from the private Command Center link to connect.",
