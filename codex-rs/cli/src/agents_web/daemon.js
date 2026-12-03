@@ -15,6 +15,7 @@ export const itemLifecycle = Symbol("observed item lifecycle");
 export const DEFAULT_HEADER = Object.freeze({
   usage5h: true,
   usageWeekly: true,
+  activity: true,
   connection: true,
   status: true,
   directory: true,
