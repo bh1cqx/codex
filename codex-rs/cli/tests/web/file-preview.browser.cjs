@@ -73,6 +73,9 @@ async function serve(context, origin, tickets) {
     if (req.method() === "GET") return route.continue();
     assert.equal(req.method(), "POST");
     assert.equal(req.headers().authorization, "Bearer test");
+    const headers = await req.allHeaders();
+    assert.equal(headers.origin, origin);
+    assert.equal(headers.referer, `${origin}/`);
     const raw = req.postDataJSON().path;
     assert(raw.startsWith("/sample/"));
     const target = path.posix.resolve(raw);
@@ -134,7 +137,11 @@ async function verify(browser, width, capture = async () => {}) {
   const tickets = new Map();
   const server = http.createServer((req, res) => {
     const attachment = tickets.get(req.url);
-    if (req.method !== "GET" || !attachment) {
+    if (
+      req.method !== "GET" ||
+      !attachment ||
+      req.headers["sec-fetch-site"] !== "same-origin"
+    ) {
       res.writeHead(404).end();
       return;
     }
