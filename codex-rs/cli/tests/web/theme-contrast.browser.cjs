@@ -6,6 +6,9 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 const themes = [
   "github",
   "aurora",
+  "ember",
+  "lagoon",
+  "velvet",
   "codex",
   "github-dimmed",
   "github-contrast",
@@ -18,6 +21,9 @@ const themes = [
 ];
 const namedCanvases = {
   "aurora": { light: "rgb(248, 247, 252)", dark: "rgb(16, 18, 38)" },
+  "ember": { light: "rgb(251, 244, 235)", dark: "rgb(32, 24, 21)" },
+  "lagoon": { light: "rgb(237, 248, 247)", dark: "rgb(8, 31, 43)" },
+  "velvet": { light: "rgb(250, 241, 246)", dark: "rgb(39, 20, 33)" },
   "nord": { light: "rgb(236, 239, 244)", dark: "rgb(46, 52, 64)" },
   "solarized": { light: "rgb(253, 246, 227)", dark: "rgb(0, 43, 54)" },
   "tokyo-night": { light: "rgb(225, 226, 231)", dark: "rgb(26, 27, 38)" },
