@@ -425,6 +425,26 @@ async fn serves_the_same_pinned_section_as_the_tui_and_limits_section_edits() ->
             true,
         ),
         (json!({"threadId":"a","sectionId":null}), true),
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID,"beforeThreadId":"b"}),
+            true,
+        ),
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID,"beforeThreadId":"a"}),
+            false,
+        ),
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID,"beforeThreadId":10}),
+            false,
+        ),
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID,"beforeThreadId":""}),
+            false,
+        ),
+        (
+            json!({"threadId":"a","sectionId":"custom","beforeThreadId":"b"}),
+            false,
+        ),
         (json!({"threadId":"a","sectionId":"custom"}), false),
         (json!({"threadId":"a"}), false),
         (

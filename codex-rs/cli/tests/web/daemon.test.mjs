@@ -1873,6 +1873,162 @@ test("lists pinned sessions outside the recent page and follows pin changes in a
   assert.equal(client.state.threads[0].id, "pinned");
 });
 
+function pinStore() {
+  const sources = new Map([
+    ["a", "cli"],
+    ["b", "exec"],
+    ["c", "subAgent"],
+    ["d", "vscode"],
+    ["custom", "custom"],
+  ]);
+  const current = {
+    pins: ["a", "b", "custom", "c", "d"],
+    moves: [],
+    hold: null,
+    error: false,
+  };
+  current.handle = (peer, q) => {
+    const p = q.params;
+    if (q.method === "thread/list") {
+      if (!p.sectionId) {
+        peer.respond(q, page());
+        return true;
+      }
+      const pins = current.pins;
+      const ascending = p.sortDirection === "asc";
+      assert.equal(p.sortKey, "section_position");
+      assert(p.currentAccountOnly && p.useStateDbOnly);
+      let ids = pins.filter((id) =>
+        p.sourceKinds.length
+          ? p.sourceKinds.includes(sources.get(id))
+          : ["cli", "vscode", "custom"].includes(sources.get(id)),
+      );
+      if (p.includedThreadIds)
+        ids = ids.filter((id) => p.includedThreadIds.includes(id));
+      if (!ascending) {
+        const anchor = p.cursor?.slice("reverse-".length);
+        assert(pins.includes(anchor));
+        ids = ids
+          .filter((id) => pins.indexOf(id) <= pins.indexOf(anchor))
+          .toReversed();
+      }
+      const rows = ids
+        .slice(0, p.limit)
+        .map((id) => row(id, 1, { source: sources.get(id) }));
+      const reply = () =>
+        peer.respond(q, {
+          ...page(rows),
+          backwardsCursor: rows[0] ? `reverse-${rows[0].id}` : null,
+        });
+      if (current.hold && p.sourceKinds.includes("exec") && ascending) {
+        const capture = current.hold;
+        current.hold = null;
+        capture(reply);
+      } else reply();
+      return true;
+    }
+    if (q.method === "thread/section/move") {
+      current.moves.push(p);
+      if (current.error) {
+        peer.receive({
+          id: q.id,
+          error: { code: -32602, message: "Anchor left the pinned section" },
+        });
+        return true;
+      }
+      const rest = current.pins.filter((id) => id !== p.threadId);
+      rest.splice(
+        p.beforeThreadId ? rest.indexOf(p.beforeThreadId) : rest.length,
+        0,
+        p.threadId,
+      );
+      current.pins = rest;
+      peer.respond(q, {});
+      peer.notify("thread/section/changed", {
+        threadId: p.threadId,
+        sectionId: p.sectionId,
+      });
+      return true;
+    }
+  };
+  return current;
+}
+
+test("pinned moves use global source order, confirm relative placement, and skip stale or no-op writes", async (t) => {
+  const store = pinStore();
+  const { client, peer } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  const order = () =>
+    client.state.threads.filter((r) => r.isPinned).map((r) => r.id);
+  await until(() => order().length === 5);
+  assert.deepEqual(order(), store.pins);
+  assert.equal(await client.movePinned("c", "a", "before"), true);
+  assert.deepEqual(store.moves.at(-1), {
+    threadId: "c",
+    sectionId: "pins",
+    beforeThreadId: "a",
+  });
+  assert.deepEqual(order(), ["c", "a", "b", "custom", "d"]);
+  assert.equal(await client.movePinned("a", "b", "after"), true);
+  assert.deepEqual(store.moves.at(-1), {
+    threadId: "a",
+    sectionId: "pins",
+    beforeThreadId: "custom",
+  });
+  assert.deepEqual(order(), store.pins);
+  assert.equal(await client.movePinned("a", "d", "after"), true);
+  assert.deepEqual(store.moves.at(-1), { threadId: "a", sectionId: "pins" });
+  assert.equal(await client.movePinned("a", "d", "after"), false);
+  assert.equal(await client.movePinned("b", "b", "before"), false);
+  await assert.rejects(client.movePinned("b", "c", "beside"));
+  store.pins = store.pins.filter((id) => id !== "a");
+  await assert.rejects(
+    client.movePinned("a", "b", "before"),
+    /Pinned sessions changed/,
+  );
+  assert.equal(store.moves.length, 3);
+  store.error = true;
+  await assert.rejects(client.movePinned("b", "c", "before"), /Anchor left/);
+  assert.equal(store.moves.length, 4);
+  peer.notify("thread/section/changed", { threadId: "a", sectionId: null });
+  await until(() => order().length === 4);
+  assert.deepEqual(order(), store.pins);
+});
+
+test("a section notification during a catalog read supersedes stale pin order", async (t) => {
+  const store = pinStore();
+  store.pins = ["a", "b", "c", "d"];
+  const { client, peer } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  const order = () =>
+    client.state.threads.filter((r) => r.isPinned).map((r) => r.id);
+  await until(() => order().length === 4);
+  let release;
+  store.hold = (send) => {
+    release = send;
+  };
+  const snapshot = client.refresh();
+  await until(() => release);
+  store.pins = ["c", "a", "b", "d"];
+  peer.notify("thread/section/changed", { threadId: "c", sectionId: "pins" });
+  release();
+  await snapshot;
+  assert.deepEqual(order(), store.pins);
+  store.hold = (send) => {
+    release = send;
+  };
+  release = null;
+  const move = client.movePinned("d", "b", "before");
+  await until(() => release);
+  store.pins = ["d", "c", "a", "b"];
+  peer.notify("thread/section/changed", { threadId: "d", sectionId: "pins" });
+  release();
+  await assert.rejects(move, /Pinned sessions changed/);
+  assert.deepEqual(store.moves, []);
+});
+
 test("follows all loaded cursors and backs off when a legacy preview has no readable history", async (t) => {
   let previews = 0;
   const { client } = await fixture(t, (p, q) => {
