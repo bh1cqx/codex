@@ -1,5 +1,6 @@
 // Limit both scanning and DOM allocation when a tool streams a large result.
 const MAX_SOURCE = 32 * 1024;
+const MAX_FILE_SOURCE = 128 * 1024;
 const MAX_TOKENS = 1000;
 const shellWords = new Set(
   "if then else elif fi for while until do done in case esac function select".split(
@@ -11,6 +12,60 @@ const pythonWords = new Set(
     " ",
   ),
 );
+const sourceWords = new Set(
+  "abstract alignas as async await break case catch chan char class const constexpr continue crate default defer delete do dyn else enum export extends extern false final finally fn for foreach from func function go goto if impl implements import in inline instanceof int interface let loop map match mod move mut namespace new nil none null nullptr of override package private protected pub public range ref return rune select self Self static string struct super switch synchronized this throw throws trait true try type typedef typeof union unsafe use using var virtual void where while yield".split(
+    " ",
+  ),
+);
+const codeLanguages = new Set([
+  "rust",
+  "javascript",
+  "typescript",
+  "c",
+  "cpp",
+  "java",
+  "go",
+  "css",
+]);
+const codeTokens =
+  /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\r\n])*"?|'(?:\\[\s\S]|[^'\\\r\n])*'?|`(?:\\[\s\S]|[^`\\])*`?|\b(?:0[xX][\da-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?)\b|[A-Za-z_$][\w$]*/g;
+const configTokens =
+  /#[^\r\n]*|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'[^'\r\n]*'?|\b[\w][\w.-]*/g;
+const markupTokens =
+  /<!--[\s\S]*?(?:-->|$)|<\/?[A-Za-z][\w:.-]*|"[^"\r\n]*"?|'[^'\r\n]*'?/g;
+const configKeyEnd = /[ \t]*[:=]/y;
+
+function* fileTokens(text, language) {
+  if (language === "diff") {
+    for (const m of text.matchAll(/^(?:@@[^\r\n]*|[+-][^\r\n]*)/gm))
+      yield {
+        start: m.index,
+        end: m.index + m[0].length,
+        kind:
+          m[0][0] === "+" ? "string" : m[0][0] === "-" ? "deletion" : "keyword",
+      };
+    return;
+  }
+  const config = language === "yaml" || language === "toml";
+  const pattern = config
+    ? configTokens
+    : language === "html"
+      ? markupTokens
+      : codeTokens;
+  for (const match of text.matchAll(pattern)) {
+    const word = match[0];
+    const end = match.index + word.length;
+    configKeyEnd.lastIndex = end;
+    let kind;
+    if (/^(?:#|\/\/|\/\*|<!--)/.test(word)) kind = "comment";
+    else if (config && configKeyEnd.test(text)) kind = "key";
+    else if (/^["'`]/.test(word)) kind = "string";
+    else if (/^\d/.test(word)) kind = "number";
+    else if (language === "html" || sourceWords.has(word)) kind = "keyword";
+    else continue;
+    yield { start: match.index, end, kind };
+  }
+}
 const beforeCommand = new Set([
   "if",
   "then",
@@ -187,21 +242,31 @@ function* sourceTokens(source, language) {
   }
 }
 
-export function highlightToolText(pre, source, language) {
-  const syntax = {
-    bash: "shell",
-    dash: "shell",
-    sh: "shell",
-    shell: "shell",
-    zsh: "shell",
-    python: "python",
-    python3: "python",
-    py: "python",
-    json: "json",
-  }[language];
+export function highlightToolText(
+  pre,
+  source,
+  language,
+  { filePreview = false } = {},
+) {
+  const extra =
+    codeLanguages.has(language) ||
+    ["yaml", "toml", "html", "diff"].includes(language);
+  const syntax = extra
+    ? language
+    : {
+        bash: "shell",
+        dash: "shell",
+        sh: "shell",
+        shell: "shell",
+        zsh: "shell",
+        python: "python",
+        python3: "python",
+        py: "python",
+        json: "json",
+      }[language];
   if (
-    !["shell", "python", "json"].includes(syntax) ||
-    source.length > MAX_SOURCE
+    (!extra && !["shell", "python", "json"].includes(syntax)) ||
+    source.length > (filePreview ? MAX_FILE_SOURCE : MAX_SOURCE)
   ) {
     pre.textContent = source;
     return;
@@ -210,7 +275,9 @@ export function highlightToolText(pre, source, language) {
   const fragment = doc.createDocumentFragment();
   let start = 0,
     count = 0;
-  for (const token of sourceTokens(source, syntax)) {
+  for (const token of extra
+    ? fileTokens(source, syntax)
+    : sourceTokens(source, syntax)) {
     if (++count > MAX_TOKENS) break;
     if (start < token.start) fragment.append(source.slice(start, token.start));
     const node = doc.createElement("span");
