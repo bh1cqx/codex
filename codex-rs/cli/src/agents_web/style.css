@@ -1524,6 +1524,21 @@ kbd {
   background: var(--agent-bg);
   border-inline-start: 2px solid var(--agent-rail);
 }
+.message[data-phase="commentary"] {
+  background: transparent;
+  border-color: transparent;
+}
+.message[data-phase="commentary"] .speaker {
+  color: var(--muted);
+  font: inherit;
+}
+.message[data-phase="commentary"] .byline {
+  color: var(--muted);
+  font-size: 12px;
+}
+.message[data-phase="commentary"] .rich {
+  padding-block: 1px;
+}
 .byline {
   display: flex;
   align-items: center;
@@ -1655,8 +1670,8 @@ kbd {
   }
   & :not(pre) > code {
     color: var(--inline-code);
-    background: transparent;
-    padding: 0 1px;
+    background: var(--code);
+    padding: 1px 4px;
   }
   & a,
   & a :is(code, strong, em) {
@@ -1673,9 +1688,6 @@ kbd {
   & .message[data-item-type="agentMessage"] .rich :is(h3, h4, h5, h6),
   & .tool[data-item-type="reasoning"] :is(.tool-kind, .tool-title) {
     color: var(--muted);
-  }
-  & .tool[data-item-type="reasoning"] {
-    background: color-mix(in srgb, var(--tool-bg) 82%, var(--transcript-bg));
   }
 }
 :root[data-palette="codex"] #messages {
@@ -1715,15 +1727,20 @@ pre {
 }
 .tool {
   min-width: 0;
-  border-inline-start: 2px solid var(--line);
+  border-radius: 5px;
+}
+.tool[open] {
   background: var(--tool-bg);
+}
+.tool[data-live] > summary {
+  box-shadow: inset 2px 0 var(--working);
 }
 .tool summary {
   display: flex;
   align-items: center;
   gap: 7px;
   min-height: 28px;
-  padding: 3px 7px;
+  padding: 3px 6px;
   cursor: pointer;
   list-style: none;
 }
@@ -1731,10 +1748,18 @@ pre {
   display: none;
 }
 .tool summary .icon {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
 }
-.tool[open] summary .icon {
+.tool summary .tool-glyph {
+  width: 16px;
+  height: 16px;
+}
+.tool[data-live] > summary .tool-glyph {
+  color: var(--working);
+}
+.tool[open] > summary > .icon:last-child {
   transform: rotate(90deg);
 }
 .tool-kind {
@@ -1747,6 +1772,12 @@ pre {
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 13px;
+}
+.tool[data-item-type="commandExecution"] .tool-title {
+  font: 12px/1.5 var(--mono);
+}
+.tool[data-item-type="reasoning"] .tool-title {
+  font-style: italic;
 }
 .tool pre {
   margin: 0 10px 10px;
@@ -1772,6 +1803,8 @@ pre {
   color: var(--accent);
 }
 .tool-kind {
+  font-family: inherit;
+  font-size: 12px;
   font-weight: 600;
 }
 .activity-group {
@@ -1784,7 +1817,7 @@ pre {
   min-width: 0;
   min-height: 30px;
   padding: 3px 6px;
-  color: var(--ink);
+  color: var(--muted);
   font-size: 13px;
   cursor: pointer;
   list-style: none;
@@ -1801,11 +1834,24 @@ pre {
   transform: rotate(90deg);
 }
 .activity-count {
-  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 650;
+  font-weight: 600;
+}
+.activity-issues {
+  flex: none;
+  font-weight: 600;
+  color: var(--error);
+}
+.activity-latest::before {
+  content: "·";
+  margin-inline-end: 5px;
 }
 .activity-latest {
+  flex: 1 1 25%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1815,7 +1861,8 @@ pre {
   outline-offset: -2px;
 }
 @media (hover: hover) {
-  .activity-summary:hover {
+  .activity-summary:hover,
+  .tool:not([open]) > summary:hover {
     background: var(--subtle);
   }
 }
@@ -1839,6 +1886,20 @@ pre {
   }
 }
 @media (max-width: 760px) {
+  .activity-group:not([open]) > .activity-summary {
+    flex-wrap: wrap;
+    gap: 0 5px;
+  }
+  .activity-group:not([open]) > .activity-summary .activity-count {
+    flex: 1;
+  }
+  .activity-group:not([open]) > .activity-summary .activity-latest {
+    flex-basis: 100%;
+    padding-inline-start: 19px;
+  }
+  .activity-group:not([open]) > .activity-summary .activity-latest::before {
+    content: none;
+  }
   .activity-items {
     margin-inline-start: 5px;
     padding-inline-start: 3px;
@@ -1858,9 +1919,13 @@ pre {
   white-space: nowrap;
 }
 .tool[data-outcome="failed"] .tool-meta,
+.tool[data-outcome="failed"] .tool-glyph,
 .tool[data-outcome="declined"] .tool-meta,
 .turn-error {
   color: var(--error);
+}
+.tool[data-outcome="interrupted"] .tool-meta {
+  color: var(--attention);
 }
 .tool[data-outcome="inProgress"] .tool-meta {
   color: var(--working);
@@ -1872,14 +1937,51 @@ pre {
 .tool-content pre {
   margin: 3px 0;
 }
+.tool-field {
+  color: var(--muted);
+  font: 600 11px/1.6 var(--mono);
+}
+.tool-content > .file-path {
+  padding: 2px 0;
+}
+.tool-token-keyword {
+  color: var(--input);
+}
+.tool-token-key {
+  color: var(--terminal);
+}
+.tool-token-string {
+  color: var(--success);
+}
+.tool-token-number,
+.tool-token-command {
+  color: var(--attention);
+}
+.tool-token-command {
+  font-weight: 600;
+}
+.tool-token-variable {
+  color: var(--accent);
+}
+.tool-token-comment {
+  color: var(--muted);
+  font-style: italic;
+}
+.tool-token-operator {
+  color: var(--on-code);
+}
 .file-path {
   color: var(--muted);
   font: 12px/1.5 var(--mono);
   overflow-wrap: anywhere;
 }
 .tool-content .command {
-  color: var(--terminal);
-  background: var(--subtle);
+  color: var(--on-code);
+  background: var(--code);
+}
+:root:is([data-palette="classic"], [data-palette="bright"])
+  :is(.rich pre, .tool pre) {
+  color-scheme: dark;
 }
 :root:not([data-palette="bright"], [data-palette="classic"]) .tool {
   & .tool-content pre,
@@ -1889,6 +1991,24 @@ pre {
   }
   & .tool-content .command {
     padding-block: 6px;
+  }
+}
+.tool .tool-content:has(> .command) > :is(.command, .command-output) {
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  box-shadow: none;
+}
+.tool .tool-content:has(> .command) {
+  & > .command:has(+ .command-output) {
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+  & > .command + .command-output {
+    border-block-start: 0;
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
   }
 }
 .tool .diff {
