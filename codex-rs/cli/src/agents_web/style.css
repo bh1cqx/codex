@@ -3451,6 +3451,25 @@ dialog h2 {
 #diff-options {
   display: contents;
 }
+.viewer-wrap {
+  flex: none;
+  white-space: nowrap;
+}
+.viewer-wrap[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--selected);
+  border-color: var(--accent);
+}
+@media (max-width: 760px) {
+  .viewer-wrap {
+    min-width: 44px;
+    min-height: 44px;
+    padding-inline: 0;
+  }
+  .viewer-wrap span {
+    display: none;
+  }
+}
 #diff-popout,
 #diff-close {
   flex: none;
@@ -3482,7 +3501,6 @@ dialog h2 {
   font-size: 12px;
 }
 .diff-layout-label,
-.diff-wrap-label,
 .diff-viewed-label,
 .diff-hunk-nav,
 .diff-stats {
@@ -3512,11 +3530,9 @@ dialog h2 {
   font-size: 12px;
   color: var(--muted);
 }
-.diff-wrap-label,
 .diff-viewed-label {
   cursor: pointer;
 }
-.diff-wrap-label input,
 .diff-viewed-label input {
   margin: 0;
   accent-color: var(--accent);
@@ -3727,7 +3743,7 @@ dialog h2 {
   border-inline-start: 2px solid var(--line);
   white-space: pre;
   tab-size: 4;
-  font: 12px/1.5 var(--mono);
+  font: var(--viewer-font-size, 14px) / 1.5 var(--mono);
   background: var(--subtle);
   color: var(--ink);
 }
@@ -3893,7 +3909,8 @@ dialog h2 {
 }
 #diff-panel[data-wrap] .diff-line-text,
 #diff-panel[data-wrap] .diff-patch[data-layout="raw"] {
-  white-space: pre-wrap;
+  min-inline-size: 0;
+  white-space: break-spaces;
   overflow-wrap: anywhere;
 }
 #diff-panel[data-wrap] .diff-patch[data-layout="unified"] {
@@ -3925,6 +3942,12 @@ dialog h2 {
   }
   .diff-panel-header .title-stack {
     flex: 1;
+    min-width: 0;
+  }
+  .diff-panel-header h2 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   #diff-title {
     font-size: 17px;
@@ -4080,7 +4103,6 @@ dialog h2 {
   #diff-layout,
   #diff-filter,
   .diff-hunk-nav button,
-  .diff-wrap-label,
   .diff-file-toggle,
   .diff-viewed-label {
     min-height: 44px;
@@ -4271,7 +4293,21 @@ dialog h2 {
   margin: 0;
   accent-color: var(--accent);
 }
+.viewer-options thead th {
+  width: 6em;
+}
+.viewer-options select {
+  width: 100%;
+  min-height: 32px;
+  padding-inline: 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
 @media (pointer: coarse) {
+  .viewer-options select,
   #dialog-body .header-options label,
   #header-preferences summary {
     min-height: 44px;
