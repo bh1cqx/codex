@@ -327,6 +327,37 @@ fn account_header_can_read_quotas_without_enabling_billing_actions() -> anyhow::
 }
 
 #[test]
+fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    tab.thread = Some(serde_json::from_value(
+        json!({"id":"selected","cwd":"/fixture"}),
+    )?);
+    for (method, params) in [
+        (
+            "thread/searchOccurrences",
+            json!({"threadId":"selected", "searchTerm":"result", "limit":20}),
+        ),
+        (
+            "thread/items/read",
+            json!({"threadId":"selected", "turnId":"turn", "itemIds":["item"]}),
+        ),
+    ] {
+        let request = |params: Value| json!({"id":1,"method":method,"params":params}).to_string();
+        assert!(matches!(
+            client_message(&request(params.clone()), &mut tab, "/fixture"),
+            Ok(Some(BrowserRequest::Forward(_)))
+        ));
+        let mut other = params.clone();
+        other["threadId"] = json!("other");
+        assert!(client_message(&request(other), &mut tab, "/fixture").is_err());
+        let mut extra = params;
+        extra["includeHidden"] = json!(true);
+        assert!(client_message(&request(extra), &mut tab, "/fixture").is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn browser_actions_preserve_the_threads_permissions() {
     let mut tab = BrowserTab::default();
     for (method, params) in [

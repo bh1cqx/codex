@@ -1156,6 +1156,15 @@ function actionsFor(id) {
   const copy = { key: "copy", label: "Copy ID", icon: "copy-id" };
   if (state.connection !== "connected") return [copy];
   return [
+    ...(thread.readState?.firstUnread
+      ? [
+          {
+            key: "first-unread",
+            label: "Open at first unread",
+            icon: "arrow-down",
+          },
+        ]
+      : []),
     { key: "pin", label: thread.isPinned ? "Unpin" : "Pin", icon: "pin" },
     ...(thread.isPinned && neighboringPin(id, -1)
       ? [{ key: "pin-up", label: "Move up in Pinned", icon: "arrow-up" }]
@@ -1183,6 +1192,7 @@ function rowFeedback(text) {
 async function runRowAction(id, key) {
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
+  if (key === "first-unread") return openFirstUnread(id, thread.readState);
   try {
     if (key === "pin") {
       if (pendingPins.has(id) || movingPins?.includes(id)) return;
@@ -1425,6 +1435,8 @@ const { recallPrompt, refreshScopedSessions } = installNavigator({
   threadTitle,
   pill: (thread) => pill(thread, null, catalogStatus(thread)),
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
+  jumpToTurn,
+  turnOutline,
   restorePrompt(id, text) {
     if (state?.selectedId !== id || $("message").disabled) return;
     const field = $("message");
@@ -2463,7 +2475,7 @@ function renderItem(item, turn, questions) {
     const article = el("article", `message ${user ? "user" : "agent"}`);
     article.dataset.itemType = item.type;
     article.dataset.itemId = item.id;
-    if (!user) article.dataset.turnId = turn.id;
+    article.dataset.turnId = turn.id;
     if (item.phase) article.dataset.phase = item.phase;
     const byline = el("header", "byline");
     byline.append(
@@ -2906,6 +2918,192 @@ function releaseHistoryTouch(event) {
 for (const type of ["touchend", "touchcancel"])
   scroller.addEventListener(type, releaseHistoryTouch, { passive: true });
 let attemptedRead, readPending, receiptFrame, renderedResult;
+let historyNavigation = 0,
+  openingUnread = null,
+  capturedUnread = null,
+  renderedUnread,
+  previousHistoryTurn;
+function firstUnreadFor(threadId) {
+  const receipt = state.thread?.id === threadId && state.thread.readState;
+  if (
+    receipt?.firstUnread &&
+    (receipt.firstUnread.type !== "threadStart" ||
+      !capturedUnread?.target ||
+      capturedUnread?.id !== threadId)
+  )
+    return receipt.firstUnread;
+  if (capturedUnread?.target && capturedUnread.id === threadId)
+    return { type: "turn", turnId: capturedUnread.target };
+  return capturedUnread?.id === threadId ? capturedUnread.position : null;
+}
+function turnOutline() {
+  const turns = state.historyTurn
+    ? [state.historyTurn, ...state.turns]
+    : state.turns;
+  const first = firstUnreadFor(state.selectedId);
+  return turns
+    .map((turn, index) => {
+      const latest = turn.items?.find((item) => item.type === "userMessage");
+      const prompt = latest?.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join(" ")
+        .trim()
+        .split(/\n/)[0];
+      const title =
+        prompt?.slice(0, 120) ||
+        `Turn ${turn.startedAt ? new Date(turn.startedAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : turn.id}`;
+      const meta = [
+        turn.status === "inProgress"
+          ? "Working"
+          : turn.status === "failed"
+            ? "Failed"
+            : turn.status === "interrupted"
+              ? "Interrupted"
+              : "",
+      ];
+      const files = diffForTurn(turn, state.thread?.cwd).files.length;
+      if (files) meta.push(`${files} ${files === 1 ? "file" : "files"}`);
+      const failures = (turn.items ?? []).filter(
+        (item) =>
+          (executableTools.has(item.type) ||
+            item.type === "subAgentActivity") &&
+          toolOutcome(item) === "failed",
+      ).length;
+      if (failures) meta.push(`${failures} failed`);
+      if (
+        first?.turnId === turn.id ||
+        (first?.type === "threadStart" && !state.hasOlderTurns && index === 0)
+      )
+        meta.push("First unread");
+      return {
+        id: turn.id,
+        turnId: turn.id,
+        title,
+        detail: meta.filter(Boolean).join(" · "),
+      };
+    })
+    .reverse();
+}
+function highlightSearchHit(article, { title, range, occurrence = 0 }) {
+  CSS.highlights?.delete("conversation-find");
+  if (
+    !CSS.highlights ||
+    !RegExp.escape ||
+    !range ||
+    !article.classList.contains("message")
+  )
+    return;
+  const term = title.slice(range.start, range.end);
+  if (!term) return;
+  const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let text = "",
+    node;
+  while ((node = walker.nextNode())) {
+    if (
+      node.parentElement.closest(
+        ".byline, button, input, textarea, [aria-hidden=true]",
+      )
+    )
+      continue;
+    nodes.push({ node, start: text.length });
+    text += node.data;
+  }
+  const pattern = new RegExp(RegExp.escape(term), "giu");
+  let match;
+  for (let i = 0; i <= occurrence; i++)
+    if (!(match = pattern.exec(text))) return;
+  const first = nodes.findLast((x) => x.start <= match.index),
+    last = nodes.findLast((x) => x.start < pattern.lastIndex);
+  if (!first || !last) return;
+  const found = new Range();
+  found.setStart(first.node, match.index - first.start);
+  found.setEnd(last.node, pattern.lastIndex - last.start);
+  CSS.highlights.set("conversation-find", new Highlight(found));
+  return found;
+}
+async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
+  const visit = ++historyNavigation;
+  const active = () =>
+    state.selectedId === id && visit === historyNavigation && valid();
+  if (!active()) return false;
+  const found = await client.locateTurn(
+    id,
+    point.turnId,
+    point.turnCursor,
+    active,
+  );
+  if (!found || !active()) return false;
+  followingLatest = false;
+  renderHistory(false);
+  const dest = point.itemId
+    ? $("messages").querySelector(
+        `[data-turn-id="${CSS.escape(point.turnId)}"][data-item-id="${CSS.escape(point.itemId)}"]`,
+      )
+    : $("messages").querySelector(
+        `[data-turn-start="${CSS.escape(point.turnId)}"]`,
+      );
+  if (!dest) return false;
+  const target = highlightSearchHit(dest, point);
+  close();
+  dest.tabIndex = -1;
+  dest.focus({ preventScroll: true });
+  dest.scrollIntoView({ block: point.itemId ? "center" : "start" });
+  if (target) {
+    const text = target.getBoundingClientRect(),
+      view = scroller.getBoundingClientRect();
+    if (text.height && (text.top < view.top || text.bottom > view.bottom))
+      scroller.scrollTop += text.top - view.top - view.height / 2;
+  }
+  $("messages")
+    .querySelector("[data-catchup-target]")
+    ?.removeAttribute("data-catchup-target");
+  dest.toggleAttribute("data-catchup-target", true);
+  $("jump").hidden = false;
+  return true;
+}
+async function openFirstUnread(id, receipt) {
+  if (!receipt?.firstUnread) return;
+  const pending = { id, position: receipt.firstUnread };
+  openingUnread = pending;
+  try {
+    if (state.selectedId !== id) await openThread(id);
+    if (openingUnread !== pending || state.selectedId !== id || !state.thread)
+      return;
+    if (state.readConflictRevision === receipt.revision)
+      throw new Error(
+        "Read state changed. Reopen the session to find its first unread turn.",
+      );
+    const position = state.thread.readState?.firstUnread ?? receipt.firstUnread;
+    capturedUnread = { id, position };
+    const target =
+      position.turnId ??
+      (await client.locateStart(id, () => openingUnread === pending));
+    if (target && position.type === "threadStart")
+      capturedUnread = { id, position, target };
+    if (
+      target &&
+      openingUnread === pending &&
+      state.selectedId === id &&
+      !(await jumpToTurn(
+        id,
+        { turnId: target },
+        () => openingUnread === pending,
+      ))
+    )
+      throw new Error("The first unread turn is no longer available.");
+  } catch (error) {
+    if (state.selectedId === id) showError(error);
+  } finally {
+    if (openingUnread === pending) openingUnread = null;
+  }
+}
+$("first-unread").onclick = () =>
+  openFirstUnread(state.selectedId, {
+    firstUnread: firstUnreadFor(state.selectedId),
+  });
+
 function checkViewedResult() {
   if (
     diffWindow ||
@@ -2921,6 +3119,7 @@ function checkViewedResult() {
     const thread = state?.thread;
     const receipt = thread?.readState;
     if (
+      openingUnread?.id === state.selectedId ||
       !receipt?.firstUnread ||
       state.readConflictRevision === receipt.revision ||
       state.selectedId !== thread.id ||
@@ -2989,6 +3188,13 @@ window.addEventListener("blur", () => {
 });
 document.addEventListener("close", checkViewedResult, true);
 $("jump").onclick = () => {
+  historyNavigation++;
+  CSS.highlights?.delete("conversation-find");
+  openingUnread = null;
+  client.clearHistoryTurn();
+  $("messages")
+    .querySelector("[data-catchup-target]")
+    ?.removeAttribute("data-catchup-target");
   followingLatest = true;
   alignHistoryBottom();
 };
@@ -3683,6 +3889,26 @@ let contextPlan,
   contextOwner,
   contextTurns,
   contextCwd;
+function renderOutline() {
+  reconcile(
+    $("context-outline-list"),
+    turnOutline().map((row) => ({
+      key: row.id,
+      version: [row.title, row.detail],
+      build() {
+        const link = button("", "outline-turn", () =>
+          jumpToTurn(state.selectedId, row).catch(showError),
+        );
+        link.append(el("span", "", row.title));
+        if (row.detail) link.append(el("small", "", row.detail));
+        return link;
+      },
+    })),
+  );
+}
+$("context-outline").ontoggle = () => {
+  if ($("context-outline").open) renderOutline();
+};
 function renderSessionContext() {
   const panel = $("session-work-context");
   if (!contextWide || !state.thread || state.loadingThread) {
@@ -3760,7 +3986,10 @@ function renderSessionContext() {
   const label = files ? `Turn ${index + 1}` : "";
   if ($("context-file-turn").textContent !== label)
     $("context-file-turn").textContent = label;
-  const hidden = !plan?.length && !files;
+  const outline = $("context-outline");
+  outline.hidden = state.turns.length < 2;
+  if (!outline.hidden && outline.open) renderOutline();
+  const hidden = !plan?.length && !files && outline.hidden;
   if (panel.hidden !== hidden) {
     const anchor = !followingLatest && historyReadingAnchor();
     panel.hidden = hidden;
@@ -3784,9 +4013,23 @@ function renderHistory(changedThread) {
     ? state.preferences?.mobileActivityGroups === "expanded"
     : state.preferences?.desktopActivityGroups !== "collapsed";
   const availability = questionAvailability(state.selectedId);
+  if (changedThread) CSS.highlights?.delete("conversation-find");
+  if (
+    state.connection !== "connected" ||
+    (changedThread && capturedUnread?.id !== state.selectedId)
+  )
+    capturedUnread = null;
+  const unread = firstUnreadFor(state.selectedId);
+  if (unread && state.thread && state.connection === "connected")
+    capturedUnread = { id: state.selectedId, position: unread };
+  const unreadKey = unread?.turnId || unread?.type;
+  $("catchup-tools").hidden = !state.thread || !state.turns.length;
+  $("first-unread").hidden = !unread;
   if (
     !changedThread &&
     previousTurns === state.turns &&
+    previousHistoryTurn === state.historyTurn &&
+    renderedUnread === unreadKey &&
     previousRequests === state.requests &&
     previousQuestions === state.observedQuestions &&
     previousSubmittedQuestions === state.submittedQuestions &&
@@ -3797,7 +4040,7 @@ function renderHistory(changedThread) {
     $("older").hidden === !state.hasOlderTurns
   )
     return;
-  if (changedThread) followingLatest = true;
+  if (changedThread) followingLatest = openingUnread?.id !== state.selectedId;
   const anchor = !followingLatest && historyReadingAnchor();
   const first = state.turns[0]?.id;
   const prepended =
@@ -3808,6 +4051,8 @@ function renderHistory(changedThread) {
   const oldHeight = prepended ? scroller.scrollHeight : 0;
   $("older").hidden = !state.hasOlderTurns;
   previousTurns = state.turns;
+  previousHistoryTurn = state.historyTurn;
+  renderedUnread = unreadKey;
   previousFirst = first;
   previousRequests = state.requests;
   previousQuestions = state.observedQuestions;
@@ -3817,11 +4062,40 @@ function renderHistory(changedThread) {
   previousGroupsExpanded = expanded;
   previousLiveTurn = liveTurn;
   const entries = [];
-  const questions = questionProjection(state.turns);
+  const displayTurns = state.historyTurn
+    ? [state.historyTurn, ...state.turns]
+    : state.turns;
+  const questions = questionProjection(displayTurns);
   let newestTurnOffset = 0;
   let resultIndex;
-  for (const turn of state.turns) {
+  for (const turn of displayTurns) {
+    if (state.historyTurn && turn === state.turns[0])
+      entries.push({
+        key: "history/gap",
+        version: state.historyTurn.id,
+        build: () =>
+          el("p", "history-gap", "Earlier turn above · Recent turns below"),
+      });
     newestTurnOffset = entries.length;
+    const firstUnread =
+      unread?.turnId === turn.id ||
+      (unread?.type === "threadStart" &&
+        !state.hasOlderTurns &&
+        turn === state.turns[0]);
+    entries.push({
+      key: `turn-anchor/${turn.id}`,
+      version: firstUnread,
+      build: () => {
+        const marker = el(
+          "div",
+          firstUnread ? "history-first-unread" : "history-turn-anchor",
+          firstUnread ? "First unread" : undefined,
+        );
+        marker.dataset.turnStart = turn.id;
+        marker.tabIndex = -1;
+        return marker;
+      },
+    });
     resultIndex = undefined;
     const items = turn.items || [];
     const liveTool =
@@ -4640,13 +4914,13 @@ function currentPermission() {
 function canChangePermissions(id) {
   return Boolean(
     !sideSelected() &&
-      id &&
-      id === state?.selectedId &&
-      state.thread?.id === id &&
-      state.connection === "connected" &&
-      !state.loadingThread &&
-      !state.sessionUnavailable &&
-      state.thread.canAcceptDirectInput !== false,
+    id &&
+    id === state?.selectedId &&
+    state.thread?.id === id &&
+    state.connection === "connected" &&
+    !state.loadingThread &&
+    !state.sessionUnavailable &&
+    state.thread.canAcceptDirectInput !== false,
   );
 }
 async function loadPermissionChoices(view) {
