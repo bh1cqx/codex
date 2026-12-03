@@ -1223,7 +1223,35 @@ kbd {
 .back-button .icon {
   width: 16px;
 }
+.conversation-title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#rename-title {
+  flex: none;
+  width: 28px;
+  min-height: 28px;
+  border: 0;
+  color: var(--muted);
+  touch-action: manipulation;
+}
+#rename-title .icon {
+  width: 15px;
+  height: 15px;
+}
+#rename-title:is(:hover, :focus-visible):enabled {
+  color: var(--accent);
+  background: var(--subtle);
+}
+@media (pointer: coarse) {
+  #rename-title {
+    width: 44px;
+    min-height: 44px;
+  }
+}
 #conversation-title {
+  min-width: 0;
   font-size: clamp(19px, 1.7vw, 25px);
   letter-spacing: -0.04em;
   line-height: 1.25;
