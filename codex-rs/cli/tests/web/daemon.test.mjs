@@ -904,6 +904,7 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
   assert.deepEqual(client.state.preferences, stored);
   for (const palette of [
     "github",
+    "aurora",
     "github-dimmed",
     "github-contrast",
     "catppuccin",
