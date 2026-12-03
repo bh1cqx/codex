@@ -42,7 +42,8 @@ function source() {
     palette: "codex",
     colorScheme: "dark",
     diffLayout: "auto",
-    diffWrap: false,
+    mobileViewerWrap: false,
+    desktopViewerWrap: false,
   };
   return {
     release(cursor, value) {
