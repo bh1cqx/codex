@@ -1,3 +1,4 @@
+const { openDiffControl } = require("./diff-mobile-controls.cjs");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
@@ -342,6 +343,7 @@ async function verify(b, phone) {
     assert.equal(route.get("diff"), "");
     assert.equal(route.get("turn"), current);
     assert.equal(route.get("scope"), "turn");
+    await openDiffControl(p, "files");
     const nav = diff.getByRole("navigation", { name: "Changed files" });
     await nav.getByRole("button", { name: source, exact: true }).waitFor();
     await nav.getByRole("button", { name: testFile, exact: true }).waitFor();
@@ -351,6 +353,7 @@ async function verify(b, phone) {
         .count(),
       0,
     );
+    if (phone) await p.locator("#diff-files-toggle").tap();
     await p.keyboard.press("Escape");
     await diff.waitFor({ state: "hidden" });
     assert.equal(await p.locator("#message").inputValue(), "Keep my draft");
