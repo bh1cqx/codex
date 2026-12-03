@@ -590,9 +590,59 @@ test("attachment shows the newest live turn first and fills in the original rece
 });
 
 const visibleHeaders = {
+  installationName: "",
   desktopHeader: DEFAULT_HEADER,
   mobileHeader: DEFAULT_HEADER,
 };
+
+test("installation names round-trip as a single shared preference", async (t) => {
+  let stored = { colorScheme: "light", palette: "classic" };
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/preferences/update")
+      stored = { ...stored, ...q.params };
+    else if (q.method !== "web/preferences/get") return;
+    p.respond(q, stored);
+    return true;
+  });
+  assert.equal(client.state.preferences.installationName, "");
+  const title = "🌵".repeat(64);
+  await client.updatePreferences({ installationName: `  ${title}\u2002` });
+  assert.equal(client.state.preferences.installationName, title);
+  assert.equal(stored.installationName, title);
+  const writes = () =>
+    peer.messages.filter((q) => q.method === "web/preferences/update").length;
+  for (const invalid of [
+    title + "x",
+    null,
+    4,
+    ["x"],
+    "a\r\nb",
+    "x\u2029y",
+    "\tx",
+    "\udc00",
+  ]) {
+    await assert.rejects(
+      client.updatePreferences({ installationName: invalid }),
+      /one line of up to 64/,
+    );
+    peer.notify("web/preferences/changed", {
+      ...stored,
+      installationName: invalid,
+    });
+    assert.equal(client.state.preferences.installationName, title);
+    assert.match(client.state.preferencesError, /control characters/);
+  }
+  assert.equal(writes(), 1);
+  peer.notify("web/preferences/changed", {
+    ...stored,
+    installationName: "  Studio & <Lab>  ",
+  });
+  assert.equal(client.state.preferences.installationName, "Studio & <Lab>");
+  assert.equal(client.state.preferencesError, null);
+  await client.updatePreferences({ installationName: " " });
+  assert.equal(client.state.preferences.installationName, "");
+  assert.equal(client.state.preferences.palette, "classic");
+});
 
 test("normalizes each device's sparse header settings and rejects invalid notifications atomically", async (t) => {
   const base = { colorScheme: "light", palette: "github" };
