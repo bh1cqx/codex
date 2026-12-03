@@ -81,6 +81,9 @@ mod resources;
 #[path = "agents_web/side.rs"]
 mod side;
 
+#[path = "agents_web/worktree_diff.rs"]
+mod worktree_diff;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "agents_web/tmux.rs"]
 mod tmux;
@@ -101,6 +104,7 @@ struct WebState {
     downloads: local_files::Downloads,
     sides: side::CreationLocks,
     answers: async_replies::Claims,
+    worktree_slots: Arc<tokio::sync::Semaphore>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tmux: tmux::TmuxState,
     #[cfg(target_os = "linux")]
@@ -147,6 +151,7 @@ impl WebState {
             downloads: local_files::Downloads::default(),
             sides: side::CreationLocks::default(),
             answers: async_replies::Claims::default(),
+            worktree_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             tmux: tmux::TmuxState::default(),
             #[cfg(target_os = "linux")]
@@ -395,6 +400,7 @@ async fn relay(
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
+    let mut worktree_jobs = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
     let mut outgoing_answers = HashMap::new();
@@ -413,7 +419,7 @@ async fn relay(
                             let parent=request.parent();
                             let selected=tab.thread.as_ref().map(|t|t.id.clone());
                             let settings=tab.thread.as_ref().filter(|t|t.id==parent.to_string()).map(|t|t.side_settings.clone());
-                            let generation=tab.permission_generation;
+                            let generation=tab.selection_generation;
                             let local=temporary.as_ref().filter(|t|t.parent==parent).map(|t|t.chat());
                             let service=Arc::clone(&state);
                             let archive=matches!(request,side::Request::Archive{..});
@@ -476,6 +482,17 @@ async fn relay(
                         let snapshot = state.resources.snapshot(after);
                         browser.send(BrowserMessage::text(json!({"id":id,"result":snapshot}).to_string())).await?;
                     }
+                    Ok(Some(BrowserRequest::Worktree(id, scope, operation))) => {
+                        if let Ok(slot) = Arc::clone(&state.worktree_slots).try_acquire_owned() {
+                            worktree_jobs.spawn(async move {
+                                let _slot = slot;
+                                let result = operation.read(&scope.cwd).await;
+                                (id, scope, account_generation, result)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"Git is reviewing other checkouts. Refresh to try again."}}).to_string())).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::AsyncAnswer(request))) => {
                         let claim = match state.answers.reserve(&request.keys) {
                             Ok(claim) => claim,
@@ -484,7 +501,7 @@ async fn relay(
                                 continue;
                             }
                         };
-                        let generation = (tab.permission_generation, account_generation);
+                        let generation = (tab.selection_generation, account_generation);
                         let legacy = tab.thread.as_ref().is_some_and(|t| t.history_mode.as_deref() == Some("legacy"));
                         let temporary_status = temporary.as_ref().filter(|t| t.id == request.thread).map(|t| t.check_answer(&request));
                         let reservation = AnswerPreflight { service: Arc::clone(&state), claim: Some(claim) };
@@ -515,7 +532,7 @@ async fn relay(
             }
             Some(done) = answer_jobs.join_next(), if !answer_jobs.is_empty() => {
                 let (request, generation, result, mut reservation) = done?;
-                let error = if generation != (tab.permission_generation, account_generation) || !request.selected(&tab) {
+                let error = if generation != (tab.selection_generation, account_generation) || !request.selected(&tab) {
                     Some("The selected session changed before sending the answer.")
                 } else {
                     match result {
@@ -553,11 +570,23 @@ async fn relay(
             Some(reply) = tmux_jobs.join_next(), if !tmux_jobs.is_empty() => {
                 browser.send(BrowserMessage::text(reply?)).await?;
             }
+            Some(reply) = worktree_jobs.join_next(), if !worktree_jobs.is_empty() => {
+                let (id, scope, account, result) = reply?;
+                let reply = if account != account_generation || !scope.matches_readable(&tab) {
+                    json!({"id":id,"error":{"code":-32602,"message":"The selected session changed during Git review."}})
+                } else {
+                    match result {
+                        Ok(value) => json!({"id":id,"result":value}),
+                        Err(error) => json!({"id":id,"error":{"code":-32000,"message":error.to_string()}}),
+                    }
+                };
+                browser.send(BrowserMessage::text(reply.to_string())).await?;
+            }
             reply=async { side_job.as_mut().expect("guarded side operation").await }, if side_job.is_some()=>{
                 side_job=None;
                 let (id,selected,generation,archive,result)=reply?;
                 // A selected child's archive/close notification can precede its acknowledgement.
-                let result = if !archive && (tab.permission_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref()){
+                let result = if !archive && (tab.selection_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref()){
                     Err(anyhow::anyhow!("The selected session changed before opening the side conversation."))
                 }else{result};
                 let reply=match result {
@@ -661,14 +690,31 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 enum BrowserRequest {
     AsyncAnswer(async_replies::Submission),
     Side(RequestId, side::Request, PathBuf),
-    PermissionModes(RequestId, PermissionScope, PermissionRequest),
+    PermissionModes(RequestId, ThreadScope, PermissionRequest),
     Preferences(RequestId, preferences::Operation),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Tmux(RequestId, tmux::Request),
     Forward(String),
     ScheduledWakes(RequestId),
     HostResources(RequestId, Option<u64>),
+    Worktree(RequestId, ThreadScope, WorktreeRead),
     ThreadContext(ContextRead),
+}
+
+enum WorktreeRead {
+    List,
+    Diff(PathBuf, worktree_diff::Mode),
+}
+
+impl WorktreeRead {
+    async fn read(self, cwd: &Path) -> anyhow::Result<serde_json::Value> {
+        match self {
+            Self::List => Ok(json!({"worktrees":worktree_diff::list(cwd).await?})),
+            Self::Diff(path, mode) => Ok(serde_json::to_value(
+                worktree_diff::read(cwd, &path, mode).await?,
+            )?),
+        }
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -681,10 +727,19 @@ struct PermissionMode {
     requires_confirmation: bool,
 }
 
-struct PermissionScope {
+struct ThreadScope {
     generation: u64,
     thread_id: String,
     cwd: PathBuf,
+}
+
+impl ThreadScope {
+    fn matches_readable(&self, tab: &BrowserTab) -> bool {
+        self.generation == tab.selection_generation
+            && tab
+                .readable_thread(&self.thread_id)
+                .is_some_and(|t| t.cwd == self.cwd)
+    }
 }
 
 enum PermissionRequest {
@@ -694,7 +749,7 @@ enum PermissionRequest {
 
 struct PermissionReply {
     id: RequestId,
-    scope: PermissionScope,
+    scope: ThreadScope,
     request: PermissionRequest,
     modes: anyhow::Result<Vec<PermissionMode>>,
 }
@@ -709,7 +764,7 @@ impl PermissionReply {
         let scope = &self.scope;
         let current = self.modes.and_then(|modes| {
             anyhow::ensure!(
-                tab.permission_generation == scope.generation
+                tab.selection_generation == scope.generation
                     && tab
                         .permission_thread(&scope.thread_id)
                         .is_some_and(|selected| selected.cwd == scope.cwd),
@@ -978,7 +1033,7 @@ async fn permission_pages(
 
 async fn discover_permissions(
     socket: &Path,
-    scope: &PermissionScope,
+    scope: &ThreadScope,
 ) -> anyhow::Result<Vec<PermissionMode>> {
     let mut daemon = connect_daemon(socket).await?;
     daemon_rpc(&mut daemon,1,"initialize",Some(json!({"clientInfo":{"name":"codex_agents_web_permissions","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))).await?;
@@ -1112,8 +1167,8 @@ fn client_message(
             })?;
             return Ok(Some(BrowserRequest::PermissionModes(
                 req.id.clone(),
-                PermissionScope {
-                    generation: tab.permission_generation,
+                ThreadScope {
+                    generation: tab.selection_generation,
                     thread_id: thread.id.clone(),
                     cwd: thread.cwd.clone(),
                 },
@@ -1157,6 +1212,54 @@ fn client_message(
             return Ok(Some(BrowserRequest::HostResources(
                 req.id.clone(),
                 params.after_ms,
+            )));
+        }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/worktree/list" | "web/worktree/diff"
+            ) =>
+        {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct DiffParams {
+                thread_id: String,
+                path: String,
+                mode: worktree_diff::Mode,
+            }
+            let params = req.params.take().unwrap_or_default();
+            let invalid = || rpc_error(Some(&req.id), -32602, "Invalid Git worktree request.");
+            let (id, operation) = if req.method == "web/worktree/list" {
+                let id = params
+                    .as_object()
+                    .filter(|p| p.len() == 1)
+                    .and_then(|p| p.get("threadId")?.as_str())
+                    .ok_or_else(invalid)?;
+                (id.to_owned(), WorktreeRead::List)
+            } else {
+                let p: DiffParams = serde_json::from_value(params).map_err(|_| invalid())?;
+                if p.path.len() > 4096 || p.path.contains('\0') || !Path::new(&p.path).is_absolute()
+                {
+                    return Err(invalid());
+                }
+                (p.thread_id, WorktreeRead::Diff(p.path.into(), p.mode))
+            };
+            let thread = tab.readable_thread(&id).ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Open this session before reviewing its Git worktrees.",
+                )
+            })?;
+            let scope = ThreadScope {
+                generation: tab.selection_generation,
+                thread_id: id,
+                cwd: thread.cwd.clone(),
+            };
+            return Ok(Some(BrowserRequest::Worktree(
+                req.id.clone(),
+                scope,
+                operation,
             )));
         }
         JSONRPCMessage::Request(req) if req.method == "web/scheduledWakes" => {
@@ -1424,7 +1527,7 @@ struct WithParams<T> {
 
 #[derive(Default)]
 struct BrowserTab {
-    permission_generation: u64,
+    selection_generation: u64,
     interactive_attachment: bool,
     pending: HashMap<RequestId, ReplyRule>,
     opening: Option<RequestId>,
@@ -1475,6 +1578,14 @@ struct ThreadView {
 }
 
 impl BrowserTab {
+    fn readable_thread(&self, id: &str) -> Option<&ThreadDirectory> {
+        self.thread.as_ref().filter(|t| {
+            self.opening.is_none()
+                && self.resume_selection.is_none()
+                && t.id == id
+                && t.cwd.is_absolute()
+        })
+    }
     fn side_owner(&self, id: &str) -> bool {
         if self.opening.is_some() || !self.interactive_attachment {
             return false;
@@ -1509,7 +1620,7 @@ impl BrowserTab {
             "thread/resume" | "thread/start" | "thread/fork" => {
                 self.read_state = None;
                 self.receipt_query = None;
-                self.permission_generation += 1;
+                self.selection_generation += 1;
                 self.interactive_attachment = false;
                 self.context_lifetime = None;
                 self.opening = Some(req.id.clone());
@@ -1540,7 +1651,7 @@ impl BrowserTab {
                     .as_ref()
                     .is_some_and(|t| Some(t.id.as_str()) == thread_id)
                 {
-                    self.permission_generation += 1;
+                    self.selection_generation += 1;
                     self.interactive_attachment = false;
                     self.thread = None;
                     self.context_lifetime = None;
@@ -1663,7 +1774,7 @@ impl BrowserTab {
                 self.read_state = None;
                 self.receipt_query = None;
                 self.interactive_attachment = false;
-                self.permission_generation += 1;
+                self.selection_generation += 1;
             }
         } else if envelope.method == Some("thread/settings/updated")
             && let Some(thread) = self.thread.as_mut()
@@ -1674,7 +1785,7 @@ impl BrowserTab {
             thread.side_settings.update(settings);
             if let Some(cwd) = settings["cwd"].as_str() {
                 if thread.cwd != Path::new(cwd) {
-                    self.permission_generation += 1;
+                    self.selection_generation += 1;
                 }
                 thread.cwd = PathBuf::from(cwd);
             }

@@ -3629,6 +3629,15 @@ dialog h2 {
   border-radius: 4px;
 }
 .worktree-diff-link {
+  gap: 0.3em;
+  margin-inline: 0.3em 0.1em;
+  padding-inline: 0.45em;
+  color: var(--link);
+  background: var(--selected);
+  font-size: 0.82em;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
 }
