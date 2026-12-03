@@ -1644,7 +1644,7 @@ $("more-sessions").onclick = (event) =>
   busy(event.currentTarget, () => client.loadMoreThreads());
 $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
-$("query").oninput = schedule;
+$("query").oninput = renderCatalog;
 $("grouping").onchange = schedule;
 $("more-filters").onchange = (event) => {
   filter = event.currentTarget.value;
@@ -1660,6 +1660,7 @@ $("filters").onclick = (event) => {
 document.addEventListener("keydown", (event) => {
   if (
     !sessionWindow &&
+    !event.isComposing &&
     event.key === "/" &&
     !event.ctrlKey &&
     !event.metaKey &&
@@ -1791,7 +1792,25 @@ function catalogOperation(thread, status, selectedTool) {
           : `${Math.floor(minutes / 1440)}d ago`;
   return `${text} · turn started ${age}`;
 }
-function sessionRow(thread, elapsed, displayStatus, operation) {
+function markCatalogMatch(parent, text, match, excerpt = false) {
+  const found = match?.exec(text);
+  if (!found) {
+    parent.append(text);
+    return false;
+  }
+  const { index } = found;
+  const start = excerpt ? Math.max(0, index - 16) : 0;
+  parent.append(
+    (start ? "…" : "") + text.slice(start, index),
+    el("mark", "", found[0]),
+    text.slice(
+      index + found[0].length,
+      excerpt ? index + found[0].length + 120 : undefined,
+    ),
+  );
+  return true;
+}
+function sessionRow(thread, elapsed, displayStatus, operation, match) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
@@ -1808,8 +1827,9 @@ function sessionRow(thread, elapsed, displayStatus, operation) {
   if (thread.id === state.mainId) row.setAttribute("aria-current", "true");
   const identity = el("span", "identity");
   const labels = el("span", "row-labels");
-  const title = el("span", "row-title", threadTitle(thread));
-  title.title = title.textContent;
+  const title = el("span", "row-title");
+  title.title = threadTitle(thread);
+  const titleMatches = markCatalogMatch(title, title.title, match);
   if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
   if (thread.readState?.firstUnread) {
     const dot = el("span", "unread-dot");
@@ -1819,33 +1839,47 @@ function sessionRow(thread, elapsed, displayStatus, operation) {
   }
   const project = el("span", "row-project");
   project.title = thread.cwd || thread.id;
-  project.append(el("bdi", "", project.title));
+  const directory = el("bdi");
+  const pathMatches = markCatalogMatch(directory, project.title, match);
+  project.append(directory);
   labels.append(title, project);
   identity.append(labels);
   const snippet = el("span", "snippet");
   if (operation) {
-    const progress = el("span", "snippet-line row-operation", operation);
+    const progress = el("span", "snippet-line row-operation");
+    markCatalogMatch(progress, operation, match, true);
     progress.title = operation;
     snippet.append(progress);
   }
-  for (const [label, text] of operation
-    ? []
-    : [
-        ["You", thread.latestPrompt],
-        ["Codex", thread.lastMessage],
-      ]) {
-    if (!text) continue;
+  for (const [label, text] of [
+    ["You", thread.latestPrompt],
+    ["Codex", thread.lastMessage],
+  ]) {
+    if (!text || (operation && !match?.test(text))) continue;
     const line = el(
       "span",
       `snippet-line ${label === "You" ? "user" : "agent"}`,
     );
-    const firstParagraph = text.trim().split(/\n\s*\n/, 1)[0];
-    line.append(
-      el("b", "", label),
-      firstParagraph.replace(/(\*\*|`)(.*?)\1/g, "$2"),
-    );
+    line.append(el("b", "", label));
+    if (match?.test(text)) {
+      markCatalogMatch(line, text, match, true);
+    } else {
+      const firstParagraph = text.trim().split(/\n\s*\n/, 1)[0];
+      line.append(firstParagraph.replace(/(\*\*|`)(.*?)\1/g, "$2"));
+    }
     line.title = text;
     snippet.append(line);
+  }
+  if (
+    !titleMatches &&
+    !pathMatches &&
+    match?.test(thread.id) &&
+    !snippet.querySelector("mark")
+  ) {
+    const id = el("span", "snippet-line");
+    id.append(el("b", "", "ID"));
+    markCatalogMatch(id, thread.id, match, true);
+    snippet.replaceChildren(id);
   }
   if (!snippet.childNodes.length)
     snippet.append(el("span", "snippet-line empty-snippet", "—"));
@@ -1987,8 +2021,9 @@ $("session-list").addEventListener("click", (event) => {
   renderCatalog();
 });
 function renderCatalog() {
+  if (!state) return;
   const threads = state.threads;
-  const query = $("query").value.trim().toLowerCase();
+  const query = $("query").value.trim();
   if (query !== previousCatalogQuery) {
     collapsedSearchGroups.clear();
     previousCatalogQuery = query;
@@ -2019,6 +2054,9 @@ function renderCatalog() {
   refreshScopedSessions();
   catalogThreads = threads;
   catalogOptions = options;
+  const match = query
+    ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")
+    : null;
   const counts = {
     all: threads.length,
     working: 0,
@@ -2037,28 +2075,30 @@ function renderCatalog() {
     if (unread) counts.unread++;
     if (filter !== "all" && (filter === "unread" ? !unread : group !== filter))
       continue;
+    const operation =
+      key === "working" && state.thread?.id === thread.id
+        ? selectedOperation
+        : catalogOperation(thread, key);
     if (
-      query &&
+      match &&
       ![
         threadTitle(thread),
         thread.id,
         thread.cwd,
         thread.latestPrompt,
         thread.lastMessage,
-      ].some((s) => s?.toLowerCase().includes(query))
+        operation,
+      ].some((s) => s && match.test(s))
     )
       continue;
     const elapsed = shortTime(thread.updatedAt);
-    const operation =
-      key === "working" && state.thread?.id === thread.id
-        ? selectedOperation
-        : catalogOperation(thread, key);
     visible.push({
       thread,
       group,
       row: {
         key: thread.id,
         version: JSON.stringify([
+          query,
           thread.isPinned,
           unread,
           thread.name,
@@ -2074,7 +2114,8 @@ function renderCatalog() {
           upcomingWake(thread),
           thread.id === state.mainId,
         ]),
-        build: () => sessionRow(thread, elapsed, displayStatus, operation),
+        build: () =>
+          sessionRow(thread, elapsed, displayStatus, operation, match),
       },
     });
   }
@@ -2109,6 +2150,11 @@ function renderCatalog() {
       )
       ?.focus({ preventScroll: true });
   $("more-sessions").hidden = !state.hasMoreThreads;
+  $("catalog-search-summary").hidden = !query;
+  $("search-all-sessions").disabled = state.connection !== "connected";
+  const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"} in this list`;
+  if (query && $("catalog-match-count").textContent !== countText)
+    $("catalog-match-count").textContent = countText;
   const empty = $("list-empty");
   empty.hidden = visible.length > 0;
   if (!empty.hidden) {
@@ -2117,7 +2163,14 @@ function renderCatalog() {
         state.connection === "connecting"
           ? "Connecting to the daemon…"
           : "Waiting for the daemon. If the web server restarted, reopen the private URL printed by the CLI.";
-    else if (query || filter !== "all")
+    else if (!query && filter === "unread")
+      empty.textContent = state.hasMoreThreads
+        ? "No unread results in the loaded sessions."
+        : "No unread results.";
+    else if (query)
+      empty.textContent =
+        "Search all sessions to look through saved conversations.";
+    else if (filter !== "all")
       empty.textContent = state.hasMoreThreads
         ? "No matches in the loaded sessions."
         : "No sessions match this filter.";
@@ -6510,6 +6563,7 @@ function render() {
   if (!state) return;
   syncWorktreeOwner();
   decisionInbox.sync();
+  const priorMain = previousMain;
   if (previousMain !== state.mainId) {
     previousMain = state.mainId;
     closeSideChooser();
@@ -6619,12 +6673,26 @@ function render() {
     $("notice").hidden = true;
     dismissSelectionMenu();
     attemptedRead = readPending = null;
-    if (!id && renderedThread) updateUrl(null, true);
+    const returning = !id && renderedThread;
+    if (returning) updateUrl(null, true);
+    const previousEntry =
+      returning && $(`session-entry-${priorMain || renderedThread}`);
     renderedThread = id;
     if (detail) {
       if (document.activeElement !== messageBox)
         $("conversation-title").focus({ preventScroll: true });
-    } else if (previousTurns) $("catalog-title").focus({ preventScroll: true });
+    } else if (returning) {
+      const row =
+        previousEntry &&
+        !previousEntry.hidden &&
+        previousEntry.querySelector(".session-row");
+      const group =
+        previousEntry?.hidden &&
+        $("session-list").querySelector(
+          `.group-toggle[aria-controls~="${CSS.escape(previousEntry.id)}"]`,
+        );
+      (row || group || $("catalog-title")).focus({ preventScroll: true });
+    }
     previousTurns = previousRequests = previousFirst = undefined;
   }
   if (changedThread || (diffRouteWaiting && state.thread)) {

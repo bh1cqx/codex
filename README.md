@@ -85,6 +85,10 @@ If a temporary side is busy, a queued follow-up runs there after its active turn
 
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout.
 
+Press `/` to search the list. Matching text is highlighted, including matches later in the latest prompt or reply. Press **Enter** to open the first visible match, or use the arrow keys to choose one. **Search all sessions** carries the same query into saved conversations. Enter with no visible matches opens that search. Returning to the list restores focus to the session row when it is still visible.
+
+Choose **Unread** to see sessions with unread results across all statuses, including pinned sessions. On a narrow phone, choose **More → Unread**. Reading a result in the browser or TUI updates the count.
+
 On narrow phones, the session title gets its own line. **All**, **Working**, and **Needs you** stay visible. **More** shows the counts for **Ready** and **Inactive** and lets you select either. In the session switcher, **Open here** marks the current conversation and **Previous session** returns to the last conversation you opened in this tab.
 
 Sessions waiting for you have a tinted row and a solid status badge. **Needs input** marks an unanswered question, including one Codex asked while continuing its work. **Approval** marks a decision about a command, file change, or permission. The **Needs you** filter brings these sessions together.
@@ -138,6 +142,8 @@ Click a host file or directory link to open a full-window preview. Relative link
 Use the diff button beside a changed file to see its recorded edits. Choose **Full diff** in the conversation header or type `/diff` to see every recorded change, grouped by file in turn order. You can start reading while older changes load. The viewer keeps your place and any selected lines. Choose **Pop out** to open the same review in a separate window. In the original tab, **Close** or the browser’s Back button returns you to the conversation.
 
 On a Unix host, choose **View diff** beside a link to a Git worktree, or **View worktree diff** inside its directory preview. You can also choose a checkout by branch and path under **Full diff → Source**. **Branch changes** compares the checkout’s current files with the displayed Git merge base, including committed edits and pending changes. **Uncommitted changes** compares the current files with that checkout’s HEAD. Both include new, unignored files. Choose **Refresh Git diff** to pick up later edits. On a phone, the source, comparison, and refresh controls are under **Diff options**.
+
+With eight or more registered checkouts, **Source** opens a searchable list. Type part of a branch or directory name, then tap a checkout or use the arrow keys and Enter. **Current** marks the checkout you are reviewing.
 
 In **Preferences → Diff and file previews**, set **Wrap lines** and **Font size** separately for Desktop and Mobile. New installations start at 14 px with wrapping off on desktop and 12 px with wrapping on on mobile. A previously saved wrap choice applies to both devices until you change it. In a diff or file preview, the **Wrap lines** button at the top overrides the default until you close that viewer. The button also works in a popped-out window.
 
