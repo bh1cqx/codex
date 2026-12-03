@@ -842,14 +842,16 @@ h1 {
   gap: 9px;
   align-items: center;
   width: min(100%, 260px);
-  min-height: 44px;
   padding: 0 12px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 6px;
   color: var(--muted);
 }
-.search:focus-within,
+.search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .composer:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
@@ -3395,7 +3397,6 @@ pre {
   }
 }
 #grouping {
-  min-height: 34px;
   max-width: 8em;
   padding: 0 4px;
   border: 1px solid var(--line);
@@ -3407,9 +3408,10 @@ pre {
 }
 .catalog-search {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   gap: 6px;
   min-width: 0;
+  min-height: 34px;
 }
 .catalog-search .search {
   flex: 1;
@@ -3510,11 +3512,6 @@ pre {
   }
   .pill {
     padding: 1px 5px;
-  }
-}
-@media (pointer: coarse) {
-  #grouping {
-    min-height: 44px;
   }
 }
 .catalog-actions {

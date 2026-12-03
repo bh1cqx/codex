@@ -334,6 +334,14 @@ async function verifyFilters(browser, width, sidebar = 0) {
         sidebar,
       );
     }
+    const grouping = await p.locator("#grouping").boundingBox();
+    const search = await p.locator(".catalog-search .search").boundingBox();
+    assert(
+      Math.abs(grouping.y - search.y) <= 1 &&
+        Math.abs(grouping.height - search.height) <= 1 &&
+        search.height <= 35,
+      `Catalog search and grouping should share a compact row: ${JSON.stringify({ grouping, search })}`,
+    );
     const group = p.getByRole("group", {
         name: "Filter sessions",
         exact: true,
