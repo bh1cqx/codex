@@ -46,6 +46,8 @@ const threads = names.map((name, i) => ({
   canAcceptDirectInput: true,
 }));
 const selected = threads[3];
+const commandSource =
+  "test -d $HOME && echo ready\npython3 - <<'PY'\nimport json  # parse a sample\nprint(json.loads(\"17\"))\nprint(17)\nPY";
 const turn = {
   id: "turn",
   status: "completed",
@@ -61,9 +63,16 @@ const turn = {
       ],
     },
     {
+      id: "progress",
+      type: "agentMessage",
+      phase: "commentary",
+      text: "I’ll check the empty response and the parsed object.",
+    },
+    {
       id: "agent",
       type: "agentMessage",
-      text: '# Parser changes\n\n**Empty bodies** return an *empty result*. See the [request guide](https://example.org/guide) for `body`.\n\n> Earlier clients omit the field.\n\n```js\nreturn parse(response.body ?? "");\n```',
+      phase: "final_answer",
+      text: '# Parser changes\n\n**Empty bodies** return an *empty result*. See the [request guide](https://example.org/guide) for `body`.\n\n> Earlier clients omit the field.\n\n```python\nreturn parse(response.body or "")\n```',
     },
     {
       id: "reasoning",
@@ -74,12 +83,21 @@ const turn = {
     {
       id: "command",
       type: "commandExecution",
-      command: "node --test parser.test.js",
+      command: commandSource,
       cwd: "/workspace/atlas",
       status: "completed",
       exitCode: 0,
       durationMs: 280,
       aggregatedOutput: "✓ returns an empty value when the body is missing",
+    },
+    {
+      id: "lookup",
+      type: "mcpToolCall",
+      server: "fixtures",
+      tool: "lookup",
+      status: "failed",
+      arguments: { message: "fixture", limit: 17 },
+      error: { message: "No matching sample" },
     },
     {
       id: "patch",
@@ -235,7 +253,8 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
           await capture(page, { theme, scheme, width, stage: "catalog" });
           await row.click();
           const user = '#messages [data-item-type="userMessage"]',
-            agent = '#messages [data-item-type="agentMessage"]';
+            agent = '#messages [data-item-id="agent"]',
+            commentary = '#messages [data-phase="commentary"]';
           await page.locator(agent + " pre code").waitFor();
           await page.waitForFunction(
             () => !document.getElementById("session-permissions").disabled,
@@ -259,6 +278,10 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
                 agent + " p em",
                 agent + " blockquote",
                 agent + " pre code",
+                agent + " pre .tool-token-keyword",
+                agent + " pre .tool-token-string",
+                commentary + " .speaker",
+                commentary + " p",
                 ".code-header .copy-code",
               ],
               "transcript",
@@ -312,6 +335,24 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
           await call.locator(":scope > summary").click();
           await call.locator(".command-output").waitFor();
           const toolSelector = '#messages details[data-item-id="command"]';
+          assert.equal(
+            await call.locator(".command").textContent(),
+            commandSource,
+          );
+          assert.equal(
+            await call.locator(".command-output [class^=tool-token-]").count(),
+            0,
+          );
+          const failure = page.locator(
+            '#messages details[data-item-id="lookup"]',
+          );
+          assert.equal(await failure.getAttribute("data-outcome"), "failed");
+          assert.equal(await failure.evaluate((n) => n.open), false);
+          assert.match(
+            await failure.locator(".tool-meta").innerText(),
+            /failed/i,
+          );
+          const lookup = "#messages details[data-item-id='lookup']";
           all.push(
             ...(await renderedContrast(
               page,
@@ -319,13 +360,71 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
                 "#history",
                 toolSelector + " .tool-title",
                 toolSelector + " .command-output",
+                ...[
+                  "keyword",
+                  "string",
+                  "comment",
+                  "number",
+                  "operator",
+                  "variable",
+                  "command",
+                ].map((kind) => toolSelector + " .command .tool-token-" + kind),
+                lookup + " .tool-meta",
+                ".activity-summary .activity-count",
+                ".activity-summary .activity-issues",
               ],
               "tools",
             )),
           );
+          await failure.locator(":scope > summary").click();
+          await failure.locator(".tool-token-key").first().waitFor();
+          all.push(
+            ...(await renderedContrast(
+              page,
+              ["key", "string", "number"].map(
+                (kind) => lookup + " .tool-token-" + kind,
+              ),
+              "payload",
+            )),
+          );
+          const colors = new Map(
+            all
+              .filter((m) => m.surface.includes(".tool-token-"))
+              .map((m) => [
+                m.surface.match(/\.tool-token-(\w+)/)[1],
+                m.fg.join(","),
+              ]),
+          );
+          assert(
+            new Set(colors.values()).size >= 3,
+            `${theme}/${scheme} differentiates syntax roles`,
+          );
+          assert.equal(
+            await call
+              .locator(".command .tool-token-command")
+              .filter({ hasText: "python3" })
+              .count(),
+            1,
+          );
+          const outcome = all.find(
+            (m) => m.surface === "tools " + lookup + " .tool-meta",
+          );
+          assert.deepEqual(
+            outcome.fg,
+            all.find((m) => m.surface === "catalog error").fg,
+          );
+          assert.equal(
+            await grouped.locator(".activity-issues").innerText(),
+            "1 failed",
+          );
+          await failure.locator(":scope > summary").click();
           if (!["bright", "classic"].includes(theme)) {
             const background = (surface) =>
               all.find((m) => m.surface === surface).bg;
+            assert.deepEqual(
+              background("transcript " + commentary + " p"),
+              background("tools #history"),
+            );
             const colors = [
               background("tools #history"),
               background("transcript " + user + " p"),
