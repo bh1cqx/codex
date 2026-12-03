@@ -737,9 +737,27 @@ impl App {
             .iter()
             .find(|thread| Some(&thread.id) == voice_owner.as_ref())
             .map(|thread| &thread.session_id);
+        let pins = &self.agents_overview.pins_by_backend;
+        let pinned_thread_ranks: Option<HashMap<_, _>> =
+            pins.values().any(Option::is_some).then(|| {
+                pins.values()
+                    .flatten()
+                    .flatten()
+                    .copied()
+                    .enumerate()
+                    .map(|(rank, id)| (id, rank))
+                    .collect()
+            });
         let mut roots = threads
             .iter()
-            .filter(|thread| thread.parent_thread_id.is_none())
+            .filter(|thread| {
+                thread.parent_thread_id.is_none()
+                    || ThreadId::from_string(&thread.id).is_ok_and(|id| {
+                        pinned_thread_ranks
+                            .as_ref()
+                            .is_some_and(|ranks| ranks.contains_key(&id))
+                    })
+            })
             .map(|root| (root, agents_overview_group(root, &children)))
             .collect::<Vec<_>>();
         roots.sort_by(|(left, left_group), (right, right_group)| {
@@ -815,16 +833,7 @@ impl App {
             }
             view.set_dot_rows(dots, self.overview_selected_index());
         }
-        let pins = &self.agents_overview.pins_by_backend;
-        view.pinned_thread_ranks = pins.values().any(Option::is_some).then(|| {
-            pins.values()
-                .flatten()
-                .flatten()
-                .copied()
-                .enumerate()
-                .map(|(rank, id)| (id, rank))
-                .collect()
-        });
+        view.pinned_thread_ranks = pinned_thread_ranks;
         for (rank, id) in self.threads.overview.archived_pins.iter().enumerate() {
             if self.threads.overview.archived_threads.contains(id) {
                 view.pinned_thread_ranks
