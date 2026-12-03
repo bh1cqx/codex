@@ -44,16 +44,28 @@ const ENV_NAMES = new Set([
   "XDG_CONFIG_HOME",
 ]);
 
-export function skillInputs(text, catalog) {
-  const inputs = new Map();
-  for (const [, linked, path, plain] of text.matchAll(MENTION)) {
+function unboundSkills(text, parts) {
+  const refs = [];
+  for (const [, linked, target, plain] of text.matchAll(MENTION)) {
     const name = linked || plain;
-    if (ENV_NAMES.has(name.toUpperCase())) continue;
+    const path = linked ? target.replace(/^skill:\/\//, "") : undefined;
+    if (
+      !ENV_NAMES.has(name.toUpperCase()) &&
+      !parts.some(
+        (p) =>
+          p?.type === "skill" && p.name === name && (!path || p.path === path),
+      )
+    )
+      refs.push({ name, path });
+  }
+  return refs;
+}
+
+function catalogSkills(refs, catalog) {
+  const inputs = new Map();
+  for (const { name, path } of refs) {
     const skill = catalog.find(
-      (s) =>
-        s.enabled &&
-        s.name === name &&
-        (!linked || s.path === path.replace(/^skill:\/\//, "")),
+      (s) => s.enabled && s.name === name && (!path || s.path === path),
     );
     if (skill)
       inputs.set(skill.path, {
@@ -63,6 +75,10 @@ export function skillInputs(text, catalog) {
       });
   }
   return [...inputs.values()];
+}
+
+export function skillInputs(text, catalog) {
+  return catalogSkills(unboundSkills(text, []), catalog);
 }
 
 const permissionLabels = {
@@ -578,11 +594,11 @@ export function createAgentClient({
       try {
         const message = JSON.stringify({ id, method, params });
         if (
-          params?.input?.some((item) => item.type === "image") &&
+          Array.isArray(params?.input) &&
           new Blob([message]).size > MAX_WEB_FRAME_BYTES
         ) {
           throw new Error(
-            "The text and images exceed the 16 MiB encoded message limit. Remove an image or shorten the message.",
+            "The message exceeds the 16 MiB encoded message limit. Remove an attachment or shorten the text.",
           );
         }
         socket.send(message);
@@ -2101,17 +2117,18 @@ export function createAgentClient({
     return state.thread.id;
   }
 
-  async function deliver(text, queue, images = []) {
+  async function deliver(text, queue, attachments = []) {
     const threadId = writableThread();
     const peer = socket,
       generation = selection,
       activeTurn = state.activeTurnId;
-    if (!text.trim() && !images.length)
-      throw new Error("Enter a message or attach an image first.");
-    const tagged = [...text.matchAll(MENTION)].some(
-      (match) => !ENV_NAMES.has((match[1] || match[3]).toUpperCase()),
+    if (!text.trim() && !attachments.length)
+      throw new Error("Enter a message or add an attachment first.");
+    const parts = attachments.map((item) =>
+      typeof item === "string" ? { type: "image", url: item } : item,
     );
-    const skills = tagged ? skillInputs(text, await listSkills()) : [];
+    const refs = unboundSkills(text, parts);
+    const skills = refs.length ? catalogSkills(refs, await listSkills()) : [];
     if (
       peer !== socket ||
       generation !== selection ||
@@ -2126,7 +2143,7 @@ export function createAgentClient({
       input: [
         ...(text ? [{ type: "text", text, text_elements: [] }] : []),
         ...skills,
-        ...images.map((url) => ({ type: "image", url })),
+        ...parts,
       ],
       clientUserMessageId: crypto.randomUUID(),
     };
@@ -2140,7 +2157,7 @@ export function createAgentClient({
         sideId: threadId,
         id: key,
         text,
-        images: [...images],
+        images: [...attachments],
       };
       if (temporary) {
         temporaryDrafts.set(key, draft);
@@ -2390,16 +2407,54 @@ export function createAgentClient({
         );
       return request("thread/compact/start", { threadId });
     },
-    send: (text, images) => deliver(text, false, images),
-    queue: (text, images) => deliver(text, true, images),
-    async removeQueued(queuedSubmissionId) {
+    send: (text, attachments) => deliver(text, false, attachments),
+    queue: (text, attachments) => deliver(text, true, attachments),
+    async removeQueued(
+      queuedSubmissionId,
+      expectedThreadId = state.selectedId,
+    ) {
       const threadId = writableThread();
-      const { deleted } = await request("thread/queue/delete", {
+      if (threadId !== expectedThreadId || threadId !== state.selectedId)
+        throw new Error(
+          "The selected session changed before removing the queued message.",
+        );
+      const row = state.queued.find((item) => item.id === queuedSubmissionId);
+      if (!row) return null;
+      // The daemon confirms removal with a boolean. A concurrent notification can remove this row first.
+      const input = row.input ?? row.content;
+      if (
+        !Array.isArray(input) ||
+        !input.length ||
+        input.some((part) => typeof part?.type !== "string")
+      )
+        throw new Error("The queued message has no restorable input.");
+      const peer = socket;
+      const generation = selection;
+      const result = await request("thread/queue/delete", {
         threadId,
         queuedSubmissionId,
       });
-      if (deleted) finishSideDraft(queuedSubmissionId, "settled");
-      if (threadId === state.selectedId) await refreshQueue(threadId);
+      if (typeof result?.deleted !== "boolean")
+        throw new Error(
+          "Codex did not confirm whether the queued message was removed.",
+        );
+      if (
+        result.deleted &&
+        temporaryDrafts.get(queuedSubmissionId)?.sideId === threadId
+      )
+        finishSideDraft(queuedSubmissionId, "settled");
+      if (
+        socket === peer &&
+        selection === generation &&
+        state.selectedId === threadId
+      ) {
+        state.queued = state.queued.filter(
+          (item) => item.id !== queuedSubmissionId,
+        );
+        changed();
+        void refreshQueue(threadId);
+      }
+      return result.deleted ? { threadId, queuedSubmissionId, input } : null;
     },
     async interrupt() {
       const threadId = writableThread();
