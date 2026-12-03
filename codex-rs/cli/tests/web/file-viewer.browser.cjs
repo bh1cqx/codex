@@ -29,7 +29,7 @@ async function inspect(browser, width) {
     await page.route(origin + "/viewer", (r) =>
       r.fulfill({
         contentType: "text/html",
-          body: `<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css">${symbols}<button id="opener">Open</button>${modal}${menu}`,
+        body: `<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css">${symbols}<button id="opener">Open</button>${modal}${menu}`,
       }),
     );
     await page.goto(origin + "/viewer");
@@ -54,6 +54,8 @@ async function inspect(browser, width) {
       window.program =
         'pub fn show() {\r\n    let x = "<a>";\r\n    // tail\r\n}';
       window.article = "# Sample\n\n<script>literal</script>\n";
+      window.unbroken = "\t    P" + "review".repeat(90) + "\r\n";
+      window.displayPrefs = null;
       let retry = false;
       const text = (path, txt) => ({
         path,
@@ -64,6 +66,7 @@ async function inspect(browser, width) {
         text: txt,
       });
       window.preview = installFilePreview({
+        getPreferences: () => window.displayPrefs,
         async read(target, { signal }) {
           const path = target.path;
           window.reads.push(path);
@@ -79,6 +82,7 @@ async function inspect(browser, width) {
           if (path === md || path === "~/sample/notes.md")
             return text(md, window.article);
           if (path === code) return text(path, window.program);
+          if (path === "/long.ts") return text(path, window.unbroken);
           if (path === "/sample/capture.png" || path === "/sample/drawing.svg")
             return {
               path,
@@ -120,11 +124,17 @@ async function inspect(browser, width) {
         renderMarkdown(value, target) {
           window.markdownPath = target.path;
           const body = document.createElement("div"),
-            h = document.createElement("h2"),
+            h = document.createElement("h3"),
             p = document.createElement("p");
           h.textContent = "Sample";
           p.textContent = value;
-          body.append(h, p, h.cloneNode(true));
+          const fenced = document.createElement("pre");
+          const code = document.createElement("code");
+          code.textContent = window.unbroken;
+          fenced.append(code);
+          const table = document.createElement("table");
+          table.insertRow().insertCell().textContent = window.unbroken.trim();
+          body.append(h, p, h.cloneNode(true), fenced, table);
           body.className = "rich";
           return body;
         },
@@ -266,12 +276,73 @@ async function inspect(browser, width) {
       ),
       1,
     );
+    const mobile = width <= 760;
+    const wrap = view.getByRole("button", { name: "Wrap lines", exact: true });
+    const wrapped = async () =>
+      (await wrap.getAttribute("aria-pressed")) === "true";
+    const font = (el) =>
+      el.evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
+    const clipped = (el) =>
+      el.evaluate((e) => e.scrollWidth > e.clientWidth + 1);
+    const desiredFont = mobile ? 18 : 21;
+    await page.evaluate(() => window.preview.show({ path: "/long.ts" }));
+    const code = content.locator(".preview-source code");
+    assert.equal(await font(code), mobile ? 12 : 14);
+    assert.equal(await wrapped(), mobile);
+    assert.equal(await clipped(content), !mobile);
+    await code.evaluate((e) => {
+      window.sourceNode = e;
+      const selection = getSelection();
+      selection.selectAllChildren(e);
+    });
+    await wrap.focus();
+    await wrap.press("Space");
+    assert.equal(await wrapped(), !mobile);
+    assert.equal(await clipped(content), mobile);
+    await page.evaluate(() => {
+      window.displayPrefs = {
+        desktopViewerWrap: false,
+        mobileViewerWrap: true,
+        desktopViewerFontSize: 21,
+        mobileViewerFontSize: 18,
+      };
+      window.preview.syncDisplay();
+    });
+    assert.equal(await font(code), desiredFont);
+    assert.equal(await wrapped(), !mobile);
+    assert(
+      await code.evaluate(
+        (e) =>
+          e === window.sourceNode &&
+          getSelection().getRangeAt(0).toString() === window.unbroken,
+      ),
+    );
+    await page.evaluate(() => window.preview.show({ path: paths.md }));
+    const fenced = content.locator(".rich pre");
+    assert.equal(await font(fenced.locator("code")), desiredFont);
+    assert.equal(await font(content.locator(".rich p")), desiredFont);
+    assert(
+      Math.abs(
+        (await font(content.getByRole("heading").first())) - desiredFont * 1.07,
+      ) < 0.1,
+    );
+    assert.equal(await clipped(fenced), mobile);
+    assert.equal(await clipped(content.locator(".rich table")), mobile);
+    assert.equal(await clipped(content), false);
+    await view.getByRole("button", { name: "Source", exact: true }).click();
+    assert.equal(await wrapped(), !mobile);
+    await view.getByRole("button", { name: "Preview", exact: true }).click();
+    assert.equal(await wrapped(), !mobile);
+    await page.evaluate(() => window.preview.show({ path: paths.folder }));
+    assert.equal(await font(content.locator("bdi").first()), desiredFont);
     await page.keyboard.press("Escape");
     await view.waitFor({ state: "hidden" });
     assert.equal(
       await page.evaluate(() => document.activeElement.id),
       "opener",
     );
+    await page.locator("#opener").click();
+    assert.equal(await wrapped(), mobile);
     assert.deepEqual(errors, []);
   } finally {
     await ctx.close();
