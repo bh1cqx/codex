@@ -1,3 +1,9 @@
+import {
+  finishQuestion,
+  isQuestionOutput,
+  observeQuestion,
+} from "./questions.js";
+
 // The managed Unix-socket WebSocket accepts 16 MiB per unfragmented request.
 export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 // Browser-only ordering stays out of tool payloads displayed as JSON.
@@ -341,6 +347,7 @@ export function createAgentClient({
     hasOlderTurns: false,
     activeTurnId: null,
     requests: [],
+    observedQuestions: [],
     queued: [],
     error: null,
   };
@@ -1248,6 +1255,7 @@ export function createAgentClient({
       activeTurnId: null,
       tokenUsage: null,
       requests: [],
+      observedQuestions: [],
       queued: [],
     });
   }
@@ -1344,7 +1352,7 @@ export function createAgentClient({
               pinnedSectionId && thread.section?.id === pinnedSectionId,
             ),
           };
-          state.turns = page.data.toReversed();
+          state.turns = page.data.toReversed().map(safeTurn);
           state.hasOlderTurns = Boolean(olderCursor);
           state.activeTurnId =
             state.turns.findLast((turn) => turn.status === "inProgress")?.id ??
@@ -1565,7 +1573,7 @@ export function createAgentClient({
             ...HISTORY,
           });
           if (peer === socket && selection === generation) {
-            const snapshot = page.data.toReversed();
+            const snapshot = page.data.toReversed().map(safeTurn);
             for (const live of state.turns) {
               const i = snapshot.findIndex((turn) => turn.id === live.id);
               if (i === -1) snapshot.push(live);
@@ -1650,7 +1658,10 @@ export function createAgentClient({
           );
         const loaded = new Set(state.turns.map((turn) => turn.id));
         state.turns = [
-          ...page.data.toReversed().filter((turn) => !loaded.has(turn.id)),
+          ...page.data
+            .toReversed()
+            .filter((turn) => !loaded.has(turn.id))
+            .map(safeTurn),
           ...state.turns,
         ];
         visitedHistoryCursors.add(cursor);
@@ -1663,6 +1674,29 @@ export function createAgentClient({
       });
     olderRequest = job;
     return job;
+  }
+
+  function safeQuestionItem(item, turnId) {
+    if (!isQuestionOutput(item)) return item;
+    const observed = state.observedQuestions.find(
+      (q) => q.turnId === turnId && q.callId === item.id,
+    );
+    if (observed) {
+      const resolved = finishQuestion(observed, item);
+      state.observedQuestions = state.observedQuestions.map((q) =>
+        q === observed ? resolved : q,
+      );
+    }
+    // An output without its typed prompt cannot distinguish secret answer fields.
+    return { ...item, output: undefined };
+  }
+
+  function safeTurn(turn) {
+    if (!turn.items?.some(isQuestionOutput)) return turn;
+    return {
+      ...turn,
+      items: turn.items.map((item) => safeQuestionItem(item, turn.id)),
+    };
   }
 
   function notify(method, p) {
@@ -1856,6 +1890,11 @@ export function createAgentClient({
       return;
     } else if (method === "serverRequest/resolved") {
       state.requests = state.requests.filter((req) => req.id !== p.requestId);
+      state.observedQuestions = state.observedQuestions.map((q) =>
+        q.requestId === p.requestId && q.status !== "resolved"
+          ? finishQuestion(q)
+          : q,
+      );
     } else if (method === "thread/reverted") {
       selectThread(id, activeSideStorage).catch(report);
     } else if (method === "thread/archived" || method === "thread/deleted") {
@@ -1869,7 +1908,7 @@ export function createAgentClient({
     } else if (!state.thread || state.loadingThread) {
       return;
     } else if (method === "turn/started" || method === "turn/completed") {
-      const turn = p.turn;
+      const turn = safeTurn(p.turn);
       state.turns = replaceById(
         state.turns,
         mergeTurn(
@@ -1903,12 +1942,18 @@ export function createAgentClient({
         status: "inProgress",
         items: [],
       };
-      const item = updateItem(
+      let item = updateItem(
         method,
         p,
         turn.items.find((old) => old.id === (p.itemId ?? p.item?.id)),
       );
       if (!item) return;
+      if (isQuestionOutput(item)) {
+        item =
+          method === "item/completed"
+            ? safeQuestionItem(item, p.turnId)
+            : { ...item, output: undefined };
+      }
       // Parallel tools can finish or stream output after a later row has appeared.
       item[activityOrder] = ++nextActivityOrder;
       state.turns = replaceById(state.turns, {
@@ -1933,6 +1978,24 @@ export function createAgentClient({
         (state.selectedId === state.mainId ||
           state.thread?.id === state.selectedId)
       ) {
+        if (message.method === "item/tool/requestUserInput") {
+          const question = observeQuestion(message, state.turns);
+          if (question) {
+            const previous = state.observedQuestions.find(
+              (q) =>
+                q.turnId === question.turnId && q.callId === question.callId,
+            );
+            if (
+              previous?.requestId === message.id &&
+              previous.status !== "pending"
+            )
+              return;
+            state.observedQuestions = [
+              ...state.observedQuestions.filter((q) => q !== previous),
+              { ...question, after: previous?.after ?? question.after },
+            ];
+          }
+        }
         state.requests = replaceById(state.requests, message);
         changed();
       }
@@ -1992,6 +2055,7 @@ export function createAgentClient({
     subscription = null;
     state.connection = "disconnected";
     state.requests = [];
+    state.observedQuestions = [];
     state.activeTurnId = null;
     state.loadingThread = Boolean(state.selectedId) && running && !removed;
     changed();
@@ -2474,6 +2538,11 @@ export function createAgentClient({
       )
         throw new Error("This request has already closed.");
       socket.send(JSON.stringify({ id, result }));
+      state.observedQuestions = state.observedQuestions.map((q) =>
+        q.requestId === id && q.status === "pending"
+          ? { ...q, status: "submitted" }
+          : q,
+      );
       state.requests = state.requests.filter((req) => req.id !== id);
       changed();
     },
