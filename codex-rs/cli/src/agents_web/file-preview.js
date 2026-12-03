@@ -218,7 +218,11 @@ export function installFilePreview({
       await download(target);
     } catch (error) {
       const message = error?.message || "Download failed.";
-      if (panel.open && current?.path === target.path) problem(message);
+      if (
+        panel.open &&
+        [current?.path, source?.data.path].includes(target.path)
+      )
+        problem(message);
       else reportError?.(new Error(message));
     }
   }
@@ -239,7 +243,18 @@ export function installFilePreview({
       navigate(target);
     };
   }
-  function directory(data) {
+  function showLocation(target) {
+    $("path").textContent = $("path").title = target.path;
+    const parent = previewParent(target.path);
+    $("up").hidden = !parent;
+    if (parent) linkTo($("up"), childTarget(target, parent));
+  }
+  function sourceTarget() {
+    // Keep the route stable when the host expands ~ to its local home.
+    const path = source?.data.path;
+    return typeof path === "string" && path ? { ...current, path } : current;
+  }
+  function directory(data, target) {
     const list = node("ul", "preview-entries");
     for (const entry of data.entries) {
       if (
@@ -256,8 +271,8 @@ export function installFilePreview({
         linkTo(
           entryEl,
           childTarget(
-            current,
-            `${current.path.replace(/\/+$/, "")}/${entry.name}`,
+            target,
+            `${target.path.replace(/\/+$/, "")}/${entry.name}`,
           ),
         );
       if (entry.kind === "directory") entryEl.append(folderIcon());
@@ -280,6 +295,8 @@ export function installFilePreview({
   function render() {
     if (!source || !current) return;
     const { data, mode } = source;
+    const target = sourceTarget();
+    showLocation(target);
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && syntax === "markdown";
     const notes = [];
@@ -309,7 +326,7 @@ export function installFilePreview({
         : byteSize(data.size);
     $("meta").textContent = [type, detail].filter(Boolean).join(" · ");
     let body, destination;
-    if (data.kind === "directory") body = directory(data);
+    if (data.kind === "directory") body = directory(data, target);
     else if (data.kind === "binary" || data.kind === "image") {
       body = node(
         "p",
@@ -327,7 +344,7 @@ export function installFilePreview({
         body = image;
       }
     } else if (markdown && mode === "rendered") {
-      body = renderMarkdown(data.text, current);
+      body = renderMarkdown(data.text, target);
       if (current.anchor) {
         destination = headingFor(body, current.anchor);
         if (!destination)
@@ -377,10 +394,7 @@ export function installFilePreview({
     source = null;
     const name = target.path.replace(/\/+$/, "").split("/").at(-1) || "/";
     $("title").textContent = name;
-    $("path").textContent = $("path").title = target.path;
-    const parent = previewParent(target.path);
-    $("up").hidden = !parent;
-    if (parent) linkTo($("up"), childTarget(current, parent));
+    showLocation(target);
     $("popout").hidden = detached || !onPopOut;
     $("modes").hidden = $("download").hidden = true;
     $("meta").textContent = "";
@@ -506,7 +520,7 @@ export function installFilePreview({
     }
   };
   $("download").onclick = () => {
-    if (current) void startDownload(current);
+    if (current) void startDownload(sourceTarget());
   };
   $("popout").onclick = () => {
     if (current && !detached) onPopOut?.(current);

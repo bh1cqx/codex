@@ -21,6 +21,7 @@ async function inspect(browser, width) {
     const modal = app.match(
       /<dialog\b[^>]*\bid="file-preview"[\s\S]*?<\/dialog>/,
     )[0];
+    const symbols = app.match(/<svg class="symbols"[\s\S]*?<\/svg>/)[0];
     const menu = app.match(
       /<div\b[^>]*\bid="file-preview-menu"[\s\S]*?<\/div>/,
     )[0];
@@ -28,7 +29,7 @@ async function inspect(browser, width) {
     await page.route(origin + "/viewer", (r) =>
       r.fulfill({
         contentType: "text/html",
-        body: `<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><button id="opener">Open</button>${modal}${menu}`,
+          body: `<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css">${symbols}<button id="opener">Open</button>${modal}${menu}`,
       }),
     );
     await page.goto(origin + "/viewer");
@@ -66,16 +67,17 @@ async function inspect(browser, width) {
         async read(target, { signal }) {
           const path = target.path;
           window.reads.push(path);
-          if (path === folder)
+          if (path === folder || path === "~/sample")
             return {
-              path,
+              path: folder,
               name: "sample",
               kind: "directory",
               size: null,
               truncated: true,
               entries,
             };
-          if (path === md) return text(path, window.article);
+          if (path === md || path === "~/sample/notes.md")
+            return text(md, window.article);
           if (path === code) return text(path, window.program);
           if (path === "/sample/capture.png" || path === "/sample/drawing.svg")
             return {
@@ -115,7 +117,8 @@ async function inspect(browser, width) {
         },
         onClose: () => window.preview.close(),
         onPopOut: (target) => window.pops.push(target.path),
-        renderMarkdown(value) {
+        renderMarkdown(value, target) {
+          window.markdownPath = target.path;
           const body = document.createElement("div"),
             h = document.createElement("h2"),
             p = document.createElement("p");
@@ -239,6 +242,30 @@ async function inspect(browser, width) {
       .waitFor();
     await view.getByRole("button", { name: "Retry" }).click();
     await content.getByText("Recovered", { exact: true }).waitFor();
+    await page.evaluate(() => window.preview.show({ path: "~/sample" }));
+    assert.equal(await md.getAttribute("data-local-path"), "/sample/notes.md");
+    assert.equal(
+      await view
+        .getByRole("link", { name: "Parent directory" })
+        .getAttribute("data-local-path"),
+      "/",
+    );
+    await page.evaluate(() =>
+      window.preview.show({ path: "~/sample/notes.md" }),
+    );
+    assert.equal(
+      await page.evaluate(() => window.markdownPath),
+      "/sample/notes.md",
+    );
+    await page.evaluate(() =>
+      window.preview.show({ path: "~/sample/notes.md" }),
+    );
+    assert.equal(
+      await page.evaluate(
+        () => window.reads.filter((p) => p === "~/sample/notes.md").length,
+      ),
+      1,
+    );
     await page.keyboard.press("Escape");
     await view.waitFor({ state: "hidden" });
     assert.equal(
