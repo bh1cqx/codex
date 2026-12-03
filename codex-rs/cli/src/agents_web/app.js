@@ -503,30 +503,13 @@ async function useRecoveredDraft(draft) {
     !sideDrafts.has(draft.id)
   )
     return;
-  const text = [readDraft(target), draft.text].filter(Boolean).join("\n\n");
-  const images = [
-    ...imagesFor(target),
-    ...draft.images.map((url, i) => ({
-      id: crypto.randomUUID(),
-      name: `Recovered image ${i + 1}`,
-      url,
-      size: url.length,
-    })),
-  ];
-  if (
-    images.reduce(
-      (total, image) => total + image.size,
-      new TextEncoder().encode(text).length,
-    ) >= MAX_WEB_FRAME_BYTES
-  )
-    throw new Error(
-      "The combined drafts exceed the message size limit. Shorten the current draft and try again.",
-    );
-  writeDraft(target, text);
-  messageBox.value = text;
-  setImages(target, images);
+  const attachments = draft.images.map((part) =>
+    restoredAttachment(
+      typeof part === "string" ? { type: "image", url: part } : part,
+    ),
+  );
+  appendToDraft(target, draft.text, attachments, MAX_WEB_FRAME_BYTES);
   recordSideDraft({ id: draft.id, status: "settled" });
-  messageBox.focus({ preventScroll: true });
 }
 function renderSideDrafts() {
   const drafts = [...sideDrafts.values()].filter(
@@ -550,7 +533,7 @@ function renderSideDrafts() {
             el(
               "span",
               "file-path",
-              `${draft.images.length} attached ${draft.images.length === 1 ? "image" : "images"}`,
+              `${draft.images.length} ${draft.images.length === 1 ? "attachment" : "attachments"}`,
             ),
           );
         const actions = el("div", "side-draft-actions");
@@ -1454,10 +1437,7 @@ function userContent(inputs = []) {
         body.append(el("code", "", part.name));
       continue;
     }
-    if (
-      part.type === "image" &&
-      /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(part.url || "")
-    ) {
+    if (part.type === "image" && inlineImage.test(part.url || "")) {
       const img = el("img", "attachment");
       img.alt = "Attached image";
       img.loading = "lazy";
@@ -3613,16 +3593,16 @@ async function runCommand(name, args, manual = false) {
   switch (name) {
     case "side":
     case "btw": {
-      const images = imagesFor(thread.id);
+      const images = attachmentsFor(thread.id);
       await enterSide(
         args || images.length ? "new" : "reuse",
         args,
-        images.map((image) => image.url),
+        images.map(attachmentInput),
       );
       if (images.length)
-        setImages(
+        setAttachments(
           thread.id,
-          imagesFor(thread.id).filter((image) => !images.includes(image)),
+          attachmentsFor(thread.id).filter((image) => !images.includes(image)),
         );
       return;
     }
@@ -3694,15 +3674,60 @@ async function runCommand(name, args, manual = false) {
   }
 }
 
-const imageDrafts = new Map();
-const emptyImages = [];
-function imagesFor(id) {
-  return imageDrafts.get(id) || emptyImages;
+const inlineImage = /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i;
+const attachmentDrafts = new Map();
+const noAttachments = [];
+function attachmentsFor(id) {
+  return attachmentDrafts.get(id) || noAttachments;
 }
-function setImages(id, images) {
-  if (images.length) imageDrafts.set(id, images);
-  else imageDrafts.delete(id);
+function setAttachments(id, attachments) {
+  if (attachments.length) attachmentDrafts.set(id, attachments);
+  else attachmentDrafts.delete(id);
   if (state?.selectedId === id) composerState();
+}
+function attachmentInput(attachment) {
+  return attachment.part ?? attachment.url;
+}
+function restoredAttachment(part) {
+  const type = readableType(part.type);
+  const name =
+    part.name ||
+    part.path ||
+    part.fileId ||
+    type[0].toUpperCase() + type.slice(1);
+  return {
+    id: crypto.randomUUID(),
+    name,
+    part,
+    url:
+      part.type === "image" && inlineImage.test(part.url)
+        ? part.url
+        : undefined,
+    size: part.url?.length ?? 0,
+  };
+}
+function appendToDraft(id, text, attachments, maxBytes = Infinity) {
+  const active = selected === id;
+  const current = active ? messageBox.value : readDraft(id);
+  const next = [current, text].filter(Boolean).join("\n\n");
+  const merged = [...attachmentsFor(id), ...attachments];
+  if (
+    Number.isFinite(maxBytes) &&
+    merged.reduce(
+      (bytes, attachment) => bytes + attachment.size,
+      new TextEncoder().encode(next).length,
+    ) >= maxBytes
+  )
+    throw new Error(
+      "The combined drafts exceed the message size limit. Shorten the current draft and try again.",
+    );
+  writeDraft(id, next);
+  if (active) messageBox.value = next;
+  setAttachments(id, merged);
+  if (active && !document.querySelector("dialog[open]")) {
+    messageBox.focus({ preventScroll: true });
+    messageBox.setSelectionRange(next.length, next.length);
+  }
 }
 async function imageUrl(file) {
   const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
@@ -3731,7 +3756,7 @@ function addImages(files) {
   )
     return;
   const id = thread.id;
-  const old = imagesFor(id);
+  const old = attachmentsFor(id);
   const batch = Array.from(files, (file) => ({
     id: crypto.randomUUID(),
     name: file.name,
@@ -3746,28 +3771,28 @@ function addImages(files) {
     );
     return;
   }
-  setImages(id, [...old, ...batch]);
+  setAttachments(id, [...old, ...batch]);
   batch.forEach(async (entry, index) => {
     try {
       const url = await imageUrl(files[index]);
-      setImages(
+      setAttachments(
         id,
-        imagesFor(id).map((image) =>
+        attachmentsFor(id).map((image) =>
           image === entry ? { ...entry, url } : image,
         ),
       );
     } catch (error) {
-      if (imagesFor(id).includes(entry)) {
-        setImages(
+      if (attachmentsFor(id).includes(entry)) {
+        setAttachments(
           id,
-          imagesFor(id).filter((image) => image !== entry),
+          attachmentsFor(id).filter((image) => image !== entry),
         );
         if (selected === id) showError(error);
       }
     }
   });
 }
-function renderImages(images) {
+function renderAttachments(images) {
   const list = $("attachments");
   list.hidden = !images.length;
   reconcile(
@@ -3786,13 +3811,13 @@ function renderImages(images) {
         const name = el(
           "span",
           "attachment-name",
-          image.url ? image.name : `Reading ${image.name}…`,
+          attachmentInput(image) ? image.name : `Reading ${image.name}…`,
         );
         name.title = image.name;
         const remove = button("×", "remove-image", () => {
-          setImages(
+          setAttachments(
             selected,
-            imagesFor(selected).filter((entry) => entry.id !== image.id),
+            attachmentsFor(selected).filter((entry) => entry.id !== image.id),
           );
           (list.querySelector("button") || $("attach-image")).focus();
         });
@@ -3935,22 +3960,19 @@ function composerState() {
   );
   $("parent-session").hidden =
     sessionWindow || !(readOnly && state.thread?.parentThreadId);
-  const images = imagesFor(state.selectedId);
-  renderImages(images);
+  const images = attachmentsFor(state.selectedId);
+  renderAttachments(images);
   for (const remove of $("attachments").querySelectorAll("button"))
     remove.disabled = sending.has(state.selectedId);
   $("attach-image").disabled = !writable;
   $("send").disabled =
     !writable ||
     (!messageBox.value.trim() && !images.length) ||
-    images.some((image) => !image.url) ||
+    images.some((image) => !attachmentInput(image)) ||
     sending.has(state.selectedId);
   $("command-trigger").disabled = $("skill-trigger").disabled = !writable;
   $("queue-message").hidden = !state.activeTurnId || readOnly;
-  $("queue-message").disabled =
-    $("send").disabled ||
-    !state.activeTurnId ||
-    /^\/[a-z]/i.test(messageBox.value);
+  $("queue-message").disabled = $("send").disabled || !state.activeTurnId;
   updatePicker();
   const sideCommand =
     !sideSelected() && /^\/(?:side|btw)(?:\s|$)/i.test(messageBox.value);
@@ -4036,24 +4058,24 @@ $("composer").onsubmit = async (event) => {
   if ($("send").disabled || (queue && $("queue-message").disabled)) return;
   const id = state.selectedId;
   const text = $("message").value;
-  const images = imagesFor(id);
+  const images = attachmentsFor(id);
   sending.add(id);
   composerState();
   try {
     const command = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(
       text.trimEnd(),
     );
-    if (command) {
+    if (command && !queue) {
       dismissPicker();
       await runCommand(command[1].toLowerCase(), (command[2] || "").trim());
     } else {
-      const urls = images.map((image) => image.url);
-      if (queue) await client.queue(text, urls);
-      else await client.send(text, urls);
+      const attachments = images.map(attachmentInput);
+      if (queue) await client.queue(text, attachments);
+      else await client.send(text, attachments);
       if (images.length)
-        setImages(
+        setAttachments(
           id,
-          imagesFor(id).filter((image) => !images.includes(image)),
+          attachmentsFor(id).filter((image) => !images.includes(image)),
         );
     }
     if (readDraft(id) === text) {
@@ -4316,27 +4338,43 @@ const syncHeaderActions = installHeaderActions({
 });
 
 function renderQueue() {
+  const threadId = state.selectedId;
   const queued = state.queued;
   $("queued").hidden = !queued.length;
   $("queued-count").textContent = `Queued (${queued.length})`;
   reconcile(
     $("queued-list"),
     queued.map((item) => {
-      const text = item.content ?? item.input ?? [];
-      const preview = text
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
+      const input = item.input ?? item.content ?? [];
+      const preview = input
+        .map((part) =>
+          part.type === "text"
+            ? part.text
+            : part.name || part.path || readableType(part.type),
+        )
         .join(" ");
       return {
-        key: item.id,
+        key: `${threadId}/${item.id}`,
         version: preview,
         build() {
           const row = el("li");
           const label = el("span", "", preview);
           label.title = preview;
           const remove = button("Remove", "secondary", (event) =>
-            busy(event.currentTarget, () => client.removeQueued(item.id)),
+            busy(event.currentTarget, async () => {
+              const removed = await client.removeQueued(item.id, threadId);
+              if (!removed) return;
+              const text = removed.input
+                .filter((part) => part.type === "text" && part.text)
+                .map((part) => part.text)
+                .join("\n\n");
+              const attachments = removed.input
+                .filter((part) => part.type !== "text")
+                .map(restoredAttachment);
+              appendToDraft(removed.threadId, text, attachments);
+            }),
           );
+          remove.title = "Move this queued message back to the composer";
           remove.setAttribute(
             "aria-label",
             `Remove queued message ${preview.slice(0, 80)}`,
