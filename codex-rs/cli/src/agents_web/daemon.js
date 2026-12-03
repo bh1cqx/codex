@@ -58,6 +58,9 @@ const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const PALETTES = new Set([
   "github",
   "aurora",
+  "ember",
+  "lagoon",
+  "velvet",
   "github-dimmed",
   "github-contrast",
   "catppuccin",

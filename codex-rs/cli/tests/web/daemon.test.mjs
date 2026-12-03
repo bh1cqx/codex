@@ -906,6 +906,9 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
   for (const palette of [
     "github",
     "aurora",
+    "ember",
+    "lagoon",
+    "velvet",
     "github-dimmed",
     "github-contrast",
     "catppuccin",
