@@ -69,7 +69,7 @@ Each archive contains a single entry with the platform baked into the name (e.g.
 
 Run `ccx agents --web` and open the private URL printed in the terminal. From a source checkout, run `cargo run -p codex-cli --bin codex -- agents --web` in `codex-rs`. If the shared daemon is stopped, start it with `codex app-server daemon start`.
 
-Select a session to see its history, follow the live reply, or send a message. A TUI attached to the same daemon and thread sees the same submitted conversation. New sessions start in the directory where you launched the web server unless you choose another. Pin a row to keep it at the top across all groupings. Press Ctrl+K or ⌘K to switch sessions. In the composer, type `/` for commands or `$` for skills. While a turn is running, **Steer** sends input to that turn and **Queue** saves a follow-up in the daemon.
+Select a session to see its history, follow the live reply, or send a message. A TUI attached to the same daemon and thread sees the same submitted conversation. New sessions start in the directory where you launched the web server unless you choose another. Pin a row to keep it at the top across all groupings. Press Ctrl+K or ⌘K to switch sessions. In the composer, type `/` for commands or `$` for skills. While a turn is running, **Steer** sends input to that turn and **Queue** saves a follow-up in the daemon. Choose **Remove** on a queued message to append it and its attachments to that session’s draft. You can edit the message and queue it again.
 
 Opening a session loads its latest turn first. You can reply or steer as soon as the daemon confirms the attachment while earlier turns fill in above it. Bookmark the conversation URL to open it directly.
 
