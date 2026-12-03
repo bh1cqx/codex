@@ -97,7 +97,9 @@ Each theme follows your device’s light or dark mode unless you choose **Light*
 
 Select text in a session or diff and right-click the selection. **Copy raw text** copies the visible words. **Copy Markdown** keeps formatting such as emphasis, link destinations, lists, and code fences. Set **Preferences → Default copy format** to choose what Cmd+C or Ctrl+C copies. The default is raw text. Text selected in an editable field copies literally.
 
-Within a turn, two or more consecutive activity rows share a disclosure. Its summary shows the latest activity as commands, reasoning, and diffs update. Expand it to see the individual rows. Under **Preferences → Activity groups**, **Device default** expands groups on desktop and collapses them on mobile. Choose **Expanded** or **Collapsed** to use the same default everywhere. You can still toggle any group independently.
+The current tool opens as it runs. Commands show highlighted shell input and live output. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
+
+Under **Preferences → Activity groups**, **Device default** expands finished groups on desktop and collapses them on mobile. Choose **Expanded** or **Collapsed** to use the same default everywhere. An incoming tool opens its enclosing group unless you already toggled that group yourself.
 
 Click a filename in a **Files** entry or a local file link in a reply to open its diff across the whole tab. Choose **Full diff** in the conversation header or type `/diff` to see every recorded change, grouped by file in turn order. Choose **Pop out** in the diff header to open the same file and turn, or the full diff, in a separate window. You can browse that window independently. In the original tab, **Close**, Escape, or the browser’s Back button returns you to the conversation.
 

@@ -125,6 +125,7 @@ export function selectionMarkdown(root, range) {
   function fenced(pre, text) {
     const lang =
       pre.closest(".code-block")?.dataset.language ??
+      pre.dataset.language ??
       (pre.matches(".diff") ? "diff" : pre.matches(".command") ? "sh" : "text");
     const fence = backticks(text, 3);
     return `${fence}${lang}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;

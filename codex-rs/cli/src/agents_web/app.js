@@ -1,11 +1,13 @@
 import {
   activityOrder,
   createAgentClient,
+  itemLifecycle,
   MAX_WEB_FRAME_BYTES,
   reasoningPreview,
 } from "./daemon.js";
 import { isLocalDiffTarget, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
+import { highlightToolText } from "./tool-syntax.js";
 import {
   installHeaderActions,
   installNavigator,
@@ -872,10 +874,10 @@ function reconcile(container, entries) {
   const existing = renderedLists.get(container) || new Map();
   const remaining = new Map();
   let next = container.firstElementChild;
-  for (const { key, version, build, update } of entries) {
+  for (const { key, version, build, update, group, toolState } of entries) {
     let record = existing.get(key);
     let restoreFocus;
-    if (record && !update && record.node.classList.contains("activity-group")) {
+    if (record && !group && record.node.classList.contains("activity-group")) {
       // If a group shrinks to one row, retain that row's native disclosure state.
       const nested = renderedLists.get(record.node.lastElementChild)?.get(key);
       if (nested) {
@@ -886,21 +888,31 @@ function reconcile(container, entries) {
         record = nested;
       }
     }
-    const sameVersion =
+    let sameVersion =
       record &&
       (record.version === version ||
         (Array.isArray(version) &&
           Array.isArray(record.version) &&
           version.length === record.version.length &&
           version.every((item, i) => record.version[i] === item)));
+    if (
+      !sameVersion &&
+      toolState &&
+      record &&
+      patchCommandOutput(record.node, record.version, version)
+    ) {
+      record.version = version;
+      sameVersion = true;
+    }
     if (!sameVersion) {
       const node = build();
       if (record) {
         if (record.node.contains(document.activeElement))
           restoreFocus = document.activeElement;
-        if (record.node.open && node.matches("details.tool")) node.open = true;
+        if (!toolState && record.node.open && node.matches("details.tool"))
+          node.open = true;
         // A singleton tool can already be expanded when the second activity arrives.
-        if (update && record.node.matches("details.tool")) {
+        if (group && record.node.matches("details.tool")) {
           renderedLists.set(node.lastElementChild, new Map([[key, record]]));
         }
         if (next === record.node) next = node;
@@ -909,6 +921,7 @@ function reconcile(container, entries) {
       record = { version, node };
     }
     if (record.node !== next) container.insertBefore(record.node, next);
+    if (toolState) applyToolDisclosure(record.node, key, toolState);
     update?.(record.node);
     if (restoreFocus) {
       const focus =
@@ -1271,7 +1284,9 @@ function fencedCode(language, text) {
   if (["diff", "patch"].includes(language)) block.append(diffBlock(text));
   else {
     const pre = el("pre");
-    pre.append(el("code", "", text));
+    const code = el("code");
+    highlightToolText(code, text, language);
+    pre.append(code);
     block.append(pre);
   }
   return block;
@@ -1474,23 +1489,41 @@ function readableType(type) {
 function pretty(value) {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
 }
-function toolBody(item) {
-  switch (item.type) {
-    case "mcpToolCall":
-      return [pretty(item.arguments), pretty(item.error || item.result)]
-        .filter(Boolean)
-        .join("\n\n");
-    case "dynamicToolCall":
-      return [pretty(item.arguments), pretty(item.contentItems)]
-        .filter(Boolean)
-        .join("\n\n");
-    case "functionCallOutput":
-      return pretty(item.output);
-    case "imageGeneration":
-      return item.savedPath || item.revisedPrompt || item.status;
-    default:
-      return pretty(item);
+function toolCode(value, language, className = "") {
+  const pre = el("pre", className);
+  if (typeof value === "object" && value !== null) language = "json";
+  if (language) pre.dataset.language = language;
+  highlightToolText(pre, pretty(value) ?? "", language);
+  return pre;
+}
+function toolContent(item) {
+  const body = el("div", "tool-content");
+  if (item.type === "commandExecution") {
+    if (item.cwd) body.append(el("p", "file-path", item.cwd));
+    if (item.command) body.append(toolCode(item.command, "sh", "command"));
+    if (item.aggregatedOutput)
+      body.append(el("pre", "command-output", item.aggregatedOutput));
+  } else if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
+    const result = item.error ?? item.result ?? item.contentItems;
+    if (item.arguments != null) {
+      body.append(el("div", "tool-field", "Input"), toolCode(item.arguments));
+    }
+    if (result != null) {
+      body.append(
+        el("div", "tool-field", item.error ? "Error" : "Output"),
+        toolCode(result),
+      );
+    }
+  } else {
+    const value =
+      item.type === "functionCallOutput"
+        ? item.output
+        : item.type === "imageGeneration"
+          ? item.savedPath || item.revisedPrompt || item.status
+          : item;
+    body.append(toolCode(value ?? "No output"));
   }
+  return body;
 }
 function disclosure(kind, label, title, content, meta = "") {
   const details = el("details", "tool");
@@ -1499,12 +1532,30 @@ function disclosure(kind, label, title, content, meta = "") {
   const titleNode = el("span", "tool-title");
   titleNode.append(title ?? "");
   titleNode.title = titleNode.textContent;
-  summary.append(icon("chevron"), el("span", "tool-kind", label), titleNode);
+  const glyph = icon(
+    {
+      reasoning: "thought",
+      commandExecution: "terminal",
+      functionCallOutput: "terminal",
+      fileChange: "edit-name",
+      webSearch: "search",
+      collabAgentToolCall: "side-chat-icon",
+      subAgentActivity: "side-chat-icon",
+      sleep: "activity",
+    }[kind] || "tool-call",
+  );
+  glyph.classList.add("tool-glyph");
+  summary.append(glyph, el("span", "tool-kind", label), titleNode);
   if (meta) summary.append(el("span", "tool-meta", meta));
+  summary.append(icon("chevron"));
   details.append(summary);
   details.ontoggle = () => {
-    if (details.open && details.children.length === 1)
-      details.append(content());
+    if (!details.open) return;
+    if (details.children.length === 1) details.append(content());
+    if (details.latestCommandText !== undefined) {
+      updateCommandOutput(details, details.latestCommandText);
+      delete details.latestCommandText;
+    }
   };
   return details;
 }
@@ -1588,11 +1639,17 @@ function fileChanges(item, turnId) {
 }
 
 function toolLabel(item) {
+  if (item.type === "commandExecution")
+    return item.exitCode != null ||
+      ["completed", "failed"].includes(toolOutcome(item))
+      ? "Ran"
+      : toolOutcome(item) === "inProgress"
+        ? "Running"
+        : "Command";
   return (
     {
-      commandExecution: "Terminal",
       fileChange: "Files",
-      mcpToolCall: "MCP",
+      mcpToolCall: "Tool",
       dynamicToolCall: "Tool",
       functionCallOutput: "Output",
       collabAgentToolCall: "Agent",
@@ -1618,7 +1675,22 @@ function toolTitle(item) {
   );
 }
 
+function toolOutcome(item) {
+  if (
+    (item.exitCode != null && item.exitCode !== 0) ||
+    (item.type === "dynamicToolCall" && item.success === false) ||
+    (item.type === "mcpToolCall" && (item.error || item.result?.isError))
+  )
+    return "failed";
+  return item.status;
+}
 function toolStatus(item) {
+  if (
+    item.type === "commandExecution" &&
+    toolOutcome(item) === "inProgress" &&
+    item.exitCode == null
+  )
+    return "";
   if (item.exitCode != null) return `Exit ${item.exitCode}`;
   return (
     {
@@ -1626,7 +1698,8 @@ function toolStatus(item) {
       completed: "Done",
       failed: "Failed",
       declined: "Declined",
-    }[item.status] || ""
+      interrupted: "Interrupted",
+    }[toolOutcome(item)] || ""
   );
 }
 
@@ -1636,6 +1709,7 @@ function renderItem(item, turn) {
     const article = el("article", `message ${user ? "user" : "agent"}`);
     article.dataset.itemType = item.type;
     article.dataset.itemId = item.id;
+    if (item.phase === "commentary") article.dataset.phase = "commentary";
     const byline = el("header", "byline");
     byline.append(
       el(
@@ -1665,6 +1739,9 @@ function renderItem(item, turn) {
     return article;
   }
   let title = toolTitle(item);
+  if (item.type === "commandExecution") {
+    title = commandPreview(title);
+  }
   if (item.type === "fileChange" && item.changes?.length) {
     title = document.createDocumentFragment();
     item.changes.forEach((change, index) => {
@@ -1681,23 +1758,14 @@ function renderItem(item, turn) {
     item.type,
     toolLabel(item),
     title,
-    () => {
-      if (item.type === "fileChange") return fileChanges(item, turn.id);
-      if (item.type === "commandExecution") {
-        const body = el("div", "tool-content");
-        if (item.cwd) body.append(el("p", "file-path", item.cwd));
-        if (item.command) body.append(el("pre", "command", item.command));
-        if (item.aggregatedOutput)
-          body.append(el("pre", "command-output", item.aggregatedOutput));
-        return body;
-      }
-      return el("pre", "", toolBody(item) || "No output");
-    },
+    () =>
+      item.type === "fileChange"
+        ? fileChanges(item, turn.id)
+        : toolContent(item),
     [toolStatus(item), durationText(duration)].filter(Boolean).join(" · "),
   );
   details.dataset.itemId = item.id;
-  details.dataset.outcome =
-    item.exitCode != null && item.exitCode !== 0 ? "failed" : item.status || "";
+  details.dataset.outcome = toolOutcome(item) || "";
   return details;
 }
 function renderPlan(plan, turnId) {
@@ -1833,7 +1901,7 @@ function renderRequest(request) {
       const item = state.turns
         .find((turn) => turn.id === params.turnId)
         ?.items.find((item) => item.id === params.itemId);
-      if (item?.changes?.length) form.append(el("pre", "", toolBody(item)));
+      if (item?.changes?.length) form.append(el("pre", "", pretty(item)));
     }
     const allowed =
       params.availableDecisions ??
@@ -2007,6 +2075,7 @@ function activityPreview(item) {
       item.content?.findLast((part) => part?.trim());
     title = lastActivityLine(text).replace(/^#+\s*|\*\*|__|`/g, "");
   } else if (item.type === "commandExecution") {
+    title = commandPreview(title);
     output = lastActivityLine(item.aggregatedOutput ?? "");
   } else if (item.type === "fileChange") {
     const file = item.changes?.at(-1);
@@ -2022,6 +2091,118 @@ function activityPreview(item) {
     .join(" · ")
     .replace(/\s+/g, " ");
 }
+function commandPreview(command) {
+  const text = command.trim();
+  const end = text.indexOf("\n");
+  return end === -1 ? text : `${text.slice(0, end).trimEnd()} …`;
+}
+
+const executableTools = new Set([
+  "commandExecution",
+  "fileChange",
+  "mcpToolCall",
+  "dynamicToolCall",
+  "collabAgentToolCall",
+  "webSearch",
+  "imageGeneration",
+  "imageView",
+  "sleep",
+]);
+const toolChoices = new Map(),
+  groupChoices = new Map();
+let disclosureThread, previousLiveTurn;
+
+function latestExecutingTool(turn) {
+  if (!turn || turn.status !== "inProgress" || turn.id !== state.activeTurnId)
+    return;
+  let latest;
+  for (const item of turn.items ?? []) {
+    if (
+      !executableTools.has(item.type) ||
+      item[itemLifecycle] === "item/completed" ||
+      item.completedAtMs != null ||
+      item.exitCode != null
+    )
+      continue;
+    const outcome = toolOutcome(item);
+    if (
+      outcome &&
+      !["inProgress", "in_progress", "running", "generating"].includes(outcome)
+    )
+      continue;
+    if (
+      !outcome &&
+      item[itemLifecycle] !== "item/started" &&
+      item.startedAtMs == null
+    )
+      continue;
+    if (
+      latest?.startedAtMs != null &&
+      item.startedAtMs != null &&
+      latest.startedAtMs > item.startedAtMs
+    )
+      continue;
+    latest = item;
+  }
+  return latest?.id;
+}
+
+function applyToolDisclosure(node, key, { live }) {
+  node.dataset.disclosureKey = key;
+  node.toggleAttribute("data-live", live);
+  const open = toolChoices.get(key) ?? live;
+  if (node.open !== open) node.open = open;
+}
+
+function patchCommandOutput(node, old, item) {
+  if (
+    old?.type !== "commandExecution" ||
+    item?.type !== old.type ||
+    old.aggregatedOutput === item.aggregatedOutput ||
+    old.command !== item.command ||
+    old.cwd !== item.cwd ||
+    old.status !== item.status ||
+    old.exitCode !== item.exitCode ||
+    old.durationMs !== item.durationMs ||
+    old.completedAtMs !== item.completedAtMs ||
+    old.startedAtMs !== item.startedAtMs
+  )
+    return false;
+  const text = item.aggregatedOutput ?? "";
+  if (node.children.length > 1) updateCommandOutput(node, text);
+  else node.latestCommandText = text;
+  return true;
+}
+
+function updateCommandOutput(node, text) {
+  const pre = node.querySelector(".command-output");
+  if (!text) return pre?.remove();
+  if (!pre) {
+    node.lastElementChild.append(el("pre", "command-output", text));
+    return;
+  }
+  const output = pre.firstChild;
+  if (output?.nodeType === Node.TEXT_NODE && text.startsWith(output.data))
+    output.insertData(output.length, text.slice(output.length));
+  else pre.textContent = text;
+}
+
+$("messages").addEventListener("click", (event) => {
+  const summary = event.target.closest("summary");
+  if (
+    !summary ||
+    event.defaultPrevented ||
+    event.target.closest("a,button,input")
+  )
+    return;
+  const box = summary.parentElement,
+    key = box.dataset.disclosureKey;
+  if (key)
+    (box.matches(".activity-group") ? groupChoices : toolChoices).set(
+      key,
+      !box.open,
+    );
+});
 
 function newActivityGroup() {
   const box = el("details", "activity-group");
@@ -2029,12 +2210,42 @@ function newActivityGroup() {
   summary.append(
     icon("chevron"),
     el("span", "activity-count"),
+    el("span", "activity-issues"),
     el("span", "activity-latest"),
   );
   box.append(summary, el("div", "activity-items"));
-  // A native summary click also covers keyboard and assistive-technology activation.
-  summary.addEventListener("click", () => (box.dataset.manual = "true"));
   return box;
+}
+
+const activityNouns = {
+  commandExecution: "command",
+  mcpToolCall: "tool call",
+  dynamicToolCall: "tool call",
+  collabAgentToolCall: "agent action",
+  subAgentActivity: "agent action",
+  fileChange: "file change",
+  turnDiff: "diff",
+  reasoning: "reasoning update",
+  webSearch: "search",
+};
+function activityBreakdown(rows) {
+  const categories = new Map(),
+    outcomes = new Map();
+  for (const { activity } of rows) {
+    const noun = activityNouns[activity.type] || "other step";
+    categories.set(noun, (categories.get(noun) || 0) + 1);
+    const outcome = toolOutcome(activity);
+    if (["failed", "declined", "interrupted"].includes(outcome))
+      outcomes.set(outcome, (outcomes.get(outcome) || 0) + 1);
+  }
+  const count = [...categories]
+    .map(
+      ([noun, n]) =>
+        `${n} ${noun}${n === 1 ? "" : noun === "search" ? "es" : "s"}`,
+    )
+    .join(", ");
+  const issues = [...outcomes].map(([name, n]) => `${n} ${name}`).join(", ");
+  return { count, issues };
 }
 
 function addActivityRun(entries, rows, expanded) {
@@ -2047,13 +2258,17 @@ function addActivityRun(entries, rows, expanded) {
   );
   entries.push({
     key: rows[0].key,
+    group: true,
     version: newActivityGroup,
     build: newActivityGroup,
     update(box) {
       const summary = box.firstElementChild;
-      const count = `${rows.length} activities`;
+      const { count, issues } = activityBreakdown(rows);
       if (summary.children[1].textContent !== count)
         summary.children[1].textContent = count;
+      const issue = summary.querySelector(".activity-issues");
+      if (issue.textContent !== issues) issue.textContent = issues;
+      issue.hidden = !issues;
       const latest = latestRow.activity;
       const previewKey = latest.type === "turnDiff" ? latest.diff : latest;
       if (box.latestKey !== latestRow.key || box.previewKey !== previewKey) {
@@ -2063,7 +2278,12 @@ function addActivityRun(entries, rows, expanded) {
         summary.lastElementChild.textContent = preview;
         summary.lastElementChild.title = preview;
       }
-      if (!box.dataset.manual && box.open !== expanded) box.open = expanded;
+      const key = rows[0].key;
+      const live = rows.some((row) => row.toolState?.live);
+      box.dataset.disclosureKey = key;
+      box.toggleAttribute("data-live", live);
+      const open = groupChoices.get(key) ?? (expanded || live);
+      if (box.open !== open) box.open = open;
       reconcile(box.lastElementChild, rows);
     },
   });
@@ -2318,13 +2538,25 @@ function renderChildAgents(reset) {
 
 function renderHistory(changedThread) {
   const mode = state.preferences?.activityGroups ?? "auto";
+  const liveTurn =
+    state.connection === "connected" &&
+    !state.loadingThread &&
+    state.thread?.canAcceptDirectInput !== false
+      ? state.activeTurnId
+      : null;
+  if (disclosureThread !== state.selectedId) {
+    disclosureThread = state.selectedId;
+    toolChoices.clear();
+    groupChoices.clear();
+  }
   const expanded =
     mode === "expanded" || (mode === "auto" && !mobileActivityLayout.matches);
   if (
     !changedThread &&
     previousTurns === state.turns &&
     previousRequests === state.requests &&
-    previousGroupsExpanded === expanded
+    previousGroupsExpanded === expanded &&
+    previousLiveTurn === liveTurn
   )
     return;
   const stick = changedThread || nearLatest();
@@ -2338,6 +2570,7 @@ function renderHistory(changedThread) {
   previousFirst = first;
   previousRequests = state.requests;
   previousGroupsExpanded = expanded;
+  previousLiveTurn = liveTurn;
   const entries = [];
   let newestTurnOffset = 0;
   let resultIndex;
@@ -2345,6 +2578,8 @@ function renderHistory(changedThread) {
     newestTurnOffset = entries.length;
     resultIndex = undefined;
     const items = turn.items || [];
+    const liveTool =
+      liveTurn === turn.id ? latestExecutingTool(turn) : undefined;
     let activities = [];
     function flush() {
       addActivityRun(entries, activities, expanded);
@@ -2382,7 +2617,12 @@ function renderHistory(changedThread) {
           )
             resultIndex = entries.length;
           entries.push(entry);
-        } else activities.push({ ...entry, activity: item });
+        } else
+          activities.push({
+            ...entry,
+            activity: item,
+            toolState: { live: Boolean(liveTool && item.id === liveTool) },
+          });
       }
     }
     if (turn.plan) {

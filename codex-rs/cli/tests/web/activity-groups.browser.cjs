@@ -97,11 +97,10 @@ async function latest(group, text) {
     .filter({ hasText: text })
     .waitFor({ state: "attached" });
 }
-async function count(group, n) {
-  await group
-    .locator(":scope > summary .activity-count")
-    .filter({ hasText: new RegExp("\\b" + n + "\\b") })
-    .waitFor();
+async function breakdown(group, text) {
+  const label = group.locator(":scope > summary .activity-count");
+  await label.filter({ hasText: text }).waitFor();
+  assert.equal(await label.textContent(), text);
 }
 async function bodyIds(group) {
   return group
@@ -125,9 +124,9 @@ async function verify(browser, width, touch) {
     await page.locator(`[data-thread-id="${id}"]`).click();
     const first = groups(page).first();
     await first.waitFor();
-    await openState(first, width > 760 && !touch);
+    await openState(first, true);
     assert.equal(await groups(page).count(), 1);
-    await count(first, 2);
+    await breakdown(first, "1 command, 1 reasoning update");
     assert.deepEqual(await bodyIds(first), ["one-new", "r1"]);
     for (const single of [
       "one",
@@ -167,7 +166,7 @@ async function verify(browser, width, touch) {
     sourceData.notify("item/started", {
       item: command("next", "parallel task"),
     });
-    await count(first, 3);
+    await breakdown(first, "2 commands, 1 reasoning update");
     await latest(first, /parallel task/);
     await openState(first, false);
     sourceData.notify("item/commandExecution/outputDelta", {
@@ -198,16 +197,17 @@ async function verify(browser, width, touch) {
     const innerNode = await singleton.elementHandle();
     await singleton.locator("summary").focus();
     await page.keyboard.press("Enter");
+    assert(!(await singleton.evaluate((el) => el.open)));
+    await page.keyboard.press("Enter");
     assert(await singleton.evaluate((el) => el.open));
     sourceData.notify("turn/diff/updated", {
       diff: "diff --git a/lib/marked.js b/lib/marked.js\n--- a/lib/marked.js\n+++ b/lib/marked.js\n@@ -1 +1 @@\n-old\n+new\n",
     });
     const second = groups(page).nth(1);
     await second.waitFor();
-    await count(second, 2);
+    await breakdown(second, "1 command, 1 diff");
     await latest(second, /marked\.js/);
-    const defaultOpen = width > 760 && !touch;
-    await openState(second, defaultOpen);
+    await openState(second, true);
     assert(
       await second.evaluate(
         (outer, inner) => outer.contains(inner) && inner.open,
@@ -224,7 +224,7 @@ async function verify(browser, width, touch) {
     });
     assert.equal(
       focusAfterPromotion,
-      defaultOpen ? "original summary" : "group",
+      "original summary",
       `promoted singleton focus at ${width}px (touch ${touch})`,
     );
     await innerNode.dispose();
@@ -239,9 +239,8 @@ async function verify(browser, width, touch) {
     await openState(first, true);
     assert(await reasoning.evaluate((x) => x.open));
     await save(page, { activityGroups: "collapsed" });
-    await openState(second, false);
+    await openState(second, true);
     await openState(first, true);
-    await summary(second).click();
     await second.getByRole("link", { name: "Full diff", exact: true }).click();
     const diff = page.getByRole("dialog", { name: "Session diff" });
     await diff
