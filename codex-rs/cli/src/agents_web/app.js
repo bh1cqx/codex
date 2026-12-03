@@ -7,7 +7,16 @@ import {
 } from "./daemon.js";
 import { isLocalDiffTarget, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
+import { fencedMarkdown } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
+import {
+  asyncQuestionNarrative,
+  isAsyncQuestionOnly,
+  isQuestionOutput,
+  observedRows,
+  questionDetails,
+  questionProjection,
+} from "./questions.js";
 import {
   installHeaderActions,
   installNavigator,
@@ -96,6 +105,8 @@ const diffWindow = view === "diff";
 const sessionWindow = view === "session" || diffWindow;
 const launchThread = launchParams.get("thread");
 const launchSide = launchParams.get("side");
+let draftHandoffFocus =
+  sessionWindow && !diffWindow && location.hash === "#message";
 const singleThreadId =
   sessionWindow &&
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(launchThread ?? "")
@@ -251,6 +262,7 @@ let selected;
 let renderedThread;
 let previousTurns;
 let previousRequests;
+let previousQuestions;
 let previousGroupsExpanded;
 let previousFirst;
 let lastError;
@@ -275,6 +287,7 @@ function updateUrl(id, replace = false, side = null) {
   if (diffWindow) url.searchParams.set("diff", "");
   else url.searchParams.delete("diff");
   url.searchParams.delete("turn");
+  url.searchParams.delete("scope");
   if (url.href !== location.href)
     history[replace ? "replaceState" : "pushState"]({}, "", url);
 }
@@ -284,7 +297,7 @@ function openThread(id, push = true, side = null) {
   return client.openThread(id, side).catch(reportRouteError);
 }
 
-function popOut(targetView, path, turnId) {
+function popOut(targetView, path, turnId, scope = null) {
   const id = state?.selectedId;
   if (!id || diffWindow || (sessionWindow && targetView === "session")) return;
   const url = new URL(location.pathname, location.origin);
@@ -294,6 +307,7 @@ function popOut(targetView, path, turnId) {
   if (targetView === "diff") {
     url.searchParams.set("diff", path ?? "");
     if (turnId) url.searchParams.set("turn", turnId);
+    if (turnId && scope === "turn") url.searchParams.set("scope", "turn");
   }
   // The loopback server grants access through the launch fragment. HTTPS tunnels bootstrap their own.
   if (url.protocol === "http:") url.hash = new URLSearchParams({ token });
@@ -599,8 +613,20 @@ document.addEventListener("keydown", (event) => {
 });
 
 let diffTurns, diffCwd, cachedDiff;
-function currentDiff() {
-  const { turns, thread } = state;
+const turnDiffCache = new WeakMap();
+function diffForTurn(turn, cwd) {
+  const cached = turnDiffCache.get(turn);
+  if (cached && cached.cwd === cwd) return cached.diff;
+  const diff = sessionDiff([turn], cwd);
+  turnDiffCache.set(turn, { cwd, diff });
+  return diff;
+}
+function currentDiff(snapshot = state, turnId = null) {
+  const { turns, thread } = snapshot;
+  if (turnId) {
+    const turn = turns.find((t) => t.id === turnId);
+    return turn ? diffForTurn(turn, thread?.cwd) : { files: [], other: [] };
+  }
   if (turns !== diffTurns || thread?.cwd !== diffCwd) {
     diffTurns = turns;
     diffCwd = thread?.cwd;
@@ -609,7 +635,7 @@ function currentDiff() {
   return cachedDiff;
 }
 
-function diffUrl(path, turnId) {
+function diffUrl(path, turnId, scope = null) {
   const url = new URL(location.href);
   url.searchParams.set("thread", state.mainId ?? state.selectedId);
   if (sideSelected()) url.searchParams.set("side", state.selectedId);
@@ -617,16 +643,19 @@ function diffUrl(path, turnId) {
   url.searchParams.set("diff", path ?? "");
   if (turnId) url.searchParams.set("turn", turnId);
   else url.searchParams.delete("turn");
+  if (turnId && scope === "turn") url.searchParams.set("scope", "turn");
+  else url.searchParams.delete("scope");
+  url.hash = "";
   return url;
 }
 
-function openDiff(path = null, turnId = null) {
+function openDiff(path = null, turnId = null, scope = null) {
   if (!state?.selectedId) return;
-  const url = diffUrl(path, turnId);
+  const url = diffUrl(path, turnId, scope);
   if (url.href !== location.href) {
     writeDiffRoute(url);
   }
-  diffPanel.show(path, turnId);
+  diffPanel.show(path, turnId, scope);
 }
 
 function writeDiffRoute(url) {
@@ -635,24 +664,79 @@ function writeDiffRoute(url) {
   else history.pushState({ fromConversation: true }, "", url);
 }
 
+function closeConversationDiff() {
+  diffPanel.close();
+  if (history.state?.fromConversation) history.back();
+  else updateUrl(state.mainId, true, sideSelected() ? state.selectedId : null);
+}
+
+function askAboutDiff({
+  threadId,
+  turnId,
+  path,
+  oldPath,
+  newPath,
+  oldLines,
+  newLines,
+  excerpt,
+}) {
+  if (
+    state.selectedId !== threadId ||
+    state.thread?.id !== threadId ||
+    state.sessionUnavailable
+  )
+    throw new Error("This session is no longer open.");
+  if (state.thread.canAcceptDirectInput === false)
+    throw new Error("This session is read-only.");
+  const filename =
+    oldPath && newPath && oldPath !== newPath
+      ? `${oldPath} → ${newPath}`
+      : path;
+  const ranges = [
+    turnId && `turn ${turnId}`,
+    oldLines && `before ${oldLines}`,
+    newLines && `after ${newLines}`,
+  ].filter(Boolean);
+  const note = `${filename || "Recorded change"}${ranges.length ? ` (${ranges.join(", ")})` : ""}\n${fencedMarkdown(excerpt, "diff")}`;
+  if (diffWindow) {
+    const next = [readDraft(threadId), note].filter(Boolean).join("\n\n");
+    try {
+      sessionStorage.setItem(`codex-draft:${threadId}`, next);
+      if (token && !sessionStorage.getItem("codex-web-token"))
+        sessionStorage.setItem("codex-web-token", token);
+    } catch {
+      throw new Error(
+        "This window could not save the selection to its draft. Select fewer lines or copy the selection.",
+      );
+    }
+    const url = new URL(location.href);
+    url.searchParams.set("view", "session");
+    for (const name of ["diff", "turn", "scope"]) url.searchParams.delete(name);
+    url.hash = "message";
+    location.replace(url);
+    return;
+  }
+  closeConversationDiff();
+  appendToDraft(threadId, note, []);
+}
+
 const diffPanel = installDiffPanel({
   getState: () => state,
   getDiff: currentDiff,
   resolveDiffFile,
   savePreferences: (patch) => client.updatePreferences(patch),
   loadOlder: () => client.loadOlderTurns(),
-  onSelect: (path, turnId) => writeDiffRoute(diffUrl(path, turnId)),
-  onPopOut: (path, turnId) => popOut("diff", path, turnId),
+  onSelect: (path, turnId, scope) =>
+    writeDiffRoute(diffUrl(path, turnId, scope)),
+  onPopOut: (path, turnId, scope) => popOut("diff", path, turnId, scope),
+  onAsk: askAboutDiff,
   onClose() {
     if (diffWindow) {
       window.close();
       $("diff-close-help").hidden = false;
       return;
     }
-    diffPanel.close();
-    if (history.state?.fromConversation) history.back();
-    else
-      updateUrl(state.mainId, true, sideSelected() ? state.selectedId : null);
+    closeConversationDiff();
   },
 });
 $("show-diff").onclick = () => openDiff();
@@ -668,13 +752,17 @@ function syncDiffRoute() {
       state?.selectedId === (params.get("side") ?? state?.mainId) &&
       params.has("diff"))
   )
-    diffPanel.show(params.get("diff") || null, params.get("turn"));
+    diffPanel.show(
+      params.get("diff") || null,
+      params.get("turn"),
+      params.get("scope") === "turn" && params.get("turn") ? "turn" : null,
+    );
   else diffPanel.close();
 }
 
-function diffLink(path, turnId, label, literal = false) {
+function diffLink(path, turnId, label, literal = false, scope = null) {
   const link = el("a", "diff-file-link", label);
-  link.href = diffUrl(path, turnId).href;
+  link.href = diffUrl(path, turnId, scope).href;
   link.title = path ?? "Full diff";
   link.onclick = (event) => {
     if (
@@ -696,7 +784,7 @@ function diffLink(path, turnId, label, literal = false) {
             literal,
             turnId,
           );
-    openDiff(file?.path ?? path, turnId);
+    openDiff(file?.path ?? path, turnId, scope);
   };
   return link;
 }
@@ -1618,14 +1706,52 @@ function fileChanges(item, turnId) {
   return body;
 }
 
+function commandSummary(item) {
+  const outcome = toolOutcome(item);
+  const running = outcome === "inProgress" && item.exitCode == null;
+  const finished =
+    item.exitCode != null || outcome === "completed" || outcome === "failed";
+  const fallback = {
+    label: running ? "Running" : finished ? "Ran" : "Command",
+    title: commandPreview(item.command || ""),
+  };
+  if (!item.commandActions?.length) return fallback;
+  const groups = [];
+  for (const action of item.commandActions) {
+    let label, target;
+    switch (action?.type) {
+      case "read":
+        label = running ? "Reading" : "Read";
+        target = action.path || action.name;
+        break;
+      case "listFiles":
+        label = running ? "Listing" : finished ? "Listed" : "List";
+        target = action.path || "files";
+        break;
+      case "search":
+        label = running ? "Searching" : finished ? "Searched" : "Search";
+        target = action.query
+          ? `for “${action.query}”${action.path ? ` in ${action.path}` : ""}`
+          : action.path;
+        break;
+      default:
+        return fallback;
+    }
+    if (!target) return fallback;
+    if (groups.at(-1)?.label === label) groups.at(-1).targets.push(target);
+    else groups.push({ label, targets: [target] });
+  }
+  const [first, ...rest] = groups;
+  return {
+    label: first.label,
+    title: [
+      first.targets.join(", "),
+      ...rest.map((group) => `${group.label} ${group.targets.join(", ")}`),
+    ].join(" · "),
+  };
+}
+
 function toolLabel(item) {
-  if (item.type === "commandExecution")
-    return item.exitCode != null ||
-      ["completed", "failed"].includes(toolOutcome(item))
-      ? "Ran"
-      : toolOutcome(item) === "inProgress"
-        ? "Running"
-        : "Command";
   return (
     {
       fileChange: "Files",
@@ -1683,13 +1809,13 @@ function toolStatus(item) {
   );
 }
 
-function renderItem(item, turn) {
+function renderItem(item, turn, questions) {
   if (["userMessage", "agentMessage", "plan"].includes(item.type)) {
     const user = item.type === "userMessage";
     const article = el("article", `message ${user ? "user" : "agent"}`);
     article.dataset.itemType = item.type;
     article.dataset.itemId = item.id;
-    if (item.phase === "commentary") article.dataset.phase = "commentary";
+    if (item.phase) article.dataset.phase = item.phase;
     const byline = el("header", "byline");
     byline.append(
       el(
@@ -1712,16 +1838,24 @@ function renderItem(item, turn) {
           }),
         ),
       );
-    article.append(
-      byline,
-      user ? userContent(item.content) : markdown(item.text, turn.id),
-    );
+    article.append(byline);
+    if (questions) {
+      if (!user && !isAsyncQuestionOnly(item))
+        article.append(markdown(asyncQuestionNarrative(item), turn.id));
+      if (questions.length) article.append(questionDetails(questions));
+      if (user && item.content.some((part) => part.type !== "text"))
+        article.append(
+          userContent(item.content.filter((part) => part.type !== "text")),
+        );
+    } else
+      article.append(
+        user ? userContent(item.content) : markdown(item.text, turn.id),
+      );
     return article;
   }
-  let title = toolTitle(item);
-  if (item.type === "commandExecution") {
-    title = commandPreview(title);
-  }
+  const command =
+    item.type === "commandExecution" ? commandSummary(item) : null;
+  let title = command?.title ?? toolTitle(item);
   if (item.type === "fileChange" && item.changes?.length) {
     title = document.createDocumentFragment();
     item.changes.forEach((change, index) => {
@@ -1736,7 +1870,7 @@ function renderItem(item, turn) {
       : null);
   const details = disclosure(
     item.type,
-    toolLabel(item),
+    command?.label ?? toolLabel(item),
     title,
     () =>
       item.type === "fileChange"
@@ -1810,8 +1944,9 @@ function renderRequest(request) {
         field.append(choice);
         return input;
       };
-      for (const option of question.options || [])
-        addChoice(option.label, option.description);
+      if (!question.isSecret)
+        for (const option of question.options || [])
+          addChoice(option.label, option.description);
       let text;
       let other;
       if (!radios.length || question.isOther) {
@@ -2046,7 +2181,9 @@ function newerActivity(previous, candidate) {
 }
 
 function activityPreview(item) {
-  let title = toolTitle(item);
+  const command =
+    item.type === "commandExecution" ? commandSummary(item) : null;
+  let title = command?.title ?? toolTitle(item);
   let output;
   if (item.type === "reasoning") {
     const text =
@@ -2055,7 +2192,6 @@ function activityPreview(item) {
       item.content?.findLast((part) => part?.trim());
     title = lastActivityLine(text).replace(/^#+\s*|\*\*|__|`/g, "");
   } else if (item.type === "commandExecution") {
-    title = commandPreview(title);
     output = lastActivityLine(item.aggregatedOutput ?? "");
   } else if (item.type === "fileChange") {
     const file = item.changes?.at(-1);
@@ -2066,7 +2202,7 @@ function activityPreview(item) {
     )?.path;
     return ["Turn diff", title].filter(Boolean).join(" · ");
   }
-  return [toolLabel(item), toolStatus(item), title, output]
+  return [command?.label ?? toolLabel(item), toolStatus(item), title, output]
     .filter(Boolean)
     .join(" · ")
     .replace(/\s+/g, " ");
@@ -2140,6 +2276,7 @@ function patchCommandOutput(node, old, item) {
     item?.type !== old.type ||
     old.aggregatedOutput === item.aggregatedOutput ||
     old.command !== item.command ||
+    old.commandActions !== item.commandActions ||
     old.cwd !== item.cwd ||
     old.status !== item.status ||
     old.exitCode !== item.exitCode ||
@@ -2516,6 +2653,130 @@ function renderChildAgents(reset) {
   );
 }
 
+function openFailedTool(turnId, itemId) {
+  const key = `${turnId}/${itemId}`;
+  const tool = $("messages").querySelector(
+    `details.tool[data-disclosure-key="${CSS.escape(key)}"]`,
+  );
+  if (!tool) return;
+  const group = tool.closest(".activity-group");
+  if (group) {
+    groupChoices.set(group.dataset.disclosureKey, true);
+    group.open = true;
+  }
+  toolChoices.set(key, true);
+  tool.open = true;
+  const summary = tool.firstElementChild;
+  summary.focus({ preventScroll: true });
+  summary.scrollIntoView({ block: "center", inline: "nearest" });
+}
+
+const recapCache = new WeakMap();
+function turnRecapEntry(turn, diff) {
+  const cached = recapCache.get(turn);
+  if (cached?.diff === diff) return cached.entry;
+  let commands = 0,
+    calls = 0;
+  const failures = [];
+  for (const item of turn.items ?? []) {
+    if (item.type === "commandExecution") commands++;
+    else if (executableTools.has(item.type) && item.type !== "fileChange")
+      calls++;
+    if (
+      (executableTools.has(item.type) || item.type === "subAgentActivity") &&
+      toolOutcome(item) === "failed"
+    )
+      failures.push(item.id);
+  }
+  const duration =
+    turn.durationMs ??
+    (Number.isFinite(turn.startedAt) && Number.isFinite(turn.completedAt)
+      ? (turn.completedAt - turn.startedAt) * 1000
+      : null);
+  const elapsed = durationText(duration);
+  const files = diff.files.length;
+  const hasChanges = Boolean(files || diff.other.length);
+  const entry =
+    commands || calls || hasChanges || failures.length || elapsed
+      ? {
+          key: `recap/${turn.id}`,
+          version: turn,
+          build: () =>
+            renderRecap(turn, {
+              commands,
+              calls,
+              failures,
+              elapsed,
+              files,
+              hasChanges,
+            }),
+        }
+      : null;
+  recapCache.set(turn, { diff, entry });
+  return entry;
+}
+
+function renderRecap(
+  turn,
+  { commands, calls, failures, elapsed, files, hasChanges },
+) {
+  const row = el("div", "turn-recap");
+  row.dataset.turnId = turn.id;
+  row.setAttribute("role", "group");
+  row.setAttribute("aria-label", "Turn recap");
+  row.append(
+    icon("activity"),
+    el(
+      "span",
+      "recap-outcome",
+      turn.status === "completed"
+        ? "Completed"
+        : turn.status === "failed"
+          ? "Failed"
+          : "Interrupted",
+    ),
+  );
+  if (commands)
+    row.append(
+      el("span", "", `${commands} command${commands === 1 ? "" : "s"}`),
+    );
+  if (calls)
+    row.append(el("span", "", `${calls} tool call${calls === 1 ? "" : "s"}`));
+  if (hasChanges) {
+    const link = diffLink(
+      null,
+      turn.id,
+      files
+        ? `${files} ${files === 1 ? "file" : "files"} changed`
+        : "View changes",
+      false,
+      "turn",
+    );
+    link.title = "Review this turn’s changes";
+    row.append(link);
+  }
+  if (failures.length) {
+    let index = 0;
+    const jump = button(`${failures.length} failed`, "recap-failures", () => {
+      openFailedTool(turn.id, failures[index]);
+      index = (index + 1) % failures.length;
+    });
+    jump.title =
+      failures.length === 1
+        ? "Open the failed call"
+        : "Jump to the next failed call";
+    row.append(jump);
+  }
+  if (elapsed) {
+    const time = el("span", "recap-duration", elapsed);
+    time.title = "Elapsed time for this turn";
+    row.append(time);
+  }
+  if (turn.itemsView && turn.itemsView !== "full")
+    row.append(el("span", "", "Partial history"));
+  return row;
+}
+
 function renderHistory(changedThread) {
   const liveTurn =
     state.connection === "connected" &&
@@ -2535,6 +2796,7 @@ function renderHistory(changedThread) {
     !changedThread &&
     previousTurns === state.turns &&
     previousRequests === state.requests &&
+    previousQuestions === state.observedQuestions &&
     previousGroupsExpanded === expanded &&
     previousLiveTurn === liveTurn
   )
@@ -2549,9 +2811,11 @@ function renderHistory(changedThread) {
   previousTurns = state.turns;
   previousFirst = first;
   previousRequests = state.requests;
+  previousQuestions = state.observedQuestions;
   previousGroupsExpanded = expanded;
   previousLiveTurn = liveTurn;
   const entries = [];
+  const questions = questionProjection(state.turns);
   let newestTurnOffset = 0;
   let resultIndex;
   for (const turn of state.turns) {
@@ -2560,17 +2824,52 @@ function renderHistory(changedThread) {
     const items = turn.items || [];
     const liveTool =
       liveTurn === turn.id ? latestExecutingTool(turn) : undefined;
+    const finished = ["completed", "failed", "interrupted"].includes(
+      turn.status,
+    );
+    let finalIndex, finalItem;
     let activities = [];
     function flush() {
       addActivityRun(entries, activities, expanded);
       activities = [];
     }
+    const syncByAnchor = new Map();
+    for (const record of state.observedQuestions) {
+      if (record.turnId !== turn.id || record.status === "pending") continue;
+      const after = items.some((item) => item.id === record.after)
+        ? record.after
+        : null;
+      if (!syncByAnchor.has(after)) syncByAnchor.set(after, []);
+      syncByAnchor.get(after).push(record);
+    }
+    function addQuestionRecords(after) {
+      for (const record of syncByAnchor.get(after) ?? []) {
+        flush();
+        entries.push({
+          key: JSON.stringify(["question", turn.id, record.callId]),
+          version: record,
+          build: () => questionDetails(observedRows(record)),
+        });
+      }
+    }
     for (let index = 0; index < items.length; index++) {
+      addQuestionRecords(index ? items[index - 1].id : null);
       const item = items[index];
       const key = `${turn.id}/${item.id}`;
+      if (isQuestionOutput(item)) continue;
+      const rows = questions.sources.get(item) ?? questions.fallbacks.get(item);
+      if (
+        rows &&
+        !rows.length &&
+        !item.content?.some((part) => part.type !== "text")
+      )
+        continue;
       if (item.type === "reasoning") {
         const group = [item];
-        while (items[index + 1]?.type === "reasoning")
+        while (
+          items[index + 1]?.type === "reasoning" &&
+          !syncByAnchor.has(items[index].id)
+        )
           group.push(items[++index]);
         activities.push({
           key,
@@ -2581,9 +2880,14 @@ function renderHistory(changedThread) {
       } else {
         const entry = {
           key,
-          version: item,
-          build: () => renderItem(item, turn),
+          version: rows
+            ? [item, JSON.stringify(rows.map((q) => q.answers))]
+            : item,
+          build: () => renderItem(item, turn, rows),
         };
+        if (item.type === "agentMessage")
+          entry.update = (node) =>
+            node.classList.toggle("turn-final-answer", item === finalItem);
         if (
           ["userMessage", "agentMessage", "plan", "hookPrompt"].includes(
             item.type,
@@ -2594,8 +2898,17 @@ function renderHistory(changedThread) {
             item.type === "agentMessage" &&
             item.phase !== "commentary" &&
             item.text?.trim()
-          )
+          ) {
             resultIndex = entries.length;
+            if (
+              finished &&
+              !isAsyncQuestionOnly(item) &&
+              item.delivery !== "async"
+            ) {
+              finalIndex = resultIndex;
+              finalItem = item;
+            }
+          }
           entries.push(entry);
         } else
           activities.push({
@@ -2605,6 +2918,7 @@ function renderHistory(changedThread) {
           });
       }
     }
+    addQuestionRecords(items.at(-1)?.id ?? null);
     if (turn.plan) {
       flush();
       entries.push({
@@ -2631,6 +2945,14 @@ function renderHistory(changedThread) {
           ),
       });
     flush();
+    if (finished) {
+      const recap = turnRecapEntry(turn, diffForTurn(turn, state.thread?.cwd));
+      if (recap) {
+        const slot = finalIndex ?? entries.length;
+        entries.splice(slot, 0, recap);
+        if (resultIndex !== undefined && resultIndex >= slot) resultIndex++;
+      }
+    }
     if (
       turn.error ||
       turn.status === "interrupted" ||
@@ -4521,6 +4843,22 @@ function render() {
   checkViewedResult();
   renderQueue();
   composerState();
+  if (
+    draftHandoffFocus &&
+    state.thread?.id === (launchSide || singleThreadId) &&
+    !messageBox.disabled &&
+    !state.loadingThread
+  ) {
+    draftHandoffFocus = false;
+    const url = new URL(location.href);
+    url.hash = "";
+    history.replaceState(history.state, "", url);
+    messageBox.focus({ preventScroll: true });
+    messageBox.setSelectionRange(
+      messageBox.value.length,
+      messageBox.value.length,
+    );
+  }
 }
 if (sessionWindow && !singleThreadId) {
   $("connection").textContent = "Disconnected";

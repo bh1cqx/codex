@@ -13,6 +13,11 @@ function backticks(text, minimum) {
   return "`".repeat(count);
 }
 
+export function fencedMarkdown(text, language) {
+  const fence = backticks(text, 3);
+  return `${fence}${language}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
+}
+
 function codeSpan(text) {
   const fence = backticks(text, 1);
   const pad = /^`|`$/.test(text) || (/^ .* $/s.test(text) && /\S/.test(text));
@@ -127,8 +132,7 @@ export function selectionMarkdown(root, range) {
       pre.closest(".code-block")?.dataset.language ??
       pre.dataset.language ??
       (pre.matches(".diff") ? "diff" : pre.matches(".command") ? "sh" : "text");
-    const fence = backticks(text, 3);
-    return `${fence}${lang}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
+    return fencedMarkdown(text, lang);
   }
   function list(node, rich, depth = 0) {
     const rows = [];

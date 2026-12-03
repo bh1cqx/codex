@@ -99,11 +99,17 @@ Select text in a session or diff and right-click the selection. **Copy raw text*
 
 The current tool opens as it runs. Commands show highlighted shell input and live output. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
 
+A finished turn shows a recap above its final reply when it has recorded activity or elapsed time. Select the changed-file count to review that turn or the failure count to open the failed call. Select it again to jump to the next failure. Commands the daemon identifies as reads, directory listings or searches show the file, directory or query in their summaries. Expand a command to see the original shell input and output.
+
+Recorded answers to agent questions appear beside the original question. If another client resolves a live question and the daemon supplies only its status, the row shows **Resolved**.
+
 Under **Preferences → Activity groups**, choose **Expanded** or **Collapsed** separately for **Desktop** and **Mobile**. You can edit both choices from either device. They are saved on the host. Desktop starts expanded and mobile starts collapsed. An incoming tool opens its enclosing group unless you already toggled that group yourself.
 
 Click a filename in a **Files** entry or a local file link in a reply to open its diff across the whole tab. Choose **Full diff** in the conversation header or type `/diff` to see every recorded change, grouped by file in turn order. Choose **Pop out** in the diff header to open the same file and turn, or the full diff, in a separate window. You can browse that window independently. In the original tab, **Close**, Escape, or the browser’s Back button returns you to the conversation.
 
 **Auto layout** shows edits side by side in wide windows and as a unified patch in narrow ones. You can choose either layout and turn on **Wrap lines**. Both settings are saved on the host. Filter the file list by path, or press **N** and **P** to jump between hunks. Mark a file **Viewed** to collapse it in this tab. A new edit to the file clears the mark and reopens it. Addition and deletion counts cover the recorded patches, including repeated edits to the same file. An asterisk indicates a partial count. Binary, oversized, and unrecognized patches appear as raw text.
+
+Select lines within a patch and choose **Ask Codex about this** to append the excerpt to the session draft. It includes the recorded file path, turn, and available before/after line numbers. You can add a question or select more lines before sending. In a detached diff window, the draft opens in that window's session.
 
 Right-click a session row, press Shift+F10 on a focused row, or use its **•••** button for quick actions. On touchscreens, a short swipe reveals buttons. Swipe right to copy the session ID, or farther to pin or unpin. Swipe left to rename, or farther to open the archive confirmation. The row shows what releasing will do. Drag back toward the starting point to cancel.
 

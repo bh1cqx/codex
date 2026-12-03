@@ -716,6 +716,33 @@
         </div>
       </div>
       <p id="diff-display-error" role="alert" hidden></p>
+      <div id="diff-ask-bar">
+        <button
+          id="diff-ask"
+          class="secondary"
+          type="button"
+          disabled
+          aria-describedby="diff-line-status"
+        >
+          Ask Codex about this
+        </button>
+        <button
+          id="diff-extend"
+          class="secondary"
+          type="button"
+          aria-pressed="false"
+          hidden
+        >
+          Extend range
+        </button>
+        <span id="diff-line-status" role="status"
+          >Select lines in one patch.</span
+        >
+      </div>
+      <span id="diff-line-keys" class="sr-only"
+        >Click a line, or use Up and Down on a patch. Hold Shift or choose
+        Extend range to select through another line.</span
+      >
       <div id="diff-close-help" role="status" hidden>
         Use your browser’s close button to close this tab.
       </div>
@@ -736,6 +763,9 @@
           />
           <button id="diff-all" type="button" aria-pressed="true">
             Full diff
+          </button>
+          <button id="diff-this-turn" type="button" aria-pressed="true" hidden>
+            This turn
           </button>
           <ul id="diff-files"></ul>
           <p id="diff-filter-empty" hidden>No matching files</p>
