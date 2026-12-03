@@ -235,9 +235,13 @@ function updateItem(method, params, item) {
     case "item/completed":
       if (
         method === "item/started" &&
-        item?.[itemLifecycle] === "item/completed"
+        (item?.[itemLifecycle] === "item/completed" ||
+          item?.completedAtMs != null ||
+          ["completed", "failed", "declined", "interrupted"].includes(
+            item?.status,
+          ))
       )
-        return item;
+        return null;
       return { ...params.item, [itemLifecycle]: method };
     case "item/agentMessage/delta":
     case "item/plan/delta":

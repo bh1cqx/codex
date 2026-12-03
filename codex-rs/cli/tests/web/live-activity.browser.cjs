@@ -26,8 +26,13 @@ async function run(browser, mobile) {
       old = tool("old", 5),
       second = tool("b", 20);
     const historical = { id: "previous", status: "completed", items: [old] };
+    const done = {
+      ...tool("restored-done", 5),
+      status: "completed",
+      exitCode: 0,
+    };
     let peer,
-      snapshot = { id: "live", status: "inProgress", items: [first] };
+      snapshot = { id: "live", status: "inProgress", items: [done, first] };
     await fixture([id], (frame) => {
       if (frame.method !== "thread/resume") return false;
       peer = frame.peer;
@@ -178,6 +183,20 @@ async function run(browser, mobile) {
     const search = { type: "webSearch", id: "web", query: "fixture" };
     start(search);
     await expectRow("web", true, true);
+    start(tool("restored-done", 5));
+    notify("item/started", {
+      item: {
+        type: "reasoning",
+        id: "after-replay",
+        summary: ["received"],
+        content: [],
+      },
+    });
+    await row("after-replay").waitFor({ state: "attached" });
+    await row("restored-done")
+      .locator(".tool-meta")
+      .getByText(/Exit 0/)
+      .waitFor();
     finish(search);
     await expectRow("web", false, false);
     start(search);
