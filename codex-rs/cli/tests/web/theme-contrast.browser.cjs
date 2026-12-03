@@ -1,4 +1,5 @@
 // Measure rendered text against its actual composited ancestor backgrounds using synthetic conversations.
+const { openDiffControl } = require("./diff-mobile-controls.cjs");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
@@ -499,6 +500,7 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
           await capture(page, { theme, scheme, width, stage: "tools" });
           await page.locator("#show-diff").click();
           await page.locator("#diff-changes .added").waitFor();
+          await openDiffControl(page, "files");
           all.push(
             ...(await renderedContrast(
               page,

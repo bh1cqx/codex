@@ -1,3 +1,4 @@
+const { openDiffControl } = require("./diff-mobile-controls.cjs");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
@@ -202,6 +203,11 @@ async function review(browser, mobile) {
     await layout(p, source, mobile ? "unified" : "split");
     const block = patch(p, source);
     const actual = (n) => block.locator(n);
+    const chooseFile = async (name) => {
+      await openDiffControl(p, "files");
+      await nav(p, name).click();
+    };
+    await openDiffControl(p, "options");
     assert.equal(await format(p).inputValue(), "auto");
     assert(!(await wrap(p).isChecked()));
     const fileToggle = group(p, source).getByRole("button", {
@@ -209,6 +215,7 @@ async function review(browser, mobile) {
       exact: true,
     });
     assert.equal(await fileToggle.getAttribute("aria-expanded"), "true");
+    await openDiffControl(p, "files");
     assert.match(await nav(p, source).innerText(), /\+\s*4\b/);
     assert.match(await nav(p, source).innerText(), /[−-]\s*3\b/);
     assert.match(
@@ -233,6 +240,7 @@ async function review(browser, mobile) {
       await layout(p, source, "split");
       await p.setViewportSize({ width: 1360, height: 880 });
     }
+    await openDiffControl(p, "options");
     await format(p).selectOption("split");
     await layout(p, source, "split");
     assert.equal(
@@ -263,7 +271,7 @@ async function review(browser, mobile) {
       next = await actual(".diff-new").first().boundingBox();
     assert(Math.abs(old.y - next.y) < 2 && next.x >= old.x + old.width - 1);
     if (!mobile) {
-      await nav(p, source).click();
+      await chooseFile(source);
       await layout(p, source, "split");
       const code = "#diff-changes .diff-patch ",
         left = code + '[data-old-line="5"] .diff-line-text',
@@ -279,9 +287,10 @@ async function review(browser, mobile) {
       );
       await p.locator("#diff-all").click();
     }
-    await nav(p, source).click();
+    await chooseFile(source);
     await layout(p, source, "split");
     const savedRoute = p.url();
+    await openDiffControl(p, "files");
     await filter(p).fill("settings");
     await nav(p, config).waitFor();
     await nav(p, source).waitFor({ state: "hidden" });
@@ -291,6 +300,7 @@ async function review(browser, mobile) {
     assert.equal(await filter(p).inputValue(), "settingsn");
     await filter(p).fill("");
     await nav(p, source).waitFor();
+    if (mobile) await p.locator("#diff-files-toggle").click();
     const nextH = p.getByRole("button", { name: "Next hunk", exact: true }),
       prevH = p.getByRole("button", { name: "Previous hunk", exact: true });
     await block.focus();
@@ -319,8 +329,8 @@ async function review(browser, mobile) {
     assert(await viewed(p, source).isChecked());
     assert(!(await block.isVisible()));
     const before = host.store.updates.length;
-    await nav(p, config).click();
-    await nav(p, source).click();
+    await chooseFile(config);
+    await chooseFile(source);
     await layout(p, source, "split");
     assert(await viewed(p, source).isChecked());
     assert.equal(host.store.updates.length, before);
@@ -333,15 +343,17 @@ async function review(browser, mobile) {
           .checked,
       source,
     );
-    await nav(p, config).click();
-    await nav(p, source).click();
+    await chooseFile(config);
+    await chooseFile(source);
     await layout(p, source, "split");
     await viewed(p, source).check();
     await block.waitFor({ state: "hidden" });
     host.update(original.replace("readIndex(key)", "readTree(key)"));
     await layout(p, source, "split");
     assert(!(await viewed(p, source).isChecked()));
+    await openDiffControl(p, "options");
     await wrap(p).check();
+    await openDiffControl(p, "options");
     await format(p).selectOption("unified");
     await layout(p, source, "unified");
     assert((await block.textContent()).includes("readTree(key)"));
@@ -356,6 +368,7 @@ async function review(browser, mobile) {
     host.store.failUpdate = true;
     await p.locator("#show-diff").click();
     await layout(p, source, "unified");
+    await openDiffControl(p, "options");
     await format(p).selectOption("split");
     await p.locator("#diff-display-error").waitFor();
     assert.equal(await format(p).inputValue(), "unified");
@@ -370,6 +383,7 @@ async function review(browser, mobile) {
     const long = patch(p, "src/long-line.js");
     assert.equal(await long.locator(".diff-inline-change").count(), 0);
     assert.equal(await long.textContent(), wide);
+    await openDiffControl(p, "options");
     assert(await wrap(p).isChecked());
     const wrapped = await long
       .locator(".diff-line-text")
@@ -377,6 +391,7 @@ async function review(browser, mobile) {
       .evaluate((n) => getComputedStyle(n).whiteSpace);
     assert.match(wrapped, /wrap/);
     await wrap(p).uncheck();
+    await openDiffControl(p, "options");
     await format(p).selectOption("split");
     await layout(p, "src/long-line.js", "split");
     await long.focus();
