@@ -206,12 +206,14 @@ async function verify(browser, width) {
           ),
         );
         assert.equal(new Set(iconRefs).size, 3);
+        const queuedText = "Keep every sample in the report. ".repeat(8).trim();
+        await text.fill(queuedText);
         await activate(queue);
         await p.waitForFunction(
           () => !document.getElementById("message").value,
         );
         assert.equal(writes.at(-1).method, "thread/queue/add");
-        assert.equal(writes.at(-1).params.input[0].text, message);
+        assert.equal(writes.at(-1).params.input[0].text, queuedText);
         const queued = p.locator("#queued"),
           summary = queued.locator("summary");
         await queued.waitFor();
@@ -224,9 +226,27 @@ async function verify(browser, width) {
             "Working and the queue count fit on one row",
           );
           await activate(summary);
-          await queued.getByText(message, { exact: true }).waitFor();
+          await queued.getByText(queuedText, { exact: true }).waitFor();
           const expanded = await queued.boundingBox();
-          assert(expanded.width >= size.form.w - 1);
+          assert(
+            Math.abs(expanded.width - size.form.w) <= 1,
+            `Expanded queue is ${expanded.width}px wide; composer is ${size.form.w}px`,
+          );
+          assert(
+            await queued
+              .getByRole("button", { name: /Remove/ })
+              .evaluate((n) => {
+                const b = n.getBoundingClientRect();
+                return (
+                  b.right <= innerWidth &&
+                  document.elementFromPoint(
+                    b.x + b.width / 2,
+                    b.y + b.height / 2,
+                  ) === n
+                );
+              }),
+            "Remove stays in view and receives taps for long queued messages",
+          );
           await activate(summary);
         }
         await text.fill("Use the latest result.");
