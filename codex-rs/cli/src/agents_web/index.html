@@ -517,21 +517,47 @@
           </summary>
           <ul id="child-agent-list" aria-label="Child agents"></ul>
         </details>
-        <div
-          id="history"
-          class="history"
-          tabindex="0"
-          role="region"
-          aria-label="Conversation history"
-        >
-          <div class="reading-width">
-            <button type="button" id="older" class="more-button" hidden>
-              Load earlier turns
-            </button>
-            <p id="conversation-empty" class="empty" role="status" hidden></p>
-            <div id="messages"></div>
-            <div id="requests"></div>
+        <div class="conversation-body">
+          <div
+            id="history"
+            class="history"
+            tabindex="0"
+            role="region"
+            aria-label="Conversation history"
+          >
+            <div class="reading-width">
+              <button type="button" id="older" class="more-button" hidden>
+                Load earlier turns
+              </button>
+              <p id="conversation-empty" class="empty" role="status" hidden></p>
+              <div id="messages"></div>
+              <div id="requests"></div>
+            </div>
           </div>
+          <aside id="session-work-context" aria-label="Session context" hidden>
+            <section
+              id="context-plan"
+              aria-labelledby="context-plan-heading"
+              hidden
+            >
+              <h3 id="context-plan-heading">Plan</h3>
+              <div id="context-plan-steps"></div>
+            </section>
+            <section
+              id="context-files"
+              aria-labelledby="context-files-heading"
+              hidden
+            >
+              <div class="context-files-heading">
+                <h3 id="context-files-heading">Changed files</h3>
+                <span id="context-file-turn"></span>
+              </div>
+              <ul
+                id="context-file-list"
+                aria-describedby="context-file-turn"
+              ></ul>
+            </section>
+          </aside>
         </div>
         <div class="composer-area">
           <button type="button" id="jump" class="jump" hidden>
