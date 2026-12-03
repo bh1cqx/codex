@@ -77,6 +77,17 @@ async function inspect(browser, width) {
             };
           if (path === md) return text(path, window.article);
           if (path === code) return text(path, window.program);
+          if (path === "/sample/capture.png" || path === "/sample/drawing.svg")
+            return {
+              path,
+              name: path.split("/").at(-1),
+              kind: "image",
+              truncated: false,
+              size: 68,
+              dataUrl: path.endsWith(".png")
+                ? "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X8ZkAAAAASUVORK5CYII="
+                : "data:image/svg+xml;base64,PHN2Zy8+",
+            };
           if (path === binary)
             return {
               path,
@@ -110,7 +121,7 @@ async function inspect(browser, width) {
             p = document.createElement("p");
           h.textContent = "Sample";
           p.textContent = value;
-          body.append(h, p);
+          body.append(h, p, h.cloneNode(true));
           body.className = "rich";
           return body;
         },
@@ -149,13 +160,23 @@ async function inspect(browser, width) {
       "/sample/notes.md",
     );
     await md.click();
-    await content.getByRole("heading", { name: "Sample" }).waitFor();
+    await content.getByRole("heading", { name: "Sample" }).first().waitFor();
     assert.equal(await content.locator("script").count(), 0);
     await view.getByRole("button", { name: "Source", exact: true }).click();
     assert.equal(
       await content.locator("code").textContent(),
       await page.evaluate(() => window.article),
     );
+    await page.evaluate(() =>
+      window.preview.show({ path: paths.md, anchor: "sample-1" }),
+    );
+    assert.equal(
+      await view
+        .getByRole("button", { name: "Preview", exact: true })
+        .getAttribute("aria-pressed"),
+      "true",
+    );
+    assert(!(await page.locator("#file-preview-notice").isVisible()));
     await view.getByRole("button", { name: "Pop out", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.pops), [
       "/sample/notes.md",
@@ -188,6 +209,29 @@ async function inspect(browser, width) {
         .getByRole("button", { name: "Source", exact: true })
         .isVisible()),
     );
+    await page.evaluate(() =>
+      window.preview.show({ path: "/sample/capture.png" }),
+    );
+    const image = content.getByRole("img", {
+      name: "capture.png",
+      exact: true,
+    });
+    await image.waitFor();
+    await page.waitForFunction(
+      () => document.querySelector(".preview-image")?.naturalWidth === 1,
+    );
+    await view
+      .getByRole("button", { name: "Download file", exact: true })
+      .click();
+    assert.equal(
+      await page.evaluate(() => window.downloads.at(-1)),
+      "/sample/capture.png",
+    );
+    await page.evaluate(() =>
+      window.preview.show({ path: "/sample/drawing.svg" }),
+    );
+    assert.equal(await content.locator("img,svg,iframe").count(), 0);
+    await content.getByText("Download this file", { exact: false }).waitFor();
     await page.evaluate(() => window.preview.show({ path: "/retry" }));
     await view
       .getByRole("alert")
