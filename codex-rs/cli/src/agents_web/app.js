@@ -2,6 +2,8 @@ import {
   activityOrder,
   createAgentClient,
   DEFAULT_HEADER,
+  MIN_VIEWER_FONT_SIZE,
+  MAX_VIEWER_FONT_SIZE,
   itemLifecycle,
   MAX_WEB_FRAME_BYTES,
   reasoningPreview,
@@ -847,6 +849,7 @@ async function downloadFile(target) {
   link.remove();
 }
 const filePreview = installFilePreview({
+  getPreferences: () => state?.preferences,
   read: (target, options) => fileRequest("preview", target, options),
   download: downloadFile,
   navigate: openFile,
@@ -5380,8 +5383,11 @@ function openPreferences() {
   const body =
     $("appearance-options").content.firstElementChild.cloneNode(true);
   const controls = body.querySelectorAll("input, select");
+  for (const select of body.querySelectorAll(".viewer-options select"))
+    for (let px = MIN_VIEWER_FONT_SIZE; px <= MAX_VIEWER_FONT_SIZE; px++)
+      select.add(new Option(`${px} px`, String(px)));
   const fields = body.querySelectorAll("fieldset");
-  const headerRows = body.querySelector(".header-options tbody");
+  const headerRows = body.querySelector("#header-preferences tbody");
   const headerControls = [];
   for (const { key, name, desktopOnly } of headerFields) {
     const row = headerRows.insertRow();
@@ -5423,6 +5429,7 @@ function openPreferences() {
       if (current?.[key] === draft[key]) delete draft[key];
       const value = draft[key] ?? current?.[key];
       if (control.type === "radio") control.checked = control.value === value;
+      else if (control.type === "checkbox") control.checked = Boolean(value);
       else if (control.type === "text") {
         if (control.value !== (value ?? "")) control.value = value ?? "";
       } else if (value) control.value = value;
@@ -5477,8 +5484,11 @@ function openPreferences() {
     }
   }
   body.oninput = ({ target }) => {
-    if (target.type === "checkbox")
+    if (target.name === "desktopHeader" || target.name === "mobileHeader")
       (draft[target.name] ??= {})[target.value] = target.checked;
+    else if (target.type === "checkbox") draft[target.name] = target.checked;
+    else if (target.name.endsWith("ViewerFontSize"))
+      draft[target.name] = Number(target.value);
     else draft[target.name] = target.value;
     failure = "";
     sync();
@@ -5707,6 +5717,7 @@ function render() {
   }
   syncHeaderActions();
   applyTheme(state.preferences);
+  if ($("file-preview").open) filePreview.syncDisplay();
   applyInstallationName(state.preferences?.installationName);
   renderHeader(state.preferences);
   const online = state.connection === "connected";
