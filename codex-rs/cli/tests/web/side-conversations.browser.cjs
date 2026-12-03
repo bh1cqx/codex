@@ -22,7 +22,7 @@ const chooser = (p) => p.locator("#side-conversations");
 const goMain = (p) =>
   p.getByRole("button", { name: "Back to main", exact: true });
 
-function backend() {
+function backend(acceptsSideInput = true) {
   const rows = [main, other, saved, created, temp].map((id, i) => ({
     id,
     name: [
@@ -34,7 +34,7 @@ function backend() {
     ][i],
     cwd: "/workspace/sample",
     updatedAt: 10 - i,
-    canAcceptDirectInput: true,
+    canAcceptDirectInput: id !== saved || acceptsSideInput,
     status: { type: "idle" },
     historyMode: id === other || id === temp ? "legacy" : "paginated",
     ...(id === saved || id === created
@@ -113,7 +113,17 @@ function backend() {
           nextCursor: null,
         };
       else if (method === "thread/read") result = { thread: record };
-      else if (method === "thread/resume") {
+      else if (method === "thread/name/set") {
+        record.name = params.name;
+        for (const socket of peers)
+          socket.send(
+            JSON.stringify({
+              method: "thread/name/updated",
+              params: { threadId: tid, threadName: params.name },
+            }),
+          );
+        result = {};
+      } else if (method === "thread/resume") {
         result = {
           thread: record,
           initialTurnsPage: {
@@ -268,6 +278,28 @@ async function check(browser, mobile) {
     await p.locator("#new-side").waitFor();
     await click(p.locator(`#side-chat-list [data-side-id="${saved}"]`));
     await side(p, saved, "Saved side response");
+    const pencil = p.locator("#rename-title");
+    await click(pencil);
+    const rename = p.getByRole("dialog", {
+      name: "Rename session",
+      exact: true,
+    });
+    assert.equal(
+      await rename.getByRole("textbox").inputValue(),
+      "Existing side",
+    );
+    await rename.getByRole("textbox").fill("Clarifications");
+    await click(rename.getByRole("button", { name: "Save name", exact: true }));
+    await p
+      .locator("#conversation-title")
+      .getByText("Clarifications", { exact: true })
+      .waitFor();
+    assert.deepEqual(
+      api.rpc
+        .filter((r) => r.method === "thread/name/set")
+        .map((r) => r.params),
+      [{ threadId: saved, name: "Clarifications" }],
+    );
     await input(p).fill("Unsent side draft");
     await click(goMain(p));
     await route(p, main, null);
@@ -400,6 +432,21 @@ async function newFromChooser(browser) {
     await ctx.close();
   }
 }
+async function readOnlySideTitle(browser) {
+  const ctx = await browser.newContext();
+  try {
+    const p = await ctx.newPage(),
+      api = backend(false);
+    await fixture([main, other], api.handle)(p);
+    await p.goto(`${origin}/?thread=${main}&side=${saved}#token=test`);
+    await side(p, saved, "Saved side response");
+    assert(await input(p).isDisabled());
+    assert(await p.locator("#rename-title").isDisabled());
+    assert(!api.rpc.some((r) => r.method === "thread/name/set"));
+  } finally {
+    await ctx.close();
+  }
+}
 async function temporary(browser) {
   const ctx = await browser.newContext();
   try {
@@ -411,6 +458,7 @@ async function temporary(browser) {
     await send(p, "/btw Temporary note");
     await route(p, other, temp);
     await body(p, "Reply to Temporary note");
+    assert(!(await p.locator("#rename-title").isVisible()));
     await goMain(p).click();
     await body(p, "Other parent answer");
     await send(p, "/btw Temporary continuation");
@@ -510,6 +558,7 @@ async function recoverQueued(browser) {
   try {
     for (const mobile of [false, true]) await check(b, mobile);
     await newFromChooser(b);
+    await readOnlySideTitle(b);
     await temporary(b);
     await recoverQueued(b);
   } finally {

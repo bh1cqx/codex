@@ -4,14 +4,14 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
 const [first, second, forked] = ids;
-function server() {
+function server(acceptsInput = true) {
   const sessions = ids.map((id, i) => ({
     id,
     name: ["First session", "Second session", "Forked session"][i],
     cwd: "/workspace/sample",
     updatedAt: 3 - i,
     historyMode: "paginated",
-    canAcceptDirectInput: true,
+    canAcceptDirectInput: acceptsInput,
     status: { type: "idle" },
   }));
   const mutations = [];
@@ -78,6 +78,46 @@ function server() {
     },
   };
 }
+async function readOnlyHeaders(browser) {
+  const ctx = await browser.newContext();
+  try {
+    const p = await ctx.newPage(),
+      rpc = server(false);
+    await fixture(ids, rpc.handle)(p);
+    await p.goto(`${origin}/?thread=${first}#token=test`);
+    await p
+      .locator("#messages")
+      .getByText("Synthetic conversation text", { exact: true })
+      .waitFor();
+    assert(await p.locator("#message").isDisabled());
+    const control = p.locator("#rename-title");
+    await control.click();
+    const dialog = p.getByRole("dialog", {
+      name: "Rename session",
+      exact: true,
+    });
+    await dialog.getByRole("textbox").fill("Named from catalog");
+    await dialog
+      .getByRole("button", { name: "Save name", exact: true })
+      .click();
+    await p
+      .locator("#conversation-title")
+      .getByText("Named from catalog", { exact: true })
+      .waitFor();
+    await p.goto(`${origin}/?thread=${first}&view=session#token=test`);
+    await p
+      .locator("#messages")
+      .getByText("Synthetic conversation text", { exact: true })
+      .waitFor();
+    assert(await control.isDisabled());
+    assert.deepEqual(
+      rpc.mutations.map(({ method, params }) => [method, params.threadId]),
+      [["thread/name/set", first]],
+    );
+  } finally {
+    await ctx.close();
+  }
+}
 const trigger = (p) => p.locator("#thread-actions");
 const menu = (p) => p.locator("#thread-actions-menu");
 const item = (p, name) => menu(p).getByRole("menuitem", { name, exact: true });
@@ -87,6 +127,42 @@ async function focus(p, name) {
     (name) => document.activeElement?.textContent.trim() === name,
     name,
   );
+}
+async function titleAction(page, mobile) {
+  const control = page
+    .locator("#conversation header")
+    .getByRole("button", { name: "Rename session", exact: true });
+  await control.waitFor();
+  assert.equal(await control.getAttribute("id"), "rename-title");
+  const g = await control.evaluate((button) => {
+    const heading = document.getElementById("conversation-title"),
+      range = new Range();
+    range.selectNodeContents(heading);
+    const h = heading.getBoundingClientRect(),
+      r = range.getBoundingClientRect(),
+      b = button.getBoundingClientRect();
+    return {
+      textEnd: range.getClientRects().length === 1 ? r.right : h.right,
+      top: h.top,
+      bottom: h.bottom,
+      x: b.left,
+      right: b.right,
+      y: b.top,
+      buttonBottom: b.bottom,
+      width: b.width,
+      height: b.height,
+      viewport: innerWidth,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+    };
+  });
+  assert(
+    g.x >= g.textEnd - 1 && g.x - g.textEnd <= 16,
+    `The pencil follows the visible title ${JSON.stringify(g)}`,
+  );
+  assert(g.y < g.bottom && g.buttonBottom > g.top);
+  assert(g.right <= g.viewport + 1 && !g.overflow);
+  if (mobile) assert(g.height >= 44 && g.width >= 44);
+  return control;
 }
 async function geometry(p) {
   const { opener, dropdown, vw, vh } = await p.evaluate(() => {
@@ -132,6 +208,35 @@ async function verify(browser, mobile) {
       .waitFor();
     const button = trigger(p),
       panel = menu(p);
+    const pencil = await titleAction(p, mobile);
+    const rename = p.getByRole("dialog", {
+      name: "Rename session",
+      exact: true,
+    });
+    const field = rename.getByRole("textbox", {
+      name: "Session name",
+      exact: true,
+    });
+    const draft = p.locator("#message");
+    await draft.fill("Keep the unsent message");
+    if (mobile) await pencil.tap();
+    else await pencil.press("Enter");
+    await rename.waitFor();
+    assert.equal(await field.inputValue(), "First session");
+    assert.deepEqual(
+      await field.evaluate((n) => [
+        document.activeElement === n,
+        n.selectionStart,
+        n.selectionEnd,
+      ]),
+      [true, 0, "First session".length],
+    );
+    await field.fill("Discarded rename");
+    await p.keyboard.press("Escape");
+    await rename.waitFor({ state: "hidden" });
+    assert(await pencil.evaluate((n) => n === document.activeElement));
+    assert.equal(await draft.inputValue(), "Keep the unsent message");
+    assert.deepEqual(rpc.mutations, []);
     assert.equal(await button.getAttribute("aria-haspopup"), "menu");
     assert.equal(
       await button.getAttribute("aria-controls"),
@@ -231,21 +336,36 @@ async function verify(browser, mobile) {
     await closed();
     await open();
     await activate(item(p, "Rename"));
-    const rename = p.getByRole("dialog", {
-      name: "Rename session",
-      exact: true,
-    });
+    await rename.waitFor();
+    await activate(rename.getByRole("button", { name: "Cancel", exact: true }));
+    await rename.waitFor({ state: "hidden" });
+    if (mobile) await pencil.tap();
+    else await pencil.press("Space");
     await rename.waitFor();
     await closed();
-    await rename.getByRole("textbox").fill("Renamed sample");
+    const longName = "A renamed session with a long descriptive title "
+      .repeat(5)
+      .trim();
+    await field.fill(longName);
+    rpc.notify("thread/name/updated", {
+      threadId: second,
+      threadName: "Another session changed",
+    });
+    assert.equal(await field.inputValue(), longName);
     await activate(
       rename.getByRole("button", { name: "Save name", exact: true }),
     );
     await rename.waitFor({ state: "hidden" });
     await p
       .locator("#conversation-title")
-      .getByText("Renamed sample", { exact: true })
+      .getByText(longName, { exact: true })
       .waitFor();
+    assert.equal(await draft.inputValue(), "Keep the unsent message");
+    await titleAction(p, mobile);
+    assert.equal(
+      rpc.mutations.find((m) => m.method === "thread/name/set").params.name,
+      longName,
+    );
     await open();
     await activate(item(p, "Archive"));
     const archive = p.getByRole("dialog", {
@@ -297,6 +417,7 @@ async function verify(browser, mobile) {
     await open();
     rpc.disconnect();
     await closed();
+    assert(!(await pencil.isVisible()) || (await pencil.isDisabled()));
     assert.deepEqual(errs, []);
     const diff = new URL(
       origin + `/?thread=${second}&view=diff&diff=#token=test`,
@@ -305,6 +426,7 @@ async function verify(browser, mobile) {
     await p.locator("#diff-panel[open]").waitFor();
     assert(!(await trigger(p).isVisible()));
     assert(!(await menu(p).isVisible()));
+    assert(!(await pencil.isVisible()));
   } finally {
     await ctx.close();
   }
@@ -315,6 +437,7 @@ async function verify(browser, mobile) {
   });
   try {
     for (const mobile of [false, true]) await verify(b, mobile);
+    await readOnlyHeaders(b);
   } finally {
     await b.close();
   }
