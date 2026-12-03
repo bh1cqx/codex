@@ -745,6 +745,7 @@ const diffPanel = installDiffPanel({
   resolveDiffFile,
   savePreferences: (patch) => client.updatePreferences(patch),
   loadOlder: () => client.loadOlderTurns(),
+  retryThread: (id) => openThread(id, false),
   onSelect: (path, turnId, scope) =>
     writeDiffRoute(diffUrl(path, turnId, scope)),
   onPopOut: (path, turnId, scope) => popOut("diff", path, turnId, scope),
