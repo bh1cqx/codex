@@ -890,7 +890,8 @@ export function installNavigator({
     byId("open-decision-inbox")?.click();
   };
   const author = byId("navigator-author").querySelector("select");
-  let searchCursor,
+  let sessionSearch,
+    searchCursor,
     localSearch,
     lookup = 0;
   const seenSearchCursors = new Set();
@@ -1136,9 +1137,65 @@ export function installNavigator({
     }
   }
 
+  function sessionEntry(thread) {
+    return {
+      id: thread.id,
+      title: threadTitle(thread),
+      detail: thread.searchSnippet || thread.cwd,
+      thread,
+    };
+  }
+
+  function activeSessionSearch(search) {
+    return (
+      sessionSearch === search &&
+      current(search.generation) &&
+      search.account === client.state.catalogAccount &&
+      client.state.connection === "connected"
+    );
+  }
+
+  async function findSessions(search) {
+    if (!activeSessionSearch(search) || search.loading) return;
+    search.loading = true;
+    more.disabled = true;
+    try {
+      const page = await client.searchSessions(search.query, search.cursor);
+      if (!activeSessionSearch(search)) return;
+      const rows = new Map(matches.map((row) => [row.id, row]));
+      for (const thread of page.data)
+        if (!rows.has(thread.id)) rows.set(thread.id, sessionEntry(thread));
+      const repeated = page.nextCursor && search.seen.has(page.nextCursor);
+      search.cursor = repeated ? null : page.nextCursor;
+      if (search.cursor) search.seen.add(search.cursor);
+      more.hidden = !search.cursor;
+      more.textContent = "More matches";
+      draw(
+        [...rows.values()],
+        repeated
+          ? "Codex returned a repeated search cursor."
+          : rows.size
+            ? ""
+            : search.cursor
+              ? "No visible matches on this page."
+              : "No matching sessions.",
+      );
+    } catch (error) {
+      if (!activeSessionSearch(search)) return;
+      more.textContent = search.cursor ? "Retry more matches" : "Retry search";
+      more.hidden = false;
+      draw(matches, `Could not search older sessions. ${error.message}`);
+    } finally {
+      search.loading = false;
+      if (activeSessionSearch(search)) more.disabled = false;
+    }
+  }
+
   function update() {
     const current = ++generation;
     clearTimeout(timer);
+    sessionSearch = null;
+    more.disabled = false;
     updateHeader();
     const query = input.value.trim().toLowerCase();
     if (mode === "outline") {
@@ -1216,12 +1273,6 @@ export function installNavigator({
       );
       return;
     }
-    const entry = (thread) => ({
-      id: thread.id,
-      title: threadTitle(thread),
-      detail: thread.searchSnippet || thread.cwd,
-      thread,
-    });
     const local = client.state.threads
       .filter((thread) => !scope || sessionGroup(thread) === scope)
       .filter(
@@ -1235,7 +1286,7 @@ export function installNavigator({
             thread.lastMessage,
           ].some((value) => value?.toLowerCase().includes(query)),
       )
-      .map(entry);
+      .map(sessionEntry);
     if (scope) {
       draw(
         local,
@@ -1248,21 +1299,18 @@ export function installNavigator({
       local.length ? "" : query ? "Searching sessions…" : "No sessions loaded.",
     );
     if (!query) return;
-    timer = setTimeout(async () => {
-      try {
-        const found = await client.searchSessions(query);
-        if (generation !== current) return;
-        const known = new Set(local.map((item) => item.id));
-        const combined = [
-          ...local,
-          ...found.filter((item) => !known.has(item.id)).map(entry),
-        ];
-        draw(combined, combined.length ? "" : "No matching sessions.");
-      } catch {
-        if (generation === current)
-          draw(local, "Could not search older sessions.");
-      }
-    }, 220);
+    const search = (sessionSearch = {
+      generation: current,
+      query,
+      cursor: null,
+      seen: new Set(),
+      account: client.state.catalogAccount,
+    });
+    if (client.state.connection !== "connected") {
+      draw(local, "Reconnect to search older sessions.");
+      return;
+    }
+    timer = setTimeout(() => findSessions(search), 220);
   }
 
   async function loadArchived(current, query, cursor) {
@@ -1403,6 +1451,8 @@ export function installNavigator({
     }
   };
   more.onclick = async () => {
+    if (sessionSearch) return findSessions(sessionSearch);
+    const n = generation;
     more.disabled = true;
     try {
       if (mode === "messages" && !localSearch && searchCursor) {
@@ -1416,19 +1466,20 @@ export function installNavigator({
       await (mode !== "sessions"
         ? client.loadOlderTurns()
         : client.loadMoreThreads());
-      if (dialog.open) update();
+      if (current(n)) update();
     } catch (error) {
-      if (dialog.open) {
+      if (current(n)) {
         empty.textContent = error.message;
         empty.hidden = false;
       }
     } finally {
-      more.disabled = false;
+      if (current(n)) more.disabled = false;
     }
   };
   dialog.addEventListener("close", () => {
     generation++;
     clearTimeout(timer);
+    sessionSearch = null;
   });
   document.addEventListener("keydown", (event) => {
     if (
@@ -1490,7 +1541,9 @@ export function installNavigator({
     recallPrompt: () => show("recall"),
     refreshScopedSessions() {
       rememberVisit();
-      if (scope && dialog.open) update();
+      if (!dialog.open) return;
+      if (sessionSearch && !activeSessionSearch(sessionSearch)) dialog.close();
+      else if (scope) update();
     },
   };
 }
