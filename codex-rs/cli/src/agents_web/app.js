@@ -643,13 +643,41 @@ document.addEventListener("keydown", (event) => {
 
 let diffTurns, diffCwd, cachedDiff;
 const turnDiffCache = new WeakMap();
+let latestDiffInput;
 function diffForTurn(turn, cwd) {
   const cached = turnDiffCache.get(turn);
   if (cached && cached.cwd === cwd) return cached.diff;
-  const diff = sessionDiff([turn], cwd);
+  let diff;
+  if (turn === state?.turns.at(-1)) {
+    const changes =
+      turn.items?.filter((item) => item.type === "fileChange") ?? [];
+    const last = latestDiffInput;
+    // Streaming text replaces the latest turn object while its file edits retain their identity.
+    if (
+      last?.id === turn.id &&
+      last.owner === state.selectedId &&
+      last.cwd === cwd &&
+      last.patch === turn.diff &&
+      changes.length === last.changes.length &&
+      changes.every((item, i) => item === last.changes[i])
+    ) {
+      diff = last.diff;
+    } else {
+      diff = sessionDiff([{ ...turn, items: changes }], cwd);
+      latestDiffInput = {
+        id: turn.id,
+        owner: state.selectedId,
+        cwd,
+        patch: turn.diff,
+        changes,
+        diff,
+      };
+    }
+  } else diff = sessionDiff([turn], cwd);
   turnDiffCache.set(turn, { cwd, diff });
   return diff;
 }
+
 function currentDiff(snapshot = state, turnId = null) {
   const { turns, thread } = snapshot;
   if (turnId) {
@@ -810,7 +838,7 @@ function diffLink(path, turnId, label, literal = false, scope = null) {
       path == null
         ? null
         : resolveDiffFile(
-            currentDiff().files,
+            currentDiff(state, scope === "turn" ? turnId : null).files,
             path,
             state.thread?.cwd,
             literal,
@@ -2045,8 +2073,12 @@ function renderPlan(plan, turnId) {
   box.dataset.itemType = "plan";
   box.append(el("b", "speaker", "Plan"));
   if (plan.explanation) box.append(markdown(plan.explanation, turnId));
+  box.append(planSteps(plan.steps));
+  return box;
+}
+function planSteps(entries) {
   const steps = el("ol", "plan-steps");
-  for (const { step, status } of plan.steps) {
+  for (const { step, status } of entries) {
     const li = el("li");
     li.dataset.status = status;
     const marker = el(
@@ -2062,8 +2094,7 @@ function renderPlan(plan, turnId) {
     li.append(marker, el("span", "sr-only", `${spokenStatus}. `), step);
     steps.append(li);
   }
-  box.append(steps);
-  return box;
+  return steps;
 }
 
 function approvalPermissions(profile) {
@@ -3124,6 +3155,93 @@ function restoreHistoryReadingAnchor(anchor) {
   const offset = row.getBoundingClientRect().top - anchor.top;
   if (Math.abs(offset) > 0.5) scroller.scrollTop += offset;
   return true;
+}
+
+let contextWide = false;
+const contextSize = new ResizeObserver(([entry]) => {
+  const wide = entry.contentRect.width >= 900;
+  if (wide !== contextWide) {
+    contextWide = wide;
+    schedule();
+  }
+});
+contextSize.observe($("conversation"));
+let contextPlan,
+  contextFiles,
+  contextTurn,
+  contextOwner,
+  contextTurns,
+  contextCwd;
+function renderSessionContext() {
+  const panel = $("session-work-context");
+  if (!contextWide || !state.thread || state.loadingThread) {
+    panel.hidden = true;
+    return;
+  }
+  if (
+    contextTurns === state.turns &&
+    contextCwd === state.thread.cwd &&
+    contextOwner === state.selectedId &&
+    !panel.hidden
+  )
+    return;
+  contextTurns = state.turns;
+  contextCwd = state.thread.cwd;
+  const plan = state.turns.at(-1)?.plan?.steps;
+  if (contextPlan !== plan) {
+    contextPlan = plan;
+    $("context-plan").hidden = !plan?.length;
+    $("context-plan-steps").replaceChildren(
+      ...(plan?.length ? [planSteps(plan)] : []),
+    );
+  }
+  let files,
+    index = state.turns.length;
+  while (index > 0) {
+    const diff = diffForTurn(state.turns[--index], state.thread.cwd);
+    if (diff.files.length) {
+      files = diff.files;
+      break;
+    }
+  }
+  const turn = files && state.turns[index].id;
+  if (
+    files !== contextFiles ||
+    turn !== contextTurn ||
+    contextOwner !== state.selectedId
+  ) {
+    contextOwner = state.selectedId;
+    contextFiles = files;
+    contextTurn = turn;
+    const list = $("context-file-list");
+    const entries = (files ?? []).map(({ path }) => ({
+      key: path,
+      version: [state.selectedId, turn],
+      build() {
+        const li = el("li");
+        const tail = path.lastIndexOf("/");
+        const link = diffLink(path, turn, "", true, "turn");
+        link.classList.add("context-file-link");
+        link.setAttribute("aria-label", path);
+        link.append(el("bdi", "", path.slice(tail + 1)));
+        if (tail >= 0)
+          link.append(el("bdi", "context-file-dir", path.slice(0, tail + 1)));
+        li.append(link);
+        return li;
+      },
+    }));
+    reconcile(list, entries);
+    $("context-files").hidden = !files;
+  }
+  const label = files ? `Turn ${index + 1}` : "";
+  if ($("context-file-turn").textContent !== label)
+    $("context-file-turn").textContent = label;
+  const hidden = !plan?.length && !files;
+  if (panel.hidden !== hidden) {
+    const anchor = !followingLatest && historyReadingAnchor();
+    panel.hidden = hidden;
+    if (anchor) restoreHistoryReadingAnchor(anchor);
+  }
 }
 
 function renderHistory(changedThread) {
@@ -5467,6 +5585,7 @@ function render() {
   if (!$("diff-panel").open) {
     const reset = changedThread || disclosureThread !== id;
     renderChildAgents(reset);
+    renderSessionContext();
     renderHistory(reset);
     checkViewedResult();
   }
