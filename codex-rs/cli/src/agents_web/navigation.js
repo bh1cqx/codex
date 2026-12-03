@@ -2,6 +2,65 @@ import { selectionMarkdown } from "./copy-markdown.js";
 
 const byId = (id) => document.getElementById(id);
 
+export function installDiffNavigation() {
+  const panel = byId("diff-panel");
+  const phone = matchMedia("(max-width: 640px)");
+  const popout = byId("diff-popout");
+  const buttons = {
+    files: byId("diff-files-toggle"),
+    options: byId("diff-options-toggle"),
+  };
+  let active;
+
+  function close(restoreFocus = false) {
+    if (!active) return;
+    const button = buttons[active];
+    active = null;
+    delete panel.dataset.mobileMenu;
+    button.setAttribute("aria-expanded", "false");
+    if (restoreFocus && panel.open) button.focus({ preventScroll: true });
+  }
+  for (const [name, button] of Object.entries(buttons)) {
+    button.onclick = (event) => {
+      const wasOpen = active === name;
+      close();
+      if (wasOpen || !phone.matches) return;
+      active = name;
+      panel.dataset.mobileMenu = name;
+      button.setAttribute("aria-expanded", "true");
+      if (!event.detail)
+        byId(name === "files" ? "diff-all" : "diff-layout").focus({
+          preventScroll: true,
+        });
+    };
+  }
+  panel.addEventListener("pointerdown", (event) => {
+    if (!active) return;
+    const button = buttons[active];
+    const menu = byId(button.getAttribute("aria-controls"));
+    if (!menu.contains(event.target) && !button.contains(event.target)) close();
+  });
+  panel.addEventListener(
+    "cancel",
+    (event) => {
+      if (!active) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      close(true);
+    },
+    true,
+  );
+  panel.addEventListener("diffcontextchange", () => close(true));
+  panel.addEventListener("close", () => close());
+  function resize() {
+    close();
+    if (phone.matches) byId("diff-options").append(popout);
+    else byId("diff-close").before(popout);
+  }
+  phone.addEventListener("change", resize);
+  resize();
+}
+
 export function installSessionDivider({ getState, save, onError }) {
   const workspace = byId("workspace");
   const catalog = byId("catalog");
