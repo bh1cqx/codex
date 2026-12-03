@@ -2166,9 +2166,8 @@ pre {
 }
 .transcript-question {
   display: grid;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
-  align-items: baseline;
-  gap: 2px 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
   padding-block: 3px;
   overflow-wrap: anywhere;
 }
@@ -2177,7 +2176,6 @@ pre {
 }
 .question-answer,
 .question-outcome {
-  grid-column: 2;
   margin: 0;
 }
 .question-answer {
@@ -2191,15 +2189,6 @@ pre {
 .question-outcome ul {
   margin: 0;
   padding-inline-start: 1.15em;
-}
-@container conversation (max-width: 560px) {
-  .transcript-question {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .question-answer,
-  .question-outcome {
-    grid-column: 1;
-  }
 }
 .request {
   margin-top: 15px;
