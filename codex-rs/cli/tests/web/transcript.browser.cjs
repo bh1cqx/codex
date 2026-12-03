@@ -406,12 +406,8 @@ async function verify(browser, width, colorScheme) {
       sample.fillRect(0, 0, 1, 1);
       return {
         background: Array.from(sample.getImageData(0, 0, 1, 1).data),
-        edge: style.borderInlineStartColor,
-        spacing: [
-          style.borderInlineStartWidth,
-          style.padding,
-          style.borderRadius,
-        ],
+        leadingEdge: parseFloat(style.borderInlineStartWidth),
+        trailingEdge: parseFloat(style.borderInlineEndWidth),
       };
     };
     const promptStyle = await user.evaluate(messageStyle);
@@ -422,8 +418,8 @@ async function verify(browser, width, colorScheme) {
       "Codex reply has an opaque background",
     );
     assert.notDeepEqual(replyStyle.background, promptStyle.background);
-    assert.notEqual(replyStyle.edge, promptStyle.edge);
-    assert.deepEqual(replyStyle.spacing, promptStyle.spacing);
+    assert(replyStyle.leadingEdge > replyStyle.trailingEdge);
+    assert(promptStyle.trailingEdge > promptStyle.leadingEdge);
     assert.equal(
       await answer.getByRole("heading", { name: "Results" }).count(),
       1,
