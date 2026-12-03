@@ -9,6 +9,70 @@
   font-size: 13px;
   min-height: 36px;
 }
+#session-activity,
+.switch-wide {
+  display: none;
+}
+@media (min-width: 1100px) {
+  :root:not([data-session-window]) #session-activity {
+    display: flex;
+    align-items: center;
+    flex: none;
+    border: 1px solid var(--bar-line);
+    border-radius: 7px;
+  }
+  #session-activity button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 2px 9px;
+    color: var(--on-bar);
+    border-radius: 6px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  #session-activity button + button {
+    border-inline-start: 1px solid var(--bar-line);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+  }
+  #session-activity .count {
+    min-width: 1.4em;
+    padding: 0 4px;
+    border-radius: 4px;
+    text-align: center;
+    color: var(--working);
+    background: var(--working-bg);
+    font-variant-numeric: tabular-nums;
+  }
+  #session-activity [data-scope="attention"] .count {
+    color: var(--attention);
+    background: var(--attention-bg);
+  }
+  .switch-session {
+    gap: 8px;
+    min-height: 30px;
+    padding: 2px 7px;
+    border: 1px solid var(--bar-line);
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .switch-short {
+    display: none;
+  }
+  .switch-wide {
+    display: inline;
+  }
+  #switch-shortcut {
+    margin-inline-start: 12px;
+    padding: 1px 4px;
+    border: 1px solid var(--bar-line);
+    border-radius: 3px;
+    color: var(--bar-muted);
+    font: 11px var(--mono);
+  }
+}
 .bar-preferences {
   display: inline-flex;
   align-items: center;

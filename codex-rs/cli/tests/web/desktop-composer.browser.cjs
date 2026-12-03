@@ -143,7 +143,9 @@ async function verify(browser) {
     await dialog
       .getByRole("combobox", { name: "Model", exact: true })
       .selectOption("sample-large");
-    await dialog.getByRole("combobox", { name: "Reasoning effort", exact: true }).selectOption("high");
+    await dialog
+      .getByRole("combobox", { name: "Reasoning effort", exact: true })
+      .selectOption("high");
     await dialog.getByRole("button", { name: "Use model" }).click();
     await model.getByText(/sample-large.*high/).waitFor();
     assert.deepEqual(await selection(), original);

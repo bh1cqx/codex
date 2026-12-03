@@ -93,6 +93,7 @@
   --catalog-selected: light-dark(#dfd7fa, #373052);
   --catalog-selected-muted: light-dark(#494161, #cbc2e9);
   --user: var(--input);
+  --user-rail: var(--user);
   --user-bg: light-dark(#ffe7ef, #392437);
   --agent: var(--terminal);
   --agent-bg: light-dark(#e9f4f7, #1a2d3e);
@@ -477,6 +478,33 @@ h2:focus {
   background: var(--bar);
   color: var(--on-bar);
 }
+:root:not(
+    [data-palette="github-contrast"],
+    [data-palette="classic"],
+    [data-palette="bright"]
+  ) {
+  & .appbar {
+    --bar-muted: color-mix(in srgb, var(--on-bar) 60%, var(--muted));
+    background-image: linear-gradient(
+      105deg,
+      color-mix(in srgb, var(--input) 10%, var(--bar)),
+      color-mix(in srgb, var(--working) 6%, var(--bar)) 42%,
+      var(--bar) 78%
+    );
+  }
+  & .brand-mark {
+    color: var(--input);
+    background: var(--input-bg);
+    box-shadow: inset 0 0 0 1px
+      color-mix(in srgb, var(--input) 38%, var(--input-bg));
+  }
+  & .appbar #session-installation-name {
+    color: var(--input);
+  }
+  & .question-card {
+    background-color: color-mix(in srgb, var(--card-accent) 5%, var(--surface));
+  }
+}
 .brand {
   display: flex;
   min-width: 0;
@@ -670,19 +698,32 @@ h1 {
   white-space: nowrap;
 }
 .filters button[aria-pressed="true"] {
-  color: var(--ink);
-  background: var(--surface);
-  box-shadow: var(--soft-shadow);
+  color: var(--filter-ink, var(--accent));
+  background: var(--filter-fill, var(--selected));
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.filters [data-filter="working"] {
+  --filter-ink: var(--working);
+  --filter-fill: var(--working-bg);
+}
+.filters [data-filter="attention"] {
+  --filter-ink: var(--attention);
+  --filter-fill: var(--attention-bg);
+}
+.filters [data-filter="idle"] {
+  --filter-ink: var(--success);
+  --filter-fill: var(--success-bg);
+}
+.filters [data-filter="saved"] {
+  --filter-ink: var(--saved);
+  --filter-fill: var(--saved-bg);
 }
 .count {
   font: 11px var(--mono);
   padding: 2px 5px;
   border-radius: 4px;
-  background: var(--surface);
-}
-[aria-pressed="true"] .count {
-  color: var(--accent);
-  background: var(--selected);
+  color: var(--filter-ink, var(--accent));
+  background: var(--filter-fill, var(--selected));
 }
 .search {
   display: flex;
@@ -1506,8 +1547,8 @@ kbd {
     flex: 0 0 clamp(212px, 22cqi, 270px);
     flex-direction: column;
     align-self: stretch;
-    gap: 23px;
-    padding: 21px 16px;
+    gap: 12px;
+    padding: 14px 10px;
     min-width: 0;
     overflow: auto;
     overscroll-behavior: contain;
@@ -1516,11 +1557,28 @@ kbd {
     background: var(--surface);
   }
 }
+#session-work-context section {
+  padding: 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
+}
 #session-work-context h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 0;
   color: var(--ink);
   font-size: 13px;
   line-height: 1.4;
+}
+#session-work-context h3 .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--input);
+}
+#context-files h3 .icon {
+  color: var(--attention);
 }
 #session-work-context .plan-steps,
 #context-file-list {
@@ -1571,10 +1629,6 @@ kbd {
   margin-block: 9px 12px;
   accent-color: var(--working);
 }
-#context-plan:not([hidden]) + #context-files {
-  border-block-start: 1px solid var(--line);
-  padding-block-start: 18px;
-}
 .context-section-heading {
   display: flex;
   align-items: baseline;
@@ -1589,19 +1643,18 @@ kbd {
 #context-file-list li + li {
   margin-top: 2px;
 }
-.context-file-link {
+#context-file-list .context-file-link {
   display: flex;
   flex-direction: column;
   justify-content: center;
   min-height: 34px;
   gap: 2px;
-  padding: 4px 6px;
+  padding: 4px;
   color: var(--link);
   border-radius: 5px;
   text-decoration: none;
 }
-.context-file-link:hover,
-.context-file-link:focus-visible {
+#context-file-list .context-file-link:is(:hover, :focus-visible) {
   background: var(--selected);
   text-decoration: underline;
 }
@@ -1731,7 +1784,7 @@ kbd {
   padding: 7px 12px;
   border-radius: 10px 0 0 10px;
   background: var(--user-bg);
-  border-right: 3px solid var(--working);
+  border-right: 3px solid var(--user-rail, var(--working));
   text-align: start;
 }
 .message.user .byline {
@@ -1778,6 +1831,14 @@ kbd {
 .turn-recap .recap-outcome {
   font-weight: 600;
 }
+.turn-recap[data-outcome="completed"] > .icon,
+.turn-recap[data-outcome="completed"] .recap-outcome {
+  color: var(--success);
+}
+.turn-recap[data-outcome="failed"] > .icon,
+.turn-recap[data-outcome="failed"] .recap-outcome {
+  color: var(--error);
+}
 .turn-recap a,
 .turn-recap button {
   display: inline-flex;
@@ -1820,6 +1881,19 @@ kbd {
 .speaker {
   color: var(--accent);
   font-weight: 650;
+}
+.byline > .speaker::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-inline-end: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 0.12em;
+}
+.message[data-phase="commentary"] .speaker::before {
+  display: none;
 }
 .item-time {
   font-size: 11px;
@@ -2006,6 +2080,11 @@ pre {
 }
 .tool[data-live] > summary {
   box-shadow: inset 2px 0 var(--working);
+  background-color: color-mix(in srgb, var(--working) 7%, var(--tool-bg));
+  border-radius: 5px;
+}
+.tool[data-live] > summary .tool-kind {
+  color: var(--working);
 }
 .tool summary {
   display: flex;
@@ -2027,6 +2106,10 @@ pre {
 .tool summary .tool-glyph {
   width: 16px;
   height: 16px;
+  color: var(--tool-accent, var(--muted));
+  background: color-mix(in srgb, currentColor 11%, var(--surface));
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 11%, var(--surface));
 }
 .tool[data-live] > summary .tool-glyph {
   color: var(--working);
@@ -2065,6 +2148,21 @@ pre {
 }
 .tool[data-item-type="fileChange"] .tool-kind {
   color: var(--attention);
+}
+.tool[data-item-type="fileChange"] {
+  --tool-accent: var(--attention);
+}
+.tool[data-item-type="commandExecution"] {
+  --tool-accent: var(--terminal);
+}
+.tool:is([data-item-type="reasoning"], [data-item-type="mcpToolCall"]) {
+  --tool-accent: var(--input);
+}
+.tool:is(
+    [data-item-type="collabAgentToolCall"],
+    [data-item-type="subAgentActivity"]
+  ) {
+  --tool-accent: var(--accent);
 }
 .tool[data-item-type="commandExecution"] .tool-kind,
 .tool[data-item-type="mcpToolCall"] .tool-kind {
@@ -2479,11 +2577,11 @@ pre {
   width: 16px;
   height: 16px;
   margin: 0;
-  accent-color: var(--accent);
+  accent-color: var(--input);
 }
 .question-choice:has(:checked) {
-  border-color: var(--accent);
-  background: var(--selected);
+  border-color: var(--input);
+  background: var(--input-bg);
 }
 .question-choice:has(:focus-visible) {
   outline: 2px solid var(--focus);
@@ -2654,13 +2752,18 @@ pre {
 }
 #turn-state-label {
   color: var(--working);
+  background: var(--working-bg);
+  padding-inline: 6px;
+  border-radius: 4px;
   font-weight: 600;
 }
 #turn-status[data-status="approval"] #turn-state-label {
   color: var(--attention);
+  background: var(--attention-bg);
 }
 #turn-status[data-status="input"] #turn-state-label {
   color: var(--input);
+  background: var(--input-bg);
 }
 #turn-elapsed {
   font-variant-numeric: tabular-nums;
@@ -2893,6 +2996,19 @@ pre {
 .group-count {
   margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
+}
+.group-toggle[data-group="pinned"] {
+  color: var(--input);
+  background: var(--input-bg);
+}
+.group-toggle[data-group="pinned"]:hover {
+  color: var(--input);
+  background: color-mix(in srgb, var(--input) 5%, var(--input-bg));
+}
+.group-toggle[data-group="pinned"] .group-count {
+  padding-inline: 5px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 .group-toggle:focus-visible {
   outline-offset: -2px;
@@ -3799,6 +3915,32 @@ dialog h2 {
   margin-top: 17px;
   justify-content: end;
 }
+#dialog:has(.appearance) {
+  padding: 0;
+  overflow: hidden;
+}
+#dialog-form:has(.appearance) {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(85dvh - 2px);
+}
+#dialog-form:has(.appearance) h2 {
+  flex: none;
+  margin: 0;
+  padding: 14px 18px 8px;
+}
+#dialog-body:has(.appearance) {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 18px 10px;
+}
+#dialog-body:has(.appearance) + #dialog-actions {
+  flex: none;
+  margin: 0;
+  padding: 8px 18px;
+  border-top: 1px solid var(--line);
+}
 .danger {
   color: var(--error);
   background: var(--error-bg);
@@ -3833,6 +3975,62 @@ dialog h2 {
   background: var(--surface);
   color: var(--ink);
   font: inherit;
+}
+.theme-preview {
+  display: grid;
+  gap: 5px;
+  padding: 7px 9px;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--transcript-bg);
+  font-size: 12px;
+  color: var(--ink);
+}
+.theme-preview-head,
+.theme-preview-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+.theme-preview-head {
+  justify-content: space-between;
+  color: var(--muted);
+}
+.theme-preview-head .pill {
+  padding: 0 5px;
+  font-size: inherit;
+}
+.theme-preview-row {
+  padding: 2px 7px;
+  border-inline-start: 2px solid var(--agent-rail);
+  border-radius: 0 4px 4px 0;
+  background: var(--agent-bg);
+}
+.theme-preview-row > :first-child {
+  color: var(--agent);
+  font-weight: 650;
+}
+.theme-preview-user {
+  justify-self: end;
+  border-inline-start: 0;
+  border-inline-end: 2px solid var(--user-rail, var(--working));
+  border-radius: 4px 0 0 4px;
+  background: var(--user-bg);
+}
+.theme-preview-user > :first-child {
+  color: var(--user);
+}
+.theme-preview-row code {
+  padding-inline: 3px;
+  border-radius: 3px;
+  color: var(--inline-code);
+  background: var(--code);
+}
+:root:is([data-palette="classic"], [data-palette="bright"])
+  .theme-preview-row
+  code {
+  color: var(--on-code);
 }
 .installation-setting {
   font-weight: 600;

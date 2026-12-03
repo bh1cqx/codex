@@ -110,6 +110,9 @@
       <symbol id="activity" viewBox="0 0 24 24">
         <path d="M2 12h5l3-7 4 14 3-7h5" />
       </symbol>
+      <symbol id="plan-list" viewBox="0 0 24 24">
+        <path d="m3 6 2 2 3-4m3 3h10M3 14l2 2 3-4m3 3h10" />
+      </symbol>
     </svg>
     <header class="appbar">
       <div class="brand">
@@ -119,6 +122,24 @@
         <bdi id="brand-title">Codex</bdi>
       </div>
       <span class="product">Command Center</span>
+      <div id="session-activity" role="group" aria-label="Session activity">
+        <button
+          type="button"
+          data-scope="working"
+          aria-haspopup="dialog"
+          aria-controls="navigator"
+        >
+          Working <strong class="count">0</strong>
+        </button>
+        <button
+          type="button"
+          data-scope="attention"
+          aria-haspopup="dialog"
+          aria-controls="navigator"
+        >
+          Needs you <strong class="count">0</strong>
+        </button>
+      </div>
       <button
         id="account-usage"
         class="account-usage"
@@ -147,7 +168,12 @@
         aria-label="Switch sessions"
         aria-haspopup="dialog"
       >
-        <svg class="icon"><use href="#search" /></svg><span>Switch</span>
+        <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
+        <span class="switch-short">Switch</span
+        ><span class="switch-wide">Find a session</span>
+        <kbd id="switch-shortcut" class="switch-wide" aria-hidden="true"
+          >Ctrl K</kbd
+        >
       </button>
       <button
         id="preferences"
@@ -541,7 +567,11 @@
               hidden
             >
               <div class="context-section-heading">
-                <h3 id="context-plan-heading">Plan</h3>
+                <h3 id="context-plan-heading">
+                  <svg class="icon" aria-hidden="true">
+                    <use href="#plan-list" /></svg
+                  >Plan
+                </h3>
                 <span id="context-plan-count" aria-hidden="true"></span>
               </div>
               <progress
@@ -556,7 +586,11 @@
               hidden
             >
               <div class="context-section-heading">
-                <h3 id="context-files-heading">Changed files</h3>
+                <h3 id="context-files-heading">
+                  <svg class="icon" aria-hidden="true">
+                    <use href="#folder" /></svg
+                  >Changed files
+                </h3>
                 <span id="context-file-turn"></span>
               </div>
               <ul
@@ -656,7 +690,9 @@
                 aria-expanded="false"
                 hidden
               >
-                <svg class="icon" aria-hidden="true"><use href="#folder" /></svg>
+                <svg class="icon" aria-hidden="true">
+                  <use href="#folder" />
+                </svg>
                 Files
               </button>
               <button
@@ -668,7 +704,9 @@
                 aria-controls="dialog"
                 hidden
               >
-                <svg class="icon" aria-hidden="true"><use href="#sliders" /></svg>
+                <svg class="icon" aria-hidden="true">
+                  <use href="#sliders" />
+                </svg>
                 <span>Model &amp; effort</span>
               </button>
               <span id="composer-status" role="status"></span>
@@ -964,10 +1002,6 @@
     </dialog>
     <template id="appearance-options">
       <div class="appearance">
-        <p>
-          Preview colors in this window. Save to apply your preferences to every
-          browser on this host.
-        </p>
         <fieldset disabled>
           <legend><label for="web-theme">Theme</label></legend>
           <select id="web-theme" name="palette">
@@ -983,6 +1017,21 @@
             <option value="bright">Bright</option>
             <option value="classic">Classic</option>
           </select>
+          <div class="theme-preview" aria-hidden="true">
+            <div class="theme-preview-head">
+              <strong>Preview</strong
+              ><span class="pill" data-status="working">Working</span>
+            </div>
+            <div class="theme-preview-row theme-preview-user">
+              <span>You</span><span>Run the tests.</span>
+            </div>
+            <div class="theme-preview-row">
+              <span>Codex</span><span><code>parser.test</code> passed.</span>
+            </div>
+          </div>
+          <p class="appearance-hint">
+            Save applies your preferences to every browser on this host.
+          </p>
         </fieldset>
         <fieldset disabled>
           <legend>Color scheme</legend>

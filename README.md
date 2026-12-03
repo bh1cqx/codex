@@ -89,6 +89,10 @@ While a turn is active, the line above the composer shows **Working**, **Waiting
 
 In the desktop split view, drag the divider to resize the session list. Releasing it saves the width on the host. Double-click the divider to restore the automatic width. With the divider focused, use the left and right arrow keys to resize or Enter to reset. Press Escape to cancel a drag.
 
+On a wide desktop, **Working** and **Needs you** open a searchable list of the matching loaded sessions. The counts and results update as sessions change state. **Find a session** searches across sessions. To hide the activity counts, turn off **Session activity** under **Preferences → Header → Desktop**.
+
+When the conversation has room, the side panel shows the current turn’s reported plan and the files from the most recent loaded turn with edits. Select a filename to review its changes in that turn. The **Files** shortcut beside the draft inserts a workspace path at the cursor. In a writable main session, the adjacent model button opens the model and effort picker.
+
 On desktop, select **Pop out** in the conversation header to open that session in its own browser window. Messages, approvals, and diffs stay in sync with the shared daemon. The pop-out stays on that session when you switch conversations in the main window or reload it. Each window keeps its own unsent draft.
 
 Open **Preferences → Theme** to preview a theme. **GitHub** is the default for new installs. **Aurora** pairs violet, cyan, and rose accents with a cool ivory canvas in light mode and deep indigo in dark mode. **Codex TUI** gives the transcript a monospace face and marks replies with a thin teal line. **GitHub Dimmed** uses a softer dark background, **GitHub High Contrast** emphasizes text and borders, and **Catppuccin** pairs Latte with Mocha. **Bright** and **Classic** keep the original green palettes.

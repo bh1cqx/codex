@@ -764,6 +764,7 @@ export function installNavigator({
   openThread,
   threadTitle,
   pill,
+  sessionGroup,
   restorePrompt,
 }) {
   const dialog = byId("navigator");
@@ -772,7 +773,12 @@ export function installNavigator({
   const more = byId("navigator-more");
   const empty = byId("navigator-empty");
   const archive = byId("navigator-archive");
+  const scopeTitles = {
+    working: "Working sessions",
+    attention: "Sessions needing you",
+  };
   let archiveCursor = null;
+  let scope = "";
   let restoring = false;
   let mode,
     sourceThreadId,
@@ -930,6 +936,7 @@ export function installNavigator({
       thread,
     });
     const local = client.state.threads
+      .filter((thread) => !scope || sessionGroup(thread) === scope)
       .filter(
         (thread) =>
           !query ||
@@ -942,6 +949,13 @@ export function installNavigator({
           ].some((value) => value?.toLowerCase().includes(query)),
       )
       .map(entry);
+    if (scope) {
+      draw(
+        local,
+        local.length ? "" : "No matching sessions in the loaded list.",
+      );
+      return;
+    }
     draw(
       local,
       local.length ? "" : query ? "Searching sessions…" : "No sessions loaded.",
@@ -1006,7 +1020,7 @@ export function installNavigator({
     }
   }
 
-  function show(next) {
+  function show(next, filter = "") {
     if (
       (sessionWindow && next === "sessions") ||
       document.querySelector("dialog[open]") ||
@@ -1015,23 +1029,33 @@ export function installNavigator({
     )
       return;
     mode = next;
+    scope = filter;
     sourceThreadId = client.state.selectedId;
     matches = [];
     input.value = "";
     const sessions = mode === "sessions";
-    archive.hidden = !sessions;
+    archive.hidden = !sessions || Boolean(scope);
     archive.setAttribute("aria-pressed", "false");
-    byId("navigator-title").textContent = sessions
-      ? "Switch sessions"
-      : mode === "recall"
-        ? "Recall a prompt"
-        : "Find a prompt";
-    input.placeholder = sessions
-      ? "Search sessions and conversations"
-      : "Search this session’s prompts";
+    byId("navigator-title").textContent =
+      scopeTitles[scope] ??
+      (sessions
+        ? "Switch sessions"
+        : mode === "recall"
+          ? "Recall a prompt"
+          : "Find a prompt");
+    input.placeholder = scope
+      ? "Filter these sessions"
+      : sessions
+        ? "Search sessions and conversations"
+        : "Search this session’s prompts";
     dialog.showModal();
     update();
     input.focus();
+  }
+  if (/Mac|iPhone|iPad/.test(navigator.platform))
+    byId("switch-shortcut").textContent = "⌘ K";
+  for (const trigger of byId("session-activity").querySelectorAll("button")) {
+    trigger.onclick = () => show("sessions", trigger.dataset.scope);
   }
   byId("switch-session").onclick = () => show("sessions");
   byId("find-prompt").onclick = () => show("prompts");
@@ -1140,5 +1164,10 @@ export function installNavigator({
     event.preventDefault();
     rows[target].focus();
   });
-  return () => show("recall");
+  return {
+    recallPrompt: () => show("recall"),
+    refreshScopedSessions() {
+      if (scope && dialog.open) update();
+    },
+  };
 }

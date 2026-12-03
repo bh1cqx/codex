@@ -984,12 +984,13 @@ const syncPinReorder = installPinReorder($("session-list"), {
   step: (id, up) => runRowAction(id, up ? "pin-up" : "pin-down"),
 });
 installSessionSwipes($("session-list"), listActions);
-const recallPrompt = installNavigator({
+const { recallPrompt, refreshScopedSessions } = installNavigator({
   client,
   sessionWindow,
   openThread,
   threadTitle,
   pill,
+  sessionGroup: (thread) => statusGroup(status(thread)[0]),
   restorePrompt(id, text) {
     if (state?.selectedId !== id || $("message").disabled) return;
     const field = $("message");
@@ -1340,6 +1341,7 @@ function renderCatalog() {
     state.hasMoreThreads,
   ]);
   if (catalogThreads === threads && catalogOptions === options) return;
+  if (catalogThreads !== threads) refreshScopedSessions();
   catalogThreads = threads;
   catalogOptions = options;
   const counts = {
@@ -1394,6 +1396,8 @@ function renderCatalog() {
     node.setAttribute("aria-pressed", String(node.dataset.filter === filter));
     node.querySelector(".count").textContent = counts[node.dataset.filter];
   }
+  for (const node of $("session-activity").querySelectorAll("button"))
+    node.querySelector(".count").textContent = counts[node.dataset.scope];
   const list = $("session-list");
   const focusedRow = document.activeElement?.closest(".session-entry")?.id;
   reconcile(
@@ -3068,6 +3072,7 @@ function renderRecap(
 ) {
   const row = el("div", "turn-recap");
   row.dataset.turnId = turn.id;
+  row.dataset.outcome = turn.status;
   row.setAttribute("role", "group");
   row.setAttribute("aria-label", "Turn recap");
   row.append(
@@ -3192,7 +3197,9 @@ function renderSessionContext() {
     contextPlan = plan;
     $("context-plan").hidden = !plan?.length;
     if (plan?.length) {
-      const completed = plan.filter((step) => step.status === "completed").length;
+      const completed = plan.filter(
+        (step) => step.status === "completed",
+      ).length;
       const progress = $("context-plan-progress");
       progress.max = plan.length;
       progress.value = completed;
@@ -3810,7 +3817,9 @@ function beginMention(kind, replaceCommand = false) {
   const marker = pad + (kind === "file" ? "@" : "$");
   // Separate an inserted file token from existing text that would otherwise be completed over.
   const suffix =
-    kind === "file" && /^[^\s@,;()]/.test(messageBox.value.slice(end)) ? " " : "";
+    kind === "file" && /^[^\s@,;()]/.test(messageBox.value.slice(end))
+      ? " "
+      : "";
   replaceRange(marker + suffix, start, end, start + marker.length);
 }
 function chooseOption(completeOnly) {
@@ -3915,6 +3924,12 @@ const quotaFields = [
 ];
 const headerFields = [
   ...quotaFields,
+  {
+    key: "activity",
+    name: "Session activity",
+    node: $("session-activity"),
+    desktopOnly: true,
+  },
   { key: "connection", name: "Connection", node: $("connection") },
   { key: "status", name: "Session status", node: $("thread-status") },
   { key: "directory", name: "Working directory", node: $("thread-location") },
@@ -4954,8 +4969,9 @@ function composerState() {
   const modelTrigger = $("model-trigger");
   modelTrigger.hidden = !writable || sideSelected();
   const modelChoice =
-    [state.thread?.model, state.thread?.reasoningEffort].filter(Boolean).join(" · ") ||
-    "Model & effort";
+    [state.thread?.model, state.thread?.reasoningEffort]
+      .filter(Boolean)
+      .join(" · ") || "Model & effort";
   const modelLabel = modelTrigger.lastElementChild;
   if (modelLabel.textContent !== modelChoice) {
     modelLabel.textContent = modelChoice;
@@ -5150,12 +5166,14 @@ function openPreferences() {
   const fields = body.querySelectorAll("fieldset");
   const headerRows = body.querySelector(".header-options tbody");
   const headerControls = [];
-  for (const { key, name } of headerFields) {
+  for (const { key, name, desktopOnly } of headerFields) {
     const row = headerRows.insertRow();
     const title = el("th", "", name);
     title.scope = "row";
     row.append(title);
     for (const device of ["Desktop", "Mobile"]) {
+      const cell = row.insertCell();
+      if (desktopOnly && device === "Mobile") continue;
       const input = el("input");
       input.type = "checkbox";
       input.name = `${device.toLowerCase()}Header`;
@@ -5163,7 +5181,7 @@ function openPreferences() {
       input.setAttribute("aria-label", `${device}: ${name}`);
       const label = el("label");
       label.append(input);
-      row.insertCell().append(label);
+      cell.append(label);
       headerControls.push(input);
     }
   }
