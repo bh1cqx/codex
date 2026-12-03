@@ -88,7 +88,7 @@ const turn = {
         {
           path: "src/parser.js",
           kind: { type: "update" },
-          diff: '@@ -12 +12 @@\n-return parse(response.body);\n+return parse(response.body ?? "");\n',
+          diff: '@@ -12 +12 @@\n-return parse(input.body);\n+return parse(response.body ?? "");\n',
         },
       ],
     },
@@ -359,8 +359,12 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               [
                 "#diff-title",
                 "#diff-files button",
+                "#diff-changes .diff-stats .diff-plus",
+                "#diff-changes .diff-stats .diff-minus",
                 "#diff-changes .added",
                 "#diff-changes .removed",
+                "#diff-changes .added .diff-inline-change",
+                "#diff-changes .removed .diff-inline-change",
                 "#diff-changes .hunk",
               ],
               "diff",
@@ -376,15 +380,29 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
           );
           assert.equal(primary(sample("catalog idle").fg), 1, "Idle is green");
           assert.equal(
-            primary(sample("diff #diff-changes .added").fg),
+            primary(sample("diff #diff-changes .diff-stats .diff-plus").fg),
             1,
             "Additions are green",
           );
           assert.equal(
-            primary(sample("diff #diff-changes .removed").fg),
+            primary(sample("diff #diff-changes .diff-stats .diff-minus").fg),
             0,
             "Deletions are red",
           );
+          assert.deepEqual(
+            sample("diff #diff-changes .added").bg,
+            sample("catalog idle").bg,
+          );
+          assert.deepEqual(
+            sample("diff #diff-changes .removed").bg,
+            sample("catalog error").bg,
+          );
+          for (const kind of ["added", "removed"])
+            assert.notDeepEqual(
+              sample(`diff #diff-changes .${kind}`).bg,
+              sample(`diff #diff-changes .${kind} .diff-inline-change`).bg,
+              `${theme}/${scheme} marks changed text within a line`,
+            );
           assert.notDeepEqual(
             sample("transcript " + user + " .speaker").bg,
             sample("transcript " + agent + " .speaker").bg,
