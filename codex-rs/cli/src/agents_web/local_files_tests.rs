@@ -1,0 +1,349 @@
+use super::*;
+use reqwest::Client;
+use serde_json::Value;
+use std::fs;
+use tokio::net::TcpListener;
+
+const TOKEN: &str = "local-file-fixture-token";
+
+struct Fixture {
+    home: tempfile::TempDir,
+    origin: String,
+    client: Client,
+    state: Arc<WebState>,
+}
+impl Fixture {
+    async fn new() -> anyhow::Result<Self> {
+        let home = tempfile::tempdir()?;
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let state = Arc::new(WebState::new(
+            &home.path().join("offline.sock"),
+            addr.port(),
+            TOKEN,
+            home.path(),
+            home.path(),
+        )?);
+        tokio::spawn(axum::serve(listener, super::super::routes(Arc::clone(&state))).into_future());
+        Ok(Self {
+            home,
+            origin: format!("http://{addr}"),
+            client: Client::builder().no_proxy().build()?,
+            state,
+        })
+    }
+    fn post(&self, op: &str, path: &Path) -> reqwest::RequestBuilder {
+        self.client
+            .post(format!("{}/local-file/{op}", self.origin))
+            .bearer_auth(TOKEN)
+            .header(header::ORIGIN, &self.origin)
+            .json(&json!({"path":path}))
+    }
+    fn get(&self, url: &str) -> reqwest::RequestBuilder {
+        self.client
+            .get(format!("{}{url}", self.origin))
+            .header("Sec-Fetch-Site", "same-origin")
+    }
+    async fn preview(&self, path: &Path) -> anyhow::Result<Value> {
+        Ok(self
+            .post("preview", path)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+    async fn prepare(&self, path: &Path) -> anyhow::Result<String> {
+        let value = self
+            .post("download", path)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        Ok(value["url"].as_str().unwrap().to_owned())
+    }
+}
+
+#[test]
+fn only_the_current_users_home_shorthand_is_expanded() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    for (path, name) in [("~", ""), ("~/garden/notes.md", "garden/notes.md")] {
+        assert_eq!(
+            expand_home(PathBuf::from(path), || Some(home.path().to_owned())).unwrap(),
+            home.path().join(name)
+        );
+    }
+    assert!(expand_home(PathBuf::from("~"), || None).is_err());
+    assert_eq!(
+        expand_home(PathBuf::from("~other"), || panic!("not an owner-home path")).unwrap(),
+        Path::new("~other")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn previews_bounded_utf8_images_and_directories_without_loading_a_daemon()
+-> anyhow::Result<()> {
+    use image::ImageEncoder;
+    let fixture = Fixture::new().await?;
+    let notes = fixture.home.path().join("notes.md");
+    fs::write(&notes, "\u{feff}# Fixture\n<script>literal</script>\n")?;
+    let v = fixture.preview(&notes).await?;
+    assert_eq!(v["kind"], "text");
+    assert_eq!(v["text"], "# Fixture\n<script>literal</script>\n");
+    assert_eq!(v["truncated"], false);
+    let mut bytes = vec![b'a'; PREVIEW_BYTES - 1];
+    bytes.extend_from_slice("🌵tail".as_bytes());
+    fs::write(&notes, &bytes)?;
+    let v = fixture.preview(&notes).await?;
+    assert_eq!(v["truncated"], true);
+    assert_eq!(v["size"], bytes.len());
+    assert_eq!(v["text"].as_str().unwrap().len(), PREVIEW_BYTES - 1);
+    fs::write(&notes, [0, 1, 2])?;
+    let v = fixture.preview(&notes).await?;
+    assert_eq!(v["kind"], "binary");
+    assert!(v.get("text").is_none());
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png).write_image(
+        &[1, 2, 3],
+        1,
+        1,
+        image::ExtendedColorType::Rgb8,
+    )?;
+    fs::write(&notes, &png)?;
+    let v = fixture.preview(&notes).await?;
+    assert_eq!(v["kind"], "image");
+    assert_eq!(
+        v["dataUrl"],
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        )
+    );
+    fs::write(&notes, b"\x89PNG\r\n\x1a\nnot an image")?;
+    assert_eq!(fixture.preview(&notes).await?["kind"], "binary");
+    let dir = fixture.home.path().join("directory");
+    fs::create_dir(&dir)?;
+    fs::create_dir(dir.join("z"))?;
+    fs::write(dir.join("a"), [])?;
+    let v = fixture.preview(&dir).await?;
+    assert_eq!(v["kind"], "directory");
+    assert_eq!(v["size"], Value::Null);
+    assert_eq!(
+        v["entries"],
+        json!([{"name":"z","kind":"directory"},{"name":"a","kind":"file"}])
+    );
+    for n in 0..DIRECTORY_ENTRIES {
+        fs::write(dir.join(n.to_string()), [])?;
+    }
+    let v = fixture.preview(&dir).await?;
+    assert_eq!(v["truncated"], true);
+    assert_eq!(v["entries"].as_array().unwrap().len(), DIRECTORY_ENTRIES);
+    assert_eq!(
+        fixture
+            .post("preview", Path::new("relative"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        fixture
+            .post("preview", Path::new("~another/file"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        fixture
+            .post("preview", &dir.join("missing"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_requests_require_the_launch_token_and_download_grants_are_one_use()
+-> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let path = f.home.path().join("notes file-ñ.txt");
+    let original = vec![42u8; CHUNK_BYTES * 6 + 7];
+    fs::write(&path, &original)?;
+    let base = format!("{}/local-file/preview", f.origin);
+    let post = || f.client.post(&base).json(&json!({"path":path}));
+    let unauth = post().header(header::ORIGIN, &f.origin).send().await?;
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(unauth.headers()[header::WWW_AUTHENTICATE], "Bearer");
+    assert_eq!(
+        post().bearer_auth(TOKEN).send().await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post()
+            .bearer_auth(TOKEN)
+            .header(header::ORIGIN, "https://other.invalid")
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        f.post("preview", &path)
+            .header(header::AUTHORIZATION, "Bearer duplicate")
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        f.post("preview", &path)
+            .header("Sec-Fetch-Site", "cross-site")
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let url = f.prepare(&path).await?;
+    assert_eq!(url.strip_prefix("/local-file/download/").unwrap().len(), 43);
+    assert!(!url.contains(TOKEN));
+    let target = format!("{}{url}", f.origin);
+    assert_eq!(
+        f.client.get(&target).send().await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        f.get(&url)
+            .header(header::ORIGIN, "https://elsewhere.invalid")
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        f.client
+            .head(&target)
+            .header(header::ORIGIN, &f.origin)
+            .send()
+            .await?
+            .status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    let response = f.get(&url).send().await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(response.content_length(), Some(original.len() as u64));
+    assert!(
+        response.headers()[header::CONTENT_DISPOSITION]
+            .to_str()?
+            .contains("filename*=UTF-8''notes%20file-%C3%B1.txt")
+    );
+    assert_eq!(response.bytes().await?.as_ref(), original);
+    assert_eq!(f.get(&url).send().await?.status(), StatusCode::NOT_FOUND);
+    let expire = f.prepare(&path).await?;
+    f.state
+        .downloads
+        .pending
+        .lock()
+        .unwrap()
+        .get_mut(expire.rsplit('/').next().unwrap())
+        .unwrap()
+        .0 = Instant::now() - Duration::from_secs(1);
+    assert_eq!(f.get(&expire).send().await?.status(), StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tar_uses_selected_handles_and_omits_descendant_symlinks_and_special_files()
+-> anyhow::Result<()> {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new().await?;
+    let root = f.home.path().join("bundle");
+    let outside = f.home.path().join("elsewhere");
+    fs::create_dir_all(root.join("nested"))?;
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("outside.txt"), b"external")?;
+    fs::write(root.join("nested/inside.txt"), b"inside")?;
+    symlink(&outside, root.join("dir-link"))?;
+    symlink(outside.join("outside.txt"), root.join("file-link"))?;
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        root.join("pipe"),
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+    )?;
+    assert_eq!(
+        f.post("preview", &root.join("pipe")).send().await?.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let v = f.preview(&root.join("file-link")).await?;
+    assert_eq!(v["text"], "external");
+    let file_ticket = f.prepare(&root.join("nested/inside.txt")).await?;
+    fs::rename(root.join("nested/inside.txt"), root.join("original.txt"))?;
+    fs::write(root.join("nested/inside.txt"), b"new")?;
+    assert_eq!(
+        f.get(&file_ticket).send().await?.bytes().await?.as_ref(),
+        b"inside"
+    );
+    let ticket = f.prepare(&root).await?;
+    fs::rename(&root, f.home.path().join("renamed"))?;
+    symlink(&outside, &root)?;
+    let response = f.get(&ticket).send().await?;
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/x-tar"
+    );
+    assert!(
+        response.headers()[header::CONTENT_DISPOSITION]
+            .to_str()?
+            .contains("bundle.tar")
+    );
+    let bytes = response.bytes().await?;
+    let mut archive = tar::Archive::new(&bytes[..]);
+    let mut names = Vec::new();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let name = entry.path()?.into_owned();
+        if name == Path::new("bundle/original.txt") {
+            let mut text = String::new();
+            entry.read_to_string(&mut text)?;
+            assert_eq!(text, "inside");
+        }
+        names.push(name);
+    }
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "bundle",
+            "bundle/nested",
+            "bundle/nested/inside.txt",
+            "bundle/original.txt"
+        ]
+        .map(PathBuf::from)
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn pseudo_files_and_magic_paths_are_unavailable() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let alias = f.home.path().join("generated");
+    std::os::unix::fs::symlink("/proc", &alias)?;
+    for path in [
+        PathBuf::from("/proc"),
+        alias.join("self/status"),
+        PathBuf::from("/dev/null"),
+    ] {
+        assert_eq!(
+            f.post("preview", &path).send().await?.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    Ok(())
+}
