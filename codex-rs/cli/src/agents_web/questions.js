@@ -486,10 +486,12 @@ export function feedbackCard(
   return form;
 }
 
-export function recordedQuestion(row, unavailable) {
+export function recordedQuestion(row, renderInline, unavailable) {
   const list = element("dl", "transcript-questions");
   const group = element("div", "transcript-question");
-  group.append(element("dt", "question-prompt", row.prompt));
+  const prompt = element("dt", "question-prompt rich");
+  renderInline(prompt, row.prompt);
+  group.append(prompt);
   const values = row.answers?.filter((a) => a.trim()) ?? [];
   if (values.length) {
     for (const value of values)
@@ -519,9 +521,9 @@ export function recordedQuestion(row, unavailable) {
   return list;
 }
 
-export function questionDetails(rows) {
+export function questionDetails(rows, renderInline) {
   const list = element("div", "question-list");
-  list.append(...rows.map((row) => recordedQuestion(row)));
+  list.append(...rows.map((row) => recordedQuestion(row, renderInline)));
   return list;
 }
 

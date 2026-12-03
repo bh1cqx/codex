@@ -226,7 +226,7 @@ async function verify(browser, mobile) {
 }
 
 const longQuestion =
-  "When the report contains one incomplete sample, how should the reader handle the remaining entries so the reviewer can compare the original and revised totals?";
+  "When `sample.csv` contains one incomplete sample, how should the reader handle the remaining entries so the reviewer can compare the original and revised totals?";
 const longWord = "sample_identifier_".repeat(9);
 const options = [
   "Keep the complete entries and list the skipped sample separately.",
@@ -241,13 +241,19 @@ const questions = [
     options: [longWord, "Current period"],
   },
 ];
+const recordedAnswer = "Keep `original.csv`.\nPreserve the **original** labels.";
 const layoutItems = [
+  {
+    id: "introduction",
+    type: "agentMessage",
+    text: "I reviewed the entries in `sample.csv`.",
+  },
   { ...ask, id: "single", text: "", questions: [prompt] },
   { ...ask, text: "", questions },
-  answer("recorded", options[0], longQuestion),
+  answer("recorded", recordedAnswer, longQuestion),
 ];
 
-async function checkLayout(browser, width) {
+async function checkLayout(browser, width, palette = "codex") {
   const phone = width < 761,
     ctx = await browser.newContext({
       viewport: { width, height: 844 },
@@ -262,7 +268,7 @@ async function checkLayout(browser, width) {
       if (method === "web/preferences/get")
         result = {
           colorScheme: "dark",
-          palette: "codex",
+          palette,
           sessionListWidth: 420,
         };
       else if (method === "thread/resume")
@@ -291,13 +297,32 @@ async function checkLayout(browser, width) {
       await single.getByRole("listitem").allTextContents(),
       options,
     );
-    assert.equal(
-      await batch.first().locator(".question-answer").innerText(),
-      options[0],
-    );
+    const choice = batch.first().locator(".question-answer");
+    assert.equal(await choice.innerText(), recordedAnswer);
+    assert.equal(await choice.locator("code, strong").count(), 0);
     assert.deepEqual(
       await batch.nth(1).getByRole("listitem").allTextContents(),
       questions[1].options,
+    );
+    const typography = (node) => {
+      const { fontFamily, fontSize, lineHeight } = getComputedStyle(node);
+      return { fontFamily, fontSize, lineHeight };
+    };
+    const prose = p.locator('[data-item-id="introduction"] p');
+    const bodyType = await prose.evaluate(typography);
+    const question = batch.first().locator("dt");
+    assert.deepEqual(await question.evaluate(typography), bodyType);
+    assert.deepEqual(await choice.evaluate(typography), bodyType);
+    assert(
+      (await question.evaluate((el) =>
+        Number(getComputedStyle(el).fontWeight),
+      )) <= 500,
+    );
+    const code = question.locator("code");
+    assert.equal(await code.textContent(), "sample.csv");
+    assert.deepEqual(
+      await code.evaluate(typography),
+      await prose.locator("code").evaluate(typography),
     );
     for (const row of [single, batch.first(), batch.nth(1)]) {
       const g = await row.evaluate((el) => {
@@ -342,6 +367,8 @@ if (require.main === module)
       for (const mobile of [false, true]) await verify(browser, mobile);
       for (const width of [320, 390, 1000, 1440])
         await checkLayout(browser, width);
+      for (const width of [320, 1440])
+        await checkLayout(browser, width, "aurora");
     } finally {
       await browser.close();
     }
