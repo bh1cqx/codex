@@ -773,11 +773,64 @@ async function verifyRuntime(browser, width) {
   }
 }
 
+async function verifyDesktopSwitch(browser) {
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 844 },
+  });
+  try {
+    const page = await ctx.newPage();
+    await serveFixture(page);
+    await page.goto("http://127.0.0.1:3001/#token=example");
+    await page.locator(".session-row").first().waitFor();
+    const working = page.locator('#session-activity [data-scope="working"]'),
+      attention = page.locator('#session-activity [data-scope="attention"]'),
+      full = page.getByRole("button", { name: "Switch sessions", exact: true });
+    const dialog = page.locator("#navigator"),
+      matches = dialog.getByRole("option");
+    const enter = async (button, name) => {
+      await button.focus();
+      await page.keyboard.press("Enter");
+      await dialog.getByRole("heading", { name, exact: true }).waitFor();
+    };
+    await enter(working, "Working sessions");
+    await matches.filter({ hasText: "Session 0" }).waitFor();
+    assert.equal(await matches.count(), 1);
+    await page.keyboard.press("Escape");
+    await enter(attention, "Sessions needing you");
+    await matches.filter({ hasText: "Session 1" }).waitFor();
+    assert.equal(await matches.count(), 3);
+    await page.evaluate(() =>
+      window.peer.deliver({
+        method: "thread/status/changed",
+        params: { threadId: "thread-1", status: { type: "idle" } },
+      }),
+    );
+    await matches.filter({ hasText: "Session 1" }).waitFor({ state: "hidden" });
+    assert.equal(await matches.count(), 2);
+    await dialog.locator("#navigator-search").fill("Session 2");
+    await matches.filter({ hasText: "Session 2" }).waitFor();
+    await page.keyboard.press("Enter");
+    await page
+      .getByRole("heading", { name: "Session 2", exact: true })
+      .waitFor();
+    await enter(full, "Switch sessions");
+    await dialog.locator("#navigator-search").fill("Session 3");
+    await matches.filter({ hasText: "Session 3" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1099, height: 844 });
+    await working.waitFor({ state: "hidden" });
+    assert(await full.isVisible());
+  } finally {
+    await ctx.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
   });
   try {
+    await verifyDesktopSwitch(browser);
     await verify(browser, 1280, "light");
     await verify(browser, 360, "dark");
     for (const width of [1280, 390, 320]) await verifyRuntime(browser, width);

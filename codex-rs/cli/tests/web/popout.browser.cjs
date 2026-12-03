@@ -114,6 +114,7 @@ async function verify(b) {
       "back",
       "new-session",
       "switch-session",
+      "session-activity",
       "pop-out-session",
       "parent-session",
     ]);

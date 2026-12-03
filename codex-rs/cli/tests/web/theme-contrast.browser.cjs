@@ -1,7 +1,7 @@
 // Measure rendered text against its actual composited ancestor backgrounds using synthetic conversations.
 const { openDiffControl } = require("./diff-mobile-controls.cjs");
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const themes = [
   "github",
@@ -115,10 +115,11 @@ const turn = {
     },
   ],
 };
-function setup(theme) {
+function setup(theme, observer) {
   return fixture(
     threads.map((t) => t.id),
     ({ id, peer, method, params }) => {
+      observer.peer = peer;
       let r;
       if (method === "web/preferences/get")
         r = { colorScheme: "system", palette: theme, activityGroups: "auto" };
@@ -184,7 +185,7 @@ async function renderedContrast(
         const nodes = [...document.querySelectorAll(sel)].filter(
           (n) =>
             n.checkVisibility({ visibilityProperty: true }) &&
-            n.textContent.trim(),
+            (n.textContent.trim() || n.matches(".tool-glyph")),
         );
         if (!nodes.length)
           throw Error(`Missing visible sample for ${sel} at ${stage}`);
@@ -198,7 +199,7 @@ async function renderedContrast(
           const l1 = lum(fg),
             l2 = lum(bg);
           scores.push({
-            surface: `${stage} ${el.dataset.status ?? sel}`,
+            surface: `${stage} ${el.dataset.status ?? el.dataset.filter ?? el.closest("[data-filter]")?.dataset.filter ?? sel}`,
             fg: fg.slice(0, 3),
             bg: bg.slice(0, 3),
             ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05),
@@ -229,7 +230,8 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
         try {
           const page = await ctx.newPage();
           await page.clock.setFixedTime(new Date("2026-05-29T03:00:00Z"));
-          await setup(theme)(page);
+          const observer = {};
+          await setup(theme, observer)(page);
           await page.goto(origin + "/#token=test");
           const row = page.locator(`[data-thread-id="${selected.id}"]`);
           await row.waitFor();
@@ -238,6 +240,42 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             theme,
           );
           const all = [];
+          const headerFill = await page
+            .locator(".appbar")
+            .evaluate((el) => getComputedStyle(el).backgroundImage);
+          assert.equal(
+            headerFill.includes("linear-gradient"),
+            !["github-contrast", "classic", "bright"].includes(theme),
+          );
+          if (!mobile) {
+            all.push(
+              ...(await renderedContrast(
+                page,
+                [
+                  "#session-activity button",
+                  "#session-activity .count",
+                  "#switch-shortcut",
+                ],
+                "desktop header",
+              )),
+            );
+          }
+          all.push(
+            ...(await renderedContrast(page, ["#filters button"], "filter")),
+            ...(await renderedContrast(
+              page,
+              ["#filters .count"],
+              "filter count",
+            )),
+          );
+          const badgeColors = ["working", "attention", "idle"].map((kind) =>
+            all.find((m) => m.surface === `filter count ${kind}`).bg.join(","),
+          );
+          assert.equal(
+            new Set(badgeColors).size,
+            3,
+            `${theme}/${scheme} distinguishes working, attention and ready counts`,
+          );
           await page.locator("#grouping").selectOption("status");
           await page.locator("h2 button.group-toggle").first().waitFor();
           all.push(
@@ -260,6 +298,39 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             )),
           );
           await capture(page, { theme, scheme, width, stage: "catalog" });
+          await page
+            .getByRole("button", { name: "Preferences", exact: true })
+            .click();
+          const settings = page.getByRole("dialog", { name: "Preferences" });
+          const preview = settings.locator(".theme-preview");
+          await preview.waitFor();
+          assert.equal(await preview.getAttribute("aria-hidden"), "true");
+          assert.equal(
+            await preview
+              .locator("a[href],button,input,select,[tabindex]")
+              .count(),
+            0,
+          );
+          assert(
+            await preview.evaluate(
+              (el) => el.scrollWidth <= el.clientWidth + 1,
+            ),
+          );
+          all.push(
+            ...(await renderedContrast(
+              page,
+              [
+                ".theme-preview-head strong",
+                ".theme-preview .pill",
+                ".theme-preview-row > span",
+                ".theme-preview code",
+              ],
+              "theme preview",
+            )),
+          );
+          await settings
+            .getByRole("button", { name: "Cancel", exact: true })
+            .click();
           await row.click();
           const user = '#messages [data-item-type="userMessage"]',
             agent = '#messages [data-item-id="agent"]',
@@ -468,6 +539,19 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             "1 failed",
           );
           await failure.locator(":scope > summary").click();
+          const glyphs = await renderedContrast(
+            page,
+            [".tool-glyph"],
+            "tool icon",
+          );
+          assert(
+            glyphs.every((g) => g.ratio >= 3),
+            `${theme}/${scheme} tool icons need 3:1 contrast`,
+          );
+          assert(
+            new Set(glyphs.map((g) => g.fg.join(","))).size >= 3,
+            `${theme}/${scheme} distinguishes tool icons`,
+          );
           if (!["bright", "classic"].includes(theme)) {
             const background = (surface) =>
               all.find((m) => m.surface === surface).bg;
@@ -613,6 +697,95 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             assert(semantics.underline.includes("underline"));
           }
           await capture(page, { theme, scheme, width, stage: "diff" });
+          await page.locator("#diff-close").click();
+          const params = { threadId: selected.id, turnId: "live" };
+          const notify = (method, data, id) =>
+            observer.peer.send(JSON.stringify({ method, params: data, id }));
+          notify("turn/started", {
+            threadId: selected.id,
+            turn: { id: "live", status: "inProgress", items: [] },
+          });
+          if (!mobile) {
+            notify("turn/plan/updated", {
+              ...params,
+              plan: [
+                { step: "Inspect parser input", status: "completed" },
+                { step: "Check empty input", status: "inProgress" },
+              ],
+            });
+            await page.locator("#context-plan-steps li").first().waitFor();
+            all.push(
+              ...(await renderedContrast(
+                page,
+                [
+                  "#context-plan-heading",
+                  "#context-plan-count",
+                  "#context-plan-steps li",
+                  "#context-files-heading",
+                  "#context-file-turn",
+                  ".context-file-link bdi",
+                ],
+                "session context",
+              )),
+            );
+          }
+          notify("item/started", {
+            ...params,
+            item: {
+              id: "live-command",
+              type: "commandExecution",
+              status: "inProgress",
+              command: "inspect-parser",
+              aggregatedOutput: "Checking sample input.",
+            },
+          });
+          await page
+            .locator("#messages .tool[data-live] .command-output")
+            .waitFor();
+          all.push(
+            ...(await renderedContrast(
+              page,
+              ["#turn-state-label", "#messages .tool[data-live] .tool-title"],
+              "live",
+            )),
+          );
+          notify(
+            "item/tool/requestUserInput",
+            {
+              ...params,
+              itemId: "format",
+              questions: [
+                {
+                  id: "kind",
+                  header: "Format",
+                  question: "Which sample should be summarized?",
+                  options: [
+                    { label: "Latest", description: "Use the newest input." },
+                    {
+                      label: "Previous",
+                      description: "Use the earlier input.",
+                    },
+                  ],
+                },
+              ],
+            },
+            701,
+          );
+          const feedback = page.locator("#requests .feedback-request");
+          await feedback.getByRole("radio", { name: /Latest/ }).check();
+          all.push(
+            ...(await renderedContrast(
+              page,
+              [
+                "#turn-state-label",
+                ".feedback-request .question-prompt",
+                ".feedback-request .question-card-kind",
+                ".question-choice:has(:checked) span",
+                ".question-choice:has(:checked) small",
+              ],
+              "feedback",
+            )),
+          );
           assert(
             await page.evaluate(
               () => document.documentElement.scrollWidth <= innerWidth + 1,
@@ -634,6 +807,7 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             canvas,
             measurements: all,
             edges,
+            glyphs,
           });
         } finally {
           await ctx.close();
@@ -675,9 +849,14 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
 }
 if (require.main === module)
   (async () => {
-    const b = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-    });
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const b = await engine.launch(
+      engine === chromium
+        ? {
+            executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+          }
+        : {},
+    );
     try {
       await runVisual(b);
     } finally {
