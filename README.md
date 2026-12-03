@@ -93,6 +93,8 @@ Choose **Needs you → Decision inbox** to review requests across the loaded ses
 
 A dot beside a session title means the daemon has an unread result. Viewing the end of the latest result in a focused conversation marks it read for the browser and TUI. The dot also updates when you read the session in the TUI.
 
+Choose **Open at first unread** from a session’s menu to resume at the first unread turn. Inside a conversation, **Turn outline** jumps between loaded turns. Use **Search this conversation** to find your prompts and Codex replies and jump to a match. Paginated sessions support searching saved messages in earlier turns. Legacy sessions can search the turns you have loaded.
+
 While a turn is active, the line above the composer shows **Working**, **Waiting for approval**, or **Waiting for your input**. The session list, conversation header and footer share a bright **Working** badge. Its dot pulses slowly, or stays steady when your device requests reduced motion. The elapsed time starts when the turn starts. In a parent conversation, expand the child-agent count to see individual names and outcomes. In the main window, select a child’s name to open its session.
 
 In the desktop split view, drag the divider to resize the session list. Releasing it saves the width on the host. Double-click the divider to restore the automatic width. With the divider focused, use the left and right arrow keys to resize or Enter to reset. Press Escape to cancel a drag.

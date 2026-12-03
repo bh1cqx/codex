@@ -260,6 +260,7 @@ async function test(browser, mode) {
     const narrow = await history.boundingBox(),
       body = await page.locator(".conversation-body").boundingBox();
     assert(Math.abs(narrow.width - body.width) < 1);
+    if (mode === "fixed") await checkComposerEdges(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await panel.waitFor({ state: "hidden" });
     assert(

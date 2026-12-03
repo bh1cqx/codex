@@ -1835,6 +1835,11 @@ kbd {
 #conversation:has(#session-work-context:not([hidden])) {
   --work-context-width: clamp(212px, 22cqi, 270px);
 }
+@media (min-width: 761px) {
+  .composer-area {
+    margin-inline-end: var(--history-gutter, 0px);
+  }
+}
 @container conversation (min-width: 900px) {
   .composer-area {
     margin-inline-end: calc(
