@@ -1,8 +1,8 @@
 // Real keyboard/touch events and daemon refreshes on a catalog of synthetic sessions.
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
-function catalog() {
+function catalog(sidebar) {
   const defs = [
     ["Atlas notes", "idle", "atlas", "Core"],
     ["Atlas rollout", "active", "atlas", "Core"],
@@ -21,12 +21,37 @@ function catalog() {
     canAcceptDirectInput: true,
   }));
   const pinned = new Set([threads[0].id]);
+  let socket;
   return {
+    status(index, status) {
+      const row = threads[index];
+      row.status = status;
+      socket.send(
+        JSON.stringify({
+          method: "thread/status/changed",
+          params: { threadId: row.id, status },
+        }),
+      );
+    },
     threads,
     pinned,
     setup: fixture(
       threads.map((t) => t.id),
       ({ id, peer, method, params }) => {
+        socket = peer;
+        if (sidebar && method === "web/preferences/get") {
+          peer.send(
+            JSON.stringify({
+              id,
+              result: {
+                colorScheme: "dark",
+                palette: "codex",
+                sessionListWidth: sidebar,
+              },
+            }),
+          );
+          return true;
+        }
         if (method !== "thread/list") return false;
         const rows = params.sectionId
           ? threads.filter((row) => pinned.has(row.id))
@@ -198,13 +223,117 @@ async function verify(browser, touch) {
     await ctx.close();
   }
 }
+async function verifyFilters(browser, width, sidebar = 0) {
+  const touch = width < 761,
+    ctx = await browser.newContext({
+      viewport: { width, height: 820 },
+      hasTouch: touch,
+      isMobile: touch,
+    });
+  try {
+    const p = await ctx.newPage(),
+      host = catalog(sidebar);
+    await host.setup(p);
+    await p.goto(`${origin}/#token=test`);
+    const row = p.locator(".session-row").first();
+    await row.waitFor();
+    if (sidebar) {
+      await row.click();
+      await p.locator("#history").waitFor();
+      await p.waitForFunction(
+        (w) =>
+          Math.abs(
+            document.getElementById("catalog").getBoundingClientRect().width -
+              w,
+          ) <= 1,
+        sidebar,
+      );
+    }
+    const group = p.getByRole("group", { name: "Filter sessions by status" }),
+      buttons = group.getByRole("button");
+    async function counts(values) {
+      await p.waitForFunction(
+        (values) =>
+          [...document.querySelectorAll("#filters .count")]
+            .map((s) => s.textContent)
+            .join(",") === values.join(","),
+        values,
+      );
+    }
+    await counts([5, 1, 0, 3, 1]);
+    for (const button of await buttons.all()) {
+      assert(
+        await button.locator(".count").isVisible(),
+        `${width}px viewport / ${sidebar}px sidebar hides a filter count`,
+      );
+      const g = await button.evaluate((n) => {
+        const css = getComputedStyle(n),
+          btn = n.getBoundingClientRect();
+        const content = new Range();
+        content.selectNodeContents(n);
+        const rects = [...content.getClientRects()].filter(
+          (r) => r.height && r.width,
+        );
+        const edges = [
+          "paddingLeft",
+          "borderLeftWidth",
+          "paddingRight",
+          "borderRightWidth",
+        ].reduce((sum, k) => sum + parseFloat(css[k]), 0);
+        const extra =
+          btn.width -
+          (Math.max(...rects.map((r) => r.right)) -
+            Math.min(...rects.map((r) => r.left))) -
+          edges;
+        const catalog = document
+            .getElementById("catalog")
+            .getBoundingClientRect(),
+          filters = document.getElementById("filters");
+        return {
+          extra,
+          height: btn.height,
+          contained:
+            btn.left >= catalog.left - 1 && btn.right <= catalog.right + 1,
+          overflow: filters.scrollWidth - filters.clientWidth,
+        };
+      });
+      assert(
+        Math.abs(g.extra) <= 1 && g.contained && g.overflow <= 1,
+        `Filter ${await button.innerText()} does not fit its contents: ${JSON.stringify(g)}`,
+      );
+      if (touch) assert(g.height >= 44);
+    }
+    const needs = group.locator('[data-filter="attention"]');
+    if (touch) await needs.tap();
+    else await needs.click();
+    await p.locator("#list-empty").waitFor();
+    assert.equal(await needs.getAttribute("aria-pressed"), "true");
+    host.status(1, { type: "active", activeFlags: ["waitingOnApproval"] });
+    await counts([5, 0, 1, 3, 1]);
+    await p
+      .locator(`.session-row[data-thread-id="${host.threads[1].id}"]`)
+      .waitFor();
+    assert(await group.locator('[data-filter="working"] .count').isVisible());
+    host.status(1, { type: "idle" });
+    await counts([5, 0, 0, 4, 1]);
+    await p.locator("#list-empty").waitFor();
+    assert(await needs.locator(".count").isVisible());
+  } finally {
+    await ctx.close();
+  }
+}
 if (require.main === module)
   (async () => {
-    const b = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-    });
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const b = await engine.launch(
+      engine === chromium
+        ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH }
+        : {},
+    );
     try {
       for (const touch of [false, true]) await verify(b, touch);
+      for (const w of [320, 390, 1280]) await verifyFilters(b, w);
+      for (const w of [240, 330, 440]) await verifyFilters(b, 1280, w);
     } finally {
       await b.close();
     }
@@ -212,3 +341,5 @@ if (require.main === module)
     console.error(e);
     process.exitCode = 1;
   });
+
+module.exports = { catalog };
