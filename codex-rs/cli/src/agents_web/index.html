@@ -114,8 +114,9 @@
     <header class="appbar">
       <div class="brand">
         <span class="brand-mark"
-          ><svg class="icon"><use href="#terminal" /></svg></span
-        >Codex
+          ><svg class="icon" aria-hidden="true"><use href="#terminal" /></svg
+        ></span>
+        <bdi id="brand-title">Codex</bdi>
       </div>
       <span class="product">Command Center</span>
       <button
@@ -413,7 +414,14 @@
             <span id="side-main-status"></span>
           </div>
           <div class="conversation-title-row">
-            <h2 id="conversation-title" tabindex="-1">Conversation</h2>
+            <div class="title-stack">
+              <bdi
+                id="session-installation-name"
+                class="installation-caption"
+                hidden
+              ></bdi>
+              <h2 id="conversation-title" tabindex="-1">Conversation</h2>
+            </div>
             <button
               id="rename-title"
               class="icon-button"
@@ -732,7 +740,14 @@
     </dialog>
     <dialog id="diff-panel" aria-labelledby="diff-title">
       <header class="diff-panel-header">
-        <h2 id="diff-title">Session diff</h2>
+        <div class="title-stack">
+          <bdi
+            id="diff-installation-name"
+            class="installation-caption"
+            hidden
+          ></bdi>
+          <h2 id="diff-title">Session diff</h2>
+        </div>
         <span id="diff-desktop-count" class="diff-file-count"></span>
         <button
           id="diff-files-toggle"
@@ -995,6 +1010,23 @@
           <summary>Header</summary>
           <fieldset disabled>
             <legend class="sr-only">Header</legend>
+            <label class="installation-setting" for="installation-name"
+              >Installation name</label
+            >
+            <input
+              id="installation-name"
+              name="installationName"
+              type="text"
+              dir="auto"
+              placeholder="Codex"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="installation-name-hint"
+            />
+            <p id="installation-name-hint" class="appearance-hint">
+              Shown in the header and browser tab on every device. Leave blank
+              to use Codex.
+            </p>
             <table class="header-options">
               <thead>
                 <tr>
