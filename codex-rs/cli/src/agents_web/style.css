@@ -27,7 +27,7 @@
     var(--working) 75%,
     light-dark(#0765e2, #69a5ff)
   );
-  --working-badge-ink: light-dark(#fff, #101624);
+  --status-badge-ink: light-dark(#fff, #101624);
   --saved: var(--muted);
   --saved-bg: var(--subtle);
   --focus: var(--accent);
@@ -1045,6 +1045,61 @@ kbd {
     inset 3px 0 var(--accent),
     inset 0 0 0 1px var(--accent);
 }
+.session-row[data-attention="input"] {
+  --request-ink: var(--input);
+  --request-fill: var(--input-bg);
+}
+.session-row[data-attention="approval"] {
+  --request-ink: var(--attention);
+  --request-fill: var(--attention-bg);
+}
+#session-list .session-entry .session-row[data-attention] {
+  position: relative;
+  --request-fg-muted: color-mix(in srgb, var(--muted) 60%, var(--ink));
+  background-color: color-mix(
+    in srgb,
+    var(--request-ink) 6%,
+    var(--request-fill)
+  );
+}
+#session-list
+  .session-row[data-attention]
+  :is(.row-project, .row-time, .snippet-line) {
+  color: var(--request-fg-muted);
+}
+#session-list .session-row[data-attention]::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  inset-inline-start: 0;
+  inset-block: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--request-ink);
+}
+#session-list .session-row[data-attention] .pill {
+  color: var(--status-badge-ink);
+  background: var(--request-ink);
+  font-weight: 650;
+}
+@media (hover: hover) {
+  #session-list .session-entry .session-row[data-attention]:hover {
+    background-color: color-mix(
+      in srgb,
+      var(--request-ink) 11%,
+      var(--request-fill)
+    );
+  }
+}
+@media (forced-colors: active) {
+  #session-list .session-row[data-attention]::before,
+  #session-list .session-row[data-attention] .pill {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
 #select-sessions[aria-pressed="true"] {
   color: var(--accent);
   background: var(--selected);
@@ -1176,7 +1231,7 @@ kbd {
 }
 .pill[data-status="working"],
 #turn-status[data-status="working"] #turn-state-label {
-  color: var(--working-badge-ink);
+  color: var(--status-badge-ink);
   background: var(--working-badge);
   font-weight: 650;
 }
