@@ -1,6 +1,6 @@
 // Run with Playwright. The native messages and session IDs are local fixtures.
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const first = "11111111-1111-7111-8111-111111111111",
   second = "22222222-2222-7222-8222-222222222222";
@@ -48,11 +48,213 @@ async function visits(browser) {
     await ctx.close();
   }
 }
+const user = (id, text) => ({
+  id,
+  type: "userMessage",
+  content: [{ type: "text", text }],
+});
+const agent = (id, text) => ({
+  id,
+  type: "agentMessage",
+  text,
+  phase: "final_answer",
+});
+async function conversation(
+  browser,
+  width,
+  legacy = false,
+  threadStart = false,
+) {
+  const ctx = await browser.newContext({ viewport: { width, height: 820 } });
+  try {
+    const turns = Array.from({ length: 18 }, (_, n) => ({
+      id: `turn-${n}`,
+      status: "completed",
+      items: [
+        user(`u${n}`, `Prompt ${n}`),
+        agent(
+          `a${n}`,
+          `Discussion ${n}. ` + "Recorded conversation text. ".repeat(50),
+        ),
+      ],
+    }));
+    turns[1].items[1].text = "An old assistant Needle answer.";
+    turns[3].items[0] = user("u3", "A user Needle prompt.");
+    const thread = {
+      id: first,
+      name: "Archive project",
+      updatedAt: 1,
+      status: { type: "idle" },
+      historyMode: legacy ? "legacy" : "paginated",
+      source: "cli",
+      cwd: "/project",
+    };
+    const receipt = {
+      firstUnread: threadStart
+        ? { type: "threadStart" }
+        : { type: "turn", turnId: "turn-2" },
+      revision: "2",
+    };
+    const calls = [];
+    await fixture([first], ({ peer, id, method, params }) => {
+      const send = (result) => peer.send(JSON.stringify({ id, result }));
+      calls.push({ method, params });
+      if (method === "thread/list")
+        send({
+          data: params.sourceKinds.length || params.sectionId ? [] : [thread],
+          readStates: { [first]: receipt },
+        });
+      else if (method === "thread/read") send({ thread, readState: receipt });
+      else if (method === "thread/resume")
+        send({
+          thread,
+          readState: receipt,
+          initialTurnsPage: { data: [turns.at(-1)], nextCursor: "before-17" },
+        });
+      else if (method === "thread/turns/list") {
+        const sorted =
+          params.sortDirection === "asc" ? [...turns] : turns.toReversed();
+        let offset = 0;
+        if (params.cursor?.startsWith("before-"))
+          offset = turns.length - Number(params.cursor.slice(7));
+        if (params.cursor?.startsWith("at-"))
+          offset = turns.length - 1 - Number(params.cursor.slice(3));
+        const data = sorted.slice(offset, offset + params.limit);
+        send({
+          data:
+            params.itemsView === "notLoaded"
+              ? data.map((t) => ({ ...t, items: [] }))
+              : data,
+          nextCursor:
+            offset + data.length < sorted.length
+              ? `before-${turns.length - (offset + data.length)}`
+              : null,
+        });
+      } else if (method === "thread/items/list")
+        send({
+          data: turns
+            .find((t) => t.id === params.turnId)
+            .items.toReversed()
+            .map((item) => ({ turnId: params.turnId, item })),
+        });
+      else if (method === "thread/searchOccurrences") {
+        const hit = (i, idx) => {
+          const t = turns[i],
+            item = t.items[idx],
+            snippet = item.text || item.content[0].text;
+          const at = snippet.indexOf("Needle");
+          return {
+            turnId: t.id,
+            itemId: item.id,
+            snippet,
+            snippetMatchRange: { start: at, end: at + 6 },
+            turnCursor: `at-${i}`,
+          };
+        };
+        const v = params.searchTerm.toLowerCase() === "needle";
+        send({
+          data: v ? [params.cursor ? hit(3, 0) : hit(1, 1)] : [],
+          nextCursor: v && !params.cursor ? "next" : null,
+        });
+      } else if (method === "thread/items/read")
+        send({
+          data: turns
+            .find((t) => t.id === params.turnId)
+            .items.filter((i) => params.itemIds.includes(i.id))
+            .map((item) => ({ turnId: params.turnId, item })),
+        });
+      else if (method === "thread/readState/update")
+        send({ readState: { revision: "3", firstUnread: null } });
+      else return false;
+      return true;
+    })(ctx);
+    const p = await ctx.newPage();
+    p.setDefaultTimeout(5000);
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(String(e)));
+    await p.goto(`${origin}/#token=test`);
+    const row = p.locator(`.session-row[data-thread-id="${first}"]`);
+    await row.click({ button: "right" });
+    await p.getByRole("menuitem", { name: "Open at first unread" }).click();
+    await p
+      .locator(
+        `[data-turn-start="${threadStart ? "turn-0" : "turn-2"}"][data-catchup-target]`,
+      )
+      .waitFor({ state: "attached" });
+    assert.equal(
+      await p.locator(".history-first-unread").textContent(),
+      "First unread",
+    );
+    await p.locator("#find-prompt").click();
+    await p.locator("#navigator-search").fill("Needle");
+    if (legacy) {
+      await p.getByText("Searching loaded turns.", { exact: false }).waitFor();
+      while (
+        !(await p
+          .locator("#navigator-list [role=option]")
+          .filter({ hasText: "old assistant" })
+          .count()) &&
+        (await p.locator("#navigator-more").isVisible())
+      )
+        await p.locator("#navigator-more").click();
+    } else {
+      await p.locator("#navigator-list mark").first().waitFor();
+      assert.equal(
+        await p.locator("#navigator-list mark").first().textContent(),
+        "Needle",
+      );
+      await p.locator("#navigator-more").click();
+      await p.locator("#navigator-list").getByText("A user").waitFor();
+      await p.locator("#navigator-author select").selectOption("agentMessage");
+    }
+    await p
+      .locator("#navigator-list [role=option]")
+      .filter({ hasText: "old assistant" })
+      .first()
+      .click();
+    await p
+      .locator(
+        '[data-turn-id="turn-1"][data-item-id="a1"][data-catchup-target]',
+      )
+      .waitFor();
+    assert.equal(await p.locator("#navigator").isVisible(), false);
+    assert.equal(await p.locator('[data-item-id="a17"]').count(), 1);
+    if (!legacy)
+      assert(
+        calls.some(
+          (q) =>
+            q.method === "thread/turns/list" &&
+            q.params.cursor === "at-1" &&
+            q.params.limit === 1,
+        ),
+      );
+    else assert(!calls.some((q) => q.method === "thread/searchOccurrences"));
+    await p.locator("#open-turn-outline").click();
+    await p.locator("#navigator-search").fill("Prompt 17");
+    await p.locator("#navigator-list [role=option]").first().click();
+    assert.equal(
+      await p
+        .locator('[data-turn-start="turn-17"][data-catchup-target]')
+        .count(),
+      1,
+    );
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
-    const b = await chromium.launch();
+    const b = await (
+      process.argv.includes("--webkit") ? webkit : chromium
+    ).launch();
     try {
       await visits(b);
+      await conversation(b, 1280);
+      await conversation(b, 360);
+      await conversation(b, 360, true);
+      await conversation(b, 1280, false, true);
     } finally {
       await b.close();
     }

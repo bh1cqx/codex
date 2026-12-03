@@ -614,6 +614,7 @@ export function createAgentClient({
     accountRateLimits: [],
     loadingThread: Boolean(singleThreadId),
     hasOlderTurns: false,
+    historyTurn: null,
     activeTurnId: null,
     requests: [],
     observedQuestions: [],
@@ -1779,6 +1780,7 @@ export function createAgentClient({
     visitedHistoryCursors.clear();
     Object.assign(state, {
       threadLoadError: null,
+      historyTurn: null,
       thread: null,
       turns: [],
       hasOlderTurns: false,
@@ -2521,6 +2523,8 @@ export function createAgentClient({
             .map(safeTurn),
           ...state.turns,
         ];
+        if (state.turns.some((turn) => turn.id === state.historyTurn?.id))
+          state.historyTurn = null;
         visitedHistoryCursors.add(cursor);
         olderCursor = page.nextCursor;
         state.hasOlderTurns = Boolean(olderCursor);
@@ -2531,6 +2535,192 @@ export function createAgentClient({
       });
     olderRequest = job;
     return job;
+  }
+
+  function historyAccess(threadId) {
+    const peer = socket,
+      generation = selection,
+      account = catalogAccount;
+    const verify = () => {
+      if (
+        !threadId ||
+        !peer ||
+        peer !== socket ||
+        generation !== selection ||
+        account !== catalogAccount ||
+        state.connection !== "connected" ||
+        state.loadingThread ||
+        state.selectedId !== threadId ||
+        state.thread?.id !== threadId
+      )
+        throw new Error("The open session changed. Search again.");
+    };
+    verify();
+    return verify;
+  }
+
+  function supportsIndexedHistory() {
+    return (
+      state.thread?.historyMode === "paginated" &&
+      activeSideStorage !== "temporary"
+    );
+  }
+
+  async function searchMessages(threadId, searchTerm, cursor, role = "all") {
+    if (!["all", "agentMessage", "userMessage"].includes(role))
+      throw new Error("Unknown message author filter.");
+    const current = historyAccess(threadId);
+    if (!supportsIndexedHistory())
+      throw new Error("This session supports search in loaded turns.");
+    const page = await request("thread/searchOccurrences", {
+      threadId,
+      searchTerm,
+      cursor,
+      limit: 25,
+    });
+    current();
+    if (cursor && page.nextCursor === cursor)
+      throw new Error("Codex returned a repeated search cursor.");
+    if (role === "all" || !page.data.length) return page;
+    const types = new Map();
+    for (const hit of page.data) {
+      if (!types.has(hit.turnId)) types.set(hit.turnId, new Map());
+      const group = types.get(hit.turnId);
+      if (group.has(hit.itemId)) continue;
+      const loaded = state.turns
+        .find((turn) => turn.id === hit.turnId)
+        ?.items?.find((item) => item.id === hit.itemId);
+      group.set(hit.itemId, loaded?.type ?? null);
+    }
+    for (const [turnId, group] of types) {
+      const itemIds = [...group].filter(([, type]) => !type).map(([id]) => id);
+      if (!itemIds.length) continue;
+      current();
+      const reply = await request("thread/items/read", {
+        threadId,
+        turnId,
+        itemIds,
+      });
+      current();
+      for (const { item, turnId: owner } of reply.data)
+        if (owner === turnId && group.has(item.id))
+          group.set(item.id, item.type);
+    }
+    return {
+      ...page,
+      data: page.data.filter(
+        (hit) => types.get(hit.turnId).get(hit.itemId) === role,
+      ),
+    };
+  }
+
+  async function locateStart(threadId, isCurrent) {
+    const current = historyAccess(threadId);
+    if (!state.hasOlderTurns || activeSideStorage === "temporary")
+      return state.turns[0]?.id;
+    const page = await request("thread/turns/list", {
+      threadId,
+      sortDirection: "asc",
+      itemsView: "full",
+      limit: 1,
+    });
+    current();
+    if (!isCurrent() || !page.data[0]) return null;
+    const first = page.data[0];
+    if (!state.turns.some((turn) => turn.id === first.id)) {
+      state.historyTurn = safeTurn(first);
+      changed();
+    }
+    return first.id;
+  }
+
+  async function locateTurn(
+    threadId,
+    turnId,
+    turnCursor,
+    isCurrent = () => true,
+  ) {
+    const verify = historyAccess(threadId);
+    const current = () => {
+      verify();
+      return isCurrent();
+    };
+    if (!turnId || !current()) return false;
+    if (state.turns.some((turn) => turn.id === turnId)) {
+      state.historyTurn = null;
+      changed();
+      return true;
+    }
+    if (state.historyTurn?.id === turnId) return true;
+    if (activeSideStorage === "temporary") return false;
+    if (!turnCursor) {
+      // Receipts identify a turn but carry no page cursor. Check cheap turn headers first.
+      let cursor = olderCursor;
+      const seen = new Set();
+      while (cursor && current()) {
+        if (seen.has(cursor))
+          throw new Error("Codex returned a repeated turn cursor.");
+        seen.add(cursor);
+        const page = await request("thread/turns/list", {
+          threadId,
+          cursor,
+          limit: 32,
+          itemsView: "notLoaded",
+          sortDirection: "desc",
+        });
+        if (!current()) return false;
+        if (page.data.some((turn) => turn.id === turnId)) {
+          const before = page.data.findIndex((turn) => turn.id === turnId);
+          let targetCursor = cursor;
+          if (before) {
+            const prefix = await request("thread/turns/list", {
+              threadId,
+              cursor,
+              limit: before,
+              itemsView: "notLoaded",
+              sortDirection: "desc",
+            });
+            if (
+              !current() ||
+              !prefix.nextCursor ||
+              prefix.data.at(-1)?.id !== page.data[before - 1].id
+            )
+              return false;
+            targetCursor = prefix.nextCursor;
+          }
+          const full = await request("thread/turns/list", {
+            threadId,
+            cursor: targetCursor,
+            limit: 1,
+            itemsView: "full",
+            sortDirection: "desc",
+          });
+          if (!current()) return false;
+          const found = full.data.find((turn) => turn.id === turnId);
+          if (!found) return false;
+          state.historyTurn = state.turns.some((turn) => turn.id === turnId)
+            ? null
+            : safeTurn(found);
+          changed();
+          return true;
+        }
+        cursor = page.nextCursor;
+      }
+      return false;
+    }
+    const page = await request("thread/turns/list", {
+      threadId,
+      cursor: turnCursor,
+      limit: 1,
+      itemsView: "full",
+      sortDirection: "desc",
+    });
+    if (!current() || page.data[0]?.id !== turnId) return false;
+    state.historyTurn = state.turns.some((turn) => turn.id === turnId)
+      ? null
+      : safeTurn(page.data[0]);
+    changed();
+    return true;
   }
 
   function safeQuestionItem(item, turnId) {
@@ -2562,6 +2752,7 @@ export function createAgentClient({
       return;
     }
     if (method === "account/updated") {
+      state.historyTurn = null;
       catalogAccount++;
       catalogPeer = null;
       storedPages.clear();
@@ -2953,6 +3144,7 @@ export function createAgentClient({
     creating = Promise.resolve();
     listing = null;
     subscription = null;
+    state.historyTurn = null;
     state.connection = "disconnected";
     state.requests = [];
     state.observedQuestions = [];
@@ -3287,6 +3479,16 @@ export function createAgentClient({
     listSideChats,
     archiveSideConversation,
     loadOlderTurns,
+    locateStart,
+    supportsIndexedHistory,
+    searchMessages,
+    locateTurn,
+    clearHistoryTurn() {
+      if (state.historyTurn) {
+        state.historyTurn = null;
+        changed();
+      }
+    },
     createSession,
     async forkSession() {
       if (singleThreadId) throw new Error(fixedWindow);

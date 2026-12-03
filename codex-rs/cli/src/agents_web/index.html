@@ -356,8 +356,8 @@
               id="find-prompt"
               class="icon-button"
               type="button"
-              aria-label="Find a prompt in this session"
-              title="Find a prompt"
+              aria-label="Search this conversation"
+              title="Search this conversation"
               aria-haspopup="dialog"
             >
               <svg class="icon"><use href="#search" /></svg></button
@@ -592,6 +592,24 @@
             aria-label="Conversation history"
           >
             <div class="reading-width">
+              <div id="catchup-tools" hidden>
+                <button
+                  type="button"
+                  id="open-turn-outline"
+                  class="secondary"
+                  aria-haspopup="dialog"
+                >
+                  Turn outline
+                </button>
+                <button
+                  type="button"
+                  id="first-unread"
+                  class="secondary"
+                  hidden
+                >
+                  First unread
+                </button>
+              </div>
               <button type="button" id="older" class="more-button" hidden>
                 Load earlier turns
               </button>
@@ -601,6 +619,10 @@
             </div>
           </div>
           <aside id="session-work-context" aria-label="Session context" hidden>
+            <details id="context-outline" hidden>
+              <summary>Turn outline</summary>
+              <nav id="context-outline-list" aria-label="Turn outline"></nav>
+            </details>
             <section
               id="context-plan"
               aria-labelledby="context-plan-heading"
@@ -926,6 +948,14 @@
         aria-controls="navigator-list"
         aria-labelledby="navigator-title"
       />
+      <label id="navigator-author" hidden
+        >Author
+        <select>
+          <option value="all">Everyone</option>
+          <option value="userMessage">You</option>
+          <option value="agentMessage">Codex</option>
+        </select></label
+      >
       <div
         id="navigator-list"
         role="listbox"
