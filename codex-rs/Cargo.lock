@@ -2681,6 +2681,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "similar",
  "sqlx",
  "supports-color 3.0.2",
  "sys-locale",
