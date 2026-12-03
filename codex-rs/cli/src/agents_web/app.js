@@ -17,6 +17,7 @@ import {
   asyncQuestionNarrative,
   feedbackCard,
   isAsyncQuestionOnly,
+  installDecisionInbox,
   isQuestionOutput,
   observedRows,
   questionDetails,
@@ -1434,6 +1435,7 @@ const { recallPrompt, refreshScopedSessions } = installNavigator({
   },
 });
 window.addEventListener("popstate", () => {
+  decisionInbox.close(false);
   $("dialog").close();
   const params = new URLSearchParams(location.search);
   const id = params.get("thread");
@@ -1782,6 +1784,7 @@ function renderCatalog() {
     state.hasMoreThreads,
   ]);
   if (catalogThreads === threads && catalogOptions === options) return;
+  $("open-decision-inbox").hidden = filter !== "attention";
   refreshScopedSessions();
   catalogThreads = threads;
   catalogOptions = options;
@@ -2605,7 +2608,17 @@ function approvalPermissions(profile) {
   return list;
 }
 
-function renderApproval(request) {
+function approvalTitle(request) {
+  const p = request.params;
+  if (request.method === "item/permissions/requestApproval")
+    return "Review requested permissions";
+  if (request.method === "item/fileChange/requestApproval")
+    return "Review file changes";
+  if (p.kind === "humanCommand") return "Human approval required";
+  if (p.kind === "writeStdin") return "Review terminal input";
+  return p.networkApprovalContext ? "Review network access" : "Review command";
+}
+function renderApproval(request, allowed = () => true) {
   const { method, params: p } = request;
   const permissions = method === "item/permissions/requestApproval";
   const files = method === "item/fileChange/requestApproval";
@@ -2614,17 +2627,7 @@ function renderApproval(request) {
   const form = el("form", "request question-card approval-request");
   form.onsubmit = (event) => event.preventDefault();
   const header = el("header", "question-card-header");
-  const title = permissions
-    ? "Review requested permissions"
-    : files
-      ? "Review file changes"
-      : human
-        ? "Human approval required"
-        : p.kind === "writeStdin"
-          ? "Review terminal input"
-          : network
-            ? "Review network access"
-            : "Review command";
+  const title = approvalTitle(request);
   form.setAttribute("aria-label", title);
   header.append(
     el("span", "question-card-kind", "Permission request"),
@@ -2669,9 +2672,9 @@ function renderApproval(request) {
   const add = (label, result, primary = false) =>
     actions.append(
       button(label, primary ? "primary" : "secondary", (event) =>
-        busy(event.currentTarget, () =>
-          client.answer(request.id, result, request),
-        ),
+        busy(event.currentTarget, () => {
+          if (allowed()) return client.answer(request.id, result, request);
+        }),
       ),
     );
   if (permissions) {
@@ -2746,7 +2749,13 @@ function questionAvailability(threadId, turnId) {
     return "Answer after the current turn.";
   return "";
 }
-function renderAsyncQuestions(container, rows, threadId, turnId) {
+function renderAsyncQuestions(
+  container,
+  rows,
+  threadId,
+  turnId,
+  allowed = () => true,
+) {
   reconcile(
     container,
     rows.map((row, index) => {
@@ -2778,11 +2787,13 @@ function renderAsyncQuestions(container, rows, threadId, turnId) {
           return feedbackCard(
             [question],
             ([answer]) =>
+              allowed() &&
               client.answerAsyncQuestion(threadId, turnId, id, answer),
             {
               index: index + 1,
               count: rows.length,
-              availability: () => questionAvailability(threadId, turnId),
+              availability: () =>
+                !allowed() || questionAvailability(threadId, turnId),
             },
           );
         },
@@ -2790,9 +2801,9 @@ function renderAsyncQuestions(container, rows, threadId, turnId) {
     }),
   );
 }
-function renderRequest(request) {
+function renderRequest(request, allowed = () => true) {
   if (request.method !== "item/tool/requestUserInput")
-    return renderApproval(request);
+    return renderApproval(request, allowed);
   const questions = (request.params.questions ?? []).map((q) => ({
     prompt: q.question || q.header,
     header: q.header,
@@ -2805,6 +2816,7 @@ function renderRequest(request) {
   return feedbackCard(
     questions,
     (answers) =>
+      allowed() &&
       client.answer(
         request.id,
         {
@@ -2817,9 +2829,29 @@ function renderRequest(request) {
         },
         request,
       ),
-    { availability: () => questionAvailability(request.params.threadId) },
+    {
+      availability: () =>
+        !allowed() || questionAvailability(request.params.threadId),
+    },
   );
 }
+const decisionInbox = installDecisionInbox({
+  getState: () => state,
+  catalogStatus,
+  threadTitle,
+  approvalTitle,
+  renderRequest,
+  renderAsyncQuestions,
+  openOwner: (id) => client.openThread(id),
+  loadEarlier: () => client.loadOlderTurns(),
+  restoreOwner: (id, side) => {
+    if (state?.mainId !== id || state?.selectedId !== (side || id))
+      void client.openThread(id, side).catch(reportRouteError);
+  },
+});
+$("open-decision-inbox").onclick = () => {
+  if (!sessionWindow) decisionInbox.open();
+};
 const scroller = $("history");
 let followingLatest = true;
 let touchingHistory = false;
@@ -5967,6 +5999,7 @@ function showWindowStatus(message) {
 
 function render() {
   if (!state) return;
+  decisionInbox.sync();
   if (previousMain !== state.mainId) {
     previousMain = state.mainId;
     closeSideChooser();

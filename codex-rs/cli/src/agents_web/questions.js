@@ -524,3 +524,466 @@ export function questionDetails(rows) {
   list.append(...rows.map((row) => recordedQuestion(row)));
   return list;
 }
+
+// The inbox attaches only the session the reader chooses. Decisions stay bound to their original owner.
+export function installDecisionInbox({
+  getState,
+  catalogStatus,
+  threadTitle,
+  approvalTitle,
+  renderRequest,
+  renderAsyncQuestions,
+  openOwner,
+  restoreOwner,
+  loadEarlier,
+}) {
+  const $ = (name) =>
+    document.getElementById(
+      name === "dialog" ? "decision-inbox" : "inbox-" + name,
+    );
+  const panel = $("dialog"),
+    list = $("list"),
+    body = $("decisions");
+  let selected,
+    original,
+    opener,
+    generation = 0,
+    loading = false,
+    failure = "";
+  let listVersion,
+    cardVersion,
+    cardEpoch = 0,
+    chosen,
+    chosenRequest,
+    rows = [],
+    choices = [],
+    visited = new Set();
+  let projectionInputs, projected, fetchCheckpoint, cardEvidence;
+  const titleFor = (row) => threadTitle(row);
+  const isDecision = (kind) => kind === "input" || kind === "approval";
+  const setText = (el, text) => {
+    if (el.textContent !== text) el.textContent = text;
+  };
+  function selectRow(row) {
+    if (!row || !panel.open) return;
+    const s = getState();
+    selected = {
+      id: row.id,
+      title: titleFor(row),
+      cwd: row.cwd ?? "",
+      kind: catalogStatus(row)[0],
+    };
+    const id = selected.id;
+    const mine = ++generation;
+    chosen = chosenRequest = cardVersion = null;
+    cardEpoch++;
+    loading = false;
+    failure = "";
+    choices = [];
+    visited.clear();
+    fetchCheckpoint = null;
+    panel.dataset.pane = "detail";
+    if (
+      s.selectedId !== id ||
+      s.mainId !== id ||
+      (!s.thread && !s.loadingThread)
+    ) {
+      openOwner(id).catch((error) => {
+        if (panel.open && generation === mine) {
+          failure = error.message;
+          sync();
+        }
+      });
+    }
+    sync();
+    $("owner").focus({ preventScroll: true });
+  }
+  function projection(s) {
+    const inputs = [
+      s.thread.id,
+      s.thread.historyMode,
+      s.turns,
+      s.requests,
+      s.submittedQuestions,
+      s.unconfirmedQuestions,
+      s.activeTurnId,
+    ];
+    if (projectionInputs && inputs.every((v, i) => v === projectionInputs[i]))
+      return projected;
+    projectionInputs = inputs;
+    const items = [];
+    for (const request of s.requests) {
+      if (
+        request.params.threadId !== s.thread.id ||
+        (request.params.turnId &&
+          s.activeTurnId &&
+          request.params.turnId !== s.activeTurnId)
+      )
+        continue;
+      const question = request.method === "item/tool/requestUserInput";
+      if (question && !request.params.questions?.length) continue;
+      items.push({
+        key: JSON.stringify(["request", request.id]),
+        request,
+        title: question
+          ? request.params.questions[0].question ||
+            request.params.questions[0].header ||
+            "Feedback"
+          : approvalTitle(request),
+        kind: question ? "input" : "approval",
+        turnId: request.params.turnId,
+      });
+    }
+    const scan = catalogQuestionScan(s.thread.historyMode === "legacy");
+    for (let i = s.turns.length - 1; i >= 0 && !scan.complete; i--) {
+      const turn = s.turns[i];
+      for (let j = turn.items.length - 1; j >= 0 && !scan.complete; j--)
+        scan.observe(turn.items[j], turn.id);
+    }
+    const { sources } = questionProjection(s.turns);
+    for (const turn of [...s.turns].reverse()) {
+      if (s.activeTurnId && turn.id !== s.activeTurnId) continue;
+      for (const item of turn.items) {
+        const pending = scan.sources.get(item.id);
+        if (!pending || pending.turnId !== turn.id) continue;
+        for (const row of sources.get(item) ?? []) {
+          const key = row.questionItemId;
+          if (
+            !key ||
+            !pending.questions.some((q) => q.id === key) ||
+            s.submittedQuestions.has(key) ||
+            s.unconfirmedQuestions.has(key)
+          )
+            continue;
+          items.push({
+            key: JSON.stringify(["async", key]),
+            title: row.prompt,
+            kind: "input",
+            turnId: turn.id,
+            row,
+          });
+        }
+      }
+    }
+    return (projected = { items, complete: scan.complete || !s.hasOlderTurns });
+  }
+  function updateList(s) {
+    const candidates = s.threads
+      .map((row) => ({ row, kind: catalogStatus(row)[0] }))
+      .filter(({ kind }) => isDecision(kind) || kind === "error");
+    rows = candidates;
+    const decisions = candidates.filter(({ kind }) => isDecision(kind));
+    const errors = candidates.filter(({ kind }) => kind === "error");
+    const version = JSON.stringify([
+      selected?.id,
+      candidates.map(({ row, kind }) => [row.id, kind, titleFor(row), row.cwd]),
+    ]);
+    setText(
+      $("count"),
+      `${decisions.length} ${decisions.length === 1 ? "session awaiting a decision" : "sessions awaiting decisions"}`,
+    );
+    if (version === listVersion) return;
+    listVersion = version;
+    const focusId = list.contains(document.activeElement)
+      ? document.activeElement.dataset.inboxThread
+      : null;
+    const fragment = document.createDocumentFragment();
+    for (const [name, group] of [
+      ["Decisions", decisions],
+      ["Errors", errors],
+    ]) {
+      const heading = element("h3", "inbox-group", name);
+      heading.append(
+        element("span", "inbox-group-count", String(group.length)),
+      );
+      fragment.append(heading);
+      if (!group.length) {
+        fragment.append(
+          element(
+            "p",
+            "inbox-empty",
+            name === "Errors"
+              ? "No errors."
+              : "No sessions awaiting a decision.",
+          ),
+        );
+        continue;
+      }
+      for (const { row, kind } of group) {
+        const button = element("button", "inbox-entry");
+        button.type = "button";
+        button.dataset.inboxThread = row.id;
+        button.dataset.status = kind;
+        if (selected?.id === row.id)
+          button.setAttribute("aria-current", "true");
+        button.append(
+          element("strong", "inbox-session", titleFor(row)),
+          element(
+            "span",
+            "inbox-kind",
+            kind === "approval"
+              ? "Approval"
+              : kind === "input"
+                ? "Needs input"
+                : "Error",
+          ),
+        );
+        if (row.cwd) {
+          const cwd = element("bdi", "inbox-cwd", row.cwd);
+          cwd.title = row.cwd;
+          button.append(cwd);
+        }
+        fragment.append(button);
+      }
+    }
+    list.replaceChildren(fragment);
+    if (focusId)
+      list
+        .querySelector(`[data-inbox-thread="${CSS.escape(focusId)}"]`)
+        ?.focus({ preventScroll: true });
+  }
+  function checkEarlier() {
+    if (loading || !selected) return;
+    const mine = generation;
+    fetchCheckpoint = selected.id;
+    loading = true;
+    failure = "";
+    sync();
+    Promise.resolve()
+      .then(() => {
+        if (
+          panel.open &&
+          generation === mine &&
+          getState().thread?.id === selected.id
+        )
+          return loadEarlier();
+      })
+      .catch((error) => {
+        if (mine === generation) failure = error.message;
+      })
+      .finally(() => {
+        if (mine === generation) {
+          loading = false;
+          sync();
+        }
+      });
+  }
+  function nextChoice() {
+    const others = choices.filter((c) => !visited.has(c.request || c.key));
+    if (others.length) return { choice: others[0] };
+    const index = rows.findIndex(({ row }) => row.id === selected?.id);
+    for (let n = 1; n <= rows.length; n++) {
+      const candidate = rows[(index + n) % rows.length];
+      if (isDecision(candidate.kind) && candidate.row.id !== selected?.id)
+        return candidate;
+    }
+  }
+  function sync() {
+    if (!panel.open) return;
+    const s = getState();
+    if (!s) return;
+    updateList(s);
+    $("back").hidden = !selected || panel.dataset.pane !== "detail";
+    $("earlier").hidden = true;
+    $("next").hidden = true;
+    const id = selected?.id;
+    if (!id) {
+      setText($("owner"), "Select a session");
+      setText($("status"), "Choose a session to review its current request.");
+      return;
+    }
+    const owner = s.threads.find((t) => t.id === id);
+    setText($("owner"), owner ? titleFor(owner) : selected.title);
+    setText($("location"), owner?.cwd ?? selected.cwd);
+    const attached =
+      s.connection === "connected" &&
+      !s.loadingThread &&
+      s.thread?.id === id &&
+      s.selectedId === id &&
+      s.mainId === id;
+    const available =
+      attached &&
+      s.thread.canAcceptDirectInput !== false &&
+      !s.sessionUnavailable;
+    const data = available ? projection(s) : { items: [], complete: true };
+    choices = data.items;
+    if (!chosen && choices.length) {
+      chosen = choices[0].key;
+      chosenRequest = choices[0].request;
+    }
+    const current = available
+      ? choices.find(
+          (c) =>
+            c.key === chosen && (!c.request || c.request === chosenRequest),
+        )
+      : null;
+    let status = "";
+    if (s.connection !== "connected")
+      status = "Reconnect to review this session.";
+    else if (s.selectedId !== id || s.mainId !== id)
+      status = "The selected session changed.";
+    else if (s.loadingThread) status = "Opening session…";
+    else if (!attached)
+      status =
+        s.threadLoadError ||
+        s.sessionUnavailable ||
+        failure ||
+        "This session is unavailable.";
+    else if (!available) status = "This session is read-only.";
+    else if (!current && chosen) status = "This decision is no longer pending.";
+    else if (!current && owner && catalogStatus(owner)[0] === "error")
+      status =
+        s.turns.findLast((turn) => turn.error)?.error?.message ||
+        "This session reported an error.";
+    else if (!current && owner && isDecision(catalogStatus(owner)[0]))
+      status = "Waiting for a confirmed request from this session.";
+    else if (!current) status = "No pending decision in this session.";
+    if (failure && attached) status = failure;
+    setText($("status"), status);
+    if (current) visited.add(current.request || current.key);
+    const version =
+      current?.request ??
+      (current &&
+        JSON.stringify([current.key, current.title, current.row.options]));
+    const evidence =
+      current?.request?.method === "item/fileChange/requestApproval"
+        ? s.turns
+            .find((turn) => turn.id === current.turnId)
+            ?.items.find((item) => item.id === current.request.params.itemId)
+        : null;
+    if (cardVersion !== version || cardEvidence !== evidence) {
+      cardEvidence = evidence;
+      cardVersion = version;
+      const epoch = ++cardEpoch;
+      body.replaceChildren();
+      if (current) {
+        const allowed = () => {
+          const latest = getState();
+          if (
+            !panel.open ||
+            epoch !== cardEpoch ||
+            latest.selectedId !== id ||
+            latest.mainId !== id ||
+            latest.thread?.id !== id ||
+            latest.thread.canAcceptDirectInput === false ||
+            latest.loadingThread ||
+            latest.connection !== "connected"
+          )
+            return false;
+          return projection(latest).items.some(
+            (c) =>
+              c.key === current.key &&
+              (!c.request || c.request === current.request),
+          );
+        };
+        if (current.request)
+          body.append(renderRequest(current.request, allowed));
+        else {
+          const host = element("div");
+          body.append(host);
+          renderAsyncQuestions(
+            host,
+            [current.row],
+            id,
+            current.turnId,
+            allowed,
+          );
+        }
+      }
+    }
+    $("earlier").hidden =
+      !available ||
+      data.complete ||
+      Boolean(current) ||
+      !(owner && isDecision(catalogStatus(owner)[0]));
+    $("earlier").disabled = loading;
+    $("next").hidden = !nextChoice();
+    if (
+      !current &&
+      !chosen &&
+      !loading &&
+      !failure &&
+      available &&
+      !data.complete &&
+      owner?.hasPendingAsyncQuestion &&
+      fetchCheckpoint !== id
+    )
+      checkEarlier();
+  }
+  function open() {
+    if (panel.open) return;
+    const s = getState();
+    if (!s) return;
+    original = {
+      id: s.mainId,
+      side: s.selectedId !== s.mainId ? s.selectedId : null,
+    };
+    opener = document.activeElement;
+    selected = null;
+    chosen = chosenRequest = cardVersion = listVersion = null;
+    choices = [];
+    body.replaceChildren();
+    setText($("location"), "");
+    panel.dataset.pane = "list";
+    panel.showModal();
+    sync();
+    (list.querySelector("button") ?? $("close")).focus({ preventScroll: true });
+  }
+  function close(restore = true) {
+    if (!panel.open) return;
+    const from = original;
+    const current = getState();
+    const wasSelected = selected?.id;
+    generation++;
+    cardEpoch++;
+    selected =
+      chosen =
+      chosenRequest =
+      original =
+      projectionInputs =
+      projected =
+        null;
+    choices = [];
+    body.replaceChildren();
+    list.replaceChildren();
+    panel.close();
+    if (restore && wasSelected && current.selectedId === wasSelected && from)
+      restoreOwner(from.id, from.side);
+    const target = opener;
+    if (restore && target?.isConnected)
+      requestAnimationFrame(() => {
+        if (!panel.open && target.isConnected && target.getClientRects().length)
+          target.focus({ preventScroll: true });
+      });
+    opener = null;
+  }
+  list.onclick = (e) => {
+    const id = e.target.closest("[data-inbox-thread]")?.dataset.inboxThread;
+    if (id) selectRow(getState().threads.find((row) => row.id === id));
+  };
+  $("earlier").onclick = checkEarlier;
+  $("next").onclick = () => {
+    const n = nextChoice();
+    if (n?.choice) {
+      chosen = n.choice.key;
+      chosenRequest = n.choice.request;
+      sync();
+      $("owner").focus({ preventScroll: true });
+    } else if (n?.row) selectRow(n.row);
+  };
+  $("back").onclick = () => {
+    panel.dataset.pane = "list";
+    sync();
+    (
+      list.querySelector('[aria-current="true"]') ??
+      list.querySelector("button") ??
+      $("close")
+    ).focus({ preventScroll: true });
+  };
+  $("close").onclick = () => close();
+  panel.oncancel = (e) => {
+    e.preventDefault();
+    close();
+  };
+  return { open, close, sync };
+}
