@@ -1044,6 +1044,22 @@
       </header>
       <div class="diff-toolbar" role="group" aria-label="Diff display">
         <div id="diff-options" role="group" aria-label="Diff options">
+          <label class="diff-source-label" for="diff-source"
+            >Source
+            <select id="diff-source" aria-label="Diff source">
+              <option value="">Session changes</option>
+            </select>
+          </label>
+          <label class="diff-compare-label" for="diff-compare" hidden
+            >Comparison
+            <select id="diff-compare" aria-label="Git comparison">
+              <option value="branch">Branch changes</option>
+              <option value="working">Uncommitted changes</option>
+            </select>
+          </label>
+          <button id="diff-git-refresh" type="button" class="secondary" hidden>
+            Refresh Git diff
+          </button>
           <label class="diff-layout-label" for="diff-layout"
             ><span>Diff layout</span>
             <select id="diff-layout" disabled>
@@ -1085,6 +1101,10 @@
             </svg>
           </button>
         </div>
+      </div>
+      <div id="diff-git-source-info" hidden>
+        <p id="diff-git-info" dir="auto"></p>
+        <p id="diff-git-warnings" role="status" hidden></p>
       </div>
       <p id="diff-display-error" role="alert" hidden></p>
       <div id="diff-ask-bar">
