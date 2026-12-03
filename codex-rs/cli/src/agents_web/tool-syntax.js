@@ -2,7 +2,7 @@
 const MAX_SOURCE = 32 * 1024;
 const MAX_TOKENS = 1000;
 const shellWords = new Set(
-  "if then else elif fi for while until do done in case esac function return break continue export local readonly set unset source exec test true false".split(
+  "if then else elif fi for while until do done in case esac function select".split(
     " ",
   ),
 );
@@ -11,13 +11,25 @@ const pythonWords = new Set(
     " ",
   ),
 );
+const beforeCommand = new Set([
+  "if",
+  "then",
+  "elif",
+  "else",
+  "do",
+  "while",
+  "until",
+  "!",
+  "{",
+]);
+const separators = new Set(["\n", ";", "&", "&&", "|", "||", "("]);
 
 const jsonTokens =
   /"(?:\\[\s\S]|[^"\\])*(?:"|$)|-?\b(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:false|true|null)\b|[{}\[\],:]/g;
 const pythonTokens =
   /#[^\r\n]*|"""(?:\\[\s\S]|(?!""")[^\\])*(?:"""|$)|'''(?:\\[\s\S]|(?!''')[^\\])*(?:'''|$)|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'(?:\\[^\r\n]|[^'\\\r\n])*'?|\b(?:0[xX][\da-fA-F_]+|0[bB][01_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?[\d_]+)?)|[A-Za-z_]\w*|[-+*\/%=<>!&|^~:@]+/g;
 const shellTokens =
-  /\\[\s\S]|'[^']*'?|"(?:\\[\s\S]|[^"\\])*"?|`(?:\\[\s\S]|[^`\\])*`?|\$\{[^}\r\n]*\}?|\$(?:[A-Za-z_]\w*|\d+|[@*#$?!-])|(?<![^\s;&|()<>])#[^\r\n]*|\b\d+\b|[A-Za-z_][\w-]*|<<-|<<<|<<|>>|&&|\|\||[|&;<>()=]/g;
+  /\\[\s\S]|'[^']*'?|"(?:\\[\s\S]|[^"\\])*"?|`(?:\\[\s\S]|[^`\\])*`?|\$\{[^}\r\n]*\}?|\$(?:[A-Za-z_]\w*|\d+|[@*#$?!-])|(?<![^\s;&|()<>])#[^\r\n]*|[A-Za-z0-9_./-]+|<<-|<<<|<<|>>|&&|\|\||[|&;<>()={}!\n]/g;
 const simpleHeredoc =
   /^[ \t]*(?:\/[\w./-]+\/)?(python(?:[23](?:\.\d+)?)?|bash|sh|dash|zsh|cat)(?:[ \t]+-[-\w]*)*[ \t]*(<<-?)[ \t]*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))[ \t]*(?:#[^\r\n]*)?\r?(?:\n|$)/;
 
@@ -27,23 +39,42 @@ function* tokens(text, language, offset = 0) {
     python: pythonTokens,
     shell: shellTokens,
   }[language];
+  let commandPosition = true;
   for (const match of text.matchAll(pattern)) {
     const word = match[0];
     const start = match.index;
     const end = start + word.length;
     let kind;
+    const command = language === "shell" && commandPosition;
+    if (language === "shell") {
+      commandPosition =
+        separators.has(word) || (command && beforeCommand.has(word));
+      // An escaped newline continues the same shell command.
+      if (word === "\\\n") commandPosition = command;
+      if (word === "\n") continue;
+    }
     if (word[0] === "\\") continue;
     if (word[0] === "#") kind = "comment";
     else if (/^["'`]/.test(word)) {
       kind =
         language === "json" && /^\s*:/.test(text.slice(end)) ? "key" : "string";
+    } else if (language === "shell" && /^[\w./-]+$/.test(word)) {
+      if (command && shellWords.has(word)) kind = "keyword";
+      else if (
+        command &&
+        /^([A-Za-z_]|(?:\.{0,2}\/))/.test(word) &&
+        (!start || /[\s;&|({]/.test(text[start - 1])) &&
+        (end === text.length ||
+          /[\s;&|()<>]/.test(text[end]) ||
+          text.startsWith("\\\n", end))
+      )
+        kind = "command";
+      else if (/^\d+$/.test(word)) kind = "number";
+      else continue;
     } else if (/^-?\d/.test(word)) kind = "number";
     else if (word[0] === "$") kind = "variable";
     else if (/^[A-Za-z_]/.test(word)) {
-      const known =
-        language === "json" ||
-        (language === "python" ? pythonWords : shellWords).has(word);
-      if (!known) continue;
+      if (language === "python" && !pythonWords.has(word)) continue;
       kind = "keyword";
     } else kind = "operator";
     yield { start: offset + start, end: offset + end, kind };
@@ -87,7 +118,9 @@ function unwrapShell(source) {
       }
     }
   }
-  return quote ? null : { script, offsets };
+  return quote
+    ? null
+    : { script, offsets, commandEnd: command[0].search(/[ \t]/) };
 }
 
 function* shellScript(text) {
@@ -144,6 +177,7 @@ function* sourceTokens(source, language) {
     yield* shellScript(source);
     return;
   }
+  yield { start: 0, end: wrapped.commandEnd, kind: "command" };
   for (const token of shellScript(wrapped.script)) {
     yield {
       start: wrapped.offsets[token.start],
