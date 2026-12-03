@@ -214,8 +214,15 @@ function status(thread) {
       return ["unknown", "Unknown"];
   }
 }
-function pill(thread, previous) {
-  const [key, label] = status(thread);
+function catalogStatus(thread) {
+  const runtime = status(thread);
+  return runtime[0] !== "approval" &&
+    thread?.canAcceptDirectInput !== false &&
+    thread?.hasPendingAsyncQuestion
+    ? ["input", "Needs input"]
+    : runtime;
+}
+function pill(thread, previous, [key, label] = status(thread)) {
   const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
   if (
     !wake &&
@@ -1415,8 +1422,8 @@ const { recallPrompt, refreshScopedSessions } = installNavigator({
   sessionWindow,
   openThread,
   threadTitle,
-  pill,
-  sessionGroup: (thread) => statusGroup(status(thread)[0]),
+  pill: (thread) => pill(thread, null, catalogStatus(thread)),
+  sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
   restorePrompt(id, text) {
     if (state?.selectedId !== id || $("message").disabled) return;
     const field = $("message");
@@ -1568,7 +1575,7 @@ function reconcile(container, entries) {
     if (!remaining.has(key)) record.node.remove();
   renderedLists.set(container, remaining);
 }
-function sessionRow(thread, elapsed) {
+function sessionRow(thread, elapsed, displayStatus) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
@@ -1577,6 +1584,8 @@ function sessionRow(thread, elapsed) {
     if (sessionSelection.activate(event, thread.id)) openThread(thread.id);
   });
   row.dataset.threadId = thread.id;
+  const [kind] = displayStatus;
+  if (kind === "input" || kind === "approval") row.dataset.attention = kind;
   row.setAttribute("aria-haspopup", "menu");
   row.setAttribute("aria-controls", "row-menu");
   row.setAttribute("aria-expanded", "false");
@@ -1621,7 +1630,7 @@ function sessionRow(thread, elapsed) {
     identity,
     snippet,
     timeElement(thread.updatedAt, "row-time", elapsed),
-    pill(thread),
+    pill(thread, null, displayStatus),
   );
   const pin = button("", "row-pin", () => runRowAction(thread.id, "pin"));
   const action = thread.isPinned ? "Unpin" : "Pin";
@@ -1662,7 +1671,7 @@ const collapsedSearchGroups = new Set();
 let previousCatalogQuery = "";
 function catalogEntries(visible, grouping, collapsed) {
   const groups = new Map();
-  for (const { thread, row } of visible) {
+  for (const { thread, row, group } of visible) {
     let label, key;
     if (thread.isPinned) {
       key = "pinned";
@@ -1671,7 +1680,7 @@ function catalogEntries(visible, grouping, collapsed) {
       key = "recent";
       label = "Recent";
     } else if (grouping === "status") {
-      key = statusGroup(status(thread)[0]);
+      key = group;
       label = groupNames[key];
     } else if (grouping === "model") {
       label = thread.model || "Unknown model";
@@ -1785,7 +1794,8 @@ function renderCatalog() {
   };
   const visible = [];
   for (const thread of threads) {
-    const [key, label] = status(thread);
+    const displayStatus = catalogStatus(thread);
+    const [key, label] = displayStatus;
     const group = statusGroup(key);
     if (group in counts) counts[group]++;
     if (filter !== "all" && group !== filter) continue;
@@ -1803,6 +1813,7 @@ function renderCatalog() {
     const elapsed = shortTime(thread.updatedAt);
     visible.push({
       thread,
+      group,
       row: {
         key: thread.id,
         version: JSON.stringify([
@@ -1820,7 +1831,7 @@ function renderCatalog() {
           upcomingWake(thread),
           thread.id === state.mainId,
         ]),
-        build: () => sessionRow(thread, elapsed),
+        build: () => sessionRow(thread, elapsed, displayStatus),
       },
     });
   }

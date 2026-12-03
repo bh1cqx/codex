@@ -85,6 +85,8 @@ If a temporary side is busy, a queued follow-up runs there after its active turn
 
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout.
 
+Sessions waiting for you have a tinted row and a solid status badge. **Needs input** marks an unanswered question, including one Codex asked while continuing its work. **Approval** marks a decision about a command, file change, or permission. The **Needs you** filter brings these sessions together.
+
 A dot beside a session title means the daemon has an unread result. Viewing the end of the latest result in a focused conversation marks it read for the browser and TUI. The dot also updates when you read the session in the TUI.
 
 While a turn is active, the line above the composer shows **Working**, **Waiting for approval**, or **Waiting for your input**. The session list, conversation header and footer share a bright **Working** badge. Its dot pulses slowly, or stays steady when your device requests reduced motion. The elapsed time starts when the turn starts. In a parent conversation, expand the child-agent count to see individual names and outcomes. In the main window, select a child’s name to open its session.
