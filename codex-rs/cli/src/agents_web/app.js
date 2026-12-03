@@ -162,13 +162,30 @@ function threadTitle(thread, fallback = "Untitled session") {
   );
 }
 function status(thread) {
-  switch (thread?.status?.type) {
-    case "active": {
-      const flags = thread.status.activeFlags || [];
-      if (flags.includes("waitingOnApproval")) return ["approval", "Approval"];
-      if (flags.includes("waitingOnUserInput")) return ["input", "Needs input"];
-      return ["working", "Working"];
-    }
+  const selected = thread?.id && state?.thread?.id === thread.id;
+  const reported = selected ? state.thread.status : thread?.status;
+  const active = selected && state.activeTurnId;
+  const requests =
+    selected && state.requests.length
+      ? state.requests.filter(
+          ({ params }) =>
+            params.threadId === thread.id &&
+            (!active || !params.turnId || params.turnId === active),
+        )
+      : [];
+  const flags = reported?.activeFlags ?? [];
+  if (
+    flags.includes("waitingOnApproval") ||
+    requests.some((r) => r.method.endsWith("/requestApproval"))
+  )
+    return ["approval", "Approval"];
+  if (
+    flags.includes("waitingOnUserInput") ||
+    requests.some((r) => r.method === "item/tool/requestUserInput")
+  )
+    return ["input", "Needs input"];
+  if (active || reported?.type === "active") return ["working", "Working"];
+  switch (reported?.type) {
     case "idle":
       return ["idle", "Idle"];
     case "notLoaded":
@@ -179,11 +196,17 @@ function status(thread) {
       return ["unknown", "Unknown"];
   }
 }
-function pill(thread) {
+function pill(thread, previous) {
   const [key, label] = status(thread);
+  const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
+  if (
+    !wake &&
+    previous?.dataset.status === key &&
+    !previous.classList.contains("scheduled")
+  )
+    return previous;
   const node = el("span", "pill", label);
   node.dataset.status = key;
-  const wake = upcomingWake(thread);
   if (wake) {
     node.classList.add("scheduled");
     const when = new Date(wake.atMs);
@@ -1525,16 +1548,19 @@ function renderCatalog() {
     previousCatalogQuery = query;
   }
   const grouping = $("grouping").value;
+  const selectedStatus = state.thread ? status(state.thread)[0] : null;
   const options = JSON.stringify([
     query,
     grouping,
     filter,
     state.connection,
     state.mainId,
+    state.selectedId,
+    selectedStatus,
     state.hasMoreThreads,
   ]);
   if (catalogThreads === threads && catalogOptions === options) return;
-  if (catalogThreads !== threads) refreshScopedSessions();
+  refreshScopedSessions();
   catalogThreads = threads;
   catalogOptions = options;
   const counts = {
@@ -5094,33 +5120,16 @@ function updateTurnClock() {
 function renderTurnStatus() {
   const active = state?.activeTurnId;
   const thread = state?.thread;
-  const flags = thread?.status?.activeFlags ?? [];
-  const requests =
-    state?.requests.filter(
-      ({ params }) =>
-        params.threadId === thread?.id &&
-        (!active || !params.turnId || params.turnId === active),
-    ) ?? [];
-  let kind = "",
-    label = "";
-  if (thread && state.connection === "connected" && !state.loadingThread) {
-    if (
-      flags.includes("waitingOnApproval") ||
-      requests.some((r) => r.method.endsWith("/requestApproval"))
-    ) {
-      kind = "approval";
-      label = "Waiting for approval";
-    } else if (
-      flags.includes("waitingOnUserInput") ||
-      requests.some((r) => r.method === "item/tool/requestUserInput")
-    ) {
-      kind = "input";
-      label = "Waiting for your input";
-    } else if (active || thread.status?.type === "active") {
-      kind = "working";
-      label = "Working";
-    }
-  }
+  const kind =
+    thread && state.connection === "connected" && !state.loadingThread
+      ? status(thread)[0]
+      : "";
+  const label =
+    {
+      approval: "Waiting for approval",
+      input: "Waiting for your input",
+      working: "Working",
+    }[kind] ?? "";
   const bar = $("turn-status");
   bar.hidden = !label;
   bar.dataset.status = kind;
@@ -5712,6 +5721,7 @@ function render() {
   }
   connection.title = connectionText;
   connection.dataset.state = state.connection;
+  $("workspace").toggleAttribute("data-connected", online);
   if (fileWindow) {
     const target = syncFileRoute();
     if (target) {
@@ -5807,7 +5817,10 @@ function render() {
   $("thread-location").title = thread?.cwd || "";
   renderRuntime(thread);
   renderPermissions();
-  $("thread-status").replaceChildren(...(thread ? [pill(thread)] : []));
+  const statusSlot = $("thread-status");
+  const previous = statusSlot.firstElementChild;
+  const badge = thread ? pill(thread, previous) : null;
+  if (badge !== previous) statusSlot.replaceChildren(...(badge ? [badge] : []));
   const temporarySide = sideSelected() && state.sideStorage === "temporary";
   $("pop-out-session").disabled = !state.thread || temporarySide;
   $("diff-popout").disabled = temporarySide;
