@@ -157,6 +157,8 @@ const client = createAgentClient({
   connect: () =>
     new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]),
   scheduleHistory(read) {
+    const route = new URLSearchParams(location.search);
+    if (route.has("diff") && route.has("worktree")) return;
     // Let the foreground tab paint the newest turn before its older page can arrive.
     if (document.hidden) setTimeout(read, 0);
     else requestAnimationFrame(() => setTimeout(read, 0));
@@ -375,6 +377,8 @@ function updateUrl(id, replace = false, side = null) {
   else url.searchParams.delete("diff");
   url.searchParams.delete("turn");
   url.searchParams.delete("scope");
+  url.searchParams.delete("worktree");
+  url.searchParams.delete("compare");
   clearFileTarget(url);
   if (url.href !== location.href)
     history[replace ? "replaceState" : "pushState"]({}, "", url);
@@ -385,7 +389,7 @@ function openThread(id, push = true, side = null) {
   return client.openThread(id, side).catch(reportRouteError);
 }
 
-function popOut(targetView, path, turnId, scope = null) {
+function popOut(targetView, path, turnId, scope = null, git = null) {
   const id = state?.selectedId;
   if (!id || diffWindow || (sessionWindow && targetView === "session")) return;
   const url = new URL(location.pathname, location.origin);
@@ -396,6 +400,10 @@ function popOut(targetView, path, turnId, scope = null) {
     url.searchParams.set("diff", path ?? "");
     if (turnId) url.searchParams.set("turn", turnId);
     if (turnId && scope === "turn") url.searchParams.set("scope", "turn");
+    if (git) {
+      url.searchParams.set("worktree", git.root);
+      if (git.mode !== "branch") url.searchParams.set("compare", git.mode);
+    }
   }
   // The loopback server grants access through the launch fragment. HTTPS tunnels bootstrap their own.
   if (url.protocol === "http:") url.hash = new URLSearchParams({ token });
@@ -788,13 +796,17 @@ function currentDiff(snapshot = state, turnId = null) {
   return cachedDiff;
 }
 
-function diffUrl(path, turnId, scope = null) {
+function diffUrl(path, turnId, scope = null, git = null) {
   const url = new URL(location.href);
   clearFileTarget(url);
   url.searchParams.set("thread", state.mainId ?? state.selectedId);
   if (sideSelected()) url.searchParams.set("side", state.selectedId);
   else url.searchParams.delete("side");
   url.searchParams.set("diff", path ?? "");
+  if (git) url.searchParams.set("worktree", git.root);
+  else url.searchParams.delete("worktree");
+  if (git && git.mode !== "branch") url.searchParams.set("compare", git.mode);
+  else url.searchParams.delete("compare");
   if (turnId) url.searchParams.set("turn", turnId);
   else url.searchParams.delete("turn");
   if (turnId && scope === "turn") url.searchParams.set("scope", "turn");
@@ -967,6 +979,15 @@ function followFileLink(event) {
 document.addEventListener("click", followFileLink);
 document.addEventListener("auxclick", followFileLink);
 
+function worktreeDiffUrl(path, mode = "branch", file = null) {
+  return diffUrl(file, null, null, { root: path, mode });
+}
+function openWorktreeDiff(path, mode = "branch", file = null) {
+  if (!state?.selectedId || !path) return;
+  const url = worktreeDiffUrl(path, mode, file);
+  if (url.href !== location.href) writeDiffRoute(url);
+  diffPanel.show(file, null, null, { root: path, mode });
+}
 function openDiff(path = null, turnId = null, scope = null) {
   if (!state?.selectedId) return;
   const url = diffUrl(path, turnId, scope);
@@ -997,6 +1018,7 @@ function askAboutDiff({
   oldLines,
   newLines,
   excerpt,
+  git,
 }) {
   if (
     state.selectedId !== threadId ||
@@ -1011,11 +1033,13 @@ function askAboutDiff({
       ? `${oldPath} → ${newPath}`
       : path;
   const ranges = [
-    turnId && `turn ${turnId}`,
+    git
+      ? `Git ${git.mode === "working" ? "uncommitted" : "branch"} changes in ${git.root}, ${git.baseLabel}${git.baseOid ? ` (${git.baseOid})` : ""}`
+      : turnId && `turn ${turnId}`,
     oldLines && `before ${oldLines}`,
     newLines && `after ${newLines}`,
   ].filter(Boolean);
-  const note = `${filename || "Recorded change"}${ranges.length ? ` (${ranges.join(", ")})` : ""}\n${fencedMarkdown(excerpt, "diff")}`;
+  const note = `${filename || (git ? "Unattributed Git change" : "Recorded change")}${ranges.length ? ` (${ranges.join(", ")})` : ""}\n${fencedMarkdown(excerpt, "diff")}`;
   if (diffWindow) {
     const next = [readDraft(threadId), note].filter(Boolean).join("\n\n");
     try {
@@ -1029,7 +1053,8 @@ function askAboutDiff({
     }
     const url = new URL(location.href);
     url.searchParams.set("view", "session");
-    for (const name of ["diff", "turn", "scope"]) url.searchParams.delete(name);
+    for (const name of ["diff", "turn", "scope", "worktree", "compare"])
+      url.searchParams.delete(name);
     url.hash = "message";
     location.replace(url);
     return;
@@ -1045,9 +1070,13 @@ const diffPanel = installDiffPanel({
   savePreferences: (patch) => client.updatePreferences(patch),
   loadOlder: () => client.loadOlderTurns(),
   retryThread: (id) => openThread(id, false),
-  onSelect: (path, turnId, scope) =>
-    writeDiffRoute(diffUrl(path, turnId, scope)),
-  onPopOut: (path, turnId, scope) => popOut("diff", path, turnId, scope),
+  listWorktrees: () => client.listWorktrees(),
+  readWorktree: (path, mode) => client.readWorktreeDiff(path, mode),
+  onSource: (git) => (git ? openWorktreeDiff(git.root, git.mode) : openDiff()),
+  onSelect: (path, turnId, scope, git) =>
+    writeDiffRoute(diffUrl(path, turnId, scope, git)),
+  onPopOut: (path, turnId, scope, git) =>
+    popOut("diff", path, turnId, scope, git),
   onAsk: askAboutDiff,
   onClose() {
     if (diffWindow) {
@@ -1075,8 +1104,14 @@ function syncDiffRoute() {
   )
     diffPanel.show(
       params.get("diff") || null,
-      params.get("turn"),
+      params.has("worktree") ? null : params.get("turn"),
       params.get("scope") === "turn" && params.get("turn") ? "turn" : null,
+      params.has("worktree")
+        ? {
+            root: params.get("worktree"),
+            mode: params.get("compare") ?? "branch",
+          }
+        : null,
     );
   else diffPanel.close();
 }
@@ -6371,10 +6406,13 @@ function render() {
       showWindowStatus(state.sessionUnavailable || state.sideError);
     else {
       $("session-window-empty").hidden = true;
+      const root = new URLSearchParams(location.search).get("worktree");
       setTabTitle(
-        state.thread
-          ? `Diff · ${sideSelected() ? selectedSideTitle() : threadTitle(state.thread)}`
-          : "Session diff",
+        root
+          ? `Worktree diff · ${root}`
+          : state.thread
+            ? `Diff · ${sideSelected() ? selectedSideTitle() : threadTitle(state.thread)}`
+            : "Session diff",
       );
       syncDiffRoute();
     }

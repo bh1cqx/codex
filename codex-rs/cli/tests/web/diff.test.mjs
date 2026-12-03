@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   sessionDiff,
+  worktreeDiff,
   resolveDiffFile,
   isLocalDiffTarget,
 } from "../../src/agents_web/diff.js";
@@ -263,4 +264,40 @@ test("a persisted move overwriting an edited destination keeps one file panel", 
     ["first", "second", "move"],
   );
   assert.equal(resolveDiffFile(files, "src", cwd), files[0]);
+});
+
+test("Git snapshots preserve complete raw records, rename paths, and non-text changes", () => {
+  const rename = String.raw`diff --git "a/old \303\251" "b/new \303\251"
+similarity index 90%
+rename from "old \303\251"
+rename to "new \303\251"
+@@ -1 +1 @@
+-before
++after
+`;
+  const binary =
+    "diff --git a/picture.png b/picture.png\nBinary files a/picture.png and b/picture.png differ\n";
+  const mode =
+    "diff --git a/tools/run b/tools/run\nold mode 100644\nnew mode 100755\n";
+  const unknown = "An unattributed change\n";
+  const { files, other } = worktreeDiff(
+    unknown + rename + binary + mode,
+    "/fixture",
+  );
+  assert.deepEqual(
+    files.map((f) => [f.path, f.patches[0].kind]),
+    [
+      ["new é", "rename"],
+      ["picture.png", "binary"],
+      ["tools/run", "mode"],
+    ],
+  );
+  assert.deepEqual(files[0].aliases, ["old é", "new é"]);
+  assert.deepEqual(
+    files.map((f) => f.patches[0].text),
+    [rename, binary, mode],
+  );
+  assert.equal(other[0].text, unknown);
+  assert.equal(files[0].patches[0].turnId, undefined);
+  assert.deepEqual(worktreeDiff("", "/fixture"), { files: [], other: [] });
 });
