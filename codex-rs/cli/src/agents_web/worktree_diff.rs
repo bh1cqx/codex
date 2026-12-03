@@ -21,6 +21,8 @@ const FILE_BYTES: usize = 1024 * 1024;
 const PATCH_BYTES: usize = 4 * FILE_BYTES;
 const METADATA_BYTES: usize = 32 * FILE_BYTES;
 const MAX_CHANGES: usize = 200;
+const MAX_HASHED_FILE: u64 = 32 * 1024 * 1024;
+const MAX_HASHED_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -316,6 +318,7 @@ async fn baseline(
         candidates.push((oid, format!("{label} {branch}")));
     }
     if other.is_none() || candidates.is_empty() {
+        // A default branch at HEAD is still the correct base for an already-merged checkout.
         if let Some(name) = git
             .optional(
                 root,
@@ -323,20 +326,15 @@ async fn baseline(
             )
             .await?
             && let Some(oid) = git.oid(root, &name).await?
-            && oid != head
         {
             candidates.push((oid, name.trim_start_matches("refs/remotes/").to_owned()));
         }
         for name in ["main", "master"] {
-            if let Some(oid) = git.oid(root, &format!("refs/heads/{name}")).await?
-                && oid != head
-            {
+            if let Some(oid) = git.oid(root, &format!("refs/heads/{name}")).await? {
                 candidates.push((oid, name.into()));
             }
         }
-        if let Ok(Some(oid)) = git.oid(root, "@{upstream}").await
-            && oid != head
-        {
+        if let Ok(Some(oid)) = git.oid(root, "@{upstream}").await {
             candidates.push((oid, "local upstream reference".into()));
         }
     }
@@ -492,6 +490,7 @@ enum Content {
     Raw(Vec<u8>),
     Link(String),
     Omitted(String),
+    Unverified,
 }
 #[derive(Clone)]
 struct FileVersion {
@@ -519,6 +518,7 @@ mod live {
     use rustix::fs::openat;
     use rustix::fs::readlinkat;
     use rustix::fs::statat;
+    use sha2::Digest;
     use std::fs::File;
     use std::io::ErrorKind;
     use std::io::Read;
@@ -528,6 +528,39 @@ mod live {
         .union(OFlags::DIRECTORY)
         .union(OFlags::NOFOLLOW)
         .union(OFlags::CLOEXEC);
+    // Git blob IDs include their byte length and a NUL-terminated object header.
+    // Keep only displayable bytes while hashing, and leave oversized uncertain
+    // entries out of the patch if either the per-file or per-review budget runs out.
+    fn hash_blob<D: Digest>(
+        file: &mut File,
+        length: u64,
+        until: Instant,
+    ) -> Result<(String, Vec<u8>)> {
+        let mut hash = D::new();
+        hash.update(format!("blob {length}\0").as_bytes());
+        let display = length <= FILE_BYTES as u64;
+        let mut bytes = Vec::with_capacity(if display { length as usize } else { 0 });
+        let mut buffer = [0u8; 32 * 1024];
+        let mut total = 0;
+        while total < length {
+            ensure!(Instant::now() < until, "Worktree review timed out.");
+            let need = (length - total).min(buffer.len() as u64) as usize;
+            let n = file.read(&mut buffer[..need])?;
+            ensure!(n > 0, "File changed during review.");
+            hash.update(&buffer[..n]);
+            if display {
+                bytes.extend_from_slice(&buffer[..n]);
+            }
+            total += n as u64;
+        }
+        let digest = hash.finalize();
+        let mut oid = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            use std::fmt::Write;
+            write!(&mut oid, "{byte:02x}")?;
+        }
+        Ok((oid, bytes))
+    }
     pub(super) struct Root {
         fd: Fd,
     }
@@ -580,6 +613,9 @@ mod live {
             &self,
             name: &str,
             index: Option<&Index>,
+            base: Option<&Entry>,
+            remaining_hash: &mut u64,
+            until: Instant,
         ) -> Result<Option<FileVersion>> {
             let name = Path::new(name);
             let Some(parent) = self.parent(name)? else {
@@ -619,7 +655,7 @@ mod live {
                     content: Content::Omitted("special file".into()),
                 }));
             }
-            let mode = if st.st_mode & 0o111 == 0 {
+            let mode = if st.st_mode & 0o100 == 0 {
                 0o100644
             } else {
                 0o100755
@@ -642,17 +678,27 @@ mod live {
                     return Ok(Some(from_entry(entry)));
                 }
             }
-            let too_big = || FileVersion {
+            let size = u64::try_from(st.st_size).context("Invalid file size.")?;
+            let omitted = || FileVersion {
                 mode,
-                content: Content::Omitted(format!(
-                    "file exceeds {} MiB",
-                    FILE_BYTES / (1024 * 1024)
-                )),
+                content: Content::Omitted("file exceeds 1 MiB".into()),
             };
-            if st.st_size < 0 || st.st_size as u64 > FILE_BYTES as u64 {
-                return Ok(Some(too_big()));
+            if base.is_none() && size > FILE_BYTES as u64 {
+                return Ok(Some(omitted()));
             }
-            let file: File = openat(
+            if let Some(base) = base
+                && (size > MAX_HASHED_FILE || size > *remaining_hash)
+            {
+                return Ok(Some(if base.mode == mode {
+                    FileVersion {
+                        mode,
+                        content: Content::Unverified,
+                    }
+                } else {
+                    omitted()
+                }));
+            }
+            let mut file: File = openat(
                 &parent,
                 leaf,
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -660,23 +706,58 @@ mod live {
             )?
             .into();
             let meta = file.metadata()?;
-            if !meta.is_file() || meta.dev() != st.st_dev as u64 || meta.ino() != st.st_ino as u64 {
+            if !meta.is_file()
+                || meta.dev() != st.st_dev as u64
+                || meta.ino() != st.st_ino as u64
+                || meta.len() != size
+            {
                 return Err(std::io::Error::new(
                     ErrorKind::InvalidData,
                     "File changed during review.",
                 )
                 .into());
             }
-            let mut data = Vec::new();
-            file.take((FILE_BYTES + 1) as u64).read_to_end(&mut data)?;
-            Ok(Some(if data.len() > FILE_BYTES {
-                too_big()
+            let version = if let Some(base) = base {
+                *remaining_hash -= size;
+                let (oid, raw) = if base.oid.len() == 64 {
+                    hash_blob::<sha2::Sha256>(&mut file, size, until)?
+                } else {
+                    hash_blob::<sha1::Sha1>(&mut file, size, until)?
+                };
+                if oid == base.oid {
+                    FileVersion {
+                        mode,
+                        content: Content::Blob(oid),
+                    }
+                } else if size > FILE_BYTES as u64 {
+                    omitted()
+                } else {
+                    FileVersion {
+                        mode,
+                        content: Content::Raw(raw),
+                    }
+                }
             } else {
+                let mut raw = Vec::with_capacity(size as usize);
+                (&mut file)
+                    .take((FILE_BYTES + 1) as u64)
+                    .read_to_end(&mut raw)?;
+                ensure!(raw.len() as u64 == size, "File changed during review.");
                 FileVersion {
                     mode,
-                    content: Content::Raw(data),
+                    content: Content::Raw(raw),
                 }
-            }))
+            };
+            let after = file.metadata()?;
+            ensure!(
+                after.len() == size
+                    && after.mtime() == meta.mtime()
+                    && after.mtime_nsec() == meta.mtime_nsec()
+                    && after.ctime() == meta.ctime()
+                    && after.ctime_nsec() == meta.ctime_nsec(),
+                "File changed during review."
+            );
+            Ok(Some(version))
         }
     }
 }
@@ -708,7 +789,7 @@ async fn contents(git: &Git, root: &Path, version: &FileVersion) -> Result<Optio
     match &version.content {
         Content::Raw(data) => Ok(Some(data.clone())),
         Content::Link(id) => Ok(Some(format!("Subproject commit {id}\n").into_bytes())),
-        Content::Omitted(_) => Ok(None),
+        Content::Omitted(_) | Content::Unverified => Ok(None),
         Content::Blob(id) => {
             let size = git.bytes(root, &["cat-file", "-s", id], 128).await?;
             let size = std::str::from_utf8(&size)?.trim().parse::<u64>()?;
@@ -922,6 +1003,7 @@ pub(super) async fn read(cwd: &Path, target: &Path, mode: Mode) -> Result<Review
             let mut warnings = Vec::new();
             let mut skipped = 0usize;
             let mut saw_gitlink = false;
+            let mut remaining_hash = MAX_HASHED_BYTES;
             for name in names {
                 ensure!(Instant::now() < until, "Worktree review timed out.");
                 let idx = index.get(&name);
@@ -937,7 +1019,8 @@ pub(super) async fn read(cwd: &Path, target: &Path, mode: Mode) -> Result<Review
                 if idx.is_some_and(|i| i.entry.as_ref().is_some_and(|e| e.mode == 0o160000)) {
                     saw_gitlink = true;
                 }
-                let version = match root.version(&name, idx) {
+                let old = base.get(&name);
+                let version = match root.version(&name, idx, old, &mut remaining_hash, until) {
                     Ok(v) => v,
                     Err(_) => {
                         push_warning(
@@ -950,7 +1033,19 @@ pub(super) async fn read(cwd: &Path, target: &Path, mode: Mode) -> Result<Review
                         continue;
                     }
                 };
-                let old = base.get(&name);
+                if version
+                    .as_ref()
+                    .is_some_and(|v| matches!(v.content, Content::Unverified))
+                {
+                    push_warning(
+                        &mut warnings,
+                        &mut skipped,
+                        format!(
+                            "{name}: content verification exceeded its byte budget; this entry was omitted."
+                        ),
+                    );
+                    continue;
+                }
                 let same = match (old, version.as_ref()) {
                     (None, None) => true,
                     (Some(e), Some(v)) if e.mode == v.mode => {
@@ -1266,6 +1361,94 @@ mod tests {
         let big = read(d.path(), d.path(), Mode::Working).await?;
         assert_eq!(big.diff.matches("diff --git ").count(), MAX_CHANGES);
         assert!(big.warnings.iter().any(|s| s.contains("truncated")));
+        Ok(())
+    }
+    #[tokio::test]
+    async fn default_branch_with_equal_head_precedes_obsolete_fallback_branch() -> Result<()> {
+        let f = fixture();
+        git(&f.main, &["branch", "master"]);
+        fs::write(f.main.join("report.txt"), "already on the default branch\n")?;
+        git(&f.main, &["commit", "-qam", "Move default branch"]);
+        let head = git(&f.main, &["rev-parse", "HEAD"]);
+        git(&f.main, &["update-ref", "refs/remotes/origin/main", &head]);
+        git(
+            &f.main,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(&f.main, &["switch", "-q", "-c", "already-integrated"]);
+        let view = read(&f.main, &f.main, Mode::Branch).await?;
+        assert_eq!(view.base_oid.as_deref(), Some(head.as_str()));
+        assert!(view.diff.is_empty());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn identical_oversized_tracked_file_with_new_stat_data_stays_clean() -> Result<()> {
+        let f = fixture();
+        let data = vec![b'x'; FILE_BYTES + 1024];
+        let file = f.main.join("large");
+        fs::write(&file, &data)?;
+        git(&f.main, &["add", "large"]);
+        git(&f.main, &["commit", "-qm", "Add a large binary fixture"]);
+        fs::remove_file(&file)?;
+        fs::write(&file, &data)?;
+        assert!(git(&f.main, &["diff", "--name-only", "HEAD"]).is_empty());
+        fs::remove_file(&file)?;
+        fs::write(&file, &data)?;
+        let view = read(&f.main, &f.main, Mode::Working).await?;
+        assert!(
+            view.diff.is_empty() && view.warnings.is_empty(),
+            "identical bytes became a change"
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn sparse_file_above_hash_budget_is_omitted_without_claiming_content_changed()
+    -> Result<()> {
+        let f = fixture();
+        let file = f.main.join("sparse");
+        std::fs::File::create(&file)?.set_len(MAX_HASHED_FILE + 1)?;
+        git(&f.main, &["add", "sparse"]);
+        git(&f.main, &["commit", "-qm", "Record a sparse fixture"]);
+        std::fs::File::create(&file)?.set_len(MAX_HASHED_FILE + 1)?;
+        let result = read(&f.main, &f.main, Mode::Working).await?;
+        assert!(result.diff.is_empty());
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.contains("sparse") && w.contains("byte budget"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ordinary_metadata_churn_does_not_hide_an_unrelated_real_change() -> Result<()> {
+        let f = fixture();
+        let dir = f.main.join("pages");
+        fs::create_dir(&dir)?;
+        for i in 0..512 {
+            fs::write(
+                dir.join(format!("note-{i:04}")),
+                format!("fixture line {i}\n"),
+            )?;
+        }
+        git(&f.main, &["add", "pages"]);
+        git(&f.main, &["commit", "-qm", "Add a sample collection"]);
+        for i in 0..512 {
+            fs::write(
+                dir.join(format!("note-{i:04}")),
+                format!("fixture line {i}\n"),
+            )?;
+        }
+        fs::write(f.main.join("z-last"), "actual change\n")?;
+        let view = read(&f.main, &f.main, Mode::Working).await?;
+        assert_eq!(view.diff.matches("diff --git ").count(), 1);
+        assert!(view.diff.contains("z-last"));
+        assert!(view.warnings.is_empty());
         Ok(())
     }
 }
