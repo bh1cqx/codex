@@ -19,6 +19,14 @@ function element(tag, className, text) {
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
+function pathLabel(path) {
+  const label = element("bdi", "diff-path");
+  const split = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  if (split)
+    label.append(element("span", "diff-directory", path.slice(0, split)));
+  label.append(element("span", "diff-basename", path.slice(split)));
+  return label;
+}
 function stats(node, counts) {
   node.hidden = !counts;
   if (!counts) return;
@@ -650,8 +658,7 @@ export function installDiffPanel({
         button.dataset.path = path;
         button.title = path;
         button.setAttribute("aria-label", path);
-        const label = element("bdi", "diff-path", path);
-        button.append(label, element("span", "diff-stats"));
+        button.append(pathLabel(path), element("span", "diff-stats"));
         li.append(button);
         buttons.set(path, li);
       }
@@ -763,8 +770,11 @@ export function installDiffPanel({
       const title = element("h3");
       const toggle = element("button", "diff-file-toggle");
       toggle.type = "button";
-      if (path) toggle.title = path;
-      toggle.append(element("bdi", "", path ?? "Other recorded changes"));
+      if (path) {
+        toggle.title = path;
+        toggle.setAttribute("aria-label", path);
+      }
+      toggle.append(pathLabel(path ?? "Other recorded changes"));
       title.append(toggle);
       const stat = element("span", "diff-stats");
       header.append(title, stat);
@@ -1022,10 +1032,9 @@ export function installDiffPanel({
             ? "No file changes recorded for this turn."
             : "No file changes recorded in this session.",
       );
-      setText(
-        $("diff-count"),
-        `${files.length} ${files.length === 1 ? "file" : "files"}`,
-      );
+      const count = `${files.length} ${files.length === 1 ? "file" : "files"}`;
+      setText($("diff-count"), count);
+      setText($("diff-desktop-count"), count);
     }
     const remaining =
       state.loadingThread ||
@@ -1037,10 +1046,9 @@ export function installDiffPanel({
     const message =
       error ||
       (remaining && offline ? "Reconnect to load earlier changes." : "");
-    empty.hidden =
-      content.childElementCount > 0 || Boolean(remaining || error);
+    empty.hidden = content.childElementCount > 0 || Boolean(remaining || error);
     progress.hidden = !loading;
-    if (loading) setText(progress, "Loading recorded changes…");
+    if (loading) setText(progress, "Loading…");
     problem.hidden = !message;
     setText($("diff-error"), message);
     $("diff-retry").hidden = !error || offline;
