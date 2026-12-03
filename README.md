@@ -85,7 +85,7 @@ If a temporary side is busy, a queued follow-up runs there after its active turn
 
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout.
 
-Press `/` to search the list. Matching text is highlighted, including matches later in the latest prompt or reply. Press **Enter** to open the first visible match, or use the arrow keys to choose one. **Search all sessions** carries the same query into saved conversations. Enter with no visible matches opens that search. Returning to the list restores focus to the session row when it is still visible.
+Press `/` to search the list. Matching text is highlighted, including matches later in the latest prompt or reply. Press **Enter** to open the first visible match, or use the arrow keys to choose one. **Search all sessions** carries the same query into saved conversations. Enter with no visible matches opens that search. Choose **More matches** to read the next page. Returning to the list restores focus to the session row when it is still visible.
 
 Choose **Unread** to see sessions with unread results across all statuses, including pinned sessions. On a narrow phone, choose **More → Unread**. Reading a result in the browser or TUI updates the count.
 
