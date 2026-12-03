@@ -129,6 +129,18 @@ const client = createAgentClient({
   singleThreadId,
   initialSideId: launchSide,
   onSideDraft: recordSideDraft,
+  onSideArchived(parentId, sideId) {
+    const url = new URL(location.href);
+    if (
+      url.searchParams.get("thread") !== parentId ||
+      url.searchParams.get("side") !== sideId
+    )
+      return;
+    if (fileWindow) {
+      url.searchParams.delete("side");
+      history.replaceState(history.state, "", url);
+    } else updateUrl(parentId, true);
+  },
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   connect: () =>
@@ -399,6 +411,7 @@ function selectedSideTitle() {
 }
 function closeSideChooser(focus = false) {
   sideChooserFor = null;
+  sideRowMenu.dismiss();
   $("side-chooser").hidden = true;
   $("side-conversations").setAttribute("aria-expanded", "false");
   if (focus) $("side-conversations").focus({ preventScroll: true });
@@ -469,6 +482,18 @@ function returnMain() {
     })
     .catch(showError);
 }
+function canArchiveSide() {
+  return (
+    state?.sideStorage === "attached" &&
+    state.connection === "connected" &&
+    state.thread?.id === state.selectedId &&
+    !state.loadingThread &&
+    !state.creatingSide &&
+    !state.sessionUnavailable &&
+    state.mainThread?.canAcceptDirectInput !== false &&
+    state.thread?.canAcceptDirectInput !== false
+  );
+}
 function renderSideNavigation() {
   const side = sideSelected();
   const parent =
@@ -496,7 +521,10 @@ function renderSideNavigation() {
   }
   $("thread-actions").parentElement.hidden = side;
   $("side-chooser").hidden = !open;
-  if (!open) return;
+  if (!open) {
+    sideRowMenu.dismiss();
+    return;
+  }
   const chats = state.sideChats;
   const error = state.sideError;
   const busy = state.creatingSide || state.sideLoading;
@@ -528,7 +556,7 @@ function renderSideNavigation() {
     $("side-chat-list"),
     chats.map((chat) => ({
       key: chat.id,
-      version: chat.id,
+      version: state.sideStorage,
       build() {
         const li = el("li");
         const pick = button("", "", () => {
@@ -538,6 +566,17 @@ function renderSideNavigation() {
         pick.dataset.sideId = chat.id;
         pick.dir = "auto";
         li.append(pick);
+        if (state.sideStorage === "attached") {
+          const more = el("button", "side-more");
+          more.type = "button";
+          more.append(icon("options"));
+          for (const trigger of [pick, more]) {
+            trigger.setAttribute("aria-haspopup", "menu");
+            trigger.setAttribute("aria-controls", "side-row-menu");
+            trigger.setAttribute("aria-expanded", "false");
+          }
+          li.append(more);
+        }
         return li;
       },
       update(li) {
@@ -546,12 +585,22 @@ function renderSideNavigation() {
         if (pick.textContent !== label) pick.textContent = label;
         pick.title = label;
         pick.disabled = !online || state.creatingSide;
+        const more = pick.nextElementSibling;
+        if (more) {
+          const actions = `Actions for ${label}`;
+          if (more.title !== actions) {
+            more.title = actions;
+            more.setAttribute("aria-label", actions);
+          }
+          more.disabled = !canArchiveSide();
+        }
         if (state.selectedId === chat.id)
           pick.setAttribute("aria-current", "true");
         else pick.removeAttribute("aria-current");
       },
     })),
   );
+  sideRowMenu.sync();
 }
 async function useRecoveredDraft(draft) {
   const parent = draft.mainId;
@@ -1194,6 +1243,23 @@ const rowMenu = installRowMenu($("session-list"), {
     } catch (error) {
       showError(error);
     }
+  },
+});
+const sideRowMenu = installRowMenu($("side-chat-list"), {
+  menu: $("side-row-menu"),
+  rowAttribute: "data-side-id",
+  moreSelector: ".side-more",
+  scrollRoot: $("side-chooser"),
+  fallbackFocus: $("side-conversations"),
+  icon,
+  actionsFor(id) {
+    return canArchiveSide() && state.sideChats.some((chat) => chat.id === id)
+      ? [{ key: "archive", label: "Archive", icon: "archive-box" }]
+      : [];
+  },
+  run(id) {
+    const chat = state.sideChats.find((chat) => chat.id === id);
+    if (chat) editDialog("archive-side", chat);
   },
 });
 const syncPinReorder = installPinReorder($("session-list"), {
@@ -5529,21 +5595,27 @@ function openPreferences() {
 }
 $("preferences").onclick = openPreferences;
 function editDialog(mode, target = state?.thread) {
-  if (sessionWindow && mode !== "rename") return;
+  const sideArchive = mode === "archive-side";
+  if (sessionWindow && mode !== "rename" && !sideArchive) return;
   const id = target?.id;
+  const parentId = state?.mainId;
   const creating = mode === "create";
-  const archiving = mode === "archive";
+  const archiving = mode === "archive" || sideArchive;
   const title = creating
     ? "New session"
-    : archiving
-      ? "Archive session?"
-      : "Rename session";
+    : sideArchive
+      ? "Archive side conversation?"
+      : archiving
+        ? "Archive session?"
+        : "Rename session";
   let field, body;
   if (archiving) {
     body = el(
       "p",
       "",
-      `Archive “${threadTitle(target)}” and its spawned child sessions? They will leave the session list.`,
+      sideArchive
+        ? `Archive “${sideTitle(target)}” and any sessions it spawned? It will leave this session’s side-chat list.`
+        : `Archive “${threadTitle(target)}” and its spawned child sessions? They will leave the session list.`,
     );
   } else {
     body = el(
@@ -5570,19 +5642,23 @@ function editDialog(mode, target = state?.thread) {
   );
   submit.type = "submit";
   let pending = false;
+  const ownsDialog = () =>
+    body.parentElement === $("dialog-body") && $("dialog").open;
   $("dialog-form").onsubmit = async (event) => {
     event.preventDefault();
     if (pending) return;
     pending = true;
     submit.disabled = true;
     try {
-      if (!creating && !sessionById(id))
+      if (!creating && !sideArchive && !sessionById(id))
         throw new Error("This session is no longer available.");
       if (creating) {
         const created = await client.createSession(
           field.value.trim() || undefined,
         );
         updateUrl(created);
+      } else if (sideArchive) {
+        await client.archiveSideConversation(parentId, id);
       } else if (archiving) {
         await client.archiveSession(id);
         if (
@@ -5594,16 +5670,35 @@ function editDialog(mode, target = state?.thread) {
         if (!field.value.trim()) throw new Error("Enter a session name.");
         await client.renameSession(field.value.trim(), id);
       }
-      $("dialog").close();
+      if (ownsDialog()) $("dialog").close();
       if (creating) requestAnimationFrame(() => $("message").focus());
+      if (sideArchive && state.mainId === parentId) {
+        rowFeedback("Side conversation archived");
+        if (
+          sideChooserFor === parentId &&
+          document.activeElement === document.body
+        )
+          $("close-side-chooser").focus({ preventScroll: true });
+      }
     } catch (error) {
-      showError(error);
+      if (ownsDialog()) showError(error);
     } finally {
       pending = false;
       submit.disabled = false;
     }
   };
   dialog(title, body, [cancel, submit]);
+  if (sideArchive) {
+    cancel.focus({ preventScroll: true });
+    refreshDialog = () => {
+      const available =
+        state.mainId === parentId &&
+        state.sideStorage === "attached" &&
+        state.sideChats.some((chat) => chat.id === id);
+      if (!pending && !available) $("dialog").close();
+      else submit.disabled = pending || !canArchiveSide();
+    };
+  }
 }
 $("new-session").onclick = () => editDialog("create");
 function canRenameTitle() {

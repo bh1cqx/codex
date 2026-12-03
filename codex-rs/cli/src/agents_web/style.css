@@ -980,7 +980,7 @@ kbd {
 .context-menu button[data-action="archive"] {
   color: var(--error);
 }
-#row-menu .icon {
+.context-menu [role="menuitem"] .icon {
   width: 15px;
   height: 15px;
 }
@@ -1443,12 +1443,38 @@ kbd {
   padding: 0;
   margin: 0;
 }
+#side-chat-list li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#side-chat-list [data-side-id] {
+  min-width: 0;
+  flex: 1;
+}
 #side-chat-list button {
   width: 100%;
   padding: 5px 8px;
   border-radius: 5px;
   text-align: start;
   font-size: 13px;
+}
+#side-chat-list .side-more {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  color: var(--muted);
+}
+#side-chat-list .side-more .icon {
+  width: 16px;
+  height: 16px;
+}
+#side-chat-list .side-more[aria-expanded="true"] {
+  background: var(--selected);
+  color: var(--accent);
 }
 #side-chat-list button:hover,
 #side-chat-list button[aria-current] {
@@ -1475,6 +1501,9 @@ kbd {
     min-height: 44px;
   }
   #close-side-chooser {
+    min-width: 44px;
+  }
+  #side-chat-list .side-more {
     min-width: 44px;
   }
 }
