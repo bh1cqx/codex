@@ -3191,6 +3191,17 @@ function renderSessionContext() {
   if (contextPlan !== plan) {
     contextPlan = plan;
     $("context-plan").hidden = !plan?.length;
+    if (plan?.length) {
+      const completed = plan.filter((step) => step.status === "completed").length;
+      const progress = $("context-plan-progress");
+      progress.max = plan.length;
+      progress.value = completed;
+      progress.setAttribute(
+        "aria-valuetext",
+        `${completed} of ${plan.length} steps complete`,
+      );
+      $("context-plan-count").textContent = `${completed}/${plan.length}`;
+    }
     $("context-plan-steps").replaceChildren(
       ...(plan?.length ? [planSteps(plan)] : []),
     );

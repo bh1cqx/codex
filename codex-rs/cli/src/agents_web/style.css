@@ -1536,19 +1536,53 @@ kbd {
   overflow-wrap: anywhere;
 }
 #session-work-context .plan-marker {
-  flex: 0 0 13px;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 11px;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font-size: 0;
+}
+#session-work-context [data-status="completed"] .plan-marker {
+  border-color: var(--success);
+  background: var(--success);
+}
+#session-work-context [data-status="completed"] .plan-marker::before {
+  content: "";
+  width: 6px;
+  height: 3px;
+  transform: translateY(-1px) rotate(-45deg);
+  border-inline-start: 1.5px solid var(--surface);
+  border-block-end: 1.5px solid var(--surface);
+}
+#session-work-context [data-status="inProgress"] .plan-marker::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+#context-plan-progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-block: 9px 12px;
+  accent-color: var(--working);
 }
 #context-plan:not([hidden]) + #context-files {
   border-block-start: 1px solid var(--line);
   padding-block-start: 18px;
 }
-.context-files-heading {
+.context-section-heading {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
 }
-#context-file-turn {
+#context-file-turn,
+#context-plan-count {
   font: 11px var(--mono);
   color: var(--muted);
 }
