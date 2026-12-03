@@ -192,11 +192,44 @@ fn apply_header(items: &mut HeaderItems, patch: HeaderItems) {
     }
 }
 
+const NAME_ERROR: &str =
+    "Use one line of up to 64 characters for the installation name, without control characters.";
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "String")]
+struct InstallationName(String);
+
+impl TryFrom<String> for InstallationName {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(NAME_ERROR);
+        }
+        let trimmed = value.trim();
+        if trimmed.chars().count() > 64 {
+            return Err(NAME_ERROR);
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+}
+
+impl InstallationName {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Preferences {
     color_scheme: ColorScheme,
     palette: Palette,
+    #[serde(default, skip_serializing_if = "InstallationName::is_empty")]
+    installation_name: InstallationName,
     #[serde(default, deserialize_with = "grouping")]
     activity_groups: ActivityGroups,
     #[serde(
@@ -230,6 +263,7 @@ pub(super) struct Preferences {
 pub(super) struct Patch {
     color_scheme: Option<ColorScheme>,
     palette: Option<Palette>,
+    installation_name: Option<InstallationName>,
     activity_groups: Option<ActivityGroups>,
     desktop_activity_groups: Option<DeviceGroups>,
     mobile_activity_groups: Option<DeviceGroups>,
@@ -279,6 +313,17 @@ pub(super) enum Operation {
 }
 
 impl Operation {
+    pub(super) fn invalid_message(params: Option<&Value>) -> &'static str {
+        if params
+            .and_then(|p| p.get("installationName"))
+            .is_some_and(|name| serde_json::from_value::<InstallationName>(name.clone()).is_err())
+        {
+            NAME_ERROR
+        } else {
+            "Invalid web preference fields or values."
+        }
+    }
+
     pub(super) fn parse(method: &str, params: Option<&Value>) -> Option<Self> {
         let fields = params?.as_object()?;
         match method {
@@ -348,6 +393,9 @@ impl Store {
                     ..saved
                 };
                 updated.apply_grouping(&patch);
+                if let Some(name) = patch.installation_name {
+                    updated.installation_name = name;
+                }
                 apply_header(&mut updated.desktop_header, patch.desktop_header);
                 apply_header(&mut updated.mobile_header, patch.mobile_header);
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
@@ -436,6 +484,63 @@ mod tests {
 
     fn update(patch: Value) -> Operation {
         Operation::parse("web/preferences/update", Some(&patch)).expect("valid test patch")
+    }
+
+    #[test]
+    fn installation_name_is_shared_trimmed_and_reset_independently() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join(FILE_NAME);
+        let legacy =
+            r#"{"colorScheme":"light","palette":"classic","mobileHeader":{"status":false}}"#;
+        fs::write(&path, legacy)?;
+        let first = Store::new(home.path());
+        let second = Store::new(home.path());
+        let mut receiver = first.subscribe();
+        let before = first.execute(Operation::Get)?;
+        assert!(before.installation_name.is_empty());
+        assert_eq!(fs::read_to_string(&path)?, legacy);
+        let name = "🌵".repeat(64);
+        let saved = first.execute(update(
+            json!({"installationName":format!("  {name}\u{2002}")}),
+        ))?;
+        assert_eq!(serde_json::to_value(&saved)?["installationName"], name);
+        assert!(receiver.has_changed()?);
+        assert_eq!(receiver.borrow_and_update().as_ref(), Some(&saved));
+        let other = second.execute(update(json!({"diffWrap":true})))?;
+        assert_eq!(other.installation_name, saved.installation_name);
+        assert_eq!(other.mobile_header, saved.mobile_header);
+        let contents = fs::read(&path)?;
+        for bad in [
+            json!(name.clone() + "x"),
+            json!(null),
+            json!(7),
+            json!(["x"]),
+            json!("line\nnext"),
+            json!("before\u{2028}after"),
+            json!("\ttrim"),
+            json!("\u{85}"),
+        ] {
+            let patch = json!({"installationName":bad});
+            assert!(Operation::parse("web/preferences/update", Some(&patch)).is_none());
+            assert_eq!(Operation::invalid_message(Some(&patch)), NAME_ERROR);
+        }
+        assert_eq!(fs::read(&path)?, contents);
+        let reset = first.execute(update(json!({"installationName":"  "})))?;
+        assert!(
+            serde_json::to_value(&reset)?
+                .get("installationName")
+                .is_none()
+        );
+        assert!(reset.diff_wrap);
+        assert_eq!(second.execute(Operation::Get)?, reset);
+        assert!(!fs::read_to_string(&path)?.contains("installationName"));
+        let corrupt =
+            r#"{"colorScheme":"light","palette":"classic","installationName":"two\nlines"}"#;
+        fs::write(&path, corrupt)?;
+        assert!(first.execute(Operation::Get).is_err());
+        assert!(first.execute(update(json!({"palette":"github"}))).is_err());
+        assert_eq!(fs::read_to_string(&path)?, corrupt);
+        Ok(())
     }
 
     #[test]
@@ -890,6 +995,7 @@ mod tests {
             first.execute(Operation::Get)?,
             Preferences {
                 color_scheme: ColorScheme::Dark,
+                installation_name: InstallationName::default(),
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Collapsed,
                 desktop_activity_groups: None,
