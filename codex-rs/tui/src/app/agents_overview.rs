@@ -628,9 +628,27 @@ impl App {
             .iter()
             .find(|thread| Some(&thread.id) == voice_owner.as_ref())
             .map(|thread| &thread.session_id);
+        let pins = &self.agents_overview.pins_by_backend;
+        let pinned_thread_ranks: Option<HashMap<_, _>> =
+            pins.values().any(Option::is_some).then(|| {
+                pins.values()
+                    .flatten()
+                    .flatten()
+                    .copied()
+                    .enumerate()
+                    .map(|(rank, id)| (id, rank))
+                    .collect()
+            });
         let mut roots = threads
             .iter()
-            .filter(|thread| thread.parent_thread_id.is_none())
+            .filter(|thread| {
+                thread.parent_thread_id.is_none()
+                    || ThreadId::from_string(&thread.id).is_ok_and(|id| {
+                        pinned_thread_ranks
+                            .as_ref()
+                            .is_some_and(|ranks| ranks.contains_key(&id))
+                    })
+            })
             .map(|root| (root, agents_overview_group(root, &children)))
             .collect::<Vec<_>>();
         roots.sort_by(|(left, left_group), (right, right_group)| {
@@ -683,16 +701,7 @@ impl App {
             self.keymap.clone(),
             Arc::clone(&self.agents_overview.view_state),
         );
-        let pins = &self.agents_overview.pins_by_backend;
-        view.pinned_thread_ranks = pins.values().any(Option::is_some).then(|| {
-            pins.values()
-                .flatten()
-                .flatten()
-                .copied()
-                .enumerate()
-                .map(|(rank, id)| (id, rank))
-                .collect()
-        });
+        view.pinned_thread_ranks = pinned_thread_ranks;
         view.can_return_to_chat =
             self.pending_startup_thread_start || self.current_displayed_thread_id().is_some();
         view.pin_action_supported = self
