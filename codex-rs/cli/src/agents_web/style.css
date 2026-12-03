@@ -2174,6 +2174,10 @@ pre {
   border-inline-start: 2px solid var(--input);
   background: var(--input-bg);
 }
+.question-list {
+  display: grid;
+  gap: 6px;
+}
 .transcript-question {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -2200,41 +2204,196 @@ pre {
   margin: 0;
   padding-inline-start: 1.15em;
 }
-.request {
-  margin-top: 15px;
-  padding: 16px;
+.question-card {
+  --card-accent: var(--input);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 14px;
   border: 1px solid var(--line);
-  border-left: 3px solid var(--attention);
+  border-inline-start: 3px solid var(--card-accent);
   border-radius: 10px;
-  background: var(--canvas);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.approval-request {
+  --card-accent: var(--attention);
+}
+#requests .question-card {
+  margin-block-start: 8px;
+}
+.question-card-header,
+.question-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.question-card-header h3 {
+  min-width: 0;
+  margin: 0;
   font-size: 14px;
 }
-.request h3 {
-  font-size: 16px;
-  margin-bottom: 8px;
+.question-card-header h3:empty,
+.question-card-error:empty,
+.question-card-note:empty {
+  display: none;
 }
-.request fieldset {
+.question-card-header:has([aria-expanded="false"]) h3 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.question-card-kind {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--input-bg);
+  color: var(--input);
+  font: 600 12px/1.4 var(--mono);
+}
+.approval-request .question-card-kind {
+  color: var(--attention);
+  background: var(--attention-bg);
+}
+.question-position {
+  margin-inline-start: auto;
+  color: var(--muted);
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+.question-collapse {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.question-collapse::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(225deg);
+}
+.question-collapse[aria-expanded="false"]::before {
+  transform: rotate(45deg);
+}
+.question-card-body {
+  display: grid;
+  gap: 8px;
+}
+.feedback-field {
   min-width: 0;
   padding: 0;
   border: 0;
-  margin: 12px 0;
+  margin: 0;
 }
-.request legend {
-  margin: 0 0 7px;
-  font-weight: 560;
+.feedback-field legend {
+  max-width: 100%;
+  margin-block-end: 6px;
+  padding: 0;
+  font-weight: 600;
+  line-height: 1.4;
 }
-.request .choice {
+.question-required,
+.question-card-error {
+  color: var(--error);
+}
+.question-choice {
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 44px;
-  padding: 5px;
+  min-height: 34px;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   cursor: pointer;
 }
-.choice small {
+.question-choice input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.question-choice:has(:checked) {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.question-choice:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.question-choice small {
   display: block;
   color: var(--muted);
-  margin-top: 2px;
+  line-height: 1.4;
+}
+.question-card .answer-field {
+  margin-block-start: 2px;
+}
+.question-card-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin: 0;
+}
+.question-card .question-card-actions button {
+  min-height: 34px;
+}
+.question-card-error,
+.question-card-note,
+.approval-request p.question-card-caption {
+  margin: 0;
+  font-size: 13px;
+}
+.question-card-note,
+.approval-request p.question-card-caption,
+.approval-context dt {
+  color: var(--muted);
+}
+.approval-context,
+.approval-context dd {
+  margin: 0;
+}
+.approval-context > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.approval-request pre {
+  min-width: 0;
+  max-height: 35dvh;
+  overflow: auto;
+  margin: 0;
+}
+@media (hover: hover) {
+  .question-choice:not(:has(:checked)):hover,
+  .question-collapse:hover {
+    background: var(--subtle);
+  }
+}
+@media (pointer: coarse) {
+  .question-choice,
+  .question-card .question-card-actions button,
+  .question-collapse {
+    min-height: 44px;
+  }
+  .question-collapse {
+    min-width: 44px;
+  }
+}
+@container conversation (max-width: 480px) {
+  .question-card {
+    padding: 6px 8px;
+    gap: 4px;
+  }
 }
 .answer-field {
   width: 100%;
