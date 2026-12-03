@@ -3336,6 +3336,304 @@ function sideResponses({
   };
 }
 
+test("archiving a listed sibling is scoped and a stale listing cannot put it back", async (t) => {
+  const sibling = "00000000-0000-4000-8000-000000000104";
+  const requests = [],
+    lists = [],
+    callbacks = [];
+  const fallback = sideResponses();
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "web/sideConversation/list") lists.push(q);
+      else if (q.method === "web/sideConversation/archive") requests.push(q);
+      else return fallback(p, q);
+      return true;
+    },
+    {
+      singleThreadId: sideParent,
+      initialSideId: sideChild,
+      onSideArchived: (...ids) => callbacks.push(ids),
+    },
+  );
+  await until(() => client.state.thread?.id === sideChild);
+  const rows = {
+    storage: "attached",
+    chats: [{ id: sideChild }, { id: sibling }],
+  };
+  const catalog = client.listSideChats();
+  peer.respond(lists.at(-1), rows);
+  await catalog;
+  await assert.rejects(client.archiveSideConversation(otherMain, sibling));
+  await assert.rejects(client.archiveSideConversation(sideParent, sideParent));
+  await assert.rejects(client.archiveSideConversation(sideParent, otherMain));
+  assert.deepEqual(requests, []);
+  const stale = client.listSideChats();
+  const done = client.archiveSideConversation(sideParent, sibling);
+  assert.equal(done, client.archiveSideConversation(sideParent, sibling));
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].params, {
+    threadId: sideParent,
+    sideThreadId: sibling,
+  });
+  peer.respond(requests[0], {});
+  assert.deepEqual(await done, {
+    parentId: sideParent,
+    sideId: sibling,
+    returnedToMain: false,
+  });
+  peer.respond(lists.at(-1), rows);
+  await stale;
+  peer.notify("thread/archived", { threadId: sibling });
+  assert.deepEqual(client.state.sideChats, [{ id: sideChild }]);
+  assert.equal(client.state.thread.id, sideChild);
+  assert.deepEqual(callbacks, []);
+  await client.archiveSideConversation(sideParent, sibling);
+  assert.equal(requests.length, 1);
+  const recheck = client.listSideChats();
+  peer.respond(lists.at(-1), rows);
+  assert.deepEqual(await recheck, [{ id: sideChild }]);
+  peer.notify("thread/unarchived", { threadId: sibling });
+  const restored = client.listSideChats();
+  peer.respond(lists.at(-1), rows);
+  assert.deepEqual(await restored, rows.chats);
+  assert(!peer.messages.some((q) => q.method === "thread/archive"));
+});
+
+test("only a fully attached archived side returns to main, once, for local and external notifications", async (t) => {
+  for (const order of [
+    "before reply",
+    "after reply",
+    "other client",
+    "lost reply",
+  ]) {
+    let pending;
+    const fallback = sideResponses(),
+      callbacks = [];
+    const { client, peer } = await fixture(
+      t,
+      (p, q) => {
+        if (q.method === "web/sideConversation/archive") {
+          pending = q;
+          return true;
+        }
+        return fallback(p, q);
+      },
+      {
+        singleThreadId: sideParent,
+        initialSideId: sideChild,
+        onSideArchived: (parent, child) =>
+          callbacks.push([parent, child, client.state.selectedId]),
+      },
+    );
+    await until(() => client.state.thread?.id === sideChild);
+    const done =
+      order === "other client"
+        ? null
+        : client.archiveSideConversation(sideParent, sideChild);
+    const archived = () =>
+      peer.notify("thread/archived", { threadId: sideChild });
+    if (order !== "after reply") archived();
+    if (pending) {
+      if (order === "lost reply")
+        peer.receive({
+          id: pending.id,
+          error: { message: "Response failed after confirmation" },
+        });
+      else peer.respond(pending, {});
+      assert.deepEqual(await done, {
+        parentId: sideParent,
+        sideId: sideChild,
+        returnedToMain: true,
+      });
+    }
+    archived();
+    await until(() => client.state.thread?.id === sideParent);
+    assert.equal(client.state.activeTurnId, "main work");
+    assert.deepEqual(callbacks, [[sideParent, sideChild, sideParent]]);
+    assert.deepEqual(client.state.sideChats, []);
+    assert.equal(
+      peer.messages.filter(
+        (q) =>
+          q.method === "thread/resume" &&
+          q.params.threadId === sideParent &&
+          q.params.initialTurnsPage,
+      ).length,
+      1,
+    );
+    await assert.rejects(client.openThread(sideParent, sideChild), /archived/);
+    assert.equal(client.state.selectedId, sideChild);
+    assert.equal(client.state.thread, null);
+    await assert.rejects(client.send("Old side draft"), /connect/);
+  }
+});
+
+test("archiving an active side cannot supersede an ongoing switch to a sibling", async (t) => {
+  const sibling = "00000000-0000-4000-8000-000000000104";
+  let archive, open;
+  const callbacks = [],
+    fallback = sideResponses();
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "web/sideConversation/archive") archive = q;
+      else if (
+        q.method === "web/sideConversation/open" &&
+        q.params.sideThreadId === sibling
+      )
+        open = q;
+      else if (q.method === "thread/resume" && q.params.threadId === sibling)
+        p.respond(q, {
+          thread: row(sibling, 1, { attachedToThreadId: sideParent }),
+          initialTurnsPage: page(),
+        });
+      else return fallback(p, q);
+      return true;
+    },
+    { onSideArchived: (...ids) => callbacks.push(ids) },
+  );
+  await client.openThread(sideParent);
+  await client.openSideChat(sideChild);
+  const done = client.archiveSideConversation(sideParent, sideChild);
+  const moving = client.openSideChat(sibling);
+  await until(() => open);
+  peer.notify("thread/archived", { threadId: sideChild });
+  await assert.rejects(client.send("Old side draft"), /connect/);
+  peer.respond(archive, {});
+  assert.equal((await done).returnedToMain, false);
+  peer.respond(open, { threadId: sibling, storage: "attached" });
+  assert.equal(await moving, sibling);
+  assert.equal(client.state.thread.id, sibling);
+  assert.equal(client.state.sideError, null);
+  assert.deepEqual(callbacks, []);
+});
+
+test("an archive that races the first list stays hidden and read-only sessions cannot archive sides", async (t) => {
+  let list;
+  const fallback = sideResponses(),
+    { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "web/sideConversation/list") list = q;
+      else if (q.method === "thread/resume")
+        p.respond(q, {
+          thread: row(sideParent, 1, { canAcceptDirectInput: false }),
+          initialTurnsPage: page(),
+        });
+      else return fallback(p, q);
+      return true;
+    });
+  await client.openThread(sideParent);
+  const listing = client.listSideChats();
+  peer.notify("thread/archived", { threadId: sideChild });
+  peer.respond(list, {
+    storage: "attached",
+    chats: [{ id: sideChild }, { id: otherMain }],
+  });
+  assert.deepEqual(await listing, [{ id: otherMain }]);
+  await assert.rejects(
+    client.archiveSideConversation(sideParent, otherMain),
+    /read-only/,
+  );
+  assert(
+    !peer.messages.some(
+      (q) =>
+        q.method === "thread/archive" ||
+        q.method === "web/sideConversation/archive",
+    ),
+  );
+});
+
+test("unconfirmed archives keep the side and never act on a different selected parent", async (t) => {
+  const fallback = sideResponses(),
+    archives = [],
+    callbacks = [];
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "web/sideConversation/archive") {
+        archives.push(q);
+        return true;
+      }
+      return fallback(p, q);
+    },
+    { onSideArchived: (...ids) => callbacks.push(ids) },
+  );
+  await client.openThread(sideParent);
+  await client.openSideChat(sideChild);
+  const first = client.archiveSideConversation(sideParent, sideChild);
+  peer.receive({
+    id: archives.at(-1).id,
+    error: { message: "Archive unavailable" },
+  });
+  await assert.rejects(first, /unavailable/);
+  assert.equal(client.state.thread.id, sideChild);
+  assert.equal(client.state.sideChats[0].id, sideChild);
+  const switched = client.archiveSideConversation(sideParent, sideChild);
+  await client.openThread(otherMain);
+  peer.respond(archives.at(-1), {});
+  assert.equal((await switched).returnedToMain, false);
+  peer.notify("thread/archived", { threadId: sideChild });
+  assert.equal(client.state.thread.id, otherMain);
+  assert.deepEqual(client.state.sideChats, []);
+  assert.deepEqual(callbacks, []);
+  await assert.rejects(client.archiveSideConversation(sideParent, sideChild));
+  await client.openThread(sideParent);
+  await client.openSideChat(sideChild);
+  const disconnected = client.archiveSideConversation(sideParent, sideChild);
+  peer.close();
+  await assert.rejects(disconnected, /Connection closed/);
+  assert.deepEqual(callbacks, []);
+  assert(!peer.messages.some((q) => q.method === "thread/archive"));
+});
+
+test("incoming removals keep deleted and unconfirmed children locked; temporary sides cannot be archived", async (t) => {
+  for (const mode of ["unconfirmed", "deleted", "temporary"]) {
+    let resume;
+    const callbacks = [],
+      fallback = sideResponses({
+        storage: mode === "temporary" ? "temporary" : "attached",
+      });
+    const { client, peer } = await fixture(
+      t,
+      (p, q) => {
+        if (
+          mode === "unconfirmed" &&
+          q.method === "web/sideConversation/open"
+        ) {
+          resume = q;
+          return true;
+        }
+        return fallback(p, q);
+      },
+      { onSideArchived: (...ids) => callbacks.push(ids) },
+    );
+    await client.openThread(sideParent);
+    const opening = client.openThread(sideParent, sideChild);
+    if (mode === "unconfirmed") {
+      await until(() => resume);
+      peer.notify("thread/archived", { threadId: sideChild });
+      peer.respond(resume, { threadId: sideChild, storage: "attached" });
+      await assert.rejects(opening, /changed/);
+    } else {
+      await opening;
+      if (mode === "temporary") {
+        await assert.rejects(
+          client.archiveSideConversation(sideParent, sideChild),
+          /saved/,
+        );
+        await assert.rejects(client.archiveSession(), /saved/);
+      } else peer.notify("thread/deleted", { threadId: sideChild });
+    }
+    assert.deepEqual(callbacks, []);
+    assert.equal(client.state.selectedId, sideChild);
+    assert(
+      !peer.messages.some((q) =>
+        ["web/sideConversation/archive", "thread/archive"].includes(q.method),
+      ),
+    );
+    if (mode !== "temporary") assert.equal(client.state.thread, null);
+  }
+});
+
 test("main and side use separate snapshots, writers and pending requests", async (t) => {
   const { client, peer } = await fixture(t, sideResponses());
   await client.openThread(sideParent);
