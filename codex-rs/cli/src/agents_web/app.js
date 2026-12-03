@@ -32,6 +32,7 @@ import {
   installDiffNavigation,
   installHeaderActions,
   installNavigator,
+  installResourceMonitor,
   installRowMenu,
   installSelectionCopy,
   installSessionDivider,
@@ -4705,6 +4706,16 @@ const headerFields = [
     node: $("session-permissions").parentElement,
   },
 ];
+const resourceMonitor = installResourceMonitor($("host-resources"), (body) => {
+  if (document.querySelector("dialog[open]")) return;
+  const close = button("Close", "secondary", () => $("dialog").close());
+  $("dialog-form").onsubmit = (event) => {
+    event.preventDefault();
+    $("dialog").close();
+  };
+  dialog("Host resources", body, [close]);
+  close.focus();
+});
 let lastHeaderProfile,
   lastHeaderRates,
   lastHeaderDevice,
@@ -4714,6 +4725,13 @@ function renderHeader(preferences) {
   const profile =
     preferences?.[phone ? "mobileHeader" : "desktopHeader"] ?? DEFAULT_HEADER;
   const rates = state?.connection === "connected" ? state.rateLimits : null;
+  const resources =
+    state?.connection === "connected" ? state.hostResources : null;
+  resourceMonitor.update(
+    resources,
+    profile.resources !== false,
+    preferences?.resourceMounts,
+  );
   if (
     profile === lastHeaderProfile &&
     rates === lastHeaderRates &&
@@ -4724,7 +4742,7 @@ function renderHeader(preferences) {
   lastHeaderRates = rates;
   lastHeaderDevice = phone;
   for (const { key, node, minutes } of headerFields)
-    if (!minutes) node.hidden = !profile[key];
+    if (!minutes && key !== "resources") node.hidden = !profile[key];
   $("session-runtime").hidden = !(
     profile.model ||
     profile.effort ||
