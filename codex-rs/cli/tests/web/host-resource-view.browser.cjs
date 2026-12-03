@@ -1,0 +1,284 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const id = "00000000-0000-4000-8000-000000000041";
+const GiB = 1024 ** 3,
+  end = 1779984042000;
+const disk = "/mnt/weekly-report-files";
+function frame(offset = 0) {
+  const samples = Array.from({ length: 21 }, (_, i) => ({
+    atMs: end + (i - 20 + offset) * 3000,
+    cpuPercent: i === 15 ? null : 3 + i,
+    ramUsedBytes: 4 * GiB + i * 1024 ** 2,
+    ramTotalBytes: 8 * GiB,
+    rxBytesPerSec: i === 13 ? null : i * 1024,
+    txBytesPerSec: i === 18 ? null : i * 128,
+    disks: {
+      "/": {
+        usedBytes: 100 * GiB,
+        totalBytes: 250 * GiB,
+        readBytesPerSec: i ? 16384 : null,
+        writeBytesPerSec: i ? 8192 : null,
+      },
+      [disk]: {
+        usedBytes: 7 * GiB,
+        totalBytes: 10 * GiB,
+        readBytesPerSec: i ? 4096 : null,
+        writeBytesPerSec: i ? 0 : null,
+      },
+    },
+  }));
+  return {
+    intervalMs: 3000,
+    mounts: ["/", disk],
+    selectedMounts: ["/", disk],
+    samples,
+  };
+}
+async function check(browser, width, capture) {
+  const ctx = await browser.newContext({
+    viewport: { width, height: 840 },
+    isMobile: width <= 760,
+    hasTouch: width <= 760,
+    colorScheme: "dark",
+  });
+  try {
+    const p = await ctx.newPage();
+    p.setDefaultTimeout(5000);
+    const record = {
+      id,
+      name: "Reconcile the weekly ledger export and review the latest report",
+      cwd: "/sample/ledger",
+      updatedAt: Math.floor(end / 1000),
+      model: "sample",
+      status: { type: "active" },
+      historyMode: "paginated",
+      canAcceptDirectInput: true,
+    };
+    let data = frame(),
+      socket,
+      prefs = {
+        palette: "aurora",
+        colorScheme: "dark",
+        installationName: "Workshop · Weekly ledger operations",
+        resourceMounts: ["/", disk],
+      };
+    const changePrefs = (values) => {
+      prefs = { ...prefs, ...values };
+      socket.send(
+        JSON.stringify({ method: "web/preferences/changed", params: prefs }),
+      );
+    };
+    await fixture([id], ({ id: seq, method, peer, params }) => {
+      socket = peer;
+      const send = (result) => peer.send(JSON.stringify({ id: seq, result }));
+      if (method === "web/preferences/get") send(prefs);
+      else if (method === "account/rateLimits/read")
+        send({
+          rateLimits: {
+            primary: { usedPercent: 23, windowDurationMins: 300 },
+            secondary: { usedPercent: 62, windowDurationMins: 10080 },
+          },
+        });
+      else if (method === "thread/list")
+        send({
+          data: params.sectionId || params.sourceKinds.length ? [] : [record],
+          nextCursor: null,
+        });
+      else if (method === "thread/resume" || method === "thread/read")
+        send({
+          thread: record,
+          model: record.model,
+          initialTurnsPage: { data: [], nextCursor: null },
+        });
+      else if (method === "web/resources/read") send(data);
+      else return false;
+      return true;
+    })(p);
+    const btn = p.getByRole("button", { name: "Host resources", exact: true });
+    const detail = p.locator("#resource-details");
+    const geometry = async (selector) =>
+      await p.locator(selector).evaluate((n) => {
+        const r = n.getBoundingClientRect(),
+          hit = document.elementFromPoint(
+            r.x + r.width / 2,
+            r.y + r.height / 2,
+          );
+        return {
+          x: r.x,
+          w: r.width,
+          h: r.height,
+          right: r.right,
+          hit: n.contains(hit),
+          overflow: document.documentElement.scrollWidth - innerWidth,
+        };
+      });
+    for (const kind of ["catalog", "session", "fixed"]) {
+      data = frame();
+      prefs = {
+        ...prefs,
+        resourceMounts: ["/", disk],
+        desktopHeader: { resources: true },
+        mobileHeader: { resources: true },
+      };
+      await p.goto(
+        origin +
+          "/" +
+          (kind === "catalog"
+            ? ""
+            : `?thread=${id}${kind === "fixed" ? "&view=session" : ""}`) +
+          "#token=sample",
+      );
+      await btn.waitFor();
+      const g = await geometry("#host-resources");
+      assert(
+        g.hit && g.x >= 0 && g.right <= width + 1 && !g.overflow,
+        JSON.stringify({ width, kind, g }),
+      );
+      if (width <= 760) {
+        assert(g.h >= 44 && g.w >= 44);
+        const height = await p
+          .locator(".appbar")
+          .evaluate((n) => n.getBoundingClientRect().height);
+        assert(height <= 75, JSON.stringify({ width, kind, height }));
+      }
+      if (kind !== "fixed") {
+        for (const other of ["#switch-session", "#preferences"]) {
+          const b = await geometry(other);
+          assert(
+            b.hit && b.x >= 0 && b.right <= width + 1,
+            JSON.stringify({ width, kind, other, b }),
+          );
+        }
+      }
+      if (width >= 1200) {
+        assert(await btn.locator("[data-reading=cpu]").isVisible());
+        assert.equal(await btn.locator("[data-metric=disk] svg").count(), 2);
+        const last = await btn
+          .locator("[data-metric=disk]")
+          .last()
+          .boundingBox();
+        assert(
+          last.x + last.width <= g.right + 1,
+          JSON.stringify({ width, g, last }),
+        );
+      } else {
+        assert(!(await btn.locator(".resource-miniature").isVisible()));
+        assert.equal(
+          await btn.locator(".resource-compact-reading").textContent(),
+          "23%",
+        );
+      }
+      if (capture) await capture(p, width, kind);
+      if (kind === "catalog") {
+        await btn.focus();
+        await p.keyboard.press("Enter");
+        await detail.waitFor();
+        const anchored = await p.locator("#dialog").evaluate((d) => {
+          const pane = d.getBoundingClientRect(),
+            title = d.querySelector("h2").getBoundingClientRect(),
+            actions = d
+              .querySelector("#dialog-actions")
+              .getBoundingClientRect();
+          return title.top >= pane.top && actions.bottom <= pane.bottom;
+        });
+        assert(
+          anchored,
+          "Title and Close stay visible with a long list of mounted volumes",
+        );
+        const ram = detail.locator("[data-reading=ram]");
+        assert.match(await ram.innerText(), /4 GiB \/ 8 GiB \(50%\)/);
+        assert.equal(
+          await detail.locator("[data-reading=rx]").innerText(),
+          "20 KiB/s",
+        );
+        assert.equal(
+          await detail
+            .locator('[data-mount="/"] [data-reading=write]')
+            .innerText(),
+          "8 KiB/s",
+        );
+        assert.equal(
+          await detail
+            .locator(`[data-mount="${disk}"] [data-reading=write]`)
+            .innerText(),
+          "0 B/s",
+        );
+        const path = detail.locator("path[data-series=cpu]");
+        const plotted = await path.getAttribute("d");
+        assert.equal((plotted.match(/M/g) || []).length, 2);
+        await path.evaluate((el) => (window.originalPath = el));
+        const updated = frame(1);
+        updated.samples.at(-1).cpuPercent = null;
+        updated.samples.at(-1).rxBytesPerSec = null;
+        delete updated.samples.at(-1).disks[disk];
+        data = updated;
+        await detail
+          .locator("[data-reading=cpu]")
+          .getByText("—", { exact: true })
+          .waitFor();
+        assert(await path.evaluate((el) => el === window.originalPath));
+        assert.equal(
+          await detail.locator("[data-reading=cpu]").innerText(),
+          "—",
+        );
+        assert.equal(
+          await detail.locator("[data-reading=rx]").innerText(),
+          "—",
+        );
+        assert.equal(
+          await detail
+            .locator(`[data-mount="${disk}"] [data-reading=read]`)
+            .innerText(),
+          "—",
+        );
+        assert(
+          await p
+            .getByRole("button", { name: "Close", exact: true })
+            .evaluate((el) => document.activeElement === el),
+        );
+        if (capture) await capture(p, width, "details");
+        changePrefs({ resourceMounts: [] });
+        await detail
+          .locator("[data-metric=disk]")
+          .first()
+          .waitFor({ state: "detached" });
+        assert.equal(await detail.locator("[data-metric=disk]").count(), 0);
+        data = null;
+        await detail.getByText("Resource readings unavailable.").waitFor();
+        await p.getByRole("button", { name: "Close", exact: true }).click();
+        assert(!(await btn.isVisible()));
+        changePrefs({
+          desktopHeader: { resources: false },
+          mobileHeader: { resources: false },
+        });
+        const good = frame(2);
+        data = good;
+        await p.waitForFunction(
+          () => document.querySelector("#host-resources").hidden,
+        );
+        assert(!(await btn.isVisible()));
+      }
+    }
+  } finally {
+    await ctx.close();
+  }
+}
+if (require.main === module)
+  (async () => {
+    const b = process.argv.includes("--webkit")
+      ? await webkit.launch()
+      : await chromium.launch({
+          executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+        });
+    try {
+      for (const width of [320, 390, 760, 820, 1100, 1200, 1320, 1600])
+        await check(b, width);
+    } finally {
+      await b.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+module.exports = { check };
