@@ -263,8 +263,15 @@ function readReceipt(value) {
     return value;
 }
 
+function canAnswerCatalogQuestion(thread) {
+  // A stored spawned agent omits the live v1/v2 input capability.
+  if (thread.source?.subAgent?.thread_spawn)
+    return thread.canAcceptDirectInput === true;
+  return thread.canAcceptDirectInput !== false;
+}
+
 function version(thread) {
-  return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}/${thread.canAcceptDirectInput === false}`;
+  return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}/${canAnswerCatalogQuestion(thread)}`;
 }
 
 function carryStatusOrder(status, previous) {
@@ -1015,7 +1022,7 @@ export function createAgentClient({
   }
 
   function hasPendingAsyncQuestion(row, sources, latestTurn) {
-    if (row.canAcceptDirectInput === false) return false;
+    if (!canAnswerCatalogQuestion(row)) return false;
     const active = latestTurn?.status === "inProgress" ? latestTurn.id : null;
     for (const source of sources.values()) {
       if (
@@ -1038,9 +1045,10 @@ export function createAgentClient({
     const scan = catalogQuestionScan(legacy);
     const saved = details.get(row.id);
     const turnCursors = new Set();
+    const changedItems = new Set(saved?.changedItems);
     let latestPrompt, lastMessage, turnCursor, head;
-    const doneQuestions = () =>
-      row.canAcceptDirectInput === false || scan.complete;
+    const canAnswer = canAnswerCatalogQuestion(row);
+    const doneQuestions = () => !canAnswer || scan.complete;
     const complete = () =>
       doneQuestions() &&
       latestPrompt !== undefined &&
@@ -1049,7 +1057,8 @@ export function createAgentClient({
       if (!current()) return null;
       const turns = await request("thread/turns/list", {
         threadId: row.id,
-        limit: 1,
+        // Most sessions end at their latest prompt. Batch older answer-only turns on demand.
+        limit: turnCursor ? HISTORY.limit : 1,
         sortDirection: "desc",
         itemsView: legacy ? "full" : "notLoaded",
         cursor: turnCursor,
@@ -1079,6 +1088,7 @@ export function createAgentClient({
                 deferOutput: { commandExecution: true, mcpToolCall: true },
               });
           for (const { item } of page.data) {
+            changedItems.delete(JSON.stringify([turn.id, item.id]));
             head ??= {
               id: item.id,
               turnId: turn.id,
@@ -1096,6 +1106,7 @@ export function createAgentClient({
               if (
                 !doneQuestions() &&
                 saved.questionSources &&
+                !changedItems.size &&
                 saved.head.question === questionHead(item)
               )
                 scan.useCached(saved.questionSources);
@@ -1120,8 +1131,7 @@ export function createAgentClient({
     } while (turnCursor && !complete());
     return {
       head,
-      questionSources:
-        row.canAcceptDirectInput === false ? undefined : scan.sources,
+      questionSources: canAnswer ? scan.sources : undefined,
       snippet: {
         latestTurn: job.latestTurn ?? null,
         latestPrompt: latestPrompt ?? "",
@@ -1145,7 +1155,7 @@ export function createAgentClient({
     }));
   }
 
-  function invalidatePreview(id, history = false, correction = false) {
+  function invalidatePreview(id, history = false, reverted = false) {
     const saved = details.get(id);
     if (saved) saved.retryAfter = 0;
     const job = previewJobs.get(id);
@@ -1153,11 +1163,12 @@ export function createAgentClient({
     if (history) {
       const row = state.threads.find((entry) => entry.id === id);
       if (!row) return;
-      if (correction && saved) {
+      if (reverted && saved) {
         delete saved.head;
         delete saved.questionSources;
+        delete saved.changedItems;
       }
-      if (correction && row.hasPendingAsyncQuestion) {
+      if (reverted && row.hasPendingAsyncQuestion) {
         delete saved?.snippet.hasPendingAsyncQuestion;
         updateRow(id, { hasPendingAsyncQuestion: undefined });
         changed();
@@ -2685,21 +2696,24 @@ export function createAgentClient({
     }
     if (!singleThreadId) {
       if (method === "thread/status/changed") invalidatePreview(id);
+      const itemChanged =
+        method === "item/completed" &&
+        ["agentMessage", "userMessage"].includes(p.item?.type);
+      if (itemChanged && p.turnId && p.item.id) {
+        const saved = details.get(id);
+        // A completion may revise a historical item behind the cached head.
+        if (saved?.head)
+          (saved.changedItems ??= new Set()).add(
+            JSON.stringify([p.turnId, p.item.id]),
+          );
+      }
       if (
         method === "turn/started" ||
         method === "turn/completed" ||
         method === "thread/reverted" ||
-        (method === "item/completed" &&
-          ["agentMessage", "userMessage"].includes(p.item?.type))
+        itemChanged
       )
-        invalidatePreview(
-          id,
-          true,
-          method === "thread/reverted" ||
-            Boolean(
-              p.item?.id && details.get(id)?.questionSources?.has(p.item.id),
-            ),
-        );
+        invalidatePreview(id, true, method === "thread/reverted");
     }
     if (
       method === "thread/archived" ||
