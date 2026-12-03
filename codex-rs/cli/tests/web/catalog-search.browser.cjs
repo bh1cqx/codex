@@ -1,0 +1,220 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const lateReply =
+  "The first pass is complete.\n\n" +
+  "The background job is still running. ".repeat(3) +
+  "Inspect the Cedar [v2] queue before retrying.";
+const threads = Array.from({ length: 60 }, (_, i) => ({
+  id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  name: `Export batch ${i + 1}`,
+  cwd: "/workspace/atlas",
+  updatedAt: 1700000000 - i,
+  status: { type: "idle" },
+  historyMode: "paginated",
+  canAcceptDirectInput: true,
+}));
+threads[0].name = "Cedar [v2] build";
+threads[1].name = "Review results";
+threads[2].cwd = "/workspace/Cedar [v2]";
+threads[58].name = "Orchid compactor";
+const ids = threads.map(({ id }) => id);
+
+function catalog(searches) {
+  return fixture(ids, ({ peer, id, method, params }) => {
+    const send = (result) => {
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    };
+    if (method === "thread/list") {
+      const rows =
+        params.sectionId || params.archived || params.sourceKinds?.length
+          ? []
+          : threads;
+      const offset = Number(params.cursor || 0),
+        end = offset + params.limit;
+      return send({
+        data: rows.slice(offset, end),
+        nextCursor: end < rows.length ? String(end) : null,
+      });
+    }
+    if (method === "thread/turns/list" && params.threadId === ids[1])
+      return send({
+        data: [{ id: "last", status: "completed" }],
+        nextCursor: null,
+      });
+    if (method === "thread/items/list" && params.threadId === ids[1])
+      return send({
+        data: [
+          {
+            turnId: "last",
+            item: { type: "agentMessage", id: "reply", text: lateReply },
+          },
+        ],
+        nextCursor: null,
+      });
+    if (method === "thread/resume" || method === "thread/read")
+      return send({
+        thread: threads.find((row) => row.id === params.threadId),
+        initialTurnsPage: { data: [], nextCursor: null },
+      });
+    if (method === "thread/search") {
+      searches.push(params.searchTerm);
+      if (params.searchTerm === "offline") {
+        peer.send(
+          JSON.stringify({ id, error: { code: -32000, message: "Offline" } }),
+        );
+        return true;
+      }
+      return send({
+        data: threads
+          .filter((row) =>
+            row.name.toLowerCase().includes(params.searchTerm.toLowerCase()),
+          )
+          .map((thread) => ({ thread })),
+        nextCursor: null,
+      });
+    }
+    return false;
+  });
+}
+
+async function verify(browser, width) {
+  const phone = width === 320;
+  const page = await browser.newPage({
+    viewport: { width, height: 750 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  const searches = [],
+    errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const row = (index) =>
+    page.locator(`.session-row[data-thread-id="${ids[index]}"]`);
+  const query = page.locator("#query"),
+    count = page.locator("#catalog-match-count"),
+    global = page.locator("#search-all-sessions"),
+    search = page.locator("#navigator-search");
+  const dialog = page.locator("#navigator[open]");
+  try {
+    await catalog(searches)(page);
+    await page.goto(origin + "/#token=test");
+    await row(1).locator(".snippet-line.agent").waitFor();
+    assert.equal(await page.locator(".session-row").count(), 25);
+    await page.locator("#grouping").selectOption("project");
+    await query.fill("cedar [v2]");
+    await count.filter({ hasText: /^3 matches in this list$/ }).waitFor();
+    for (const [index, selector] of [
+      [0, ".row-title"],
+      [1, ".snippet"],
+      [2, ".row-project"],
+    ]) {
+      const mark = row(index).locator(`${selector} mark`);
+      assert.equal(await mark.innerText(), "Cedar [v2]");
+    }
+    assert(
+      !(await row(1).locator(".snippet-line.agent").innerText()).includes(
+        "first pass",
+      ),
+    );
+    assert.deepEqual(searches, []);
+    await query.press("ArrowDown");
+    assert.equal(
+      await page.locator(":focus").getAttribute("data-thread-id"),
+      ids[0],
+    );
+    await query.press("ArrowUp");
+    assert.equal(
+      await page.locator(":focus").getAttribute("data-thread-id"),
+      ids[2],
+    );
+    if (!phone) {
+      await row(0).click({ modifiers: ["Meta"] });
+      await row(2).click({ modifiers: ["Shift"] });
+      assert.equal(
+        await page.locator("#session-list .session-row[data-selected]").count(),
+        3,
+      );
+      await page.locator("#clear-session-selection").click();
+    }
+    if (phone) await page.locator("#more-filters").selectOption("idle");
+    else await page.locator("#filters [data-filter=idle]").click();
+    if (phone) await global.tap();
+    else await global.click();
+    await dialog.waitFor();
+    assert.equal(await search.inputValue(), "cedar [v2]");
+    await search.fill("offline");
+    await dialog
+      .locator("#navigator-empty")
+      .filter({ hasText: "Could not search older sessions" })
+      .waitFor();
+    await search.fill("unlisted");
+    await dialog
+      .locator("#navigator-empty")
+      .filter({ hasText: "No matching sessions" })
+      .waitFor();
+    await search.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await query.inputValue(), "cedar [v2]");
+    assert.equal(
+      await page
+        .locator("#filters [data-filter=idle]")
+        .getAttribute("aria-pressed"),
+      "true",
+    );
+    await query.fill("orchid");
+    await count.filter({ hasText: /^0 matches in this list$/ }).waitFor();
+    await query.press("Enter");
+    await dialog.waitFor();
+    assert.equal(await search.inputValue(), "orchid");
+    await dialog.getByRole("option", { name: /Orchid compactor/ }).waitFor();
+    assert(searches.includes("orchid"));
+    await search.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await query.fill("Export batch 10");
+    await row(9).waitFor();
+    // Mobile keyboards can send both events before the next animation frame.
+    await query.evaluate((field) => {
+      field.focus();
+      field.value = "Review results";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await page
+      .locator("#conversation-title")
+      .filter({ hasText: "Review results" })
+      .waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
+    await page.locator("#back").click();
+    await page.waitForFunction(
+      (id) => document.activeElement?.dataset.threadId === id,
+      ids[1],
+    );
+    assert.equal(await query.inputValue(), "Review results");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
+if (require.main === module)
+  (async () => {
+    const browser = await (
+      process.argv.includes("--webkit") ? webkit : chromium
+    ).launch();
+    try {
+      for (const width of [1280, 320]) await verify(browser, width);
+    } finally {
+      await browser.close();
+    }
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
