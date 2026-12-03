@@ -68,6 +68,39 @@
 :root[data-color-scheme="dark"] {
   color-scheme: dark;
 }
+:root[data-palette="aurora"] {
+  --canvas: light-dark(#f8f7fc, #101226);
+  --surface: light-dark(#fffefd, #1a1c36);
+  --subtle: light-dark(#efedf8, #272944);
+  --ink: light-dark(#211c3b, #f1f0ff);
+  --muted: light-dark(#58536d, #b8b7d3);
+  --line: light-dark(#d5cfe8, #424369);
+  --bar: light-dark(#eeebfa, #15152d);
+  --accent: light-dark(#5532a9, #baaeff);
+  --selected: light-dark(#eae4ff, #322952);
+  --input: light-dark(#9f2164, #ffa8d0);
+  --input-bg: light-dark(#fce8f2, #3b233c);
+  --success: light-dark(#00695f, #63e5d7);
+  --success-bg: light-dark(#d9f5f0, #15353b);
+  --attention: light-dark(#7f4a03, #ffd184);
+  --attention-bg: light-dark(#fff1d8, #3b2c29);
+  --error: light-dark(#a52342, #ffa4a7);
+  --error-bg: light-dark(#ffe7eb, #402535);
+  --terminal: light-dark(#03596a, #71dfef);
+  --code: light-dark(#f2f0f8, #13162b);
+  --transcript-bg: light-dark(#fdfbff, #14162c);
+  --catalog-hover: light-dark(#efebfa, #292a46);
+  --catalog-selected: light-dark(#dfd7fa, #373052);
+  --catalog-selected-muted: light-dark(#494161, #cbc2e9);
+  --user: var(--input);
+  --user-bg: light-dark(#ffe7ef, #392437);
+  --agent: var(--terminal);
+  --agent-bg: light-dark(#e9f4f7, #1a2d3e);
+  --tool-bg: light-dark(#e1dfef, #30324a);
+  --output-bg: light-dark(#f6f3fb, #141629);
+  --markdown-strong: light-dark(#a02768, #ffacd2);
+  --link: light-dark(#3642ad, #b2baff);
+}
 :root[data-palette="github-dimmed"] {
   --transcript-bg: light-dark(#ffffff, #1c222a);
   --tool-bg: light-dark(#e0e3e7, #343942);

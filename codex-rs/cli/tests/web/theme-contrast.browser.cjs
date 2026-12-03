@@ -5,6 +5,7 @@ const { chromium } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const themes = [
   "github",
+  "aurora",
   "codex",
   "github-dimmed",
   "github-contrast",
@@ -16,6 +17,7 @@ const themes = [
   "classic",
 ];
 const namedCanvases = {
+  "aurora": { light: "rgb(248, 247, 252)", dark: "rgb(16, 18, 38)" },
   "nord": { light: "rgb(236, 239, 244)", dark: "rgb(46, 52, 64)" },
   "solarized": { light: "rgb(253, 246, 227)", dark: "rgb(0, 43, 54)" },
   "tokyo-night": { light: "rgb(225, 226, 231)", dark: "rgb(26, 27, 38)" },
