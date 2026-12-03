@@ -2081,11 +2081,23 @@ function renderRequest(request) {
   return form;
 }
 const scroller = $("history");
-function nearLatest() {
-  return (
-    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 65
-  );
+let followingLatest = true;
+// A pending scroll event for our last alignment may arrive after the viewport shrinks.
+let lastFollowedTop = 0;
+
+function alignHistoryBottom() {
+  if (!followingLatest || !scroller.clientHeight) return;
+  scroller.scrollTop = scroller.scrollHeight;
+  lastFollowedTop = scroller.scrollTop;
+  $("jump").hidden = true;
 }
+// The composer can change the viewport height, and images and tool output can grow after render.
+const historyResize = new ResizeObserver(() => {
+  alignHistoryBottom();
+  checkViewedResult();
+});
+historyResize.observe(scroller);
+historyResize.observe(scroller.firstElementChild);
 let attemptedRead, readPending, receiptFrame, renderedResult;
 function checkViewedResult() {
   if (diffWindow || receiptFrame || readPending) return;
@@ -2145,7 +2157,15 @@ function checkViewedResult() {
   });
 }
 scroller.onscroll = () => {
-  $("jump").hidden = nearLatest();
+  if (!scroller.clientHeight) return;
+  const top = scroller.scrollTop;
+  if (scroller.scrollHeight - scroller.clientHeight - top <= 1) {
+    followingLatest = true;
+    lastFollowedTop = top;
+  } else if (top !== lastFollowedTop) {
+    followingLatest = false;
+  }
+  $("jump").hidden = followingLatest;
   checkViewedResult();
 };
 $("conversation").addEventListener("focusin", checkViewedResult);
@@ -2155,7 +2175,8 @@ window.addEventListener("blur", () => {
 });
 document.addEventListener("close", checkViewedResult, true);
 $("jump").onclick = () => {
-  scroller.scrollTop = scroller.scrollHeight;
+  followingLatest = true;
+  alignHistoryBottom();
 };
 
 function lastActivityLine(text = "") {
@@ -2798,16 +2819,19 @@ function renderHistory(changedThread) {
     previousRequests === state.requests &&
     previousQuestions === state.observedQuestions &&
     previousGroupsExpanded === expanded &&
-    previousLiveTurn === liveTurn
+    previousLiveTurn === liveTurn &&
+    $("older").hidden === !state.hasOlderTurns
   )
     return;
-  const stick = changedThread || nearLatest();
-  const oldHeight = scroller.scrollHeight;
+  if (changedThread) followingLatest = true;
   const first = state.turns[0]?.id;
   const prepended =
     !changedThread &&
+    !followingLatest &&
     first !== previousFirst &&
     state.turns.some((turn) => turn.id === previousFirst);
+  const oldHeight = prepended ? scroller.scrollHeight : 0;
+  $("older").hidden = !state.hasOlderTurns;
   previousTurns = state.turns;
   previousFirst = first;
   previousRequests = state.requests;
@@ -2981,8 +3005,7 @@ function renderHistory(changedThread) {
       .map((r) => ({ key: r.id, version: r, build: () => renderRequest(r) })),
   );
   if (prepended) scroller.scrollTop += scroller.scrollHeight - oldHeight;
-  else if (stick) scroller.scrollTop = scroller.scrollHeight;
-  $("jump").hidden = nearLatest();
+  else alignHistoryBottom();
 }
 function writeDraft(id, text) {
   if (!id) return;
@@ -4825,7 +4848,6 @@ function render() {
   $("diff-popout").title = temporarySide
     ? "Temporary side chats stay in this tab"
     : "Open this diff in a separate window";
-  $("older").hidden = !state.hasOlderTurns;
   $("conversation-empty").hidden =
     state.turns.some((turn) => turn.items?.length || turn.error) ||
     state.requests.length > 0;
