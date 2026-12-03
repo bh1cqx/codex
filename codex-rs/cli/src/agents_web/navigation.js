@@ -594,14 +594,25 @@ export function installHeaderActions({ getThread, sessionWindow, run }) {
 
 export function installRowMenu(
   list,
-  { actionsFor, run, icon, connected, listTmux, openTmux },
+  {
+    actionsFor,
+    run,
+    icon,
+    connected,
+    listTmux,
+    openTmux,
+    menu = byId("row-menu"),
+    rowAttribute = "data-thread-id",
+    moreSelector = ".row-more",
+    fallbackFocus = byId("query"),
+    scrollRoot = byId("catalog"),
+  },
 ) {
-  const menu = byId("row-menu");
   let id, opener, choices, anchorPoint, tmuxGroup;
-  const entryFor = (target) => target.closest(".session-entry");
-  const rowIn = (entry) => entry?.querySelector(".session-row");
+  const entryFor = (target) => target.closest("li");
+  const rowIn = (entry) => entry?.querySelector(`button[${rowAttribute}]`);
   const currentRow = () =>
-    list.querySelector(`.session-row[data-thread-id="${CSS.escape(id)}"]`);
+    list.querySelector(`button[${rowAttribute}="${CSS.escape(id)}"]`);
   function place() {
     placeContextMenu(menu, anchorPoint);
   }
@@ -677,14 +688,14 @@ export function installRowMenu(
   function dismiss(restore = false) {
     if (!id) return;
     const row = currentRow();
-    const more = row?.closest(".session-entry")?.querySelector(".row-more");
+    const more = row?.closest("li")?.querySelector(moreSelector);
     const trigger = opener === "more" ? more : row;
     more?.setAttribute("aria-expanded", "false");
     row?.setAttribute("aria-expanded", "false");
     id = null;
     tmuxGroup = null;
     menu.hidden = true;
-    if (restore) (trigger || byId("query")).focus({ preventScroll: true });
+    if (restore) (trigger || fallbackFocus).focus({ preventScroll: true });
   }
   function sync() {
     if (!id) return;
@@ -694,7 +705,7 @@ export function installRowMenu(
       dismiss();
       return;
     }
-    const more = entryFor(row).querySelector(".row-more");
+    const more = entryFor(row).querySelector(moreSelector);
     more.setAttribute("aria-expanded", "true");
     row.setAttribute("aria-expanded", "true");
     menu.setAttribute("aria-label", more.getAttribute("aria-label"));
@@ -722,14 +733,14 @@ export function installRowMenu(
     const row = rowIn(entry);
     if (!row) return;
     dismiss();
-    id = row.dataset.threadId;
-    opener = anchor?.closest(".row-more") ? "more" : "row";
+    id = row.getAttribute(rowAttribute);
+    opener = anchor?.closest(moreSelector) ? "more" : "row";
     choices = null;
     menu.hidden = false;
     sync();
     if (menu.hidden) return;
     const box = (
-      opener === "more" ? anchor.closest(".row-more") : row
+      opener === "more" ? anchor.closest(moreSelector) : row
     ).getBoundingClientRect();
     anchorPoint = { x: x ?? box.left, y: y ?? box.bottom };
     place();
@@ -737,12 +748,18 @@ export function installRowMenu(
     const desktopInput = pointerType
       ? pointerType === "mouse"
       : matchMedia("(hover: hover) and (pointer: fine)").matches;
-    if (matchMedia("(min-width: 761px)").matches && desktopInput && connected())
+    if (
+      listTmux &&
+      matchMedia("(min-width: 761px)").matches &&
+      desktopInput &&
+      connected()
+    )
       loadTmux();
   }
   list.addEventListener("contextmenu", (event) => {
     const entry = entryFor(event.target);
-    if (!entry || !rowIn(entry)) return;
+    const row = rowIn(entry);
+    if (!row || !actionsFor(row.getAttribute(rowAttribute)).length) return;
     event.preventDefault();
     const atPointer = event.clientX || event.clientY;
     show(
@@ -754,14 +771,15 @@ export function installRowMenu(
     );
   });
   list.addEventListener("click", (event) => {
-    const trigger = event.target.closest(".row-more");
+    const trigger = event.target.closest(moreSelector);
     if (trigger) show(entryFor(trigger), trigger, event.pointerType);
   });
   list.addEventListener("keydown", (event) => {
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
       return;
     const entry = entryFor(event.target);
-    if (!entry) return;
+    const row = rowIn(entry);
+    if (!row || !actionsFor(row.getAttribute(rowAttribute)).length) return;
     event.preventDefault();
     show(entry, event.target);
   });
@@ -776,10 +794,10 @@ export function installRowMenu(
   document.addEventListener("focusin", (event) => {
     if (id && !menu.contains(event.target)) dismiss();
   });
-  byId("catalog").addEventListener("scroll", () => dismiss());
+  scrollRoot.addEventListener("scroll", () => dismiss());
   window.addEventListener("resize", () => dismiss());
   window.addEventListener("blur", () => dismiss());
-  return { sync };
+  return { sync, dismiss };
 }
 
 export function installNavigator({
