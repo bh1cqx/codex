@@ -226,12 +226,54 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
       }),
     );
     await dialog.getByRole("radio", { name: "Dark", exact: true }).check();
+    await phone.setViewportSize({ width: 320, height: 568 });
+    await dialog.locator("#dialog-body").evaluate((el) => (el.scrollTop = 0));
+    for (const name of ["Save", "Cancel"]) {
+      const action = dialog.getByRole("button", { name, exact: true });
+      assert(
+        await action.evaluate((button) => {
+          const bounds = button.getBoundingClientRect();
+          return (
+            bounds.top >= 0 &&
+            bounds.bottom <= innerHeight &&
+            button.contains(
+              document.elementFromPoint(
+                bounds.x + bounds.width / 2,
+                bounds.y + bounds.height / 2,
+              ),
+            )
+          );
+        }),
+        `${name} remains reachable without scrolling Preferences`,
+      );
+    }
+    await phone.setViewportSize({ width: 320, height: 710 });
     const previews = new Set();
-    for (const palette of ["aurora", "catppuccin", "nord", "solarized", "tokyo-night"]) {
+    for (const palette of [
+      "aurora",
+      "catppuccin",
+      "nord",
+      "solarized",
+      "tokyo-night",
+    ]) {
       await selector.selectOption(palette);
       await applied(phone, { colorScheme: "dark", palette });
       await applied(home, choice);
-      previews.add((await appearance(phone)).canvas);
+      const preview = dialog.locator(".theme-preview");
+      previews.add(
+        await preview.evaluate((el) =>
+          [el, ...el.querySelectorAll(".theme-preview-row, code, .pill")]
+            .map((node) => {
+              const style = getComputedStyle(node);
+              return [
+                style.color,
+                style.backgroundColor,
+                style.borderColor,
+              ].join("/");
+            })
+            .join("|"),
+        ),
+      );
     }
     assert.equal(previews.size, 5);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
