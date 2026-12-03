@@ -297,6 +297,7 @@ async function mixedDevices(browser) {
     assert(!(await m.locator("#usage-5h").isVisible()));
     assert.equal(host.updates.length, 3);
     const fields = [
+      ["Session activity", "activity", "#session-activity"],
       ["Connection", "connection", "#connection"],
       ["Session status", "status", "#thread-status"],
       ["Working directory", "directory", "#thread-location"],
