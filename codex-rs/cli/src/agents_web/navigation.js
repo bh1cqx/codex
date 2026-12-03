@@ -466,13 +466,15 @@ export function installSelectionCopy({
       },
       true,
     );
-  document.addEventListener(
-    "scroll",
-    (event) => {
-      if (!menu.contains(event.target)) dismiss();
-    },
-    true,
-  );
+  // A streamed edit can scroll the transcript while the reader chooses a copy format.
+  for (const name of ["wheel", "touchmove"])
+    document.addEventListener(
+      name,
+      (event) => {
+        if (!menu.contains(event.target)) dismiss();
+      },
+      { capture: true, passive: true },
+    );
   document.addEventListener("close", () => dismiss(), true);
   window.addEventListener("blur", () => dismiss());
   window.addEventListener("resize", () => dismiss());
