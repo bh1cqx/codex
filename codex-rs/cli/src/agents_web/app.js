@@ -792,6 +792,9 @@ async function fileRequest(operation, target, { signal } = {}) {
     method: "POST",
     mode: "same-origin",
     credentials: "same-origin",
+    // WebKit suppresses the POST Origin with the page’s no-referrer policy.
+    referrerPolicy: "same-origin",
+    referrer: `${location.origin}/`,
     redirect: "error",
     cache: "no-store",
     headers: {
@@ -810,15 +813,12 @@ async function fileRequest(operation, target, { signal } = {}) {
   return response.json();
 }
 async function downloadFile(target) {
-  const { url, filename } = await fileRequest("download", target);
-  if (
-    !/^\/local-file\/download\/[\w-]+$/.test(url) ||
-    typeof filename !== "string"
-  )
+  const { url } = await fileRequest("download", target);
+  if (!/^\/local-file\/download\/[\w-]{43}$/.test(url))
     throw new Error("The host returned an invalid download link.");
   const link = el("a");
   link.href = url;
-  link.download = filename;
+  // The attachment response starts the download. A regular navigation preserves WebKit's site metadata.
   document.body.append(link);
   link.click();
   link.remove();
@@ -1966,7 +1966,7 @@ function disclosure(kind, label, title, content, meta = "") {
   };
   return details;
 }
-function reasoningGroup(items, turnId) {
+function reasoningGroup(items) {
   const parts = items
     .flatMap((item) => [...(item.summary || []), ...(item.content || [])])
     .filter(Boolean);
@@ -2273,7 +2273,7 @@ function renderItem(item, turn, questions) {
   details.dataset.outcome = toolOutcome(item) || "";
   return details;
 }
-function renderPlan(plan, turnId) {
+function renderPlan(plan) {
   const box = el("article", "message agent");
   box.dataset.itemType = "plan";
   box.append(el("b", "speaker", "Plan"));
@@ -3579,7 +3579,7 @@ function renderHistory(changedThread) {
           key,
           version: group,
           activity: group.reduce((a, b) => (newerActivity(a, b) ? b : a)),
-          build: () => reasoningGroup(group, turn.id),
+          build: () => reasoningGroup(group),
         });
       } else {
         const asyncRows = questions.sources.get(item);
@@ -3645,7 +3645,7 @@ function renderHistory(changedThread) {
       entries.push({
         key: `plan/${turn.id}`,
         version: turn.plan,
-        build: () => renderPlan(turn.plan, turn.id),
+        build: () => renderPlan(turn.plan),
       });
     }
     if (turn.diff)
