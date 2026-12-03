@@ -797,32 +797,54 @@
             >
           </div>
         </fieldset>
-        <fieldset disabled aria-describedby="activity-default-hint">
+        <fieldset disabled>
           <legend>Activity groups</legend>
-          <div class="appearance-options activity-preferences">
-            <label
-              ><input type="radio" name="activityGroups" value="auto" />Device
-              default</label
-            >
-            <label
-              ><input
-                type="radio"
-                name="activityGroups"
-                value="expanded"
-              />Expanded</label
-            >
-            <label
-              ><input
-                type="radio"
-                name="activityGroups"
-                value="collapsed"
-              />Collapsed</label
-            >
+          <div
+            class="device-choices"
+            role="group"
+            aria-labelledby="activity-desktop"
+          >
+            <span id="activity-desktop">Desktop</span>
+            <div class="appearance-options">
+              <label
+                ><input
+                  type="radio"
+                  name="desktopActivityGroups"
+                  value="expanded"
+                />Expanded</label
+              >
+              <label
+                ><input
+                  type="radio"
+                  name="desktopActivityGroups"
+                  value="collapsed"
+                />Collapsed</label
+              >
+            </div>
           </div>
-          <p id="activity-default-hint" class="appearance-hint">
-            Device default expands groups on desktop and collapses them on
-            mobile.
-          </p>
+          <div
+            class="device-choices"
+            role="group"
+            aria-labelledby="activity-mobile"
+          >
+            <span id="activity-mobile">Mobile</span>
+            <div class="appearance-options">
+              <label
+                ><input
+                  type="radio"
+                  name="mobileActivityGroups"
+                  value="expanded"
+                />Expanded</label
+              >
+              <label
+                ><input
+                  type="radio"
+                  name="mobileActivityGroups"
+                  value="collapsed"
+                />Collapsed</label
+              >
+            </div>
+          </div>
         </fieldset>
         <fieldset disabled>
           <legend><label for="copy-format">Default copy format</label></legend>

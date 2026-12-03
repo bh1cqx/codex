@@ -607,6 +607,12 @@ export function createAgentClient({
     // Older bridges omit preferences added in newer releases.
     const {
       activityGroups = "auto",
+      desktopActivityGroups = activityGroups === "auto"
+        ? "expanded"
+        : activityGroups,
+      mobileActivityGroups = activityGroups === "auto"
+        ? "collapsed"
+        : activityGroups,
       copyFormat = "raw",
       diffLayout = "auto",
       diffWrap = false,
@@ -618,6 +624,8 @@ export function createAgentClient({
       !["system", "light", "dark"].includes(preferences?.colorScheme) ||
       !PALETTES.has(preferences?.palette) ||
       !["auto", "collapsed", "expanded"].includes(activityGroups) ||
+      !["expanded", "collapsed"].includes(desktopActivityGroups) ||
+      !["expanded", "collapsed"].includes(mobileActivityGroups) ||
       !["raw", "markdown"].includes(copyFormat) ||
       !["auto", "unified", "split"].includes(diffLayout) ||
       typeof diffWrap !== "boolean"
@@ -626,6 +634,8 @@ export function createAgentClient({
     state.preferences = {
       ...preferences,
       activityGroups,
+      desktopActivityGroups,
+      mobileActivityGroups,
       copyFormat,
       diffLayout,
       diffWrap,

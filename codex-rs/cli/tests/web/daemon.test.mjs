@@ -440,6 +440,8 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     colorScheme: "light",
     palette: "classic",
     activityGroups: "expanded",
+    desktopActivityGroups: "expanded",
+    mobileActivityGroups: "expanded",
     copyFormat: "markdown",
     sessionListWidth: 480,
     diffLayout: "split",
@@ -471,6 +473,8 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
       colorScheme: "light",
       palette,
       activityGroups: "expanded",
+      desktopActivityGroups: "expanded",
+      mobileActivityGroups: "expanded",
       copyFormat: "markdown",
       sessionListWidth: 480,
       diffLayout: "split",
@@ -481,6 +485,8 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     colorScheme: "dark",
     palette: "catppuccin",
     activityGroups: "collapsed",
+    desktopActivityGroups: "collapsed",
+    mobileActivityGroups: "collapsed",
     copyFormat: "raw",
     diffLayout: "unified",
     diffWrap: false,
@@ -492,6 +498,8 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     colorScheme: "system",
     palette: "github",
     activityGroups: "auto",
+    desktopActivityGroups: "expanded",
+    mobileActivityGroups: "collapsed",
     copyFormat: "markdown",
     diffLayout: "auto",
     diffWrap: false,
@@ -529,6 +537,8 @@ test("keeps host preference errors separate from the catalog and applies only co
     colorScheme: "system",
     palette: "bright",
     activityGroups: "auto",
+    desktopActivityGroups: "expanded",
+    mobileActivityGroups: "collapsed",
     copyFormat: "raw",
     diffLayout: "auto",
     diffWrap: false,
@@ -550,42 +560,51 @@ test("keeps host preference errors separate from the catalog and applies only co
   }
 });
 
-test("defaults omitted activity grouping on an older host and rejects malformed values", async (t) => {
+test("resolves legacy grouping by device and validates independent changes", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method !== "web/preferences/update") return;
     p.respond(q, { colorScheme: "system", palette: "bright", ...q.params });
     return true;
   });
-  assert.deepEqual(client.state.preferences, {
-    colorScheme: "system",
-    palette: "bright",
-    activityGroups: "auto",
-    copyFormat: "raw",
-    diffLayout: "auto",
-    diffWrap: false,
-  });
+  const modes = () => [
+    client.state.preferences.desktopActivityGroups,
+    client.state.preferences.mobileActivityGroups,
+  ];
+  assert.deepEqual(modes(), ["expanded", "collapsed"]);
   await client.updatePreferences({ activityGroups: "expanded" });
-  assert.equal(client.state.preferences.activityGroups, "expanded");
-  peer.notify("web/preferences/changed", {
-    colorScheme: "dark",
-    palette: "classic",
-    activityGroups: "collapsed",
-  });
-  assert.equal(client.state.preferences.activityGroups, "collapsed");
-  for (const value of [null, "all", true]) {
+  assert.deepEqual(modes(), ["expanded", "expanded"]);
+  const change = (fields) =>
     peer.notify("web/preferences/changed", {
-      colorScheme: "dark",
+      colorScheme: "light",
       palette: "classic",
-      activityGroups: value,
+      ...fields,
     });
-    assert.match(client.state.preferencesError, /invalid appearance/);
-    assert.equal(client.state.preferences.activityGroups, "collapsed");
-  }
-  peer.notify("web/preferences/changed", {
-    colorScheme: "light",
-    palette: "classic",
+  change({ activityGroups: "collapsed" });
+  assert.deepEqual(modes(), ["collapsed", "collapsed"]);
+  change({ activityGroups: "collapsed", mobileActivityGroups: "expanded" });
+  assert.deepEqual(modes(), ["collapsed", "expanded"]);
+  change({
+    desktopActivityGroups: "collapsed",
+    mobileActivityGroups: "expanded",
   });
-  assert.equal(client.state.preferences.activityGroups, "auto");
+  assert.deepEqual(modes(), ["collapsed", "expanded"]);
+  for (const invalid of [
+    { activityGroups: null },
+    { activityGroups: "all" },
+    { desktopActivityGroups: "auto" },
+    { desktopActivityGroups: false },
+    { mobileActivityGroups: null },
+    {
+      desktopActivityGroups: "expanded",
+      mobileActivityGroups: { expanded: null },
+    },
+  ]) {
+    change(invalid);
+    assert.match(client.state.preferencesError, /invalid appearance/);
+    assert.deepEqual(modes(), ["collapsed", "expanded"]);
+  }
+  change({});
+  assert.deepEqual(modes(), ["expanded", "collapsed"]);
   assert.equal(client.state.preferencesError, null);
 });
 
@@ -614,6 +633,8 @@ test("accepts older host widths as automatic and rejects invalid values without 
   peer.notify("web/preferences/changed", base);
   assert.deepEqual(client.state.preferences, {
     ...base,
+    desktopActivityGroups: "collapsed",
+    mobileActivityGroups: "collapsed",
     copyFormat: "raw",
     diffLayout: "auto",
     diffWrap: false,
@@ -625,6 +646,8 @@ test("defaults an omitted copy format to raw and rejects malformed formats", asy
     colorScheme: "dark",
     palette: "nord",
     activityGroups: "expanded",
+    desktopActivityGroups: "expanded",
+    mobileActivityGroups: "expanded",
     sessionListWidth: 480,
     diffLayout: "unified",
     diffWrap: true,
@@ -656,6 +679,8 @@ test("defaults missing diff options and validates saved settings and change noti
     colorScheme: "dark",
     palette: "nord",
     activityGroups: "expanded",
+    desktopActivityGroups: "expanded",
+    mobileActivityGroups: "expanded",
     copyFormat: "markdown",
     sessionListWidth: 480,
   };
