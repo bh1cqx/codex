@@ -629,7 +629,8 @@ export function createAgentClient({
   let nextActivityOrder = 0;
   const pending = new Map();
   let visible = THREAD_PAGE;
-  let listing;
+  let listing, catalogPeer, sessionBatch;
+  let catalogAccount = 0;
   let pinOrder = [];
   let pinRevision = 0;
   const storedPages = new Map();
@@ -1291,6 +1292,14 @@ export function createAgentClient({
   function refresh(recentOnly = false) {
     if (singleThreadId || state.connection !== "connected")
       return Promise.resolve();
+    if (
+      sessionBatch?.deferRefresh &&
+      sessionBatch.peer === socket &&
+      sessionBatch.account === catalogAccount
+    ) {
+      sessionBatch.refreshRequested = true;
+      return Promise.resolve();
+    }
     if (listing) return listing.promise;
     const reuseOlder = recentOnly && !historyChanged;
     historyChanged = false;
@@ -1299,6 +1308,7 @@ export function createAgentClient({
       created: new Map(),
       archived: new Set(),
       previous: new Map(state.threads.map((row) => [row.id, row])),
+      account: catalogAccount,
       pinRevision,
     };
     const peer = socket;
@@ -1314,7 +1324,7 @@ export function createAgentClient({
       request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
     ])
       .then(async ([pages, loaded, pinnedRows, schedules]) => {
-        if (socket !== peer) return;
+        if (socket !== peer || batch.account !== catalogAccount) return;
         state.wakes = schedules.wakes ?? {};
         const stored = new Map(
           pages.flatMap((page) => page.rows.map((row) => [row.id, row])),
@@ -1337,7 +1347,7 @@ export function createAgentClient({
         // New threads can already run before their first turn appears in the saved session list.
         const missing = loaded.filter((id) => !fresh.has(id));
         for (let offset = 0; offset < missing.length; offset += 8) {
-          if (socket !== peer) return;
+          if (socket !== peer || batch.account !== catalogAccount) return;
           const reads = await Promise.allSettled(
             missing
               .slice(offset, offset + 8)
@@ -1353,7 +1363,7 @@ export function createAgentClient({
               fresh.add(thread.id);
             }
         }
-        if (socket !== peer) return;
+        if (socket !== peer || batch.account !== catalogAccount) return;
         const rows = new Map();
         for (const row of batch.created.values()) candidates.set(row.id, row);
         for (const [id, patch] of batch.patches) {
@@ -1382,6 +1392,7 @@ export function createAgentClient({
             rows.set(row.id, entry);
           }
         }
+        catalogPeer = peer;
         state.threads = orderRows([...rows.values()]);
         const parent = rows.get(state.mainId);
         if (state.mainThread && parent && state.selectedId !== state.mainId)
@@ -1403,7 +1414,11 @@ export function createAgentClient({
       .finally(() => {
         if (listing === batch) {
           listing = null;
-          if (batch.pinRevision !== pinRevision && socket === peer)
+          if (
+            (batch.pinRevision !== pinRevision ||
+              batch.account !== catalogAccount) &&
+            socket === peer
+          )
             return refresh(true);
         }
       });
@@ -2016,8 +2031,18 @@ export function createAgentClient({
     if (!threadId || !pinnedSectionId)
       throw new Error("Select a session to pin or unpin.");
     const sectionId = pinned ? pinnedSectionId : null;
+    const peer = socket,
+      account = catalogAccount;
+    const batch = sessionBatch?.deferredPinNotes.has(threadId)
+      ? sessionBatch
+      : null;
     await request("thread/section/move", { threadId, sectionId });
-    notify("thread/section/changed", { threadId, sectionId });
+    if (
+      peer === socket &&
+      account === catalogAccount &&
+      (!batch || batch.deferredPinNotes.has(threadId))
+    )
+      notify("thread/section/changed", { threadId, sectionId }, true);
   }
 
   async function movePinned(threadId, targetId, placement) {
@@ -2067,12 +2092,174 @@ export function createAgentClient({
     )
       return archiveSideConversation(state.mainId, id);
     guardTarget(id);
-    await request("thread/archive", { threadId: id });
-    listing?.archived.add(id);
-    if (state.selectedId === id) await openThread(null);
-    state.threads = state.threads.filter((row) => row.id !== id);
-    changed();
+    await archiveCatalogRow(id);
     await refresh();
+  }
+
+  async function archiveCatalogRow(id) {
+    const peer = socket,
+      account = catalogAccount;
+    await request("thread/archive", { threadId: id });
+    if (peer !== socket || account !== catalogAccount) return;
+    listing?.archived.add(id);
+    state.threads = state.threads.filter((row) => row.id !== id);
+    historyChanged = true;
+    if (state.selectedId === id) await openThread(null);
+    else changed();
+  }
+
+  async function openInTmux(threadId, sessionId) {
+    guardTarget(threadId);
+    return request("web/tmux/open", { threadId, sessionId });
+  }
+
+  async function runSessionBatch(ids, action, tmuxSessionId) {
+    if (singleThreadId) throw new Error(fixedWindow);
+    if (sessionBatch) throw new Error("Another bulk action is in progress.");
+    if (state.connection !== "connected" || !socket || catalogPeer !== socket)
+      throw new Error("Wait for the session catalog to reconnect.");
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.some((id) => typeof id !== "string" || !id.trim())
+    )
+      throw new Error("Select sessions from the catalog first.");
+    if (!["pin", "unpin", "archive", "tmux"].includes(action))
+      throw new Error("Unknown bulk session action.");
+    const pin = action === "pin" || action === "unpin";
+    if (pin && !pinnedSectionId)
+      throw new Error("The pinned section is unavailable.");
+    if (
+      action === "tmux" &&
+      (typeof tmuxSessionId !== "string" || !tmuxSessionId.trim())
+    )
+      throw new Error("Choose a tmux session first.");
+    function catalogTarget(id) {
+      const row = state.threads.find((entry) => entry.id === id);
+      return row &&
+        visibleThread(row) &&
+        row.threadSource !== "tui_side_chat" &&
+        (state.selectedId !== id || state.mainId === id) &&
+        !state.sideChats.some((chat) => chat.id === id)
+        ? row
+        : null;
+    }
+    const targets = new Set(ids);
+    const allowed = new Set([...targets].filter(catalogTarget));
+    const parents = new Map(
+      state.threads.map((row) => [row.id, row.parentThreadId]),
+    );
+    const requestedArchives = new Set();
+    function actedOnAncestor(id) {
+      const visited = new Set();
+      for (
+        let parent = parents.get(id);
+        parent && !visited.has(parent);
+        parent = parents.get(parent)
+      ) {
+        if (requestedArchives.has(parent)) return true;
+        visited.add(parent);
+      }
+      return false;
+    }
+    const batch = {
+      peer: socket,
+      account: catalogAccount,
+      action,
+      targets,
+      archived: new Set(),
+      deferredPinNotes: new Set(),
+      deferRefresh: action !== "tmux",
+      refreshRequested: false,
+    };
+    const current = () =>
+      socket === batch.peer &&
+      catalogAccount === batch.account &&
+      state.connection === "connected";
+    const result = { succeeded: [], skipped: [], failed: [] };
+    sessionBatch = batch;
+    try {
+      for (const id of batch.targets) {
+        if (!current()) {
+          result.failed.push({
+            id,
+            message: "Not attempted because the connection or account changed.",
+          });
+          continue;
+        }
+        const row = allowed.has(id) && catalogTarget(id);
+        if (allowed.has(id) && action === "archive" && batch.archived.has(id)) {
+          result.skipped.push(id);
+          continue;
+        }
+        if (!row) {
+          result.failed.push({
+            id,
+            message: "This session is no longer available in the catalog.",
+          });
+          continue;
+        }
+        if (pin && row.isPinned === (action === "pin")) {
+          result.skipped.push(id);
+          continue;
+        }
+        try {
+          if (pin) {
+            batch.deferredPinNotes.add(id);
+            await setPinned(action === "pin", id);
+          } else if (action === "archive") {
+            if (actedOnAncestor(id)) {
+              // The daemon acknowledges a parent's archive before broadcasting the affected child IDs.
+              const { data } = await request("thread/list", {
+                includedThreadIds: [id],
+                archived: true,
+                currentAccountOnly: true,
+                sourceKinds: PIN_SOURCES,
+                modelProviders: [],
+                useStateDbOnly: true,
+                limit: 1,
+              });
+              if (!current())
+                throw new Error(
+                  "Not attempted because the connection or account changed.",
+                );
+              if (batch.archived.has(id) || data.some((row) => row.id === id)) {
+                result.skipped.push(id);
+                continue;
+              }
+              if (!catalogTarget(id))
+                throw new Error(
+                  "This session is no longer available in the catalog.",
+                );
+            }
+            await archiveCatalogRow(id);
+            requestedArchives.add(id);
+          } else await openInTmux(id, tmuxSessionId);
+          result.succeeded.push(id);
+        } catch (error) {
+          if (action === "archive" && batch.archived.has(id))
+            result.skipped.push(id);
+          else
+            result.failed.push({
+              id,
+              message: error.message || "The session action failed.",
+            });
+        }
+      }
+      if (
+        batch.deferRefresh &&
+        (result.succeeded.length || batch.refreshRequested) &&
+        current()
+      ) {
+        // A pre-existing listing may have sampled the old section positions.
+        if (listing) await listing.promise.catch(() => {});
+        batch.deferRefresh = false;
+        if (current()) await refresh().catch(report);
+      }
+      return result;
+    } finally {
+      sessionBatch = null;
+    }
   }
 
   function removeSide(id, removal) {
@@ -2249,17 +2436,24 @@ export function createAgentClient({
     };
   }
 
-  function notify(method, p) {
+  function notify(method, p, local = false) {
     if (method === "account/rateLimits/updated") {
       quotas.update(p.rateLimits);
       return;
     }
     if (method === "account/updated") {
+      catalogAccount++;
+      catalogPeer = null;
+      storedPages.clear();
+      historyChanged = true;
       quotas.clear();
       refreshAccountRateLimits();
+      refresh().catch(report);
       return;
     }
     const id = p.threadId;
+    if (sessionBatch?.targets.has(id) && method === "thread/archived")
+      sessionBatch.archived.add(id);
     if (method === "web/sideConversation/queuedResult") {
       if (temporaryDrafts.get(p.id)?.sideId === id)
         finishSideDraft(
@@ -2414,11 +2608,20 @@ export function createAgentClient({
       if (state.mainThread?.id === id)
         state.mainThread = { ...state.mainThread, ...fields };
       if (method === "thread/section/changed") {
-        pinRevision++;
+        // The targeted section move is committed before the final catalog read. Its broadcast
+        // may arrive during that read and carries no additional ordering information.
+        const expectedMove =
+          !local &&
+          sessionBatch?.peer === socket &&
+          sessionBatch.account === catalogAccount &&
+          sessionBatch.action === (fields.isPinned ? "pin" : "unpin") &&
+          sessionBatch.deferredPinNotes.delete(id);
+        if (!expectedMove || sessionBatch.deferRefresh) pinRevision++;
         if (!fields.isPinned) pinOrder = pinOrder.filter((pin) => pin !== id);
         else if (!pinOrder.includes(id)) pinOrder.push(id);
         state.threads = orderRows([...state.threads]);
-        if (!singleThreadId) refresh(true).catch(report);
+        if (!singleThreadId && (!expectedMove || sessionBatch.deferRefresh))
+          refresh(true).catch(report);
       }
       if (state.thread?.id === id)
         state.thread = { ...state.thread, ...fields };
@@ -2926,10 +3129,8 @@ export function createAgentClient({
       const { sessions } = await request("web/tmux/list", {});
       return sessions;
     },
-    async openInTmux(threadId, sessionId) {
-      guardTarget(threadId);
-      return request("web/tmux/open", { threadId, sessionId });
-    },
+    openInTmux,
+    runSessionBatch,
     loadMoreThreads,
     openThread,
     openMain: () => openThread(state.mainId),
