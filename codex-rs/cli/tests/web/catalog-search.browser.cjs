@@ -112,6 +112,23 @@ async function verify(browser, width) {
     ]) {
       const mark = row(index).locator(`${selector} mark`);
       assert.equal(await mark.innerText(), "Cedar [v2]");
+      const visible = await mark.evaluate((node) => {
+        const field = node.closest(".snippet-line, .row-title, .row-project");
+        const bounds = field.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const text = [...range.getClientRects()];
+        return (
+          text.length > 0 &&
+          text.every(
+            (r) =>
+              r.width > 0 &&
+              r.left >= bounds.left - 0.5 &&
+              r.right <= bounds.right + 0.5,
+          )
+        );
+      });
+      assert(visible, `Search term clipped in ${selector} at ${width}px`);
     }
     assert(
       !(await row(1).locator(".snippet-line.agent").innerText()).includes(
