@@ -66,6 +66,28 @@ test("marks shell variables, separators and genuine comments", () => {
   assert.ok(spans.some(([k, s]) => k === "tool-token-operator" && s === "&&"));
 });
 
+test("highlights a literal executable only at shell command positions", () => {
+  for (const [source, expected] of [
+    ["ls -l", ["ls"]],
+    ["git status && cargo build | rg error", ["git", "cargo", "rg"]],
+    ["git diff | /usr/bin/sed -n '1,8p'", ["git", "/usr/bin/sed"]],
+    ["if ./build.sh; then cargo check; fi", ["./build.sh", "cargo"]],
+    ["echo {one,two} ! git\n# ls is prose\nls -l", ["echo", "ls"]],
+    ["$TOOL git && 'quoted-tool' status", []],
+    ["git\\\n status ; npm run test", ["git", "npm"]],
+    ["python3 - <<'PY'\nimport os\nPY\nls -l", ["python3", "ls"]],
+    ["/bin/bash -lc 'git log | rg main'", ["/bin/bash", "git", "rg"]],
+  ]) {
+    assert.deepEqual(
+      rendered(source, "shell")
+        .filter(([kind]) => kind === "tool-token-command")
+        .map(([, text]) => text),
+      expected,
+      source,
+    );
+  }
+});
+
 test("identifies direct and shell-wrapped Python heredocs and resumes shell coloring at the terminator", () => {
   const body = "import os  # env\r\nprint('🐍', 17)\r\n";
   for (const source of [
