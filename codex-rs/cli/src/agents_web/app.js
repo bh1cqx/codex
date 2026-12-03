@@ -964,6 +964,15 @@ document.addEventListener("keydown", (event) => {
 
 // Preserve focus, expanded tool output and unanswered forms across daemon updates.
 const renderedLists = new WeakMap();
+function sameRowVersion(a, b) {
+  return (
+    a === b ||
+    (Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, i) => item === b[i]))
+  );
+}
 function reconcile(container, entries) {
   const existing = renderedLists.get(container) || new Map();
   const remaining = new Map();
@@ -982,18 +991,21 @@ function reconcile(container, entries) {
         record = nested;
       }
     }
-    let sameVersion =
-      record &&
-      (record.version === version ||
-        (Array.isArray(version) &&
-          Array.isArray(record.version) &&
-          version.length === record.version.length &&
-          version.every((item, i) => record.version[i] === item)));
+    let sameVersion = record && sameRowVersion(record.version, version);
     if (
       !sameVersion &&
       toolState &&
       record &&
       patchCommandOutput(record.node, record.version, version)
+    ) {
+      record.version = version;
+      sameVersion = true;
+    }
+    if (
+      !sameVersion &&
+      record &&
+      version?.type === "agentMessage" &&
+      patchReply(record.node, record.version, version)
     ) {
       record.version = version;
       sameVersion = true;
@@ -1832,12 +1844,58 @@ function toolStatus(item) {
   );
 }
 
+// Keep selected text and focused links in the unchanged prefix when later Markdown arrives.
+function updateMarkdownChildren(parent, fresh) {
+  let current = parent.firstChild;
+  for (const next of [...fresh.childNodes]) {
+    if (!current) {
+      parent.append(next);
+      continue;
+    }
+    const previous = current;
+    current = current.nextSibling;
+    if (previous.isEqualNode(next)) continue;
+    if (
+      previous.nodeType === Node.TEXT_NODE &&
+      next.nodeType === Node.TEXT_NODE &&
+      next.data.startsWith(previous.data)
+    ) {
+      previous.appendData(next.data.slice(previous.length));
+    } else if (
+      ["P", "UL", "OL", "LI", "BLOCKQUOTE"].includes(previous.nodeName) &&
+      previous.cloneNode(false).isEqualNode(next.cloneNode(false))
+    ) {
+      updateMarkdownChildren(previous, next);
+    } else previous.replaceWith(next);
+  }
+  while (current) {
+    const next = current.nextSibling;
+    current.remove();
+    current = next;
+  }
+}
+
+function patchReply(node, old, item) {
+  if (
+    old?.type !== "agentMessage" ||
+    item.phase !== old.phase ||
+    item.startedAtMs !== old.startedAtMs ||
+    !item.text?.startsWith(old.text)
+  )
+    return false;
+  const body = node.lastElementChild;
+  if (!body?.classList.contains("rich")) return false;
+  updateMarkdownChildren(body, markdown(item.text, node.dataset.turnId));
+  return true;
+}
+
 function renderItem(item, turn, questions) {
   if (["userMessage", "agentMessage", "plan"].includes(item.type)) {
     const user = item.type === "userMessage";
     const article = el("article", `message ${user ? "user" : "agent"}`);
     article.dataset.itemType = item.type;
     article.dataset.itemId = item.id;
+    if (!user) article.dataset.turnId = turn.id;
     if (item.phase) article.dataset.phase = item.phase;
     const byline = el("header", "byline");
     byline.append(
@@ -2414,15 +2472,37 @@ function addActivityRun(entries, rows, expanded) {
     entries.push(...rows);
     return;
   }
-  const latestRow = rows.reduce((best, row) =>
-    newerActivity(best.activity, row.activity) ? row : best,
-  );
   entries.push({
     key: rows[0].key,
     group: true,
     version: newActivityGroup,
     build: newActivityGroup,
     update(box) {
+      const key = rows[0].key;
+      const live = rows.some((row) => row.toolState?.live);
+      const open = groupChoices.get(key) ?? (expanded || live);
+      if (box.open !== open) box.open = open;
+      const before = box.activityRows;
+      if (
+        before?.length === rows.length &&
+        rows.every(
+          (row, i) =>
+            row.key === before[i].key &&
+            sameRowVersion(row.version, before[i].version) &&
+            row.toolState?.live === before[i].toolState?.live &&
+            row.activity[activityOrder] === before[i].order,
+        )
+      )
+        return;
+      box.activityRows = rows.map(({ key, version, toolState, activity }) => ({
+        key,
+        version,
+        toolState,
+        order: activity[activityOrder],
+      }));
+      const latestRow = rows.reduce((best, row) =>
+        newerActivity(best.activity, row.activity) ? row : best,
+      );
       const summary = box.firstElementChild;
       const { count, issues } = activityBreakdown(rows);
       if (summary.children[1].textContent !== count)
@@ -2439,12 +2519,8 @@ function addActivityRun(entries, rows, expanded) {
         summary.lastElementChild.textContent = preview;
         summary.lastElementChild.title = preview;
       }
-      const key = rows[0].key;
-      const live = rows.some((row) => row.toolState?.live);
       box.dataset.disclosureKey = key;
       box.toggleAttribute("data-live", live);
-      const open = groupChoices.get(key) ?? (expanded || live);
-      if (box.open !== open) box.open = open;
       reconcile(box.lastElementChild, rows);
     },
   });
