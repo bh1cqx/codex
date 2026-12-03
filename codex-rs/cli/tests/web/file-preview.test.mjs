@@ -12,6 +12,10 @@ test("workspace parents and file labels use the supplied lexical path", () => {
   assert.equal(previewParent("relative.md"), null);
   assert.equal(previewParent("/readme"), "/");
   assert.equal(previewParent("/sample/design notes/"), "/sample");
+  assert.equal(previewParent("C:\\sample\\folder\\"), "C:/sample");
+  assert.equal(previewParent("D:/notes.md"), "D:/");
+  assert.equal(previewParent("C:/"), null);
+  assert.equal(previewParent("/sample/name\\with\\backslash"), "/sample");
   assert.equal(previewLanguage("README.MD")[1], "markdown");
   assert.equal(previewLanguage("source.TSX")[1], "typescript");
   assert.equal(previewLanguage("a.constructor")[1], "");
