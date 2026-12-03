@@ -32,6 +32,7 @@ function viewerFontSize(size) {
 export const DEFAULT_HEADER = Object.freeze({
   usage5h: true,
   usageWeekly: true,
+  resources: true,
   activity: true,
   connection: true,
   status: true,
@@ -63,6 +64,42 @@ function installationTitle(value) {
   throw new Error(
     "Use one line of up to 64 characters for the installation name, without control characters.",
   );
+}
+function mountList(value) {
+  return (
+    Array.isArray(value) &&
+    value.every((path) => typeof path === "string" && path.startsWith("/"))
+  );
+}
+
+function mergeHostResources(previous, frame, after) {
+  if (
+    !frame ||
+    frame.intervalMs !== 3000 ||
+    !mountList(frame.mounts) ||
+    !mountList(frame.selectedMounts) ||
+    !Array.isArray(frame.samples) ||
+    frame.samples.length > 60
+  )
+    return null;
+  let last = frame.incremental ? after : -1;
+  if (
+    last == null ||
+    (frame.incremental && previous?.samples.at(-1)?.atMs !== last)
+  )
+    return null;
+  for (const sample of frame.samples) {
+    if (!Number.isSafeInteger(sample?.atMs) || sample.atMs <= last) return null;
+    last = sample.atMs;
+  }
+  return {
+    mounts: frame.mounts,
+    selectedMounts: frame.selectedMounts,
+    intervalMs: frame.intervalMs,
+    samples: frame.incremental
+      ? previous.samples.concat(frame.samples).slice(-60)
+      : frame.samples,
+  };
 }
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const PIN_SOURCES = ["cli", "vscode", ...SOURCES[1]];
@@ -722,6 +759,7 @@ export function createAgentClient({
   pinnedSectionId,
   singleThreadId = null,
   initialSideId = null,
+  monitorHost = true,
   onSideDraft = () => {},
   onSideArchived = () => {},
   scheduleHistory = (read) => setTimeout(read, 0),
@@ -736,6 +774,7 @@ export function createAgentClient({
     connection: "disconnected",
     preferences: null,
     preferencesError: null,
+    hostResources: null,
     wakes: {},
     threads: [],
     hasMoreThreads: false,
@@ -791,6 +830,9 @@ export function createAgentClient({
   };
   const skillCatalogs = new Map();
   let socket, poll, retry;
+  let resourceTimer,
+    resourceJob,
+    resourcesUnsupported = false;
   let running = false;
   let serial = 0;
   let nextActivityOrder = 0;
@@ -1040,6 +1082,46 @@ export function createAgentClient({
   const refreshAccountRateLimits = () =>
     quotas.refresh(state.connection === "connected");
 
+  function refreshHostResources() {
+    if (
+      !monitorHost ||
+      resourcesUnsupported ||
+      state.connection !== "connected" ||
+      globalThis.document?.hidden
+    )
+      return;
+    if (resourceJob) return resourceJob;
+    const peer = socket;
+    const after = state.hostResources?.samples.at(-1)?.atMs;
+    const job = request(
+      "web/resources/read",
+      after == null ? {} : { afterMs: after },
+    )
+      .then((frame) => {
+        if (peer !== socket) return;
+        state.hostResources = mergeHostResources(
+          state.hostResources,
+          frame,
+          after,
+        );
+        changed();
+      })
+      .catch((error) => {
+        if (peer !== socket) return;
+        resourcesUnsupported = error.code === -32601;
+        if (resourcesUnsupported) clearInterval(resourceTimer);
+        if (state.hostResources) {
+          state.hostResources = null;
+          changed();
+        }
+      })
+      .finally(() => {
+        if (resourceJob === job) resourceJob = null;
+      });
+    resourceJob = job;
+    return job;
+  }
+
   function request(method, params, applyResult) {
     return new Promise((resolve, reject) => {
       if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
@@ -1093,6 +1175,7 @@ export function createAgentClient({
         DEFAULT_VIEWER.mobileViewerWrap,
       desktopViewerFontSize = DEFAULT_VIEWER.desktopViewerFontSize,
       mobileViewerFontSize = DEFAULT_VIEWER.mobileViewerFontSize,
+      resourceMounts = ["/"],
     } = preferences || {};
     const width = preferences?.sessionListWidth;
     if (
@@ -1109,11 +1192,13 @@ export function createAgentClient({
       typeof desktopViewerWrap !== "boolean" ||
       typeof mobileViewerWrap !== "boolean" ||
       !viewerFontSize(desktopViewerFontSize) ||
-      !viewerFontSize(mobileViewerFontSize)
+      !viewerFontSize(mobileViewerFontSize) ||
+      !mountList(resourceMounts)
     )
       throw new Error("The host returned invalid appearance preferences.");
     state.preferences = {
       ...preferences,
+      resourceMounts,
       installationName: installationTitle(installationName),
       desktopHeader: headerPreferences(preferences.desktopHeader),
       mobileHeader: headerPreferences(preferences.mobileHeader),
@@ -3400,6 +3485,10 @@ export function createAgentClient({
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
     socket = null;
+    clearInterval(resourceTimer);
+    resourceJob = null;
+    resourcesUnsupported = false;
+    state.hostResources = null;
     quotas.clear();
     skillCatalogs.clear();
     modelCatalog = null;
@@ -3494,6 +3583,10 @@ export function createAgentClient({
           openThread(main, side).catch(reportIfConnected);
         }
         refreshAccountRateLimits();
+        if (monitorHost) {
+          refreshHostResources();
+          resourceTimer = setInterval(refreshHostResources, 3000);
+        }
         // Queue the selected resume first. The catalog can still load if it takes a while.
         if (!singleThreadId) queueMicrotask(catalog);
       } catch (error) {
@@ -3710,6 +3803,7 @@ export function createAgentClient({
     acknowledgeRead,
     answerAsyncQuestion,
     refreshAccountRateLimits,
+    refreshHostResources,
     loadPreferences,
     async updatePreferences(patch) {
       for (const [key, value] of Object.entries(patch)) {
