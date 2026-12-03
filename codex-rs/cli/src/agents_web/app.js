@@ -1,6 +1,7 @@
 import {
   activityOrder,
   createAgentClient,
+  DEFAULT_HEADER,
   itemLifecycle,
   MAX_WEB_FRAME_BYTES,
   reasoningPreview,
@@ -292,7 +293,10 @@ function placeSessionTitle() {
     if (focused) focused.focus({ preventScroll: true });
   }
 }
-phoneHeader.addEventListener("change", placeSessionTitle);
+phoneHeader.addEventListener("change", () => {
+  placeSessionTitle();
+  schedule();
+});
 function sideSelected() {
   return Boolean(state?.mainId && state.selectedId !== state.mainId);
 }
@@ -3556,6 +3560,123 @@ const compactTokens = new Intl.NumberFormat(undefined, {
   maximumSignificantDigits: 3,
 });
 const exactTokens = new Intl.NumberFormat();
+const quotaResets = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZoneName: "short",
+});
+const quotaFields = [
+  { key: "usage5h", node: $("usage-5h"), name: "5-hour limit", minutes: 300 },
+  {
+    key: "usageWeekly",
+    node: $("usage-weekly"),
+    name: "Weekly limit",
+    minutes: 10080,
+  },
+];
+const headerFields = [
+  ...quotaFields,
+  { key: "connection", name: "Connection", node: $("connection") },
+  { key: "status", name: "Session status", node: $("thread-status") },
+  { key: "directory", name: "Working directory", node: $("thread-location") },
+  { key: "model", name: "Model", node: $("session-model") },
+  { key: "effort", name: "Reasoning effort", node: $("session-effort") },
+  {
+    key: "context",
+    name: "Context window",
+    node: $("session-context").parentElement,
+  },
+  {
+    key: "permissions",
+    name: "Permissions",
+    node: $("session-permissions").parentElement,
+  },
+];
+let lastHeaderProfile,
+  lastHeaderRates,
+  lastHeaderDevice,
+  visibleQuotas = [];
+function renderHeader(preferences) {
+  const phone = phoneHeader.matches;
+  const profile =
+    preferences?.[phone ? "mobileHeader" : "desktopHeader"] ?? DEFAULT_HEADER;
+  const rates = state?.connection === "connected" ? state.rateLimits : null;
+  if (
+    profile === lastHeaderProfile &&
+    rates === lastHeaderRates &&
+    phone === lastHeaderDevice
+  )
+    return;
+  lastHeaderProfile = profile;
+  lastHeaderRates = rates;
+  lastHeaderDevice = phone;
+  for (const { key, node, minutes } of headerFields)
+    if (!minutes) node.hidden = !profile[key];
+  $("session-runtime").hidden = !(
+    profile.model ||
+    profile.effort ||
+    profile.context
+  );
+  $("permission-status").classList.toggle(
+    "header-item-off",
+    !profile.permissions,
+  );
+
+  visibleQuotas = [];
+  const windows = [rates?.primary, rates?.secondary];
+  for (const { key, node, minutes, name } of quotaFields) {
+    // The native status line recognizes durations within five percent of the named window.
+    const value =
+      profile[key] &&
+      windows.find(
+        (w) => w && Math.abs(w.windowDurationMins - minutes) <= minutes * 0.05,
+      );
+    node.hidden = !value;
+    if (!value) continue;
+    const remaining = `${Math.round(100 - value.usedPercent)}%`;
+    node.querySelector("strong").textContent = remaining;
+    const resets =
+      value.resetsAt == null ? null : new Date(value.resetsAt * 1000);
+    visibleQuotas.push({
+      name,
+      remaining,
+      reset:
+        resets && !Number.isNaN(resets.getTime())
+          ? quotaResets.format(resets)
+          : null,
+    });
+  }
+  const button = $("account-usage");
+  button.hidden = !visibleQuotas.length;
+  const summary = visibleQuotas
+    .map((q) => `${q.name} ${q.remaining} left`)
+    .join(", ");
+  button.setAttribute(
+    "aria-label",
+    ["Codex usage", summary].filter(Boolean).join(", "),
+  );
+  button.title = summary;
+}
+function usageFacts() {
+  return visibleQuotas.flatMap(({ name, remaining, reset }) => [
+    [name, `${remaining} remaining`],
+    ["Resets", reset],
+  ]);
+}
+$("account-usage").onclick = () => {
+  if (!visibleQuotas.length) return;
+  const body = showFacts("Codex usage", usageFacts());
+  let previous = visibleQuotas;
+  refreshDialog = () => {
+    if (!visibleQuotas.length) return $("dialog").close();
+    if (previous !== visibleQuotas) {
+      body.replaceChildren(factRows(usageFacts()));
+      previous = visibleQuotas;
+    }
+  };
+};
 function contextWindow(usage) {
   // Match TokenUsage::percent_of_context_window_remaining in codex-protocol.
   const baseline = 12000;
@@ -3596,10 +3717,18 @@ function renderRuntime(thread) {
     lastRuntime.model === model &&
     lastRuntime.effort === effort &&
     lastRuntime.usage === usage &&
+    lastRuntime.profile === lastHeaderProfile &&
     lastRuntime.disabled === disabled
   )
     return;
-  lastRuntime = { id: state.selectedId, model, effort, usage, disabled };
+  lastRuntime = {
+    id: state.selectedId,
+    model,
+    effort,
+    usage,
+    disabled,
+    profile: lastHeaderProfile,
+  };
   const { used, size, percent, label } = contextWindow(usage);
   button.disabled = disabled;
   $("session-model").textContent = model || "Model unavailable";
@@ -3623,11 +3752,19 @@ function renderRuntime(thread) {
     "aria-label",
     [
       "Session status",
-      model ? `Model ${model}` : "Model unavailable",
-      effort ? `Reasoning effort ${effort}` : $("session-effort").textContent,
-      `Context ${label}`,
-      used === null ? "" : `${exactTokens.format(used)} tokens in context`,
-      size === null ? "" : `${exactTokens.format(size)} token window`,
+      lastHeaderProfile.model &&
+        (model ? `Model ${model}` : "Model unavailable"),
+      lastHeaderProfile.effort &&
+        (effort
+          ? `Reasoning effort ${effort}`
+          : $("session-effort").textContent),
+      lastHeaderProfile.context && `Context ${label}`,
+      lastHeaderProfile.context &&
+        used !== null &&
+        `${exactTokens.format(used)} tokens in context`,
+      lastHeaderProfile.context &&
+        size !== null &&
+        `${exactTokens.format(size)} token window`,
     ]
       .filter(Boolean)
       .join(", "),
@@ -4635,6 +4772,25 @@ function openPreferences() {
     $("appearance-options").content.firstElementChild.cloneNode(true);
   const controls = body.querySelectorAll("input, select");
   const fields = body.querySelectorAll("fieldset");
+  const headerRows = body.querySelector(".header-options tbody");
+  const headerControls = [];
+  for (const { key, name } of headerFields) {
+    const row = headerRows.insertRow();
+    const title = el("th", "", name);
+    title.scope = "row";
+    row.append(title);
+    for (const device of ["Desktop", "Mobile"]) {
+      const input = el("input");
+      input.type = "checkbox";
+      input.name = `${device.toLowerCase()}Header`;
+      input.value = key;
+      input.setAttribute("aria-label", `${device}: ${name}`);
+      const label = el("label");
+      label.append(input);
+      row.insertCell().append(label);
+      headerControls.push(input);
+    }
+  }
   const status = body.querySelector("[role=status]");
   const error = body.querySelector("[role=alert]");
   const cancel = button("Cancel", "secondary", () => node.close());
@@ -4658,8 +4814,24 @@ function openPreferences() {
       if (control.type === "radio") control.checked = control.value === value;
       else if (value) control.value = value;
     }
-    if (node.open && body.isConnected && current)
+    for (const input of headerControls) {
+      const { name, value } = input;
+      const saved = current?.[name]?.[value] ?? DEFAULT_HEADER[value];
+      if (draft[name]?.[value] === saved) {
+        delete draft[name][value];
+        if (!Object.keys(draft[name]).length) delete draft[name];
+      }
+      input.checked = draft[name]?.[value] ?? saved;
+    }
+    if (node.open && body.isConnected && current) {
       applyTheme({ ...current, ...draft });
+      if (draft.desktopHeader || draft.mobileHeader) {
+        renderHeader({
+          desktopHeader: { ...current.desktopHeader, ...draft.desktopHeader },
+          mobileHeader: { ...current.mobileHeader, ...draft.mobileHeader },
+        });
+      } else renderHeader(current);
+    }
     const message =
       working === "saving"
         ? "Saving preferences…"
@@ -4691,7 +4863,9 @@ function openPreferences() {
     }
   }
   body.onchange = ({ target }) => {
-    draft[target.name] = target.value;
+    if (target.type === "checkbox")
+      (draft[target.name] ??= {})[target.value] = target.checked;
+    else draft[target.name] = target.value;
     failure = "";
     sync();
   };
@@ -4720,6 +4894,7 @@ function openPreferences() {
     () => {
       node.removeEventListener("cancel", preventPendingCancel);
       applyTheme(state?.preferences);
+      renderHeader(state?.preferences);
     },
     { once: true },
   );
@@ -4917,6 +5092,7 @@ function render() {
   }
   syncHeaderActions();
   applyTheme(state.preferences);
+  renderHeader(state.preferences);
   const online = state.connection === "connected";
   const connection = $("connection");
   const connectionText = online
@@ -5084,8 +5260,10 @@ document.addEventListener("visibilitychange", () => {
   if (
     document.visibilityState === "visible" &&
     state?.connection === "connected"
-  )
+  ) {
     client.loadPreferences().catch(() => {});
+    client.refreshAccountRateLimits();
+  }
 });
 window.addEventListener("pagehide", (event) => {
   clearInterval(turnClock);
