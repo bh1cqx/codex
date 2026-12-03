@@ -274,13 +274,24 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               "filter count",
             )),
           );
-          const badgeColors = ["working", "attention", "idle"].map((kind) =>
+          const visibleKinds = mobile
+            ? ["working", "attention"]
+            : ["working", "attention", "idle"];
+          if (mobile)
+            all.push(
+              ...(await renderedContrast(
+                page,
+                ["#more-filters"],
+                "more filters",
+              )),
+            );
+          const badgeColors = visibleKinds.map((kind) =>
             all.find((m) => m.surface === `filter count ${kind}`).bg.join(","),
           );
           assert.equal(
             new Set(badgeColors).size,
-            3,
-            `${theme}/${scheme} distinguishes working, attention and ready counts`,
+            visibleKinds.length,
+            `${theme}/${scheme} distinguishes visible status counts`,
           );
           await page.locator("#grouping").selectOption("status");
           await page.locator("h2 button.group-toggle").first().waitFor();
