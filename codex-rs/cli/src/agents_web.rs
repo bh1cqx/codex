@@ -1087,7 +1087,25 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
             if !section.is_null() && section.as_str() != Some(PINNED_THREAD_SECTION_ID) {
                 return false;
             }
-            &["threadId", "sectionId"]
+            if let Some(anchor) = req.params.as_ref().and_then(|p| p.get("beforeThreadId")) {
+                let Some(id) = req
+                    .params
+                    .as_ref()
+                    .and_then(|p| p.get("threadId"))
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    return false;
+                };
+                if section.as_str() != Some(PINNED_THREAD_SECTION_ID)
+                    || id.is_empty()
+                    || anchor
+                        .as_str()
+                        .is_none_or(|before| before.is_empty() || before == id)
+                {
+                    return false;
+                }
+            }
+            &["threadId", "sectionId", "beforeThreadId"]
         }
         "web/threadFileSearch" => &["threadId", "query"],
         "skills/list" => &["cwds"],
