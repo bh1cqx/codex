@@ -311,7 +311,9 @@ async function verify(browser, width, colorScheme) {
       ["saved", 1],
       ["all", 6],
     ]) {
-      await page.locator(`[data-filter=${filter}]`).click();
+      const choice = page.locator(`#filters button[data-filter=${filter}]`);
+      if (await choice.isVisible()) await choice.click();
+      else await page.locator("#more-filters").selectOption(filter);
       await page.waitForFunction(
         (n) => document.querySelectorAll(".session-row").length === n,
         count,

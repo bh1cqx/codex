@@ -85,6 +85,8 @@ If a temporary side is busy, a queued follow-up runs there after its active turn
 
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout.
 
+On narrow phones, the session title gets its own line. **All**, **Working**, and **Needs you** stay visible. **More** shows the counts for **Ready** and **Inactive** and lets you select either. In the session switcher, **Open here** marks the current conversation and **Previous session** returns to the last conversation you opened in this tab.
+
 Sessions waiting for you have a tinted row and a solid status badge. **Needs input** marks an unanswered question, including one Codex asked while continuing its work. **Approval** marks a decision about a command, file change, or permission. The **Needs you** filter brings these sessions together.
 
 Choose **Needs you → Decision inbox** to review requests across the loaded sessions. Questions and approvals appear under **Decisions**. Errors have their own section. Select a session to open its current request. **Next decision** moves only when you choose it. Closing the inbox returns to the catalog or conversation you were using.
