@@ -1,9 +1,11 @@
 import {
   asyncAnswerText,
+  catalogQuestionScan,
   questionProjection,
   finishQuestion,
   isQuestionOutput,
   observeQuestion,
+  parseQuestionReply,
 } from "./questions.js";
 
 // The managed Unix-socket WebSocket accepts 16 MiB per unfragmented request.
@@ -262,7 +264,7 @@ function readReceipt(value) {
 }
 
 function version(thread) {
-  return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}`;
+  return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}/${thread.canAcceptDirectInput === false}`;
 }
 
 function carryStatusOrder(status, previous) {
@@ -286,6 +288,19 @@ function userPreview(item) {
     .map((part) => part.text)
     .join(" ")
     .slice(0, 240);
+}
+
+// A turn item can be revised under its original ID.
+function questionHead(item) {
+  if (item.type === "agentMessage")
+    return JSON.stringify(item.questions ?? null);
+  if (item.type === "userMessage")
+    return JSON.stringify(
+      parseQuestionReply(item)?.map(({ questionItemId, question }) => [
+        questionItemId,
+        question,
+      ]) ?? null,
+    );
 }
 
 function replaceById(items, item) {
@@ -999,77 +1014,158 @@ export function createAgentClient({
     );
   }
 
+  function hasPendingAsyncQuestion(row, sources, latestTurn) {
+    if (row.canAcceptDirectInput === false) return false;
+    const active = latestTurn?.status === "inProgress" ? latestTurn.id : null;
+    for (const source of sources.values()) {
+      if (
+        source &&
+        (!active || active === source.turnId) &&
+        source.questions.some(
+          ({ id }) =>
+            !submissions.get(row.id)?.has(id) &&
+            !unconfirmed.get(row.id)?.has(id),
+        )
+      )
+        return true;
+    }
+    return false;
+  }
+
   async function latestExchange(row, current, job) {
     const legacy = row.historyMode === "legacy";
     // Legacy rollouts support turn reads but do not have a paginated item index.
-    const turns = await request("thread/turns/list", {
-      threadId: row.id,
-      limit: 1,
-      sortDirection: "desc",
-      itemsView: legacy ? "full" : "notLoaded",
-    });
-    const turn = turns.data[0];
-    if (!current()) return null;
-    const previous = details.get(row.id);
-    // The turn header remains readable when a legacy item index is unavailable.
-    job.latestTurn = turn
-      ? {
-          id: turn.id,
-          status: turn.status,
-          startedAt: turn.startedAt,
-          completedAt: turn.completedAt,
-        }
-      : null;
-    let latestPrompt, lastMessage, head, cursor;
-    if (turn) {
-      do {
+    const scan = catalogQuestionScan(legacy);
+    const saved = details.get(row.id);
+    const turnCursors = new Set();
+    let latestPrompt, lastMessage, turnCursor, head;
+    const doneQuestions = () =>
+      row.canAcceptDirectInput === false || scan.complete;
+    const complete = () =>
+      doneQuestions() &&
+      latestPrompt !== undefined &&
+      lastMessage !== undefined;
+    do {
+      if (!current()) return null;
+      const turns = await request("thread/turns/list", {
+        threadId: row.id,
+        limit: 1,
+        sortDirection: "desc",
+        itemsView: legacy ? "full" : "notLoaded",
+        cursor: turnCursor,
+      });
+      for (const turn of turns.data) {
         if (!current()) return null;
-        const page = legacy
-          ? { data: turn.items.toReversed().map((item) => ({ item })) }
-          : await request("thread/items/list", {
-              threadId: row.id,
+        const latest = !job.latestTurn;
+        if (latest)
+          job.latestTurn = {
+            id: turn.id,
+            status: turn.status,
+            startedAt: turn.startedAt,
+            completedAt: turn.completedAt,
+          };
+        const itemCursors = new Set();
+        let cursor;
+        do {
+          if (!current()) return null;
+          const page = legacy
+            ? { data: turn.items.toReversed().map((item) => ({ item })) }
+            : await request("thread/items/list", {
+                threadId: row.id,
+                turnId: turn.id,
+                limit: 16,
+                sortDirection: "desc",
+                cursor,
+                deferOutput: { commandExecution: true, mcpToolCall: true },
+              });
+          for (const { item } of page.data) {
+            head ??= {
+              id: item.id,
               turnId: turn.id,
-              limit: 16,
-              sortDirection: "desc",
-              cursor,
-              deferOutput: { commandExecution: true, mcpToolCall: true },
-            });
-        for (const { item } of page.data) {
-          head ??= item.id;
-          if (item.type === "userMessage") latestPrompt ??= userPreview(item);
-          if (item.type === "agentMessage")
-            lastMessage ??= item.text.slice(0, 240);
-          // The rest of this turn was already inspected by a previous lookup.
-          if (previous?.turnId === turn.id && previous.head === item.id) {
-            latestPrompt ??= previous.snippet.latestPrompt;
-            lastMessage ??= previous.snippet.lastMessage;
+              question: questionHead(item),
+            };
+            if (latest && item.type === "userMessage")
+              latestPrompt ??= userPreview(item);
+            if (latest && item.type === "agentMessage")
+              lastMessage ??= item.text.slice(0, 240);
+            if (saved?.head?.turnId === turn.id && saved.head.id === item.id) {
+              if (latest && saved.snippet.latestTurn?.id === turn.id) {
+                latestPrompt ??= saved.snippet.latestPrompt;
+                lastMessage ??= saved.snippet.lastMessage;
+              }
+              if (
+                !doneQuestions() &&
+                saved.questionSources &&
+                saved.head.question === questionHead(item)
+              )
+                scan.useCached(saved.questionSources);
+            }
+            if (!doneQuestions()) scan.observe(item, turn.id);
+            if (complete()) break;
           }
-          if (latestPrompt !== undefined && lastMessage !== undefined) break;
-        }
-        if (cursor && cursor === page.nextCursor)
-          throw new Error("Codex returned a repeated item cursor.");
-        cursor = page.nextCursor;
-      } while (
-        cursor &&
-        (latestPrompt === undefined || lastMessage === undefined)
-      );
-    }
+          cursor = page.nextCursor;
+          if (cursor && itemCursors.has(cursor))
+            throw new Error("Codex returned a repeated item cursor.");
+          itemCursors.add(cursor);
+        } while (cursor && !complete());
+        // The catalog snippets describe only the latest turn.
+        latestPrompt ??= "";
+        lastMessage ??= "";
+        if (complete()) break;
+      }
+      turnCursor = turns.nextCursor;
+      if (turnCursor && turnCursors.has(turnCursor))
+        throw new Error("Codex returned a repeated turn cursor.");
+      turnCursors.add(turnCursor);
+    } while (turnCursor && !complete());
     return {
-      turnId: turn?.id,
       head,
+      questionSources:
+        row.canAcceptDirectInput === false ? undefined : scan.sources,
       snippet: {
-        latestTurn: job.latestTurn,
+        latestTurn: job.latestTurn ?? null,
         latestPrompt: latestPrompt ?? "",
         lastMessage: lastMessage ?? "",
+        hasPendingAsyncQuestion: hasPendingAsyncQuestion(
+          row,
+          scan.sources,
+          job.latestTurn,
+        ),
       },
     };
   }
 
-  function invalidatePreview(id) {
+  function forgetPreviews() {
+    details.clear();
+    previewQueue = [];
+    for (const job of previewJobs.values()) job.stale = true;
+    state.threads = state.threads.map((row) => ({
+      ...row,
+      hasPendingAsyncQuestion: undefined,
+    }));
+  }
+
+  function invalidatePreview(id, history = false, correction = false) {
     const saved = details.get(id);
     if (saved) saved.retryAfter = 0;
     const job = previewJobs.get(id);
     if (job) job.stale = true;
+    if (history) {
+      const row = state.threads.find((entry) => entry.id === id);
+      if (!row) return;
+      if (correction && saved) {
+        delete saved.head;
+        delete saved.questionSources;
+      }
+      if (correction && row.hasPendingAsyncQuestion) {
+        delete saved?.snippet.hasPendingAsyncQuestion;
+        updateRow(id, { hasPendingAsyncQuestion: undefined });
+        changed();
+      }
+      if (!previewQueue.some((entry) => entry.id === id))
+        previewQueue.push(row);
+      loadPreviews();
+    }
   }
 
   function loadPreviews() {
@@ -1077,9 +1173,11 @@ export function createAgentClient({
       const row = previewQueue.shift();
       if (previewJobs.has(row.id) || !needsPreview(row)) continue;
       const peer = socket;
+      const account = catalogAccount;
       const job = { stale: false };
       const current = () =>
         peer === socket &&
+        account === catalogAccount &&
         !job.stale &&
         state.threads.some(
           (thread) => thread.id === row.id && version(thread) === version(row),
@@ -1109,9 +1207,11 @@ export function createAgentClient({
             const snippet = {
               ...saved?.snippet,
               latestTurn: job.latestTurn,
+              hasPendingAsyncQuestion: undefined,
             };
             details.set(row.id, {
               ...saved,
+              questionSources: undefined,
               snippet,
               version: version(row),
               retryAfter: Date.now() + 60000,
@@ -1122,6 +1222,10 @@ export function createAgentClient({
         })
         .finally(() => {
           previewJobs.delete(row.id);
+          if (job.stale && catalogPeer === socket && socket) {
+            const latest = state.threads.find((entry) => entry.id === row.id);
+            if (latest) previewQueue.push(latest);
+          }
           loadPreviews();
         });
     }
@@ -1387,8 +1491,13 @@ export function createAgentClient({
               entry.status,
               batch.previous.get(row.id)?.status,
             );
-            if (cached?.version !== version(entry) || cached?.retryAfter === 0)
+            if (
+              cached?.version !== version(entry) ||
+              cached?.retryAfter === 0
+            ) {
               delete entry.latestTurn;
+              delete entry.hasPendingAsyncQuestion;
+            }
             rows.set(row.id, entry);
           }
         }
@@ -2445,7 +2554,11 @@ export function createAgentClient({
       catalogAccount++;
       catalogPeer = null;
       storedPages.clear();
+      submissions.clear();
+      unconfirmed.clear();
+      sendingQuestions.clear();
       historyChanged = true;
+      forgetPreviews();
       quotas.clear();
       refreshAccountRateLimits();
       refresh().catch(report);
@@ -2570,16 +2683,24 @@ export function createAgentClient({
       changed();
       return;
     }
-    if (
-      !singleThreadId &&
-      (method === "thread/status/changed" ||
+    if (!singleThreadId) {
+      if (method === "thread/status/changed") invalidatePreview(id);
+      if (
         method === "turn/started" ||
         method === "turn/completed" ||
         method === "thread/reverted" ||
         (method === "item/completed" &&
-          ["agentMessage", "userMessage"].includes(p.item?.type)))
-    )
-      invalidatePreview(id);
+          ["agentMessage", "userMessage"].includes(p.item?.type))
+      )
+        invalidatePreview(
+          id,
+          true,
+          method === "thread/reverted" ||
+            Boolean(
+              p.item?.id && details.get(id)?.questionSources?.has(p.item.id),
+            ),
+        );
+    }
     if (
       method === "thread/archived" ||
       method === "thread/deleted" ||
@@ -2801,12 +2922,12 @@ export function createAgentClient({
       );
     receiptReads.clear();
     storedPages.clear();
+    forgetPreviews();
     state.threads = state.threads.map((row) => ({
       ...row,
       readState: undefined,
     }));
     if (state.thread) state.thread = { ...state.thread, readState: undefined };
-    previewQueue = [];
     sideGeneration++;
     sideArchives.clear();
     archivedSides.clear();
@@ -2986,6 +3107,18 @@ export function createAgentClient({
       if (sendingQuestions.get(token) !== delivery) return;
       sendingQuestions.delete(token);
       rememberQuestion(submissions, threadId, questionItemId);
+      const preview = details.get(threadId);
+      const catalogRow = state.threads.find((row) => row.id === threadId);
+      if (catalogRow && preview?.questionSources) {
+        preview.snippet.hasPendingAsyncQuestion = hasPendingAsyncQuestion(
+          catalogRow,
+          preview.questionSources,
+          preview.snippet.latestTurn,
+        );
+        updateRow(threadId, {
+          hasPendingAsyncQuestion: preview.snippet.hasPendingAsyncQuestion,
+        });
+      }
       changed();
     }
     try {

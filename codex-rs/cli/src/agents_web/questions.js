@@ -82,6 +82,88 @@ export function isAsyncQuestionOnly(item) {
 
 const encoder = new TextEncoder();
 
+function asyncQuestionId(messageId, index) {
+  return JSON.stringify(["request_user_input_async", messageId, index]);
+}
+
+function fitsQuestionId(id) {
+  return id.length <= 512 && encoder.encode(id).length <= 512;
+}
+
+// Read newest first until the prompt that supersedes earlier suggestions.
+export function catalogQuestionScan(legacy) {
+  const sources = new Map(),
+    answered = new Map();
+  let complete = false;
+
+  function merge(callId, source) {
+    if (sources.has(callId) || !source) {
+      // Distinct source messages cannot own the same native call ID.
+      sources.set(callId, null);
+      return;
+    }
+    const whole = answered.get(callId);
+    // Legacy replay can replace a call ID with an ordinal. A later reply to an
+    // unknown call cannot establish which ordinal still needs an answer.
+    const uncertain =
+      legacy &&
+      /^item-\d+$/.test(callId) &&
+      answered.size &&
+      !whole &&
+      !source.questions.some(({ id }) => answered.has(id));
+    const questions = source.questions.filter(
+      ({ id, legacyTitle }) =>
+        !uncertain &&
+        !answered.has(id) &&
+        !(whole && (source.single || whole.has(legacyTitle))),
+    );
+    sources.set(callId, { ...source, questions });
+  }
+
+  return {
+    sources,
+    get complete() {
+      return complete;
+    },
+    useCached(previous) {
+      for (const [id, source] of previous) merge(id, source);
+      complete = true;
+    },
+    observe(item, turnId) {
+      if (complete) return;
+      if (item.type === "userMessage") {
+        const batch = parseQuestionReply(item);
+        if (!batch) {
+          complete = true;
+          return;
+        }
+        for (const { questionItemId, question } of batch) {
+          if (!answered.has(questionItemId))
+            answered.set(questionItemId, new Set());
+          answered.get(questionItemId).add(question);
+        }
+        return;
+      }
+      const batch = nativeQuestions(item);
+      if (!batch || typeof item.id !== "string" || !item.id) return;
+      const titleCounts = new Map();
+      for (const { title } of batch)
+        titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+      const questions = batch.flatMap(({ title }, i) => {
+        const id = asyncQuestionId(item.id, i);
+        return fitsQuestionId(id)
+          ? [{ id, legacyTitle: titleCounts.get(title) === 1 ? title : null }]
+          : [];
+      });
+      merge(item.id, {
+        turnId,
+        single: batch.length === 1,
+        questions,
+      });
+    },
+  };
+}
+
 // Match the TUI's AnsweredQuestion UTF-8 budget without splitting a character.
 export function asyncAnswerText(row, answer) {
   if (!row.questionItemId || typeof answer !== "string" || !answer.trim())
@@ -129,11 +211,7 @@ export function questionProjection(turns) {
         register(legacy, item.id, rows);
         if (typeof item.id === "string" && item.id)
           for (const [i, row] of rows.entries())
-            register(
-              byId,
-              JSON.stringify(["request_user_input_async", item.id, i]),
-              row,
-            );
+            register(byId, asyncQuestionId(item.id, i), row);
       }
       const parsed = parseQuestionReply(item);
       if (parsed) replies.set(item, { batch: parsed, order: sequence });
@@ -160,12 +238,7 @@ export function questionProjection(turns) {
     fallbacks.set(item, unpaired);
   }
   for (const [id, row] of byId) {
-    if (
-      row &&
-      !row.answers.length &&
-      id.length <= 512 &&
-      encoder.encode(id).length <= 512
-    )
+    if (row && !row.answers.length && fitsQuestionId(id))
       row.questionItemId = id;
   }
   return { sources, fallbacks };
