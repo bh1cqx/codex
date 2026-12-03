@@ -204,7 +204,18 @@ async function test(browser, mode) {
         .length,
       before,
     );
-    await current.press("Enter");
+    assert.equal(
+      new URL(await current.getAttribute("href"), origin).searchParams.get(
+        "file",
+      ),
+      "/project/lib/new file.js",
+    );
+    await panel
+      .getByRole("link", {
+        name: "View changes for lib/new file.js",
+        exact: true,
+      })
+      .press("Enter");
     await page.locator("#diff-panel[open] .diff-file").waitFor();
     const url = new URL(page.url());
     assert.equal(url.searchParams.get("thread"), id);
