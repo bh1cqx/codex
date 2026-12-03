@@ -22,6 +22,12 @@
   --code: light-dark(#f6f8fa, #0d1117);
   --working: var(--accent);
   --working-bg: var(--selected);
+  --working-badge: color-mix(
+    in srgb,
+    var(--working) 75%,
+    light-dark(#0765e2, #69a5ff)
+  );
+  --working-badge-ink: light-dark(#fff, #101624);
   --saved: var(--muted);
   --saved-bg: var(--subtle);
   --focus: var(--accent);
@@ -909,6 +915,9 @@ kbd {
   position: relative;
   background: var(--surface);
 }
+.session-face:has(> .session-row > .pill[data-status="working"]) {
+  background-color: color-mix(in srgb, var(--working-badge) 8%, var(--surface));
+}
 #session-list .session-row {
   padding-inline-end: 36px;
 }
@@ -1114,9 +1123,50 @@ kbd {
   width: 6px;
   height: 6px;
 }
-.pill[data-status="working"] {
-  color: var(--working);
-  background: var(--working-bg);
+.pill[data-status="working"],
+#turn-status[data-status="working"] #turn-state-label {
+  color: var(--working-badge-ink);
+  background: var(--working-badge);
+  font-weight: 650;
+}
+#turn-status[data-status="working"] #turn-state-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#turn-status[data-status="working"] #turn-state-label::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #workspace[data-connected] {
+    & :is(#session-list, #thread-status) .pill[data-status="working"]::before,
+    & #turn-status[data-status="working"] #turn-state-label::before {
+      --working-halo: light-dark(rgb(255 255 255 / 42%), rgb(16 22 36 / 42%));
+      animation: working-breathe 2.8s ease-in-out infinite;
+    }
+  }
+}
+@keyframes working-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--working-halo);
+  }
+  50% {
+    box-shadow: 0 0 2px 3px var(--working-halo);
+  }
+}
+@media (forced-colors: active) {
+  .pill[data-status="working"],
+  #turn-status[data-status="working"] #turn-state-label {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
 }
 .pill[data-status="idle"] {
   color: var(--success);
@@ -4709,7 +4759,16 @@ dialog h2 {
     white-space: normal;
     overflow-wrap: anywhere;
   }
-  #conversation #thread-status .pill::before {
+  #conversation #thread-status .pill[data-status="working"] {
+    display: inline-flex;
+    white-space: nowrap;
+    gap: 2px;
+    padding-inline: 1px;
+  }
+  #conversation #thread-status .pill[data-status="working"]::before {
+    margin-inline-end: 0;
+  }
+  #conversation #thread-status .pill:not([data-status="working"])::before {
     display: none;
   }
 }

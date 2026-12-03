@@ -614,9 +614,9 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             all.find((measurement) => measurement.surface === name);
           const primary = (rgb) => rgb.indexOf(Math.max(...rgb));
           assert.equal(
-            primary(sample("catalog working").fg),
+            primary(sample("catalog working").bg),
             2,
-            "Working is blue",
+            "The Working badge has a blue or violet fill",
           );
           assert.equal(primary(sample("catalog idle").fg), 1, "Idle is green");
           assert.equal(
