@@ -3628,6 +3628,16 @@ dialog h2 {
   color: var(--muted);
   border-radius: 4px;
 }
+.worktree-diff-link {
+  -webkit-user-select: none;
+  user-select: none;
+}
+@media (pointer: coarse) {
+  .worktree-diff-link {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
 .file-review-link .icon {
   width: 14px;
   height: 14px;
