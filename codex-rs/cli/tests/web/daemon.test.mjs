@@ -2530,6 +2530,244 @@ test("latest exchange follows descending items past the summary and refreshes af
   );
 });
 
+const ask = (id, titles) => ({
+  ...assistant(id, titles.join("\n")),
+  delivery: "async",
+  questions: titles.map((title) => ({ title })),
+});
+const respondTo = (id, source, index, question = "Choose?") =>
+  user(
+    id,
+    `<send_user_message_question_reply>\n${JSON.stringify([
+      {
+        questionItemId: JSON.stringify([
+          "request_user_input_async",
+          source,
+          index,
+        ]),
+        question,
+        answer: "Choice",
+      },
+    ])}\n</send_user_message_question_reply>`,
+  );
+
+function catalogHistory(threads, histories, intercept) {
+  const descending = (values, { cursor, limit }) => {
+    const offset = Number(cursor ?? 0);
+    const end = offset + limit;
+    return page(
+      values.toReversed().slice(offset, end),
+      end < values.length ? String(end) : null,
+    );
+  };
+  return (peer, q) => {
+    if (intercept?.(peer, q)) return true;
+    const p = q.params;
+    if (q.method === "thread/list")
+      peer.respond(q, page(p.sourceKinds.length ? [] : threads));
+    else if (q.method === "thread/turns/list") {
+      const data = descending(histories.get(p.threadId), p);
+      if (p.itemsView === "notLoaded")
+        data.data = data.data.map((t) => ({ ...t, items: [] }));
+      peer.respond(q, data);
+    } else if (q.method === "thread/items/list") {
+      const turn = histories.get(p.threadId).find((x) => x.id === p.turnId);
+      const data = descending(turn.items, p);
+      peer.respond(q, {
+        ...data,
+        data: data.data.map((item) => ({ item, turnId: turn.id })),
+      });
+    } else return;
+    return true;
+  };
+}
+
+test("catalog reads pending questions across pushes and answer-only turns without opening any session", async (t) => {
+  const source = ask("call", ["Choose?", "Choose?"]);
+  const thread = row("thread");
+  const original = turn("original", [
+    user("start", "Start"),
+    source,
+    assistant("later", "Continuing"),
+  ]);
+  const history = [original];
+  const index = new Map([["thread", history]]);
+  const { client, peer } = await fixture(t, catalogHistory([thread], index));
+  const has = () => client.state.threads[0]?.hasPendingAsyncQuestion;
+  await until(() => has() === true);
+  assert.equal(client.state.threads[0].status.type, "idle");
+  thread.canAcceptDirectInput = false;
+  await client.refresh();
+  await until(() => has() === false);
+  thread.canAcceptDirectInput = true;
+  await client.refresh();
+  await until(() => has() === true);
+  const firstAnswer = turn(
+    "answer",
+    [respondTo("one", "call", 0)],
+    "inProgress",
+  );
+  history.push(firstAnswer);
+  peer.notify("turn/started", { threadId: "thread", turn: firstAnswer });
+  await until(() => has() === false);
+  firstAnswer.status = "completed";
+  peer.notify("turn/completed", { threadId: "thread", turn: firstAnswer });
+  await until(() => has() === true);
+  firstAnswer.items.push(respondTo("two", "call", 1));
+  peer.notify("item/completed", {
+    threadId: "thread",
+    turnId: "answer",
+    item: firstAnswer.items.at(-1),
+  });
+  await until(() => has() === false);
+  history.pop();
+  peer.notify("thread/reverted", { threadId: "thread" });
+  await until(() => has() === true);
+  original.items.push(user("move-on", "Another task"));
+  peer.notify("item/completed", {
+    threadId: "thread",
+    turnId: "original",
+    item: original.items.at(-1),
+  });
+  await until(() => has() === false);
+  assert(
+    !peer.messages.some((q) =>
+      ["thread/resume", "thread/readState/update", "turn/start"].includes(
+        q.method,
+      ),
+    ),
+  );
+});
+
+test("rechecking a long active catalog row reads only the new head, including after an external answer", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100000 });
+  const source = ask("call", ["Choose?"]);
+  const items = [
+    user("start", "Start"),
+    source,
+    ...Array.from({ length: 1600 }, (_, i) => ({
+      type: "commandExecution",
+      id: `tool-${i}`,
+    })),
+  ];
+  const thread = row("thread", 100, {
+    status: { type: "active", activeFlags: [] },
+  });
+  const { client, peer } = await fixture(
+    t,
+    catalogHistory(
+      [thread],
+      new Map([["thread", [turn("t", items, "inProgress")]]]),
+    ),
+  );
+  const has = () => client.state.threads[0]?.hasPendingAsyncQuestion;
+  const count = () =>
+    peer.messages.filter((q) => q.method === "thread/items/list").length;
+  await until(() => has() === true);
+  const initial = count();
+  assert(initial > 90);
+  for (const [item, expected] of [
+    [{ type: "commandExecution", id: "new" }, true],
+    [respondTo("matched", "call", 0), false],
+    [assistant("prose", "Anything else?"), false],
+  ]) {
+    const calls = count();
+    items.push(item);
+    t.mock.timers.tick(13000);
+    await client.refresh(true);
+    await until(() => count() > calls && has() === expected);
+    assert.equal(count(), calls + 1);
+  }
+});
+
+test("legacy catalog reads full turns, rejects mismatched replay identities and supports exact partial replies", async (t) => {
+  const batch = ask("call", ["A?", "B?"]);
+  const synthetic = ask("item-2", ["A?"]);
+  const rows = ["exact", "uncertain", "readonly"].map((id) =>
+    row(id, 1, {
+      historyMode: "legacy",
+      canAcceptDirectInput: id !== "readonly",
+    }),
+  );
+  const histories = new Map([
+    [
+      "exact",
+      [
+        turn("q", [user("start", "Start"), batch]),
+        turn("a", [respondTo("reply", "call", 1, "B?")]),
+      ],
+    ],
+    [
+      "uncertain",
+      [
+        turn("q", [user("start", "Start"), synthetic]),
+        turn("a", [respondTo("reply", "another-call", 0, "A?")]),
+      ],
+    ],
+    ["readonly", [turn("q", [batch])]],
+  ]);
+  const { client, peer } = await fixture(t, catalogHistory(rows, histories));
+  await until(
+    () =>
+      client.state.threads.length === 3 &&
+      client.state.threads.every(
+        (row) => typeof row.hasPendingAsyncQuestion === "boolean",
+      ),
+  );
+  assert.deepEqual(
+    Object.fromEntries(
+      client.state.threads.map((row) => [row.id, row.hasPendingAsyncQuestion]),
+    ),
+    { exact: true, uncertain: false, readonly: false },
+  );
+  assert(!peer.messages.some((q) => q.method === "thread/items/list"));
+  assert(
+    peer.messages
+      .filter((q) => q.method === "thread/turns/list")
+      .every((q) => q.params.itemsView === "full"),
+  );
+});
+
+test("catalog disconnection and account changes discard cached questions and ignore stale reads", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const history = [turn("q", [user("start", "Start"), ask("call", ["A?"])])];
+  const histories = new Map([["thread", history]]);
+  let delayed,
+    hold = false;
+  const { client, peer, peers } = await fixture(
+    t,
+    catalogHistory([row("thread")], histories, (_p, q) => {
+      if (q.method === "thread/items/list" && hold) {
+        delayed = q;
+        return true;
+      }
+    }),
+  );
+  const has = () => client.state.threads[0]?.hasPendingAsyncQuestion;
+  await until(() => has() === true);
+  hold = true;
+  peer.notify("turn/completed", { threadId: "thread", turn: history[0] });
+  await until(() => delayed);
+  peer.notify("account/updated", {});
+  assert.equal(has(), undefined);
+  history[0].items.push(user("done", "Another task"));
+  hold = false;
+  peer.respond(delayed, page([{ item: ask("stale", ["Other?"]) }]));
+  await until(() => has() === false);
+  history[0].items.push(ask("new", ["A?"]));
+  peer.notify("item/completed", {
+    threadId: "thread",
+    turnId: "q",
+    item: history[0].items.at(-1),
+  });
+  await until(() => has() === true);
+  peer.close();
+  assert.equal(has(), undefined);
+  history[0].items.push(respondTo("reply", "new", 0, "A?"));
+  t.mock.timers.tick(2000);
+  await until(() => peers.length === 2 && has() === false);
+});
+
 test("scopes skills to the selected working directory and attaches native skill inputs to prompts and steering", async (t) => {
   const skills = [
     { name: "search", path: "/one/SKILL.md", enabled: true },
