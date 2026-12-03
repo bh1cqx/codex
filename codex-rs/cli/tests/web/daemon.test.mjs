@@ -127,7 +127,7 @@ test("quota reads keep distinct buckets, newer rolling windows and sparse metada
       method: "account/rateLimits/updated",
       params: { rateLimits: snapshot },
     });
-  push(limits(quota(79, 300), null));
+  push(limits(quota(79, null), null));
   peer.respond(read, {
     rateLimits: limits(quota(1, 300), quota(20, 10080)),
     rateLimitsByLimitId: {
