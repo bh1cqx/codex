@@ -49,6 +49,24 @@ const initial = {
   canAcceptDirectInput: true,
   status: { type: "active", activeFlags: [] },
 };
+async function checkComposerEdges(page) {
+  await page.waitForFunction(
+    () => {
+      const transcript = document
+        .querySelector("#messages")
+        .getBoundingClientRect();
+      return ["#composer", ".composer-meta"].every((selector) => {
+        const box = document.querySelector(selector).getBoundingClientRect();
+        return (
+          Math.abs(box.left - transcript.left) < 1 &&
+          Math.abs(box.right - transcript.right) < 1
+        );
+      });
+    },
+    null,
+    { timeout: 2_000 },
+  );
+}
 async function test(browser, mode) {
   const ctx = await browser.newContext({
     viewport: { width: 1440, height: 860 },
@@ -123,6 +141,7 @@ async function test(browser, mode) {
     assert(Math.abs(hist.x + hist.width - box.x) < 2 && hist.width > 630);
     const composer = await page.locator(".composer-area").boundingBox();
     assert(composer.y >= hist.y + hist.height - 2);
+    await checkComposerEdges(page);
     notify("turn/plan/updated", { explanation: "Live plan", plan: steps });
     await panel.getByRole("heading", { name: "Plan", exact: true }).waitFor();
     assert.equal(
@@ -234,6 +253,7 @@ async function test(browser, mode) {
       );
       await page.keyboard.press("Home");
       await panel.waitFor();
+      await checkComposerEdges(page);
     }
     await page.setViewportSize({ width: 850, height: 800 });
     await panel.waitFor({ state: "hidden" });
@@ -249,6 +269,7 @@ async function test(browser, mode) {
     );
     await page.setViewportSize({ width: 1440, height: 860 });
     await panel.waitFor();
+    await checkComposerEdges(page);
     notify("turn/started", {
       turn: { id: "t3", status: "inProgress", items: [] },
     });

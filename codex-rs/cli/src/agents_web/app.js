@@ -2833,7 +2833,12 @@ function alignHistoryBottom() {
   $("jump").hidden = true;
 }
 // The composer can change the viewport height, and images and tool output can grow after render.
-const historyResize = new ResizeObserver(() => {
+const historyResize = new ResizeObserver((entries) => {
+  if (entries.some(({ target }) => target === scroller))
+    $("conversation").style.setProperty(
+      "--history-gutter",
+      `${scroller.offsetWidth - scroller.clientWidth}px`,
+    );
   alignHistoryBottom();
   checkViewedResult();
 });
