@@ -118,6 +118,16 @@ async function verify(b) {
       "parent-session",
     ]);
     const box = child.locator("#message");
+    const rename = child.locator("#rename-title");
+    await rename.click();
+    const renameForm = child.getByRole("dialog", {
+      name: "Rename session",
+      exact: true,
+    });
+    await renameForm
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+    assert(await rename.evaluate((b) => b === document.activeElement));
     await child.locator("#thread-actions").click();
     const actions = child.locator("#thread-actions-menu");
     await actions
@@ -212,6 +222,7 @@ async function verify(b) {
     assert.equal(new URL(child.url()).searchParams.get("thread"), primary);
     await hidden(child, ["catalog", "switch-session", "new-session"]);
     assert(!(await box.isVisible()) || (await box.isDisabled()));
+    assert(!(await rename.isVisible()) || (await rename.isDisabled()));
     assert.deepEqual(errors, []);
   } finally {
     await ctx.close();
