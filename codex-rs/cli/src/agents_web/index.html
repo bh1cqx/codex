@@ -110,6 +110,9 @@
       <symbol id="activity" viewBox="0 0 24 24">
         <path d="M2 12h5l3-7 4 14 3-7h5" />
       </symbol>
+      <symbol id="wrap-lines" viewBox="0 0 24 24">
+        <path d="M3 5h17M3 10h13a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 15h4" />
+      </symbol>
       <symbol id="plan-list" viewBox="0 0 24 24">
         <path d="m3 6 2 2 3-4m3 3h10M3 14l2 2 3-4m3 3h10" />
       </symbol>
@@ -875,6 +878,17 @@
           <span id="diff-count"></span>
         </button>
         <button
+          id="diff-wrap"
+          class="secondary viewer-wrap"
+          type="button"
+          aria-label="Wrap lines"
+          aria-pressed="false"
+          title="Wrap lines in this view"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#wrap-lines" /></svg>
+          <span>Wrap lines</span>
+        </button>
+        <button
           id="diff-options-toggle"
           type="button"
           aria-label="Diff options"
@@ -909,9 +923,6 @@
               <option value="split">Side by side</option>
             </select>
           </label>
-          <label class="diff-wrap-label"
-            ><input id="diff-wrap" type="checkbox" disabled />Wrap lines</label
-          >
         </div>
         <span id="diff-total-stats" class="diff-stats" hidden></span>
         <span id="diff-review-progress" hidden></span>
@@ -1030,7 +1041,9 @@
           aria-controls="file-preview-content"
           title="Wrap lines"
         >
-          <svg class="icon" aria-hidden="true"><use href="#wrap-lines"></use></svg>
+          <svg class="icon" aria-hidden="true">
+            <use href="#wrap-lines"></use>
+          </svg>
           <span>Wrap</span>
         </button>
         <button type="button" id="file-preview-close" class="secondary">
@@ -1238,6 +1251,57 @@
           </select>
           <p class="appearance-hint">
             Applies to Cmd+C and Ctrl+C on selected session content.
+          </p>
+        </fieldset>
+        <fieldset disabled>
+          <legend>Diff and file previews</legend>
+          <table class="header-options viewer-options">
+            <thead>
+              <tr>
+                <td></td>
+                <th scope="col">Desktop</th>
+                <th scope="col">Mobile</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Wrap lines</th>
+                <td>
+                  <label
+                    ><input
+                      type="checkbox"
+                      name="desktopViewerWrap"
+                      aria-label="Desktop wrap lines"
+                  /></label>
+                </td>
+                <td>
+                  <label
+                    ><input
+                      type="checkbox"
+                      name="mobileViewerWrap"
+                      aria-label="Mobile wrap lines"
+                  /></label>
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">Font size</th>
+                <td>
+                  <select
+                    name="desktopViewerFontSize"
+                    aria-label="Desktop font size"
+                  ></select>
+                </td>
+                <td>
+                  <select
+                    name="mobileViewerFontSize"
+                    aria-label="Mobile font size"
+                  ></select>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="appearance-hint">
+            The wrap button in an open viewer applies until you close it.
           </p>
         </fieldset>
         <details id="header-preferences">

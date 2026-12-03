@@ -1,4 +1,5 @@
 import { parsePatch, renderPatch, patchExcerpt } from "./diff-patch.js";
+import { installViewerDisplay } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
 const RENDERED_PATCH_LINES = 4000;
@@ -151,8 +152,12 @@ export function installDiffPanel({
     groups = new Map();
   const reviewScopes = new Map();
   const layout = $("diff-layout"),
-    wrap = $("diff-wrap"),
     filter = $("diff-filter");
+  const reading = installViewerDisplay(
+    panel,
+    $("diff-wrap"),
+    () => getState()?.preferences,
+  );
   const wide = matchMedia("(min-width: 900px)");
   let filesByPath = new Map(),
     folded = new Set(),
@@ -376,7 +381,7 @@ export function installDiffPanel({
   async function saveDisplay(patch) {
     if (saving) return;
     saving = true;
-    layout.disabled = wrap.disabled = true;
+    layout.disabled = true;
     const error = $("diff-display-error");
     error.hidden = true;
     try {
@@ -390,7 +395,6 @@ export function installDiffPanel({
     }
   }
   layout.onchange = () => saveDisplay({ diffLayout: layout.value });
-  wrap.onchange = () => saveDisplay({ diffWrap: wrap.checked });
   filter.oninput = filterFiles;
   function jump(node) {
     const heading = node.closest(".diff-file")?.firstElementChild;
@@ -487,6 +491,7 @@ export function installDiffPanel({
     job = null;
     threadId = null;
     panel.close();
+    reading.reset();
     list.replaceChildren();
     content.replaceChildren();
     buttons.clear();
@@ -737,7 +742,10 @@ export function installDiffPanel({
         ? card.patch.rows.length
         : card.lineCount;
     box.style.contentVisibility = "auto";
-    box.style.containIntrinsicBlockSize = `auto ${card.height || Math.min(1000000, 6 + 18 * lines)}px`;
+    const estimate = card.height
+      ? `${card.height}px`
+      : `min(1000000px, calc(6px + ${lines}lh))`;
+    box.style.containIntrinsicBlockSize = `auto ${estimate}`;
     // Raw text is immediately readable while scrolling. Keyboard focus opens the decorated version too.
     box.onfocus = () => mount(card);
     if (block) block.replaceWith(box);
@@ -895,16 +903,13 @@ export function installDiffPanel({
       mode === "auto" ? (wide.matches ? "split" : "unified") : mode;
     const layoutChanged = panel.dataset.layout !== display;
     panel.dataset.layout = display;
-    panel.toggleAttribute("data-wrap", Boolean(prefs?.diffWrap));
-    layout.disabled = wrap.disabled =
+    reading.sync();
+    layout.disabled =
       saving ||
       !prefs ||
       Boolean(state.preferencesError) ||
       state.connection !== "connected";
-    if (!saving) {
-      layout.value = mode;
-      wrap.checked = Boolean(prefs?.diffWrap);
-    }
+    if (!saving) layout.value = mode;
     const changed = !diff || lastTurns !== state.turns || lastCwd !== cwd;
     const anchor =
       changed && lastSelection === reference && !pendingJump
