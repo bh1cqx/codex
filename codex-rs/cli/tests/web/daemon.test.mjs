@@ -825,6 +825,7 @@ test("normalizes each device's sparse header settings and rejects invalid notifi
   assert.deepEqual(
     Object.keys(DEFAULT_HEADER).sort(),
     [
+      "activity",
       "usage5h",
       "usageWeekly",
       "connection",

@@ -171,6 +171,7 @@ fn width_patch<'de, D: serde::Deserializer<'de>>(
 enum HeaderItem {
     Usage5h,
     UsageWeekly,
+    Activity,
     Connection,
     Status,
     Directory,
@@ -930,6 +931,7 @@ mod tests {
         let keys = [
             "usage5h",
             "usageWeekly",
+            "activity",
             "connection",
             "status",
             "directory",
@@ -957,7 +959,7 @@ mod tests {
         let preserved = reopened.execute(update(
             json!({"desktopHeader":{"status":true},"diffWrap":true}),
         ))?;
-        assert_eq!(preserved.desktop_header.len(), 8);
+        assert_eq!(preserved.desktop_header.len(), keys.len() - 1);
         assert!(!preserved.desktop_header.contains_key(&HeaderItem::Status));
         assert_eq!(
             serde_json::to_value(&preserved.mobile_header)?,
