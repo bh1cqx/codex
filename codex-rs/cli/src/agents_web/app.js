@@ -1461,6 +1461,10 @@ $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 $("query").oninput = schedule;
 $("grouping").onchange = schedule;
+$("more-filters").onchange = (event) => {
+  filter = event.currentTarget.value;
+  schedule();
+};
 $("filters").onclick = (event) => {
   const target = event.target.closest("button[data-filter]");
   if (target) {
@@ -1627,7 +1631,7 @@ function sessionRow(thread, elapsed, displayStatus) {
     snippet.append(line);
   }
   if (!snippet.childNodes.length)
-    snippet.append(el("span", "snippet-line", "—"));
+    snippet.append(el("span", "snippet-line empty-snippet", "—"));
   row.append(
     identity,
     snippet,
@@ -1842,6 +1846,12 @@ function renderCatalog() {
     node.setAttribute("aria-pressed", String(node.dataset.filter === filter));
     node.querySelector(".count").textContent = counts[node.dataset.filter];
   }
+  const more = $("more-filters");
+  for (const option of more.options) {
+    if (option.value)
+      option.textContent = `${groupNames[option.value]} ${counts[option.value]}`;
+  }
+  more.value = filter === "idle" || filter === "saved" ? filter : "";
   for (const node of $("session-activity").querySelectorAll("button"))
     node.querySelector(".count").textContent = counts[node.dataset.scope];
   const list = $("session-list");
