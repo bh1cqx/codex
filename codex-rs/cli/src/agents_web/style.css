@@ -3724,6 +3724,7 @@ dialog h2 {
   font-size: 12px;
 }
 #diff-source,
+#diff-find-source,
 #diff-compare {
   min-width: 0;
   max-width: min(23vw, 25rem);
@@ -3733,6 +3734,59 @@ dialog h2 {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 5px;
+}
+#diff-find-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 8px;
+}
+#diff-find-source span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#diff-find-source .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+#diff-source-picker {
+  width: min(36rem, calc(100% - 20px));
+  padding: 12px;
+}
+#diff-source-title {
+  margin: 0;
+  font-size: 17px;
+}
+#diff-source-query {
+  width: 100%;
+  margin-top: 6px;
+  font-size: 16px;
+}
+#diff-source-status {
+  margin: 6px 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#diff-source-results {
+  max-height: min(50dvh, 25rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#diff-source-results .navigator-option {
+  min-height: 44px;
+}
+#diff-source-results .navigator-option small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+#diff-source-results .source-current {
+  color: var(--accent);
+  font-size: 11px;
 }
 #diff-git-refresh {
   min-height: 32px;
@@ -3757,6 +3811,7 @@ dialog h2 {
     grid-template-columns: 6rem minmax(0, 1fr);
   }
   #diff-source,
+  #diff-find-source,
   #diff-compare {
     width: 100%;
     max-width: none;
