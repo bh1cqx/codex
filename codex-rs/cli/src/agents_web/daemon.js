@@ -460,16 +460,13 @@ function accountQuotas(request, publish) {
             record(fresh, bucket, key, now);
           }
         }
-        // A rolling update received after this read started owns the fields it supplied.
-        for (const [id, bump] of updates) {
-          const older = fresh.get(id);
-          fresh.set(id, {
-            ...older,
-            ...bump,
-            limitName: bump.limitName ?? older?.limitName ?? null,
-            primary: bump.primary ?? older?.primary ?? null,
-            secondary: bump.secondary ?? older?.secondary ?? null,
-          });
+        // Replay only fields received after the read started; untouched windows keep their age.
+        for (const [id, patch] of updates) {
+          record(fresh, { limitName: patch.limitName }, id, now);
+          for (const key of ["primary", "secondary"]) {
+            const update = patch[key];
+            if (update) record(fresh, { [key]: update.value }, id, update.at);
+          }
         }
         buckets = fresh;
         show();
@@ -492,7 +489,27 @@ function accountQuotas(request, publish) {
     const id = value?.limitId ?? "codex";
     if (typeof id !== "string" || !id || !value) return;
     const now = Date.now();
-    if (rolling) record(rolling, value, id, now);
+    if (rolling) {
+      const patch = rolling.get(id) ?? {};
+      if (typeof value.limitName === "string")
+        patch.limitName = value.limitName;
+      for (const key of ["primary", "secondary"]) {
+        const window = value[key];
+        if (window != null) {
+          const previous = patch[key]?.value;
+          patch[key] = {
+            value: {
+              ...window,
+              windowDurationMins:
+                window.windowDurationMins ?? previous?.windowDurationMins,
+              resetsAt: window.resetsAt ?? previous?.resetsAt,
+            },
+            at: now,
+          };
+        }
+      }
+      rolling.set(id, patch);
+    }
     record(buckets, value, id, now);
     show();
   }
@@ -790,10 +807,12 @@ export function createAgentClient({
 
   const quotas = accountQuotas(request, (snapshots) => {
     state.accountRateLimits = snapshots;
-    state.rateLimits = snapshots.find((snapshot) => snapshot.limitId === "codex") ?? null;
+    state.rateLimits =
+      snapshots.find((snapshot) => snapshot.limitId === "codex") ?? null;
     changed();
   });
-  const refreshAccountRateLimits = () => quotas.refresh(state.connection === "connected");
+  const refreshAccountRateLimits = () =>
+    quotas.refresh(state.connection === "connected");
 
   function request(method, params, applyResult) {
     return new Promise((resolve, reject) => {
