@@ -2609,15 +2609,20 @@ export function createAgentClient({
       input: [{ type: "text", text, text_elements: [] }],
       clientUserMessageId: crypto.randomUUID(),
     };
+    function accepted() {
+      if (sendingQuestions.get(token) !== delivery) return;
+      sendingQuestions.delete(token);
+      rememberQuestion(submissions, threadId, questionItemId);
+      changed();
+    }
     try {
-      const result = active
-        ? await request("turn/steer", { ...params, expectedTurnId: active })
-        : await request("turn/start", params);
-      if (sendingQuestions.get(token) === delivery) {
-        rememberQuestion(submissions, threadId, questionItemId);
-        changed();
-      }
-      return result;
+      return active
+        ? await request(
+            "turn/steer",
+            { ...params, expectedTurnId: active },
+            accepted,
+          )
+        : await request("turn/start", params, accepted);
     } finally {
       if (sendingQuestions.get(token) === delivery)
         sendingQuestions.delete(token);
