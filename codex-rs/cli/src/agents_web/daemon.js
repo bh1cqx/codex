@@ -1,4 +1,6 @@
 import {
+  asyncAnswerText,
+  questionProjection,
   finishQuestion,
   isQuestionOutput,
   observeQuestion,
@@ -572,10 +574,29 @@ export function createAgentClient({
     activeTurnId: null,
     requests: [],
     observedQuestions: [],
+    submittedQuestions: new Set(),
+    unconfirmedQuestions: new Set(),
     queued: [],
     error: null,
   };
+  const submissions = new Map(),
+    unconfirmed = new Map(),
+    sendingQuestions = new Map();
+  const emptySubmissions = new Set();
+  function rememberQuestion(store, threadId, id) {
+    store.set(threadId, new Set([...(store.get(threadId) ?? []), id]));
+  }
+  function clearQuestionDelivery(threadId) {
+    submissions.delete(threadId);
+    unconfirmed.delete(threadId);
+    for (const [token, delivery] of sendingQuestions)
+      if (delivery.threadId === threadId) sendingQuestions.delete(token);
+  }
   const changed = () => {
+    state.submittedQuestions =
+      submissions.get(state.selectedId) ?? emptySubmissions;
+    state.unconfirmedQuestions =
+      unconfirmed.get(state.selectedId) ?? emptySubmissions;
     if (state.thread && state.thread.id === state.mainId)
       state.mainThread = state.thread;
     onChange(state);
@@ -1666,6 +1687,7 @@ export function createAgentClient({
             ),
           };
           state.turns = page.data.toReversed().map(safeTurn);
+          if (thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
           state.hasOlderTurns = Boolean(olderCursor);
           state.activeTurnId =
             state.turns.findLast((turn) => turn.status === "inProgress")?.id ??
@@ -2238,6 +2260,12 @@ export function createAgentClient({
       changed();
       return;
     }
+    if (
+      method === "thread/reverted" ||
+      method === "thread/deleted" ||
+      method === "thread/archived"
+    )
+      clearQuestionDelivery(id);
     if (method === "thread/deleted" || method === "thread/archived") {
       listing?.archived.add(id);
       state.threads = state.threads.filter((row) => row.id !== id);
@@ -2383,6 +2411,9 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    for (const { threadId, id } of sendingQuestions.values())
+      rememberQuestion(unconfirmed, threadId, id);
+    sendingQuestions.clear();
     socket = null;
     quotas.clear();
     skillCatalogs.clear();
@@ -2543,6 +2574,56 @@ export function createAgentClient({
     return state.thread.id;
   }
 
+  async function answerAsyncQuestion(threadId, turnId, questionItemId, answer) {
+    if (
+      writableThread() !== threadId ||
+      state.selectedId !== threadId ||
+      (threadId !== state.mainId && !activeSideStorage)
+    )
+      throw new Error("Open the session that asked this question.");
+    const active = state.activeTurnId;
+    if (active && active !== turnId)
+      throw new Error("Answer after the current turn.");
+    const turn = state.turns.find((t) => t.id === turnId);
+    const { sources } = questionProjection(state.turns);
+    const row = turn?.items
+      ?.flatMap((item) => sources.get(item) ?? [])
+      .find((q) => q.questionItemId === questionItemId);
+    const token = JSON.stringify([threadId, questionItemId]);
+    if (
+      !questionItemId ||
+      !row ||
+      sendingQuestions.has(token) ||
+      submissions.get(threadId)?.has(questionItemId) ||
+      unconfirmed.get(threadId)?.has(questionItemId)
+    )
+      throw new Error(
+        "This question has already been submitted or is no longer available.",
+      );
+    const text = asyncAnswerText(row, answer);
+    const delivery = { threadId, id: questionItemId };
+    sendingQuestions.set(token, delivery);
+    // Send literal user text. Suggestions that mention skills must not add tool bindings.
+    const params = {
+      threadId,
+      input: [{ type: "text", text, text_elements: [] }],
+      clientUserMessageId: crypto.randomUUID(),
+    };
+    try {
+      const result = active
+        ? await request("turn/steer", { ...params, expectedTurnId: active })
+        : await request("turn/start", params);
+      if (sendingQuestions.get(token) === delivery) {
+        rememberQuestion(submissions, threadId, questionItemId);
+        changed();
+      }
+      return result;
+    } finally {
+      if (sendingQuestions.get(token) === delivery)
+        sendingQuestions.delete(token);
+    }
+  }
+
   async function deliver(text, queue, attachments = []) {
     const threadId = writableThread();
     const peer = socket,
@@ -2609,6 +2690,7 @@ export function createAgentClient({
     state,
     refresh,
     acknowledgeRead,
+    answerAsyncQuestion,
     refreshAccountRateLimits,
     loadPreferences,
     async updatePreferences(patch) {

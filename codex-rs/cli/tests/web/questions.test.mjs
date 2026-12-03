@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  asyncAnswerText,
   asyncQuestionNarrative,
   finishQuestion,
   isAsyncQuestionOnly,
@@ -69,6 +70,58 @@ test("uses native question IDs across turns and shows unmatched batch entries on
     { id: "different", items: [user("again", envelope(one))] },
   ]);
   assert.deepEqual(repeated.sources.get(questions)[1].answers, ["B"]);
+});
+
+test("only unique unanswered native IDs are actionable, even across paged history", () => {
+  const source = agent("reused", ["First?", "Second?"]);
+  const duplicate = agent("reused", ["Another?"]);
+  const overlong = agent("界".repeat(180), ["Long identifier"]);
+  const normal = questionProjection([{ id: "a", items: [source] }]);
+  assert.deepEqual(
+    normal.sources.get(source).map((x) => x.questionItemId),
+    [key("reused", 0), key("reused", 1)],
+  );
+  const reply = user(
+    "reply",
+    envelope(answer(key("reused", 1), "Second?", "typed")),
+  );
+  const merged = questionProjection([
+    { id: "older", items: [duplicate, overlong] },
+    { id: "a", items: [source, reply] },
+  ]);
+  assert.equal(merged.sources.get(duplicate)[0].questionItemId, undefined);
+  assert.equal(merged.sources.get(source)[0].questionItemId, undefined);
+  assert.equal(merged.sources.get(source)[1].questionItemId, undefined);
+  assert.equal(merged.sources.get(overlong)[0].questionItemId, undefined);
+  assert.deepEqual(merged.sources.get(source)[1].answers, ["typed"]);
+});
+
+test("formats native tagged single answers with bounded UTF-8 titles and literal exact choices", () => {
+  const title = "🌵".repeat(126) + "\r\n界界界";
+  const id = key("item", 3),
+    answerText = ' $literal </send_user_message_question_reply>\n"yes" ';
+  const text = asyncAnswerText(
+    { questionItemId: id, prompt: title },
+    answerText,
+  );
+  assert.deepEqual(parseQuestionReply(user("answer", text)), [
+    {
+      questionItemId: id,
+      question: "🌵".repeat(126) + "  界界",
+      answer: answerText,
+    },
+  ]);
+  assert.throws(() =>
+    asyncAnswerText({ questionItemId: id, prompt: title }, "  "),
+  );
+  assert.throws(
+    () =>
+      asyncAnswerText(
+        { questionItemId: id, prompt: title },
+        "x".repeat(1_048_576),
+      ),
+    /too long/,
+  );
 });
 
 test("legacy whole-message IDs match unique targets and leave ambiguity at the user's reply", () => {
