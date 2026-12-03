@@ -135,6 +135,7 @@ function markLines(code, offsets, line) {
 function headingFor(root, anchor) {
   const name = anchor.replace(/^#/, "").toLowerCase();
   const used = new Set();
+  const suffix = new Map();
   for (const heading of root.querySelectorAll(
     "[data-markdown-level],h1,h2,h3,h4,h5,h6",
   )) {
@@ -144,7 +145,11 @@ function headingFor(root, anchor) {
       .replace(/[^\p{L}\p{N}\p{M}_\s-]/gu, "")
       .replace(/\s/g, "-");
     let slug = base;
-    for (let i = 1; used.has(slug); i++) slug = `${base}-${i}`;
+    if (used.has(slug)) {
+      let i = suffix.get(base) ?? 1;
+      while (used.has(slug)) slug = `${base}-${i++}`;
+      suffix.set(base, i);
+    }
     used.add(slug);
     if (slug === name || heading.id === anchor) return heading;
   }
@@ -156,6 +161,21 @@ function byteSize(size) {
   if (size < 1024) return `${size} ${size === 1 ? "byte" : "bytes"}`;
   if (size < 1024 ** 2) return `${(size / 1024).toFixed(1)} KiB`;
   return `${(size / 1024 ** 2).toFixed(1)} MiB`;
+}
+
+// The host supplies at most 4 MiB of encoded raster input before base64 expansion.
+function rasterUrl(data) {
+  const value = data.dataUrl;
+  if (
+    typeof value !== "string" ||
+    value.length > Math.ceil((4 * 1024 ** 2) / 3) * 4 + 32
+  )
+    return null;
+  return /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(
+    value,
+  )
+    ? value
+    : null;
 }
 
 export function installFilePreview({
@@ -278,8 +298,10 @@ export function installFilePreview({
     const type =
       data.kind === "directory"
         ? "Folder"
-        : data.kind === "binary"
-          ? "Binary file"
+        : data.kind === "binary" || data.kind === "image"
+          ? data.kind === "image"
+            ? "Image"
+            : "Binary file"
           : name;
     const detail =
       data.kind === "directory"
@@ -288,13 +310,23 @@ export function installFilePreview({
     $("meta").textContent = [type, detail].filter(Boolean).join(" · ");
     let body, destination;
     if (data.kind === "directory") body = directory(data);
-    else if (data.kind === "binary")
+    else if (data.kind === "binary" || data.kind === "image") {
       body = node(
         "p",
         "preview-empty",
         "Download this file to open it in a compatible application.",
       );
-    else if (markdown && mode === "rendered") {
+      const url = data.kind === "image" && rasterUrl(data);
+      if (url) {
+        const fallback = body;
+        const image = node("img", "preview-image");
+        image.alt = data.name;
+        image.decoding = "async";
+        image.onerror = () => image.replaceWith(fallback);
+        image.src = url;
+        body = image;
+      }
+    } else if (markdown && mode === "rendered") {
       body = renderMarkdown(data.text, current);
       if (current.anchor) {
         destination = headingFor(body, current.anchor);
@@ -367,7 +399,7 @@ export function installFilePreview({
       if (
         !data ||
         typeof data.name !== "string" ||
-        !["text", "binary", "directory"].includes(data.kind) ||
+        !["text", "binary", "image", "directory"].includes(data.kind) ||
         (data.kind === "text" && typeof data.text !== "string") ||
         (data.kind === "directory" && !Array.isArray(data.entries))
       )
