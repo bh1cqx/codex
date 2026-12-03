@@ -1,0 +1,396 @@
+const { chromium, webkit } = require("playwright");
+const assert = require("node:assert/strict");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const ids = Array.from(
+  { length: 6 },
+  (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+);
+const names = [
+  "North report",
+  "South report",
+  "West report",
+  "East report",
+  "Index notes",
+  "Daily notes",
+];
+const [a, b, c, d, e, f] = ids;
+function host() {
+  const pins = new Set([a]),
+    archived = new Set(),
+    peers = new Set(),
+    requests = [];
+  const records = ids.map((id, i) => ({
+    id,
+    name: names[i],
+    cwd: "/workspace/reports",
+    model: "gpt-5.4",
+    source: "cli",
+    updatedAt: 1800000000 - i,
+    status:
+      i === 1 || i === 3
+        ? { type: "active", activeFlags: [] }
+        : { type: "idle" },
+    historyMode: "paginated",
+    canAcceptDirectInput: true,
+  }));
+  const notify = (method, params) => {
+    for (const peer of peers) peer.send(JSON.stringify({ method, params }));
+  };
+  let archiveFailure = null,
+    held = null,
+    listTmuxAfter = null;
+  return {
+    requests,
+    pins,
+    archived,
+    delayTmuxList() {
+      let release;
+      listTmuxAfter = new Promise((r) => (release = r));
+      return release;
+    },
+    failArchive(id) {
+      archiveFailure = id;
+    },
+    holdArchive(id) {
+      let ready, release;
+      const started = new Promise((r) => (ready = r)),
+        wait = new Promise((r) => (release = r));
+      held = { id, ready, wait };
+      return { started, release };
+    },
+    remove(id) {
+      archived.add(id);
+      notify("thread/archived", { threadId: id });
+    },
+    async setup(ctx) {
+      await fixture(ids, ({ id, method, params, peer }) => {
+        if (!peers.has(peer)) {
+          peers.add(peer);
+          peer.onClose(() => peers.delete(peer));
+        }
+        const send = (r) => peer.send(JSON.stringify({ id, result: r }));
+        const fail = (message) =>
+          peer.send(JSON.stringify({ id, error: { code: -32000, message } }));
+        requests.push({ method, params });
+        switch (method) {
+          case "thread/list": {
+            const source = records.filter((t) =>
+              params.archived === true
+                ? archived.has(t.id)
+                : !archived.has(t.id),
+            );
+            send({
+              data: source.filter(
+                (t) =>
+                  (!params.sectionId || pins.has(t.id)) &&
+                  (!params.sourceKinds?.length ||
+                    params.sourceKinds.includes(t.source)),
+              ),
+              nextCursor: null,
+            });
+            break;
+          }
+          case "thread/resume":
+            send({
+              thread: records.find((t) => t.id === params.threadId),
+              initialTurnsPage: { data: [], nextCursor: null },
+            });
+            break;
+          case "thread/section/move": {
+            if (params.sectionId) pins.add(params.threadId);
+            else pins.delete(params.threadId);
+            send({});
+            notify("thread/section/changed", {
+              threadId: params.threadId,
+              sectionId: params.sectionId,
+            });
+            break;
+          }
+          case "thread/archive": {
+            const target = params.threadId;
+            const act = () => {
+              if (archiveFailure === target)
+                fail("Sample storage is temporarily busy.");
+              else {
+                archived.add(target);
+                send({});
+                notify("thread/archived", { threadId: target });
+              }
+            };
+            if (held?.id === target) {
+              const { ready, wait } = held;
+              held = null;
+              ready();
+              wait.then(act);
+            } else act();
+            break;
+          }
+          case "web/tmux/list": {
+            const answer = () =>
+              send({
+                sessions: [
+                  { id: "$9", name: "Review samples" },
+                  { id: "$7", name: "Other work" },
+                ],
+              });
+            if (listTmuxAfter) {
+              listTmuxAfter.then(answer);
+              listTmuxAfter = null;
+            } else answer();
+            break;
+          }
+          case "web/tmux/open":
+            send({ reused: false });
+            break;
+          default:
+            return false;
+        }
+        return true;
+      })(ctx);
+    },
+  };
+}
+const row = (p, id) => p.locator(`.session-row[data-thread-id="${id}"]`),
+  entry = (p, id) => row(p, id).locator("xpath=ancestor::li[1]"),
+  menu = (p) => p.locator("#row-menu"),
+  item = (p, label) =>
+    menu(p).getByRole("menuitem", { name: label, exact: true });
+async function expectSelection(p, ids) {
+  await p.waitForFunction(
+    (wanted) => {
+      const selected = [
+        ...document.querySelectorAll(
+          "#session-list .session-row[data-selected]",
+        ),
+      ];
+      return (
+        selected.every(
+          (r) =>
+            r.getAttribute("aria-pressed") === "true" && !r.closest("[hidden]"),
+        ) &&
+        JSON.stringify(selected.map((r) => r.dataset.threadId).sort()) ===
+          JSON.stringify(wanted)
+      );
+    },
+    [...ids].sort(),
+  );
+}
+async function review(browser, mobile, capture = async () => {}) {
+  const ctx = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1320, height: mobile ? 760 : 810 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const api = host();
+    await api.setup(ctx);
+    const p = await ctx.newPage();
+    p.setDefaultTimeout(6000);
+    await p.goto(origin + "/#token=test");
+    await row(p, f).waitFor();
+    const pick = async (id, modifier = "Control") => {
+      if (mobile) await row(p, id).tap();
+      else await row(p, id).click({ modifiers: [modifier] });
+    };
+    const open = async (id) => {
+      if (mobile) await entry(p, id).locator(".row-more").tap();
+      else await row(p, id).click({ button: "right" });
+      await menu(p).waitFor();
+    };
+    const click = async (loc) => (mobile ? loc.tap() : loc.click());
+    const req = (method) =>
+      api.requests.filter((r) => r.method === method).map((r) => r.params);
+    const active = p.getByRole("button", {
+      name: "Select sessions",
+      exact: true,
+    });
+    if (!mobile) {
+      await pick(b, "Meta");
+      await expectSelection(p, [b]);
+      await pick(d);
+      await expectSelection(p, [b, d]);
+      await pick(c, "Shift");
+      await expectSelection(p, [c, d]);
+      await pick(a, "Meta");
+      await row(p, f).click({ modifiers: ["Meta", "Shift"] });
+      await expectSelection(p, ids);
+      await open(c);
+      await expectSelection(p, ids);
+      await p.keyboard.press("Escape");
+      await pick(f, "Meta");
+      await expectSelection(p, [a, b, c, d, e]);
+      await open(f);
+      await expectSelection(p, [f]);
+      await item(p, "Rename").waitFor();
+      await p.keyboard.press("Escape");
+      await row(p, f).focus();
+      await p.keyboard.press("Escape");
+      await expectSelection(p, []);
+      await pick(b);
+      await pick(c);
+      await p.locator("#refresh").click();
+      await expectSelection(p, [b, c]);
+      await p.locator("#grouping").selectOption("status");
+      await expectSelection(p, [b, c]);
+      await p.locator('#filters [data-filter="working"]').click();
+      await expectSelection(p, [b]);
+      await p.locator('#filters [data-filter="all"]').click();
+      await row(p, c).waitFor();
+      await pick(c);
+      const ready = p
+        .locator(".group-toggle")
+        .filter({ has: p.getByText("Ready", { exact: true }) });
+      await ready.click();
+      await expectSelection(p, [b]);
+      await ready.click();
+      await p.locator("#grouping").selectOption("recent");
+      await row(p, b).focus();
+      await p.keyboard.press("Escape");
+      await expectSelection(p, []);
+      await pick(e);
+      await pick(f);
+      api.remove(e);
+      await row(p, e).waitFor({ state: "hidden" });
+      await expectSelection(p, [f]);
+      await open(f);
+      await item(p, "Rename").waitFor();
+      await p.keyboard.press("Escape");
+      await row(p, f).focus();
+      await p.keyboard.press("Escape");
+      await expectSelection(p, []);
+    } else {
+      await active.tap();
+      await p
+        .getByRole("button", { name: "Exit selection mode", exact: true })
+        .waitFor();
+    }
+    for (const id of [a, b, c]) await pick(id);
+    await expectSelection(p, [a, b, c]);
+    assert(!new URL(p.url()).searchParams.has("thread"));
+    assert.deepEqual(req("thread/resume"), []);
+    await p
+      .locator("#session-selection-count")
+      .getByText("3 selected", { exact: true })
+      .waitFor();
+    await open(b);
+    await item(p, "Pin").waitFor();
+    await item(p, "Unpin").waitFor();
+    assert.equal(await item(p, "Rename").count(), 0);
+    assert.equal(await item(p, "Copy ID").count(), 0);
+    await capture(p, "menu");
+    await click(item(p, "Pin"));
+    await p.waitForFunction(
+      (ids) =>
+        ids.every((id) =>
+          document
+            .querySelector(`.session-row[data-thread-id="${id}"]`)
+            .closest("li")
+            .hasAttribute("data-pinned"),
+        ),
+      [a, b, c],
+    );
+    await expectSelection(p, [a, b, c]);
+    assert.deepEqual(
+      req("thread/section/move").map((v) => v.threadId),
+      [b, c],
+    );
+    await open(a);
+    await click(item(p, "Unpin"));
+    await p.waitForFunction(
+      () =>
+        document.querySelectorAll("#session-list .session-entry[data-pinned]")
+          .length === 0,
+    );
+    await expectSelection(p, [a, b, c]);
+    const moves = req("thread/section/move");
+    assert.deepEqual(
+      moves.slice(2).map((v) => v.threadId),
+      [a, b, c],
+    );
+    assert(moves.slice(2).every((m) => m.sectionId === null));
+    if (!mobile) {
+      const destinationsReady = api.delayTmuxList();
+      await open(c);
+      await menu(p).getByText("Loading sessions…", { exact: true }).waitFor();
+      await expectSelection(p, [a, b, c]);
+      destinationsReady();
+      await item(p, "Open in tmux Review samples").click();
+      await p.locator("#row-feedback").getByText(/tmux/i).waitFor();
+      assert.deepEqual(
+        req("web/tmux/open"),
+        [a, b, c].map((threadId) => ({ threadId, sessionId: "$9" })),
+      );
+      await expectSelection(p, [a, b, c]);
+    }
+    const confirmation = p.getByRole("dialog", {
+      name: "Archive 3 sessions?",
+      exact: true,
+    });
+    const confirm = confirmation.getByRole("button", {
+      name: "Archive",
+      exact: true,
+    });
+    await open(b);
+    await click(item(p, "Archive"));
+    await confirmation.waitFor();
+    for (const n of names.slice(0, 3))
+      assert((await confirmation.innerText()).includes(n));
+    await capture(p, "confirm");
+    await click(
+      confirmation.getByRole("button", { name: "Cancel", exact: true }),
+    );
+    await confirmation.waitFor({ state: "hidden" });
+    assert.equal(req("thread/archive").length, 0);
+    await expectSelection(p, [a, b, c]);
+    api.failArchive(b);
+    const operation = api.holdArchive(a);
+    await open(b);
+    await click(item(p, "Archive"));
+    await click(confirm);
+    await operation.started;
+    assert(req("thread/archive").length === 1);
+    await p.keyboard.press("Enter");
+    operation.release();
+    const errors = p.getByRole("dialog", {
+      name: "Some sessions could not be updated",
+      exact: true,
+    });
+    await errors.waitFor();
+    assert((await errors.innerText()).includes(names[1]));
+    assert.deepEqual(
+      req("thread/archive").map((m) => m.threadId),
+      [a, b, c],
+    );
+    await expectSelection(p, [b]);
+    api.failArchive(null);
+    await click(
+      errors.getByRole("button", { name: "Retry failed", exact: true }),
+    );
+    await errors.waitFor({ state: "hidden" });
+    await row(p, b).waitFor({ state: "hidden" });
+    await expectSelection(p, []);
+    assert.deepEqual(
+      req("thread/archive").map((m) => m.threadId),
+      [a, b, c, b],
+    );
+    assert(!new URL(p.url()).searchParams.has("thread"));
+    await row(p, d).waitFor();
+  } finally {
+    await ctx.close();
+  }
+}
+if (require.main === module)
+  (async () => {
+    const engine = process.argv.includes("--webkit") ? webkit : chromium,
+      b = await engine.launch();
+    try {
+      await review(b, false);
+      await review(b, true);
+    } finally {
+      await b.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+module.exports = { review };
