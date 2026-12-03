@@ -122,8 +122,7 @@ const viewed = (p, path) =>
 const patch = (p, path) => group(p, path).locator("pre.diff-patch");
 const format = (p) =>
   p.getByRole("combobox", { name: "Diff layout", exact: true });
-const wrap = (p) =>
-  p.getByRole("checkbox", { name: "Wrap lines", exact: true });
+const wrap = (p) => p.getByRole("button", { name: "Wrap lines", exact: true });
 const filter = (p) =>
   p.getByRole("searchbox", { name: "Filter changed files", exact: true });
 async function visiblePatchHeight(node) {
@@ -209,7 +208,7 @@ async function review(browser, mobile) {
     };
     await openDiffControl(p, "options");
     assert.equal(await format(p).inputValue(), "auto");
-    assert(!(await wrap(p).isChecked()));
+    assert.equal(await wrap(p).getAttribute("aria-pressed"), String(mobile));
     const fileToggle = group(p, source).getByRole("button", {
       name: source,
       exact: true,
@@ -352,7 +351,10 @@ async function review(browser, mobile) {
     await layout(p, source, "split");
     assert(!(await viewed(p, source).isChecked()));
     await openDiffControl(p, "options");
-    await wrap(p).check();
+    const writesBeforeWrap = host.store.updates.length;
+    await wrap(p).click();
+    assert.equal(await wrap(p).getAttribute("aria-pressed"), String(!mobile));
+    assert.equal(host.store.updates.length, writesBeforeWrap);
     await openDiffControl(p, "options");
     await format(p).selectOption("unified");
     await layout(p, source, "unified");
@@ -369,6 +371,7 @@ async function review(browser, mobile) {
     await p.locator("#show-diff").click();
     await layout(p, source, "unified");
     await openDiffControl(p, "options");
+    assert.equal(await wrap(p).getAttribute("aria-pressed"), String(mobile));
     await format(p).selectOption("split");
     await p.locator("#diff-display-error").waitFor();
     assert.equal(await format(p).inputValue(), "unified");
@@ -384,13 +387,10 @@ async function review(browser, mobile) {
     assert.equal(await long.locator(".diff-inline-change").count(), 0);
     assert.equal(await long.textContent(), wide);
     await openDiffControl(p, "options");
-    assert(await wrap(p).isChecked());
-    const wrapped = await long
-      .locator(".diff-line-text")
-      .first()
-      .evaluate((n) => getComputedStyle(n).whiteSpace);
-    assert.match(wrapped, /wrap/);
-    await wrap(p).uncheck();
+    assert.equal(await wrap(p).getAttribute("aria-pressed"), String(mobile));
+    if (!mobile) await wrap(p).click();
+    assert(await long.evaluate((n) => n.scrollWidth <= n.clientWidth + 2));
+    await wrap(p).click();
     await openDiffControl(p, "options");
     await format(p).selectOption("split");
     await layout(p, "src/long-line.js", "split");
