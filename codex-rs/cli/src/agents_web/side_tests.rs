@@ -396,7 +396,7 @@ async fn archive_validates_saved_membership_and_confirms_external_or_repeated_ar
         }
         anyhow::Ok(moves)
     });
-    let mut peer = Rpc::new(&socket).await?;
+    let mut peer = DaemonRpc::new(&socket, "codex_agents_web_side").await?;
     for rejected in [other, in_progress, ThreadId::new(), parent] {
         assert!(
             archive_saved_side(&mut peer, temp.path(), parent, rejected)
