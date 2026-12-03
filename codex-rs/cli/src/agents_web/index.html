@@ -320,6 +320,20 @@
             Decision inbox
           </button>
           <div class="session-index">
+            <div id="catalog-search-summary" hidden>
+              <span id="catalog-match-count" role="status"></span>
+              <button
+                type="button"
+                id="search-all-sessions"
+                aria-haspopup="dialog"
+                aria-controls="navigator"
+              >
+                Search all sessions
+                <svg class="icon" aria-hidden="true">
+                  <use href="#search" />
+                </svg>
+              </button>
+            </div>
             <div id="session-selection-bar" hidden>
               <span id="session-selection-count" role="status">0 selected</span>
               <button type="button" id="select-all-sessions">Select all</button>

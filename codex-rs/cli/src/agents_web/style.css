@@ -863,6 +863,45 @@ h1 {
   background: transparent;
   font-size: 14px;
 }
+#catalog-search-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding-inline: 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+#catalog-match-count {
+  font-variant-numeric: tabular-nums;
+}
+#search-all-sessions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  min-height: 32px;
+  color: var(--link);
+  font-weight: 600;
+}
+#search-all-sessions .icon {
+  width: 14px;
+  height: 14px;
+}
+@media (pointer: coarse) {
+  #search-all-sessions {
+    min-height: 44px;
+  }
+}
+.session-row mark {
+  color: var(--accent);
+  background: var(--selected);
+  border-radius: 2px;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
 ::placeholder {
   color: var(--muted);
   opacity: 1;

@@ -1307,7 +1307,7 @@ export function installNavigator({
     }
   }
 
-  function show(next, filter = "") {
+  function show(next, filter = "", query = "") {
     if (
       (sessionWindow && next === "sessions") ||
       document.querySelector("dialog[open]") ||
@@ -1321,7 +1321,7 @@ export function installNavigator({
     scope = filter;
     sourceThreadId = client.state.selectedId;
     matches = [];
-    input.value = "";
+    input.value = query;
     const sessions = mode === "sessions";
     archive.hidden = !sessions || Boolean(scope);
     archive.setAttribute("aria-pressed", "false");
@@ -1353,6 +1353,8 @@ export function installNavigator({
     trigger.onclick = () => show("sessions", trigger.dataset.scope);
   }
   byId("switch-session").onclick = () => show("sessions");
+  byId("search-all-sessions").onclick = () =>
+    show("sessions", "", byId("query").value.trim());
   byId("find-prompt").onclick = () => show("messages");
   byId("open-turn-outline").onclick = () => show("outline");
   author.onchange = update;
@@ -1443,16 +1445,35 @@ export function installNavigator({
     }
   });
   byId("catalog").addEventListener("keydown", (event) => {
-    if (event.isComposing || !["ArrowUp", "ArrowDown"].includes(event.key))
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      !["ArrowUp", "ArrowDown", "Enter"].includes(event.key)
+    )
       return;
+    const fromQuery = event.target === byId("query");
+    const list = byId("session-list");
+    const sessions = ".session-entry:not([hidden]) .session-row";
+    if (event.key === "Enter") {
+      if (!fromQuery || !event.target.value.trim()) return;
+      event.preventDefault();
+      const first = list.querySelector(sessions);
+      if (first) first.click();
+      else if (!byId("search-all-sessions").disabled)
+        byId("search-all-sessions").click();
+      return;
+    }
     const rows = [
-      ...byId("session-list").querySelectorAll(
-        ".group-toggle, .session-entry:not([hidden]) .session-row",
+      ...list.querySelectorAll(
+        fromQuery ? sessions : `.group-toggle, ${sessions}`,
       ),
     ];
     const index = rows.indexOf(document.activeElement);
-    if (!rows.length || (index < 0 && document.activeElement !== byId("query")))
-      return;
+    if (!rows.length || (index < 0 && !fromQuery)) return;
     const target =
       index < 0
         ? event.key === "ArrowDown"
