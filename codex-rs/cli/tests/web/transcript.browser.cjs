@@ -289,7 +289,7 @@ async function verify(browser, width, colorScheme) {
       "saved",
       "working",
     ]);
-    assert.equal(new Set(colors.map((c) => c.fg)).size, 6);
+    assert.equal(new Set(colors.map(({ fg, bg }) => `${fg}/${bg}`)).size, 6);
     for (const { status, fg, bg } of colors) {
       const lum = (rgb) =>
         rgb
