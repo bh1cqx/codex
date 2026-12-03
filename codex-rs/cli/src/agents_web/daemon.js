@@ -773,6 +773,9 @@ export function createAgentClient({
   const fixedWindow = "This window is limited to its selected session.";
   const state = {
     connection: "disconnected",
+    get catalogAccount() {
+      return catalogAccount;
+    },
     preferences: null,
     preferencesError: null,
     hostResources: null,
@@ -3864,18 +3867,38 @@ export function createAgentClient({
       historyChanged = true;
       refresh().catch(report);
     },
-    async searchSessions(searchTerm) {
+    async searchSessions(searchTerm, cursor = null) {
       if (singleThreadId) throw new Error(fixedWindow);
-      const { data } = await request("thread/search", {
+      const peer = socket,
+        account = catalogAccount;
+      const { data, nextCursor } = await request("thread/search", {
         searchTerm,
+        ...(cursor !== null && { cursor }),
         currentAccountOnly: true,
         sourceKinds: ["cli", "vscode", "exec", "appServer", "subAgent"],
         sortKey: "recency_at",
         limit: THREAD_PAGE,
       });
-      return data
-        .filter(({ thread }) => visibleThread(thread))
-        .map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet }));
+      if (
+        peer !== socket ||
+        account !== catalogAccount ||
+        state.connection !== "connected"
+      )
+        throw new Error("The session catalog changed during search.");
+      if (
+        nextCursor != null &&
+        (typeof nextCursor !== "string" || !nextCursor.length)
+      )
+        throw new Error("Codex returned an invalid session search cursor.");
+      return {
+        data: data
+          .filter(({ thread }) => visibleThread(thread))
+          .map(({ thread, snippet }) => ({
+            ...thread,
+            searchSnippet: snippet,
+          })),
+        nextCursor: nextCursor ?? null,
+      };
     },
     async listTmuxSessions() {
       const { sessions } = await request("web/tmux/list", {});

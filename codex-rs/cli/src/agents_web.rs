@@ -1479,13 +1479,25 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/name/set" => &["threadId", "name"],
         "thread/searchOccurrences" => &["threadId", "searchTerm", "cursor", "limit"],
         "thread/items/read" => &["threadId", "turnId", "itemIds"],
-        "thread/search" => &[
-            "searchTerm",
-            "currentAccountOnly",
-            "sourceKinds",
-            "limit",
-            "sortKey",
-        ],
+        "thread/search"
+            if req.params.as_ref().is_some_and(|p| {
+                p["currentAccountOnly"] == true
+                    && p["searchTerm"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    && (p["cursor"].is_null()
+                        || p["cursor"].as_str().is_some_and(|s| !s.is_empty()))
+            }) =>
+        {
+            &[
+                "searchTerm",
+                "currentAccountOnly",
+                "sourceKinds",
+                "limit",
+                "sortKey",
+                "cursor",
+            ]
+        }
         "thread/archive" | "thread/unarchive" => &["threadId"],
         "thread/fork" => &["threadId", "excludeTurns"],
         "thread/queue/add" => &["threadId", "input", "clientUserMessageId"],

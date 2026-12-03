@@ -445,6 +445,30 @@ fn worktree_reads_use_the_daemon_selected_directory_even_in_a_read_only_session(
 }
 
 #[test]
+fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -> anyhow::Result<()>
+{
+    let mut tab = BrowserTab::default();
+    let request = |p: Value| json!({"id":5,"method":"thread/search","params":p}).to_string();
+    let p = json!({"searchTerm":"garden","currentAccountOnly":true,"sourceKinds":["cli"],"limit":25,"sortKey":"recency_at","cursor":"next+/=25"});
+    let Some(BrowserRequest::Forward(message)) =
+        client_message(&request(p.clone()), &mut tab, "/workspace").map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a forwarded search")
+    };
+    assert_eq!(serde_json::from_str::<Value>(&message)?["params"], p);
+    for (name, value) in [
+        ("currentAccountOnly", json!(false)),
+        ("cursor", json!({"offset":25})),
+        ("archived", json!(true)),
+    ] {
+        let mut invalid = p.clone();
+        invalid[name] = value;
+        assert!(client_message(&request(invalid), &mut tab, "/workspace").is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn browser_actions_preserve_the_threads_permissions() {
     let mut tab = BrowserTab::default();
     for (method, params) in [
