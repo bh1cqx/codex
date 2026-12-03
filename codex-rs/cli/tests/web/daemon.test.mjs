@@ -100,6 +100,42 @@ async function fixture(t, handler = () => {}, options = {}) {
   return { client, peer: peers[0], peers };
 }
 
+test("worktree reviews stay bound to the session that requested them", async (t) => {
+  const calls = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, {
+          cwd: "/project",
+          canAcceptDirectInput: false,
+        }),
+        initialTurnsPage: page(),
+      });
+    else if (q.method?.startsWith("web/worktree/")) calls.push(q);
+    else return;
+    return true;
+  });
+  await assert.rejects(client.listWorktrees(), /Reopen the session/);
+  await client.openThread("one");
+  const listing = client.listWorktrees();
+  assert.deepEqual(calls[0].params, { threadId: "one" });
+  const worktrees = [{ path: "/linked checkout", branch: null }];
+  peer.respond(calls[0], { worktrees });
+  assert.deepEqual(await listing, worktrees);
+  const pending = client.readWorktreeDiff(worktrees[0].path, "branch");
+  assert.deepEqual(calls[1].params, {
+    threadId: "one",
+    path: "/linked checkout",
+    mode: "branch",
+  });
+  await client.openThread("two");
+  peer.respond(calls[1], {
+    root: worktrees[0].path,
+    diff: "earlier selection",
+  });
+  await assert.rejects(pending, /Reopen the session/);
+});
+
 test("host charts share a bounded history and resume from the newest sample", async (t) => {
   const calls = [];
   const { client, peer } = await fixture(t, (_peer, req) => {
