@@ -332,6 +332,173 @@ function updateItem(method, params, item) {
   }
 }
 
+const QUOTA_REFRESH_MS = 60_000;
+const QUOTA_FRESH_MS = 15 * 60_000;
+
+function quotaWindow(window, previous, now) {
+  if (
+    !Number.isFinite(window?.usedPercent) ||
+    window.usedPercent < 0 ||
+    window.usedPercent > 100
+  )
+    return null;
+  const minutes =
+    window.windowDurationMins ?? previous?.windowDurationMins ?? null;
+  const reset = window.resetsAt ?? previous?.resetsAt ?? null;
+  if (
+    (minutes !== null && (!Number.isSafeInteger(minutes) || minutes <= 0)) ||
+    (reset !== null && !Number.isSafeInteger(reset))
+  )
+    return null;
+  return {
+    usedPercent: window.usedPercent,
+    windowDurationMins: minutes,
+    resetsAt: reset,
+    expires: Math.min(
+      now + QUOTA_FRESH_MS,
+      reset === null ? Infinity : reset * 1000,
+    ),
+  };
+}
+
+function accountQuotas(request, publish) {
+  let buckets = new Map(),
+    rolling,
+    pending,
+    lastRead = -Infinity,
+    timer,
+    expiry,
+    unsupported = false;
+
+  function record(target, value, id, now) {
+    if (
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      typeof id !== "string" ||
+      !id
+    )
+      return;
+    const previous = target.get(id);
+    const bucket = {
+      limitId: id,
+      limitName:
+        typeof value.limitName === "string"
+          ? value.limitName
+          : (previous?.limitName ?? null),
+    };
+    for (const key of ["primary", "secondary"]) {
+      bucket[key] =
+        value[key] == null
+          ? (previous?.[key] ?? null)
+          : quotaWindow(value[key], previous?.[key], now);
+    }
+    target.set(id, bucket);
+  }
+
+  function show() {
+    clearTimeout(expiry);
+    const now = Date.now();
+    const snapshots = [];
+    let earliest = Infinity;
+    for (const [id, bucket] of buckets) {
+      const snapshot = {
+        limitId: id,
+        limitName: bucket.limitName,
+        primary: null,
+        secondary: null,
+      };
+      for (const key of ["primary", "secondary"]) {
+        const window = bucket[key];
+        if (window?.expires > now) {
+          const { expires, ...value } = window;
+          earliest = Math.min(earliest, expires);
+          snapshot[key] = value;
+        } else bucket[key] = null;
+      }
+      if (snapshot.primary || snapshot.secondary) snapshots.push(snapshot);
+      else buckets.delete(id);
+    }
+    snapshots.sort(
+      (a, b) =>
+        (b.limitId === "codex") - (a.limitId === "codex") ||
+        a.limitId.localeCompare(b.limitId),
+    );
+    if (earliest !== Infinity) expiry = setTimeout(show, earliest - now);
+    publish(snapshots);
+  }
+
+  function clear() {
+    clearTimeout(timer);
+    clearTimeout(expiry);
+    pending = rolling = null;
+    unsupported = false;
+    lastRead = -Infinity;
+    buckets.clear();
+    publish([]);
+  }
+
+  function refresh(connected) {
+    if (!connected || unsupported || globalThis.document?.hidden) return;
+    if (pending || Date.now() - lastRead < QUOTA_REFRESH_MS) return pending;
+    clearTimeout(timer);
+    lastRead = Date.now();
+    const updates = (rolling = new Map());
+    // Older daemon versions accept only the parameterless read.
+    const job = request("account/rateLimits/read")
+      .then((result) => {
+        if (rolling !== updates) return;
+        const fresh = new Map(),
+          now = Date.now();
+        const single = result?.rateLimits;
+        if (single) record(fresh, single, single.limitId ?? "codex", now);
+        for (const [key, bucket] of Object.entries(
+          result?.rateLimitsByLimitId ?? {},
+        )) {
+          if (bucket && (bucket.limitId == null || bucket.limitId === key)) {
+            fresh.delete(key);
+            record(fresh, bucket, key, now);
+          }
+        }
+        // A rolling update received after this read started owns the fields it supplied.
+        for (const [id, bump] of updates) {
+          const older = fresh.get(id);
+          fresh.set(id, {
+            ...older,
+            ...bump,
+            limitName: bump.limitName ?? older?.limitName ?? null,
+            primary: bump.primary ?? older?.primary ?? null,
+            secondary: bump.secondary ?? older?.secondary ?? null,
+          });
+        }
+        buckets = fresh;
+        show();
+      })
+      .catch((error) => {
+        if (rolling === updates && [-32600, -32601].includes(error.code))
+          unsupported = true;
+      })
+      .finally(() => {
+        if (rolling !== updates) return;
+        pending = rolling = null;
+        if (!unsupported)
+          timer = setTimeout(() => refresh(true), QUOTA_REFRESH_MS);
+      });
+    pending = job;
+    return job;
+  }
+
+  function update(value) {
+    const id = value?.limitId ?? "codex";
+    if (typeof id !== "string" || !id || !value) return;
+    const now = Date.now();
+    if (rolling) record(rolling, value, id, now);
+    record(buckets, value, id, now);
+    show();
+  }
+  return { refresh, update, clear };
+}
+
 export function createAgentClient({
   connect,
   onChange,
@@ -369,6 +536,8 @@ export function createAgentClient({
     thread: null,
     turns: [],
     tokenUsage: null,
+    rateLimits: null,
+    accountRateLimits: [],
     loadingThread: Boolean(singleThreadId),
     hasOlderTurns: false,
     activeTurnId: null,
@@ -618,6 +787,13 @@ export function createAgentClient({
   let details = new Map();
   let previewQueue = [];
   const previewJobs = new Map();
+
+  const quotas = accountQuotas(request, (snapshots) => {
+    state.accountRateLimits = snapshots;
+    state.rateLimits = snapshots.find((snapshot) => snapshot.limitId === "codex") ?? null;
+    changed();
+  });
+  const refreshAccountRateLimits = () => quotas.refresh(state.connection === "connected");
 
   function request(method, params, applyResult) {
     return new Promise((resolve, reject) => {
@@ -1733,6 +1909,15 @@ export function createAgentClient({
   }
 
   function notify(method, p) {
+    if (method === "account/rateLimits/updated") {
+      quotas.update(p.rateLimits);
+      return;
+    }
+    if (method === "account/updated") {
+      quotas.clear();
+      refreshAccountRateLimits();
+      return;
+    }
     const id = p.threadId;
     if (method === "web/sideConversation/queuedResult") {
       if (temporaryDrafts.get(p.id)?.sideId === id)
@@ -2040,6 +2225,7 @@ export function createAgentClient({
       if (message.error)
         waiter.reject(
           Object.assign(new Error(message.error.message), {
+            code: message.error.code,
             data: message.error.data,
           }),
         );
@@ -2057,6 +2243,7 @@ export function createAgentClient({
   function disconnected(peer) {
     if (peer !== socket) return;
     socket = null;
+    quotas.clear();
     skillCatalogs.clear();
     modelCatalog = null;
     permissionCatalog = null;
@@ -2143,6 +2330,7 @@ export function createAgentClient({
           const side = state.selectedId !== main ? state.selectedId : null;
           openThread(main, side).catch(reportIfConnected);
         }
+        refreshAccountRateLimits();
         // Queue the selected resume first. The catalog can still load if it takes a while.
         if (!singleThreadId) queueMicrotask(catalog);
       } catch (error) {
@@ -2280,6 +2468,7 @@ export function createAgentClient({
     state,
     refresh,
     acknowledgeRead,
+    refreshAccountRateLimits,
     loadPreferences,
     updatePreferences(patch) {
       return request("web/preferences/update", patch, applyPreferences);
