@@ -37,6 +37,7 @@ enum ColorScheme {
 enum Palette {
     #[default]
     Github,
+    Aurora,
     GithubDimmed,
     GithubContrast,
     Catppuccin,
@@ -656,6 +657,7 @@ mod tests {
 
         for palette in [
             "github",
+            "aurora",
             "github-dimmed",
             "github-contrast",
             "catppuccin",
