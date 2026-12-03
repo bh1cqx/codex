@@ -694,7 +694,29 @@
     <dialog id="diff-panel" aria-labelledby="diff-title">
       <header class="diff-panel-header">
         <h2 id="diff-title">Session diff</h2>
-        <span id="diff-count"></span>
+        <span id="diff-desktop-count" class="diff-file-count"></span>
+        <button
+          id="diff-files-toggle"
+          type="button"
+          aria-label="Changed files"
+          aria-expanded="false"
+          aria-controls="diff-file-picker"
+          class="secondary"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#folder" /></svg>
+          <span id="diff-count"></span>
+        </button>
+        <button
+          id="diff-options-toggle"
+          type="button"
+          aria-label="Diff options"
+          title="Diff options"
+          aria-expanded="false"
+          aria-controls="diff-options"
+          class="secondary"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#sliders" /></svg>
+        </button>
         <button
           id="diff-popout"
           class="secondary"
@@ -710,19 +732,27 @@
         </button>
       </header>
       <div class="diff-toolbar" role="group" aria-label="Diff display">
-        <label class="diff-layout-label" for="diff-layout"
-          ><span>Diff layout</span>
-          <select id="diff-layout" disabled>
-            <option value="auto">Auto layout</option>
-            <option value="unified">Unified</option>
-            <option value="split">Side by side</option>
-          </select>
-        </label>
-        <label class="diff-wrap-label"
-          ><input id="diff-wrap" type="checkbox" disabled />Wrap lines</label
-        >
+        <div id="diff-options" role="group" aria-label="Diff options">
+          <label class="diff-layout-label" for="diff-layout"
+            ><span>Diff layout</span>
+            <select id="diff-layout" disabled>
+              <option value="auto">Auto layout</option>
+              <option value="unified">Unified</option>
+              <option value="split">Side by side</option>
+            </select>
+          </label>
+          <label class="diff-wrap-label"
+            ><input id="diff-wrap" type="checkbox" disabled />Wrap lines</label
+          >
+        </div>
         <span id="diff-total-stats" class="diff-stats" hidden></span>
         <span id="diff-review-progress" hidden></span>
+        <span
+          id="diff-progress"
+          role="status"
+          title="Loading recorded changes"
+          hidden
+        ></span>
         <div class="diff-hunk-nav" role="group" aria-label="Change navigation">
           <button
             id="diff-prev-hunk"
@@ -779,13 +809,16 @@
       <div id="diff-close-help" role="status" hidden>
         Use your browser’s close button to close this tab.
       </div>
-      <div id="diff-progress" role="status" hidden></div>
       <div id="diff-problem" hidden>
         <span id="diff-error" role="alert"></span>
         <button type="button" class="secondary" id="diff-retry">Retry</button>
       </div>
       <div class="diff-workspace">
-        <nav aria-label="Changed files" class="diff-navigation">
+        <nav
+          id="diff-file-picker"
+          aria-label="Changed files"
+          class="diff-navigation"
+        >
           <input
             id="diff-filter"
             type="search"

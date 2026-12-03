@@ -18,6 +18,7 @@ import {
   questionProjection,
 } from "./questions.js";
 import {
+  installDiffNavigation,
   installHeaderActions,
   installNavigator,
   installRowMenu,
@@ -760,6 +761,8 @@ const diffPanel = installDiffPanel({
   },
 });
 $("show-diff").onclick = () => openDiff();
+installDiffNavigation();
+$("diff-panel").addEventListener("close", schedule);
 
 function syncDiffRoute() {
   const params = new URL(location.href).searchParams;
@@ -4889,9 +4892,12 @@ function render() {
     : state.loadingThread
       ? "Opening conversation…"
       : "No messages yet.";
-  renderChildAgents(changedThread);
-  renderHistory(changedThread);
-  checkViewedResult();
+  if (!$("diff-panel").open) {
+    const reset = changedThread || disclosureThread !== id;
+    renderChildAgents(reset);
+    renderHistory(reset);
+    checkViewedResult();
+  }
   renderQueue();
   composerState();
   if (
