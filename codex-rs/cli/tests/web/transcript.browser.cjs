@@ -630,6 +630,14 @@ async function verifyRuntime(browser, width) {
     const name = page.locator("#session-model");
     const effort = page.locator("#session-effort");
     const contextText = page.locator("#session-context");
+    const showDetails = async () => {
+      if (width < 600) {
+        const details = page.getByRole("button", { name: "Session details" });
+        await details.waitFor();
+        if ((await details.getAttribute("aria-expanded")) === "false")
+          await details.tap();
+      }
+    };
     const waitContext = (text) =>
       contextText.filter({ hasText: text }).waitFor();
     const select = (id) =>
@@ -651,10 +659,12 @@ async function verifyRuntime(browser, width) {
       });
     await page.goto("http://127.0.0.1:3001/#token=example");
     await select("thread-3");
+    await showDetails();
     await waitContext("50% left");
     assert.equal(await name.innerText(), "example-medium-context");
     assert.match(await effort.innerText(), /high/i);
     await page.reload();
+    await showDetails();
     await waitContext("50% left");
     assert.match(await header.ariaSnapshot(), /example-medium-context/i);
     if (width < 600) await header.tap();
@@ -725,6 +735,7 @@ async function verifyRuntime(browser, width) {
       window.holdContextFor = "thread-1";
     });
     await select("thread-1");
+    await showDetails();
     await waitContext(/unavailable/i);
     await update(24000, 24000, "thread-3");
     await effort.filter({ hasText: /low/i }).waitFor();
