@@ -79,6 +79,8 @@ Use `/side` or its alias `/btw` to ask a question with the main conversation as 
 
 Select **Side chats** in the conversation header to start a chat or reopen one. Bare `/side` reopens an existing side when available. **Ctrl+/** switches between a side and its parent. When the daemon supports saved side chats for the parent, you can reopen them after a reload or from a TUI using the same daemon. For parents that support only temporary chats, an inline question reuses the current temporary chat, which lasts for this browser connection.
 
+To archive a saved side conversation, right-click its name in **Side chats** or use its **⋯** button, then choose **Archive** and confirm the chat’s name. **Shift+F10** opens the same menu from the keyboard. The chat leaves the list, and browser tabs viewing it return to the parent. Temporary side chats last for the connection and have no archive entry.
+
 If a temporary side is busy, a queued follow-up runs there after its active turn finishes, even if you switch to the main thread. If the connection closes before delivery is confirmed, **Unconfirmed side drafts** lets you review the message and put it in a side composer to send yourself.
 
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout.
