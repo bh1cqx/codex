@@ -446,6 +446,8 @@ h2:focus {
 }
 .brand {
   display: flex;
+  min-width: 0;
+  max-width: 40%;
   gap: 10px;
   align-items: center;
   font-weight: 680;
@@ -453,6 +455,7 @@ h2:focus {
   letter-spacing: -0.8px;
 }
 .brand-mark {
+  flex: none;
   width: 27px;
   height: 27px;
   display: grid;
@@ -460,6 +463,24 @@ h2:focus {
   color: var(--on-mark);
   background: var(--mark);
   border-radius: 9px;
+}
+#brand-title,
+.installation-caption {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.installation-caption {
+  display: block;
+  color: var(--muted);
+  font: 600 11px/1.25 var(--mono);
+}
+.title-stack {
+  min-width: 0;
+}
+.conversation-heading #session-installation-name {
+  display: none;
 }
 .brand-mark .icon {
   width: 24px;
@@ -2663,6 +2684,7 @@ pre {
     display: none;
   }
 }
+:root[data-session-window]:not([data-installation-name]) .appbar .brand,
 :root[data-session-window]
   :is(
     #catalog,
@@ -2671,7 +2693,6 @@ pre {
     #back,
     #parent-session,
     #pop-out-session,
-    .appbar .brand,
     .appbar .product
   ),
 :root:not([data-session-window], [data-diff-window]) #session-window-empty,
@@ -3283,8 +3304,10 @@ dialog h2 {
     padding: 0 6px;
     gap: 4px;
   }
-  #diff-title {
+  .diff-panel-header .title-stack {
     flex: 1;
+  }
+  #diff-title {
     font-size: 17px;
   }
   #diff-desktop-count {
@@ -3493,6 +3516,23 @@ dialog h2 {
   background: var(--surface);
   color: var(--ink);
   font: inherit;
+}
+.installation-setting {
+  font-weight: 600;
+}
+#installation-name {
+  width: 100%;
+  min-height: 38px;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 16px;
+}
+#installation-name-hint {
+  margin-bottom: 8px;
 }
 #header-preferences summary {
   width: fit-content;
@@ -3864,6 +3904,9 @@ dialog h2 {
     flex: 1;
     min-width: 0;
     gap: 2px;
+  }
+  .appbar .installation-caption {
+    color: var(--bar-muted);
   }
   .appbar #conversation-title {
     display: block;
