@@ -2763,10 +2763,10 @@ dialog h2 {
 .diff-patch .diff-inline-change {
   color: inherit;
   font-weight: 650;
-  background: color-mix(in srgb, var(--success) 24%, var(--success-bg));
+  background: color-mix(in srgb, var(--success) 14%, var(--success-bg));
 }
 .diff-patch .removed .diff-inline-change {
-  background: color-mix(in srgb, var(--error) 24%, var(--error-bg));
+  background: color-mix(in srgb, var(--error) 14%, var(--error-bg));
 }
 .diff-patch :is(.hunk, .meta, .note) .diff-line-text {
   grid-column: 1 / -1;
