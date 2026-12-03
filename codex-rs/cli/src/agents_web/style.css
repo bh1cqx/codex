@@ -2286,6 +2286,9 @@ pre {
 .composer-tools {
   gap: 8px;
 }
+.composer-tools .queue-icon {
+  display: none;
+}
 #turn-status {
   display: flex;
   align-items: baseline;
@@ -3738,6 +3741,63 @@ dialog h2 {
 }
 
 @media (max-width: 760px) {
+  .composer-area {
+    padding: 2px max(6px, env(safe-area-inset-right))
+      max(4px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+  }
+  .composer-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    column-gap: 6px;
+  }
+  .composer-meta #queued {
+    margin-inline-start: auto;
+    padding-block: 0;
+  }
+  .composer-meta #queued[open] {
+    flex-basis: 100%;
+    margin-inline-start: 0;
+  }
+  .composer {
+    gap: 2px;
+    padding: 2px 4px;
+  }
+  .composer textarea {
+    min-height: 30px;
+    padding: 3px 6px;
+  }
+  .composer-tools {
+    flex-wrap: wrap;
+    gap: 2px;
+  }
+  #composer-status {
+    flex: 1 0 100%;
+    order: -1;
+    margin: 0;
+    padding-inline: 6px;
+  }
+  #composer-status:empty,
+  .composer-tools :is(#stop, #queue-message, #send) > span {
+    display: none;
+  }
+  #skill-trigger {
+    margin-inline-end: auto;
+  }
+  .composer-tools :is(.composer-trigger, #stop, #queue-message, #send) {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+  .composer-tools .icon {
+    width: 20px;
+    height: 20px;
+  }
+  .composer-tools .queue-icon {
+    display: block;
+  }
   .appbar:has(> .conversation-title-row) {
     min-height: 44px;
     gap: 4px;
