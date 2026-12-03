@@ -100,6 +100,56 @@ async function fixture(t, handler = () => {}, options = {}) {
   return { client, peer: peers[0], peers };
 }
 
+test("host charts share a bounded history and resume from the newest sample", async (t) => {
+  const calls = [];
+  const { client, peer } = await fixture(t, (_peer, req) => {
+    if (req.method !== "web/resources/read") return;
+    calls.push(req);
+    return true;
+  });
+  const result = (samples, incremental = false) => ({
+    intervalMs: 3000,
+    mounts: ["/", "/work"],
+    selectedMounts: ["/"],
+    incremental,
+    samples: samples.map((atMs) => ({ atMs })),
+  });
+  assert.deepEqual(calls[0].params, {});
+  const first = client.refreshHostResources();
+  assert.equal(first, client.refreshHostResources());
+  peer.respond(
+    calls[0],
+    result(Array.from({ length: 60 }, (_, i) => (i + 1) * 3000)),
+  );
+  await first;
+  const delta = client.refreshHostResources();
+  assert.deepEqual(calls[1].params, { afterMs: 180000 });
+  peer.respond(calls[1], result([183000], true));
+  await delta;
+  const samples = client.state.hostResources.samples;
+  assert.equal(samples.length, 60);
+  assert.deepEqual([samples[0].atMs, samples.at(-1).atMs], [6000, 183000]);
+  const reset = client.refreshHostResources();
+  peer.respond(calls[2], result([1000]));
+  await reset;
+  assert.deepEqual(client.state.hostResources.samples, [{ atMs: 1000 }]);
+  const bad = client.refreshHostResources();
+  peer.respond(calls[3], result([500], true));
+  await bad;
+  assert.equal(client.state.hostResources, null);
+  assert.equal(client.state.connection, "connected");
+  const unknown = client.refreshHostResources();
+  assert.deepEqual(calls[4].params, {});
+  peer.receive({
+    id: calls[4].id,
+    error: { code: -32601, message: "Unsupported browser request" },
+  });
+  await unknown;
+  await client.refreshHostResources();
+  assert.equal(calls.length, 5);
+  assert.equal(client.state.error, null);
+});
+
 const quotaMethod = "account/rateLimits/read";
 const limits = (primary, secondary, limitId = "codex") => ({
   limitId,
@@ -808,6 +858,7 @@ function legacyViewer(wrap) {
 
 const visibleHeaders = {
   installationName: "",
+  resourceMounts: ["/"],
   desktopHeader: DEFAULT_HEADER,
   mobileHeader: DEFAULT_HEADER,
 };
@@ -881,6 +932,7 @@ test("normalizes each device's sparse header settings and rejects invalid notifi
       "activity",
       "usage5h",
       "usageWeekly",
+      "resources",
       "connection",
       "status",
       "directory",
