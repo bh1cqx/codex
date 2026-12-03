@@ -284,6 +284,17 @@
               >
             </div>
           </div>
+          <button
+            type="button"
+            id="open-decision-inbox"
+            class="secondary"
+            aria-haspopup="dialog"
+            aria-controls="decision-inbox"
+            hidden
+          >
+            <svg class="icon" aria-hidden="true"><use href="#activity" /></svg>
+            Decision inbox
+          </button>
           <div class="session-index">
             <div id="session-selection-bar" hidden>
               <span id="session-selection-count" role="status">0 selected</span>
@@ -839,6 +850,35 @@
       </button>
     </div>
     <div id="row-feedback" role="status" hidden></div>
+    <dialog id="decision-inbox" aria-labelledby="inbox-title">
+      <header class="inbox-header">
+        <button type="button" id="inbox-back" class="secondary" hidden>
+          Inbox
+        </button>
+        <h2 id="inbox-title">Decision inbox</h2>
+        <span id="inbox-count"></span>
+        <button type="button" id="inbox-close" class="secondary">Close</button>
+      </header>
+      <div class="inbox-panels">
+        <section
+          id="inbox-list"
+          aria-label="Sessions needing attention"
+        ></section>
+        <section id="inbox-detail" aria-labelledby="inbox-owner">
+          <h3 id="inbox-owner" tabindex="-1">Select a session</h3>
+          <p id="inbox-location" dir="auto"></p>
+          <p id="inbox-status" role="status"></p>
+          <div id="inbox-decisions"></div>
+          <div id="inbox-controls">
+            <button type="button" class="secondary" id="inbox-earlier" hidden>
+              Check earlier turns</button
+            ><button type="button" class="secondary" id="inbox-next" hidden>
+              Next decision
+            </button>
+          </div>
+        </section>
+      </div>
+    </dialog>
     <dialog id="navigator" aria-labelledby="navigator-title">
       <div class="navigator-header">
         <h2 id="navigator-title">Switch sessions</h2>
