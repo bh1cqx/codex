@@ -159,6 +159,7 @@ async function verify(browser, mobile) {
     );
     const form = p.locator("#requests form");
     await form.getByLabel("Left", { exact: true }).check();
+    await form.getByRole("button", { name: "Next", exact: true }).click();
     await form
       .locator('input[type="password"]')
       .fill("never-show-this-fixture");
@@ -213,13 +214,12 @@ async function verify(browser, mobile) {
       await messages.getByText("Resolved", { exact: true }).count(),
       0,
     );
-    assert.deepEqual(
-      await messages
-        .getByRole("list", { name: "Suggested answers" })
-        .getByRole("listitem")
-        .allTextContents(),
-      ["Here", "Elsewhere"],
-    );
+    const reasked = messages.getByRole("form", {
+      name: "Feedback",
+      exact: true,
+    });
+    for (const label of ["Here", "Elsewhere", "Other"])
+      await reasked.getByRole("radio", { name: label, exact: true }).waitFor();
   } finally {
     await context.close();
   }
@@ -272,7 +272,7 @@ async function checkLayout(browser, width) {
             name: "Review incomplete samples",
             cwd: "/workspace/reader",
             status: { type: "idle" },
-            canAcceptDirectInput: true,
+            canAcceptDirectInput: false,
           },
           initialTurnsPage: page([
             { id: "review", status: "completed", items: layoutItems },
