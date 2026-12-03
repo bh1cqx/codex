@@ -1606,6 +1606,57 @@ test("forwards once-only approvals and clears a question answered from another c
   await assert.rejects(client.answer(22, {}));
 });
 
+test("only the current request in a writable attached session can be answered", async (t) => {
+  let finishAttach;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return;
+    const threadId = q.params.threadId;
+    const finish = () =>
+      p.respond(q, {
+        thread: row(threadId, 1, {
+          canAcceptDirectInput: threadId !== "readonly",
+        }),
+        initialTurnsPage: page(),
+      });
+    if (threadId === "pending") finishAttach = finish;
+    else finish();
+    return true;
+  });
+  const request = (
+    threadId,
+    method = "item/commandExecution/requestApproval",
+  ) => peer.receive({ id: 71, method, params: { threadId, command: "pwd" } });
+  const reply = { decision: "decline" };
+  const replies = () =>
+    peer.messages.filter((message) => message.id === 71 && message.result);
+  const opening = client.openThread("pending");
+  await until(() => finishAttach);
+  request("pending");
+  await assert.rejects(client.answer(71, reply, client.state.requests[0]));
+  finishAttach();
+  await opening;
+  const previous = client.state.requests[0];
+  request("pending", "item/fileChange/requestApproval");
+  await assert.rejects(client.answer(71, reply, previous), /already closed/);
+  const replaced = client.state.requests[0];
+  await client.openThread("other");
+  request("other");
+  await assert.rejects(client.answer(71, reply, replaced), /already closed/);
+  await client.openThread("readonly");
+  request("readonly");
+  await assert.rejects(
+    client.answer(71, reply, client.state.requests[0]),
+    /read-only/,
+  );
+  assert.deepEqual(replies(), []);
+  await client.openThread("other");
+  request("other");
+  const current = client.state.requests[0];
+  await client.answer(71, reply, current);
+  await assert.rejects(client.answer(71, reply, current), /already closed/);
+  assert.deepEqual(replies(), [{ id: 71, result: reply }]);
+});
+
 test("observed questions distinguish local submission, unqualified resolution and a confirmed result", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method !== "thread/resume") return;
