@@ -36,6 +36,7 @@ function headerPreferences(overrides = {}) {
   return { ...DEFAULT_HEADER, ...overrides };
 }
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
+const PIN_SOURCES = ["cli", "vscode", ...SOURCES[1]];
 const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
@@ -577,6 +578,7 @@ export function createAgentClient({
   let visible = THREAD_PAGE;
   let listing;
   let pinOrder = [];
+  let pinRevision = 0;
   const storedPages = new Map();
   let historyChanged = false;
   let selection = 0;
@@ -1060,6 +1062,7 @@ export function createAgentClient({
   ) {
     const rows = [];
     let cursor = null;
+    const seenCursors = new Set();
     const cached = storedPages.get(sourceKinds);
     const peer = socket;
     do {
@@ -1068,7 +1071,11 @@ export function createAgentClient({
         cursor,
         limit: Math.min(100, limit - rows.length),
         ...(pinned
-          ? { sectionId: pinnedSectionId, sortKey: "section_position" }
+          ? {
+              sectionId: pinnedSectionId,
+              sortKey: "section_position",
+              sortDirection: "asc",
+            }
           : { sortKey: "recency_at", sortDirection: "desc" }),
         modelProviders: [],
         currentAccountOnly: true,
@@ -1105,8 +1112,9 @@ export function createAgentClient({
           head: rows.map((row) => row.id),
           boundary: page.nextCursor,
         });
-      if (page.nextCursor && page.nextCursor === cursor)
+      if (page.nextCursor && seenCursors.has(page.nextCursor))
         throw new Error("Codex returned a repeated session cursor.");
+      seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     } while (cursor && rows.length < limit);
     if (!pinned) {
@@ -1122,6 +1130,61 @@ export function createAgentClient({
       more: Boolean(cursor),
       fresh: new Set(rows.map((row) => row.id)),
     };
+  }
+
+  async function listPins() {
+    if (!pinnedSectionId) return [];
+    const [combined, interactive] = await Promise.all([
+      listSource(PIN_SOURCES, Infinity, true),
+      listSource(SOURCES[0], Infinity, true),
+    ]);
+    const ids = new Set(combined.rows.map((row) => row.id));
+    const missing = interactive.rows.filter((row) => !ids.has(row.id));
+    if (!missing.length) return combined.rows;
+    const interactiveIds = new Set(interactive.rows.map((row) => row.id));
+    if (combined.rows.every((row) => interactiveIds.has(row.id)))
+      return interactive.rows;
+
+    // Custom interactive sources have no explicit sourceKinds variant. Their native reverse
+    // cursor finds the preceding combined-source pin without interpreting the opaque rank.
+    const after = new Map();
+    for (const row of missing) {
+      const params = {
+        sectionId: pinnedSectionId,
+        sortKey: "section_position",
+        modelProviders: [],
+        currentAccountOnly: true,
+        useStateDbOnly: true,
+        limit: 1,
+      };
+      const page = await request("thread/list", {
+        ...params,
+        sourceKinds: [],
+        includedThreadIds: [row.id],
+        sortDirection: "asc",
+      });
+      if (page.data?.[0]?.id !== row.id || !page.backwardsCursor)
+        throw new Error(
+          "Pinned sessions changed. Refresh their order and try again.",
+        );
+      const previous = await request("thread/list", {
+        ...params,
+        sourceKinds: PIN_SOURCES,
+        sortDirection: "desc",
+        cursor: page.backwardsCursor,
+      });
+      const id = previous.data[0]?.id ?? null;
+      if (id && !ids.has(id))
+        throw new Error(
+          "Pinned sessions changed. Refresh their order and try again.",
+        );
+      if (!after.has(id)) after.set(id, []);
+      after.get(id).push(row);
+    }
+    return [
+      ...(after.get(null) ?? []),
+      ...combined.rows.flatMap((row) => [row, ...(after.get(row.id) ?? [])]),
+    ];
   }
 
   async function loadedIds() {
@@ -1151,6 +1214,7 @@ export function createAgentClient({
       created: new Map(),
       archived: new Set(),
       previous: new Map(state.threads.map((row) => [row.id, row])),
+      pinRevision,
     };
     const peer = socket;
     listing = batch;
@@ -1161,14 +1225,10 @@ export function createAgentClient({
         ),
       ),
       loadedIds(),
-      pinnedSectionId
-        ? Promise.all(
-            SOURCES.map((sources) => listSource(sources, Infinity, true)),
-          )
-        : [],
+      listPins(),
       request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
     ])
-      .then(async ([pages, loaded, pinnedPages, schedules]) => {
+      .then(async ([pages, loaded, pinnedRows, schedules]) => {
         if (socket !== peer) return;
         state.wakes = schedules.wakes ?? {};
         const stored = new Map(
@@ -1180,7 +1240,6 @@ export function createAgentClient({
             .slice(0, visible)
             .map((row) => [row.id, row]),
         );
-        const pinnedRows = pinnedPages.flatMap((page) => page.rows);
         const pinnedIds = new Set(pinnedRows.map((row) => row.id));
         for (const row of pinnedRows) candidates.set(row.id, row);
         const fresh = new Set([
@@ -1216,7 +1275,7 @@ export function createAgentClient({
           if (patch.isPinned === false) pinnedIds.delete(id);
           if (patch.isPinned === true) pinnedIds.add(id);
         }
-        pinOrder = [...pinnedIds];
+        if (batch.pinRevision === pinRevision) pinOrder = [...pinnedIds];
         for (const row of candidates.values()) {
           if (visibleThread(row) && !batch.archived.has(row.id)) {
             const cached = details.get(row.id);
@@ -1257,7 +1316,11 @@ export function createAgentClient({
         loadPreviews();
       })
       .finally(() => {
-        if (listing === batch) listing = null;
+        if (listing === batch) {
+          listing = null;
+          if (batch.pinRevision !== pinRevision && socket === peer)
+            return refresh(true);
+        }
       });
     return batch.promise;
   }
@@ -1845,6 +1908,45 @@ export function createAgentClient({
     notify("thread/section/changed", { threadId, sectionId });
   }
 
+  async function movePinned(threadId, targetId, placement) {
+    if (
+      singleThreadId ||
+      !pinnedSectionId ||
+      state.connection !== "connected" ||
+      !threadId ||
+      !targetId ||
+      !["before", "after"].includes(placement)
+    )
+      throw new Error("Select two pinned sessions to reorder.");
+    if (threadId === targetId) return false;
+    const peer = socket,
+      revision = pinRevision;
+    const pins = (await listPins()).map((row) => row.id);
+    if (
+      socket !== peer ||
+      revision !== pinRevision ||
+      !pins.includes(threadId) ||
+      !pins.includes(targetId)
+    )
+      throw new Error(
+        "Pinned sessions changed. Refresh their order and try again.",
+      );
+    const others = pins.filter((id) => id !== threadId);
+    const index = others.indexOf(targetId) + Number(placement === "after");
+    if (pins.indexOf(threadId) === index) return false;
+    const beforeThreadId = others[index];
+    await request("thread/section/move", {
+      threadId,
+      sectionId: pinnedSectionId,
+      ...(beforeThreadId && { beforeThreadId }),
+    });
+    if (socket !== peer)
+      throw new Error("Reconnect to confirm the pinned order.");
+    pinRevision++;
+    await refresh(true);
+    return true;
+  }
+
   async function archiveSession(id = state.selectedId) {
     if (singleThreadId) throw new Error(fixedWindow);
     if (!id) throw new Error("Select a session first.");
@@ -2101,15 +2203,11 @@ export function createAgentClient({
       if (state.mainThread?.id === id)
         state.mainThread = { ...state.mainThread, ...fields };
       if (method === "thread/section/changed") {
+        pinRevision++;
         if (!fields.isPinned) pinOrder = pinOrder.filter((pin) => pin !== id);
         else if (!pinOrder.includes(id)) pinOrder.push(id);
         state.threads = orderRows([...state.threads]);
-        if (
-          !singleThreadId &&
-          fields.isPinned &&
-          !state.threads.some((row) => row.id === id)
-        )
-          refresh().catch(report);
+        if (!singleThreadId) refresh(true).catch(report);
       }
       if (state.thread?.id === id)
         state.thread = { ...state.thread, ...fields };
@@ -2547,6 +2645,7 @@ export function createAgentClient({
     },
     renameSession,
     setPinned,
+    movePinned,
     archiveSession,
     start() {
       if (!running) {
