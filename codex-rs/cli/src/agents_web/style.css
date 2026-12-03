@@ -1205,6 +1205,10 @@ kbd {
   font-size: 13px;
   line-height: 1.4;
 }
+.snippet .row-operation {
+  color: var(--ink);
+  font-weight: 540;
+}
 .snippet-line b {
   color: var(--ink);
   font-size: 12px;

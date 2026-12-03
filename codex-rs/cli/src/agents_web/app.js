@@ -1,10 +1,14 @@
 import {
   activityOrder,
+  catalogOperationLabel,
+  commandSummary,
+  executableTools,
+  isExecutingTool,
+  toolOutcome,
   createAgentClient,
   DEFAULT_HEADER,
   MIN_VIEWER_FONT_SIZE,
   MAX_VIEWER_FONT_SIZE,
-  itemLifecycle,
   MAX_WEB_FRAME_BYTES,
   reasoningPreview,
 } from "./daemon.js";
@@ -1593,7 +1597,32 @@ function reconcile(container, entries) {
     if (!remaining.has(key)) record.node.remove();
   renderedLists.set(container, remaining);
 }
-function sessionRow(thread, elapsed, displayStatus) {
+function catalogOperation(thread, status, selectedTool) {
+  if (status !== "working" || state.connection !== "connected") return null;
+  let turn = thread.latestTurn,
+    text =
+      thread.currentOperation?.turnId === turn?.id &&
+      thread.currentOperation?.label;
+  if (state.thread?.id === thread.id) {
+    turn = state.turns.findLast((t) => t.id === state.activeTurnId);
+    text = selectedTool && catalogOperationLabel(selectedTool);
+  }
+  if (!text || turn?.status !== "inProgress") return null;
+  const start = turn.startedAt,
+    valid = Number.isFinite(start) && start > 0 && start * 1000 <= Date.now();
+  if (!valid) return text;
+  const minutes = Math.floor((Date.now() / 1000 - start) / 60);
+  const age =
+    minutes < 1
+      ? "just now"
+      : minutes < 60
+        ? `${minutes}m ago`
+        : minutes < 1440
+          ? `${Math.floor(minutes / 60)}h ago`
+          : `${Math.floor(minutes / 1440)}d ago`;
+  return `${text} · turn started ${age}`;
+}
+function sessionRow(thread, elapsed, displayStatus, operation) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
@@ -1625,10 +1654,17 @@ function sessionRow(thread, elapsed, displayStatus) {
   labels.append(title, project);
   identity.append(labels);
   const snippet = el("span", "snippet");
-  for (const [label, text] of [
-    ["You", thread.latestPrompt],
-    ["Codex", thread.lastMessage],
-  ]) {
+  if (operation) {
+    const progress = el("span", "snippet-line row-operation", operation);
+    progress.title = operation;
+    snippet.append(progress);
+  }
+  for (const [label, text] of operation
+    ? []
+    : [
+        ["You", thread.latestPrompt],
+        ["Codex", thread.lastMessage],
+      ]) {
     if (!text) continue;
     const line = el(
       "span",
@@ -1789,6 +1825,14 @@ function renderCatalog() {
   }
   const grouping = $("grouping").value;
   const selectedStatus = state.thread ? status(state.thread)[0] : null;
+  const active =
+    state.activeTurnId &&
+    state.turns.findLast((turn) => turn.id === state.activeTurnId);
+  const selectedTool =
+    active && selectedStatus === "working" ? latestExecutingTool(active) : null;
+  const selectedOperation = state.thread
+    ? catalogOperation(state.thread, selectedStatus, selectedTool)
+    : null;
   const options = JSON.stringify([
     query,
     grouping,
@@ -1797,6 +1841,7 @@ function renderCatalog() {
     state.mainId,
     state.selectedId,
     selectedStatus,
+    selectedOperation,
     state.hasMoreThreads,
   ]);
   if (catalogThreads === threads && catalogOptions === options) return;
@@ -1830,6 +1875,10 @@ function renderCatalog() {
     )
       continue;
     const elapsed = shortTime(thread.updatedAt);
+    const operation =
+      key === "working" && state.thread?.id === thread.id
+        ? selectedOperation
+        : catalogOperation(thread, key);
     visible.push({
       thread,
       group,
@@ -1846,11 +1895,12 @@ function renderCatalog() {
           thread.lastMessage,
           thread.updatedAt,
           elapsed,
+          operation,
           label,
           upcomingWake(thread),
           thread.id === state.mainId,
         ]),
-        build: () => sessionRow(thread, elapsed, displayStatus),
+        build: () => sessionRow(thread, elapsed, displayStatus, operation),
       },
     });
   }
@@ -2321,51 +2371,6 @@ function fileChanges(item, turnId) {
   return body;
 }
 
-function commandSummary(item) {
-  const outcome = toolOutcome(item);
-  const running = outcome === "inProgress" && item.exitCode == null;
-  const finished =
-    item.exitCode != null || outcome === "completed" || outcome === "failed";
-  const fallback = {
-    label: running ? "Running" : finished ? "Ran" : "Command",
-    title: commandPreview(item.command || ""),
-  };
-  if (!item.commandActions?.length) return fallback;
-  const groups = [];
-  for (const action of item.commandActions) {
-    let label, target;
-    switch (action?.type) {
-      case "read":
-        label = running ? "Reading" : "Read";
-        target = action.path || action.name;
-        break;
-      case "listFiles":
-        label = running ? "Listing" : finished ? "Listed" : "List";
-        target = action.path || "files";
-        break;
-      case "search":
-        label = running ? "Searching" : finished ? "Searched" : "Search";
-        target = action.query
-          ? `for “${action.query}”${action.path ? ` in ${action.path}` : ""}`
-          : action.path;
-        break;
-      default:
-        return fallback;
-    }
-    if (!target) return fallback;
-    if (groups.at(-1)?.label === label) groups.at(-1).targets.push(target);
-    else groups.push({ label, targets: [target] });
-  }
-  const [first, ...rest] = groups;
-  return {
-    label: first.label,
-    title: [
-      first.targets.join(", "),
-      ...rest.map((group) => `${group.label} ${group.targets.join(", ")}`),
-    ].join(" · "),
-  };
-}
-
 function toolLabel(item) {
   return (
     {
@@ -2396,15 +2401,6 @@ function toolTitle(item) {
   );
 }
 
-function toolOutcome(item) {
-  if (
-    (item.exitCode != null && item.exitCode !== 0) ||
-    (item.type === "dynamicToolCall" && item.success === false) ||
-    (item.type === "mcpToolCall" && (item.error || item.result?.isError))
-  )
-    return "failed";
-  return item.status;
-}
 function toolStatus(item) {
   if (
     item.type === "commandExecution" &&
@@ -3256,23 +3252,6 @@ function activityPreview(item) {
     .join(" · ")
     .replace(/\s+/g, " ");
 }
-function commandPreview(command) {
-  const text = command.trim();
-  const end = text.indexOf("\n");
-  return end === -1 ? text : `${text.slice(0, end).trimEnd()} …`;
-}
-
-const executableTools = new Set([
-  "commandExecution",
-  "fileChange",
-  "mcpToolCall",
-  "dynamicToolCall",
-  "collabAgentToolCall",
-  "webSearch",
-  "imageGeneration",
-  "imageView",
-  "sleep",
-]);
 const toolChoices = new Map(),
   groupChoices = new Map();
 let disclosureThread, previousLiveTurn;
@@ -3282,25 +3261,7 @@ function latestExecutingTool(turn) {
     return;
   let latest;
   for (const item of turn.items ?? []) {
-    if (
-      !executableTools.has(item.type) ||
-      item[itemLifecycle] === "item/completed" ||
-      item.completedAtMs != null ||
-      item.exitCode != null
-    )
-      continue;
-    const outcome = toolOutcome(item);
-    if (
-      outcome &&
-      !["inProgress", "in_progress", "running", "generating"].includes(outcome)
-    )
-      continue;
-    if (
-      !outcome &&
-      item[itemLifecycle] !== "item/started" &&
-      item.startedAtMs == null
-    )
-      continue;
+    if (!isExecutingTool(item)) continue;
     if (
       latest?.startedAtMs != null &&
       item.startedAtMs != null &&
@@ -3309,7 +3270,7 @@ function latestExecutingTool(turn) {
       continue;
     latest = item;
   }
-  return latest?.id;
+  return latest;
 }
 
 function applyToolDisclosure(node, key, { live }) {
@@ -4113,7 +4074,7 @@ function renderHistory(changedThread) {
     resultIndex = undefined;
     const items = turn.items || [];
     const liveTool =
-      liveTurn === turn.id ? latestExecutingTool(turn) : undefined;
+      liveTurn === turn.id ? latestExecutingTool(turn)?.id : undefined;
     const finished = ["completed", "failed", "interrupted"].includes(
       turn.status,
     );
