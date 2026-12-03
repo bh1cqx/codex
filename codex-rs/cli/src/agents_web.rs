@@ -1093,7 +1093,8 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "skills/list" => &["cwds"],
         "model/list" => &["cursor", "limit"],
         "review/start" => &["threadId", "target"],
-        "collaborationMode/list" => &[],
+        "account/rateLimits/read" if req.params.is_none() => return true,
+        "account/rateLimits/read" | "collaborationMode/list" => &[],
         "thread/settings/update" => {
             if let Some(mode) = req.params.as_ref().and_then(|p| p.get("collaborationMode")) {
                 let Some(settings) = mode.get("settings").and_then(serde_json::Value::as_object)

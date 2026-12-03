@@ -99,6 +99,160 @@ async function fixture(t, handler = () => {}, options = {}) {
   return { client, peer: peers[0], peers };
 }
 
+const quotaMethod = "account/rateLimits/read";
+const limits = (primary, secondary, limitId = "codex") => ({
+  limitId,
+  primary,
+  secondary,
+});
+const quota = (usedPercent, windowDurationMins, resetsAt = null) => ({
+  usedPercent,
+  windowDurationMins,
+  resetsAt,
+});
+
+test("quota reads keep distinct buckets, newer rolling windows and sparse metadata", async (t) => {
+  let read;
+  const { client, peer } = await fixture(t, (_p, q) => {
+    if (q.method === quotaMethod) {
+      read = q;
+      return true;
+    }
+  });
+  assert.equal(read.params, undefined);
+  const pending = client.refreshAccountRateLimits();
+  assert.equal(client.refreshAccountRateLimits(), pending);
+  const push = (snapshot) =>
+    peer.receive({
+      method: "account/rateLimits/updated",
+      params: { rateLimits: snapshot },
+    });
+  push(limits(quota(79, 300), null));
+  peer.respond(read, {
+    rateLimits: limits(quota(1, 300), quota(20, 10080)),
+    rateLimitsByLimitId: {
+      codex: {
+        ...limits(quota(2, 300), quota(21, 10080)),
+        limitName: "Ordinary",
+      },
+      model: limits(quota(5, 30), null, "model"),
+    },
+  });
+  await pending;
+  assert.deepEqual(
+    client.state.accountRateLimits.map((x) => x.limitId),
+    ["codex", "model"],
+  );
+  assert.deepEqual(client.state.rateLimits, {
+    limitId: "codex",
+    limitName: "Ordinary",
+    primary: quota(79, 300),
+    secondary: quota(21, 10080),
+  });
+  push(limits(null, quota(22, null)));
+  assert.deepEqual(client.state.rateLimits.secondary, quota(22, 10080));
+  assert.equal(client.state.rateLimits.primary.usedPercent, 79);
+  push(limits(quota(100, 30), null, "model"));
+  assert.equal(client.state.rateLimits.primary.usedPercent, 79);
+  assert.equal(peer.messages.filter((q) => q.method === quotaMethod).length, 1);
+});
+
+test("account changes and disconnects discard old windows and pending replies", async (t) => {
+  const reads = [];
+  const { client, peer } = await fixture(t, (_p, q) => {
+    if (q.method === quotaMethod) {
+      reads.push(q);
+      return true;
+    }
+  });
+  peer.receive({
+    method: "account/rateLimits/updated",
+    params: { rateLimits: limits(quota(48, 300), null) },
+  });
+  assert.equal(client.state.rateLimits.primary.usedPercent, 48);
+  peer.receive({
+    method: "account/updated",
+    params: { authMode: null, planType: null },
+  });
+  assert.equal(client.state.rateLimits, null);
+  peer.respond(reads[0], { rateLimits: limits(quota(0, 300), null) });
+  const waiting = client.refreshAccountRateLimits();
+  peer.respond(reads[1], {
+    rateLimits: limits(quota(99, 30), null, "another"),
+  });
+  await waiting;
+  assert.equal(client.state.rateLimits, null);
+  assert.equal(client.state.accountRateLimits[0].limitId, "another");
+  peer.close();
+  assert.deepEqual(client.state.accountRateLimits, []);
+});
+
+test("providers without an account quota read can still report rolling limits", async (t) => {
+  let read;
+  const { client, peer } = await fixture(t, (_p, q) => {
+    if (q.method === quotaMethod) {
+      read = q;
+      return true;
+    }
+  });
+  const waiting = client.refreshAccountRateLimits();
+  peer.receive({
+    id: read.id,
+    error: { code: -32600, message: "Account authentication required" },
+  });
+  await waiting;
+  assert.equal(client.state.rateLimits, null);
+  assert.equal(client.state.error, null);
+  peer.receive({
+    method: "account/rateLimits/updated",
+    params: { rateLimits: limits(quota(0, 300), null, null) },
+  });
+  assert.equal(client.state.rateLimits.primary.usedPercent, 0);
+  peer.receive({
+    method: "account/rateLimits/updated",
+    params: { rateLimits: limits(quota("10", 300), quota(123, 10080)) },
+  });
+  assert.equal(client.state.rateLimits, null);
+});
+
+test("quota expiry never promises replenishment, even with unsupported reads", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date", "setTimeout", "setInterval"],
+    now: 1_800_000_000_000,
+  });
+  let read;
+  const { client, peer } = await fixture(t, (_p, q) => {
+    if (q.method === quotaMethod) {
+      read = q;
+      return true;
+    }
+  });
+  let waiting = client.refreshAccountRateLimits();
+  peer.respond(read, {
+    rateLimits: limits(
+      quota(80, 300, Date.now() / 1000 + 2),
+      quota(75, 10080),
+      null,
+    ),
+  });
+  await waiting;
+  t.mock.timers.tick(2100);
+  assert.equal(client.state.rateLimits.primary, null);
+  assert.equal(client.state.rateLimits.secondary.usedPercent, 75);
+  t.mock.timers.tick(60_000);
+  waiting = client.refreshAccountRateLimits();
+  peer.receive({
+    id: read.id,
+    error: { code: -32601, message: "Unsupported" },
+  });
+  await waiting;
+  t.mock.timers.tick(15 * 60_000);
+  assert.equal(client.state.rateLimits, null);
+  assert.deepEqual(client.state.accountRateLimits, []);
+  await client.refreshAccountRateLimits();
+  assert.equal(peer.messages.filter((q) => q.method === quotaMethod).length, 2);
+});
+
 test("a direct session link starts attaching before background catalog requests", async (t) => {
   const peer = new Peer((p, q) => {
     if (q.method !== "thread/resume") return;
