@@ -139,6 +139,16 @@ pub(super) struct Temporary {
 }
 
 impl Temporary {
+    pub(super) fn check_answer(
+        &self,
+        request: &super::async_replies::Submission,
+    ) -> super::async_replies::Check {
+        if self.visible && !self.overflow {
+            super::async_replies::temporary(&self.events, request)
+        } else {
+            super::async_replies::Check::Missing
+        }
+    }
     pub(super) fn chat(&self) -> Chat {
         Chat {
             id: self.id,
@@ -403,34 +413,11 @@ async fn checkpoint(
     Ok(None)
 }
 
-struct Rpc {
-    socket: WebSocketStream<UnixStream>,
-    id: u32,
-}
-impl Rpc {
-    async fn new(path: &Path) -> anyhow::Result<Self> {
-        let mut peer = Self {
-            socket: connect_daemon(path).await?,
-            id: 0,
-        };
-        peer.call("initialize",json!({"clientInfo":{"name":"codex_agents_web_side","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":true}})).await?;
-        peer.socket
-            .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
-            .await?;
-        Ok(peer)
-    }
-    async fn call(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
-        self.id += 1;
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            daemon_rpc(&mut self.socket, self.id, method, Some(params)),
-        )
-        .await
-        .context("Side conversation request timed out")?
-    }
-}
-
-async fn supports_attached(peer: &mut Rpc, parent: ThreadId, meta: &Value) -> anyhow::Result<bool> {
+async fn supports_attached(
+    peer: &mut super::DaemonRpc,
+    parent: ThreadId,
+    meta: &Value,
+) -> anyhow::Result<bool> {
     if meta["ephemeral"] == true || meta["historyMode"] != "paginated" {
         return Ok(false);
     }
@@ -488,7 +475,7 @@ async fn supports_attached(peer: &mut Rpc, parent: ThreadId, meta: &Value) -> an
     }
 }
 
-async fn first_prompt(peer: &mut Rpc, id: ThreadId) -> anyhow::Result<String> {
+async fn first_prompt(peer: &mut super::DaemonRpc, id: ThreadId) -> anyhow::Result<String> {
     let page=peer.call("thread/items/list",json!({"threadId":id,"limit":16,"sortDirection":"asc","deferOutput":{"commandExecution":true,"mcpToolCall":true}})).await?;
     for entry in page["data"]
         .as_array()
@@ -532,7 +519,11 @@ fn prompt_preview(item: &Value) -> Option<String> {
     None
 }
 
-async fn saved_chats(peer: &mut Rpc, home: &Path, parent: ThreadId) -> anyhow::Result<Vec<Chat>> {
+async fn saved_chats(
+    peer: &mut super::DaemonRpc,
+    home: &Path,
+    parent: ThreadId,
+) -> anyhow::Result<Vec<Chat>> {
     let mut cursor = Value::Null;
     let mut cursors = HashSet::new();
     let mut chats = Vec::new();
@@ -597,7 +588,7 @@ async fn saved_chats(peer: &mut Rpc, home: &Path, parent: ThreadId) -> anyhow::R
 // State-only lists can omit threadSource. The same durable boundary used by the chooser
 // proves this relationship even when an older daemon ignores a list filter.
 async fn has_saved_side(
-    peer: &mut Rpc,
+    peer: &mut super::DaemonRpc,
     home: &Path,
     parent: ThreadId,
     child: ThreadId,
@@ -633,7 +624,7 @@ async fn has_saved_side(
 }
 
 async fn archive_saved_side(
-    peer: &mut Rpc,
+    peer: &mut super::DaemonRpc,
     home: &Path,
     parent: ThreadId,
     child: ThreadId,
@@ -670,7 +661,7 @@ pub(super) async fn run(
         Request::Open(_) | Request::Archive { .. } => Some(lock.lock().await),
         Request::List(_) => None,
     };
-    let mut peer = Rpc::new(&service.socket).await?;
+    let mut peer = super::DaemonRpc::new(&service.socket, "codex_agents_web_side").await?;
     let read = peer
         .call(
             "thread/read",

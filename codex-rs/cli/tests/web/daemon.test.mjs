@@ -254,6 +254,54 @@ test("quota expiry never promises replenishment, even with unsupported reads", a
   assert.equal(peer.messages.filter((q) => q.method === quotaMethod).length, 2);
 });
 
+test("competing async answers stay retryable while another writer checks and display no unconfirmed choice", async (t) => {
+  const source = {
+    ...assistant("call", "Which?"),
+    questions: [{ title: "Which?" }],
+    delivery: "async",
+  };
+  let send;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("main"),
+        initialTurnsPage: page([turn("t", [source])]),
+      });
+    else if (q.method === "turn/start") send = q;
+    else return;
+    return true;
+  });
+  await client.openThread("main");
+  const id = JSON.stringify(["request_user_input_async", "call", 0]);
+  const reply = () => client.answerAsyncQuestion("main", "t", id, "Option");
+  const first = reply();
+  assert.equal(send.params.webQuestionTurnId, "t");
+  peer.receive({
+    id: send.id,
+    error: {
+      code: -32600,
+      message: "Another answer is awaiting confirmation",
+      data: { reason: "asyncQuestionPending" },
+    },
+  });
+  await assert.rejects(first, /awaiting/);
+  assert(!client.state.submittedQuestions.has(id));
+  assert(!client.state.unconfirmedQuestions.has(id));
+  const retry = reply();
+  peer.receive({
+    id: send.id,
+    error: {
+      code: -32600,
+      message: "Already accepted",
+      data: { reason: "asyncQuestionClaimed" },
+    },
+  });
+  await assert.rejects(retry, /accepted/);
+  assert(client.state.unconfirmedQuestions.has(id));
+  assert(!client.state.submittedQuestions.has(id));
+  await assert.rejects(reply(), /already/);
+});
+
 test("async answers target the original turn and are confirmed only by acceptance or native history", async (t) => {
   const source = {
     id: "choices",
