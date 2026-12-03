@@ -1652,13 +1652,15 @@ function disclosure(kind, label, title, content, meta = "") {
   if (meta) summary.append(el("span", "tool-meta", meta));
   summary.append(icon("chevron"));
   details.append(summary);
-  details.ontoggle = () => {
-    if (!details.open) return;
+  details.ensureBody = () => {
     if (details.children.length === 1) details.append(content());
     if (details.latestCommandText !== undefined) {
       updateCommandOutput(details, details.latestCommandText);
       delete details.latestCommandText;
     }
+  };
+  details.ontoggle = () => {
+    if (details.open) details.ensureBody();
   };
   return details;
 }
@@ -2369,7 +2371,10 @@ function applyToolDisclosure(node, key, { live }) {
   node.dataset.disclosureKey = key;
   node.toggleAttribute("data-live", live);
   const open = toolChoices.get(key) ?? live;
-  if (node.open !== open) node.open = open;
+  if (node.open !== open) {
+    node.open = open;
+    if (open) node.ensureBody?.();
+  }
 }
 
 function patchCommandOutput(node, old, item) {
@@ -2897,6 +2902,40 @@ function renderRecap(
   return row;
 }
 
+function historyReadingAnchor() {
+  const box = scroller.getBoundingClientRect();
+  if (!box.height) return;
+  // Hit-test the reading area without walking or measuring the entire transcript.
+  for (const fraction of [0.5, 0.25, 0.75]) {
+    const row = document
+      .elementFromPoint(
+        box.left + box.width / 2,
+        box.top + box.height * fraction,
+      )
+      ?.closest("[data-item-id], [data-disclosure-key], #messages > *");
+    if (row && scroller.contains(row))
+      return { row, top: row.getBoundingClientRect().top };
+  }
+}
+
+function restoreHistoryReadingAnchor(anchor) {
+  if (!anchor) return false;
+  let { row } = anchor;
+  if (!row.isConnected) {
+    const attr = ["data-item-id", "data-disclosure-key", "data-turn-id"].find(
+      (name) => row.hasAttribute(name),
+    );
+    if (!attr) return false;
+    row = $("messages").querySelector(
+      `[${attr}="${CSS.escape(row.getAttribute(attr))}"]`,
+    );
+  }
+  if (!row?.getClientRects().length) return false;
+  const offset = row.getBoundingClientRect().top - anchor.top;
+  if (Math.abs(offset) > 0.5) scroller.scrollTop += offset;
+  return true;
+}
+
 function renderHistory(changedThread) {
   const liveTurn =
     state.connection === "connected" &&
@@ -2923,6 +2962,7 @@ function renderHistory(changedThread) {
   )
     return;
   if (changedThread) followingLatest = true;
+  const anchor = !followingLatest && historyReadingAnchor();
   const first = state.turns[0]?.id;
   const prepended =
     !changedThread &&
@@ -3103,8 +3143,9 @@ function renderHistory(changedThread) {
       .filter((r) => r.params.threadId === state.selectedId)
       .map((r) => ({ key: r.id, version: r, build: () => renderRequest(r) })),
   );
-  if (prepended) scroller.scrollTop += scroller.scrollHeight - oldHeight;
-  else alignHistoryBottom();
+  if (followingLatest) alignHistoryBottom();
+  else if (!restoreHistoryReadingAnchor(anchor) && prepended)
+    scroller.scrollTop += scroller.scrollHeight - oldHeight;
 }
 function writeDraft(id, text) {
   if (!id) return;
