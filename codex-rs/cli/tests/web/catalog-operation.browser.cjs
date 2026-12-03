@@ -1,0 +1,192 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const id = "00000000-0000-4000-8000-000000000051";
+async function verify(browser, width) {
+  const ctx = await browser.newContext({
+    viewport: { width, height: 820 },
+    isMobile: width < 600,
+    hasTouch: width < 600,
+  });
+  try {
+    const p = await ctx.newPage();
+    p.setDefaultTimeout(4500);
+    const now = 1780020000,
+      original = "/bin/bash -lc 'npm test -- --runInBand'";
+    const item = (id, command, status = "inProgress", extra = {}) => ({
+      type: "commandExecution",
+      id,
+      command,
+      status,
+      ...extra,
+    });
+    let current = {
+      id: "active-turn",
+      status: "inProgress",
+      startedAt: now - 480,
+    };
+    let items = [
+      {
+        type: "userMessage",
+        id: "prompt",
+        content: [{ type: "text", text: "Check the report." }],
+      },
+      { type: "agentMessage", id: "reply", text: "The report is ready." },
+      item("test", original),
+    ];
+    const rec = {
+      id,
+      name: "Weekly export",
+      cwd: "/sample/ledger",
+      updatedAt: now - 10,
+      status: { type: "active", activeFlags: [] },
+      historyMode: "paginated",
+      canAcceptDirectInput: true,
+    };
+    const calls = [];
+    let socket;
+    await fixture([id], ({ peer, method, params, id: seq }) => {
+      socket = peer;
+      calls.push(method);
+      const send = (result) => peer.send(JSON.stringify({ id: seq, result }));
+      if (method === "thread/list")
+        send({
+          data: params.sourceKinds?.length || params.sectionId ? [] : [rec],
+          nextCursor: null,
+        });
+      else if (method === "thread/turns/list")
+        send({ data: [{ ...current, items: [] }], nextCursor: null });
+      else if (method === "thread/items/list")
+        send({
+          data: items
+            .slice()
+            .reverse()
+            .map((i, n) => ({
+              item: i,
+              turnId: current.id,
+              startedAtMs: (now - 25 - n) * 1000,
+              completedAtMs: i.status === "completed" ? now * 1000 : null,
+            })),
+          nextCursor: null,
+        });
+      else if (method === "thread/read" || method === "thread/resume")
+        send({
+          thread: rec,
+          initialTurnsPage: { data: [{ ...current, items }], nextCursor: null },
+        });
+      else return false;
+      return true;
+    })(p);
+    const emit = (method, params) =>
+      socket.send(
+        JSON.stringify({ method, params: { threadId: id, ...params } }),
+      );
+    const row = p.locator(`.session-row[data-thread-id="${id}"]`),
+      live = row.locator(".row-operation");
+    await p.clock.setFixedTime(new Date(now * 1000));
+    await p.goto(origin + "/#token=test");
+    await live
+      .getByText("Running tests · turn started 8m ago", { exact: true })
+      .waitFor();
+    const height = (await row.boundingBox()).height;
+    assert(!calls.includes("thread/resume"));
+    assert.equal(calls.filter((x) => x === "thread/items/list").length, 1);
+    // Streaming bytes do not allocate another catalog row or query the rest of the transcript.
+    await live.evaluate((el) => (window.activityLabel = el));
+    emit("item/commandExecution/outputDelta", {
+      turnId: current.id,
+      itemId: "test",
+      delta: "passing row",
+    });
+    assert(await live.evaluate((el) => el === window.activityLabel));
+    const read = item("read", "cat src/export.ts", "inProgress", {
+      commandActions: [
+        { type: "read", name: "export.ts", path: "src/export.ts" },
+      ],
+      startedAtMs: now * 1000,
+    });
+    items.push(read);
+    emit("item/started", { turnId: current.id, item: read });
+    await live
+      .getByText("Reading src/export.ts · turn started 8m ago", { exact: true })
+      .waitFor();
+    emit("item/completed", { turnId: "another-turn", item: read });
+    assert(await live.isVisible());
+    const postStatus = (flags) => {
+      rec.status = { type: "active", activeFlags: flags };
+      emit("thread/status/changed", { status: rec.status });
+    };
+    postStatus(["waitingOnApproval"]);
+    await live.waitFor({ state: "detached" });
+    await row.getByText("Approval", { exact: true }).waitFor();
+    postStatus([]);
+    await live.waitFor();
+    read.status = "completed";
+    read.exitCode = 0;
+    emit("item/completed", { turnId: current.id, item: read });
+    await live.waitFor({ state: "detached" });
+    await row.getByText("The report is ready.", { exact: false }).waitFor();
+    assert(Math.abs((await row.boundingBox()).height - height) <= 1);
+    current = { id: "second-turn", status: "inProgress" };
+    items = [];
+    emit("turn/started", { turn: current });
+    await p.waitForFunction(
+      () =>
+        document.querySelector(".session-row .pill")?.textContent === "Working",
+    );
+    const generic = item("opaque", "echo sample && npm test", "inProgress");
+    items = [generic];
+    emit("item/started", { turnId: current.id, item: generic });
+    await live
+      .getByText("Running echo sample && npm test", { exact: true })
+      .waitFor();
+    await row.click();
+    await p
+      .locator("#conversation-title")
+      .getByText("Weekly export", { exact: true })
+      .waitFor();
+    const tool = {
+      id: "lookup",
+      type: "mcpToolCall",
+      server: "reports",
+      tool: "lookup",
+      status: "inProgress",
+      arguments: { privateArg: "unneeded" },
+      startedAtMs: (now + 2) * 1000,
+    };
+    items.push(tool);
+    emit("item/started", { turnId: current.id, item: tool });
+    if (width < 600) await p.locator("#back").click();
+    await live.getByText("Running reports · lookup", { exact: true }).waitFor();
+    tool.status = "completed";
+    emit("item/completed", { turnId: current.id, item: tool });
+    current.status = "completed";
+    emit("turn/completed", { turn: { ...current, items } });
+    await live.waitFor({ state: "detached" });
+    emit("item/started", {
+      turnId: "active-turn",
+      item: item("old", original),
+    });
+    rec.status = { type: "idle" };
+    emit("thread/status/changed", { status: rec.status });
+    await row.getByText("Idle", { exact: true }).waitFor();
+    assert(!(await live.count()));
+  } finally {
+    await ctx.close();
+  }
+}
+(async () => {
+  const b = process.argv.includes("--webkit")
+    ? await webkit.launch()
+    : await chromium.launch({
+        executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+      });
+  try {
+    for (const w of [1280, 320]) await verify(b, w);
+  } finally {
+    await b.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
