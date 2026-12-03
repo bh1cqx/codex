@@ -63,6 +63,9 @@ const TOKEN_PREFIX: &str = "codex-token.";
 // Match the maximum response accepted by the native remote app-server client.
 const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 
+#[path = "agents_web/async_replies.rs"]
+mod async_replies;
+
 #[path = "agents_web/context.rs"]
 mod context;
 
@@ -93,6 +96,7 @@ struct WebState {
     preferences: preferences::Store,
     downloads: local_files::Downloads,
     sides: side::CreationLocks,
+    answers: async_replies::Claims,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tmux: tmux::TmuxState,
     #[cfg(target_os = "linux")]
@@ -135,6 +139,7 @@ impl WebState {
             preferences: preferences::Store::new(codex_home),
             downloads: local_files::Downloads::default(),
             sides: side::CreationLocks::default(),
+            answers: async_replies::Claims::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             tmux: tmux::TmuxState::default(),
             #[cfg(target_os = "linux")]
@@ -383,6 +388,10 @@ async fn relay(
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
+    let mut answer_jobs = tokio::task::JoinSet::new();
+    let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
+    let mut outgoing_answers = HashMap::new();
+    let mut account_generation = 0_u64;
     let mut side_job = None;
     let mut temporary: Option<side::Temporary> = None;
     let mut next_snapshot: Option<ContextRead> = None;
@@ -456,6 +465,27 @@ async fn relay(
                         let wakes = json!({});
                         browser.send(BrowserMessage::text(json!({"id":id,"result":{"wakes":wakes}}).to_string())).await?;
                     }
+                    Ok(Some(BrowserRequest::AsyncAnswer(request))) => {
+                        let claim = match state.answers.reserve(&request.keys) {
+                            Ok(claim) => claim,
+                            Err(phase) => {
+                                browser.send(BrowserMessage::text(answer_conflict(&request.id, phase))).await?;
+                                continue;
+                            }
+                        };
+                        let generation = (tab.permission_generation, account_generation);
+                        let legacy = tab.thread.as_ref().is_some_and(|t| t.history_mode.as_deref() == Some("legacy"));
+                        let temporary_status = temporary.as_ref().filter(|t| t.id == request.thread).map(|t| t.check_answer(&request));
+                        let reservation = AnswerPreflight { service: Arc::clone(&state), claim: Some(claim) };
+                        answer_jobs.spawn(async move {
+                            let result = match temporary_status {
+                                Some(status) => Ok(status),
+                                None => tokio::time::timeout(Duration::from_secs(30), async_replies::check(&reservation.service.socket, &request, legacy))
+                                    .await.context("Question verification timed out.").and_then(|result| result),
+                            };
+                            (request, generation, result, reservation)
+                        });
+                    }
                     Ok(Some(BrowserRequest::Forward(message))) => {
                         if let Some(temp)=temporary.as_mut() && temp.outgoing(&message,&mut tab,&mut browser).await? {continue}
                         daemon.send(DaemonMessage::text(message)).await?;
@@ -471,6 +501,37 @@ async fn relay(
                 if let Some(prefs) = latest {
                     browser.send(BrowserMessage::text(json!({"method":"web/preferences/changed","params":prefs}).to_string())).await?;
                 }
+            }
+            Some(done) = answer_jobs.join_next(), if !answer_jobs.is_empty() => {
+                let (request, generation, result, mut reservation) = done?;
+                let error = if generation != (tab.permission_generation, account_generation) || !request.selected(&tab) {
+                    Some("The selected session changed before sending the answer.")
+                } else {
+                    match result {
+                        Ok(async_replies::Check::Open) => None,
+                        Ok(async_replies::Check::Answered) => {
+                            browser.send(BrowserMessage::text(answer_conflict(&request.id, async_replies::Phase::Accepted))).await?;
+                            continue;
+                        }
+                        Ok(async_replies::Check::Missing) => Some("The question is no longer available in this session."),
+                        Err(_) => Some("Could not verify the question in saved history. Reopen the session and try again."),
+                    }
+                };
+                if let Some(message) = error {
+                    browser.send(BrowserMessage::text(json!({"id":request.id,"error":{"code":-32602,"message":message}}).to_string())).await?;
+                    continue;
+                }
+                // Once a send starts, losing the connection cannot prove that delivery failed.
+                let claim = reservation.claim.take().expect("reserved answer");
+                state.answers.phase(&claim, async_replies::Phase::Sent);
+                outgoing_answers.insert(request.id, claim);
+                if let Some(temp) = temporary.as_mut() && temp.outgoing(&request.message, &mut tab, &mut browser).await? {
+                    continue;
+                }
+                daemon.send(DaemonMessage::text(request.message)).await?;
+            }
+            Some(done) = durable_answers.join_next(), if !durable_answers.is_empty() => {
+                if let Ok(Ok(confirmed)) = done { state.answers.release(&confirmed); }
             }
             Some(reply) = permission_jobs.join_next(), if !permission_jobs.is_empty() => {
                 match reply?.route(&tab) {
@@ -492,7 +553,7 @@ async fn relay(
                     Ok(side::ResultView::Reply(value))=>json!({"id":id,"result":value}),
                     Ok(side::ResultView::Temporary(temp))=>{
                         let value=side::opened(temp.id,true);
-                        if let Some(previous)=temporary.replace(temp){previous.forget_queue(&mut browser).await?;}
+                        if let Some(previous)=temporary.replace(temp){state.answers.forget_thread(previous.id);previous.forget_queue(&mut browser).await?;}
                         json!({"id":id,"result":value})
                     }
                     Err(error)=>json!({"id":id,"error":{"code":-32000,"message":format!("{error:#}")}}),
@@ -501,10 +562,14 @@ async fn relay(
             }
             frame=async{temporary.as_mut().expect("guarded temporary side").socket.next().await},if temporary.is_some()=>{
                 match frame {
-                    Some(Ok(DaemonMessage::Text(text)))=>temporary.as_mut().expect("active temporary side").incoming(&text,&mut tab,&mut browser).await?,
+                    Some(Ok(DaemonMessage::Text(text))) => {
+                        if !outgoing_answers.is_empty() { state.answers.settled(&mut outgoing_answers, &text); }
+                        temporary.as_mut().expect("active temporary side").incoming(&text, &mut tab, &mut browser).await?;
+                    }
                     Some(Ok(DaemonMessage::Pong(_) | DaemonMessage::Ping(_)))=>(),
                     _=>{
                         let temp=temporary.take().expect("active temporary side");
+                        state.answers.forget_thread(temp.id);
                         for id in temp.requests {
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"The temporary side conversation disconnected."}}).to_string())).await?;
                         }
@@ -521,6 +586,26 @@ async fn relay(
             }
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
+                    if !outgoing_answers.is_empty() { state.answers.settled(&mut outgoing_answers, &text); }
+                    if state.answers.has_claims()
+                        && let Some((thread, turn, item, keys)) = async_replies::recorded_item(&text)
+                        && let Some(claim) = state.answers.recorded_claim(&keys) {
+                        let service = Arc::clone(&state);
+                        durable_answers.spawn(async move { async_replies::verify_recorded(&service.socket, thread, &turn, &item, claim).await });
+                    }
+                    if text.contains("thread/reverted") || text.contains("thread/deleted") || text.contains("account/updated") {
+                        if let Ok(note) = serde_json::from_str::<serde_json::Value>(&text) {
+                            match note["method"].as_str() {
+                                Some("account/updated") => account_generation = account_generation.wrapping_add(1),
+                                Some("thread/reverted" | "thread/deleted") => {
+                                    if let Some(id) = note["params"]["threadId"].as_str().and_then(|s| ThreadId::from_string(s).ok()) {
+                                        state.answers.forget_thread(id);
+                                    }
+                                }
+                                _ => (),
+                            }
+                        }
+                    }
                     if forward_daemon(&text, &mut tab) {
                         let bytes = axum::body::Bytes::from(text);
                         browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
@@ -531,10 +616,39 @@ async fn relay(
             },
         }
     }
+    if let Some(temp) = temporary {
+        state.answers.forget_thread(temp.id);
+    }
     Ok(())
 }
 
+struct AnswerPreflight {
+    service: Arc<WebState>,
+    claim: Option<async_replies::Claim>,
+}
+impl Drop for AnswerPreflight {
+    fn drop(&mut self) {
+        if let Some(claim) = &self.claim {
+            self.service.answers.release(claim);
+        }
+    }
+}
+fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
+    let (reason, message) = match phase {
+        async_replies::Phase::Checking | async_replies::Phase::Sent => (
+            "asyncQuestionPending",
+            "Another answer is awaiting confirmation. Check the conversation before trying again.",
+        ),
+        async_replies::Phase::Accepted => (
+            "asyncQuestionClaimed",
+            "An answer to this question was already accepted. Check the conversation for the recorded choice.",
+        ),
+    };
+    json!({"id":id,"error":{"code":-32600,"message":message,"data":{"reason":reason}}}).to_string()
+}
+
 enum BrowserRequest {
+    AsyncAnswer(async_replies::Submission),
     Side(RequestId, side::Request, PathBuf),
     PermissionModes(RequestId, PermissionScope, PermissionRequest),
     Preferences(RequestId, preferences::Operation),
@@ -756,6 +870,37 @@ impl std::fmt::Display for DaemonError {
 }
 
 impl std::error::Error for DaemonError {}
+
+struct DaemonRpc {
+    socket: WebSocketStream<UnixStream>,
+    id: u32,
+}
+impl DaemonRpc {
+    async fn new(path: &Path, client_name: &str) -> anyhow::Result<Self> {
+        let mut peer = Self {
+            socket: connect_daemon(path).await?,
+            id: 0,
+        };
+        peer.call("initialize",json!({"clientInfo":{"name":client_name,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":true}})).await?;
+        peer.socket
+            .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
+            .await?;
+        Ok(peer)
+    }
+    async fn call(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        self.id += 1;
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            daemon_rpc(&mut self.socket, self.id, method, Some(params)),
+        )
+        .await
+        .context("The daemon request timed out")?
+    }
+}
 
 async fn daemon_rpc(
     daemon: &mut WebSocketStream<UnixStream>,
@@ -1084,6 +1229,27 @@ fn client_message(
             ));
         }
         JSONRPCMessage::Request(req) => {
+            if let Some(answer) = async_replies::Submission::from_request(req) {
+                if !answer.selected(tab) {
+                    return Err(rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Open the session that asked this question.",
+                    ));
+                }
+                return Ok(Some(BrowserRequest::AsyncAnswer(answer)));
+            }
+            if req
+                .params
+                .as_ref()
+                .is_some_and(|p| p.get("webQuestionTurnId").is_some())
+            {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Invalid question submission.",
+                ));
+            }
             if req.method == "thread/start" {
                 let params = req.params.get_or_insert_with(|| json!({}));
                 if params["cwd"].is_null() {
@@ -1198,8 +1364,19 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/queue/list" => &["threadId", "limit", "cursor"],
         "thread/queue/delete" => &["threadId", "queuedSubmissionId"],
         "thread/resume" => &["threadId", "excludeTurns", "initialTurnsPage"],
-        "turn/start" => &["threadId", "input", "clientUserMessageId"],
-        "turn/steer" => &["threadId", "input", "clientUserMessageId", "expectedTurnId"],
+        "turn/start" => &[
+            "threadId",
+            "input",
+            "clientUserMessageId",
+            "webQuestionTurnId",
+        ],
+        "turn/steer" => &[
+            "threadId",
+            "input",
+            "clientUserMessageId",
+            "expectedTurnId",
+            "webQuestionTurnId",
+        ],
         "turn/interrupt" => &["threadId", "turnId"],
         _ => return false,
     };
@@ -1242,6 +1419,8 @@ struct BrowserTab {
 struct ThreadDirectory {
     #[serde(skip)]
     side_settings: side::ParentSettings,
+    #[serde(rename = "historyMode")]
+    history_mode: Option<String>,
     #[serde(rename = "canAcceptDirectInput")]
     direct_input: Option<bool>,
     #[serde(rename = "attachedToThreadId")]
