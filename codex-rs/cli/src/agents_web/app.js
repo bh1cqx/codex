@@ -2165,11 +2165,12 @@ function renderRequest(request) {
 }
 const scroller = $("history");
 let followingLatest = true;
+let touchingHistory = false;
 // A pending scroll event for our last alignment may arrive after the viewport shrinks.
 let lastFollowedTop = 0;
 
 function alignHistoryBottom() {
-  if (!followingLatest || !scroller.clientHeight) return;
+  if (touchingHistory || !followingLatest || !scroller.clientHeight) return;
   scroller.scrollTop = scroller.scrollHeight;
   lastFollowedTop = scroller.scrollTop;
   $("jump").hidden = true;
@@ -2181,6 +2182,25 @@ const historyResize = new ResizeObserver(() => {
 });
 historyResize.observe(scroller);
 historyResize.observe(scroller.firstElementChild);
+scroller.addEventListener(
+  "touchstart",
+  () => {
+    touchingHistory = true;
+  },
+  { passive: true },
+);
+function releaseHistoryTouch(event) {
+  if (event.touches.length) return;
+  touchingHistory = false;
+  // The last touch can end before WebKit delivers its scroll event.
+  if (followingLatest && scroller.scrollTop < lastFollowedTop - 1) {
+    followingLatest = false;
+    $("jump").hidden = false;
+  }
+  alignHistoryBottom();
+}
+for (const type of ["touchend", "touchcancel"])
+  scroller.addEventListener(type, releaseHistoryTouch, { passive: true });
 let attemptedRead, readPending, receiptFrame, renderedResult;
 function checkViewedResult() {
   if (diffWindow || receiptFrame || readPending) return;
