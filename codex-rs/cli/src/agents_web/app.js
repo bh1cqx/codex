@@ -2925,15 +2925,16 @@ let historyNavigation = 0,
   previousHistoryTurn;
 function firstUnreadFor(threadId) {
   const receipt = state.thread?.id === threadId && state.thread.readState;
-  if (
-    receipt?.firstUnread &&
-    (receipt.firstUnread.type !== "threadStart" ||
-      !capturedUnread?.target ||
-      capturedUnread?.id !== threadId)
-  )
+  if (receipt?.firstUnread) {
+    if (
+      receipt.firstUnread.type === "threadStart" &&
+      capturedUnread?.id === threadId &&
+      capturedUnread.revision === receipt.revision &&
+      capturedUnread.position.type === "turn"
+    )
+      return capturedUnread.position;
     return receipt.firstUnread;
-  if (capturedUnread?.target && capturedUnread.id === threadId)
-    return { type: "turn", turnId: capturedUnread.target };
+  }
   return capturedUnread?.id === threadId ? capturedUnread.position : null;
 }
 function turnOutline() {
@@ -3076,12 +3077,19 @@ async function openFirstUnread(id, receipt) {
         "Read state changed. Reopen the session to find its first unread turn.",
       );
     const position = state.thread.readState?.firstUnread ?? receipt.firstUnread;
-    capturedUnread = { id, position };
+    capturedUnread = {
+      id,
+      position,
+      revision: state.thread.readState?.revision ?? receipt.revision,
+    };
     const target =
       position.turnId ??
       (await client.locateStart(id, () => openingUnread === pending));
     if (target && position.type === "threadStart")
-      capturedUnread = { id, position, target };
+      capturedUnread = {
+        ...capturedUnread,
+        position: { type: "turn", turnId: target },
+      };
     if (
       target &&
       openingUnread === pending &&
@@ -4021,7 +4029,13 @@ function renderHistory(changedThread) {
     capturedUnread = null;
   const unread = firstUnreadFor(state.selectedId);
   if (unread && state.thread && state.connection === "connected")
-    capturedUnread = { id: state.selectedId, position: unread };
+    capturedUnread = {
+      id: state.selectedId,
+      position: unread,
+      revision: state.thread.readState?.firstUnread
+        ? state.thread.readState.revision
+        : capturedUnread?.revision,
+    };
   const unreadKey = unread?.turnId || unread?.type;
   $("catchup-tools").hidden = !state.thread || !state.turns.length;
   $("first-unread").hidden = !unread;

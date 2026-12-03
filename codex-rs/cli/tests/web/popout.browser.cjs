@@ -175,7 +175,11 @@ async function verify(b) {
     }
     await child.locator("#find-prompt").click();
     await child.locator("#navigator-search").fill("Find this prompt");
-    await child.locator("#navigator").getByRole("option").first().waitFor();
+    await child
+      .locator("#navigator-list")
+      .getByRole("option")
+      .first()
+      .waitFor();
     await child.locator("#navigator-search").press("Escape");
     await child.locator("#navigator").waitFor({ state: "hidden" });
     await box.fill("/diff");
