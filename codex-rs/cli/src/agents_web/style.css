@@ -3281,14 +3281,21 @@ dialog h2 {
   text-align: center;
   line-height: 1.25;
 }
-.activity-preferences label {
-  overflow-wrap: normal;
+.device-choices {
+  display: grid;
+  grid-template-columns: 4.5em minmax(0, 1fr);
+  align-items: center;
+  column-gap: 6px;
+}
+.device-choices + .device-choices {
+  margin-top: 4px;
 }
 @media (max-width: 370px) {
-  #dialog-body .activity-preferences label {
-    flex-direction: column;
-    gap: 2px;
-    padding-block: 3px;
+  .device-choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .device-choices + .device-choices {
+    margin-top: 6px;
   }
 }
 .appearance-options label:has(:checked) {

@@ -2537,7 +2537,6 @@ function renderChildAgents(reset) {
 }
 
 function renderHistory(changedThread) {
-  const mode = state.preferences?.activityGroups ?? "auto";
   const liveTurn =
     state.connection === "connected" &&
     !state.loadingThread &&
@@ -2549,8 +2548,9 @@ function renderHistory(changedThread) {
     toolChoices.clear();
     groupChoices.clear();
   }
-  const expanded =
-    mode === "expanded" || (mode === "auto" && !mobileActivityLayout.matches);
+  const expanded = mobileActivityLayout.matches
+    ? state.preferences?.mobileActivityGroups === "expanded"
+    : state.preferences?.desktopActivityGroups !== "collapsed";
   if (
     !changedThread &&
     previousTurns === state.turns &&
