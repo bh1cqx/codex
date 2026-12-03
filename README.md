@@ -107,7 +107,9 @@ The current tool opens as it runs. Commands show highlighted shell input and liv
 
 A finished turn shows a recap above its final reply when it has recorded activity or elapsed time. Select the changed-file count to review that turn or the failure count to open the failed call. Select it again to jump to the next failure. Commands the daemon identifies as reads, directory listings or searches show the file, directory or query in their summaries. Expand a command to see the original shell input and output.
 
-Recorded answers to agent questions appear beside the original question. If another client resolves a live question and the daemon supplies only its status, the row shows **Resolved**.
+Agent questions appear as **Feedback** cards. Select a suggested answer, or type your own when the question allows it, then choose **Submit answer**. A multi-question request uses **Next** and **Back** so you can review your choices before submitting them together. Asynchronous questions can be answered individually. An answer steers the turn that asked or starts a follow-up when the session is idle. Recorded answers appear beneath their questions. If another client closes a request and the daemon supplies only its status, the row shows **Resolved**.
+
+Permission cards show the requested command, files, or access and label the available decisions, such as **Allow once**, **Allow for this turn**, or **Deny**. If declining also stops the turn, the button says **Deny and stop turn**.
 
 Under **Preferences → Activity groups**, choose **Expanded** or **Collapsed** separately for **Desktop** and **Mobile**. You can edit both choices from either device. They are saved on the host. Desktop starts expanded and mobile starts collapsed. An incoming tool opens its enclosing group unless you already toggled that group yourself.
 
