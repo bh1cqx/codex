@@ -48,9 +48,9 @@ function fixture(ids, onRequest) {
     });
     await page.routeWebSocket("**/rpc", (peer) => {
       peer.onMessage((message) => {
-        const { id, method, params } = JSON.parse(message);
+        const { id, method, params, result: response } = JSON.parse(message);
         if (id == null) return;
-        if (onRequest?.({ peer, id, method, params })) return;
+        if (onRequest?.({ peer, id, method, params, response })) return;
         if (method.startsWith("web/tmux/")) {
           const reply = (response) =>
             peer.send(JSON.stringify({ id, ...response }));
