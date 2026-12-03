@@ -3482,6 +3482,7 @@ function hidePicker() {
   messageBox.removeAttribute("aria-activedescendant");
   $("command-trigger").setAttribute("aria-expanded", "false");
   $("skill-trigger").setAttribute("aria-expanded", "false");
+  $("file-trigger").setAttribute("aria-expanded", "false");
 }
 function dismissPicker() {
   dismissedPicker = pickerKey;
@@ -3548,6 +3549,10 @@ function updatePicker() {
   $("skill-trigger").setAttribute(
     "aria-expanded",
     String(context.kind === "skill"),
+  );
+  $("file-trigger").setAttribute(
+    "aria-expanded",
+    String(context.kind === "file"),
   );
   $("picker-title").textContent = {
     command: "Commands",
@@ -3650,8 +3655,10 @@ function updatePicker() {
       if (pickerKey === key) showOptions([], error.message);
     });
 }
-function replaceRange(text, start, end) {
+function replaceRange(text, start, end, caret = start + text.length) {
   messageBox.setRangeText(text, start, end, "end");
+  if (messageBox.selectionEnd !== caret)
+    messageBox.setSelectionRange(caret, caret);
   messageBox.focus({ preventScroll: true });
   messageBox.dispatchEvent(new Event("input"));
 }
@@ -3671,7 +3678,11 @@ function beginMention(kind, replaceCommand = false) {
     ? messageBox.value.length
     : messageBox.selectionEnd;
   const pad = start && !/\s/.test(messageBox.value[start - 1]) ? " " : "";
-  replaceRange(pad + (kind === "file" ? "@" : "$"), start, end);
+  const marker = pad + (kind === "file" ? "@" : "$");
+  // Separate an inserted file token from existing text that would otherwise be completed over.
+  const suffix =
+    kind === "file" && /^[^\s@,;()]/.test(messageBox.value.slice(end)) ? " " : "";
+  replaceRange(marker + suffix, start, end, start + marker.length);
 }
 function chooseOption(completeOnly) {
   const option = pickerOptions[pickerIndex],
@@ -3714,6 +3725,9 @@ $("command-trigger").onclick = () => {
   updatePicker();
 };
 $("skill-trigger").onclick = () => beginMention("skill");
+$("file-trigger").onclick = () => beginMention("file");
+$("model-trigger").onclick = (event) =>
+  busy(event.currentTarget, () => runCommand("model", "", true));
 messageBox.addEventListener("click", updatePicker);
 messageBox.addEventListener("select", updatePicker);
 messageBox.addEventListener("keyup", (event) => {
@@ -4807,6 +4821,17 @@ function composerState() {
     images.some((image) => !attachmentInput(image)) ||
     sending.has(state.selectedId);
   $("command-trigger").disabled = $("skill-trigger").disabled = !writable;
+  $("file-trigger").hidden = !writable || !state.thread.cwd;
+  const modelTrigger = $("model-trigger");
+  modelTrigger.hidden = !writable || sideSelected();
+  const modelChoice =
+    [state.thread?.model, state.thread?.reasoningEffort].filter(Boolean).join(" · ") ||
+    "Model & effort";
+  const modelLabel = modelTrigger.lastElementChild;
+  if (modelLabel.textContent !== modelChoice) {
+    modelLabel.textContent = modelChoice;
+    modelTrigger.title = `Choose model and reasoning effort · ${modelChoice}`;
+  }
   $("queue-message").hidden = !state.activeTurnId || readOnly;
   $("queue-message").disabled = $("send").disabled || !state.activeTurnId;
   updatePicker();
