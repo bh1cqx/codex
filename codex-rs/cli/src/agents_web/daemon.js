@@ -3,6 +3,7 @@ export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 // Browser-only ordering stays out of tool payloads displayed as JSON.
 export const activityOrder = Symbol("activity order");
 export const reasoningPreview = Symbol("latest reasoning part");
+export const itemLifecycle = Symbol("observed item lifecycle");
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
@@ -215,8 +216,15 @@ function replaceById(items, item) {
 function mergeTurn(old, next) {
   const items = new Map((old?.items ?? []).map((item) => [item.id, item]));
   for (const item of next.items ?? []) {
-    const order = item[activityOrder] ?? items.get(item.id)?.[activityOrder];
-    items.set(item.id, order ? { ...item, [activityOrder]: order } : item);
+    const previous = items.get(item.id);
+    const order = item[activityOrder] ?? previous?.[activityOrder];
+    const lifecycle = item[itemLifecycle] ?? previous?.[itemLifecycle];
+    items.set(
+      item.id,
+      order
+        ? { ...item, [activityOrder]: order, [itemLifecycle]: lifecycle }
+        : item,
+    );
   }
   return { ...old, ...next, items: [...items.values()] };
 }
@@ -225,7 +233,12 @@ function updateItem(method, params, item) {
   switch (method) {
     case "item/started":
     case "item/completed":
-      return params.item;
+      if (
+        method === "item/started" &&
+        item?.[itemLifecycle] === "item/completed"
+      )
+        return item;
+      return { ...params.item, [itemLifecycle]: method };
     case "item/agentMessage/delta":
     case "item/plan/delta":
       return {
