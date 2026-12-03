@@ -1,3 +1,193 @@
+const pinDragThreshold = 6;
+const horizontalSwipe = (dx, dy) => Math.abs(dx) >= 1.5 * Math.abs(dy);
+
+// Capture on the list so live row replacements don't interrupt a reorder.
+export function installPinReorder(list, { enabled, move, step }) {
+  const catalog = list.closest(".catalog");
+  let drag,
+    line,
+    source,
+    frame = 0,
+    suppressClick = false;
+  function finish() {
+    if (!drag) return;
+    const { pointer, active } = drag;
+    drag = null;
+    if (active) suppressClick = true;
+    list.removeAttribute("data-pin-sorting");
+    source?.removeAttribute("data-pin-dragging");
+    line?.removeAttribute("data-pin-drop");
+    source = line = null;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    if (list.hasPointerCapture(pointer)) list.releasePointerCapture(pointer);
+  }
+  function markTarget() {
+    const hit = document
+      .elementFromPoint(drag.x, drag.y)
+      ?.closest(".session-entry[data-pinned]");
+    const target = hit && list.contains(hit) && hit !== source ? hit : null;
+    if (line !== target) line?.removeAttribute("data-pin-drop");
+    line = target;
+    if (line) {
+      const box = line.getBoundingClientRect();
+      line.dataset.pinDrop =
+        drag.y < box.top + box.height / 2 ? "before" : "after";
+    }
+  }
+  function scrollEdge() {
+    frame = 0;
+    if (!drag?.active) return;
+    const box = catalog.getBoundingClientRect();
+    if (
+      drag.x < box.left ||
+      drag.x >= box.right ||
+      drag.y < box.top ||
+      drag.y >= box.bottom
+    )
+      return;
+    const edge = 40;
+    const offset =
+      Math.max(0, drag.y - box.bottom + edge) -
+      Math.max(0, box.top + edge - drag.y);
+    if (offset) {
+      const top = catalog.scrollTop;
+      catalog.scrollTop += Math.sign(offset) * Math.ceil(Math.abs(offset) / 3);
+      if (catalog.scrollTop !== top) {
+        markTarget();
+        frame = requestAnimationFrame(scrollEdge);
+      }
+    }
+  }
+  function sync() {
+    if (!drag) return;
+    const previous = source;
+    source = document.getElementById(`session-entry-${drag.id}`);
+    if (
+      !enabled() ||
+      !source?.matches("[data-pinned]:not([hidden])") ||
+      !source.getClientRects().length
+    ) {
+      finish();
+      return;
+    }
+    if (drag.active) {
+      if (previous !== source) previous?.removeAttribute("data-pin-dragging");
+      source.setAttribute("data-pin-dragging", "");
+      markTarget();
+    }
+  }
+  list.addEventListener("pointerdown", (event) => {
+    if (drag) {
+      finish();
+      return;
+    }
+    suppressClick = false;
+    const handle = event.target.closest(".row-pin[aria-pressed=true]");
+    if (!handle || !enabled() || !event.isPrimary || event.button !== 0) return;
+    source = handle.closest(".session-entry");
+    drag = {
+      pointer: event.pointerId,
+      touch: event.pointerType === "touch",
+      id: source.querySelector(".session-row").dataset.threadId,
+      startX: event.clientX,
+      startY: event.clientY,
+    };
+  });
+  document.addEventListener("pointermove", (event) => {
+    if (!drag || drag.pointer !== event.pointerId) return;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    if (!drag.active) {
+      const dx = Math.abs(drag.x - drag.startX),
+        dy = Math.abs(drag.y - drag.startY);
+      if (Math.max(dx, dy) < pinDragThreshold) return;
+      if (drag.touch && horizontalSwipe(dx, dy)) {
+        finish();
+        return;
+      }
+      drag.active = true;
+      list.setPointerCapture(drag.pointer);
+      list.setAttribute("data-pin-sorting", "");
+    }
+    sync();
+    if (drag && !frame) frame = requestAnimationFrame(scrollEdge);
+  });
+  document.addEventListener("pointerup", (event) => {
+    if (drag?.pointer !== event.pointerId) return;
+    const { id, active } = drag;
+    if (active) {
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      sync();
+    }
+    const target = line?.querySelector(".session-row").dataset.threadId;
+    const placement = line?.dataset.pinDrop;
+    finish();
+    if (active && target) void move(id, target, placement);
+  });
+  const cancelPointer = (event) => {
+    if (drag?.pointer === event.pointerId) finish();
+  };
+  document.addEventListener("pointercancel", cancelPointer);
+  list.addEventListener("lostpointercapture", (event) => {
+    if (event.target === list) cancelPointer(event);
+  });
+  list.addEventListener(
+    "contextmenu",
+    (event) => {
+      if (!drag) return;
+      const active = drag.active;
+      finish();
+      if (active) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    },
+    true,
+  );
+  list.addEventListener(
+    "click",
+    (event) => {
+      if (!suppressClick || !(event.detail || event.pointerType)) return;
+      suppressClick = false;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true,
+  );
+  list.addEventListener("keydown", (event) => {
+    if (
+      !event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      !enabled()
+    )
+      return;
+    const handle = event.target.closest(".row-pin[aria-pressed=true]");
+    if (!handle || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    step(
+      handle.closest(".session-entry").querySelector(".session-row").dataset
+        .threadId,
+      event.key === "ArrowUp",
+    );
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && drag) {
+      event.preventDefault();
+      finish();
+    }
+  });
+  window.addEventListener("blur", finish);
+  window.addEventListener("pagehide", finish);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) finish();
+  });
+  return sync;
+}
+
 // Touch drags reveal actions on the same session even when a catalog refresh replaces its row.
 export function installSessionSwipes(list, { run, actionsFor, icon }) {
   let shown,
@@ -144,8 +334,17 @@ export function installSessionSwipes(list, { run, actionsFor, icon }) {
     const dx = event.clientX - drag.x,
       dy = event.clientY - drag.y;
     if (!drag.horizontal) {
+      if (
+        drag.onPinnedHandle &&
+        Math.max(Math.abs(dx), Math.abs(dy)) >= pinDragThreshold &&
+        !horizontalSwipe(dx, dy)
+      ) {
+        drag = null;
+        clear();
+        return;
+      }
       if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
-      if (Math.abs(dx) < Math.abs(dy) * 1.5) {
+      if (!horizontalSwipe(dx, dy)) {
         suppressClick = true;
         cancel();
         return;
@@ -220,6 +419,7 @@ export function installSessionSwipes(list, { run, actionsFor, icon }) {
         drag = {
           id,
           pointer: event.pointerId,
+          onPinnedHandle: button?.matches(".row-pin[aria-pressed=true]"),
           x: event.clientX,
           y: event.clientY,
           base: shown?.id === id ? shown.offset : 0,
