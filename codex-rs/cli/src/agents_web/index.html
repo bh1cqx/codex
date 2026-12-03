@@ -993,6 +993,89 @@
         </section>
       </div>
     </dialog>
+    <dialog
+      id="file-preview"
+      aria-labelledby="file-preview-title"
+      aria-describedby="file-preview-path"
+    >
+      <header class="file-preview-header">
+        <div class="file-preview-identity">
+          <h2 id="file-preview-title" dir="auto">File preview</h2>
+          <p id="file-preview-path" dir="auto"></p>
+        </div>
+        <button type="button" id="file-preview-close" class="secondary">
+          Close
+        </button>
+      </header>
+      <div class="file-preview-tools" role="group" aria-label="File actions">
+        <a
+          id="file-preview-up"
+          aria-label="Parent directory"
+          title="Parent directory"
+          hidden
+        >
+          <svg class="icon" aria-hidden="true"><use href="#arrow-up"></use></svg
+          ><span>Up</span>
+        </a>
+        <span id="file-preview-meta"></span>
+        <div
+          id="file-preview-modes"
+          role="group"
+          aria-label="Markdown display"
+          hidden
+        >
+          <button id="file-preview-rendered" type="button" aria-pressed="true">
+            Preview
+          </button>
+          <button id="file-preview-source" type="button" aria-pressed="false">
+            Source
+          </button>
+        </div>
+        <button type="button" id="file-preview-download" class="secondary" hidden>
+          Download file
+        </button>
+        <button
+          type="button"
+          id="file-preview-popout"
+          class="secondary"
+          title="Pop out"
+          aria-label="Pop out"
+          hidden
+        >
+          <svg class="icon" aria-hidden="true"><use href="#pop-out"></use></svg
+          ><span>Pop out</span>
+        </button>
+      </div>
+      <p id="file-preview-notice" role="status" hidden></p>
+      <div id="file-preview-problem" hidden>
+        <span id="file-preview-error" role="alert"></span>
+        <button id="file-preview-retry" class="secondary" type="button" hidden>
+          Retry
+        </button>
+      </div>
+      <section
+        id="file-preview-content"
+        tabindex="0"
+        aria-label="File contents"
+      ></section>
+    </dialog>
+    <div
+      id="file-preview-menu"
+      class="context-menu"
+      role="menu"
+      aria-label="File actions"
+      hidden
+    >
+      <button data-action="open" type="button" role="menuitem" tabindex="-1">
+        Open preview
+      </button>
+      <button data-action="download" type="button" role="menuitem" tabindex="-1">
+        Download
+      </button>
+      <button data-action="copy" type="button" role="menuitem" tabindex="-1">
+        Copy path
+      </button>
+    </div>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form id="dialog-form">
         <h2 id="dialog-title"></h2>
