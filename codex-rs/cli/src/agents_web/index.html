@@ -363,7 +363,23 @@
             <span id="side-main-name" dir="auto"></span>
             <span id="side-main-status"></span>
           </div>
-          <h2 id="conversation-title" tabindex="-1">Conversation</h2>
+          <div class="conversation-title-row">
+            <h2 id="conversation-title" tabindex="-1">Conversation</h2>
+            <button
+              id="rename-title"
+              class="icon-button"
+              type="button"
+              aria-label="Rename session"
+              title="Rename session"
+              aria-haspopup="dialog"
+              aria-controls="dialog"
+              disabled
+            >
+              <svg class="icon" aria-hidden="true">
+                <use href="#edit-name" />
+              </svg>
+            </button>
+          </div>
           <div class="session-info">
             <div id="thread-location" class="thread-location"></div>
             <button

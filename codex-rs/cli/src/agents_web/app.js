@@ -136,12 +136,9 @@ function schedule() {
     });
 }
 
-function threadTitle(thread) {
+function threadTitle(thread, fallback = "Untitled session") {
   return (
-    thread?.name ||
-    thread?.preview?.trim() ||
-    thread?.agentNickname ||
-    "Untitled session"
+    thread?.name || thread?.preview?.trim() || thread?.agentNickname || fallback
   );
 }
 function status(thread) {
@@ -316,6 +313,7 @@ function sideTitle(chat) {
   );
 }
 function selectedSideTitle() {
+  if (state.thread?.name) return state.thread.name;
   const chat = state.sideChats.find((c) => c.id === state.selectedId);
   if (chat?.name || chat?.preview) return sideTitle(chat);
   const first = state.turns[0]?.items?.find(
@@ -3985,7 +3983,11 @@ function editDialog(mode, target = state?.thread) {
     field.required = !creating;
     field.autocomplete = "off";
     if (creating) field.placeholder = "Use the launch directory";
-    else field.value = target?.name || "";
+    else
+      field.value =
+        sideSelected() && target?.id === state.selectedId
+          ? selectedSideTitle()
+          : threadTitle(target, "");
     body.append(field);
   }
   const cancel = button("Cancel", "secondary", () => $("dialog").close());
@@ -4032,6 +4034,21 @@ function editDialog(mode, target = state?.thread) {
   dialog(title, body, [cancel, submit]);
 }
 $("new-session").onclick = () => editDialog("create");
+function canRenameTitle() {
+  const side = sideSelected();
+  return (
+    state?.connection === "connected" &&
+    Boolean(state.selectedId) &&
+    !state.loadingThread &&
+    !state.sessionUnavailable &&
+    state.thread?.id === state.selectedId &&
+    (!side || state.sideStorage === "attached") &&
+    ((!sessionWindow && !side) || state.thread?.canAcceptDirectInput !== false)
+  );
+}
+$("rename-title").onclick = () => {
+  if (canRenameTitle()) editDialog("rename", state.thread);
+};
 async function forkSelectedSession() {
   const id = await client.forkSession();
   if (id === state.selectedId) updateUrl(id);
@@ -4192,6 +4209,8 @@ function render() {
   document.title = `${title} · Codex`;
   $("conversation-title").textContent = title;
   $("conversation-title").title = title;
+  $("rename-title").disabled = !canRenameTitle();
+  $("rename-title").hidden = sideSelected() && state.sideStorage !== "attached";
   $("thread-location").textContent = thread?.cwd || "";
   $("thread-location").title = thread?.cwd || "";
   renderRuntime(thread);
