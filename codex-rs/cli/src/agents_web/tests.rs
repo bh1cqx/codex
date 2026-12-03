@@ -301,6 +301,32 @@ async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()>
 }
 
 #[test]
+fn account_header_can_read_quotas_without_enabling_billing_actions() -> anyhow::Result<()> {
+    for params in [
+        Value::Null,
+        json!({}),
+        json!({"supportsLunaReserve":true}),
+        json!(1),
+    ] {
+        let request = json!({"id":1,"method":"account/rateLimits/read","params":params});
+        let expected = params.is_null() || params == json!({});
+        assert_eq!(
+            allow_client_request(&serde_json::from_value(request)?),
+            expected
+        );
+    }
+    for method in [
+        "account/read",
+        "account/login/start",
+        "account/rateLimitResetCredits/consume",
+    ] {
+        let request = json!({"id":1,"method":method,"params":{}});
+        assert!(!allow_client_request(&serde_json::from_value(request)?));
+    }
+    Ok(())
+}
+
+#[test]
 fn browser_actions_preserve_the_threads_permissions() {
     let mut tab = BrowserTab::default();
     for (method, params) in [
