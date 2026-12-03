@@ -1044,12 +1044,23 @@
       </header>
       <div class="diff-toolbar" role="group" aria-label="Diff display">
         <div id="diff-options" role="group" aria-label="Diff options">
-          <label class="diff-source-label" for="diff-source"
-            >Source
+          <div class="diff-source-label">
+            <label for="diff-source">Source</label>
             <select id="diff-source" aria-label="Diff source">
               <option value="">Session changes</option>
             </select>
-          </label>
+            <button
+              id="diff-find-source"
+              class="secondary"
+              type="button"
+              aria-haspopup="dialog"
+              aria-controls="diff-source-picker"
+              hidden
+            >
+              <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
+              <span>Session changes</span>
+            </button>
+          </div>
           <label class="diff-compare-label" for="diff-compare" hidden
             >Comparison
             <select id="diff-compare" aria-label="Git comparison">
@@ -1190,6 +1201,38 @@
           <div id="diff-changes"></div>
         </section>
       </div>
+    </dialog>
+    <dialog id="diff-source-picker" aria-labelledby="diff-source-title">
+      <div class="navigator-header">
+        <h2 id="diff-source-title">Choose diff source</h2>
+        <button
+          type="button"
+          id="diff-source-dismiss"
+          class="icon-button"
+          aria-label="Close source picker"
+        >
+          ×
+        </button>
+      </div>
+      <input
+        id="diff-source-query"
+        class="answer-field"
+        type="search"
+        role="combobox"
+        aria-label="Search by branch or path"
+        aria-autocomplete="list"
+        aria-expanded="true"
+        aria-controls="diff-source-results"
+        placeholder="Search by branch or path…"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <p id="diff-source-status" role="status"></p>
+      <div
+        id="diff-source-results"
+        role="listbox"
+        aria-label="Diff sources"
+      ></div>
     </dialog>
     <dialog
       id="file-preview"
