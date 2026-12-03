@@ -601,6 +601,7 @@ export function installRowMenu(
     connected,
     listTmux,
     openTmux,
+    selection,
     menu = byId("row-menu"),
     rowAttribute = "data-thread-id",
     moreSelector = ".row-more",
@@ -708,12 +709,19 @@ export function installRowMenu(
     const more = entryFor(row).querySelector(moreSelector);
     more.setAttribute("aria-expanded", "true");
     row.setAttribute("aria-expanded", "true");
-    menu.setAttribute("aria-label", more.getAttribute("aria-label"));
+    const count = selection?.count ?? 1;
+    const summary = count > 1 ? `${count} selected` : "";
+    menu.setAttribute(
+      "aria-label",
+      summary
+        ? `Actions for ${summary} sessions`
+        : more.getAttribute("aria-label"),
+    );
     if (tmuxGroup && !connected()) {
       tmuxGroup.remove();
       tmuxGroup = null;
     }
-    const labels = items.map((item) => item.label).join("\n");
+    const labels = [summary, ...items.map((item) => item.label)].join("\n");
     if (choices === labels) return;
     const activeKey = document.activeElement?.dataset.action;
     choices = labels;
@@ -723,28 +731,37 @@ export function installRowMenu(
       ),
       ...(tmuxGroup ? [tmuxGroup] : []),
     );
+    if (summary) {
+      const caption = document.createElement("span");
+      caption.className = "menu-selection-count";
+      caption.textContent = summary;
+      menu.prepend(caption);
+    }
     if (activeKey)
       (
         menu.querySelector(`[data-action="${CSS.escape(activeKey)}"]`) ||
-        menu.firstElementChild
+        menu.querySelector('[role="menuitem"]')
       ).focus();
   }
   function show(entry, anchor, pointerType, x, y) {
     const row = rowIn(entry);
-    if (!row) return;
+    if (!row) return false;
     dismiss();
-    id = row.getAttribute(rowAttribute);
+    const rowId = row.getAttribute(rowAttribute);
+    selection?.targetsFor(rowId);
+    if (!actionsFor(rowId).length) return false;
+    id = rowId;
     opener = anchor?.closest(moreSelector) ? "more" : "row";
     choices = null;
     menu.hidden = false;
     sync();
-    if (menu.hidden) return;
+    if (menu.hidden) return false;
     const box = (
       opener === "more" ? anchor.closest(moreSelector) : row
     ).getBoundingClientRect();
     anchorPoint = { x: x ?? box.left, y: y ?? box.bottom };
     place();
-    menu.firstElementChild.focus({ preventScroll: true });
+    menu.querySelector('[role="menuitem"]').focus({ preventScroll: true });
     const desktopInput = pointerType
       ? pointerType === "mouse"
       : matchMedia("(hover: hover) and (pointer: fine)").matches;
@@ -755,20 +772,21 @@ export function installRowMenu(
       connected()
     )
       loadTmux();
+    return true;
   }
   list.addEventListener("contextmenu", (event) => {
     const entry = entryFor(event.target);
-    const row = rowIn(entry);
-    if (!row || !actionsFor(row.getAttribute(rowAttribute)).length) return;
-    event.preventDefault();
     const atPointer = event.clientX || event.clientY;
-    show(
-      entry,
-      event.target,
-      event.pointerType,
-      atPointer ? event.clientX : undefined,
-      atPointer ? event.clientY : undefined,
-    );
+    if (
+      show(
+        entry,
+        event.target,
+        event.pointerType,
+        atPointer ? event.clientX : undefined,
+        atPointer ? event.clientY : undefined,
+      )
+    )
+      event.preventDefault();
   });
   list.addEventListener("click", (event) => {
     const trigger = event.target.closest(moreSelector);
@@ -778,10 +796,7 @@ export function installRowMenu(
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
       return;
     const entry = entryFor(event.target);
-    const row = rowIn(entry);
-    if (!row || !actionsFor(row.getAttribute(rowAttribute)).length) return;
-    event.preventDefault();
-    show(entry, event.target);
+    if (show(entry, event.target)) event.preventDefault();
   });
   installMenuKeys(menu, dismiss);
   document.addEventListener(
