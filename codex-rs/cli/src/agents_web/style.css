@@ -3268,6 +3268,7 @@ pre {
   }
   #more-filters {
     display: block;
+    flex: none;
     min-height: 44px;
     min-width: 44px;
     field-sizing: content;
@@ -3318,6 +3319,28 @@ pre {
   }
   #session-list .snippet:has(> .empty-snippet:only-child) {
     display: none;
+  }
+}
+@media (max-width: 360px) {
+  #filters {
+    gap: 1px;
+    padding-inline: 0;
+    overflow-x: auto;
+  }
+  #filters button {
+    padding-inline: 3px;
+  }
+  #filters .count {
+    padding-inline: 3px;
+  }
+  #filters:has(#more-filters option:checked:not([value=""])) button {
+    min-inline-size: 44px;
+    padding-inline: 1px;
+    gap: 1px;
+    font-size: 12px;
+  }
+  #filters:has(#more-filters option:checked:not([value=""])) .count {
+    padding-inline: 1px;
   }
 }
 #grouping {

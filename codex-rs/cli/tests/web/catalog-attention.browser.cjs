@@ -245,8 +245,16 @@ async function review(browser, width, capture = async () => {}) {
     await state(p, approval, "working");
     await state(p, idle, "idle");
     await state(p, failed, "error");
-    const initial = await row(p, question).boundingBox(),
-      which = await row(p, approval).boundingBox();
+    const heights = await p.evaluate(
+      (ids) =>
+        ids.map(
+          (id) =>
+            document
+              .querySelector(`.session-row[data-thread-id="${id}"]`)
+              .getBoundingClientRect().height,
+        ),
+      [question, approval],
+    );
     host.status(question, "waitingOnUserInput");
     host.status(approval, "waitingOnApproval");
     await state(p, question, "input");
@@ -256,8 +264,8 @@ async function review(browser, width, capture = async () => {}) {
       aCue = await cue(p, approval);
     assert.notEqual(qCue.badge, aCue.badge);
     assert.notEqual(qCue.railColor, aCue.railColor);
-    assert.equal(qCue.height, initial.height);
-    assert.equal(aCue.height, which.height);
+    assert.equal(qCue.height, heights[0]);
+    assert.equal(aCue.height, heights[1]);
     await capture(p, "mixed");
     if (mobile) await p.locator("#select-sessions").tap();
     const select = (loc) =>

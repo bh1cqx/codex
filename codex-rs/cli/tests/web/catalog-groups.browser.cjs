@@ -224,6 +224,34 @@ async function verify(browser, touch) {
     await ctx.close();
   }
 }
+async function checkLargeFilterCounts(page) {
+  // Measure the native select at its preferred width, then put it back in the phone toolbar.
+  const geometry = await page.locator("#filters").evaluate((group) => {
+    const more = group.querySelector("select");
+    const counts = [...group.querySelectorAll(".count")].map((badge, i) => {
+      const original = badge.textContent;
+      badge.textContent = i === 0 ? "525" : i === 2 ? "210" : "105";
+      return [badge, original];
+    });
+    const saved = more.querySelector('[value="saved"]');
+    const original = saved.textContent;
+    saved.textContent = "Inactive 105";
+    more.value = "saved";
+    const width = more.getBoundingClientRect().width;
+    const fits = group.scrollWidth <= group.clientWidth + 1;
+    more.style.position = "absolute";
+    const preferred = more.getBoundingClientRect().width;
+    more.style.removeProperty("position");
+    saved.textContent = original;
+    more.value = "";
+    for (const [badge, text] of counts) badge.textContent = text;
+    return { width, preferred, fits };
+  });
+  assert(
+    geometry.fits && geometry.width >= geometry.preferred - 1,
+    JSON.stringify(geometry),
+  );
+}
 async function verifyFilters(browser, width, sidebar = 0) {
   const touch = width < 761,
     ctx = await browser.newContext({
@@ -262,6 +290,7 @@ async function verifyFilters(browser, width, sidebar = 0) {
       );
     }
     await counts([5, 1, 0, 3, 1]);
+    if (width === 320) await checkLargeFilterCounts(p);
     if (touch) {
       const more = group.getByRole("combobox", {
         name: "More session filters",
