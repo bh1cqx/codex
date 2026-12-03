@@ -232,13 +232,17 @@ async function verify(browser, width, touch) {
       await page.locator('#messages > [data-item-id="out"]').count(),
       1,
     );
-    await save(page, { activityGroups: "expanded" });
+    const deviceSetting =
+      width <= 760 || touch ? "mobileActivityGroups" : "desktopActivityGroups";
+    if (deviceSetting === "desktopActivityGroups")
+      await save(page, { desktopActivityGroups: "collapsed" });
+    await save(page, { [deviceSetting]: "expanded" });
     await openState(second, true);
     await openState(first, false);
     await toggle.click();
     await openState(first, true);
     assert(await reasoning.evaluate((x) => x.open));
-    await save(page, { activityGroups: "collapsed" });
+    await save(page, { [deviceSetting]: "collapsed" });
     await openState(second, true);
     await openState(first, true);
     await second.getByRole("link", { name: "Full diff", exact: true }).click();
@@ -278,12 +282,70 @@ async function verify(browser, width, touch) {
     await context.close();
   }
 }
+async function independent(browser) {
+  const desktop = await browser.newContext({
+      viewport: { width: 1280, height: 840 },
+    }),
+    mobile = await browser.newContext({
+      viewport: { width: 320, height: 710 },
+      isMobile: true,
+      hasTouch: true,
+    });
+  const prefs = mockPreferences();
+  // Exercise the existing global preferences format returned by older bridges.
+  prefs.replaceOnDisk({
+    colorScheme: "system",
+    palette: "github",
+    activityGroups: "auto",
+  });
+  try {
+    const visit = async (context) => {
+      const page = await context.newPage();
+      await fixture([id, other], source(prefs).handle)(page);
+      await page.goto(`${origin}/?thread=${other}#token=test`);
+      await groups(page).first().waitFor();
+      return page;
+    };
+    const d = await visit(desktop),
+      m = await visit(mobile);
+    const dg = groups(d).first(),
+      mg = groups(m).first();
+    await openState(dg, true);
+    await openState(mg, false);
+    await save(d, { mobileActivityGroups: "expanded" });
+    await openState(mg, true);
+    await openState(dg, true);
+    await save(m, { desktopActivityGroups: "collapsed" });
+    await openState(dg, false);
+    await openState(mg, true);
+    await d.setViewportSize({ width: 760, height: 710 });
+    await openState(dg, true);
+    await d.setViewportSize({ width: 761, height: 710 });
+    await openState(dg, false);
+    await m.setViewportSize({ width: 990, height: 710 });
+    await openState(mg, true);
+    await summary(dg).click();
+    await openState(dg, true);
+    await save(m, { mobileActivityGroups: "collapsed" });
+    await openState(mg, false);
+    await openState(dg, true);
+    assert.deepEqual(prefs.updates, [
+      { mobileActivityGroups: "expanded" },
+      { desktopActivityGroups: "collapsed" },
+      { mobileActivityGroups: "collapsed" },
+    ]);
+  } finally {
+    await desktop.close();
+    await mobile.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const b = await chromium.launch({
       executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
     });
     try {
+      await independent(b);
       for (const [width, touch] of [
         [1280, false],
         [390, false],
