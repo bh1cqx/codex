@@ -136,6 +136,7 @@ const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const client = createAgentClient({
   singleThreadId,
+  monitorHost: !diffWindow && !fileWindow,
   initialSideId: launchSide,
   onSideDraft: recordSideDraft,
   onSideArchived(parentId, sideId) {
@@ -4681,6 +4682,7 @@ const quotaFields = [
 ];
 const headerFields = [
   ...quotaFields,
+  { key: "resources", name: "Host resources", node: $("host-resources") },
   {
     key: "activity",
     name: "Session activity",
@@ -5908,6 +5910,8 @@ function openPreferences() {
       select.add(new Option(`${px} px`, String(px)));
   const fields = body.querySelectorAll("fieldset");
   const headerRows = body.querySelector("#header-preferences tbody");
+  const volumes = body.querySelector("#resource-volumes");
+  const volumeChoices = body.querySelector("#resource-volume-choices");
   const headerControls = [];
   for (const { key, name, desktopOnly } of headerFields) {
     const row = headerRows.insertRow();
@@ -5963,11 +5967,51 @@ function openPreferences() {
       }
       input.checked = draft[name]?.[value] ?? saved;
     }
+    const savedMounts = current?.resourceMounts ?? ["/"];
+    const selected = draft.resourceMounts ?? savedMounts;
+    const available = state?.hostResources?.mounts ?? [];
+    if (
+      draft.resourceMounts &&
+      selected.length === savedMounts.length &&
+      selected.every((path) => savedMounts.includes(path))
+    )
+      delete draft.resourceMounts;
+    // Keep unavailable selections visible so a disconnected disk can be removed.
+    volumes.hidden =
+      !state?.hostResources ||
+      (!available.length && !state.hostResources.samples.length);
+    if (!volumes.hidden) {
+      const paths = [...new Set([...available, ...savedMounts, ...selected])];
+      reconcile(
+        volumeChoices,
+        paths.map((path) => ({
+          key: path,
+          version: available.includes(path),
+          build() {
+            const label = el("label");
+            const input = el("input");
+            input.type = "checkbox";
+            input.name = "resourceMounts";
+            input.value = path;
+            input.setAttribute("aria-label", `Monitor ${path}`);
+            label.append(input, el("bdi", "", path));
+            if (!available.includes(path))
+              label.append(el("small", "", "Unavailable"));
+            return label;
+          },
+          update(label) {
+            label.firstElementChild.checked = selected.includes(path);
+          },
+        })),
+      );
+    }
     if (node.open && body.isConnected && current) {
       applyTheme({ ...current, ...draft });
       applyInstallationName(draft.installationName ?? current.installationName);
-      if (draft.desktopHeader || draft.mobileHeader) {
+      if (draft.desktopHeader || draft.mobileHeader || draft.resourceMounts) {
         renderHeader({
+          ...current,
+          resourceMounts: selected,
           desktopHeader: { ...current.desktopHeader, ...draft.desktopHeader },
           mobileHeader: { ...current.mobileHeader, ...draft.mobileHeader },
         });
@@ -6004,7 +6048,17 @@ function openPreferences() {
     }
   }
   body.oninput = ({ target }) => {
-    if (target.name === "desktopHeader" || target.name === "mobileHeader")
+    if (target.name === "resourceMounts") {
+      const selected = new Set(
+        draft.resourceMounts ?? state.preferences.resourceMounts,
+      );
+      if (target.checked) selected.add(target.value);
+      else selected.delete(target.value);
+      draft.resourceMounts = [...selected];
+    } else if (
+      target.name === "desktopHeader" ||
+      target.name === "mobileHeader"
+    )
       (draft[target.name] ??= {})[target.value] = target.checked;
     else if (target.type === "checkbox") draft[target.name] = target.checked;
     else if (target.name.endsWith("ViewerFontSize"))
@@ -6458,6 +6512,7 @@ document.addEventListener("visibilitychange", () => {
   ) {
     client.loadPreferences().catch(() => {});
     client.refreshAccountRateLimits();
+    client.refreshHostResources();
   }
 });
 window.addEventListener("pagehide", (event) => {
