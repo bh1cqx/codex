@@ -106,6 +106,8 @@ rename to "new \303\251"
   assert.deepEqual(files[0].patches[1], {
     turnId: "rename",
     kind: "rename",
+    oldPath: "old é",
+    newPath: "new é",
     text: raw,
   });
   assert.equal(resolveDiffFile(files, "old%20%C3%A9", cwd), null);
