@@ -3264,7 +3264,8 @@ pre {
     min-height: 44px;
     padding-inline: 4px;
   }
-  #filters :is([data-filter="idle"], [data-filter="saved"]) {
+  #filters
+    :is([data-filter="unread"], [data-filter="idle"], [data-filter="saved"]) {
     display: none;
   }
   #more-filters {

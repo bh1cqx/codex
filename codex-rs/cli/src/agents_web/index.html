@@ -255,7 +255,7 @@
               id="filters"
               class="filters"
               role="group"
-              aria-label="Filter sessions by status"
+              aria-label="Filter sessions"
             >
               <button type="button" data-filter="all" aria-pressed="true">
                 All <span class="count">0</span>
@@ -270,6 +270,9 @@
               >
                 Needs you <span class="count">0</span>
               </button>
+              <button type="button" data-filter="unread" aria-pressed="false">
+                Unread <span class="count">0</span>
+              </button>
               <button type="button" data-filter="idle" aria-pressed="false">
                 Ready <span class="count">0</span>
               </button>
@@ -278,6 +281,7 @@
               </button>
               <select id="more-filters" aria-label="More session filters">
                 <option value="" disabled>More</option>
+                <option value="unread">Unread 0</option>
                 <option value="idle">Ready 0</option>
                 <option value="saved">Inactive 0</option>
               </select>
