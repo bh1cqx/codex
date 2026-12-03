@@ -32,13 +32,13 @@ function pathKey(path, cwd) {
   return /^[A-Za-z]:[/\\]/.test(cwd) ? path.toLowerCase() : path;
 }
 
-function localTarget(href) {
+function localTarget(href, directories = false) {
   if (
     typeof href !== "string" ||
     !href ||
     /[\u0000-\u001f\u007f]/.test(href) ||
     /^[#?]|^[/\\]{2}/.test(href) ||
-    href.endsWith("/")
+    (!directories && href.endsWith("/"))
   )
     return null;
   if (/^[A-Za-z]:[/\\]/.test(href)) return href;
@@ -56,7 +56,7 @@ function localTarget(href) {
       url.protocol !== "file:" ||
       url.hostname ||
       url.search ||
-      url.pathname.endsWith("/")
+      (!directories && url.pathname.endsWith("/"))
     )
       return null;
     return url.pathname.replace(/^\/(?=[A-Za-z]:\/)/, "") + url.hash;
@@ -67,6 +67,79 @@ function localTarget(href) {
 
 export function isLocalDiffTarget(href) {
   return localTarget(href) !== null;
+}
+
+function decodedPath(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+// File changes supply literal paths. Markdown destinations use URL escapes and optional line or heading fragments.
+export function resolveLocalLink(
+  href,
+  cwd,
+  { literal = false, documentPath } = {},
+) {
+  if (literal && /^[/\\]{2}/.test(href)) return null;
+  const target = literal
+    ? href
+    : documentPath && /^#[^#]+$/.test(href)
+      ? `${encodeURI(documentPath).replaceAll("#", "%23")}${href}`
+      : localTarget(href, true);
+  if (!target || /[\u0000-\u001f\u007f]/.test(target)) return null;
+  let path = target;
+  let fragment = "";
+  let lineHint;
+  if (!literal) {
+    const hash = target.indexOf("#");
+    if (hash >= 0) {
+      fragment = decodedPath(target.slice(hash + 1));
+      path = target.slice(0, hash);
+    }
+    lineHint = fragment
+      ? /^L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(fragment)
+      : /:(\d+)(?::\d+)?$/.exec(path);
+    if (!fragment && lineHint) path = path.slice(0, lineHint.index);
+    path = decodedPath(path);
+  }
+  if (
+    !path ||
+    /[\u0000-\u001f\u007f]/.test(path + fragment) ||
+    /^[/\\]{2}/.test(path)
+  )
+    return null;
+  let base = documentPath
+    ? documentPath.slice(0, documentPath.lastIndexOf("/") + 1)
+    : cwd;
+  const windows = /^[A-Za-z]:[/\\]/;
+  if (windows.test(path) || windows.test(base ?? "")) {
+    path = path.replaceAll("\\", "/");
+    base = base?.replaceAll("\\", "/");
+  }
+  const rooted = (value) =>
+    value && (/^\/|^~(?:\/|$)/.test(value) || windows.test(value));
+  if (!rooted(path)) {
+    if (!rooted(base)) return null;
+    path = `${base.replace(/\/$/, "")}/${path}`;
+  }
+  if (/^\w:\/$/.test(path)) return { path };
+  const home = /^~(?:\/|$)/.test(path);
+  path = normalizedPath(home ? `/${path.slice(1)}` : path);
+  if (!path) return null;
+  if (home) path = path === "/" ? "~" : `~${path}`;
+  const line = Number(lineHint?.[1]);
+  if (Number.isSafeInteger(line) && line >= 1) {
+    const end = Number(lineHint[2]);
+    return {
+      path,
+      line,
+      ...(Number.isSafeInteger(end) && end > line ? { endLine: end } : {}),
+    };
+  }
+  return fragment && !lineHint ? { path, anchor: fragment } : { path };
 }
 
 export function resolveDiffFile(

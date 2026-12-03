@@ -30,7 +30,7 @@ function linkTarget(link) {
   // A local path has an in-app navigation href. Only emit the author's destination.
   if (new URLSearchParams(target.split("#", 2)[1] || "").has("token"))
     return "";
-  if (!link.classList.contains("diff-file-link")) {
+  if (!link.matches(".local-file-link, .diff-file-link")) {
     let url;
     try {
       url = new URL(target);
