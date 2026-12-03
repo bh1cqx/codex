@@ -301,6 +301,27 @@ async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()>
 }
 
 #[test]
+fn host_resource_reads_are_local_and_accept_only_the_sample_cursor() {
+    let mut tab = BrowserTab::default();
+    let read = |params| json!({"id":1,"method":"web/resources/read","params":params}).to_string();
+    assert!(matches!(
+        client_message(&read(json!({})), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::HostResources(_, None)))
+    ));
+    assert!(matches!(
+        client_message(&read(json!({"afterMs":42})), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::HostResources(_, Some(42))))
+    ));
+    for params in [
+        json!({"path":"/other"}),
+        json!({"afterMs":-1}),
+        json!({"afterMs":"42"}),
+    ] {
+        assert!(client_message(&read(params), &mut tab, "/fixture").is_err());
+    }
+}
+
+#[test]
 fn account_header_can_read_quotas_without_enabling_billing_actions() -> anyhow::Result<()> {
     for params in [
         Value::Null,

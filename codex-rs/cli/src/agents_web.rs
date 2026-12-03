@@ -75,6 +75,9 @@ mod local_files;
 #[path = "agents_web/preferences.rs"]
 mod preferences;
 
+#[path = "agents_web/resources.rs"]
+mod resources;
+
 #[path = "agents_web/side.rs"]
 mod side;
 
@@ -94,6 +97,7 @@ struct WebState {
     auth: WebsocketAuthPolicy,
     content_policy: HeaderValue,
     preferences: preferences::Store,
+    resources: resources::Resources,
     downloads: local_files::Downloads,
     sides: side::CreationLocks,
     answers: async_replies::Claims,
@@ -126,6 +130,8 @@ impl WebState {
                 },
             }),
         })?;
+        let preferences = preferences::Store::new(codex_home);
+        let resources = resources::Resources::start(preferences.subscribe());
         Ok(Self {
             socket: socket.to_owned(),
             cwd: cwd
@@ -136,7 +142,8 @@ impl WebState {
             authority,
             auth,
             content_policy,
-            preferences: preferences::Store::new(codex_home),
+            preferences,
+            resources,
             downloads: local_files::Downloads::default(),
             sides: side::CreationLocks::default(),
             answers: async_replies::Claims::default(),
@@ -465,6 +472,10 @@ async fn relay(
                         let wakes = json!({});
                         browser.send(BrowserMessage::text(json!({"id":id,"result":{"wakes":wakes}}).to_string())).await?;
                     }
+                    Ok(Some(BrowserRequest::HostResources(id, after))) => {
+                        let snapshot = state.resources.snapshot(after);
+                        browser.send(BrowserMessage::text(json!({"id":id,"result":snapshot}).to_string())).await?;
+                    }
                     Ok(Some(BrowserRequest::AsyncAnswer(request))) => {
                         let claim = match state.answers.reserve(&request.keys) {
                             Ok(claim) => claim,
@@ -656,6 +667,7 @@ enum BrowserRequest {
     Tmux(RequestId, tmux::Request),
     Forward(String),
     ScheduledWakes(RequestId),
+    HostResources(RequestId, Option<u64>),
     ThreadContext(ContextRead),
 }
 
@@ -1133,6 +1145,19 @@ fn client_message(
                 rpc_error(Some(&req.id), -32602, "Invalid tmux session or thread ID.")
             })?;
             return Ok(Some(BrowserRequest::Tmux(req.id.clone(), op)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/resources/read" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields, rename_all = "camelCase")]
+            struct Params {
+                after_ms: Option<u64>,
+            }
+            let params: Params = serde_json::from_value(req.params.clone().unwrap_or_default())
+                .map_err(|_| rpc_error(Some(&req.id), -32602, "Invalid host resource cursor."))?;
+            return Ok(Some(BrowserRequest::HostResources(
+                req.id.clone(),
+                params.after_ms,
+            )));
         }
         JSONRPCMessage::Request(req) if req.method == "web/scheduledWakes" => {
             return Ok(Some(BrowserRequest::ScheduledWakes(req.id.clone())));
