@@ -827,6 +827,9 @@ h1 {
   --filter-ink: var(--saved);
   --filter-fill: var(--saved-bg);
 }
+#more-filters {
+  display: none;
+}
 .count {
   font: 11px var(--mono);
   padding: 2px 5px;
@@ -3239,6 +3242,73 @@ pre {
 @media (max-width: 370px) {
   .connection {
     font-size: 10px;
+  }
+}
+@media (max-width: 480px) {
+  #filters {
+    flex-wrap: nowrap;
+    gap: 2px;
+    padding-block: 0;
+  }
+  #filters button {
+    min-height: 44px;
+    padding-inline: 4px;
+  }
+  #filters :is([data-filter="idle"], [data-filter="saved"]) {
+    display: none;
+  }
+  #more-filters {
+    display: block;
+    min-height: 44px;
+    min-width: 44px;
+    field-sizing: content;
+    padding-inline: 2px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--subtle);
+    color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  #more-filters:has(option:checked:not([value=""])) {
+    background: var(--surface);
+    color: var(--accent);
+  }
+  #session-list .session-row {
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    gap: 2px 5px;
+  }
+  #session-list .identity,
+  #session-list .row-labels {
+    display: contents;
+  }
+  #session-list .row-title {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+  #session-list .row-project {
+    grid-area: 2 / 2;
+  }
+  #session-list .row-time {
+    grid-area: 2 / 3;
+    align-self: center;
+  }
+  #session-list .session-row .pill {
+    grid-area: 2 / 1;
+    justify-self: start;
+  }
+  #session-list .session-row .pill.scheduled {
+    grid-area: 3 / 1 / 4 / -1;
+  }
+  #session-list .session-row:has(.scheduled) .row-project {
+    grid-column: 1 / 3;
+  }
+  #session-list .session-row .snippet {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+  #session-list .snippet:has(> .empty-snippet:only-child) {
+    display: none;
   }
 }
 #grouping {

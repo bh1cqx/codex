@@ -194,7 +194,8 @@ async function verify(browser, touch) {
     await row(1).waitFor();
     assert.equal(await ready.getAttribute("aria-expanded"), "true");
     assert(await ready.evaluate((x) => x === document.activeElement));
-    await page.locator('#filters [data-filter="saved"]').click();
+    if (touch) await page.locator("#more-filters").selectOption("saved");
+    else await page.locator('#filters [data-filter="saved"]').click();
     await assertGroups(page, { Inactive: 1 });
     await page.locator('#filters [data-filter="all"]').click();
     await group.selectOption("directory");
@@ -261,6 +262,27 @@ async function verifyFilters(browser, width, sidebar = 0) {
       );
     }
     await counts([5, 1, 0, 3, 1]);
+    if (touch) {
+      const more = group.getByRole("combobox", {
+        name: "More session filters",
+      });
+      await more.waitFor();
+      assert((await group.boundingBox()).height <= 46);
+      assert.equal(await group.getByRole("button").count(), 3);
+      await more.selectOption("idle");
+      assert.equal(await more.locator("option:checked").innerText(), "Ready 3");
+      await p.waitForFunction(
+        () => document.querySelectorAll(".session-row").length === 3,
+      );
+      await group.locator("[data-filter=all]").tap();
+      await p.waitForFunction(
+        () => document.getElementById("more-filters").value === "",
+      );
+      const row = p.locator(".session-row").first();
+      const title = await row.locator(".row-title").boundingBox();
+      const badge = await row.locator(".pill").boundingBox();
+      assert(title.y + title.height <= badge.y + 1 && title.width > 180);
+    }
     for (const button of await buttons.all()) {
       assert(
         await button.locator(".count").isVisible(),
