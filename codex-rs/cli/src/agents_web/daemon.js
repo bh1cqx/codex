@@ -37,6 +37,8 @@ function headerPreferences(overrides = {}) {
 }
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const PIN_SOURCES = ["cli", "vscode", ...SOURCES[1]];
+const PINS_CHANGED =
+  "Pinned sessions changed. Refresh their order and try again.";
 const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
@@ -1139,15 +1141,28 @@ export function createAgentClient({
       listSource(SOURCES[0], Infinity, true),
     ]);
     const ids = new Set(combined.rows.map((row) => row.id));
+    const interactiveIds = new Set(interactive.rows.map((row) => row.id));
+    if (
+      ids.size !== combined.rows.length ||
+      interactiveIds.size !== interactive.rows.length
+    )
+      throw new Error(PINS_CHANGED);
+    const overlap = interactive.rows.filter((row) => ids.has(row.id));
+    if (
+      combined.rows
+        .filter((row) => interactiveIds.has(row.id))
+        .some((row, i) => row.id !== overlap[i].id)
+    )
+      throw new Error(PINS_CHANGED);
     const missing = interactive.rows.filter((row) => !ids.has(row.id));
     if (!missing.length) return combined.rows;
-    const interactiveIds = new Set(interactive.rows.map((row) => row.id));
     if (combined.rows.every((row) => interactiveIds.has(row.id)))
       return interactive.rows;
 
     // Custom interactive sources have no explicit sourceKinds variant. Their native reverse
     // cursor finds the preceding combined-source pin without interpreting the opaque rank.
     const after = new Map();
+    const peer = socket;
     for (const row of missing) {
       const params = {
         sectionId: pinnedSectionId,
@@ -1163,10 +1178,12 @@ export function createAgentClient({
         includedThreadIds: [row.id],
         sortDirection: "asc",
       });
-      if (page.data?.[0]?.id !== row.id || !page.backwardsCursor)
-        throw new Error(
-          "Pinned sessions changed. Refresh their order and try again.",
-        );
+      if (
+        socket !== peer ||
+        page.data?.[0]?.id !== row.id ||
+        !page.backwardsCursor
+      )
+        throw new Error(PINS_CHANGED);
       const previous = await request("thread/list", {
         ...params,
         sourceKinds: PIN_SOURCES,
@@ -1174,10 +1191,8 @@ export function createAgentClient({
         cursor: page.backwardsCursor,
       });
       const id = previous.data[0]?.id ?? null;
-      if (id && !ids.has(id))
-        throw new Error(
-          "Pinned sessions changed. Refresh their order and try again.",
-        );
+      if (socket !== peer || (id && !ids.has(id)))
+        throw new Error(PINS_CHANGED);
       if (!after.has(id)) after.set(id, []);
       after.get(id).push(row);
     }
@@ -1928,9 +1943,7 @@ export function createAgentClient({
       !pins.includes(threadId) ||
       !pins.includes(targetId)
     )
-      throw new Error(
-        "Pinned sessions changed. Refresh their order and try again.",
-      );
+      throw new Error(PINS_CHANGED);
     const others = pins.filter((id) => id !== threadId);
     const index = others.indexOf(targetId) + Number(placement === "after");
     if (pins.indexOf(threadId) === index) return false;
