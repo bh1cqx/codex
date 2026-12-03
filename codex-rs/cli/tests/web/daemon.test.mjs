@@ -311,6 +311,10 @@ test("async answers target the original turn and are confirmed only by acceptanc
     false,
   );
   peer.respond(sends[0], {});
+  assert(
+    client.state.submittedQuestions.has(key(0)),
+    "confirmation is applied at its wire frame",
+  );
   await sent;
   assert.equal(oldSet.size, 0);
   assert(client.state.submittedQuestions.has(key(0)));
