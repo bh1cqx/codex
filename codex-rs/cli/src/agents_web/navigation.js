@@ -1475,3 +1475,312 @@ export function installNavigator({
     },
   };
 }
+
+const rateUnits = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+const resourceHistoryMs = 60000;
+const roundBytes = new Intl.NumberFormat(undefined, {
+  maximumFractionDigits: 1,
+});
+const resourceNumber = (n) => (Number.isFinite(n) && n >= 0 ? n : null);
+function resourceBytes(n) {
+  if (resourceNumber(n) === null) return null;
+  let unit = 0;
+  while (n >= 1024 && unit < rateUnits.length - 1) {
+    n /= 1024;
+    unit++;
+  }
+  return `${roundBytes.format(n)} ${rateUnits[unit]}`;
+}
+function resourcePercent(used, total) {
+  return resourceNumber(used) !== null &&
+    Number.isFinite(total) &&
+    total > 0 &&
+    used <= total
+    ? (used / total) * 100
+    : null;
+}
+function resourcePoint(sample, name, mount) {
+  const disk = sample.disks?.[mount];
+  switch (name) {
+    case "cpu":
+      return resourceNumber(sample.cpuPercent) !== null &&
+        sample.cpuPercent <= 100
+        ? sample.cpuPercent
+        : null;
+    case "ram":
+      return resourcePercent(sample.ramUsedBytes, sample.ramTotalBytes);
+    case "rx":
+      return resourceNumber(sample.rxBytesPerSec);
+    case "tx":
+      return resourceNumber(sample.txBytesPerSec);
+    case "used":
+      return resourcePercent(disk?.usedBytes, disk?.totalBytes);
+    case "read":
+      return resourceNumber(disk?.readBytesPerSec);
+    case "write":
+      return resourceNumber(disk?.writeBytesPerSec);
+  }
+}
+function resourceScale(max) {
+  if (max <= 0) return 1;
+  const step = 10 ** Math.floor(Math.log10(max));
+  return ([1, 2, 5, 10].find((n) => max / step <= n) ?? 10) * step;
+}
+const displayReading = (value, rate = false) =>
+  value === null
+    ? "—"
+    : rate
+      ? `${resourceBytes(value)}/s`
+      : `${Math.round(value)}%`;
+
+// A gap in the sampler or an unavailable field starts a new line; a first point stands alone.
+function resourceSeries(samples, key, mount, max, interval) {
+  const end = samples.at(-1)?.atMs,
+    begin = end - resourceHistoryMs;
+  let d = "",
+    previous;
+  for (const sample of samples) {
+    const n = resourcePoint(sample, key, mount);
+    if (n === null) {
+      previous = undefined;
+      continue;
+    }
+    const x = Math.max(
+        0,
+        Math.min(100, ((sample.atMs - begin) * 100) / resourceHistoryMs),
+      ).toFixed(2),
+      y = (Math.min(1, Math.max(0, 1 - n / max)) * 29 + 1).toFixed(2);
+    if (
+      previous === undefined ||
+      sample.atMs <= previous ||
+      sample.atMs - previous > interval * 1.5
+    )
+      d += `M${x} ${y}l0 0`;
+    else d += `L${x} ${y}`;
+    previous = sample.atMs;
+  }
+  return d;
+}
+function resourceElement(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+function resourceText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+function resourceChart(keys) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 100 32");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  for (const key of keys) {
+    const path = document.createElementNS(ns, "path");
+    path.dataset.series = key;
+    path.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.append(path);
+  }
+  return svg;
+}
+const resources = {
+  cpu: { title: "CPU", keys: ["cpu"] },
+  ram: { title: "RAM", keys: ["ram"] },
+  network: { title: "Network", keys: ["rx", "tx"] },
+  disk: { title: "Volume", keys: ["used"], rates: ["read", "write"] },
+};
+const directions = { rx: "↓", tx: "↑", read: "R", write: "W" };
+const readingNames = {
+  cpu: "CPU used",
+  ram: "RAM used",
+  used: "Space used",
+  rx: "Received",
+  tx: "Sent",
+  read: "Read",
+  write: "Write",
+};
+function resourceCard(kind, mount, mini) {
+  const def = resources[kind],
+    title = mount ?? def.title;
+  const node = resourceElement(
+    mini ? "span" : "section",
+    mini ? "resource-mini" : "resource-card",
+  );
+  node.dataset.metric = kind;
+  if (mount != null) node.dataset.mount = mount;
+  const name = resourceElement(mini ? "span" : "h3", "resource-name", title);
+  name.dir = "auto";
+  name.title = title;
+  node.append(name);
+  const values = new Map(),
+    charts = [];
+  function group(keys, rate) {
+    const traits = keys.map((k) => readingNames[k]).join(" and "),
+      row = resourceElement("span", "resource-readings");
+    for (const k of keys) {
+      const tag = resourceElement("span", "resource-value");
+      if (keys.length > 1) {
+        const direction = resourceElement(
+          "span",
+          "resource-direction",
+          mini ? directions[k] : readingNames[k],
+        );
+        direction.dataset.series = k;
+        tag.append(direction, " ");
+      }
+      const value = resourceElement("span", "", "—");
+      value.dataset.reading = k;
+      values.set(k, value);
+      tag.append(value);
+      row.append(tag);
+    }
+    const chart = resourceChart(keys);
+    node.append(row, chart);
+    const scale = mini ? null : resourceElement("small", "resource-axis");
+    if (scale) node.append(scale);
+    charts.push({ keys, rate, chart, scale, traits });
+  }
+  group(def.keys, kind === "network");
+  if (!mini && def.rates) group(def.rates, true);
+  return {
+    node,
+    update(samples, interval) {
+      const last = samples.at(-1);
+      for (const { keys, rate, chart, scale, traits } of charts) {
+        const all = keys.map((key) =>
+          samples
+            .map((s) => resourcePoint(s, key, mount))
+            .filter((v) => v !== null),
+        );
+        const max = rate ? resourceScale(Math.max(0, ...all.flat())) : 100;
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i],
+            value = last ? resourcePoint(last, k, mount) : null;
+          let label = displayReading(value, rate);
+          if (!mini && (k === "ram" || k === "used")) {
+            const src = k === "ram" ? last : last?.disks?.[mount];
+            const used = resourceBytes(
+                k === "ram" ? src?.ramUsedBytes : src?.usedBytes,
+              ),
+              total = resourceBytes(
+                k === "ram" ? src?.ramTotalBytes : src?.totalBytes,
+              );
+            if (used || total)
+              label = `${used ?? "—"} / ${total ?? "—"}${value === null ? "" : ` (${label})`}`;
+          }
+          resourceText(values.get(k), label);
+          const d = resourceSeries(samples, k, mount, max, interval);
+          const path = chart.children[i];
+          if (path.getAttribute("d") !== d) path.setAttribute("d", d);
+        }
+        if (scale) {
+          const caption = rate ? `0–${resourceBytes(max)}/s` : "0–100%";
+          resourceText(
+            scale,
+            all.every((a) => !a.length) ? "No samples" : caption,
+          );
+          chart.setAttribute("role", "img");
+          chart.removeAttribute("aria-hidden");
+          const descriptions = all.map((nums, i) =>
+            nums.length
+              ? `${readingNames[keys[i]]}: ${displayReading(Math.min(...nums), rate)} to ${displayReading(Math.max(...nums), rate)}`
+              : `${readingNames[keys[i]]}: no samples`,
+          );
+          chart.setAttribute(
+            "aria-label",
+            `${traits}, past minute. ${descriptions.join(". ")}`,
+          );
+        }
+      }
+    },
+  };
+}
+
+export function installResourceMonitor(button, showDetails) {
+  const mini = button.querySelector(".resource-miniature"),
+    compactReading = button.querySelector(".resource-compact-reading");
+  const detail = resourceElement("div", "resource-details");
+  detail.id = "resource-details";
+  const note = resourceElement("p", "resource-note");
+  const grid = resourceElement("div", "resource-grid");
+  detail.append(note, grid);
+  let last = null,
+    visible = false,
+    mountKey,
+    miniCards = [],
+    cards = [],
+    interval = 3000,
+    samples = [];
+  function build(wrapper, compact, mounts) {
+    const list = [
+      resourceCard("cpu", null, compact),
+      resourceCard("ram", null, compact),
+      resourceCard("network", null, compact),
+      ...mounts.map((m) => resourceCard("disk", m, compact)),
+    ];
+    wrapper.replaceChildren(...list.map((c) => c.node));
+    return list;
+  }
+  function updateDetail() {
+    resourceText(
+      note,
+      samples.length
+        ? "Past minute · Updated " +
+            new Date(samples.at(-1).atMs).toLocaleTimeString()
+        : "Resource readings unavailable.",
+    );
+    for (const card of cards) card.update(samples, interval);
+  }
+  function update(data, enabled = true, preferredMounts) {
+    const has = Array.isArray(data?.samples) && data.samples.length > 0;
+    const requested = preferredMounts ?? data?.selectedMounts ?? [];
+    const mounts = Array.isArray(requested)
+      ? [...new Set(requested.filter((m) => typeof m === "string"))]
+      : [];
+    const key = JSON.stringify(mounts);
+    if (
+      last === data &&
+      visible === Boolean(enabled && has) &&
+      key === mountKey
+    )
+      return;
+    last = data;
+    visible = Boolean(enabled && has);
+    button.hidden = !visible;
+    if (key !== mountKey) {
+      mountKey = key;
+      miniCards = build(mini, true, mounts);
+      cards = build(grid, false, mounts);
+    }
+    interval =
+      Number.isFinite(data?.intervalMs) && data.intervalMs > 0
+        ? data.intervalMs
+        : 3000;
+    const ordered = (data?.samples ?? [])
+      .filter((s) => Number.isFinite(s?.atMs))
+      .slice(-128);
+    const end = ordered.at(-1)?.atMs;
+    samples = ordered.filter(
+      (s, i) =>
+        s.atMs >= end - resourceHistoryMs &&
+        (i === 0 || s.atMs > ordered[i - 1].atMs),
+    );
+    if (visible) {
+      for (const card of miniCards) card.update(samples, interval);
+      const cpu = samples.length ? resourcePoint(samples.at(-1), "cpu") : null;
+      resourceText(compactReading, cpu === null ? "" : displayReading(cpu));
+      button.title =
+        cpu === null
+          ? "Host resources"
+          : `Host resources · CPU ${displayReading(cpu)}`;
+    }
+    if (detail.closest("dialog[open]")) updateDetail();
+  }
+  button.onclick = () => {
+    if (!visible || document.querySelector("dialog[open]")) return;
+    updateDetail();
+    showDetails(detail);
+  };
+  return { update };
+}
