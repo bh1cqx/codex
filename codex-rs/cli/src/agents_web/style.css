@@ -42,7 +42,6 @@
   --catalog-hover: light-dark(#e8eef5, #242c36);
   --user: var(--working);
   --user-bg: light-dark(#dee9f6, #283548);
-  --user-rail: color-mix(in srgb, var(--user) 42%, var(--surface));
   --agent: light-dark(#006e68, #70d8cf);
   --agent-bg: light-dark(#eaf0f3, #1d2a32);
   --agent-rail: var(--agent);
@@ -296,7 +295,6 @@
   --success: var(--accent);
   --success-bg: var(--selected);
   --user-bg: var(--working-bg);
-  --user-rail: var(--user);
   --agent: var(--accent);
   --agent-bg: var(--selected);
   --on-mark: #182d22;
@@ -1520,9 +1518,9 @@ kbd {
   justify-self: end;
   max-inline-size: calc(100% - clamp(18px, 9%, 68px));
   padding: 7px 12px;
-  border-radius: 10px 10px 3px 10px;
+  border-radius: 10px 0 0 10px;
   background: var(--user-bg);
-  border-inline-end: 2px solid var(--user-rail);
+  border-right: 3px solid var(--working);
   text-align: start;
 }
 .message.user .byline {
