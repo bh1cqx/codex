@@ -300,7 +300,7 @@ export function sessionDiff(turns, cwd = "") {
     file.path = path;
     for (const alias of [oldPath, newPath])
       if (alias && !file.aliases.includes(alias)) file.aliases.push(alias);
-    file.patches.push({ turnId, text, kind });
+    file.patches.push({ turnId, text, kind, oldPath, newPath });
     current.set(key, file);
   }
   for (const turn of turns) {

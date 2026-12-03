@@ -214,25 +214,62 @@ export function renderPatch(model, layout = "unified") {
     return pre;
   }
   const fragment = document.createDocumentFragment();
+  const indices = new Map(model.lines.map((line, i) => [line, i]));
+  function cell(line, placement) {
+    const node = lineElement(line, placement);
+    node.dataset.patchLine = indices.get(line);
+    return node;
+  }
   if (pre.dataset.layout === "split") {
     const grid = document.createElement("span");
     grid.className = "diff-split-grid";
     for (const { old, next, wide } of model.rows) {
       if (wide) {
-        grid.append(lineElement(wide, "diff-wide"));
+        grid.append(cell(wide, "diff-wide"));
         continue;
       }
       const row = document.createElement("span");
       row.className = "diff-split-row";
-      if (old) row.append(lineElement(old, "diff-old"));
-      if (next) row.append(lineElement(next, "diff-new"));
+      if (old) row.append(cell(old, "diff-old"));
+      if (next) row.append(cell(next, "diff-new"));
       grid.append(row);
     }
     fragment.append(grid);
   } else {
     for (const line of model.lines)
-      fragment.append(lineElement(line, "diff-unified-line"));
+      fragment.append(cell(line, "diff-unified-line"));
   }
   pre.append(fragment);
   return pre;
+}
+
+function lineNumbers(lines, key) {
+  const segments = [];
+  for (const line of lines) {
+    const number = line[key];
+    if (number == null) continue;
+    const prior = segments.at(-1);
+    if (prior && prior[1] + 1 === number) prior[1] = number;
+    else segments.push([number, number]);
+  }
+  return (
+    segments
+      .map(([first, last]) =>
+        first === last ? String(first) : `${first}–${last}`,
+      )
+      .join(", ") || null
+  );
+}
+
+export function patchExcerpt(patch, nodes) {
+  const lines = Array.from(
+    new Set(nodes.map((node) => Number(node.dataset.patchLine))),
+  )
+    .sort((a, b) => a - b)
+    .map((i) => patch.lines[i]);
+  return {
+    excerpt: lines.map((line) => line.text).join(""),
+    oldLines: lineNumbers(lines, "oldLine"),
+    newLines: lineNumbers(lines, "newLine"),
+  };
 }
