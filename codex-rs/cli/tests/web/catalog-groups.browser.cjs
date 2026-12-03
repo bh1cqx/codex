@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
-function catalog(sidebar) {
+function catalog(sidebar, unread = []) {
   const defs = [
     ["Atlas notes", "idle", "atlas", "Core"],
     ["Atlas rollout", "active", "atlas", "Core"],
@@ -21,8 +21,29 @@ function catalog(sidebar) {
     canAcceptDirectInput: true,
   }));
   const pinned = new Set([threads[0].id]);
+  const readStates = Object.fromEntries(
+    unread.map((i) => [
+      threads[i].id,
+      { revision: "pending", firstUnread: { type: "threadStart" } },
+    ]),
+  );
+  let receiptWrites = 0;
   let socket;
   return {
+    readElsewhere(index) {
+      const threadId = threads[index].id;
+      const readState = { revision: "seen", firstUnread: null };
+      readStates[threadId] = readState;
+      socket.send(
+        JSON.stringify({
+          method: "thread/readState/changed",
+          params: { threadId, readState },
+        }),
+      );
+    },
+    get receiptWrites() {
+      return receiptWrites;
+    },
     status(index, status) {
       const row = threads[index];
       row.status = status;
@@ -39,6 +60,7 @@ function catalog(sidebar) {
       threads.map((t) => t.id),
       ({ id, peer, method, params }) => {
         socket = peer;
+        if (method === "thread/readState/update") receiptWrites++;
         if (sidebar && method === "web/preferences/get") {
           peer.send(
             JSON.stringify({
@@ -61,6 +83,7 @@ function catalog(sidebar) {
             id,
             result: {
               data: params.sourceKinds?.length ? [] : rows,
+              readStates,
               nextCursor: null,
             },
           }),
@@ -127,13 +150,42 @@ async function verify(browser, touch) {
     hasTouch: touch,
   });
   try {
-    const { threads, pinned, setup } = catalog();
+    const host = catalog(0, [0, 1, 4]);
+    const { threads, pinned, setup } = host;
     const page = await ctx.newPage();
     await setup(page);
     await page.goto(origin + "/#token=test");
     const row = (i) =>
       page.locator(`.session-row[data-thread-id="${threads[i].id}"]`);
     const group = page.locator("#grouping");
+    await assertGroups(page, { Pinned: 1, Recent: 4 });
+    const unread = page.locator('#filters [data-filter="unread"]');
+    const more = page.locator("#more-filters");
+    if (touch) await more.selectOption("unread");
+    else await unread.click();
+    await assertGroups(page, { Pinned: 1, Recent: 2 });
+    await group.selectOption("status");
+    await assertGroups(page, { Pinned: 1, Working: 1, Inactive: 1 });
+    await page.locator("#query").fill("Atlas");
+    await assertGroups(page, { Pinned: 1, Working: 1 });
+    assert.equal(await unread.locator(".count").textContent(), "3");
+    host.readElsewhere(0);
+    await assertGroups(page, { Working: 1 });
+    assert.equal(await unread.locator(".count").textContent(), "2");
+    if (touch)
+      assert.equal(
+        await more.locator("option:checked").textContent(),
+        "Unread 2",
+      );
+    host.readElsewhere(1);
+    host.readElsewhere(4);
+    await page.locator("#list-empty").waitFor();
+    assert.equal(await unread.getAttribute("aria-pressed"), "true");
+    assert.equal(await unread.locator(".count").textContent(), "0");
+    assert.equal(host.receiptWrites, 0);
+    await page.locator("#query").fill("");
+    await group.selectOption("recent");
+    await page.locator('#filters [data-filter="all"]').click();
     await assertGroups(page, { Pinned: 1, Recent: 4 });
     const pinnedHeading = toggle(page, "Pinned");
     await pinnedHeading.focus();
@@ -226,31 +278,35 @@ async function verify(browser, touch) {
 }
 async function checkLargeFilterCounts(page) {
   // Measure the native select at its preferred width, then put it back in the phone toolbar.
-  const geometry = await page.locator("#filters").evaluate((group) => {
+  const geometries = await page.locator("#filters").evaluate((group) => {
     const more = group.querySelector("select");
     const counts = [...group.querySelectorAll(".count")].map((badge, i) => {
       const original = badge.textContent;
       badge.textContent = i === 0 ? "525" : i === 2 ? "210" : "105";
       return [badge, original];
     });
-    const saved = more.querySelector('[value="saved"]');
-    const original = saved.textContent;
-    saved.textContent = "Inactive 105";
-    more.value = "saved";
-    const width = more.getBoundingClientRect().width;
-    const fits = group.scrollWidth <= group.clientWidth + 1;
-    more.style.position = "absolute";
-    const preferred = more.getBoundingClientRect().width;
-    more.style.removeProperty("position");
-    saved.textContent = original;
+    const sizes = ["saved", "unread"].map((value) => {
+      const option = more.querySelector(`[value="${value}"]`);
+      const original = option.textContent;
+      option.textContent = `${original.split(" ")[0]} 105`;
+      more.value = value;
+      const width = more.getBoundingClientRect().width;
+      const fits = group.scrollWidth <= group.clientWidth + 1;
+      more.style.position = "absolute";
+      const preferred = more.getBoundingClientRect().width;
+      more.style.removeProperty("position");
+      option.textContent = original;
+      return { value, width, preferred, fits };
+    });
     more.value = "";
     for (const [badge, text] of counts) badge.textContent = text;
-    return { width, preferred, fits };
+    return sizes;
   });
-  assert(
-    geometry.fits && geometry.width >= geometry.preferred - 1,
-    JSON.stringify(geometry),
-  );
+  for (const geometry of geometries)
+    assert(
+      geometry.fits && geometry.width >= geometry.preferred - 1,
+      JSON.stringify(geometry),
+    );
 }
 async function verifyFilters(browser, width, sidebar = 0) {
   const touch = width < 761,
@@ -278,7 +334,10 @@ async function verifyFilters(browser, width, sidebar = 0) {
         sidebar,
       );
     }
-    const group = p.getByRole("group", { name: "Filter sessions by status" }),
+    const group = p.getByRole("group", {
+        name: "Filter sessions",
+        exact: true,
+      }),
       buttons = group.getByRole("button");
     async function counts(values) {
       await p.waitForFunction(
@@ -289,7 +348,7 @@ async function verifyFilters(browser, width, sidebar = 0) {
         values,
       );
     }
-    await counts([5, 1, 0, 3, 1]);
+    await counts([5, 1, 0, 0, 3, 1]);
     if (width === 320) await checkLargeFilterCounts(p);
     if (touch) {
       const more = group.getByRole("combobox", {
@@ -360,13 +419,13 @@ async function verifyFilters(browser, width, sidebar = 0) {
     await p.locator("#list-empty").waitFor();
     assert.equal(await needs.getAttribute("aria-pressed"), "true");
     host.status(1, { type: "active", activeFlags: ["waitingOnApproval"] });
-    await counts([5, 0, 1, 3, 1]);
+    await counts([5, 0, 1, 0, 3, 1]);
     await p
       .locator(`.session-row[data-thread-id="${host.threads[1].id}"]`)
       .waitFor();
     assert(await group.locator('[data-filter="working"] .count').isVisible());
     host.status(1, { type: "idle" });
-    await counts([5, 0, 0, 4, 1]);
+    await counts([5, 0, 0, 0, 4, 1]);
     await p.locator("#list-empty").waitFor();
     assert(await needs.locator(".count").isVisible());
   } finally {

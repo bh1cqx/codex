@@ -1888,6 +1888,7 @@ const groupNames = {
   idle: "Ready",
   saved: "Inactive",
   unknown: "Unknown",
+  unread: "Unread",
 };
 const collapsedCatalogGroups = new Set();
 const collapsedSearchGroups = new Set();
@@ -2022,6 +2023,7 @@ function renderCatalog() {
     all: threads.length,
     working: 0,
     attention: 0,
+    unread: 0,
     idle: 0,
     saved: 0,
   };
@@ -2030,8 +2032,11 @@ function renderCatalog() {
     const displayStatus = catalogStatus(thread);
     const [key, label] = displayStatus;
     const group = statusGroup(key);
+    const unread = Boolean(thread.readState?.firstUnread);
     if (group in counts) counts[group]++;
-    if (filter !== "all" && group !== filter) continue;
+    if (unread) counts.unread++;
+    if (filter !== "all" && (filter === "unread" ? !unread : group !== filter))
+      continue;
     if (
       query &&
       ![
@@ -2055,7 +2060,7 @@ function renderCatalog() {
         key: thread.id,
         version: JSON.stringify([
           thread.isPinned,
-          Boolean(thread.readState?.firstUnread),
+          unread,
           thread.name,
           thread.preview,
           thread.agentNickname,
@@ -2082,7 +2087,7 @@ function renderCatalog() {
     if (option.value)
       option.textContent = `${groupNames[option.value]} ${counts[option.value]}`;
   }
-  more.value = filter === "idle" || filter === "saved" ? filter : "";
+  more.value = ["unread", "idle", "saved"].includes(filter) ? filter : "";
   for (const node of $("session-activity").querySelectorAll("button"))
     node.querySelector(".count").textContent = counts[node.dataset.scope];
   const list = $("session-list");
