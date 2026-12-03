@@ -56,6 +56,41 @@ enum ActivityGroups {
     Collapsed,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum DeviceGroups {
+    Expanded,
+    Collapsed,
+}
+
+impl ActivityGroups {
+    fn devices(self) -> (DeviceGroups, DeviceGroups) {
+        use DeviceGroups::Collapsed;
+        use DeviceGroups::Expanded;
+        match self {
+            Self::Auto => (Expanded, Collapsed),
+            Self::Expanded => (Expanded, Expanded),
+            Self::Collapsed => (Collapsed, Collapsed),
+        }
+    }
+}
+
+// Decode the string first so Serde rejects object-encoded unit variants.
+fn grouping<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    T::deserialize(serde::de::value::StringDeserializer::new(value))
+}
+
+fn device_grouping<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DeviceGroups>, D::Error> {
+    grouping(deserializer).map(Some)
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum CopyFormat {
@@ -134,8 +169,20 @@ fn width_patch<'de, D: serde::Deserializer<'de>>(
 pub(super) struct Preferences {
     color_scheme: ColorScheme,
     palette: Palette,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "grouping")]
     activity_groups: ActivityGroups,
+    #[serde(
+        default,
+        deserialize_with = "device_grouping",
+        skip_serializing_if = "Option::is_none"
+    )]
+    desktop_activity_groups: Option<DeviceGroups>,
+    #[serde(
+        default,
+        deserialize_with = "device_grouping",
+        skip_serializing_if = "Option::is_none"
+    )]
+    mobile_activity_groups: Option<DeviceGroups>,
     #[serde(default, skip_serializing_if = "CopyFormat::is_raw")]
     copy_format: CopyFormat,
     #[serde(default, skip_serializing_if = "DiffLayout::is_auto")]
@@ -152,11 +199,42 @@ pub(super) struct Patch {
     color_scheme: Option<ColorScheme>,
     palette: Option<Palette>,
     activity_groups: Option<ActivityGroups>,
+    desktop_activity_groups: Option<DeviceGroups>,
+    mobile_activity_groups: Option<DeviceGroups>,
     copy_format: Option<CopyFormat>,
     diff_layout: Option<DiffLayout>,
     diff_wrap: Option<bool>,
     #[serde(default, deserialize_with = "width_patch")]
     session_list_width: Option<Option<SessionListWidth>>,
+}
+
+impl Preferences {
+    fn groups(&self) -> (DeviceGroups, DeviceGroups) {
+        let (desktop, mobile) = self.activity_groups.devices();
+        (
+            self.desktop_activity_groups.unwrap_or(desktop),
+            self.mobile_activity_groups.unwrap_or(mobile),
+        )
+    }
+
+    fn apply_grouping(&mut self, patch: Patch) {
+        use DeviceGroups::Collapsed;
+        use DeviceGroups::Expanded;
+        let (desktop, mobile) = patch
+            .activity_groups
+            .map(ActivityGroups::devices)
+            .unwrap_or_else(|| self.groups());
+        let desktop = patch.desktop_activity_groups.unwrap_or(desktop);
+        let mobile = patch.mobile_activity_groups.unwrap_or(mobile);
+        // Three pairs already have exact legacy equivalents. The reverse pair needs one override.
+        (self.activity_groups, self.mobile_activity_groups) = match (desktop, mobile) {
+            (Expanded, Collapsed) => (ActivityGroups::Auto, None),
+            (Expanded, Expanded) => (ActivityGroups::Expanded, None),
+            (Collapsed, Collapsed) => (ActivityGroups::Collapsed, None),
+            (Collapsed, Expanded) => (ActivityGroups::Collapsed, Some(Expanded)),
+        };
+        self.desktop_activity_groups = None;
+    }
 }
 
 pub(super) enum Operation {
@@ -221,17 +299,18 @@ impl Store {
                 let _lock = lock_for_update(&self.path)
                     .context("Could not lock agents-web-preferences.json for writing")?;
                 let saved = read(&self.path)?;
-                let updated = Preferences {
+                let mut updated = Preferences {
                     color_scheme: patch.color_scheme.unwrap_or(saved.color_scheme),
                     palette: patch.palette.unwrap_or(saved.palette),
-                    activity_groups: patch.activity_groups.unwrap_or(saved.activity_groups),
                     copy_format: patch.copy_format.unwrap_or(saved.copy_format),
                     diff_layout: patch.diff_layout.unwrap_or(saved.diff_layout),
                     diff_wrap: patch.diff_wrap.unwrap_or(saved.diff_wrap),
                     session_list_width: patch
                         .session_list_width
                         .unwrap_or(saved.session_list_width),
+                    ..saved
                 };
+                updated.apply_grouping(patch);
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
                 codex_utils_path::write_atomically(&self.path, &contents)
                     .context("Could not replace agents-web-preferences.json")?;
@@ -338,6 +417,12 @@ mod tests {
             json!({"palette":null}),
             json!({"activityGroups":null}),
             json!({"activityGroups":"unknown"}),
+            json!({"activityGroups":{"auto":null}}),
+            json!({"desktopActivityGroups":null}),
+            json!({"desktopActivityGroups":"auto"}),
+            json!({"desktopActivityGroups":{"expanded":null}}),
+            json!({"mobileActivityGroups":"Expanded","desktopActivityGroups":"collapsed"}),
+            json!({"mobileActivityGroups":false}),
             json!({"copyFormat":null}),
             json!({"copyFormat":"html"}),
             json!({"diffLayout":null}),
@@ -361,6 +446,8 @@ mod tests {
                 color_scheme: ColorScheme::Dark,
                 palette: Palette::Github,
                 activity_groups: ActivityGroups::Auto,
+                desktop_activity_groups: None,
+                mobile_activity_groups: None,
                 copy_format: CopyFormat::Raw,
                 diff_layout: DiffLayout::Auto,
                 diff_wrap: false,
@@ -382,6 +469,11 @@ mod tests {
             b"bad json".as_slice(),
             br#"{"colorScheme":"dark"}"#,
             br#"{"colorScheme":"dark","palette":"bright","futureOption":true}"#,
+            br#"{"colorScheme":"dark","palette":"bright","activityGroups":{"auto":null}}"#,
+            br#"{"colorScheme":"dark","palette":"bright","desktopActivityGroups":null}"#,
+            br#"{"colorScheme":"dark","palette":"bright","mobileActivityGroups":{"collapsed":null}}"#,
+            br#"{"colorScheme":"dark","palette":"bright","desktopActivityGroups":"auto"}"#,
+            br#"{"colorScheme":"dark","palette":"bright","mobileActivityGroups":"open"}"#,
             br#"{"colorScheme":"dark","palette":"bright","copyFormat":"html"}"#,
             br#"{"colorScheme":"dark","palette":"bright","diffLayout":true}"#,
             br#"{"colorScheme":"dark","palette":"bright","diffLayout":{"split":null}}"#,
@@ -442,6 +534,8 @@ mod tests {
                 color_scheme: ColorScheme::Dark,
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Auto,
+                desktop_activity_groups: None,
+                mobile_activity_groups: None,
                 copy_format: CopyFormat::Raw,
                 diff_layout: DiffLayout::Auto,
                 diff_wrap: false,
@@ -615,6 +709,58 @@ mod tests {
     }
 
     #[test]
+    fn per_device_grouping_inherits_legacy_defaults_and_preserves_the_other_device()
+    -> anyhow::Result<()> {
+        use DeviceGroups::Collapsed;
+        use DeviceGroups::Expanded;
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        for (old, desktop, mobile) in [
+            (None, Expanded, Collapsed),
+            (Some("auto"), Expanded, Collapsed),
+            (Some("expanded"), Expanded, Expanded),
+            (Some("collapsed"), Collapsed, Collapsed),
+        ] {
+            let mut base = json!({"colorScheme":"dark","palette":"classic","diffWrap":true});
+            if let Some(old) = old {
+                base["activityGroups"] = json!(old);
+            }
+            let bytes = serde_json::to_vec(&base)?;
+            fs::write(&store.path, &bytes)?;
+            assert_eq!(store.execute(Operation::Get)?.groups(), (desktop, mobile));
+            assert_eq!(fs::read(&store.path)?, bytes);
+            let updated = store.execute(update(json!({"mobileActivityGroups":"expanded"})))?;
+            assert_eq!(updated.groups(), (desktop, Expanded));
+            assert!(updated.diff_wrap);
+        }
+
+        let reverse = store.execute(update(json!({"desktopActivityGroups":"collapsed"})))?;
+        assert_eq!(reverse.groups(), (Collapsed, Expanded));
+        let reopened = Store::new(home.path());
+        assert_eq!(reopened.execute(Operation::Get)?, reverse);
+        let json = serde_json::to_value(reverse)?;
+        assert_eq!(json["activityGroups"], "collapsed");
+        assert_eq!(json["mobileActivityGroups"], "expanded");
+        assert!(json.get("desktopActivityGroups").is_none());
+        let legacy = reopened.execute(update(json!({"activityGroups":"expanded"})))?;
+        assert_eq!(legacy.groups(), (Expanded, Expanded));
+        assert!(
+            serde_json::to_value(legacy)?
+                .get("mobileActivityGroups")
+                .is_none()
+        );
+        let mixed = reopened.execute(update(json!({
+            "activityGroups": "auto",
+            "desktopActivityGroups": "collapsed",
+            "mobileActivityGroups": "expanded"
+        })))?;
+        assert_eq!(mixed, reverse);
+        let base = reopened.execute(update(json!({"activityGroups":"auto"})))?;
+        assert_eq!(base.groups(), (Expanded, Collapsed));
+        Ok(())
+    }
+
+    #[test]
     fn separate_stores_merge_concurrent_partial_updates() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let first = Store::new(dir.path());
@@ -623,11 +769,13 @@ mod tests {
         std::thread::scope(|s| -> anyhow::Result<()> {
             let dark = s.spawn(|| {
                 both_ready.wait();
-                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split"})))
+                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopActivityGroups":"collapsed"})))
             });
             let classic = s.spawn(|| {
                 both_ready.wait();
-                second.execute(update(json!({"palette":"classic","diffWrap":true})))
+                second.execute(update(
+                    json!({"palette":"classic","diffWrap":true,"mobileActivityGroups":"expanded"}),
+                ))
             });
             dark.join().unwrap()?;
             classic.join().unwrap()?;
@@ -638,7 +786,9 @@ mod tests {
             Preferences {
                 color_scheme: ColorScheme::Dark,
                 palette: Palette::Classic,
-                activity_groups: ActivityGroups::Auto,
+                activity_groups: ActivityGroups::Collapsed,
+                desktop_activity_groups: None,
+                mobile_activity_groups: Some(DeviceGroups::Expanded),
                 copy_format: CopyFormat::Raw,
                 diff_layout: DiffLayout::Split,
                 diff_wrap: true,
