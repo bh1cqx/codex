@@ -276,7 +276,7 @@ const mobileActivityLayout = matchMedia(
 );
 mobileActivityLayout.addEventListener("change", schedule);
 const phoneHeader = matchMedia("(max-width: 760px)");
-const titleRow = $("conversation-title").parentElement;
+const titleRow = $("conversation-title").closest(".conversation-title-row");
 const detailsToggle = $("session-details-toggle");
 detailsToggle.onclick = () => {
   const expanded = detailsToggle.getAttribute("aria-expanded") === "false";
@@ -4829,6 +4829,34 @@ function applyTheme(preferences) {
   if (dataset.colorScheme !== preferences.colorScheme)
     dataset.colorScheme = preferences.colorScheme;
 }
+let installationName = "";
+let tabContext = "Agents";
+function setTabTitle(context = tabContext) {
+  tabContext = context;
+  const title = installationName
+    ? `${installationName} · ${context}`
+    : `${context} · Codex`;
+  if (document.title !== title) document.title = title;
+}
+function applyInstallationName(value) {
+  const name = (value ?? "").trim();
+  if (installationName === name) return;
+  installationName = name;
+  document.documentElement.toggleAttribute(
+    "data-installation-name",
+    Boolean(name),
+  );
+  const brand = $("brand-title");
+  brand.textContent = name || "Codex";
+  brand.title = brand.textContent;
+  for (const id of ["session-installation-name", "diff-installation-name"]) {
+    const label = $(id);
+    label.textContent = name;
+    label.title = name;
+    label.hidden = !name;
+  }
+  setTabTitle();
+}
 function openPreferences() {
   const node = $("dialog");
   const body =
@@ -4875,7 +4903,9 @@ function openPreferences() {
       if (current?.[key] === draft[key]) delete draft[key];
       const value = draft[key] ?? current?.[key];
       if (control.type === "radio") control.checked = control.value === value;
-      else if (value) control.value = value;
+      else if (control.type === "text") {
+        if (control.value !== (value ?? "")) control.value = value ?? "";
+      } else if (value) control.value = value;
     }
     for (const input of headerControls) {
       const { name, value } = input;
@@ -4888,6 +4918,7 @@ function openPreferences() {
     }
     if (node.open && body.isConnected && current) {
       applyTheme({ ...current, ...draft });
+      applyInstallationName(draft.installationName ?? current.installationName);
       if (draft.desktopHeader || draft.mobileHeader) {
         renderHeader({
           desktopHeader: { ...current.desktopHeader, ...draft.desktopHeader },
@@ -4925,7 +4956,7 @@ function openPreferences() {
       sync();
     }
   }
-  body.onchange = ({ target }) => {
+  body.oninput = ({ target }) => {
     if (target.type === "checkbox")
       (draft[target.name] ??= {})[target.value] = target.checked;
     else draft[target.name] = target.value;
@@ -4957,6 +4988,7 @@ function openPreferences() {
     () => {
       node.removeEventListener("cancel", preventPendingCancel);
       applyTheme(state?.preferences);
+      applyInstallationName(state?.preferences?.installationName);
       renderHeader(state?.preferences);
     },
     { once: true },
@@ -5141,7 +5173,7 @@ function showWindowStatus(message) {
   $("session-window-heading").textContent = "Session unavailable";
   $("session-window-message").textContent = message;
   $("session-window-empty").hidden = false;
-  document.title = "Session unavailable · Codex";
+  setTabTitle("Session unavailable");
   diffPanel.close();
   $("dialog").close();
   $("navigator").close();
@@ -5155,6 +5187,7 @@ function render() {
   }
   syncHeaderActions();
   applyTheme(state.preferences);
+  applyInstallationName(state.preferences?.installationName);
   renderHeader(state.preferences);
   const online = state.connection === "connected";
   const connection = $("connection");
@@ -5176,9 +5209,11 @@ function render() {
       showWindowStatus(state.sessionUnavailable || state.sideError);
     else {
       $("session-window-empty").hidden = true;
-      document.title = state.thread
-        ? `Diff · ${threadTitle(state.thread)} · Codex`
-        : "Session diff · Codex";
+      setTabTitle(
+        state.thread
+          ? `Diff · ${sideSelected() ? selectedSideTitle() : threadTitle(state.thread)}`
+          : "Session diff",
+      );
       syncDiffRoute();
     }
     return;
@@ -5230,7 +5265,7 @@ function render() {
   if (changedThread || (diffRouteWaiting && state.thread)) syncDiffRoute();
   else diffPanel.sync();
   if (!detail) {
-    document.title = "Agents · Codex";
+    setTabTitle("Agents");
     return;
   }
   const thread =
@@ -5240,7 +5275,7 @@ function render() {
     : thread
       ? threadTitle(thread)
       : "Opening session…";
-  document.title = `${title} · Codex`;
+  setTabTitle(title);
   $("conversation-title").textContent = title;
   $("conversation-title").title = title;
   if ($("session-full-title").textContent !== title)
