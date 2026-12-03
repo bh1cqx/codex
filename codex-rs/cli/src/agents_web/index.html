@@ -540,7 +540,14 @@
               aria-labelledby="context-plan-heading"
               hidden
             >
-              <h3 id="context-plan-heading">Plan</h3>
+              <div class="context-section-heading">
+                <h3 id="context-plan-heading">Plan</h3>
+                <span id="context-plan-count" aria-hidden="true"></span>
+              </div>
+              <progress
+                id="context-plan-progress"
+                aria-labelledby="context-plan-heading"
+              ></progress>
               <div id="context-plan-steps"></div>
             </section>
             <section
@@ -548,7 +555,7 @@
               aria-labelledby="context-files-heading"
               hidden
             >
-              <div class="context-files-heading">
+              <div class="context-section-heading">
                 <h3 id="context-files-heading">Changed files</h3>
                 <span id="context-file-turn"></span>
               </div>
