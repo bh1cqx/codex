@@ -1,4 +1,5 @@
 import { highlightToolText } from "./tool-syntax.js";
+import { installViewerDisplay } from "./viewer-display.js";
 
 const languages = {
   md: ["Markdown", "markdown"],
@@ -195,6 +196,7 @@ export function installFilePreview({
   onPopOut,
   renderMarkdown,
   reportError,
+  getPreferences = () => null,
   detached = false,
 }) {
   const $ = (id) =>
@@ -202,6 +204,7 @@ export function installFilePreview({
   const panel = $(""),
     pane = $("content"),
     menu = $("menu");
+  const display = installViewerDisplay(panel, $("wrap"), getPreferences);
   let current, controller, source, opener, menuTarget, menuAnchor;
 
   function notice(text = "") {
@@ -414,6 +417,7 @@ export function installFilePreview({
     notice("Loading preview…");
     if (!panel.open) {
       opener = document.activeElement;
+      display.sync();
       panel.showModal();
       $("close").focus({ preventScroll: true });
     }
@@ -444,6 +448,7 @@ export function installFilePreview({
   function close() {
     controller?.abort();
     closeMenu();
+    display.reset();
     current = source = controller = null;
     pane.replaceChildren();
     pane.removeAttribute("aria-busy");
@@ -535,5 +540,5 @@ export function installFilePreview({
   $("popout").onclick = () => {
     if (current && !detached) onPopOut?.(current);
   };
-  return { show, close, openMenu };
+  return { show, close, openMenu, syncDisplay: display.sync };
 }
