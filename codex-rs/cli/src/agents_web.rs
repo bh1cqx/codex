@@ -446,7 +446,7 @@ async fn relay(
                 _ => break,
             },
             Ok(()) = preferences.changed() => {
-                let latest = *preferences.borrow_and_update();
+                let latest = preferences.borrow_and_update().clone();
                 if let Some(prefs) = latest {
                     browser.send(BrowserMessage::text(json!({"method":"web/preferences/changed","params":prefs}).to_string())).await?;
                 }

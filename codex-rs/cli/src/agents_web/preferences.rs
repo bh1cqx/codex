@@ -5,6 +5,7 @@ use anyhow::ensure;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -164,7 +165,34 @@ fn width_patch<'de, D: serde::Deserializer<'de>>(
     Option::<SessionListWidth>::deserialize(deserializer).map(Some)
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum HeaderItem {
+    Usage5h,
+    UsageWeekly,
+    Connection,
+    Status,
+    Directory,
+    Model,
+    Effort,
+    Context,
+    Permissions,
+}
+
+type HeaderItems = BTreeMap<HeaderItem, bool>;
+
+// Every item is visible by default; persist only explicit differences.
+fn apply_header(items: &mut HeaderItems, patch: HeaderItems) {
+    for (item, visible) in patch {
+        if visible {
+            items.remove(&item);
+        } else {
+            items.insert(item, false);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Preferences {
     color_scheme: ColorScheme,
@@ -191,9 +219,13 @@ pub(super) struct Preferences {
     diff_wrap: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_list_width: Option<SessionListWidth>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    desktop_header: HeaderItems,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    mobile_header: HeaderItems,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Patch {
     color_scheme: Option<ColorScheme>,
@@ -206,6 +238,10 @@ pub(super) struct Patch {
     diff_wrap: Option<bool>,
     #[serde(default, deserialize_with = "width_patch")]
     session_list_width: Option<Option<SessionListWidth>>,
+    #[serde(default)]
+    desktop_header: HeaderItems,
+    #[serde(default)]
+    mobile_header: HeaderItems,
 }
 
 impl Preferences {
@@ -217,7 +253,7 @@ impl Preferences {
         )
     }
 
-    fn apply_grouping(&mut self, patch: Patch) {
+    fn apply_grouping(&mut self, patch: &Patch) {
         use DeviceGroups::Collapsed;
         use DeviceGroups::Expanded;
         let (desktop, mobile) = patch
@@ -252,6 +288,7 @@ impl Operation {
                     && fields.iter().all(|(key, value)| match key.as_str() {
                         "sessionListWidth" => value.is_null() || value.is_u64(),
                         "diffWrap" => value.is_boolean(),
+                        "desktopHeader" | "mobileHeader" => value.is_object(),
                         _ => value.is_string(),
                     }) =>
             {
@@ -310,7 +347,9 @@ impl Store {
                         .unwrap_or(saved.session_list_width),
                     ..saved
                 };
-                updated.apply_grouping(patch);
+                updated.apply_grouping(&patch);
+                apply_header(&mut updated.desktop_header, patch.desktop_header);
+                apply_header(&mut updated.mobile_header, patch.mobile_header);
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
                 codex_utils_path::write_atomically(&self.path, &contents)
                     .context("Could not replace agents-web-preferences.json")?;
@@ -327,9 +366,9 @@ impl Store {
             }
         };
         self.changes.send_if_modified(|last| {
-            let notify =
-                last.is_some_and(|previous| previous != prefs) || (updating && last.is_none());
-            *last = Some(prefs);
+            let notify = last.as_ref().is_some_and(|previous| previous != &prefs)
+                || (updating && last.is_none());
+            *last = Some(prefs.clone());
             notify
         });
         Ok(prefs)
@@ -434,6 +473,12 @@ mod tests {
             json!({"diffWrap":"true","diffLayout":"split"}),
             json!({"diffWrap":1}),
             json!({"diffWrap":true,"wrap":false}),
+            json!({"desktopHeader":{"status":null}}),
+            json!({"desktopHeader":{"usage5h":0}}),
+            json!({"mobileHeader":{"permissions":"false"}}),
+            json!({"mobileHeader":{"other":true}}),
+            json!({"desktopHeader":null}),
+            json!({"mobileHeader":["usageWeekly"]}),
             json!({"colorScheme":"dark","path":"/other"}),
         ] {
             assert!(Operation::parse("web/preferences/update", Some(&value)).is_none());
@@ -452,10 +497,11 @@ mod tests {
                 diff_layout: DiffLayout::Auto,
                 diff_wrap: false,
                 session_list_width: None,
+                ..Preferences::default()
             }
         );
         assert!(receiver.has_changed()?);
-        assert_eq!(*receiver.borrow_and_update(), Some(saved));
+        assert_eq!(receiver.borrow_and_update().as_ref(), Some(&saved));
         assert_eq!(Store::new(dir.path()).execute(Operation::Get)?, saved);
         #[cfg(unix)]
         {
@@ -478,6 +524,8 @@ mod tests {
             br#"{"colorScheme":"dark","palette":"bright","diffLayout":true}"#,
             br#"{"colorScheme":"dark","palette":"bright","diffLayout":{"split":null}}"#,
             br#"{"colorScheme":"dark","palette":"bright","diffWrap":"false"}"#,
+            br#"{"colorScheme":"dark","palette":"bright","desktopHeader":{"usageWeekly":null}}"#,
+            br#"{"colorScheme":"dark","palette":"bright","mobileHeader":{"unexpected":false}}"#,
         ] {
             fs::write(&store.path, bytes)?;
             assert!(store.execute(Operation::Get).is_err());
@@ -515,7 +563,7 @@ mod tests {
         ] {
             expected["palette"] = json!(palette);
             let updated = store.execute(update(json!({"palette":palette})))?;
-            assert_eq!(serde_json::to_value(updated)?, expected);
+            assert_eq!(serde_json::to_value(&updated)?, expected);
             assert_eq!(Store::new(dir.path()).execute(Operation::Get)?, updated);
         }
         Ok(())
@@ -540,6 +588,7 @@ mod tests {
                 diff_layout: DiffLayout::Auto,
                 diff_wrap: false,
                 session_list_width: None,
+                ..Preferences::default()
             }
         );
         assert_eq!(fs::read(&store.path)?, before);
@@ -579,7 +628,7 @@ mod tests {
                 set,
                 Preferences {
                     session_list_width: Some(SessionListWidth(width)),
-                    ..auto
+                    ..auto.clone()
                 }
             );
             assert_eq!(Store::new(home.path()).execute(Operation::Get)?, set);
@@ -600,7 +649,7 @@ mod tests {
                 )
                 .is_none()
             );
-            let mut disk = serde_json::to_value(auto)?;
+            let mut disk = serde_json::to_value(&auto)?;
             disk["sessionListWidth"] = bad;
             assert!(serde_json::from_value::<Preferences>(disk).is_err());
         }
@@ -634,7 +683,7 @@ mod tests {
             markdown,
             Preferences {
                 copy_format: CopyFormat::Markdown,
-                ..prefs
+                ..prefs.clone()
             }
         );
         let reopened = Store::new(home.path());
@@ -678,7 +727,7 @@ mod tests {
             Preferences {
                 diff_layout: DiffLayout::Split,
                 diff_wrap: true,
-                ..baseline
+                ..baseline.clone()
             }
         );
         let reopened = Store::new(dir.path());
@@ -738,7 +787,7 @@ mod tests {
         assert_eq!(reverse.groups(), (Collapsed, Expanded));
         let reopened = Store::new(home.path());
         assert_eq!(reopened.execute(Operation::Get)?, reverse);
-        let json = serde_json::to_value(reverse)?;
+        let json = serde_json::to_value(&reverse)?;
         assert_eq!(json["activityGroups"], "collapsed");
         assert_eq!(json["mobileActivityGroups"], "expanded");
         assert!(json.get("desktopActivityGroups").is_none());
@@ -761,6 +810,62 @@ mod tests {
     }
 
     #[test]
+    fn header_overrides_merge_by_device_and_field_and_reset_without_rewriting_old_files()
+    -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let original = br#"{"colorScheme":"dark","palette":"nord","activityGroups":"auto"}"#;
+        fs::write(&store.path, original)?;
+        let prefs = store.execute(Operation::Get)?;
+        assert!(prefs.desktop_header.is_empty() && prefs.mobile_header.is_empty());
+        assert_eq!(fs::read(&store.path)?, original);
+        let mut receiver = store.subscribe();
+        let keys = [
+            "usage5h",
+            "usageWeekly",
+            "connection",
+            "status",
+            "directory",
+            "model",
+            "effort",
+            "context",
+            "permissions",
+        ];
+        let disabled: Value = keys
+            .into_iter()
+            .map(|key| (key.to_owned(), Value::Bool(false)))
+            .collect();
+        let enabled: Value = keys
+            .into_iter()
+            .map(|key| (key.to_owned(), Value::Bool(true)))
+            .collect();
+        let changed = store.execute(update(
+            json!({"desktopHeader":disabled, "mobileHeader":{"usageWeekly":false}}),
+        ))?;
+        assert_eq!(serde_json::to_value(&changed.desktop_header)?, disabled);
+        assert!(receiver.has_changed()?);
+        assert_eq!(receiver.borrow_and_update().as_ref(), Some(&changed));
+        let reopened = Store::new(home.path());
+        assert_eq!(reopened.execute(Operation::Get)?, changed);
+        let preserved = reopened.execute(update(
+            json!({"desktopHeader":{"status":true},"diffWrap":true}),
+        ))?;
+        assert_eq!(preserved.desktop_header.len(), 8);
+        assert!(!preserved.desktop_header.contains_key(&HeaderItem::Status));
+        assert_eq!(
+            serde_json::to_value(&preserved.mobile_header)?,
+            json!({"usageWeekly":false})
+        );
+        let reset = reopened.execute(update(
+            json!({"desktopHeader":enabled,"mobileHeader":{"usageWeekly":true},"diffWrap":false}),
+        ))?;
+        assert_eq!(reset, prefs);
+        let disk: Value = serde_json::from_slice(&fs::read(&store.path)?)?;
+        assert_eq!(disk, serde_json::from_slice::<Value>(original)?);
+        Ok(())
+    }
+
+    #[test]
     fn separate_stores_merge_concurrent_partial_updates() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let first = Store::new(dir.path());
@@ -769,12 +874,12 @@ mod tests {
         std::thread::scope(|s| -> anyhow::Result<()> {
             let dark = s.spawn(|| {
                 both_ready.wait();
-                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopActivityGroups":"collapsed"})))
+                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopActivityGroups":"collapsed","desktopHeader":{"directory":false}})))
             });
             let classic = s.spawn(|| {
                 both_ready.wait();
                 second.execute(update(
-                    json!({"palette":"classic","diffWrap":true,"mobileActivityGroups":"expanded"}),
+                    json!({"palette":"classic","diffWrap":true,"mobileActivityGroups":"expanded","desktopHeader":{"effort":false},"mobileHeader":{"status":false}}),
                 ))
             });
             dark.join().unwrap()?;
@@ -793,6 +898,9 @@ mod tests {
                 diff_layout: DiffLayout::Split,
                 diff_wrap: true,
                 session_list_width: None,
+                desktop_header: [(HeaderItem::Directory, false), (HeaderItem::Effort, false)]
+                    .into(),
+                mobile_header: [(HeaderItem::Status, false)].into(),
             }
         );
         Ok(())
