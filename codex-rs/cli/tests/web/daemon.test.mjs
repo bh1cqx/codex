@@ -1903,6 +1903,8 @@ function pinStore() {
           ? p.sourceKinds.includes(sources.get(id))
           : ["cli", "vscode", "custom"].includes(sources.get(id)),
       );
+      if (!p.sourceKinds.length && current.reverseLegacy) ids.reverse();
+      if (p.sourceKinds.length && current.duplicateRow) ids.push(ids[0]);
       if (p.includedThreadIds)
         ids = ids.filter((id) => p.includedThreadIds.includes(id));
       if (!ascending) {
@@ -1994,6 +1996,26 @@ test("pinned moves use global source order, confirm relative placement, and skip
   peer.notify("thread/section/changed", { threadId: "a", sectionId: null });
   await until(() => order().length === 4);
   assert.deepEqual(order(), store.pins);
+});
+
+test("conflicting or duplicate pinned lists cannot drive a reorder", async (t) => {
+  const store = pinStore();
+  const { client } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(() => client.state.threads.length === 5);
+  store.reverseLegacy = true;
+  await assert.rejects(
+    client.movePinned("d", "a", "before"),
+    /Pinned sessions changed/,
+  );
+  store.reverseLegacy = false;
+  store.duplicateRow = true;
+  await assert.rejects(
+    client.movePinned("d", "a", "before"),
+    /Pinned sessions changed/,
+  );
+  assert.deepEqual(store.moves, []);
 });
 
 test("a section notification during a catalog read supersedes stale pin order", async (t) => {
