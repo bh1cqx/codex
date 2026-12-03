@@ -310,6 +310,150 @@ function questionHead(item) {
     );
 }
 
+export function commandSummary(item) {
+  const outcome = toolOutcome(item);
+  const running = outcome === "inProgress" && item.exitCode == null;
+  const finished =
+    item.exitCode != null || outcome === "completed" || outcome === "failed";
+  const fallback = {
+    label: running ? "Running" : finished ? "Ran" : "Command",
+    title: commandPreview(item.command || ""),
+  };
+  if (!item.commandActions?.length) return fallback;
+  const groups = [];
+  for (const action of item.commandActions) {
+    let label, target;
+    switch (action?.type) {
+      case "read":
+        label = running ? "Reading" : "Read";
+        target = action.path || action.name;
+        break;
+      case "listFiles":
+        label = running ? "Listing" : finished ? "Listed" : "List";
+        target = action.path || "files";
+        break;
+      case "search":
+        label = running ? "Searching" : finished ? "Searched" : "Search";
+        target = action.query
+          ? `for “${action.query}”${action.path ? ` in ${action.path}` : ""}`
+          : action.path;
+        break;
+      default:
+        return fallback;
+    }
+    if (!target) return fallback;
+    if (groups.at(-1)?.label === label) groups.at(-1).targets.push(target);
+    else groups.push({ label, targets: [target] });
+  }
+  const [first, ...rest] = groups;
+  return {
+    label: first.label,
+    title: [
+      first.targets.join(", "),
+      ...rest.map((group) => `${group.label} ${group.targets.join(", ")}`),
+    ].join(" · "),
+  };
+}
+
+export function toolOutcome(item) {
+  if (
+    (item.exitCode != null && item.exitCode !== 0) ||
+    (item.type === "dynamicToolCall" && item.success === false) ||
+    (item.type === "mcpToolCall" && (item.error || item.result?.isError))
+  )
+    return "failed";
+  return item.status;
+}
+function commandPreview(command) {
+  const text = command.trim();
+  const end = text.indexOf("\n");
+  return end === -1 ? text : `${text.slice(0, end).trimEnd()} …`;
+}
+
+export const executableTools = new Set([
+  "commandExecution",
+  "fileChange",
+  "mcpToolCall",
+  "dynamicToolCall",
+  "collabAgentToolCall",
+  "webSearch",
+  "imageGeneration",
+  "imageView",
+  "sleep",
+]);
+export function isExecutingTool(
+  item,
+  lifecycle = item[itemLifecycle],
+  startedAt = item.startedAtMs,
+  completedAt = item.completedAtMs,
+) {
+  if (
+    !executableTools.has(item.type) ||
+    lifecycle === "item/completed" ||
+    completedAt != null ||
+    item.completedAtMs != null ||
+    item.exitCode != null
+  )
+    return false;
+  const outcome = toolOutcome(item);
+  return outcome
+    ? ["inProgress", "in_progress", "running", "generating"].includes(outcome)
+    : lifecycle === "item/started" || startedAt != null;
+}
+
+// A short label is enough for the catalog. Leave tool arguments and output in the transcript.
+export function catalogOperationLabel(item) {
+  let text;
+  if (item.type === "commandExecution") {
+    const summary = commandSummary({
+      command: item.command?.slice(0, 1024),
+      commandActions:
+        item.commandActions?.length <= 4 ? item.commandActions : null,
+      status: "inProgress",
+    });
+    let command = summary.title;
+    if (summary.label === "Running") {
+      const wrapper =
+        /^(?:\S*\/)?(?:ba|z|da)?sh -[a-z]*c[a-z]* (['"])([\s\S]*)\1$/.exec(
+          command,
+        );
+      if (wrapper) command = commandPreview(wrapper[2]);
+      const runner =
+        /^(?:(?:npm|pnpm|yarn) (?:run )?test|cargo (?:nextest run|test)|(?:node --test|python3? -m (?:pytest|unittest)|pytest|go test))(?:\s|$)/;
+      if (
+        runner.test(command) &&
+        !/[;&|`]/.test(command) &&
+        !command.includes("$(")
+      )
+        return "Running tests";
+    }
+    text = [summary.label, command].filter(Boolean).join(" ");
+  } else if (item.type === "fileChange") {
+    const files = item.changes?.length;
+    text =
+      files === 1
+        ? `Editing ${item.changes[0].path}`
+        : files
+          ? `Editing ${files} files`
+          : "Editing files";
+  } else {
+    const name = [item.server || item.namespace, item.tool]
+      .filter(Boolean)
+      .join(" · ");
+    text = {
+      mcpToolCall: name ? `Running ${name}` : "Running tool",
+      dynamicToolCall: name ? `Running ${name}` : "Running tool",
+      collabAgentToolCall: name ? `Running ${name}` : "Running agent tool",
+      webSearch: "Searching the web",
+      imageGeneration: "Generating image",
+      imageView: "Viewing image",
+      sleep: "Waiting",
+    }[item.type];
+  }
+  const clean = text?.replace(/\s+/g, " ").trim();
+  return clean?.length > 88 ? `${clean.slice(0, 87)}…` : clean;
+}
+
 function replaceById(items, item) {
   const index = items.findIndex((old) => old.id === item.id);
   return index === -1 ? [...items, item] : items.with(index, item);
@@ -1047,7 +1191,7 @@ export function createAgentClient({
     const saved = details.get(row.id);
     const turnCursors = new Set();
     const changedItems = new Set(saved?.changedItems);
-    let latestPrompt, lastMessage, turnCursor, head;
+    let latestPrompt, lastMessage, turnCursor, head, operation;
     const canAnswer = canAnswerCatalogQuestion(row);
     const doneQuestions = () => !canAnswer || scan.complete;
     const complete = () =>
@@ -1088,6 +1232,40 @@ export function createAgentClient({
                 cursor,
                 deferOutput: { commandExecution: true, mcpToolCall: true },
               });
+          // Limit operation discovery to the page already needed for the newest turn.
+          if (
+            latest &&
+            !cursor &&
+            turn.status === "inProgress" &&
+            row.status.type === "active"
+          ) {
+            for (const entry of page.data.slice(0, 16)) {
+              const item = entry.item,
+                started = entry.startedAtMs ?? item.startedAtMs;
+              if (
+                !isExecutingTool(
+                  item,
+                  item[itemLifecycle],
+                  started,
+                  entry.completedAtMs ?? item.completedAtMs,
+                )
+              )
+                continue;
+              if (
+                !operation ||
+                (Number.isFinite(started) &&
+                  Number.isFinite(operation.startedAtMs) &&
+                  started > operation.startedAtMs)
+              ) {
+                operation = {
+                  id: item.id,
+                  label: catalogOperationLabel(item),
+                  turnId: turn.id,
+                  startedAtMs: started,
+                };
+              }
+            }
+          }
           for (const { item } of page.data) {
             changedItems.delete(JSON.stringify([turn.id, item.id]));
             head ??= {
@@ -1135,6 +1313,7 @@ export function createAgentClient({
       questionSources: canAnswer ? scan.sources : undefined,
       snippet: {
         latestTurn: job.latestTurn ?? null,
+        currentOperation: operation ?? null,
         latestPrompt: latestPrompt ?? "",
         lastMessage: lastMessage ?? "",
         hasPendingAsyncQuestion: hasPendingAsyncQuestion(
@@ -1153,7 +1332,99 @@ export function createAgentClient({
     state.threads = state.threads.map((row) => ({
       ...row,
       hasPendingAsyncQuestion: undefined,
+      currentOperation: null,
     }));
+  }
+
+  function observeCatalogActivity(method, p) {
+    const turnEvent = method === "turn/started" || method === "turn/completed";
+    const itemEvent =
+      (method === "item/started" || method === "item/completed") &&
+      executableTools.has(p.item?.type);
+    const statusEvent =
+      method === "thread/status/changed" && p.status?.type !== "active";
+    if (
+      !turnEvent &&
+      !itemEvent &&
+      !statusEvent &&
+      method !== "thread/reverted"
+    )
+      return;
+    const row = state.threads.find((thread) => thread.id === p.threadId);
+    if (!row) return;
+    let fields;
+    if (turnEvent) {
+      const turn = p.turn;
+      if (
+        method === "turn/started" &&
+        row.latestTurn &&
+        ((row.latestTurn.id === turn?.id &&
+          row.latestTurn.status &&
+          row.latestTurn.status !== "inProgress") ||
+          (row.latestTurn.id !== turn?.id &&
+            Number.isFinite(turn?.startedAt) &&
+            Number.isFinite(row.latestTurn.startedAt) &&
+            turn.startedAt < row.latestTurn.startedAt))
+      )
+        return;
+      if (
+        !turn?.id ||
+        (method === "turn/completed" &&
+          row.latestTurn?.id &&
+          row.latestTurn.id !== turn.id)
+      )
+        return;
+      fields = {
+        currentOperation: null,
+        latestTurn: {
+          id: turn.id,
+          status: turn.status,
+          startedAt: turn.startedAt,
+          completedAt: turn.completedAt,
+        },
+      };
+    } else if (itemEvent) {
+      if (
+        row.latestTurn?.id !== p.turnId ||
+        row.latestTurn.status !== "inProgress"
+      )
+        return;
+      const item = p.item;
+      if (
+        method === "item/started" &&
+        isExecutingTool(item, method, p.startedAtMs ?? item.startedAtMs)
+      ) {
+        const started = p.startedAtMs ?? item.startedAtMs;
+        if (
+          row.currentOperation?.startedAtMs != null &&
+          started != null &&
+          started < row.currentOperation.startedAtMs
+        )
+          return;
+        fields = {
+          currentOperation: {
+            id: item.id,
+            turnId: p.turnId,
+            startedAtMs: started,
+            label: catalogOperationLabel(item),
+          },
+        };
+      } else if (row.currentOperation?.id === item.id)
+        fields = { currentOperation: null };
+    } else if (row.currentOperation) fields = { currentOperation: null };
+    if (!fields) return;
+    const saved = details.get(row.id);
+    if (saved) Object.assign(saved.snippet, fields);
+    const pending = previewJobs.get(row.id);
+    if (pending)
+      pending.operationFields = { ...pending.operationFields, ...fields };
+    if (listing)
+      listing.patches.set(row.id, {
+        ...listing.patches.get(row.id),
+        ...fields,
+      });
+    updateRow(row.id, fields);
+    changed();
   }
 
   function invalidatePreview(id, history = false, reverted = false) {
@@ -1198,6 +1469,16 @@ export function createAgentClient({
       latestExchange(row, current, job)
         .then((exchange) => {
           if (!exchange || !current()) return;
+          if (job.operationFields) {
+            const observed = job.operationFields;
+            if (
+              observed.latestTurn ||
+              !observed.currentOperation ||
+              observed.currentOperation.turnId ===
+                exchange.snippet.latestTurn?.id
+            )
+              Object.assign(exchange.snippet, observed);
+          }
           // Recency has second precision. Recheck recent/active rows to catch changes in the same second.
           const recent =
             Date.now() - Math.max(row.updatedAt, recency(row)) * 1000 < 15000;
@@ -1219,6 +1500,7 @@ export function createAgentClient({
             const snippet = {
               ...saved?.snippet,
               latestTurn: job.latestTurn,
+              currentOperation: null,
               hasPendingAsyncQuestion: undefined,
             };
             details.set(row.id, {
@@ -1507,7 +1789,15 @@ export function createAgentClient({
               cached?.version !== version(entry) ||
               cached?.retryAfter === 0
             ) {
-              delete entry.latestTurn;
+              if (!Object.hasOwn(batch.patches.get(row.id) ?? {}, "latestTurn"))
+                delete entry.latestTurn;
+              if (
+                !Object.hasOwn(
+                  batch.patches.get(row.id) ?? {},
+                  "currentOperation",
+                )
+              )
+                delete entry.currentOperation;
               delete entry.hasPendingAsyncQuestion;
             }
             rows.set(row.id, entry);
@@ -2886,6 +3176,7 @@ export function createAgentClient({
       return;
     }
     if (!singleThreadId) {
+      observeCatalogActivity(method, p);
       if (method === "thread/status/changed") invalidatePreview(id);
       const itemChanged =
         method === "item/completed" &&
