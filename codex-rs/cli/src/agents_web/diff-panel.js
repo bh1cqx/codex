@@ -133,6 +133,8 @@ export function installDiffPanel({
 }) {
   const panel = $("diff-panel"),
     list = $("diff-files"),
+    remainingList = $("diff-remaining-files"),
+    viewedList = $("diff-viewed-files"),
     all = $("diff-all");
   const details = $("diff-details"),
     content = $("diff-changes"),
@@ -149,7 +151,8 @@ export function installDiffPanel({
     pendingJump;
   let lastTurns, lastCwd, diff, lastSelection;
   const buttons = new Map(),
-    groups = new Map();
+    groups = new Map(),
+    remainingPaths = new Set();
   const reviewScopes = new Map();
   const layout = $("diff-layout"),
     filter = $("diff-filter");
@@ -492,9 +495,11 @@ export function installDiffPanel({
     threadId = null;
     panel.close();
     reading.reset();
-    list.replaceChildren();
+    remainingList.replaceChildren();
+    viewedList.replaceChildren();
     content.replaceChildren();
     buttons.clear();
+    remainingPaths.clear();
     groups.clear();
     observer?.disconnect();
     for (const path of filesByPath.keys())
@@ -643,18 +648,69 @@ export function installDiffPanel({
     return file;
   }
 
+  function updateAdvance(group, path) {
+    if (!group.advance) return;
+    const seen = viewed.has(path);
+    const hasNext = remainingPaths.has(path)
+      ? remainingPaths.size > 1
+      : remainingPaths.size > 0;
+    group.advance.hidden = group.changes.hidden || (seen && !hasNext);
+    setText(
+      group.advance,
+      seen
+        ? "Next unviewed file"
+        : hasNext
+          ? "Mark viewed & next"
+          : "Mark viewed",
+    );
+  }
+  function advance(path) {
+    const files = diff.files;
+    const index = files.findIndex((f) => f.path === path);
+    if (index < 0) return;
+    viewed.add(path);
+    folded.add(path);
+    remainingPaths.delete(path);
+    const next =
+      files.find((f, i) => i > index && remainingPaths.has(f.path)) ??
+      files.find((f) => remainingPaths.has(f.path));
+    if (next) {
+      select(next.path);
+      groups.get(next.path)?.toggle.focus({ preventScroll: true });
+    } else {
+      redraw();
+      groups.get(path)?.toggle.focus({ preventScroll: true });
+    }
+  }
   function filterFiles() {
     const query = filter.value.trim().toLowerCase();
-    let matches = 0;
+    remainingPaths.clear();
+    let seen = 0;
     for (const [path, li] of buttons) {
       li.hidden = !path.toLowerCase().includes(query);
-      if (!li.hidden) matches++;
+      if (!li.hidden) {
+        if (viewed.has(path)) seen++;
+        else remainingPaths.add(path);
+      }
     }
-    $("diff-filter-empty").hidden = !query || matches > 0;
+    setText($("diff-remaining-count"), String(remainingPaths.size));
+    setText($("diff-viewed-count"), String(seen));
+    remainingList.parentElement.hidden = !remainingPaths.size;
+    viewedList.parentElement.hidden = !seen;
+    const status = $("diff-filter-empty");
+    status.hidden = !query || remainingPaths.size > 0;
+    if (!status.hidden)
+      setText(
+        status,
+        seen ? "All matching files viewed." : "No matching files",
+      );
+    for (const [path, group] of groups) updateAdvance(group, path);
   }
   function fileList(files, selected) {
-    const wanted = new Set();
-    const nodes = files.map(({ path }) => {
+    const wanted = new Set(),
+      remaining = [],
+      seen = [];
+    for (const { path } of files) {
       wanted.add(path);
       if (!buttons.has(path)) {
         const li = element("li");
@@ -681,12 +737,21 @@ export function installDiffPanel({
           .filter(Boolean)
           .join(". "),
       );
-      return li;
-    });
+      (viewed.has(path) ? seen : remaining).push(li);
+    }
     for (const path of buttons.keys())
       if (!wanted.has(path)) buttons.delete(path);
-    order(list, nodes);
+    const focused =
+      list.contains(document.activeElement) && document.activeElement;
+    order(remainingList, remaining);
+    order(viewedList, seen);
     filterFiles();
+    if (
+      focused &&
+      focused !== document.activeElement &&
+      focused.checkVisibility()
+    )
+      focused.focus({ preventScroll: true });
   }
 
   function redraw() {
@@ -813,11 +878,27 @@ export function installDiffPanel({
         redraw();
       };
       node.append(header, changes);
-      group = { node, changes, cards: new Map(), toggle, check, stat };
+      let advanceButton;
+      if (check) {
+        advanceButton = element("button", "diff-review-next");
+        advanceButton.type = "button";
+        advanceButton.onclick = () => advance(path);
+        node.append(advanceButton);
+      }
+      group = {
+        node,
+        changes,
+        cards: new Map(),
+        toggle,
+        check,
+        stat,
+        advance: advanceButton,
+      };
       groups.set(path, group);
     }
     group.toggle.setAttribute("aria-expanded", String(!folded.has(path)));
     group.changes.hidden = folded.has(path);
+    updateAdvance(group, path);
     if (group.check) group.check.checked = viewed.has(path);
     stats(group.stat, file.counts);
     if (group.changes.hidden) {
@@ -1048,6 +1129,19 @@ export function installDiffPanel({
     const offline = state.connection !== "connected";
     const error = (!state.thread && state.threadLoadError) || failure;
     const loading = remaining && !error && !offline;
+    const done = $("diff-review-done");
+    done.hidden =
+      !files.length || viewed.size !== files.length || Boolean(error);
+    if (!done.hidden) {
+      setText(
+        done,
+        remaining
+          ? "All loaded files viewed. Earlier changes may add files."
+          : other.length
+            ? "All files viewed. Unattributed changes are listed separately."
+            : "All files viewed.",
+      );
+    }
     const message =
       error ||
       (remaining && offline ? "Reconnect to load earlier changes." : "");
