@@ -120,6 +120,9 @@
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 14px clamp(12px, 2.8vw, 36px);
+  font-size: var(--viewer-font-size, 14px);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 #file-preview-content:focus-visible {
   outline-offset: -2px;
@@ -129,7 +132,16 @@
   margin-inline: auto;
   color: var(--ink);
   line-height: 1.6;
-  font-size: 15px;
+  font-size: inherit;
+}
+#file-preview-content .rich pre {
+  font-size: inherit;
+}
+#file-preview-content .rich :is(th, td) {
+  overflow-wrap: normal;
+}
+#file-preview[data-wrap] #file-preview-content .rich :is(th, td) {
+  overflow-wrap: anywhere;
 }
 #file-preview-content > .rich :is(img, table) {
   max-inline-size: 100%;
@@ -143,8 +155,18 @@
   min-width: 100%;
   margin: 0;
   tab-size: 4;
-  font: 13px/1.6 var(--mono);
+  font: inherit;
+  font-family: var(--mono);
+  line-height: 1.6;
   color: var(--on-code);
+}
+#file-preview[data-wrap] .preview-source {
+  width: auto;
+  min-width: 0;
+}
+#file-preview[data-wrap] #file-preview-content :is(.preview-source, .rich pre) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 #file-preview-content:has(.preview-source) {
   background: var(--output-bg);
