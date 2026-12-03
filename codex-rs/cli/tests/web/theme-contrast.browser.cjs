@@ -151,9 +151,15 @@ function setup(theme) {
     },
   );
 }
-async function renderedContrast(page, selectors, stage) {
+async function renderedContrast(
+  page,
+  selectors,
+  stage,
+  property = "color",
+  exterior = false,
+) {
   return page.evaluate(
-    ({ selectors, stage }) => {
+    ({ selectors, stage, property, exterior }) => {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 1;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -183,9 +189,9 @@ async function renderedContrast(page, selectors, stage) {
           const ancestors = [];
           for (let n = el; n; n = n.parentElement)
             ancestors.unshift(getComputedStyle(n).backgroundColor);
-          const bg = composite(ancestors);
+          const fg = composite([...ancestors, getComputedStyle(el)[property]]);
+          const bg = composite(exterior ? ancestors.slice(0, -1) : ancestors);
           if (bg[3] !== 255) throw Error(`No opaque background for ${sel}`);
-          const fg = composite([...ancestors, getComputedStyle(el).color]);
           const l1 = lum(fg),
             l2 = lum(bg);
           scores.push({
@@ -198,7 +204,7 @@ async function renderedContrast(page, selectors, stage) {
       }
       return scores;
     },
-    { selectors, stage },
+    { selectors, stage, property, exterior },
   );
 }
 async function runVisual(browser, { capture = async () => {} } = {}) {
@@ -262,6 +268,44 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
           await page.locator("#history").evaluate((node) => {
             node.scrollTop = 0;
           });
+          const edges = [];
+          for (const [selector, side, opposite, size] of [
+            [user, "Right", "Left", "3px"],
+            [agent, "Left", "Right", "2px"],
+          ]) {
+            const geometry = await page.locator(selector).evaluate(
+              (el, [side, opposite]) => {
+                const style = getComputedStyle(el);
+                return [
+                  style[`border${side}Width`],
+                  style[`border${side}Style`],
+                  style[`border${opposite}Width`],
+                  style[`borderTop${side}Radius`],
+                  style[`borderBottom${side}Radius`],
+                ];
+              },
+              [side, opposite],
+            );
+            assert.deepEqual(
+              geometry,
+              [size, "solid", "0px", "0px", "0px"],
+              `${selector} has a continuous physical ${side.toLowerCase()} border`,
+            );
+            for (const exterior of [false, true]) {
+              const [edge] = await renderedContrast(
+                page,
+                [selector],
+                exterior ? "edge exterior" : "edge interior",
+                `border${side}Color`,
+                exterior,
+              );
+              assert(
+                edge.ratio >= 3,
+                `${theme}/${scheme}/${width} ${edge.surface}: ${edge.ratio.toFixed(2)}:1`,
+              );
+              edges.push(edge);
+            }
+          }
           all.push(
             ...(await renderedContrast(
               page,
@@ -579,7 +623,14 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               namedCanvases[theme][scheme],
               `${theme}/${scheme}`,
             );
-          results.push({ theme, scheme, width, canvas, measurements: all });
+          results.push({
+            theme,
+            scheme,
+            width,
+            canvas,
+            measurements: all,
+            edges,
+          });
         } finally {
           await ctx.close();
         }
