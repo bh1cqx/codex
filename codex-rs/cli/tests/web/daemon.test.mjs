@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   activityOrder,
   createAgentClient,
+  DEFAULT_HEADER,
   reasoningPreview,
 } from "../../src/agents_web/daemon.js";
 
@@ -434,12 +435,89 @@ test("attachment shows the newest live turn first and fills in the original rece
   assert.equal(client.state.hasOlderTurns, true);
 });
 
+const visibleHeaders = {
+  desktopHeader: DEFAULT_HEADER,
+  mobileHeader: DEFAULT_HEADER,
+};
+
+test("normalizes each device's sparse header settings and rejects invalid notifications atomically", async (t) => {
+  const base = { colorScheme: "light", palette: "github" };
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/preferences/get") p.respond(q, base);
+    else if (q.method === "web/preferences/update") {
+      assert.deepEqual(q.params, { mobileHeader: { usageWeekly: false } });
+      p.respond(q, {
+        ...base,
+        desktopHeader: { directory: false },
+        mobileHeader: { usageWeekly: false },
+      });
+    } else return;
+    return true;
+  });
+  assert.deepEqual(
+    Object.keys(DEFAULT_HEADER).sort(),
+    [
+      "usage5h",
+      "usageWeekly",
+      "connection",
+      "status",
+      "directory",
+      "model",
+      "effort",
+      "context",
+      "permissions",
+    ].sort(),
+  );
+  assert.ok(Object.values(DEFAULT_HEADER).every((value) => value === true));
+  assert.deepEqual(client.state.preferences.desktopHeader, DEFAULT_HEADER);
+  assert.deepEqual(client.state.preferences.mobileHeader, DEFAULT_HEADER);
+  await client.updatePreferences({ mobileHeader: { usageWeekly: false } });
+  const saved = client.state.preferences;
+  assert.deepEqual(saved.desktopHeader, {
+    ...DEFAULT_HEADER,
+    directory: false,
+  });
+  assert.deepEqual(saved.mobileHeader, {
+    ...DEFAULT_HEADER,
+    usageWeekly: false,
+  });
+  for (const invalid of [
+    null,
+    [],
+    true,
+    { unexpected: true },
+    { model: "false" },
+    { status: 0 },
+    { usage5h: null },
+  ]) {
+    peer.notify("web/preferences/changed", {
+      ...base,
+      desktopHeader: { context: false },
+      mobileHeader: invalid,
+    });
+    assert.equal(client.state.preferences, saved);
+    assert.match(client.state.preferencesError, /invalid appearance/);
+  }
+  peer.notify("web/preferences/changed", {
+    ...base,
+    mobileHeader: { usage5h: false, model: false },
+  });
+  assert.deepEqual(client.state.preferences.desktopHeader, DEFAULT_HEADER);
+  assert.deepEqual(client.state.preferences.mobileHeader, {
+    ...DEFAULT_HEADER,
+    usage5h: false,
+    model: false,
+  });
+  assert.equal(client.state.preferencesError, null);
+});
+
 test("loads the host appearance, follows changes and reloads it on reconnect", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   let stored = {
     colorScheme: "light",
     palette: "classic",
     activityGroups: "expanded",
+    ...visibleHeaders,
     desktopActivityGroups: "expanded",
     mobileActivityGroups: "expanded",
     copyFormat: "markdown",
@@ -473,6 +551,7 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
       colorScheme: "light",
       palette,
       activityGroups: "expanded",
+      ...visibleHeaders,
       desktopActivityGroups: "expanded",
       mobileActivityGroups: "expanded",
       copyFormat: "markdown",
@@ -485,6 +564,7 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     colorScheme: "dark",
     palette: "catppuccin",
     activityGroups: "collapsed",
+    ...visibleHeaders,
     desktopActivityGroups: "collapsed",
     mobileActivityGroups: "collapsed",
     copyFormat: "raw",
@@ -498,6 +578,7 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     colorScheme: "system",
     palette: "github",
     activityGroups: "auto",
+    ...visibleHeaders,
     desktopActivityGroups: "expanded",
     mobileActivityGroups: "collapsed",
     copyFormat: "markdown",
@@ -537,6 +618,7 @@ test("keeps host preference errors separate from the catalog and applies only co
     colorScheme: "system",
     palette: "bright",
     activityGroups: "auto",
+    ...visibleHeaders,
     desktopActivityGroups: "expanded",
     mobileActivityGroups: "collapsed",
     copyFormat: "raw",
@@ -633,6 +715,7 @@ test("accepts older host widths as automatic and rejects invalid values without 
   peer.notify("web/preferences/changed", base);
   assert.deepEqual(client.state.preferences, {
     ...base,
+    ...visibleHeaders,
     desktopActivityGroups: "collapsed",
     mobileActivityGroups: "collapsed",
     copyFormat: "raw",
@@ -643,6 +726,7 @@ test("accepts older host widths as automatic and rejects invalid values without 
 
 test("defaults an omitted copy format to raw and rejects malformed formats", async (t) => {
   const other = {
+    ...visibleHeaders,
     colorScheme: "dark",
     palette: "nord",
     activityGroups: "expanded",
@@ -679,6 +763,7 @@ test("defaults missing diff options and validates saved settings and change noti
     colorScheme: "dark",
     palette: "nord",
     activityGroups: "expanded",
+    ...visibleHeaders,
     desktopActivityGroups: "expanded",
     mobileActivityGroups: "expanded",
     copyFormat: "markdown",

@@ -721,14 +721,14 @@ async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_serv
     let mut one = tab(addr).await?;
     let mut two = tab(addr).await?;
     let get = r#"{"id":1,"method":"web/preferences/get","params":{}}"#;
-    let saved = json!({"colorScheme":"system","palette":"github-dimmed","activityGroups":"collapsed","mobileActivityGroups":"expanded","sessionListWidth":400,"copyFormat":"markdown","diffLayout":"split","diffWrap":true});
+    let saved = json!({"colorScheme":"system","palette":"github-dimmed","activityGroups":"collapsed","mobileActivityGroups":"expanded","sessionListWidth":400,"copyFormat":"markdown","diffLayout":"split","diffWrap":true,"desktopHeader":{"effort":false},"mobileHeader":{"usageWeekly":false}});
     two.send(DaemonMessage::text(get)).await?;
     assert_eq!(
         next(&mut two).await?["result"],
         json!({"colorScheme":"system","palette":"github","activityGroups":"auto"})
     );
     one.send(DaemonMessage::text(
-        r#"{"id":2,"method":"web/preferences/update","params":{"palette":"github-dimmed","desktopActivityGroups":"collapsed","mobileActivityGroups":"expanded","sessionListWidth":400,"copyFormat":"markdown","diffLayout":"split","diffWrap":true}}"#,
+        r#"{"id":2,"method":"web/preferences/update","params":{"palette":"github-dimmed","desktopActivityGroups":"collapsed","mobileActivityGroups":"expanded","sessionListWidth":400,"copyFormat":"markdown","diffLayout":"split","diffWrap":true,"desktopHeader":{"effort":false},"mobileHeader":{"usageWeekly":false}}}"#,
     ))
     .await?;
     assert_eq!(next(&mut one).await?, json!({"id":2,"result":saved}));
@@ -746,7 +746,7 @@ async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_serv
     let auto =
         json!({"colorScheme":"system","palette":"github-dimmed","activityGroups":"collapsed"});
     two.send(DaemonMessage::text(
-        r#"{"id":4,"method":"web/preferences/update","params":{"activityGroups":"collapsed","sessionListWidth":null,"copyFormat":"raw","diffLayout":"auto","diffWrap":false}}"#,
+        r#"{"id":4,"method":"web/preferences/update","params":{"activityGroups":"collapsed","sessionListWidth":null,"copyFormat":"raw","diffLayout":"auto","diffWrap":false,"desktopHeader":{"effort":true},"mobileHeader":{"usageWeekly":true}}}"#,
     ))
     .await?;
     assert_eq!(next(&mut two).await?, json!({"id":4,"result":auto}));

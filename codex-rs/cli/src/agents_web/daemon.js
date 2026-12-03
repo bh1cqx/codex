@@ -10,6 +10,31 @@ export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 export const activityOrder = Symbol("activity order");
 export const reasoningPreview = Symbol("latest reasoning part");
 export const itemLifecycle = Symbol("observed item lifecycle");
+export const DEFAULT_HEADER = Object.freeze({
+  usage5h: true,
+  usageWeekly: true,
+  connection: true,
+  status: true,
+  directory: true,
+  model: true,
+  effort: true,
+  context: true,
+  permissions: true,
+});
+
+function headerPreferences(overrides = {}) {
+  if (
+    !overrides ||
+    typeof overrides !== "object" ||
+    Array.isArray(overrides) ||
+    !Object.entries(overrides).every(
+      ([key, value]) =>
+        Object.hasOwn(DEFAULT_HEADER, key) && typeof value === "boolean",
+    )
+  )
+    throw new Error("The host returned invalid appearance preferences.");
+  return { ...DEFAULT_HEADER, ...overrides };
+}
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
@@ -657,6 +682,8 @@ export function createAgentClient({
       throw new Error("The host returned invalid appearance preferences.");
     state.preferences = {
       ...preferences,
+      desktopHeader: headerPreferences(preferences.desktopHeader),
+      mobileHeader: headerPreferences(preferences.mobileHeader),
       activityGroups,
       desktopActivityGroups,
       mobileActivityGroups,
