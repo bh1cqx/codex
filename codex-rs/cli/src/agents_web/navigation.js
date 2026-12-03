@@ -253,14 +253,25 @@ function placeContextMenu(menu, { x, y }) {
   menu.style.top = `${clamp(y, document.documentElement.clientHeight - menu.offsetHeight)}px`;
 }
 
-export function installSelectionCopy({ getFormat, feedback }) {
+export function installSelectionCopy({
+  getFormat,
+  feedback,
+  linkedFile,
+  openFile,
+  downloadFile,
+}) {
   const menu = byId("selection-menu");
   const diff = byId("diff-panel");
+  const preview = byId("file-preview");
   const items = [...menu.querySelectorAll("button")];
   let saved, opener;
 
   function selection(target) {
-    const root = diff.open ? diff : byId("conversation");
+    const root = preview.open
+      ? preview
+      : diff.open
+        ? diff
+        : byId("conversation");
     if (
       root.hidden ||
       !root.contains(target) ||
@@ -308,11 +319,14 @@ export function installSelectionCopy({ getFormat, feedback }) {
       opener.focus({ preventScroll: true });
     opener = null;
   }
-  function open(pick, point) {
+  function open(pick, point, target) {
     // Freeze both strings before menu focus or a streamed update can change the DOM selection.
-    saved = { raw: pick.raw, markdown: markdown(pick) };
+    const file = linkedFile(target.closest?.("a[data-local-path]"));
+    saved = { raw: pick.raw, markdown: markdown(pick), file };
+    for (const button of items)
+      if (button.dataset.fileAction) button.hidden = !file;
     opener = pick.field ?? document.activeElement;
-    (pick.root === diff ? diff : document.body).append(menu);
+    (pick.root.localName === "dialog" ? pick.root : document.body).append(menu);
     menu.hidden = false;
     placeContextMenu(menu, point);
     items[0].focus({ preventScroll: true });
@@ -342,7 +356,7 @@ export function installSelectionCopy({ getFormat, feedback }) {
     )
       return;
     event.preventDefault();
-    open(pick, { x, y });
+    open(pick, { x, y }, event.target);
   });
   document.addEventListener("copy", (event) => {
     if (event.defaultPrevented || !event.clipboardData) return;
@@ -372,6 +386,15 @@ export function installSelectionCopy({ getFormat, feedback }) {
     event.preventDefault();
   });
   menu.addEventListener("click", async (event) => {
+    const fileAction =
+      event.target.closest("[data-file-action]")?.dataset.fileAction;
+    if (fileAction && saved?.file) {
+      const { file } = saved;
+      dismiss(true);
+      if (fileAction === "open") openFile(file);
+      else await downloadFile(file).catch((error) => feedback(error.message));
+      return;
+    }
     const item = event.target.closest("[data-format]");
     if (!item || !saved) return;
     const text = saved[item.dataset.format];
@@ -410,7 +433,7 @@ export function installSelectionCopy({ getFormat, feedback }) {
     if (!pick) return;
     const box = (pick.field ?? pick.ranges[0]).getBoundingClientRect();
     event.preventDefault();
-    open(pick, { x: box.left, y: box.bottom });
+    open(pick, { x: box.left, y: box.bottom }, event.target);
   });
   menu.addEventListener("keydown", (event) => {
     if (event.key === "Tab") {
@@ -423,16 +446,17 @@ export function installSelectionCopy({ getFormat, feedback }) {
       dismiss(true);
       return;
     }
-    const index = items.indexOf(document.activeElement);
+    const options = items.filter((button) => !button.hidden);
+    const index = options.indexOf(document.activeElement);
     const next = {
-      ArrowDown: (index + 1) % items.length,
-      ArrowUp: (index - 1 + items.length) % items.length,
+      ArrowDown: (index + 1) % options.length,
+      ArrowUp: (index - 1 + options.length) % options.length,
       Home: 0,
-      End: items.length - 1,
+      End: options.length - 1,
     }[event.key];
     if (next == null) return;
     event.preventDefault();
-    items[next].focus();
+    options[next].focus();
   });
   for (const name of ["pointerdown", "focusin"])
     document.addEventListener(
