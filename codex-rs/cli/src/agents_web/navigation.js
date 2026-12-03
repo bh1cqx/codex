@@ -1477,7 +1477,8 @@ export function installNavigator({
 }
 
 const rateUnits = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-const resourceHistoryMs = 60000;
+const resourceMinute = 60000;
+const resourceDetailWindow = 3 * resourceMinute;
 const roundBytes = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
 });
@@ -1534,9 +1535,9 @@ const displayReading = (value, rate = false) =>
       : `${Math.round(value)}%`;
 
 // A gap in the sampler or an unavailable field starts a new line; a first point stands alone.
-function resourceSeries(samples, key, mount, max, interval) {
+function resourceSeries(samples, key, mount, max, interval, windowMs) {
   const end = samples.at(-1)?.atMs,
-    begin = end - resourceHistoryMs;
+    begin = end - windowMs;
   let d = "",
     previous;
   for (const sample of samples) {
@@ -1547,7 +1548,7 @@ function resourceSeries(samples, key, mount, max, interval) {
     }
     const x = Math.max(
         0,
-        Math.min(100, ((sample.atMs - begin) * 100) / resourceHistoryMs),
+        Math.min(100, ((sample.atMs - begin) * 100) / windowMs),
       ).toFixed(2),
       y = (Math.min(1, Math.max(0, 1 - n / max)) * 29 + 1).toFixed(2);
     if (
@@ -1670,7 +1671,14 @@ function resourceCard(kind, mount, mini) {
               label = `${used ?? "—"} / ${total ?? "—"}${value === null ? "" : ` (${label})`}`;
           }
           resourceText(values.get(k), label);
-          const d = resourceSeries(samples, k, mount, max, interval);
+          const d = resourceSeries(
+            samples,
+            k,
+            mount,
+            max,
+            interval,
+            mini ? resourceMinute : resourceDetailWindow,
+          );
           const path = chart.children[i];
           if (path.getAttribute("d") !== d) path.setAttribute("d", d);
         }
@@ -1689,7 +1697,7 @@ function resourceCard(kind, mount, mini) {
           );
           chart.setAttribute(
             "aria-label",
-            `${traits}, past minute. ${descriptions.join(". ")}`,
+            `${traits}, past 3 minutes. ${descriptions.join(". ")}`,
           );
         }
       }
@@ -1726,7 +1734,7 @@ export function installResourceMonitor(button, showDetails) {
     resourceText(
       note,
       samples.length
-        ? "Past minute · Updated " +
+        ? "Past 3 minutes · Updated " +
             new Date(samples.at(-1).atMs).toLocaleTimeString()
         : "Resource readings unavailable.",
     );
@@ -1763,11 +1771,14 @@ export function installResourceMonitor(button, showDetails) {
     const end = ordered.at(-1)?.atMs;
     samples = ordered.filter(
       (s, i) =>
-        s.atMs >= end - resourceHistoryMs &&
+        s.atMs >= end - resourceDetailWindow &&
         (i === 0 || s.atMs > ordered[i - 1].atMs),
     );
     if (visible) {
-      for (const card of miniCards) card.update(samples, interval);
+      const recent = samples.filter(
+        (sample) => sample.atMs >= end - resourceMinute,
+      );
+      for (const card of miniCards) card.update(recent, interval);
       const cpu = samples.length ? resourcePoint(samples.at(-1), "cpu") : null;
       resourceText(compactReading, cpu === null ? "" : displayReading(cpu));
       button.title =
@@ -1781,6 +1792,7 @@ export function installResourceMonitor(button, showDetails) {
     if (!visible || document.querySelector("dialog[open]")) return;
     updateDetail();
     showDetails(detail);
+    if (detail.parentElement) detail.parentElement.scrollTop = 0;
   };
   return { update };
 }

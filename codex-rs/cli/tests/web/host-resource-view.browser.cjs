@@ -28,6 +28,12 @@ function frame(offset = 0) {
       },
     },
   }));
+  // A brief spike two minutes ago belongs to the expanded history only.
+  samples.unshift({
+    ...samples[0],
+    atMs: samples.at(-1).atMs - 120000,
+    cpuPercent: 100,
+  });
   return {
     intervalMs: 3000,
     mounts: ["/", disk],
@@ -206,7 +212,26 @@ async function check(browser, width, capture) {
         );
         const path = detail.locator("path[data-series=cpu]");
         const plotted = await path.getAttribute("d");
-        assert.equal((plotted.match(/M/g) || []).length, 2);
+        assert.equal((plotted.match(/M/g) || []).length, 3);
+        assert(
+          plotted.startsWith("M33.33 1.00"),
+          "A sample two minutes ago sits one third into the three-minute axis",
+        );
+        const miniD = await btn
+          .locator("path[data-series=cpu]")
+          .getAttribute("d");
+        assert(
+          miniD.startsWith("M0.00 29.13") && !miniD.includes("1.00l0 0"),
+          "The toolbar uses only the most recent minute",
+        );
+        assert.match(
+          await path.locator("..").getAttribute("aria-label"),
+          /past 3 minutes.*100%/,
+        );
+        assert.match(
+          await detail.locator(".resource-note").innerText(),
+          /Past 3 minutes/,
+        );
         await path.evaluate((el) => (window.originalPath = el));
         const updated = frame(1);
         updated.samples.at(-1).cpuPercent = null;
@@ -237,6 +262,17 @@ async function check(browser, width, capture) {
             .getByRole("button", { name: "Close", exact: true })
             .evaluate((el) => document.activeElement === el),
         );
+        if (width <= 390) {
+          await p
+            .locator("#dialog-body")
+            .evaluate((el) => (el.scrollTop = el.scrollHeight));
+          await p.getByRole("button", { name: "Close", exact: true }).click();
+          await btn.click();
+          assert.equal(
+            await p.locator("#dialog-body").evaluate((el) => el.scrollTop),
+            0,
+          );
+        }
         if (capture) await capture(p, width, "details");
         changePrefs({ resourceMounts: [] });
         await detail
