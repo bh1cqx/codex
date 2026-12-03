@@ -1,6 +1,7 @@
 import { parsePatch, renderPatch, patchExcerpt } from "./diff-patch.js";
 
 const $ = (id) => document.getElementById(id);
+const RENDERED_PATCH_LINES = 4000;
 const changeKinds = {
   add: "Add",
   delete: "Delete",
@@ -64,6 +65,51 @@ function order(parent, children) {
   }
 }
 
+function readingAnchor(pane, preferred) {
+  if (!pane.childElementCount || !pane.scrollHeight) return null;
+  const r = pane.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  // Probe below the sticky file header, where the user is reading the patch.
+  const visible = (node) => {
+    if (!node || !pane.contains(node)) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.bottom > r.top && rect.top < r.bottom;
+  };
+  const hit = pane.ownerDocument.elementFromPoint(
+    r.left + Math.min(r.width / 2, 120),
+    r.top + Math.min(r.height / 2, 100),
+  );
+  const atPoint = hit?.closest(
+    ".diff-code,pre.diff-patch,.diff-edit-heading,.diff-file-heading",
+  );
+  const focus = document.activeElement?.closest(".diff-code,pre.diff-patch");
+  let node =
+    preferred?.find(visible) ||
+    (visible(focus) ? (focus.contains(atPoint) ? atPoint : focus) : atPoint);
+  if (node?.matches(".diff-deferred")) node = node.closest(".diff-edit");
+  if (!node || !pane.contains(node)) return null;
+  const card = node.closest(".diff-edit");
+  return {
+    node,
+    offset: node.getBoundingClientRect().top - r.top,
+    card,
+    cardOffset: card && card.getBoundingClientRect().top - r.top,
+  };
+}
+
+function restoreAnchor(pane, anchor) {
+  if (!anchor) return;
+  const original = pane.contains(anchor.node);
+  const node = original ? anchor.node : anchor.card;
+  if (!node || !pane.contains(node)) return;
+  // Keep the same code at the same offset inside the scroller when the toolbar height changes.
+  const delta =
+    node.getBoundingClientRect().top -
+    pane.getBoundingClientRect().top -
+    (original ? anchor.offset : anchor.cardOffset);
+  if (Math.abs(delta) >= 1) pane.scrollTop += delta;
+}
+
 export function installDiffPanel({
   getState,
   getDiff,
@@ -105,11 +151,35 @@ export function installDiffPanel({
   let reviewThread,
     reviewScope = null,
     openSelected = false,
-    hunkNodes = [],
+    hunks = [],
     hunkIndex = -1,
     lastScroll,
     saving = false;
   const blocks = new WeakMap();
+  const cardNodes = new WeakMap();
+  let windowed = false;
+  const observer =
+    typeof IntersectionObserver === "function"
+      ? new IntersectionObserver(
+          (entries) => {
+            if (!panel.open || !windowed) return;
+            const anchor = readingAnchor(details, picked?.rows);
+            for (const entry of entries) {
+              const card = cardNodes.get(entry.target);
+              if (
+                !card ||
+                !content.contains(entry.target) ||
+                entry.target.closest("[hidden]")
+              )
+                continue;
+              if (entry.isIntersecting) mount(card);
+              else defer(card);
+            }
+            restoreAnchor(details, anchor);
+          },
+          { root: details, rootMargin: "125% 0px" },
+        )
+      : null;
   const ask = $("diff-ask"),
     extend = $("diff-extend"),
     lineStatus = $("diff-line-status");
@@ -118,6 +188,10 @@ export function installDiffPanel({
     asking = false;
 
   function clearPick(message = "Select lines in one patch.") {
+    ask.parentElement.toggleAttribute(
+      "data-feedback",
+      message !== "Select lines in one patch.",
+    );
     if (selectionFrame) cancelAnimationFrame(selectionFrame);
     selectionFrame = 0;
     for (const row of picked?.rows ?? [])
@@ -317,18 +391,32 @@ export function installDiffPanel({
       (heading?.offsetHeight ?? 0);
   }
   function moveHunk(direction) {
-    if (!hunkNodes.length) return;
-    if (lastScroll !== details.scrollTop) {
-      const first = hunkNodes.findIndex(
-        (node) =>
-          node.getBoundingClientRect().top >=
-          details.getBoundingClientRect().top,
-      );
-      hunkIndex =
-        first < 0 ? hunkNodes.length : first - (direction > 0 ? 1 : 0);
+    if (!hunks.length) return;
+    const current = hunks[hunkIndex];
+    const currentMarker = current?.card.markers?.[current.index];
+    const pane = details.getBoundingClientRect(),
+      marker = currentMarker?.getBoundingClientRect();
+    if (
+      lastScroll !== details.scrollTop &&
+      (!marker || marker.bottom <= pane.top || marker.top >= pane.bottom)
+    ) {
+      const top = details.getBoundingClientRect().top;
+      const first = hunks.findIndex(({ card, index }) => {
+        if (!card.block) {
+          const r = card.node.getBoundingClientRect();
+          if (r.bottom >= top && r.top < top) mount(card, true);
+        }
+        return (
+          (card.markers?.[index] || card.node).getBoundingClientRect().top >=
+          top
+        );
+      });
+      hunkIndex = first < 0 ? hunks.length : first - (direction > 0 ? 1 : 0);
     }
-    hunkIndex = (hunkIndex + direction + hunkNodes.length) % hunkNodes.length;
-    const target = hunkNodes[hunkIndex];
+    hunkIndex = (hunkIndex + direction + hunks.length) % hunks.length;
+    const { card, index } = hunks[hunkIndex];
+    mount(card, true);
+    const target = card.markers[index];
     jump(target);
     target.focus({ preventScroll: true });
     lastScroll = details.scrollTop;
@@ -348,7 +436,7 @@ export function installDiffPanel({
     )
       return;
     const key = event.key.toLowerCase();
-    if (!hunkNodes.length || (key !== "n" && key !== "p")) return;
+    if (!hunks.length || (key !== "n" && key !== "p")) return;
     event.preventDefault();
     moveHunk(key === "n" ? 1 : -1);
   });
@@ -359,7 +447,9 @@ export function installDiffPanel({
       lastSelection = undefined;
     }
     lastScroll = undefined;
+    const same = path === reference && turn === turnId && scope === turnScope;
     show(path, turn, scope);
+    if (same) panel.dispatchEvent(new Event("diffcontextchange"));
     onSelect?.(path, turn, scope);
   }
   list.onclick = (event) => {
@@ -389,9 +479,10 @@ export function installDiffPanel({
     content.replaceChildren();
     buttons.clear();
     groups.clear();
+    observer?.disconnect();
     for (const path of filesByPath.keys())
       if (!viewed.has(path)) filesByPath.delete(path);
-    hunkNodes = [];
+    hunks = [];
     filter.value = "";
     $("diff-display-error").hidden = true;
     lastTurns = diff = undefined;
@@ -425,6 +516,7 @@ export function installDiffPanel({
         viewed: new Set(),
       });
       groups.clear();
+      observer?.disconnect();
       reviewThread = state.selectedId;
       reviewScope = scopedTurn;
       lastTurns = diff = undefined;
@@ -451,6 +543,7 @@ export function installDiffPanel({
       details.scrollTop = 0;
     }
     sync();
+    if (changed) panel.dispatchEvent(new Event("diffcontextchange"));
   }
 
   async function readHistory(request) {
@@ -479,13 +572,18 @@ export function installDiffPanel({
   // Reuse parsed patches on notification-only updates and compare exactly what was reviewed.
   function collect(path, patches) {
     const before = filesByPath.get(path);
+    const occurrences = new Map();
+    const byKey = new Map();
     let unchanged = before?.models.length === patches.length;
     let added = 0,
       removed = 0,
       countable = false,
       partial = false;
     const models = patches.map((patch, i) => {
-      const old = before?.models[i];
+      const occurrence = occurrences.get(patch.turnId) ?? 0;
+      occurrences.set(patch.turnId, occurrence + 1);
+      const key = `${patch.turnId}/${occurrence}`;
+      const old = before?.byKey.get(key);
       const same =
         old &&
         old.turnId === patch.turnId &&
@@ -493,16 +591,23 @@ export function installDiffPanel({
         old.oldPath === patch.oldPath &&
         old.newPath === patch.newPath &&
         old.patch.text === patch.text;
-      if (!same) unchanged = false;
+      if (!same || before?.models[i] !== old) unchanged = false;
       const model = same
         ? old
         : {
+            key,
             turnId: patch.turnId,
             kind: patch.kind,
             oldPath: patch.oldPath,
             newPath: patch.newPath,
             patch: parsePatch(patch.text, patch.kind),
           };
+      if (!same) {
+        model.hunkCount =
+          model.patch.lines?.filter((line) => line.type === "hunk").length || 0;
+        model.lineCount = model.patch.lines?.length ?? 0;
+      }
+      byKey.set(key, model);
       if (model.patch.added != null) {
         countable = true;
         added += model.patch.added;
@@ -513,6 +618,7 @@ export function installDiffPanel({
     if (unchanged) return before;
     const file = {
       models,
+      byKey,
       counts: countable ? { added, removed, partial } : null,
     };
     filesByPath.set(path, file);
@@ -571,6 +677,80 @@ export function installDiffPanel({
     lastSelection = undefined;
     sync();
   }
+  function mount(card, navigate = false) {
+    if (card.block || !card.patch.text) return;
+    if (
+      !navigate &&
+      card.placeholder &&
+      (picked?.block === card.placeholder || selectionTouches(card.placeholder))
+    )
+      return;
+    const focused = card.placeholder?.contains(document.activeElement);
+    const block = renderPatch(card.patch, card.display);
+    blocks.set(block, card.info);
+    block.setAttribute("aria-describedby", "diff-line-keys");
+    block.setAttribute("aria-label", card.label);
+    if (card.placeholder) card.placeholder.replaceWith(block);
+    else card.node.append(block);
+    card.placeholder = null;
+    card.block = block;
+    card.markers = block.querySelectorAll(".diff-hunk-start");
+    block.scrollLeft = card.scroll ?? 0;
+    if (focused) block.focus({ preventScroll: true });
+  }
+  function defer(card) {
+    if (card.placeholder || !card.patch.text) return;
+    const block = card.block;
+    if (block) {
+      if (
+        picked?.block === block ||
+        block.contains(document.activeElement) ||
+        selectionTouches(block)
+      )
+        return;
+      card.height = block.getBoundingClientRect().height;
+      card.scroll = block.scrollLeft;
+    }
+    const box = element(
+      "pre",
+      "diff diff-patch diff-deferred",
+      card.patch.text,
+    );
+    box.dataset.layout = "raw";
+    box.tabIndex = 0;
+    box.setAttribute("role", "region");
+    box.setAttribute("aria-label", card.label);
+    blocks.set(box, card.info);
+    const lines =
+      card.display === "split" && card.patch.rows
+        ? card.patch.rows.length
+        : card.lineCount;
+    box.style.contentVisibility = "auto";
+    box.style.containIntrinsicBlockSize = `auto ${card.height || Math.min(1000000, 6 + 18 * lines)}px`;
+    // Raw text is immediately readable while scrolling. Keyboard focus opens the decorated version too.
+    box.onfocus = () => mount(card);
+    if (block) block.replaceWith(box);
+    else card.node.append(box);
+    card.placeholder = box;
+    card.block = null;
+    card.markers = null;
+  }
+  function selectionTouches(node) {
+    const selection = document.getSelection();
+    return Boolean(
+      selection &&
+        !selection.isCollapsed &&
+        (node.contains(selection.anchorNode) ||
+          node.contains(selection.focusNode)),
+    );
+  }
+  function release(group) {
+    if (!group) return;
+    for (const card of group.cards.values())
+      if (observer) observer.unobserve(card.node);
+    group.changes.replaceChildren();
+    group.cards.clear();
+  }
   function changeGroup(path, file, ordinals, display) {
     let group = groups.get(path);
     if (!group) {
@@ -618,13 +798,20 @@ export function installDiffPanel({
     group.changes.hidden = folded.has(path);
     if (group.check) group.check.checked = viewed.has(path);
     stats(group.stat, file.counts);
-    if (group.changes.hidden) return group.node;
-    const cards = new Map(),
-      occurrences = new Map();
-    for (const { turnId, kind, patch, oldPath, newPath } of file.models) {
-      const index = occurrences.get(turnId) ?? 0;
-      occurrences.set(turnId, index + 1);
-      const key = `${turnId}/${index}`;
+    if (group.changes.hidden) {
+      release(group);
+      return group.node;
+    }
+    const cards = new Map();
+    for (const {
+      key,
+      turnId,
+      kind,
+      patch,
+      oldPath,
+      newPath,
+      lineCount,
+    } of file.models) {
       let card = group.cards.get(key);
       if (!card) {
         const node = element("section", "diff-edit");
@@ -635,38 +822,45 @@ export function installDiffPanel({
         header.append(kind, ordinal);
         node.append(header);
         card = { node, kind, ordinal };
+        cardNodes.set(node, card);
       }
       card.kind.dataset.kind = kind || "other";
       setText(card.kind, changeKinds[kind] || "Change");
       const ordinal = ordinals.get(turnId);
       setText(card.ordinal, ordinal ? `Turn ${ordinal}` : "Turn");
       card.ordinal.title = turnId;
+      card.label = `Diff${path ? ` for ${path}` : ""} in turn ${ordinal ?? turnId}${display === "split" && patch.lines ? ", before on the left and after on the right" : ""}`;
       if (card.patch !== patch || card.display !== display) {
-        const scroll = card.block?.scrollLeft || 0;
+        card.scroll = card.block?.scrollLeft ?? card.scroll;
         const focused = card.block?.contains(document.activeElement);
         card.block?.remove();
+        card.placeholder?.remove();
+        card.block = card.placeholder = null;
+        card.height = 0;
         card.patch = patch;
+        card.lineCount = lineCount;
         card.display = display;
-        card.block = patch.text ? renderPatch(patch, display) : null;
-        if (card.block) {
-          blocks.set(card.block, {
-            patch,
-            turnId,
-            path: newPath ?? oldPath ?? path,
-            oldPath: oldPath ?? null,
-            newPath: newPath ?? null,
-          });
-          card.block.setAttribute("aria-describedby", "diff-line-keys");
-          card.node.append(card.block);
-          card.block.scrollLeft = scroll;
-          if (focused) card.block.focus({ preventScroll: true });
-        }
+        card.info = {
+          patch,
+          turnId,
+          path: newPath ?? oldPath ?? path,
+          oldPath: oldPath ?? null,
+          newPath: newPath ?? null,
+        };
+        if (focused) mount(card);
+        if (focused) card.block?.focus({ preventScroll: true });
       }
-      card.block?.setAttribute(
-        "aria-label",
-        `Diff${path ? ` for ${path}` : ""} in turn ${ordinal ?? turnId}${card.block?.dataset.layout === "split" ? ", before on the left and after on the right" : ""}`,
-      );
+      if (!windowed || !patch.lines) mount(card);
+      else if (!card.block) defer(card);
+      if (observer && patch.lines) {
+        if (windowed) observer.observe(card.node);
+        else observer.unobserve(card.node);
+      }
+      card.block?.setAttribute("aria-label", card.label);
       cards.set(key, card);
+    }
+    for (const [key, card] of group.cards) {
+      if (!cards.has(key) && observer) observer.unobserve(card.node);
     }
     group.cards = cards;
     order(
@@ -698,6 +892,10 @@ export function installDiffPanel({
       wrap.checked = Boolean(prefs?.diffWrap);
     }
     const changed = !diff || lastTurns !== state.turns || lastCwd !== cwd;
+    const anchor =
+      changed && lastSelection === reference && !pendingJump
+        ? readingAnchor(details, picked?.rows)
+        : null;
     if (changed) {
       diff = getDiff(state, turnScope ? turnId : null);
       lastTurns = state.turns;
@@ -725,6 +923,7 @@ export function installDiffPanel({
       if (other.length) present.add(null);
       for (const path of new Set([...filesByPath.keys(), ...folded]))
         if (!present.has(path)) {
+          release(groups.get(path));
           filesByPath.delete(path);
           folded.delete(path);
           viewed.delete(path);
@@ -767,22 +966,44 @@ export function installDiffPanel({
       fileList(files, selected?.path);
       const ordinals = new Map(state.turns.map((turn, i) => [turn.id, i + 1]));
       const visible = reference === null ? files : selected ? [selected] : [];
+      const visiblePaths = new Set(visible.map((file) => file.path));
+      if (reference === null && other.length) visiblePaths.add(null);
+      for (const [path, group] of groups)
+        if (!visiblePaths.has(path)) {
+          release(group);
+          groups.delete(path);
+        }
+      let lineCount = 0;
+      for (const path of visiblePaths) {
+        if (!folded.has(path))
+          for (const model of filesByPath.get(path).models)
+            lineCount += model.lineCount;
+      }
+      windowed = Boolean(observer && lineCount > RENDERED_PATCH_LINES);
       const nodes = visible.map((file) =>
         changeGroup(file.path, filesByPath.get(file.path), ordinals, display),
       );
       if (reference === null && other.length)
         nodes.push(changeGroup(null, filesByPath.get(null), ordinals, display));
       order(content, nodes);
-      const previousHunk = hunkNodes[hunkIndex];
-      hunkNodes = [
-        ...content.querySelectorAll(
-          ".diff-edits:not([hidden]) .diff-hunk-start",
-        ),
-      ];
-      hunkIndex = hunkNodes.indexOf(previousHunk);
+      const previousHunk = hunks[hunkIndex];
+      hunks = [];
+      for (const path of visiblePaths) {
+        const group = groups.get(path);
+        if (group.changes.hidden) continue;
+        for (const model of filesByPath.get(path).models) {
+          for (let index = 0; index < model.hunkCount; index++)
+            hunks.push({ card: group.cards.get(model.key), index });
+        }
+      }
+      hunkIndex = hunks.findIndex(
+        (entry) =>
+          previousHunk?.card === entry.card &&
+          previousHunk.index === entry.index,
+      );
       if (hunkIndex < 0) lastScroll = undefined;
       $("diff-prev-hunk").disabled = $("diff-next-hunk").disabled =
-        !hunkNodes.length;
+        !hunks.length;
       const review = $("diff-review-progress");
       review.hidden = !files.length;
       setText(review, `${viewed.size}/${files.length} viewed`);
@@ -823,6 +1044,8 @@ export function installDiffPanel({
         content.querySelectorAll("[data-turn-id]"),
       ).find((node) => node.dataset.turnId === turnId);
       if (target) {
+        const card = cardNodes.get(target);
+        if (card) mount(card, true);
         jump(target);
         pendingJump = false;
       }
@@ -832,6 +1055,7 @@ export function installDiffPanel({
       void readHistory(job);
     }
     if (picked && !currentPick()) clearPick();
+    restoreAnchor(details, anchor);
   }
   return { show, sync, close };
 }
