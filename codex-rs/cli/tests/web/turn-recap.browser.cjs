@@ -62,19 +62,21 @@ const change = (id, path, left, right) => ({
     },
   ],
 });
-const turn = (id, items) => ({
+const turn = (id, durationMs, items) => ({
   id,
   status: "completed",
   itemsView: "full",
   items,
+  durationMs,
 });
 const turns = [
-  turn(previous, [
+  turn(previous, undefined, [
     text("ask-earlier", "List the documented cache policy."),
+    command("read-earlier", `cat ${previousFile}`, [read(previousFile)]),
     change("old-edit", previousFile, "Cache notes", "Cache policy"),
     answer("old-reply", "final_answer", "I updated the cache policy notes."),
   ]),
-  turn(current, [
+  turn(current, 101000, [
     text("ask-current", prompt),
     command("read", rawRead, [read(source), read("src/options.ts")]),
     command("list", rawList, [
@@ -241,9 +243,11 @@ async function verify(b, phone) {
     const summaryText = await recap.innerText();
     assert.match(summaryText, /6 commands/);
     assert.match(summaryText, /1 tool call/);
+    assert.equal(await recap.locator(".recap-duration").innerText(), "1m 41s");
     const earlier = p.locator(`.turn-recap[data-turn-id="${previous}"]`);
     await earlier.waitFor();
     assert(!/failed/.test(await earlier.innerText()));
+    assert.equal(await earlier.locator(".recap-duration").count(), 0);
     const user = p.locator('#messages [data-item-id="ask-current"]'),
       end = p.locator('#messages [data-item-id="final"]'),
       note = p.locator('#messages [data-item-id="note"]');
