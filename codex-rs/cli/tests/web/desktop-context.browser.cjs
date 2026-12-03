@@ -125,6 +125,10 @@ async function test(browser, mode) {
     assert(composer.y >= hist.y + hist.height - 2);
     notify("turn/plan/updated", { explanation: "Live plan", plan: steps });
     await panel.getByRole("heading", { name: "Plan", exact: true }).waitFor();
+    assert.equal(
+      await panel.getByRole("progressbar", { name: "Plan" }).getAttribute("aria-valuetext"),
+      "1 of 3 steps complete",
+    );
     assert.deepEqual(
       await panel
         .locator(".plan-steps li")
