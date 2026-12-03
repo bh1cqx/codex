@@ -613,6 +613,31 @@
               >
                 $
               </button>
+              <button
+                type="button"
+                id="file-trigger"
+                class="composer-shortcut"
+                title="Mention a workspace file (@)"
+                aria-haspopup="listbox"
+                aria-controls="composer-options"
+                aria-expanded="false"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true"><use href="#folder" /></svg>
+                Files
+              </button>
+              <button
+                type="button"
+                id="model-trigger"
+                class="composer-shortcut"
+                aria-label="Choose model and reasoning effort"
+                aria-haspopup="dialog"
+                aria-controls="dialog"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true"><use href="#sliders" /></svg>
+                <span>Model &amp; effort</span>
+              </button>
               <span id="composer-status" role="status"></span>
               <button
                 id="parent-session"
