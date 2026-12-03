@@ -4,6 +4,7 @@ import { installViewerDisplay } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
 const RENDERED_PATCH_LINES = 4000;
+const SEARCHABLE_WORKTREE_COUNT = 8;
 const changeKinds = {
   add: "Add",
   delete: "Delete",
@@ -178,6 +179,10 @@ export function installDiffPanel({
     saving = false;
   const source = $("diff-source"),
     compare = $("diff-compare");
+  const findSource = $("diff-find-source"),
+    picker = $("diff-source-picker"),
+    query = $("diff-source-query"),
+    results = $("diff-source-results");
   const noChanges = { files: [], other: [] };
   let git = null,
     registry = null,
@@ -188,7 +193,113 @@ export function installDiffPanel({
     gitReview,
     gitModel,
     gitError = "";
+  function highlightSource(option, scroll = false) {
+    const previous = $(query.getAttribute("aria-activedescendant"));
+    previous?.setAttribute("aria-selected", "false");
+    if (!option) {
+      query.removeAttribute("aria-activedescendant");
+      return;
+    }
+    option.setAttribute("aria-selected", "true");
+    query.setAttribute("aria-activedescendant", option.id);
+    if (scroll) option.scrollIntoView({ block: "nearest" });
+  }
+  function renderSources() {
+    const terms = query.value.toLowerCase().trim().split(/\s+/);
+    const entries = [
+      { path: "", branch: "Session changes" },
+      ...(registry ?? []),
+    ];
+    const rows = [];
+    let current;
+    for (const entry of entries) {
+      const label = entry.branch || "Detached HEAD";
+      const text = `${label} ${entry.path}`.toLowerCase();
+      if (!terms.every((term) => text.includes(term))) continue;
+      const row = element("button", "navigator-option");
+      row.type = "button";
+      row.tabIndex = -1;
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", "false");
+      row.dataset.root = entry.path;
+      row.id = `diff-source-result-${rows.length}`;
+      const name = element("span", "option-name");
+      name.append(element("strong", "", label));
+      if (entry.path) name.append(element("small", "", entry.path));
+      row.append(name);
+      if (entry.path === (git?.root ?? "")) {
+        current = row;
+        row.setAttribute("aria-current", "true");
+        row.append(element("span", "source-current", "Current"));
+      }
+      rows.push(row);
+    }
+    results.replaceChildren(...rows);
+    const status = $("diff-source-status");
+    setText(
+      status,
+      rows.length
+        ? `${rows.length} ${rows.length === 1 ? "source" : "sources"}`
+        : "No matching branches or paths.",
+    );
+    highlightSource(current || rows[0], true);
+  }
+  function chooseSource(root) {
+    if (root === undefined) return;
+    picker.close();
+    if (root !== (git?.root ?? ""))
+      onSource?.(root ? { root, mode: "branch" } : null);
+  }
+  findSource.onclick = () => {
+    query.value = "";
+    picker.showModal();
+    query.focus();
+    renderSources();
+  };
+  $("diff-source-dismiss").onclick = () => picker.close();
+  query.oninput = renderSources;
+  query.onkeydown = (event) => {
+    if (event.isComposing) return;
+    const active = $(query.getAttribute("aria-activedescendant"));
+    if (event.key === "Enter") {
+      event.preventDefault();
+      chooseSource(active?.dataset.root);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      highlightSource(
+        (event.key === "ArrowDown"
+          ? active?.nextElementSibling
+          : active?.previousElementSibling) ?? active,
+        true,
+      );
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      picker.close();
+    }
+  };
+  results.onclick = (event) =>
+    chooseSource(event.target.closest("[data-root]")?.dataset.root);
   function sourceOptions() {
+    const searchable = registry?.length >= SEARCHABLE_WORKTREE_COUNT;
+    source.hidden = Boolean(searchable);
+    findSource.hidden = !searchable;
+    source.parentElement.querySelector("label").htmlFor = searchable
+      ? findSource.id
+      : source.id;
+    if (searchable) {
+      const selected = registry.find((entry) => entry.path === git?.root);
+      const label = git
+        ? selected?.branch || selected?.path || git.root
+        : "Session changes";
+      setText(findSource.lastElementChild, label);
+      findSource.setAttribute("aria-label", `Choose diff source, ${label}`);
+      findSource.title = selected
+        ? `${selected.branch || "Detached HEAD"} · ${selected.path}`
+        : "Search diff sources by branch or path";
+      if (picker.open) renderSources();
+      return;
+    }
+    if (picker.open) picker.close();
     const choices = [new Option("Session changes", "")];
     for (const entry of registry ?? [])
       choices.push(
@@ -651,6 +762,7 @@ export function installDiffPanel({
 
   function close() {
     if (!panel.open) return;
+    if (picker.open) picker.close();
     clearPick();
     job = null;
     threadId = null;
@@ -1173,7 +1285,7 @@ export function installDiffPanel({
     }
     setText($("diff-title"), git ? "Worktree diff" : "Session diff");
     source.parentElement.hidden = !listWorktrees;
-    source.disabled = !confirmed || Boolean(registryJob);
+    source.disabled = findSource.disabled = !confirmed || Boolean(registryJob);
     compare.parentElement.hidden = !git;
     compare.value = git?.mode ?? "branch";
     compare.disabled = !confirmed;
