@@ -53,6 +53,7 @@ pub(super) struct Review {
 struct Git {
     program: PathBuf,
     until: Instant,
+    excludes: Option<tempfile::NamedTempFile>,
 }
 impl Git {
     fn new() -> Result<Self> {
@@ -71,6 +72,7 @@ impl Git {
         Ok(Self {
             program,
             until: Instant::now() + TIME_LIMIT,
+            excludes: None,
         })
     }
     fn remaining(&self) -> Result<Duration> {
@@ -85,8 +87,8 @@ impl Git {
         argv: &[&str],
         cap: usize,
     ) -> Result<(std::process::ExitStatus, Vec<u8>)> {
-        let remaining = self.remaining()?;
-        let mut child = Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        command
             .current_dir(root)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -109,8 +111,6 @@ impl Git {
                 "-c",
                 "core.untrackedCache=false",
                 "-c",
-                "core.excludesFile=/dev/null",
-                "-c",
                 "submodule.recurse=false",
                 "-c",
                 "core.alternateRefsCommand=",
@@ -122,12 +122,31 @@ impl Git {
                 "maintenance.auto=false",
                 "-c",
                 "gc.auto=0",
-            ])
+            ]);
+        let mut excludes_arg = std::ffi::OsString::from("core.excludesFile=");
+        excludes_arg.push(
+            self.excludes
+                .as_ref()
+                .map(|file| file.path())
+                .unwrap_or_else(|| Path::new("/dev/null")),
+        );
+        command.arg("-c").arg(excludes_arg);
+        command
             .arg("--work-tree")
             .arg(root)
             .arg("--git-dir")
             .arg(root.join(".git"))
-            .args(argv)
+            .args(argv);
+        self.output(command, cap).await
+    }
+
+    async fn output(
+        &self,
+        mut command: Command,
+        cap: usize,
+    ) -> Result<(std::process::ExitStatus, Vec<u8>)> {
+        let remaining = self.remaining()?;
+        let mut child = command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -223,6 +242,186 @@ impl Git {
     }
 }
 
+#[derive(Default)]
+struct IgnoreConfig {
+    home: Option<PathBuf>,
+    xdg: Option<PathBuf>,
+    global: Option<PathBuf>,
+}
+
+impl IgnoreConfig {
+    fn host() -> Self {
+        // These are service account locations, never supplied by the browser or session process.
+        let absolute = |key| {
+            std::env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        };
+        Self {
+            home: absolute("HOME"),
+            xdg: absolute("XDG_CONFIG_HOME"),
+            global: absolute("GIT_CONFIG_GLOBAL"),
+        }
+    }
+    fn xdg_dir(&self) -> Option<PathBuf> {
+        self.xdg
+            .clone()
+            .or_else(|| self.home.as_ref().map(|p| p.join(".config")))
+    }
+    async fn snapshot(&self, git: &Git, root: &Path) -> Result<Option<tempfile::NamedTempFile>> {
+        // Only this config-key lookup sees service account settings. Keep normal Git
+        // includeIf/tilde precedence without applying helpers or other global options to review commands.
+        let mut command = Command::new(&git.program);
+        command
+            .current_dir(root)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        for (key, value) in [
+            ("HOME", &self.home),
+            ("XDG_CONFIG_HOME", &self.xdg),
+            ("GIT_CONFIG_GLOBAL", &self.global),
+        ] {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+        command
+            .arg("--no-pager")
+            .arg("--git-dir")
+            .arg(root.join(".git"))
+            .arg("--work-tree")
+            .arg(root)
+            .args([
+                "config",
+                "--includes",
+                "--path",
+                "--show-scope",
+                "--null",
+                "--get",
+                "core.excludesFile",
+            ]);
+        let (status, value) = tokio::time::timeout(
+            git.remaining()?.min(Duration::from_secs(1)),
+            git.output(command, 8192),
+        )
+        .await
+        .context("Git ignore lookup timed out.")??;
+        let (path, allowed_root) = if status.code() == Some(1) {
+            let Some(dir) = self.xdg_dir() else {
+                return Ok(None);
+            };
+            (dir.join("git/ignore"), None)
+        } else {
+            ensure!(
+                status.success(),
+                "Git could not resolve the configured ignore file."
+            );
+            let mut fields = value.split(|b| *b == 0);
+            let scope = fields.next().context("Missing Git configuration scope.")?;
+            let raw = std::str::from_utf8(fields.next().context("Missing Git ignore path.")?)
+                .context("The Git ignore path is not UTF-8.")?;
+            ensure!(
+                fields.next() == Some(&[][..]) && fields.next().is_none(),
+                "Invalid Git ignore setting."
+            );
+            let restriction = match scope {
+                b"global" => None,
+                b"local" | b"worktree" => Some(root.to_owned()),
+                _ => bail!("Unrecognized Git ignore configuration scope."),
+            };
+            if raw.is_empty() || raw == "/dev/null" {
+                return Ok(None);
+            }
+            (root.join(raw), restriction)
+        };
+        bounded_copy(&path, FILE_BYTES, git.remaining()?, allowed_root).await
+    }
+}
+
+async fn bounded_copy(
+    path: &Path,
+    cap: usize,
+    timeout: Duration,
+    allowed_root: Option<PathBuf>,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    let path = path.to_owned();
+    let copy =
+        tokio::task::spawn_blocking(move || copy_regular(&path, cap, allowed_root.as_deref()));
+    tokio::time::timeout(timeout, copy)
+        .await
+        .context("Reading Git ignore configuration timed out.")??
+}
+
+fn copy_regular(
+    path: &Path,
+    cap: usize,
+    allowed_root: Option<&Path>,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    use std::io::Read;
+    use std::io::Write;
+    if let Some(root) = allowed_root {
+        ensure!(
+            path.starts_with(root) && !path.components().any(|c| c == Component::ParentDir),
+            "The repository's custom Git ignore file is outside its checkout."
+        );
+    }
+    let pinned = match path.canonicalize() {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => bail!("The configured Git ignore path could not be resolved."),
+    };
+    if let Some(root) = allowed_root {
+        ensure!(
+            pinned.starts_with(root),
+            "The repository's custom Git ignore file is outside its checkout."
+        );
+    }
+    // Reject special files before opening and verify the opened handle matches the selected file.
+    let meta = std::fs::symlink_metadata(&pinned)
+        .context("The configured Git ignore file could not be read.")?;
+    ensure!(
+        meta.is_file() && meta.len() <= cap as u64,
+        "The configured Git ignore file exceeds its size limit or is not a regular file."
+    );
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut source = options
+        .open(&pinned)
+        .context("The configured Git ignore file could not be read.")?;
+    let actual = source.metadata()?;
+    ensure!(
+        actual.is_file() && actual.len() <= cap as u64,
+        "The configured Git ignore file changed during review."
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            meta.dev() == actual.dev() && meta.ino() == actual.ino(),
+            "The configured Git ignore file changed during review."
+        );
+    }
+    let mut data = Vec::with_capacity(actual.len() as usize);
+    (&mut source).take(cap as u64 + 1).read_to_end(&mut data)?;
+    let after = source.metadata()?;
+    ensure!(
+        data.len() as u64 == actual.len()
+            && after.len() == actual.len()
+            && after.modified().ok() == actual.modified().ok(),
+        "The configured Git ignore file changed during review."
+    );
+    let mut copy = tempfile::NamedTempFile::new()?;
+    copy.write_all(&data)?;
+    Ok(Some(copy))
+}
+
 fn valid_oid(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -267,24 +466,55 @@ async fn checkouts(location: &Path) -> Result<Checkouts> {
     tokio::task::spawn_blocking(move || discover(&path)).await?
 }
 
+fn registered_branches(data: &[u8]) -> Result<BTreeMap<PathBuf, Option<String>>> {
+    let mut entries = BTreeMap::new();
+    let mut path = None;
+    let mut branch = None;
+    for field in data.split(|b| *b == 0) {
+        if field.is_empty() {
+            if let Some(root) = path.take() {
+                entries.insert(root, branch.take());
+            }
+            continue;
+        }
+        if let Some(root) = field.strip_prefix(b"worktree ") {
+            path = std::str::from_utf8(root).ok().map(PathBuf::from);
+            branch = None;
+        }
+        if let Some(name) = field.strip_prefix(b"branch refs/heads/") {
+            branch = Some(
+                std::str::from_utf8(name)
+                    .context("A worktree branch is not valid UTF-8.")?
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(entries)
+}
+
 pub(super) async fn list(cwd: &Path) -> Result<Vec<Worktree>> {
     ensure!(cfg!(unix), "Worktree review is available on Unix hosts.");
     let git = Git::new()?;
     let trees = tokio::time::timeout(git.remaining()?, checkouts(cwd))
         .await
         .context("Git worktree discovery timed out.")??;
-    ensure!(
-        trees.roots.len() <= 256,
-        "Too many registered worktrees to list."
-    );
-    let mut list = Vec::new();
-    for root in trees.roots {
-        list.push(Worktree {
-            branch: git.branch(&root).await?,
-            path: root,
-        });
-    }
-    Ok(list)
+    let data = git
+        .bytes(
+            &trees.current,
+            &["worktree", "list", "--porcelain", "-z"],
+            METADATA_BYTES,
+        )
+        .await?;
+    let mut branches = registered_branches(&data)?;
+    Ok(trees
+        .roots
+        .into_iter()
+        .filter_map(|path| {
+            branches
+                .remove(&path)
+                .map(|branch| Worktree { path, branch })
+        })
+        .collect())
 }
 
 async fn baseline(
@@ -914,8 +1144,16 @@ fn push_warning(out: &mut Vec<String>, omitted: &mut usize, message: String) {
 }
 
 pub(super) async fn read(cwd: &Path, target: &Path, mode: Mode) -> Result<Review> {
+    read_with_config(cwd, target, mode, IgnoreConfig::host()).await
+}
+async fn read_with_config(
+    cwd: &Path,
+    target: &Path,
+    mode: Mode,
+    config: IgnoreConfig,
+) -> Result<Review> {
     ensure!(cfg!(unix), "Worktree review is available on Unix hosts.");
-    let git = Git::new()?;
+    let mut git = Git::new()?;
     let trees = tokio::time::timeout(git.remaining()?, checkouts(cwd))
         .await
         .context("Git worktree discovery timed out.")??;
@@ -960,19 +1198,29 @@ pub(super) async fn read(cwd: &Path, target: &Path, mode: Mode) -> Result<Review
             )
             .await?,
         )?;
-        let untracked = git
-            .bytes(
-                target,
-                &[
-                    "ls-files",
-                    "--others",
-                    "--exclude-standard",
-                    "--no-recurse-submodules",
-                    "-z",
-                ],
-                METADATA_BYTES,
-            )
-            .await?;
+        // An unverifiable ignore file must not expose untracked paths. Tracked
+        // paths and the committed branch comparison can still be reviewed.
+        let untracked = match config.snapshot(&git, target).await {
+            Ok(excludes) => {
+                git.excludes = excludes;
+                git.bytes(
+                    target,
+                    &[
+                        "ls-files",
+                        "--others",
+                        "--exclude-standard",
+                        "--no-recurse-submodules",
+                        "-z",
+                    ],
+                    METADATA_BYTES,
+                )
+                .await?
+            }
+            Err(_) => {
+                review.warnings.push("Untracked files were omitted because the Git ignore rules could not be verified.".into());
+                Vec::new()
+            }
+        };
         let mut names: BTreeSet<String> = base.keys().chain(index.keys()).cloned().collect();
         let mut omitted_warnings = 0;
         for raw in untracked.split(|b| *b == 0).filter(|r| !r.is_empty()) {
@@ -1449,6 +1697,159 @@ mod tests {
         assert_eq!(view.diff.matches("diff --git ").count(), 1);
         assert!(view.diff.contains("z-last"));
         assert!(view.warnings.is_empty());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn untracked_review_uses_frozen_host_exclusions_at_git_precedence() -> Result<()> {
+        let f = fixture();
+        let home = f._dir.path().join("owner-home");
+        let xdg = f._dir.path().join("config-home");
+        fs::create_dir_all(xdg.join("git"))?;
+        fs::create_dir_all(&home)?;
+        let settings = || IgnoreConfig {
+            home: Some(home.clone()),
+            xdg: Some(xdg.clone()),
+            global: None,
+        };
+        fs::write(xdg.join("git/ignore"), "*.private\n")?;
+        fs::write(f.main.join(".git/info/exclude"), "*.scratch\n")?;
+        fs::write(f.main.join(".gitignore"), "*.ignored\n!open.private\n")?;
+        for name in [
+            "hidden.private",
+            "open.private",
+            "local.ignored",
+            "temp.scratch",
+            "visible",
+            "hidden.custom",
+        ] {
+            fs::write(f.main.join(name), "sample\n")?;
+        }
+        let first = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        for name in ["hidden.private", "local.ignored", "temp.scratch"] {
+            assert!(!first.diff.contains(&format!("a/{name} ")));
+        }
+        for name in ["visible", "open.private", "hidden.custom"] {
+            assert!(first.diff.contains(&format!("a/{name} ")));
+        }
+        fs::write(
+            home.join(".gitconfig"),
+            "[core]\nexcludesFile = ~/custom ignore\n[diff]\nexternal = unused-command\n",
+        )?;
+        fs::write(home.join("custom ignore"), "*.custom\n")?;
+        let second = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!second.diff.contains("a/hidden.custom "));
+        assert!(second.diff.contains("a/hidden.private "));
+        assert!(second.diff.contains("a/visible "));
+        fs::write(home.join(".gitconfig"), "[include]\npath = settings\n")?;
+        fs::write(
+            home.join("settings"),
+            "[core]\nexcludesFile = ~/custom ignore\n",
+        )?;
+        let included = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!included.diff.contains("a/hidden.custom "));
+        fs::write(
+            home.join(".gitconfig"),
+            format!(
+                "[includeIf \"gitdir:{}\"]\npath=settings\n[includeIf \"gitdir:/some-other-checkout/\"]\npath=unrelated\n",
+                f.main.join(".git").display()
+            ),
+        )?;
+        fs::write(
+            home.join("unrelated"),
+            "[core]\nexcludesFile = /unused/file\n",
+        )?;
+        let conditional = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!conditional.diff.contains("a/hidden.custom "));
+        assert!(conditional.diff.contains("a/visible "));
+        fs::write(home.join("settings"), "[user]\nname=Fixture\n")?;
+        let simple = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!simple.diff.contains("a/hidden.private "));
+        assert!(simple.diff.contains("a/visible "));
+        git(&f.main, &["config", "core.excludesFile", ".local-rules"]);
+        fs::write(f.main.join(".local-rules"), "visible\n")?;
+        let local = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!local.diff.contains("a/visible "));
+        assert!(local.diff.contains("a/hidden.custom "));
+        fs::write(f.main.join(".local-rules"), vec![b' '; FILE_BYTES + 1])?;
+        fs::write(f.main.join("report.txt"), "tracked revision\n")?;
+        let omitted = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(omitted.diff.contains("+tracked revision"));
+        assert!(!omitted.diff.contains("a/visible "));
+        assert!(
+            omitted
+                .warnings
+                .iter()
+                .any(|s| s.starts_with("Untracked files were omitted"))
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn unsafe_local_ignore_paths_omit_untracked_files_and_keep_tracked_changes() -> Result<()>
+    {
+        let f = fixture();
+        let settings = || IgnoreConfig {
+            home: Some(f._dir.path().join("empty-home")),
+            ..Default::default()
+        };
+        fs::write(f.main.join("report.txt"), "tracked content\n")?;
+        fs::write(f.main.join("private-file"), "hidden\n")?;
+        let elsewhere = f._dir.path().join("external-rules");
+        fs::write(&elsewhere, "private-file\n")?;
+        symlink(&elsewhere, f.main.join("local-link"))?;
+        std::os::unix::net::UnixListener::bind(f.main.join("special-rules"))?;
+        for setting in ["local-link", "special-rules"] {
+            git(&f.main, &["config", "core.excludesFile", setting]);
+            let result = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+            assert!(result.diff.contains("+tracked content"));
+            assert!(!result.diff.contains("private-file"));
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|w| w.starts_with("Untracked files were omitted"))
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_large_registered_worktree_set_includes_late_entries_and_omits_prunable_paths()
+    -> Result<()> {
+        let f = fixture();
+        let admin = f.main.join(".git/worktrees");
+        for n in 0..260 {
+            let name = format!("fixture-{n:03}");
+            let checkout = f._dir.path().join(format!("new {n:03}"));
+            let metadata = admin.join(&name);
+            fs::create_dir(&checkout)?;
+            fs::create_dir(&metadata)?;
+            fs::write(
+                checkout.join(".git"),
+                format!("gitdir: {}\n", metadata.display()),
+            )?;
+            fs::write(
+                metadata.join("gitdir"),
+                format!("{}\n", checkout.join(".git").display()),
+            )?;
+            fs::write(metadata.join("commondir"), "../..\n")?;
+            fs::write(metadata.join("HEAD"), format!("ref: refs/heads/{name}\n"))?;
+            fs::write(
+                f.main.join(".git/refs/heads").join(name),
+                format!("{}\n", f.base),
+            )?;
+        }
+        fs::remove_dir_all(f._dir.path().join("new 100"))?;
+        let got = list(&f.main).await?;
+        assert_eq!(got.len(), 261);
+        assert_eq!(got[0].path, f.main);
+        assert!(
+            got.iter()
+                .any(|w| w.branch.as_deref() == Some("fixture-259"))
+        );
+        assert!(
+            !got.iter()
+                .any(|w| w.branch.as_deref() == Some("fixture-100"))
+        );
         Ok(())
     }
 }
