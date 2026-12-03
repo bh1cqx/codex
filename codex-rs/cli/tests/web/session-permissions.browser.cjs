@@ -283,6 +283,7 @@ async function smallScreen(browser) {
     const page = await context.newPage();
     await page.goto(origin + "/#token=test");
     await page.locator(`[data-thread-id="${a}"]`).tap();
+    await page.getByRole("button", { name: "Session details" }).tap();
     await ensureMode(page, read);
     const bounds = await selector(page).boundingBox();
     assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 321);
