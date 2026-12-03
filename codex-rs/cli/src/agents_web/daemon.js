@@ -75,7 +75,8 @@ function mountList(value) {
 function mergeHostResources(previous, frame, after) {
   if (
     !frame ||
-    frame.intervalMs !== 3000 ||
+    !Number.isSafeInteger(frame.intervalMs) ||
+    frame.intervalMs <= 0 ||
     !mountList(frame.mounts) ||
     !mountList(frame.selectedMounts) ||
     !Array.isArray(frame.samples) ||

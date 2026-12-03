@@ -412,6 +412,81 @@ function mockPreferences() {
   };
   return state;
 }
+async function verifyDiskVolumes(browser, id) {
+  const shared = mockPreferences();
+  const ctx = await browser.newContext({
+    viewport: { width: 1320, height: 840 },
+  });
+  try {
+    await fixture([id], (request) => {
+      if (request.method !== "web/resources/read")
+        return shared.handle(request);
+      request.peer.send(
+        JSON.stringify({
+          id: request.id,
+          result: {
+            intervalMs: 3000,
+            selectedMounts: shared.current.resourceMounts ?? ["/"],
+            mounts: ["/", "/data records"],
+            samples: [{ atMs: 1000, cpuPercent: 20, disks: {} }],
+          },
+        }),
+      );
+      return true;
+    })(ctx);
+    const [first, second] = await Promise.all([ctx.newPage(), ctx.newPage()]);
+    for (const tab of [first, second]) {
+      await tab.goto(origin + "/#token=test");
+      await tab
+        .getByRole("button", { name: "Host resources", exact: true })
+        .waitFor();
+    }
+    const work = "Monitor /data records";
+    async function volumes(tab) {
+      const d = await showSettings(tab);
+      await d.locator("#header-preferences summary").click();
+      return d;
+    }
+    const draft = await volumes(first);
+    assert(
+      await draft
+        .getByRole("checkbox", { name: "Monitor /", exact: true })
+        .isChecked(),
+    );
+    await draft.getByRole("checkbox", { name: work, exact: true }).check();
+    await draft.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.deepEqual(shared.updates, []);
+    const editor = await volumes(first);
+    const observer = await volumes(second);
+    await editor.getByRole("checkbox", { name: work, exact: true }).check();
+    assert(
+      !(await observer
+        .getByRole("checkbox", { name: work, exact: true })
+        .isChecked()),
+    );
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await second.waitForFunction(
+      () =>
+        document.querySelector(
+          '#resource-volume-choices input[value="/data records"]',
+        ).checked,
+    );
+    for (const input of await observer
+      .locator("#resource-volume-choices input")
+      .all())
+      await input.uncheck();
+    await observer.getByRole("button", { name: "Save", exact: true }).click();
+    await second.waitForFunction(
+      () => !document.querySelector("#dialog[open]"),
+    );
+    assert.deepEqual(shared.updates, [
+      { resourceMounts: ["/", "/data records"] },
+      { resourceMounts: [] },
+    ]);
+  } finally {
+    await ctx.close();
+  }
+}
 async function verifyFailure(browser, threadId) {
   const state = mockPreferences(),
     ctx = await browser.newContext();
@@ -504,6 +579,7 @@ if (require.main === module) {
         ...previewPalettes.map((palette) => ({ palette })),
       ]);
       await verifyFailure(b, id);
+      await verifyDiskVolumes(b, id);
       await verifyReturningTab(b, id);
     } finally {
       await b.close();
