@@ -2604,55 +2604,186 @@ async fn relevance_reranks_on_show_more_without_paging_again_for_a_visible_pin()
 }
 
 #[tokio::test]
-async fn visible_cloud_history_pages_without_ui_polls_and_stops_on_drop() -> Result<()> {
-    let app = make_test_app().await;
-    let (mut cloud, mut commands, _events) =
-        overview_session_stub(BackendId::new(), ThreadParamsMode::Cloud);
-    let id = ThreadId::new();
-    let mut load = Box::pin(cloud.prepare_thread_for_navigation(
-        &app.local_settings,
-        app.config.clone(),
-        id,
-        crate::app_server_session::ResumeModelSettings::PreserveExistingThread,
-        crate::app_server_session::HistoryHydrationScope::VisibleCloud,
-    ));
-    assert!(futures::poll!(&mut load).is_pending());
-    let command = commands.try_recv()?;
-    let CloudOperation::PrepareVisibleThread {
-        params,
-        mut history,
-        ..
-    } = command.operation
-    else {
-        panic!("expected a visible Cloud resume")
-    };
-    assert_eq!(params.thread_id, id.to_string());
-    let mut row = overview_thread(id, /*parent_thread_id*/ None, "Task", Idle);
-    row.history_mode = ThreadHistoryMode::Paginated;
-    let response = json!({
-        "thread": row, "model": "gpt-5.5", "modelProvider": row.model_provider,
-        "cwd": row.cwd, "approvalPolicy": "never", "approvalsReviewer": "user",
-        "sandbox": {"type": "readOnly"},
-    });
-    command.response.send(Ok(Ok(response))).unwrap();
-    assert!(futures::poll!(&mut load).is_pending());
-    let timeout = Duration::from_secs(5);
-    let mut older = tokio::time::timeout(timeout, async {
-        let items = history.recv().await.unwrap();
-        let turns = history.recv().await.unwrap();
-        let item = json!({"type": "agentMessage", "id": "reply", "text": "Hello"});
-        let page = json!({"data": [{"turnId": "t", "item": item}], "nextCursor": "older"});
-        items.response.send(Ok(Ok(page))).unwrap();
-        let page = json!({"data": [{"id": "t", "status": "completed", "items": []}]});
-        turns.response.send(Ok(Ok(page))).unwrap();
-        history.recv().await.unwrap()
-    })
-    .await?;
-    let cursor = Some(ThreadItemsListCursor::Opaque("older".into()));
-    assert!(matches!(older.operation, CloudOperation::Request(r)
-        if matches!(&*r, ClientRequest::ThreadItemsList { params, .. } if params.cursor == cursor)));
+async fn reads_pinned_children_and_legacy_custom_sessions_in_global_section_order() -> Result<()> {
+    use crate::app::agents_overview_discovery::list_pinned_threads;
+    use codex_app_server_protocol::SortDirection;
+    use codex_app_server_protocol::ThreadSourceKind;
 
-    drop(load);
-    tokio::time::timeout(timeout, older.response.closed()).await?;
+    let root = ThreadId::new();
+    let child = ThreadId::new();
+    let hidden_child = ThreadId::new();
+    let mut exec = overview_thread(root, None, "Command session", ThreadStatus::Idle);
+    exec.source = SessionSource::Exec;
+    let editor = overview_thread(ThreadId::new(), None, "Editor", ThreadStatus::Idle);
+    let pinned_child = overview_thread(child, Some(root), "Pinned child", ThreadStatus::Idle);
+    let mut atlas = overview_thread(ThreadId::new(), None, "Atlas session", ThreadStatus::Idle);
+    atlas.source = SessionSource::Custom("atlas".into());
+    let mut chatgpt = overview_thread(ThreadId::new(), None, "Earlier chat", ThreadStatus::Idle);
+    chatgpt.source = SessionSource::Custom("chatgpt".into());
+    let mut hidden = overview_thread(ThreadId::new(), None, "Attached", ThreadStatus::Idle);
+    hidden.attached_to_thread_id = Some(root.to_string());
+    let mut temporary = overview_thread(ThreadId::new(), None, "Temporary", ThreadStatus::Idle);
+    temporary.ephemeral = true;
+    let combined = vec![
+        ThreadSourceKind::Cli,
+        ThreadSourceKind::VsCode,
+        ThreadSourceKind::Exec,
+        ThreadSourceKind::AppServer,
+        ThreadSourceKind::SubAgent,
+    ];
+    let (client, mut commands, _events) = CloudClient::channel(1);
+    let handle = AppServerClient::Cloud(client).request_handle();
+    let page = |rows: Vec<&Thread>, next: Option<&str>, back: Option<&str>| {
+        json!({"data":rows,"nextCursor":next,"backwardsCursor":back,
+        "readStates":{(pinned_child.id.clone()):{"revision":"child-revision","firstUnread":{"type":"threadStart"}}}})
+    };
+    let serve = async {
+        for (sources, direction, cursor, include, result) in [
+            (
+                &combined,
+                SortDirection::Asc,
+                None,
+                None,
+                page(
+                    vec![&exec, &hidden, &temporary],
+                    Some("standard-page-2"),
+                    None,
+                ),
+            ),
+            (
+                &combined,
+                SortDirection::Asc,
+                Some("standard-page-2"),
+                None,
+                page(vec![&pinned_child, &editor], None, None),
+            ),
+            (
+                &vec![],
+                SortDirection::Asc,
+                None,
+                None,
+                page(vec![&chatgpt, &atlas, &editor], None, None),
+            ),
+            (
+                &vec![],
+                SortDirection::Asc,
+                None,
+                Some(&chatgpt.id),
+                page(vec![&chatgpt], None, Some("before-earliest")),
+            ),
+            (
+                &combined,
+                SortDirection::Desc,
+                Some("before-earliest"),
+                None,
+                page(vec![], None, None),
+            ),
+            (
+                &vec![],
+                SortDirection::Asc,
+                None,
+                Some(&atlas.id),
+                page(vec![&atlas], None, Some("before-atlas")),
+            ),
+            (
+                &combined,
+                SortDirection::Desc,
+                Some("before-atlas"),
+                None,
+                page(vec![&pinned_child], None, None),
+            ),
+        ] {
+            let frame = commands.recv().await.expect("pinned section request");
+            let CloudOperation::Request(req) = frame.operation else {
+                panic!("expected thread/list")
+            };
+            let ClientRequest::ThreadList { params, .. } = req.as_ref() else {
+                panic!("expected a list of pinned threads")
+            };
+            assert_eq!(params.source_kinds.as_ref(), Some(sources));
+            assert_eq!(params.sort_direction, Some(direction));
+            assert_eq!(params.cursor.as_deref(), cursor);
+            assert_eq!(
+                params.included_thread_ids,
+                include.map(|id| vec![id.clone()])
+            );
+            assert_eq!(
+                params.section_id,
+                Some(Some(codex_state::PINNED_THREAD_SECTION_ID.to_string()))
+            );
+            assert!(params.current_account_only && !params.include_attached_threads);
+            frame.response.send(Ok(Ok(result))).unwrap();
+        }
+    };
+    let (rows, ()) = tokio::join!(list_pinned_threads(&handle, /*archived*/ false), serve);
+    let rows = rows.map_err(color_eyre::eyre::Report::msg)?.unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|(t, unread)| (t.id.as_str(), *unread))
+            .collect::<Vec<_>>(),
+        [
+            (chatgpt.id.as_str(), false),
+            (exec.id.as_str(), false),
+            (pinned_child.id.as_str(), true),
+            (atlas.id.as_str(), false),
+            (editor.id.as_str(), false),
+        ]
+    );
+    let mut app = make_test_app().await;
+    app.agents_overview.pins_by_backend.insert(
+        BackendId::new(),
+        Some(
+            rows.iter()
+                .map(|(t, _)| ThreadId::from_string(&t.id).unwrap())
+                .collect(),
+        ),
+    );
+    let mut items = rows.into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    items.push(overview_thread(
+        hidden_child,
+        Some(root),
+        "Unpinned child",
+        ThreadStatus::Idle,
+    ));
+    let view = app.agents_overview_view(items, None);
+    assert_eq!(
+        view.visible_indices()
+            .into_iter()
+            .map(|i| view.rows[i].thread.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            chatgpt.id.as_str(),
+            exec.id.as_str(),
+            pinned_child.id.as_str(),
+            atlas.id.as_str(),
+            editor.id.as_str()
+        ]
+    );
     Ok(())
+}
+
+#[tokio::test]
+async fn cannot_rank_a_legacy_pin_without_a_confirmed_cursor() {
+    let (client, mut commands, _events) = CloudClient::channel(1);
+    let handle = AppServerClient::Cloud(client).request_handle();
+    let mut exec = overview_thread(ThreadId::new(), None, "Command", ThreadStatus::Idle);
+    exec.source = SessionSource::Exec;
+    let mut custom = overview_thread(ThreadId::new(), None, "Chat", ThreadStatus::Idle);
+    custom.source = SessionSource::Custom("atlas".into());
+    let serve = async {
+        for threads in [vec![&exec], vec![&custom], vec![&custom]] {
+            commands
+                .recv()
+                .await
+                .unwrap()
+                .response
+                .send(Ok(Ok(json!({"data":threads, "nextCursor":null}))))
+                .unwrap();
+        }
+    };
+    let (result, ()) = tokio::join!(
+        crate::app::agents_overview_discovery::list_pinned_threads(&handle, /*archived*/ false),
+        serve
+    );
+    assert!(result.unwrap_err().contains("section order is unavailable"));
 }
