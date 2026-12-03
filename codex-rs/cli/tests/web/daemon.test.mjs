@@ -1317,6 +1317,83 @@ test("forwards once-only approvals and clears a question answered from another c
   await assert.rejects(client.answer(22, {}));
 });
 
+test("observed questions distinguish local submission, unqualified resolution and a confirmed result", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return;
+    p.respond(q, {
+      thread: row(q.params.threadId),
+      initialTurnsPage: page([
+        turn("turn", [assistant("anchor", "Before")], "inProgress"),
+      ]),
+    });
+    return true;
+  });
+  await client.openThread("a");
+  const request = {
+    id: 70,
+    method: "item/tool/requestUserInput",
+    params: {
+      threadId: "a",
+      turnId: "turn",
+      itemId: "call",
+      questions: [
+        { id: "q", question: "Where?" },
+        { id: "pw", question: "Password?", isSecret: true },
+      ],
+    },
+  };
+  peer.receive(request);
+  assert.equal(client.state.observedQuestions[0].after, "anchor");
+  const submitted = {
+    answers: {
+      q: { answers: ["Local selection"] },
+      pw: { answers: ["fixture-secret"] },
+    },
+  };
+  await client.answer(70, submitted);
+  assert.equal(client.state.observedQuestions[0].status, "submitted");
+  assert.ok(!JSON.stringify(client.state).includes("fixture-secret"));
+  assert.ok(!JSON.stringify(client.state).includes("Local selection"));
+  peer.notify("serverRequest/resolved", { threadId: "a", requestId: 70 });
+  assert.equal(client.state.observedQuestions[0].status, "resolved");
+  assert.deepEqual(client.state.observedQuestions[0].answers, []);
+  peer.receive(request);
+  assert.equal(client.state.requests.length, 0);
+  const completed = {
+    type: "functionCallOutput",
+    id: "call",
+    name: "request_user_input",
+    output: JSON.stringify({
+      answers: {
+        q: { answers: ["Other client’s confirmed choice"] },
+        pw: { answers: ["fixture-secret"] },
+      },
+    }),
+  };
+  peer.notify("item/completed", {
+    threadId: "a",
+    turnId: "turn",
+    item: completed,
+  });
+  peer.notify("turn/completed", {
+    threadId: "a",
+    turn: turn("turn", [completed]),
+  });
+  assert.deepEqual(client.state.observedQuestions[0].answers, [
+    ["Other client’s confirmed choice"],
+    [],
+  ]);
+  assert.ok(!JSON.stringify(client.state).includes("fixture-secret"));
+  assert.equal(
+    client.state.turns[0].items.find((i) => i.id === "call").output,
+    undefined,
+  );
+  await client.openThread("b");
+  assert.deepEqual(client.state.observedQuestions, []);
+  peer.notify("serverRequest/resolved", { threadId: "a", requestId: 70 });
+  assert.deepEqual(client.state.observedQuestions, []);
+});
+
 test("switching to another thread sends its resume before the old unsubscribe acknowledges", async (t) => {
   let release;
   const { client, peer } = await fixture(t, (p, q) => {
