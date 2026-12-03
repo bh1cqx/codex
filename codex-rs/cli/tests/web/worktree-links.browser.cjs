@@ -147,7 +147,7 @@ async function verify(browser, phone) {
       return selectionMarkdown(p.closest(".rich"), r);
     });
     assert(copy.includes(`[isolated worktree](<${checkout}>)`));
-    assert(!copy.includes("worktree=") && !copy.includes("View worktree diff"));
+    assert(!copy.includes("worktree=") && !copy.includes("View diff"));
     entries = [...entries, { path: created, branch: "next" }];
     rpc.send(
       JSON.stringify({

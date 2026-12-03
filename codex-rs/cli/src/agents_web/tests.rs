@@ -378,6 +378,72 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn worktree_reads_use_the_daemon_selected_directory_even_in_a_read_only_session()
+-> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let req = |tab: &mut BrowserTab, method: &str, params: Value| {
+        client_message(
+            &json!({"id":7,"method":method,"params":params}).to_string(),
+            tab,
+            "/service",
+        )
+    };
+    let list = "web/worktree/list";
+    let diff = "web/worktree/diff";
+    let params = json!({"threadId":"selected"});
+    assert!(req(&mut tab, list, params.clone()).is_err());
+    req(&mut tab, "thread/resume", params.clone()).map_err(anyhow::Error::msg)?;
+    assert!(req(&mut tab, list, params.clone()).is_err());
+    forward_daemon(
+        r#"{"id":7,"result":{"thread":{"id":"selected","cwd":"/fixture","canAcceptDirectInput":false}}}"#,
+        &mut tab,
+    );
+    let Some(BrowserRequest::Worktree(_, scope, WorktreeRead::List)) =
+        req(&mut tab, list, params.clone()).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a worktree list")
+    };
+    assert_eq!(scope.cwd, Path::new("/fixture"));
+    assert!(scope.matches_readable(&tab));
+    for (method, invalid) in [
+        (list, json!({"threadId":"other"})),
+        (list, json!({"threadId":"selected","cwd":"/other"})),
+        (
+            diff,
+            json!({"threadId":"selected","path":"relative","mode":"branch"}),
+        ),
+        (
+            diff,
+            json!({"threadId":"selected","path":"/fixture","mode":"arbitrary"}),
+        ),
+        (
+            diff,
+            json!({"threadId":"selected","path":"/fixture","mode":"branch","cwd":"/other"}),
+        ),
+    ] {
+        assert!(req(&mut tab, method, invalid).is_err());
+    }
+    let selected = json!({"threadId":"selected","path":"/linked checkout","mode":"working"});
+    assert!(matches!(
+        req(&mut tab, diff, selected),
+        Ok(Some(BrowserRequest::Worktree(
+            _,
+            _,
+            WorktreeRead::Diff(_, worktree_diff::Mode::Working)
+        )))
+    ));
+    forward_daemon(
+        r#"{"method":"thread/settings/updated","params":{"threadId":"selected","threadSettings":{"cwd":"/second"}}}"#,
+        &mut tab,
+    );
+    assert!(!scope.matches_readable(&tab));
+    req(&mut tab, "thread/resume", json!({"threadId":"new"})).map_err(anyhow::Error::msg)?;
+    assert!(req(&mut tab, list, params).is_err());
+    Ok(())
+}
+
 #[test]
 fn browser_actions_preserve_the_threads_permissions() {
     let mut tab = BrowserTab::default();

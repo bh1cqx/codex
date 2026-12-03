@@ -2913,7 +2913,10 @@ export function createAgentClient({
     return job;
   }
 
-  function historyAccess(threadId) {
+  function historyAccess(
+    threadId,
+    changedMessage = "The open session changed. Search again.",
+  ) {
     const peer = socket,
       generation = selection,
       account = catalogAccount;
@@ -2929,10 +2932,24 @@ export function createAgentClient({
         state.selectedId !== threadId ||
         state.thread?.id !== threadId
       )
-        throw new Error("The open session changed. Search again.");
+        throw new Error(changedMessage);
     };
     verify();
     return verify;
+  }
+
+  async function worktreeRequest(method, params = {}) {
+    const threadId = state.selectedId;
+    const cwd = state.thread?.cwd;
+    const current = historyAccess(
+      threadId,
+      "Reopen the session to view its worktrees.",
+    );
+    const result = await request(method, { threadId, ...params });
+    current();
+    if (state.thread.cwd !== cwd)
+      throw new Error("The session directory changed. Refresh the diff.");
+    return result;
   }
 
   function supportsIndexedHistory() {
@@ -3863,6 +3880,22 @@ export function createAgentClient({
     async listTmuxSessions() {
       const { sessions } = await request("web/tmux/list", {});
       return sessions;
+    },
+    async listWorktrees() {
+      const { worktrees } = await worktreeRequest("web/worktree/list");
+      if (
+        !Array.isArray(worktrees) ||
+        !worktrees.every(
+          (entry) =>
+            typeof entry?.path === "string" &&
+            (entry.branch === null || typeof entry.branch === "string"),
+        )
+      )
+        throw new Error("The host returned an invalid worktree list.");
+      return worktrees;
+    },
+    readWorktreeDiff(path, mode) {
+      return worktreeRequest("web/worktree/diff", { path, mode });
     },
     openInTmux,
     runSessionBatch,
