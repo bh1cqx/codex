@@ -2669,15 +2669,67 @@ test("rechecking a long active catalog row reads only the new head, including af
   for (const [item, expected] of [
     [{ type: "commandExecution", id: "new" }, true],
     [respondTo("matched", "call", 0), false],
-    [assistant("prose", "Anything else?"), false],
+    [ask("live", ["Choose?"]), true],
   ]) {
     const calls = count();
     items.push(item);
     t.mock.timers.tick(13000);
-    await client.refresh(true);
+    if (item.id === "live")
+      peer.notify("item/completed", { threadId: "thread", turnId: "t", item });
+    else await client.refresh(true);
     await until(() => count() > calls && has() === expected);
     assert.equal(count(), calls + 1);
   }
+});
+
+test("in-place corrections behind the cached head can add or remove catalog questions", async (t) => {
+  const items = [
+    user("prompt", "Start"),
+    assistant("edited", "First draft"),
+    assistant("head", "Newer message"),
+  ];
+  const { client, peer } = await fixture(
+    t,
+    catalogHistory([row("thread")], new Map([["thread", [turn("t", items)]]])),
+  );
+  const has = () => client.state.threads[0]?.hasPendingAsyncQuestion;
+  await until(() => has() === false);
+  for (const [revision, expected] of [
+    [ask("edited", ["One?"]), true],
+    [assistant("edited", "Updated"), false],
+    [ask("edited", ["Two?"]), true],
+    [respondTo("head", "edited", 0), false],
+    [assistant("head", "Updated reply"), true],
+  ]) {
+    items[items.findIndex(({ id }) => id === revision.id)] = revision;
+    peer.notify("item/completed", {
+      threadId: "thread",
+      turnId: "t",
+      item: revision,
+    });
+    await until(() => has() === expected);
+  }
+});
+
+test("legacy continuation batches answer-only turns past the latest turn", async (t) => {
+  const history = [
+    turn("initial", [user("u", "Start"), ask("call", ["Which?"])]),
+    ...Array.from({ length: 96 }, (_, i) =>
+      turn(`answer-${i}`, [respondTo(`r-${i}`, `other-${i}`, 0)]),
+    ),
+  ];
+  const { client, peer } = await fixture(
+    t,
+    catalogHistory(
+      [row("legacy", 1, { historyMode: "legacy" })],
+      new Map([["legacy", history]]),
+    ),
+  );
+  await until(() => client.state.threads[0]?.hasPendingAsyncQuestion === true);
+  const reads = peer.messages.filter((q) => q.method === "thread/turns/list");
+  assert.equal(reads[0].params.limit, 1);
+  assert(reads.length <= 13);
+  assert(reads.slice(1).every((q) => q.params.limit > 1));
 });
 
 test("legacy catalog reads full turns, rejects mismatched replay identities and supports exact partial replies", async (t) => {
@@ -2766,6 +2818,37 @@ test("catalog disconnection and account changes discard cached questions and ign
   history[0].items.push(respondTo("reply", "new", 0, "A?"));
   t.mock.timers.tick(2000);
   await until(() => peers.length === 2 && has() === false);
+});
+
+test("spawned agents need a confirmed live input capability for optional question badges", async (t) => {
+  const child = row("child", 1, {
+    source: {
+      subAgent: { thread_spawn: { parent_thread_id: "parent", depth: 1 } },
+    },
+    status: { type: "notLoaded" },
+  });
+  const { client } = await fixture(
+    t,
+    catalogHistory(
+      [child],
+      new Map([["child", [turn("q", [ask("call", ["Which?"])])]]]),
+    ),
+  );
+  const has = () => client.state.threads[0]?.hasPendingAsyncQuestion;
+  await until(() => has() === false);
+  child.status = { type: "active", activeFlags: ["waitingOnApproval"] };
+  child.canAcceptDirectInput = false;
+  await client.refresh();
+  await until(() => has() === false);
+  assert.deepEqual(client.state.threads[0].status.activeFlags, [
+    "waitingOnApproval",
+  ]);
+  child.canAcceptDirectInput = true;
+  await client.refresh();
+  await until(() => has() === true);
+  delete child.canAcceptDirectInput;
+  await client.refresh();
+  await until(() => has() === false);
 });
 
 test("scopes skills to the selected working directory and attaches native skill inputs to prompts and steering", async (t) => {
