@@ -31,7 +31,11 @@ import {
   installSelectionCopy,
   installSessionDivider,
 } from "./navigation.js";
-import { installPinReorder, installSessionSwipes } from "./row-actions.js";
+import {
+  installPinReorder,
+  installSessionSelection,
+  installSessionSwipes,
+} from "./row-actions.js";
 
 const $ = (id) => document.getElementById(id);
 function el(tag, cls, text) {
@@ -1201,7 +1205,110 @@ async function runRowAction(id, key) {
     showError(error);
   }
 }
+function batchNames(ids) {
+  const names = new Map(state.threads.map((row) => [row.id, threadTitle(row)]));
+  return new Map(ids.map((id) => [id, names.get(id) ?? id]));
+}
+function archiveSelection(ids) {
+  const names = batchNames(ids);
+  const body = el("div");
+  body.append(
+    el(
+      "p",
+      "",
+      "These sessions and any sessions they spawned will leave the session list.",
+    ),
+  );
+  const list = el("ul", "batch-sessions");
+  for (const title of names.values()) list.append(el("li", "", title));
+  body.append(list);
+  const close = () => $("dialog").close();
+  const cancel = button("Cancel", "secondary", close);
+  const submit = el("button", "secondary danger", "Archive");
+  submit.type = "submit";
+  $("dialog-form").onsubmit = (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    close();
+    void runBatch(ids, "archive", names);
+  };
+  dialog(`Archive ${ids.length} sessions?`, body, [cancel, submit]);
+  cancel.focus();
+}
+let batchPending = false;
+async function runBatch(ids, action, names, destination, destinationName) {
+  if (batchPending) return;
+  batchPending = true;
+  try {
+    const result = await client.runSessionBatch(ids, action, destination);
+    const done = result.succeeded.length;
+    const verb = {
+      pin: "Pinned",
+      unpin: "Unpinned",
+      archive: "Archived",
+      tmux: "Opened",
+    }[action];
+    const summary = `${verb} ${done} session${done === 1 ? "" : "s"}${action === "tmux" ? ` in tmux ${destinationName}` : ""}${result.skipped.length ? ` · ${result.skipped.length} skipped` : ""}${result.failed.length ? ` · ${result.failed.length} failed` : ""}`;
+    if (!result.failed.length) {
+      rowFeedback(summary);
+      return;
+    }
+    const body = el("div");
+    body.append(el("p", "", summary));
+    const list = el("ul", "batch-sessions");
+    for (const { id, message } of result.failed)
+      list.append(el("li", "", `${names.get(id) ?? id} — ${message}`));
+    body.append(list);
+    const close = () => $("dialog").close();
+    const retry = button("Retry failed", "primary", () => {
+      close();
+      void runBatch(
+        result.failed.map((f) => f.id),
+        action,
+        names,
+        destination,
+        destinationName,
+      );
+    });
+    function showFailures() {
+      const open = document.querySelector("dialog[open]");
+      if (open) {
+        open.addEventListener("close", showFailures, { once: true });
+        return;
+      }
+      $("dialog-form").onsubmit = (event) => event.preventDefault();
+      dialog("Some sessions could not be updated", body, [
+        button("Close", "secondary", close),
+        retry,
+      ]);
+    }
+    showFailures();
+  } catch (error) {
+    rowFeedback(error.message);
+  } finally {
+    batchPending = false;
+    schedule();
+  }
+}
 const listActions = { actionsFor, run: runRowAction, icon };
+const sessionSelection = installSessionSelection($("session-list"), {
+  onChange(ids, mode) {
+    const count = ids.length;
+    $("session-selection-bar").hidden = !mode && count < 2;
+    $("session-selection-count").textContent = `${count} selected`;
+    const toggle = $("select-sessions");
+    toggle.setAttribute("aria-pressed", String(mode));
+    toggle.title = mode ? "Exit selection mode" : "Select sessions";
+    toggle.setAttribute("aria-label", toggle.title);
+  },
+});
+$("select-sessions").onclick = () =>
+  sessionSelection.setMode(!sessionSelection.mode);
+$("select-all-sessions").onclick = () => sessionSelection.selectAll();
+$("clear-session-selection").onclick = () => {
+  sessionSelection.clear();
+  $("select-sessions").focus({ preventScroll: true });
+};
 const dismissSelectionMenu = installSelectionCopy({
   getFormat: () => state?.preferences?.copyFormat ?? "raw",
   feedback: rowFeedback,
@@ -1229,10 +1336,38 @@ const syncSessionDivider = sessionWindow
       onError: showError,
     });
 const rowMenu = installRowMenu($("session-list"), {
-  ...listActions,
+  icon,
+  selection: sessionSelection,
+  actionsFor(id) {
+    if (batchPending) return [];
+    if (sessionSelection.count < 2) return actionsFor(id);
+    if (state.connection !== "connected") return [];
+    const selected = new Set(sessionSelection.selectedIds);
+    const threads = state.threads.filter((thread) => selected.has(thread.id));
+    return [
+      ...(threads.some((t) => !t.isPinned)
+        ? [{ key: "pin", label: "Pin", icon: "pin" }]
+        : []),
+      ...(threads.some((t) => t.isPinned)
+        ? [{ key: "unpin", label: "Unpin", icon: "pin" }]
+        : []),
+      { key: "archive", label: "Archive", icon: "archive-box" },
+    ];
+  },
+  run(id, key) {
+    const ids = sessionSelection.selectedIds;
+    if (!ids.includes(id)) return;
+    if (ids.length < 2) return runRowAction(id, key);
+    if (key === "archive") archiveSelection(ids);
+    else void runBatch(ids, key, batchNames(ids));
+  },
   connected: () => state.connection === "connected",
   listTmux: () => client.listTmuxSessions(),
   async openTmux(threadId, sessionId, name) {
+    const ids = sessionSelection.selectedIds;
+    if (!ids.includes(threadId)) return;
+    if (ids.length > 1)
+      return runBatch(ids, "tmux", batchNames(ids), sessionId, name);
     try {
       const { reused } = await client.openInTmux(threadId, sessionId);
       rowFeedback(
@@ -1263,11 +1398,18 @@ const sideRowMenu = installRowMenu($("side-chat-list"), {
   },
 });
 const syncPinReorder = installPinReorder($("session-list"), {
-  enabled: () => state?.connection === "connected" && !movingPins,
+  enabled: () =>
+    state?.connection === "connected" &&
+    !movingPins &&
+    !sessionSelection.mode &&
+    sessionSelection.count < 2,
   move: movePin,
   step: (id, up) => runRowAction(id, up ? "pin-up" : "pin-down"),
 });
-installSessionSwipes($("session-list"), listActions);
+installSessionSwipes($("session-list"), {
+  ...listActions,
+  enabled: () => !sessionSelection.mode && sessionSelection.count < 2,
+});
 const { recallPrompt, refreshScopedSessions } = installNavigator({
   client,
   sessionWindow,
@@ -1431,7 +1573,9 @@ function sessionRow(thread, elapsed) {
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
   const face = el("div", "session-face");
-  const row = button("", "session-row", () => openThread(thread.id));
+  const row = button("", "session-row", (event) => {
+    if (sessionSelection.activate(event, thread.id)) openThread(thread.id);
+  });
   row.dataset.threadId = thread.id;
   row.setAttribute("aria-haspopup", "menu");
   row.setAttribute("aria-controls", "row-menu");
@@ -1696,6 +1840,7 @@ function renderCatalog() {
       query ? collapsedSearchGroups : collapsedCatalogGroups,
     ),
   );
+  sessionSelection.sync();
   syncPinReorder();
   if (focusedRow && $(focusedRow)?.hidden)
     list
