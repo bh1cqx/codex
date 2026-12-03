@@ -592,6 +592,9 @@ h1 {
 }
 .filters {
   display: flex;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
   align-items: center;
   gap: 3px;
   padding: 3px;
@@ -599,21 +602,18 @@ h1 {
   background: var(--subtle);
 }
 .filters button {
+  flex: none;
   min-height: 32px;
-  padding: 0 9px;
+  padding: 0 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 4px;
   border-radius: 9px;
   font-size: 13px;
   font-weight: 560;
   color: var(--muted);
   white-space: nowrap;
-}
-.filters .icon {
-  width: 15px;
-  height: 15px;
 }
 .filters button[aria-pressed="true"] {
   color: var(--ink);
@@ -1045,17 +1045,6 @@ kbd {
 }
 .reading .search {
   width: 100%;
-}
-.reading .filters {
-  width: fit-content;
-  max-width: 100%;
-}
-.reading .filters button {
-  padding: 0 8px;
-  gap: 4px;
-}
-.reading .filters .icon {
-  display: none;
 }
 .reading .session-index {
   border: none;
@@ -2448,14 +2437,8 @@ pre {
     gap: 3px;
     margin-bottom: 6px;
   }
-  .filters {
-    width: fit-content;
-    max-width: 100%;
-  }
   .filters button {
     min-height: 44px;
-    gap: 5px;
-    padding-inline: 8px;
   }
   .search {
     width: 100%;
@@ -2511,9 +2494,6 @@ pre {
   }
 }
 @media (max-width: 370px) {
-  .filters .icon {
-    display: none;
-  }
   .connection {
     font-size: 10px;
   }
@@ -2537,13 +2517,6 @@ pre {
 }
 .catalog-search .search {
   flex: 1;
-}
-.filters {
-  max-width: 100%;
-  overflow-x: auto;
-}
-.filters button {
-  flex: none;
 }
 .group-row {
   padding: 0;
@@ -2615,12 +2588,6 @@ pre {
 .reading .session-row .pill {
   padding: 1px 5px;
 }
-.reading .filters {
-  width: 100%;
-}
-.reading .filters button {
-  padding-inline: 5px;
-}
 .reading .catalog-search {
   width: 100%;
 }
@@ -2634,9 +2601,6 @@ pre {
   }
   .pill {
     padding: 1px 5px;
-  }
-  .filters {
-    width: 100%;
   }
 }
 @media (pointer: coarse) {

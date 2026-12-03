@@ -107,19 +107,8 @@
         <path d="M13 4h7v7m0-7-10 10" />
         <path d="M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5" />
       </symbol>
-      <symbol id="all" viewBox="0 0 24 24">
-        <rect x="3.5" y="4" width="7" height="6.5" rx="1" />
-        <rect x="13.5" y="4" width="7" height="6.5" rx="1" />
-        <rect x="3.5" y="13.5" width="7" height="6.5" rx="1" />
-        <rect x="13.5" y="13.5" width="7" height="6.5" rx="1" />
-      </symbol>
       <symbol id="activity" viewBox="0 0 24 24">
         <path d="M2 12h5l3-7 4 14 3-7h5" />
-      </symbol>
-      <symbol id="attention" viewBox="0 0 24 24">
-        <path
-          d="M20.5 13.5a2 2 0 0 1-2 2H11L6 20v-4.5H5.5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2Zm-8.5-6v3m0 2v.2"
-        />
       </symbol>
     </svg>
     <header class="appbar">
@@ -208,29 +197,23 @@
               aria-label="Filter sessions by status"
             >
               <button type="button" data-filter="all" aria-pressed="true">
-                <svg class="icon"><use href="#all" /></svg>All<span
-                  class="count"
-                ></span>
+                All <span class="count">0</span>
               </button>
               <button type="button" data-filter="working" aria-pressed="false">
-                <svg class="icon"><use href="#activity" /></svg>Working<span
-                  class="count"
-                ></span>
+                Working <span class="count">0</span>
               </button>
               <button
                 type="button"
                 data-filter="attention"
                 aria-pressed="false"
               >
-                <svg class="icon"><use href="#attention" /></svg>Needs you<span
-                  class="count"
-                ></span>
+                Needs you <span class="count">0</span>
               </button>
               <button type="button" data-filter="idle" aria-pressed="false">
-                Ready<span class="count"></span>
+                Ready <span class="count">0</span>
               </button>
               <button type="button" data-filter="saved" aria-pressed="false">
-                Inactive<span class="count"></span>
+                Inactive <span class="count">0</span>
               </button>
             </div>
             <div class="catalog-search">

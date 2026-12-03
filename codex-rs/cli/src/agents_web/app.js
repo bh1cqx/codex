@@ -1295,9 +1295,7 @@ function renderCatalog() {
   }
   for (const node of $("filters").querySelectorAll("button")) {
     node.setAttribute("aria-pressed", String(node.dataset.filter === filter));
-    const count = counts[node.dataset.filter];
-    node.querySelector(".count").textContent = count;
-    node.dataset.empty = String(count === 0);
+    node.querySelector(".count").textContent = counts[node.dataset.filter];
   }
   const list = $("session-list");
   const focusedRow = document.activeElement?.closest(".session-entry")?.id;
