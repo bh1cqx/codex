@@ -1226,6 +1226,11 @@ kbd {
   align-items: center;
   gap: 4px;
 }
+#session-details-toggle,
+#session-full-title,
+#show-diff .icon {
+  display: none;
+}
 #rename-title {
   flex: none;
   width: 28px;
@@ -3632,5 +3637,134 @@ dialog h2 {
   #composer-status {
     flex: 1 1 2rem;
     min-width: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .appbar:has(> .conversation-title-row) {
+    min-height: 44px;
+    gap: 4px;
+    padding-inline: max(12px, env(safe-area-inset-left))
+      max(8px, env(safe-area-inset-right));
+  }
+  .appbar:has(> .conversation-title-row) :is(.brand, .product) {
+    display: none;
+  }
+  .appbar > .conversation-title-row {
+    flex: 1;
+    min-width: 0;
+    gap: 2px;
+  }
+  .appbar #conversation-title {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 17px;
+    letter-spacing: -0.025em;
+  }
+  .appbar #rename-title {
+    width: 44px;
+    min-height: 44px;
+    background: transparent;
+    color: var(--bar-muted);
+  }
+  .appbar > .conversation-title-row ~ .connection[data-state="connected"] {
+    gap: 0;
+    margin-inline: 4px;
+  }
+  .appbar
+    > .conversation-title-row
+    ~ .connection[data-state="connected"]
+    > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  #conversation .conversation-heading {
+    padding: 0 max(6px, env(safe-area-inset-right)) 0
+      max(6px, env(safe-area-inset-left));
+  }
+  #conversation .conversation-nav {
+    gap: 0;
+  }
+  #conversation .conversation-nav > :is(button, .thread-action-control) {
+    flex: none;
+    min-width: 44px;
+  }
+  #conversation #session-details-toggle {
+    display: inline-flex;
+    gap: 3px;
+    min-height: 44px;
+    padding-inline: 4px;
+    font-weight: 600;
+    font-size: 12px;
+  }
+  #session-details-toggle .icon {
+    width: 12px;
+    height: 12px;
+    transform: rotate(90deg);
+  }
+  #session-details-toggle[aria-expanded="true"] .icon {
+    transform: rotate(-90deg);
+  }
+  #back span,
+  #show-diff span {
+    display: none;
+  }
+  #show-diff .icon {
+    display: block;
+  }
+  #conversation #thread-status {
+    line-height: 1.25;
+  }
+  #conversation #thread-status .pill {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #conversation #thread-status .pill::before {
+    display: inline-block;
+    margin-inline-end: 5px;
+    vertical-align: 0.12em;
+  }
+  .conversation-heading:has(#session-details-toggle[aria-expanded="false"])
+    .session-info {
+    display: none;
+  }
+  #session-info {
+    max-height: 42dvh;
+    overflow-y: auto;
+    border-block-start: 1px solid var(--line);
+    padding: 6px 6px 8px;
+  }
+  #session-full-title {
+    display: block;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+  }
+  .session-info .thread-location {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 370px) {
+  #conversation .conversation-heading {
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+  #conversation #session-details-toggle {
+    flex-direction: column;
+    gap: 0;
+    padding-inline: 0;
+  }
+  #conversation #thread-status .pill {
+    padding-inline: 4px;
+    font-size: 11px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #conversation #thread-status .pill::before {
+    display: none;
   }
 }
