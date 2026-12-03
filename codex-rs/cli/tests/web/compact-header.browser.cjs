@@ -255,7 +255,7 @@ async function verify(browser, width, fixed = false) {
       for (const name of [
         "Switch sessions",
         "Preferences",
-        "Find a prompt in this session",
+        "Search this conversation",
         "Full diff",
       ]) {
         await act(page.getByRole("button", { name, exact: true }));

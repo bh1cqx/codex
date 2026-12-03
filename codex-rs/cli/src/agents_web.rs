@@ -1057,6 +1057,25 @@ fn client_message(
                 return Err(rpc_error(Some(&req.id), -32602, "Session is already read."));
             }
         }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "thread/searchOccurrences" | "thread/items/read"
+            ) && (tab.opening.is_some()
+                || tab.thread.as_ref().is_none_or(|thread| {
+                    req.params
+                        .as_ref()
+                        .and_then(|p| p.get("threadId"))
+                        .and_then(|v| v.as_str())
+                        != Some(thread.id.as_str())
+                })) =>
+        {
+            return Err(rpc_error(
+                Some(&req.id),
+                -32602,
+                "Open the session before searching its messages.",
+            ));
+        }
         JSONRPCMessage::Request(req) if !allow_client_request(req) => {
             return Err(rpc_error(
                 Some(&req.id),
@@ -1164,6 +1183,8 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         }
         "thread/compact/start" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
+        "thread/searchOccurrences" => &["threadId", "searchTerm", "cursor", "limit"],
+        "thread/items/read" => &["threadId", "turnId", "itemIds"],
         "thread/search" => &[
             "searchTerm",
             "currentAccountOnly",
