@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const [main, other, saved, created, temp, foreign] = [1, 2, 3, 4, 5, 6].map(
@@ -71,6 +71,17 @@ function backend(acceptsSideInput = true) {
     sends,
     rpc,
     fail: false,
+    archiveError: null,
+    announceArchive(child) {
+      if (savedIds.includes(child)) savedIds.splice(savedIds.indexOf(child), 1);
+      for (const peer of peers)
+        peer.send(
+          JSON.stringify({
+            method: "thread/archived",
+            params: { threadId: child },
+          }),
+        );
+    },
     startTemporaryTurn() {
       const turn = { id: "in-flight", status: "inProgress", items: [] };
       turns.get(temp).push(turn);
@@ -142,6 +153,19 @@ function backend(acceptsSideInput = true) {
             }),
           ),
         };
+      } else if (method === "web/sideConversation/archive") {
+        assert.deepEqual(Object.keys(params).sort(), [
+          "sideThreadId",
+          "threadId",
+        ]);
+        assert.equal(tid, main);
+        if (!savedIds.includes(params.sideThreadId))
+          error = "Unknown test side";
+        else if (self.archiveError) error = self.archiveError;
+        else {
+          self.announceArchive(params.sideThreadId);
+          result = {};
+        }
       } else if (method === "web/sideConversation/open") {
         opened.push(params);
         const requested = params.sideThreadId;
@@ -423,7 +447,7 @@ async function newFromChooser(browser) {
     await body(p, "Parent reference only");
     assert.equal(await input(p).inputValue(), "Draft stays here");
     await chooser(p).click();
-    const options = p.locator("#side-chat-list button");
+    const options = p.locator("#side-chat-list button[data-side-id]");
     assert.equal(await options.count(), 2);
     await p.keyboard.press("Escape");
     await p.locator("#side-chooser").waitFor({ state: "hidden" });
@@ -458,6 +482,14 @@ async function temporary(browser) {
     await send(p, "/btw Temporary note");
     await route(p, other, temp);
     await body(p, "Reply to Temporary note");
+    await chooser(p).click();
+    await p.locator("#side-storage").waitFor();
+    assert.equal(await p.locator("#side-chat-list .side-more").count(), 0);
+    await p
+      .locator(`#side-chat-list button[data-side-id="${temp}"]`)
+      .press("Shift+F10");
+    assert(!(await p.locator("#side-row-menu").isVisible()));
+    await p.keyboard.press("Escape");
     assert(!(await p.locator("#rename-title").isVisible()));
     await goMain(p).click();
     await body(p, "Other parent answer");
@@ -551,20 +583,183 @@ async function recoverQueued(browser) {
     await ctx.close();
   }
 }
-(async () => {
-  const b = await chromium.launch({
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+async function checkArchive(browser, mobile, capture = async () => {}) {
+  const ctx = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1280, height: mobile ? 760 : 820 },
+    hasTouch: mobile,
+    isMobile: mobile,
   });
   try {
-    for (const mobile of [false, true]) await check(b, mobile);
-    await newFromChooser(b);
-    await readOnlySideTitle(b);
-    await temporary(b);
-    await recoverQueued(b);
+    const api = backend();
+    api.savedIds.push(created);
+    await fixture([main, other], api.handle)(ctx);
+    const tabs = await Promise.all(
+      Array.from({ length: 3 }, () => ctx.newPage()),
+    );
+    const [source, observer, sibling] = tabs;
+    const selected = mobile ? created : saved;
+    const who = (p, id) =>
+      p.locator(`#side-chat-list button[data-side-id="${id}"]`);
+    const picks = (p) => p.locator("#side-chat-list button[data-side-id]");
+    const more = (p) =>
+      p.getByRole("button", { name: "Actions for Existing side", exact: true });
+    const showList = async (p) => {
+      if (!(await p.locator("#side-chooser").isVisible()))
+        await chooser(p).click();
+      await p.locator("#side-chooser").waitFor();
+    };
+    const dialog = source.getByRole("dialog", {
+      name: "Archive side conversation?",
+      exact: true,
+    });
+    const menu = source.locator("#side-row-menu");
+    const go = (p, child) =>
+      p.goto(
+        `${origin}/?thread=${main}${child ? `&side=${child}` : ""}#token=test`,
+      );
+    await Promise.all([
+      go(source, selected),
+      go(observer, saved),
+      go(sibling, created),
+    ]);
+    await Promise.all([
+      side(source, selected),
+      side(observer, saved),
+      side(sibling, created),
+    ]);
+    await input(sibling).fill("Unsent work in the sibling");
+    await showList(source);
+    await who(source, saved).waitFor();
+    await who(source, created).waitFor();
+    assert.equal(await picks(source).count(), 2);
+    if (!mobile) {
+      await who(source, saved).click({ button: "right" });
+      await menu
+        .getByRole("menuitem", { name: "Archive", exact: true })
+        .waitFor();
+      await capture(source, "menu");
+      await source.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      await who(source, saved).focus();
+      await source.keyboard.press("Shift+F10");
+    } else {
+      const btn = more(source);
+      const rect = await btn.boundingBox();
+      assert(rect.width >= 44 && rect.height >= 44);
+      await btn.tap();
+      await capture(source, "menu");
+    }
+    const archive = menu.getByRole("menuitem", {
+      name: "Archive",
+      exact: true,
+    });
+    const confirm = dialog.getByRole("button", {
+      name: "Archive",
+      exact: true,
+    });
+    const requests = () =>
+      api.rpc
+        .filter((r) => r.method === "web/sideConversation/archive")
+        .map((r) => r.params);
+    await archive.click();
+    await dialog.waitFor();
+    assert((await dialog.innerText()).includes("Existing side"));
+    assert(
+      await dialog
+        .getByRole("button", { name: "Cancel", exact: true })
+        .evaluate((el) => document.activeElement === el),
+    );
+    await capture(source, "confirm");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    if (await source.locator("#side-chooser").isVisible()) {
+      assert(
+        (await who(source, saved).evaluate(
+          (el) => el === document.activeElement,
+        )) ||
+          (await more(source).evaluate((el) => el === document.activeElement)),
+        "Cancel restores focus to the targeted side chat",
+      );
+    }
+    assert.deepEqual(requests(), []);
+    await route(source, main, selected);
+    await showList(source);
+    await more(source).click();
+    await archive.click();
+    api.archiveError = "Sample storage busy. Try again.";
+    await confirm.click();
+    await dialog
+      .getByText(api.archiveError, { exact: false })
+      .first()
+      .waitFor();
+    assert.deepEqual(api.savedIds, [saved, created]);
+    await route(observer, main, saved);
+    api.archiveError = null;
+    await confirm.click();
+    await dialog.waitFor({ state: "hidden" });
+    await route(source, main, mobile ? created : null);
+    await route(observer, main, null);
+    await body(observer, "Parent reference only");
+    await side(sibling, created);
+    assert.equal(
+      await input(sibling).inputValue(),
+      "Unsent work in the sibling",
+    );
+    await showList(source);
+    await who(source, saved).waitFor({ state: "hidden" });
+    await who(source, created).waitFor();
+    await source.reload();
+    await route(source, main, mobile ? created : null);
+    if (mobile) await side(source, created);
+    else await body(source, "Parent reference only");
+    await showList(source);
+    await who(source, created).waitFor();
+    assert.equal(await picks(source).count(), 1);
+    await source
+      .getByRole("button", { name: "Actions for New side", exact: true })
+      .click();
+    await archive.click();
+    await dialog.waitFor();
+    api.announceArchive(created);
+    await dialog.waitFor({ state: "hidden" });
+    await route(sibling, main, null);
+    await route(source, main, null);
+    assert.deepEqual(
+      requests(),
+      Array(2).fill({ threadId: main, sideThreadId: saved }),
+    );
+    assert(
+      !api.rpc.some((r) => r.method === "thread/archive"),
+      "Only the verified side operation can archive a child",
+    );
   } finally {
-    await b.close();
+    await ctx.close();
   }
-})().catch((e) => {
-  console.error(e);
-  process.exitCode = 1;
-});
+}
+if (require.main === module)
+  (async () => {
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const b = await engine.launch(
+      engine === chromium
+        ? {
+            executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+          }
+        : {},
+    );
+    try {
+      for (const mobile of [false, true]) {
+        await check(b, mobile);
+        await checkArchive(b, mobile);
+      }
+      await newFromChooser(b);
+      await readOnlySideTitle(b);
+      await temporary(b);
+      await recoverQueued(b);
+    } finally {
+      await b.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+module.exports = { checkArchive };
