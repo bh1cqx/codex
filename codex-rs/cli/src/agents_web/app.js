@@ -26,7 +26,7 @@ import {
   installSelectionCopy,
   installSessionDivider,
 } from "./navigation.js";
-import { installSessionSwipes } from "./row-actions.js";
+import { installPinReorder, installSessionSwipes } from "./row-actions.js";
 
 const $ = (id) => document.getElementById(id);
 function el(tag, cls, text) {
@@ -821,6 +821,37 @@ function sessionById(id) {
     (state?.thread?.id === id ? state.thread : null)
   );
 }
+function neighboringPin(id, step) {
+  const pins = Array.from(
+    $("session-list").querySelectorAll(
+      ".session-entry[data-pinned]:not([hidden]) .session-row",
+    ),
+    (row) => row.dataset.threadId,
+  );
+  const index = pins.indexOf(id);
+  return index === -1 ? null : pins[index + step];
+}
+let movingPins = null;
+async function movePin(id, target, placement) {
+  if (
+    !target ||
+    movingPins ||
+    pendingPins.has(id) ||
+    pendingPins.has(target) ||
+    state.connection !== "connected"
+  )
+    return;
+  movingPins = [id, target];
+  try {
+    if (await client.movePinned(id, target, placement)) {
+      rowFeedback("Pinned order updated");
+    }
+  } catch (error) {
+    showError(error);
+  } finally {
+    movingPins = null;
+  }
+}
 function actionsFor(id) {
   const thread = sessionById(id);
   if (!thread) return [];
@@ -828,6 +859,12 @@ function actionsFor(id) {
   if (state.connection !== "connected") return [copy];
   return [
     { key: "pin", label: thread.isPinned ? "Unpin" : "Pin", icon: "pin" },
+    ...(thread.isPinned && neighboringPin(id, -1)
+      ? [{ key: "pin-up", label: "Move up in Pinned", icon: "arrow-up" }]
+      : []),
+    ...(thread.isPinned && neighboringPin(id, 1)
+      ? [{ key: "pin-down", label: "Move down in Pinned", icon: "arrow-down" }]
+      : []),
     { key: "rename", label: "Rename", icon: "edit-name" },
     copy,
     { key: "archive", label: "Archive", icon: "archive-box" },
@@ -850,13 +887,20 @@ async function runRowAction(id, key) {
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
   try {
     if (key === "pin") {
-      if (pendingPins.has(id)) return;
+      if (pendingPins.has(id) || movingPins?.includes(id)) return;
       pendingPins.add(id);
       try {
         await client.setPinned(!thread.isPinned, id);
       } finally {
         pendingPins.delete(id);
       }
+    } else if (key === "pin-up" || key === "pin-down") {
+      const up = key === "pin-up";
+      await movePin(
+        id,
+        neighboringPin(id, up ? -1 : 1),
+        up ? "before" : "after",
+      );
     } else if (key === "copy") {
       try {
         await navigator.clipboard.writeText(id);
@@ -900,6 +944,11 @@ const rowMenu = installRowMenu($("session-list"), {
       showError(error);
     }
   },
+});
+const syncPinReorder = installPinReorder($("session-list"), {
+  enabled: () => state?.connection === "connected" && !movingPins,
+  move: movePin,
+  step: (id, up) => runRowAction(id, up ? "pin-up" : "pin-down"),
 });
 installSessionSwipes($("session-list"), listActions);
 const recallPrompt = installNavigator({
@@ -1030,7 +1079,15 @@ function reconcile(container, entries) {
       }
       record = { version, node };
     }
-    if (record.node !== next) container.insertBefore(record.node, next);
+    if (record.node !== next) {
+      const focused = document.activeElement;
+      const keepFocus =
+        focused?.matches(".row-pin, .row-more, .session-row") &&
+        record.node.contains(focused);
+      container.insertBefore(record.node, next);
+      if (keepFocus && document.activeElement !== focused)
+        focused.focus({ preventScroll: true });
+    }
     if (toolState) applyToolDisclosure(record.node, key, toolState);
     update?.(record.node);
     if (restoreFocus) {
@@ -1053,6 +1110,7 @@ function reconcile(container, entries) {
 function sessionRow(thread, elapsed) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
+  li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
   const face = el("div", "session-face");
   const row = button("", "session-row", () => openThread(thread.id));
   row.dataset.threadId = thread.id;
@@ -1106,7 +1164,13 @@ function sessionRow(thread, elapsed) {
   const action = thread.isPinned ? "Unpin" : "Pin";
   pin.setAttribute("aria-label", `${action} ${threadTitle(thread)}`);
   pin.setAttribute("aria-pressed", String(Boolean(thread.isPinned)));
-  pin.title = `${action} session`;
+  pin.title = thread.isPinned
+    ? "Unpin session · Drag to reorder"
+    : "Pin session";
+  if (thread.isPinned) {
+    pin.setAttribute("aria-describedby", "pin-order-help");
+    pin.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+  }
   pin.append(icon("pin"));
   const more = el("button", "row-more");
   more.type = "button";
@@ -1307,6 +1371,7 @@ function renderCatalog() {
       query ? collapsedSearchGroups : collapsedCatalogGroups,
     ),
   );
+  syncPinReorder();
   if (focusedRow && $(focusedRow)?.hidden)
     list
       .querySelector(
