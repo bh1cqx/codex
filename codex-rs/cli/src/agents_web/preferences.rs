@@ -162,6 +162,31 @@ impl From<SessionListWidth> for u16 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "u8")]
+struct ViewerFontSize(u8);
+
+impl TryFrom<u8> for ViewerFontSize {
+    type Error = &'static str;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        if (11..=24).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err("Viewer font size must be between 11 and 24 pixels.")
+        }
+    }
+}
+
+// An omitted value inherits its default. An explicit null is an invalid stored preference.
+fn present_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 // An omitted patch leaves the width alone. A present null restores automatic sizing.
 fn width_patch<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -253,8 +278,36 @@ pub(super) struct Preferences {
     copy_format: CopyFormat,
     #[serde(default, skip_serializing_if = "DiffLayout::is_auto")]
     diff_layout: DiffLayout,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    diff_wrap: bool,
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    diff_wrap: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    desktop_viewer_wrap: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    mobile_viewer_wrap: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    desktop_viewer_font_size: Option<ViewerFontSize>,
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    mobile_viewer_font_size: Option<ViewerFontSize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_list_width: Option<SessionListWidth>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -275,6 +328,10 @@ pub(super) struct Patch {
     copy_format: Option<CopyFormat>,
     diff_layout: Option<DiffLayout>,
     diff_wrap: Option<bool>,
+    desktop_viewer_wrap: Option<bool>,
+    mobile_viewer_wrap: Option<bool>,
+    desktop_viewer_font_size: Option<ViewerFontSize>,
+    mobile_viewer_font_size: Option<ViewerFontSize>,
     #[serde(default, deserialize_with = "width_patch")]
     session_list_width: Option<Option<SessionListWidth>>,
     #[serde(default)]
@@ -337,7 +394,8 @@ impl Operation {
                 if !fields.is_empty()
                     && fields.iter().all(|(key, value)| match key.as_str() {
                         "sessionListWidth" => value.is_null() || value.is_u64(),
-                        "diffWrap" => value.is_boolean(),
+                        "diffWrap" | "desktopViewerWrap" | "mobileViewerWrap" => value.is_boolean(),
+                        "desktopViewerFontSize" | "mobileViewerFontSize" => value.is_u64(),
                         "desktopHeader" | "mobileHeader" => value.is_object(),
                         _ => value.is_string(),
                     }) =>
@@ -385,13 +443,26 @@ impl Store {
                 // A stable sibling lock also serializes writers from separate web server processes.
                 let _lock = lock_for_update(&self.path)
                     .context("Could not lock agents-web-preferences.json for writing")?;
-                let saved = read(&self.path)?;
+                let mut saved = read(&self.path)?;
+                if let Some(wrap) = patch.diff_wrap {
+                    // A legacy client sets one wrap mode for both devices.
+                    saved.diff_wrap = Some(wrap);
+                    saved.desktop_viewer_wrap = None;
+                    saved.mobile_viewer_wrap = None;
+                }
                 let mut updated = Preferences {
                     color_scheme: patch.color_scheme.unwrap_or(saved.color_scheme),
                     palette: patch.palette.unwrap_or(saved.palette),
                     copy_format: patch.copy_format.unwrap_or(saved.copy_format),
                     diff_layout: patch.diff_layout.unwrap_or(saved.diff_layout),
-                    diff_wrap: patch.diff_wrap.unwrap_or(saved.diff_wrap),
+                    desktop_viewer_wrap: patch.desktop_viewer_wrap.or(saved.desktop_viewer_wrap),
+                    mobile_viewer_wrap: patch.mobile_viewer_wrap.or(saved.mobile_viewer_wrap),
+                    desktop_viewer_font_size: patch
+                        .desktop_viewer_font_size
+                        .or(saved.desktop_viewer_font_size),
+                    mobile_viewer_font_size: patch
+                        .mobile_viewer_font_size
+                        .or(saved.mobile_viewer_font_size),
                     session_list_width: patch
                         .session_list_width
                         .unwrap_or(saved.session_list_width),
@@ -536,7 +607,7 @@ mod tests {
                 .get("installationName")
                 .is_none()
         );
-        assert!(reset.diff_wrap);
+        assert_eq!(reset.diff_wrap, Some(true));
         assert_eq!(second.execute(Operation::Get)?, reset);
         assert!(!fs::read_to_string(&path)?.contains("installationName"));
         let corrupt =
@@ -605,7 +676,7 @@ mod tests {
                 mobile_activity_groups: None,
                 copy_format: CopyFormat::Raw,
                 diff_layout: DiffLayout::Auto,
-                diff_wrap: false,
+                diff_wrap: None,
                 session_list_width: None,
                 ..Preferences::default()
             }
@@ -700,7 +771,7 @@ mod tests {
                 mobile_activity_groups: None,
                 copy_format: CopyFormat::Raw,
                 diff_layout: DiffLayout::Auto,
-                diff_wrap: false,
+                diff_wrap: None,
                 session_list_width: None,
                 ..Preferences::default()
             }
@@ -832,7 +903,7 @@ mod tests {
         fs::write(&store.path, old)?;
         let baseline = store.execute(Operation::Get)?;
         assert_eq!(baseline.diff_layout, DiffLayout::Auto);
-        assert!(!baseline.diff_wrap);
+        assert_eq!(baseline.diff_wrap, None);
         assert_eq!(fs::read(&store.path)?, old);
 
         let wrapped = store.execute(update(json!({"diffLayout":"split","diffWrap":true})))?;
@@ -840,7 +911,7 @@ mod tests {
             wrapped,
             Preferences {
                 diff_layout: DiffLayout::Split,
-                diff_wrap: true,
+                diff_wrap: Some(true),
                 ..baseline.clone()
             }
         );
@@ -858,16 +929,98 @@ mod tests {
         assert_eq!(
             nowrap,
             Preferences {
-                diff_wrap: false,
+                diff_wrap: Some(false),
                 ..unified
             }
         );
         assert_eq!(
             reopened.execute(update(json!({"diffLayout":"auto"})))?,
-            baseline
+            Preferences {
+                diff_wrap: Some(false),
+                ..baseline
+            }
         );
         let disk: Value = serde_json::from_slice(&fs::read(&store.path)?)?;
-        assert_eq!(disk, serde_json::from_slice::<Value>(old)?);
+        let mut expected: Value = serde_json::from_slice(old)?;
+        expected["diffWrap"] = json!(false);
+        assert_eq!(disk, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn viewer_wrap_preserves_omitted_and_explicit_legacy_settings() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path());
+        for wrap in [None, Some(false), Some(true)] {
+            let mut snapshot = json!({"colorScheme":"light","palette":"nord"});
+            if let Some(wrap) = wrap {
+                snapshot["diffWrap"] = json!(wrap);
+            }
+            let original = serde_json::to_vec(&snapshot)?;
+            fs::write(&store.path, &original)?;
+            let saved = store.execute(Operation::Get)?;
+            snapshot["activityGroups"] = json!("auto");
+            assert_eq!(serde_json::to_value(saved)?, snapshot);
+            assert_eq!(fs::read(&store.path)?, original);
+            let updated = store.execute(update(
+                json!({"mobileViewerWrap":false,"desktopViewerFontSize":24}),
+            ))?;
+            snapshot["mobileViewerWrap"] = json!(false);
+            snapshot["desktopViewerFontSize"] = json!(24);
+            assert_eq!(serde_json::to_value(&updated)?, snapshot);
+            assert_eq!(Store::new(dir.path()).execute(Operation::Get)?, updated);
+        }
+        let together = store.execute(update(json!({"diffWrap":true})))?;
+        assert_eq!(together.diff_wrap, Some(true));
+        assert_eq!(together.mobile_viewer_wrap, None);
+        assert_eq!(together.desktop_viewer_font_size, Some(ViewerFontSize(24)));
+        let split = store.execute(update(
+            json!({"diffWrap":false,"desktopViewerWrap":true,"mobileViewerFontSize":11}),
+        ))?;
+        assert_eq!(split.diff_wrap, Some(false));
+        assert_eq!(split.desktop_viewer_wrap, Some(true));
+        assert_eq!(split.mobile_viewer_wrap, None);
+        assert_eq!(split.desktop_viewer_font_size, Some(ViewerFontSize(24)));
+        assert_eq!(split.mobile_viewer_font_size, Some(ViewerFontSize(11)));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_viewer_values_reject_patches_and_leave_corrupt_files_untouched() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path());
+        for key in [
+            "desktopViewerWrap",
+            "mobileViewerWrap",
+            "diffWrap",
+            "desktopViewerFontSize",
+            "mobileViewerFontSize",
+        ] {
+            let values = if key.ends_with("Wrap") {
+                vec![Value::Null, json!("true"), json!(0)]
+            } else {
+                vec![
+                    Value::Null,
+                    json!(false),
+                    json!("14"),
+                    json!(12.5),
+                    json!(10),
+                    json!(25),
+                    json!(256),
+                ]
+            };
+            for value in values {
+                let patch = json!({key:value});
+                assert!(Operation::parse("web/preferences/update", Some(&patch)).is_none());
+                let bad =
+                    serde_json::to_vec(&json!({"colorScheme":"light","palette":"nord",key:value}))?;
+                fs::write(&store.path, &bad)?;
+                assert!(store.execute(Operation::Get).is_err());
+                assert!(store.execute(update(json!({"palette":"classic"}))).is_err());
+                assert_eq!(fs::read(&store.path)?, bad);
+            }
+        }
         Ok(())
     }
 
@@ -894,7 +1047,7 @@ mod tests {
             assert_eq!(fs::read(&store.path)?, bytes);
             let updated = store.execute(update(json!({"mobileActivityGroups":"expanded"})))?;
             assert_eq!(updated.groups(), (desktop, Expanded));
-            assert!(updated.diff_wrap);
+            assert_eq!(updated.diff_wrap, Some(true));
         }
 
         let reverse = store.execute(update(json!({"desktopActivityGroups":"collapsed"})))?;
@@ -974,9 +1127,17 @@ mod tests {
         let reset = reopened.execute(update(
             json!({"desktopHeader":enabled,"mobileHeader":{"usageWeekly":true},"diffWrap":false}),
         ))?;
-        assert_eq!(reset, prefs);
+        assert_eq!(
+            reset,
+            Preferences {
+                diff_wrap: Some(false),
+                ..prefs
+            }
+        );
         let disk: Value = serde_json::from_slice(&fs::read(&store.path)?)?;
-        assert_eq!(disk, serde_json::from_slice::<Value>(original)?);
+        let mut expected: Value = serde_json::from_slice(original)?;
+        expected["diffWrap"] = json!(false);
+        assert_eq!(disk, expected);
         Ok(())
     }
 
@@ -989,12 +1150,12 @@ mod tests {
         std::thread::scope(|s| -> anyhow::Result<()> {
             let dark = s.spawn(|| {
                 both_ready.wait();
-                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopActivityGroups":"collapsed","desktopHeader":{"directory":false}})))
+                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopViewerWrap":true,"desktopViewerFontSize":15,"desktopActivityGroups":"collapsed","desktopHeader":{"directory":false}})))
             });
             let classic = s.spawn(|| {
                 both_ready.wait();
                 second.execute(update(
-                    json!({"palette":"classic","diffWrap":true,"mobileActivityGroups":"expanded","desktopHeader":{"effort":false},"mobileHeader":{"status":false}}),
+                    json!({"palette":"classic","mobileViewerWrap":false,"mobileViewerFontSize":11,"mobileActivityGroups":"expanded","desktopHeader":{"effort":false},"mobileHeader":{"status":false}}),
                 ))
             });
             dark.join().unwrap()?;
@@ -1012,7 +1173,11 @@ mod tests {
                 mobile_activity_groups: Some(DeviceGroups::Expanded),
                 copy_format: CopyFormat::Raw,
                 diff_layout: DiffLayout::Split,
-                diff_wrap: true,
+                diff_wrap: None,
+                desktop_viewer_wrap: Some(true),
+                mobile_viewer_wrap: Some(false),
+                desktop_viewer_font_size: Some(ViewerFontSize(15)),
+                mobile_viewer_font_size: Some(ViewerFontSize(11)),
                 session_list_width: None,
                 desktop_header: [(HeaderItem::Directory, false), (HeaderItem::Effort, false)]
                     .into(),
