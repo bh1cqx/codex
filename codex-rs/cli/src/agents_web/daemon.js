@@ -3597,6 +3597,7 @@ export function createAgentClient({
     // Send literal user text. Suggestions that mention skills must not add tool bindings.
     const params = {
       threadId,
+      webQuestionTurnId: turnId,
       input: [{ type: "text", text, text_elements: [] }],
       clientUserMessageId: crypto.randomUUID(),
     };
@@ -3626,6 +3627,15 @@ export function createAgentClient({
             accepted,
           )
         : await request("turn/start", params, accepted);
+    } catch (error) {
+      if (
+        error.data?.reason === "asyncQuestionClaimed" &&
+        sendingQuestions.get(token) === delivery
+      ) {
+        rememberQuestion(unconfirmed, threadId, questionItemId);
+        changed();
+      }
+      throw error;
     } finally {
       if (sendingQuestions.get(token) === delivery)
         sendingQuestions.delete(token);
