@@ -400,8 +400,9 @@ async fn relay(
                             let generation=tab.permission_generation;
                             let local=temporary.as_ref().filter(|t|t.parent==parent).map(|t|t.chat());
                             let service=Arc::clone(&state);
+                            let archive=matches!(request,side::Request::Archive{..});
                             // Dropping a JoinHandle detaches it. A disconnect must not interrupt a fork between creation and its boundary or rollback.
-                            side_job=Some(tokio::spawn(async move{(id,selected,generation,side::run(service,home,request,local,settings).await)}));
+                            side_job=Some(tokio::spawn(async move{(id,selected,generation,archive,side::run(service,home,request,local,settings).await)}));
                         }
                     }
                     Ok(Some(BrowserRequest::PermissionModes(id, scope, request))) => {
@@ -482,8 +483,9 @@ async fn relay(
             }
             reply=async { side_job.as_mut().expect("guarded side operation").await }, if side_job.is_some()=>{
                 side_job=None;
-                let (id,selected,generation,result)=reply?;
-                let result = if tab.permission_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref(){
+                let (id,selected,generation,archive,result)=reply?;
+                // A selected child's archive/close notification can precede its acknowledgement.
+                let result = if !archive && (tab.permission_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref()){
                     Err(anyhow::anyhow!("The selected session changed before opening the side conversation."))
                 }else{result};
                 let reply=match result {
@@ -894,7 +896,9 @@ fn client_message(
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
-                "web/sideConversation/open" | "web/sideConversation/list"
+                "web/sideConversation/open"
+                    | "web/sideConversation/list"
+                    | "web/sideConversation/archive"
             ) =>
         {
             let side = side::Request::parse(&req.method, req.params.as_ref()).ok_or_else(|| {

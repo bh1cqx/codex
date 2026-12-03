@@ -77,6 +77,7 @@ pub(super) struct Open {
 pub(super) enum Request {
     List(ThreadId),
     Open(Open),
+    Archive { parent: ThreadId, child: ThreadId },
 }
 
 impl Request {
@@ -86,6 +87,11 @@ impl Request {
             "web/sideConversation/list" if params.as_object()?.len() == 1 => Some(Self::List(
                 ThreadId::from_string(params["threadId"].as_str()?).ok()?,
             )),
+            "web/sideConversation/archive" if params.as_object()?.len() == 2 => {
+                let parent = ThreadId::from_string(params["threadId"].as_str()?).ok()?;
+                let child = ThreadId::from_string(params["sideThreadId"].as_str()?).ok()?;
+                (parent != child).then_some(Self::Archive { parent, child })
+            }
             "web/sideConversation/open" => {
                 let open: Open = serde_json::from_value(params.clone()).ok()?;
                 (open.side_thread_id.is_none() || open.mode == Mode::Reuse)
@@ -99,6 +105,7 @@ impl Request {
         match self {
             Self::List(id) => *id,
             Self::Open(open) => open.thread_id,
+            Self::Archive { parent, .. } => *parent,
         }
     }
 }
@@ -587,6 +594,69 @@ async fn saved_chats(peer: &mut Rpc, home: &Path, parent: ThreadId) -> anyhow::R
     }
 }
 
+// State-only lists can omit threadSource. The same durable boundary used by the chooser
+// proves this relationship even when an older daemon ignores a list filter.
+async fn has_saved_side(
+    peer: &mut Rpc,
+    home: &Path,
+    parent: ThreadId,
+    child: ThreadId,
+    archived: bool,
+) -> anyhow::Result<bool> {
+    let page = peer
+        .call(
+            "thread/list",
+            json!({
+                "attachedToThreadId":parent,"includedThreadIds":[child],"archived":archived,
+                "currentAccountOnly":true,"modelProviders":[],"useStateDbOnly":true,"limit":1
+            }),
+        )
+        .await?;
+    let rows = page["data"]
+        .as_array()
+        .context("Invalid attached session list")?;
+    let [row] = rows.as_slice() else {
+        return Ok(false);
+    };
+    if row["id"] != child.to_string()
+        || row["attachedToThreadId"] != parent.to_string()
+        || row["ephemeral"] != false
+    {
+        return Ok(false);
+    }
+    let Some(path) = row["path"].as_str() else {
+        return Ok(false);
+    };
+    Ok(checkpoint(home, Path::new(path), parent, child)
+        .await?
+        .is_some())
+}
+
+async fn archive_saved_side(
+    peer: &mut Rpc,
+    home: &Path,
+    parent: ThreadId,
+    child: ThreadId,
+) -> anyhow::Result<ResultView> {
+    if has_saved_side(peer, home, parent, child, false).await? {
+        if let Err(error) = peer.call("thread/archive", json!({"threadId":child})).await {
+            // A native client may have archived the same child after our active check.
+            if !has_saved_side(peer, home, parent, child, true)
+                .await
+                .unwrap_or(false)
+            {
+                return Err(error);
+            }
+        }
+    } else {
+        ensure!(
+            has_saved_side(peer, home, parent, child, true).await?,
+            "This is not a saved side conversation of this session."
+        );
+    }
+    Ok(ResultView::Reply(json!({})))
+}
+
 pub(super) async fn run(
     service: Arc<WebState>,
     home: PathBuf,
@@ -597,7 +667,7 @@ pub(super) async fn run(
     let parent = request.parent();
     let lock = service.sides.parent(parent);
     let _guard = match request {
-        Request::Open(_) => Some(lock.lock().await),
+        Request::Open(_) | Request::Archive { .. } => Some(lock.lock().await),
         Request::List(_) => None,
     };
     let mut peer = Rpc::new(&service.socket).await?;
@@ -614,6 +684,17 @@ pub(super) async fn run(
             && meta["threadSource"] != SOURCE,
         "Open the main conversation before starting a side chat."
     );
+    if let Request::Archive { child, .. } = request {
+        ensure!(
+            meta["canAcceptDirectInput"] == true,
+            "This session cannot archive side conversations."
+        );
+        ensure!(
+            temporary.as_ref().is_none_or(|chat| chat.id != child),
+            "Temporary side conversations cannot be archived."
+        );
+        return archive_saved_side(&mut peer, &home, parent, child).await;
+    }
     let attached = supports_attached(&mut peer, parent, meta).await?;
     let discover = !matches!(
         &request,
