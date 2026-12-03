@@ -91,7 +91,7 @@ In the desktop split view, drag the divider to resize the session list. Releasin
 
 On a wide desktop, **Working** and **Needs you** open a searchable list of the matching loaded sessions. The counts and results update as sessions change state. **Find a session** searches across sessions. To hide the activity counts, turn off **Session activity** under **Preferences → Header → Desktop**.
 
-When the conversation has room, the side panel shows the current turn’s reported plan and the files from the most recent loaded turn with edits. Select a filename to review its changes in that turn. The **Files** shortcut beside the draft inserts a workspace path at the cursor. In a writable main session, the adjacent model button opens the model and effort picker.
+When the conversation has room, the side panel shows the current turn’s reported plan and the files from the most recent loaded turn with edits. Select a filename to preview its current contents or the diff button next to it to review that turn’s edits. The **Files** shortcut beside the draft inserts a workspace path at the cursor. In a writable main session, the adjacent model button opens the model and effort picker.
 
 On desktop, select **Pop out** in the conversation header to open that session in its own browser window. Messages, approvals, and diffs stay in sync with the shared daemon. The pop-out stays on that session when you switch conversations in the main window or reload it. Each window keeps its own unsent draft.
 
@@ -117,7 +117,9 @@ Permission cards show the requested command, files, or access and label the avai
 
 Under **Preferences → Activity groups**, choose **Expanded** or **Collapsed** separately for **Desktop** and **Mobile**. You can edit both choices from either device. They are saved on the host. Desktop starts expanded and mobile starts collapsed. An incoming tool opens its enclosing group unless you already toggled that group yourself.
 
-Click a filename in a **Files** entry or a local file link in a reply to open its diff across the whole tab. Choose **Full diff** in the conversation header or type `/diff` to see every recorded change, grouped by file in turn order. You can start reading while older changes load. The viewer keeps your place and any selected lines. Choose **Pop out** to open the same review in a separate window. In the original tab, **Close** or the browser’s Back button returns you to the conversation.
+Click a host file or directory link to open a full-window preview. Relative links in a session resolve from its working directory. Links in a Markdown file resolve from that file’s directory. Code opens with syntax highlighting, and Markdown offers **Rendered** and **Source** views. A link to a line opens the source at that line. You can also preview screenshots and browse directories. Right-click a link and choose **Download**, or use **Download** in the preview on a phone. Files download with their original bytes. Directories download as `.tar` archives containing regular files and subdirectories. Archives skip symbolic links and special files.
+
+Use the diff button beside a changed file to see its recorded edits. Choose **Full diff** in the conversation header or type `/diff` to see every recorded change, grouped by file in turn order. You can start reading while older changes load. The viewer keeps your place and any selected lines. Choose **Pop out** to open the same review in a separate window. In the original tab, **Close** or the browser’s Back button returns you to the conversation.
 
 On a phone, tap the file count to search or switch files. **Diff options** contains the layout, line wrapping and **Pop out**. Tap a line to reveal **Ask Codex about this**. Escape dismisses an open menu first, then the diff.
 

@@ -788,6 +788,24 @@
       >
         Copy Markdown
       </button>
+      <button
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+        data-file-action="open"
+        hidden
+      >
+        Open preview
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+        data-file-action="download"
+        hidden
+      >
+        Download
+      </button>
     </div>
     <div id="row-feedback" role="status" hidden></div>
     <dialog id="navigator" aria-labelledby="navigator-title">
@@ -1031,7 +1049,12 @@
             Source
           </button>
         </div>
-        <button type="button" id="file-preview-download" class="secondary" hidden>
+        <button
+          type="button"
+          id="file-preview-download"
+          class="secondary"
+          hidden
+        >
           Download file
         </button>
         <button
@@ -1069,7 +1092,12 @@
       <button data-action="open" type="button" role="menuitem" tabindex="-1">
         Open preview
       </button>
-      <button data-action="download" type="button" role="menuitem" tabindex="-1">
+      <button
+        data-action="download"
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+      >
         Download
       </button>
       <button data-action="copy" type="button" role="menuitem" tabindex="-1">

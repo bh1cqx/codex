@@ -226,8 +226,14 @@ async fn static_asset(uri: http::Uri) -> Response {
             concat!(
                 include_str!("agents_web/style.css"),
                 "\n",
-                include_str!("agents_web/navigation.css")
+                include_str!("agents_web/navigation.css"),
+                "\n",
+                include_str!("agents_web/file-preview.css")
             ),
+        ),
+        "/file-preview.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("agents_web/file-preview.js"),
         ),
         "/navigation.js" => (
             "text/javascript; charset=utf-8",

@@ -6,8 +6,9 @@ import {
   MAX_WEB_FRAME_BYTES,
   reasoningPreview,
 } from "./daemon.js";
-import { isLocalDiffTarget, resolveDiffFile, sessionDiff } from "./diff.js";
+import { resolveLocalLink, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
+import { installFilePreview } from "./file-preview.js";
 import { fencedMarkdown } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
 import {
@@ -106,7 +107,8 @@ const token = launchToken();
 const launchParams = new URLSearchParams(location.search);
 const view = launchParams.get("view");
 const diffWindow = view === "diff";
-const sessionWindow = view === "session" || diffWindow;
+const fileWindow = view === "file";
+const sessionWindow = view === "session" || diffWindow || fileWindow;
 const launchThread = launchParams.get("thread");
 const launchSide = launchParams.get("side");
 let draftHandoffFocus =
@@ -118,6 +120,7 @@ const singleThreadId =
     : null;
 document.documentElement.toggleAttribute("data-session-window", sessionWindow);
 document.documentElement.toggleAttribute("data-diff-window", diffWindow);
+document.documentElement.toggleAttribute("data-file-window", fileWindow);
 const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const client = createAgentClient({
@@ -317,6 +320,7 @@ function updateUrl(id, replace = false, side = null) {
   else url.searchParams.delete("diff");
   url.searchParams.delete("turn");
   url.searchParams.delete("scope");
+  clearFileTarget(url);
   if (url.href !== location.href)
     history[replace ? "replaceState" : "pushState"]({}, "", url);
 }
@@ -694,6 +698,7 @@ function currentDiff(snapshot = state, turnId = null) {
 
 function diffUrl(path, turnId, scope = null) {
   const url = new URL(location.href);
+  clearFileTarget(url);
   url.searchParams.set("thread", state.mainId ?? state.selectedId);
   if (sideSelected()) url.searchParams.set("side", state.selectedId);
   else url.searchParams.delete("side");
@@ -705,6 +710,169 @@ function diffUrl(path, turnId, scope = null) {
   url.hash = "";
   return url;
 }
+
+const fileRouteKeys = ["file", "line", "endLine", "anchor"];
+function clearFileTarget(url) {
+  for (const key of fileRouteKeys) url.searchParams.delete(key);
+}
+function fileTarget(url) {
+  const path = url.searchParams.get("file");
+  if (
+    !path ||
+    !/^(?:\/(?!\/)|~(?:\/|$)|[A-Za-z]:\/)/.test(path) ||
+    /[\u0000-\u001f\u007f]/.test(path)
+  )
+    return null;
+  const target = { path };
+  for (const key of ["line", "endLine"]) {
+    const value = Number(url.searchParams.get(key));
+    if (Number.isSafeInteger(value) && value > 0) target[key] = value;
+  }
+  const anchor = url.searchParams.get("anchor");
+  if (anchor) target.anchor = anchor;
+  return target;
+}
+function fileHref(target) {
+  const url = new URL(location.href);
+  clearFileTarget(url);
+  for (const key of ["diff", "scope", "turn"]) url.searchParams.delete(key);
+  if (state?.mainId) {
+    url.searchParams.set("thread", state.mainId);
+    if (sideSelected()) url.searchParams.set("side", state.selectedId);
+    else url.searchParams.delete("side");
+  }
+  url.searchParams.set("file", target.path);
+  for (const key of ["line", "endLine", "anchor"])
+    if (target[key]) url.searchParams.set(key, target[key]);
+  url.hash = "";
+  return url.href;
+}
+function openFile(target) {
+  const url = fileHref(target);
+  if (url !== location.href) {
+    const depth = history.state?.fileDepth ?? 0;
+    history.pushState({ fileDepth: depth + 1 }, "", url);
+  }
+  filePreview.show(target);
+}
+function openFileTab(target, popup = false) {
+  const url = new URL(fileHref(target));
+  url.searchParams.set("view", "file");
+  if (url.protocol === "http:" && token)
+    url.hash = new URLSearchParams({ token });
+  window.open(
+    url.href,
+    "_blank",
+    popup
+      ? "popup,noopener,noreferrer,width=920,height=760"
+      : "noopener,noreferrer",
+  );
+}
+function closeFile() {
+  if (fileWindow) {
+    window.close();
+    if (!window.closed) {
+      $("file-preview-notice").textContent = "You can close this browser tab.";
+      $("file-preview-notice").hidden = false;
+    }
+    return;
+  }
+  if (history.state?.fileDepth) {
+    history.go(-history.state.fileDepth);
+  } else {
+    const url = new URL(location.href);
+    clearFileTarget(url);
+    history.replaceState(history.state, "", url);
+    filePreview.close();
+    syncDiffRoute();
+  }
+}
+async function fileRequest(operation, target, { signal } = {}) {
+  const response = await fetch(`/local-file/${operation}`, {
+    method: "POST",
+    mode: "same-origin",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${token}`,
+    },
+    body: JSON.stringify({ path: target.path }),
+    signal,
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw new Error(
+      result?.error || `The file request failed (HTTP ${response.status}).`,
+    );
+  }
+  return response.json();
+}
+async function downloadFile(target) {
+  const { url, filename } = await fileRequest("download", target);
+  if (
+    !/^\/local-file\/download\/[\w-]+$/.test(url) ||
+    typeof filename !== "string"
+  )
+    throw new Error("The host returned an invalid download link.");
+  const link = el("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+const filePreview = installFilePreview({
+  read: (target, options) => fileRequest("preview", target, options),
+  download: downloadFile,
+  navigate: openFile,
+  hrefFor: fileHref,
+  onClose: closeFile,
+  onPopOut: (target) => openFileTab(target, true),
+  renderMarkdown: (text, target) => markdown(text, target.path),
+  reportError: showError,
+  detached: fileWindow,
+});
+function syncFileRoute() {
+  const target = fileTarget(new URL(location.href));
+  if (target && token) filePreview.show(target);
+  else if ($("file-preview").open) filePreview.close();
+  return target;
+}
+
+function fileAnchor(target, label) {
+  const link = el("a", "local-file-link", label);
+  link.dataset.localPath = target.path;
+  link.href = fileHref(target);
+  link.title = target.path;
+  return link;
+}
+function pathLink(path) {
+  const target = resolveLocalLink(path, state?.thread?.cwd, { literal: true });
+  return target ? fileAnchor(target, path) : document.createTextNode(path);
+}
+function linkedFile(anchor) {
+  if (!anchor) return null;
+  const route = new URL(anchor.href);
+  return route.origin === location.origin
+    ? (fileTarget(route) ?? { path: anchor.dataset.localPath })
+    : null;
+}
+function followFileLink(event) {
+  if (event.defaultPrevented || event.altKey || event.button > 1) return;
+  const anchor = event.target.closest?.("a[data-local-path]");
+  const target = linkedFile(anchor);
+  if (!target) return;
+  if (!new URL(anchor.href).searchParams.has("file")) return;
+  const newTab =
+    event.ctrlKey || event.metaKey || event.shiftKey || event.button === 1;
+  event.preventDefault();
+  if (newTab) openFileTab(target);
+  else openFile(target);
+}
+document.addEventListener("click", followFileLink);
+document.addEventListener("auxclick", followFileLink);
 
 function openDiff(path = null, turnId = null, scope = null) {
   if (!state?.selectedId) return;
@@ -848,6 +1016,16 @@ function diffLink(path, turnId, label, literal = false, scope = null) {
   };
   return link;
 }
+function changeFileLinks(path, turnId, label, scope = null) {
+  const target = resolveLocalLink(path, state.thread?.cwd, { literal: true });
+  const review = diffLink(path, turnId, "", true, scope);
+  review.classList.add("file-review-link");
+  review.title = `View changes for ${path}`;
+  review.setAttribute("aria-label", review.title);
+  review.append(icon("diff-icon"));
+  if (target) review.dataset.localPath = target.path;
+  return [target ? fileAnchor(target, label) : el("span", "", label), review];
+}
 function sessionById(id) {
   return (
     state?.threads.find((thread) => thread.id === id) ??
@@ -952,6 +1130,20 @@ const listActions = { actionsFor, run: runRowAction, icon };
 const dismissSelectionMenu = installSelectionCopy({
   getFormat: () => state?.preferences?.copyFormat ?? "raw",
   feedback: rowFeedback,
+  openFile,
+  downloadFile,
+  linkedFile,
+});
+function openLocalMenu(event) {
+  if (event.defaultPrevented) return;
+  const anchor = event.target.closest?.("a[data-local-path]");
+  const target = linkedFile(anchor);
+  if (target) filePreview.openMenu(event, target, anchor);
+}
+document.addEventListener("contextmenu", openLocalMenu);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))
+    openLocalMenu(event);
 });
 const syncSessionDivider = sessionWindow
   ? null
@@ -1014,6 +1206,7 @@ window.addEventListener("popstate", () => {
     (params.get("side") ?? id) !== state?.selectedId
   )
     openThread(id, false, params.get("side"));
+  syncFileRoute();
   syncDiffRoute();
 });
 $("back").onclick = () => openThread(null);
@@ -1434,7 +1627,7 @@ function renderCatalog() {
   }
 }
 
-function inlineText(parent, text, turnId, links = true) {
+function inlineText(parent, text, documentPath, links = true) {
   const tokens =
     /\\([\\`*_{}\[\]()#+.!|>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|\[([^\]\n]+)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
   let offset = 0;
@@ -1444,7 +1637,7 @@ function inlineText(parent, text, turnId, links = true) {
     else if (match[2]) parent.append(el("code", "", match[3]));
     else if (match[4] || match[6]) {
       const span = el(match[4] === "~~" ? "del" : match[4] ? "strong" : "em");
-      inlineText(span, match[5] || match[7], turnId, links);
+      inlineText(span, match[5] || match[7], documentPath, links);
       parent.append(span);
     } else {
       const target = (match[9] || match[10]).replace(/^<|>$/g, "");
@@ -1455,8 +1648,9 @@ function inlineText(parent, text, turnId, links = true) {
         /* Relative paths can refer to a file in this session. */
       }
       const web = links && url && ["https:", "http:"].includes(url.protocol);
-      const local = links && state?.selectedId && isLocalDiffTarget(target);
-      const link = local ? diffLink(target, turnId) : el(web ? "a" : "span");
+      const local =
+        links && resolveLocalLink(target, state?.thread?.cwd, { documentPath });
+      const link = local ? fileAnchor(local) : el(web ? "a" : "span");
       link.title = target;
       if (web || local) link.dataset.markdownHref = target;
       if (web) {
@@ -1464,7 +1658,7 @@ function inlineText(parent, text, turnId, links = true) {
         link.target = "_blank";
         link.rel = "noopener noreferrer";
       }
-      if (match[8]) inlineText(link, match[8], turnId, false);
+      if (match[8]) inlineText(link, match[8], documentPath, false);
       else link.textContent = target;
       parent.append(link);
     }
@@ -1518,7 +1712,7 @@ function tableCells(line) {
   if (!cells.at(-1)) cells.pop();
   return cells.map((cell) => cell.trim());
 }
-function markdown(text, turnId) {
+function markdown(text, documentPath) {
   const body = el("div", "rich");
   const lines = String(text || "").split(/\r?\n/);
   let paragraph, quote;
@@ -1559,7 +1753,7 @@ function markdown(text, turnId) {
         if (left || right)
           th.dataset.markdownAlign =
             left && right ? "center" : left ? "left" : "right";
-        inlineText(th, heading, turnId);
+        inlineText(th, heading, documentPath);
         headers.append(th);
       }
       const rows = table.createTBody();
@@ -1569,7 +1763,7 @@ function markdown(text, turnId) {
         i++;
         const row = rows.insertRow();
         headings.forEach((_, index) =>
-          inlineText(row.insertCell(), cells[index] || "", turnId),
+          inlineText(row.insertCell(), cells[index] || "", documentPath),
         );
       }
       wrap.append(table);
@@ -1606,7 +1800,7 @@ function markdown(text, turnId) {
         box.setAttribute("aria-label", check[2]);
         entry.append(box);
       }
-      inlineText(entry, check ? check[2] : li[3], turnId);
+      inlineText(entry, check ? check[2] : li[3], documentPath);
       lists.at(-1).node.append(entry);
       paragraph = quote = null;
       continue;
@@ -1617,7 +1811,7 @@ function markdown(text, turnId) {
         quote = el("blockquote");
         body.append(quote);
       } else quote.append("\n");
-      inlineText(quote, line.replace(/^> ?/, ""), turnId);
+      inlineText(quote, line.replace(/^> ?/, ""), documentPath);
       paragraph = null;
       continue;
     }
@@ -1630,7 +1824,7 @@ function markdown(text, turnId) {
     if (heading) {
       const node = el(`h${Math.min(6, heading[1].length + 2)}`);
       node.dataset.markdownLevel = String(heading[1].length);
-      inlineText(node, heading[2], turnId);
+      inlineText(node, heading[2], documentPath);
       body.append(node);
       paragraph = null;
     } else if (
@@ -1643,7 +1837,7 @@ function markdown(text, turnId) {
         paragraph = el("p");
         body.append(paragraph);
       } else paragraph.append("\n");
-      inlineText(paragraph, line, turnId);
+      inlineText(paragraph, line, documentPath);
     }
   }
   return body;
@@ -1683,9 +1877,9 @@ function userContent(inputs = []) {
         part.path ||
         part.fileId ||
         (/^https?:\/\//i.test(part.url || "") && part.url);
-      body.append(
-        el("p", "file-path", [label, target].filter(Boolean).join(" · ")),
-      );
+      const entry = el("p", "file-path", label);
+      if (target) entry.append(" · ", part.path ? pathLink(part.path) : target);
+      body.append(entry);
     }
   }
   return body;
@@ -1706,7 +1900,11 @@ function toolCode(value, language, className = "") {
 function toolContent(item) {
   const body = el("div", "tool-content");
   if (item.type === "commandExecution") {
-    if (item.cwd) body.append(el("p", "file-path", item.cwd));
+    if (item.cwd) {
+      const directory = el("p", "file-path");
+      directory.append(pathLink(item.cwd));
+      body.append(directory);
+    }
     if (item.command) body.append(toolCode(item.command, "sh", "command"));
     if (item.aggregatedOutput)
       body.append(el("pre", "command-output", item.aggregatedOutput));
@@ -1789,7 +1987,7 @@ function reasoningGroup(items, turnId) {
     preview,
     () => {
       const content = el("div", "tool-content thought");
-      for (const text of parts) content.append(markdown(text, turnId));
+      for (const text of parts) content.append(markdown(text));
       if (!parts.length)
         content.textContent = "No reasoning summary available.";
       return content;
@@ -1828,7 +2026,7 @@ function changeLinks(change, turnId) {
   const links = document.createDocumentFragment();
   for (const [i, path] of paths.entries()) {
     if (i) links.append(" → ");
-    links.append(diffLink(path, turnId, path, true));
+    links.append(...changeFileLinks(path, turnId, path));
   }
   return links;
 }
@@ -1991,7 +2189,7 @@ function patchReply(node, old, item) {
     return false;
   const body = node.lastElementChild;
   if (!body?.classList.contains("rich")) return false;
-  updateMarkdownChildren(body, markdown(item.text, node.dataset.turnId));
+  updateMarkdownChildren(body, markdown(item.text));
   return true;
 }
 
@@ -2028,7 +2226,7 @@ function renderItem(item, turn, questions) {
     article.append(byline);
     if (questions) {
       if (!user && !isAsyncQuestionOnly(item))
-        article.append(markdown(asyncQuestionNarrative(item), turn.id));
+        article.append(markdown(asyncQuestionNarrative(item)));
       if (questions.length)
         article.append(
           user ? questionDetails(questions) : el("div", "question-list"),
@@ -2038,14 +2236,17 @@ function renderItem(item, turn, questions) {
           userContent(item.content.filter((part) => part.type !== "text")),
         );
     } else
-      article.append(
-        user ? userContent(item.content) : markdown(item.text, turn.id),
-      );
+      article.append(user ? userContent(item.content) : markdown(item.text));
     return article;
   }
   const command =
     item.type === "commandExecution" ? commandSummary(item) : null;
   let title = command?.title ?? toolTitle(item);
+  if (
+    (item.type === "imageView" && item.path) ||
+    (item.type === "imageGeneration" && item.savedPath)
+  )
+    title = pathLink(item.path || item.savedPath);
   if (item.type === "fileChange" && item.changes?.length) {
     title = document.createDocumentFragment();
     item.changes.forEach((change, index) => {
@@ -2076,7 +2277,7 @@ function renderPlan(plan, turnId) {
   const box = el("article", "message agent");
   box.dataset.itemType = "plan";
   box.append(el("b", "speaker", "Plan"));
-  if (plan.explanation) box.append(markdown(plan.explanation, turnId));
+  if (plan.explanation) box.append(markdown(plan.explanation));
   box.append(planSteps(plan.steps));
   return box;
 }
@@ -2408,7 +2609,14 @@ for (const type of ["touchend", "touchcancel"])
   scroller.addEventListener(type, releaseHistoryTouch, { passive: true });
 let attemptedRead, readPending, receiptFrame, renderedResult;
 function checkViewedResult() {
-  if (diffWindow || receiptFrame || readPending) return;
+  if (
+    diffWindow ||
+    fileWindow ||
+    $("file-preview").open ||
+    receiptFrame ||
+    readPending
+  )
+    return;
   // Check after the transcript has painted. Focus, scroll, or a dialog can change in between.
   receiptFrame = requestAnimationFrame(() => {
     receiptFrame = 0;
@@ -3238,13 +3446,13 @@ function renderSessionContext() {
       build() {
         const li = el("li");
         const tail = path.lastIndexOf("/");
-        const link = diffLink(path, turn, "", true, "turn");
+        const [link, review] = changeFileLinks(path, turn, "", "turn");
         link.classList.add("context-file-link");
         link.setAttribute("aria-label", path);
         link.append(el("bdi", "", path.slice(tail + 1)));
         if (tail >= 0)
           link.append(el("bdi", "context-file-dir", path.slice(0, tail + 1)));
-        li.append(link);
+        li.append(link, review);
         return li;
       },
     }));
@@ -5504,6 +5712,14 @@ function render() {
   }
   connection.title = connectionText;
   connection.dataset.state = state.connection;
+  if (fileWindow) {
+    const target = syncFileRoute();
+    if (target) {
+      $("session-window-empty").hidden = true;
+      setTabTitle(target.path.split("/").filter(Boolean).at(-1) || "/");
+    } else showWindowStatus("Open a local file link to preview it.");
+    return;
+  }
   if (diffWindow) {
     if (
       state.sessionUnavailable ||
@@ -5565,8 +5781,10 @@ function render() {
     } else if (previousTurns) $("catalog-title").focus({ preventScroll: true });
     previousTurns = previousRequests = previousFirst = undefined;
   }
-  if (changedThread || (diffRouteWaiting && state.thread)) syncDiffRoute();
-  else diffPanel.sync();
+  if (changedThread || (diffRouteWaiting && state.thread)) {
+    syncDiffRoute();
+    syncFileRoute();
+  } else diffPanel.sync();
   if (!detail) {
     setTabTitle("Agents");
     return;
@@ -5637,10 +5855,11 @@ function render() {
     );
   }
 }
-if (sessionWindow && !singleThreadId) {
+if (sessionWindow && !fileWindow && !singleThreadId) {
   $("connection-label").textContent = "Disconnected";
   showWindowStatus("This window needs a valid session link.");
 } else if (token && /^[a-zA-Z0-9_-]+$/.test(token)) {
+  syncFileRoute();
   if (launchThread && !sessionWindow)
     openThread(launchThread, false, launchSide);
   client.start();

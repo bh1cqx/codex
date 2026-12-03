@@ -1643,7 +1643,13 @@ kbd {
 #context-file-list li + li {
   margin-top: 2px;
 }
+#context-file-list li {
+  display: flex;
+  align-items: center;
+}
 #context-file-list .context-file-link {
+  min-width: 0;
+  flex: 1;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -3132,6 +3138,9 @@ pre {
 :root[data-diff-window] :is(.appbar, #catalog, #conversation, #diff-popout) {
   display: none;
 }
+:root[data-file-window] :is(.appbar, #catalog, #conversation) {
+  display: none;
+}
 :root[data-session-window] .appbar {
   min-height: 27px;
   padding-inline: max(14px, env(safe-area-inset-left))
@@ -3203,6 +3212,30 @@ dialog h2 {
   text-decoration: underline;
   text-underline-offset: 0.15em;
   overflow-wrap: anywhere;
+}
+.local-file-link {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.file-review-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  margin-inline-start: 2px;
+  vertical-align: middle;
+  color: var(--muted);
+  border-radius: 4px;
+}
+.file-review-link .icon {
+  width: 14px;
+  height: 14px;
+}
+.file-review-link:is(:hover, :focus-visible) {
+  color: var(--link);
+  background: var(--selected);
 }
 .tool summary .diff-file-link {
   min-width: 0;
