@@ -834,6 +834,59 @@ export function installNavigator({
     working: "Working sessions",
     attention: "Sessions needing you",
   };
+  const previousButton = byId("navigator-previous");
+  const inboxButton = byId("open-inbox-from-switcher");
+  const visitKey = "codex-web-session-visits";
+  let visits = [];
+  if (!sessionWindow) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(visitKey));
+      if (Array.isArray(saved))
+        visits = saved.filter((id) => typeof id === "string").slice(0, 2);
+    } catch {
+      /* Storage may be unavailable in this tab. */
+    }
+  }
+  function rememberVisit() {
+    const id = client.state.mainId;
+    if (
+      sessionWindow ||
+      !id ||
+      client.state.thread?.id !== id ||
+      visits[0] === id
+    )
+      return;
+    visits = [id, ...visits.filter((old) => old !== id)].slice(0, 2);
+    try {
+      sessionStorage.setItem(visitKey, JSON.stringify(visits));
+    } catch {
+      /* Keep the in-memory visits. */
+    }
+  }
+  function previousSession() {
+    const id = visits.find((visit) => visit !== client.state.mainId);
+    return client.state.threads.find((thread) => thread.id === id);
+  }
+  function updateHeader() {
+    const previous = mode === "sessions" && !scope && previousSession();
+    previousButton.hidden = !previous;
+    previousButton.title = previous ? threadTitle(previous) : "";
+    inboxButton.hidden =
+      mode !== "sessions" ||
+      scope !== "attention" ||
+      !byId("open-decision-inbox");
+  }
+  previousButton.onclick = () => {
+    const previous = previousSession();
+    if (previous) {
+      dialog.close();
+      openThread(previous.id);
+    }
+  };
+  inboxButton.onclick = () => {
+    dialog.close();
+    byId("open-decision-inbox")?.click();
+  };
   let archiveCursor = null;
   let scope = "";
   let restoring = false;
@@ -916,6 +969,12 @@ export function installNavigator({
         name.append(detail);
       }
       option.append(name);
+      if (row.thread?.id === client.state.mainId && mode === "sessions") {
+        const here = document.createElement("small");
+        here.className = "navigator-here";
+        here.textContent = "Open here";
+        option.append(here);
+      }
       if (row.thread) option.append(pill(row.thread));
       if (mode === "archived") {
         const restore = document.createElement("small");
@@ -940,6 +999,7 @@ export function installNavigator({
   function update() {
     const current = ++generation;
     clearTimeout(timer);
+    updateHeader();
     const query = input.value.trim().toLowerCase();
     if (mode === "archived") {
       archiveCursor = null;
@@ -1224,6 +1284,7 @@ export function installNavigator({
   return {
     recallPrompt: () => show("recall"),
     refreshScopedSessions() {
+      rememberVisit();
       if (scope && dialog.open) update();
     },
   };

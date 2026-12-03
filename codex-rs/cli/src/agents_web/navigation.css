@@ -422,3 +422,12 @@
     transition: transform 120ms ease-out;
   }
 }
+
+.navigator-here {
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+#navigator .navigator-header {
+  flex-wrap: wrap;
+}
