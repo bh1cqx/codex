@@ -2582,6 +2582,84 @@ function catalogHistory(threads, histories, intercept) {
   };
 }
 
+test("catalog operations keep only a bounded label from the newest item page and respect completions during a read", async (t) => {
+  const rec = row("op", 1, { status: { type: "active", activeFlags: [] } });
+  const running = {
+    id: "tool",
+    type: "mcpToolCall",
+    status: "inProgress",
+    server: "ledger",
+    tool: "lookup",
+    arguments: { unused: "large payload" },
+  };
+  const tail = [
+    user("u", "Read the report"),
+    assistant("a", "Checking"),
+    running,
+  ];
+  const turnInfo = turn("live", tail, "inProgress");
+  let pending,
+    hold = false,
+    reply;
+  const reads = [];
+  const handler = catalogHistory(
+    [rec],
+    new Map([[rec.id, [turnInfo]]]),
+    (p, q) => {
+      if (q.method !== "thread/items/list") return false;
+      reads.push(q);
+      if (!hold) return false;
+      pending = q;
+      reply = () =>
+        p.respond(q, {
+          data: tail
+            .slice()
+            .reverse()
+            .map((item) => ({ turnId: "live", item })),
+          nextCursor: null,
+        });
+      return true;
+    },
+  );
+  const { client, peer } = await fixture(t, handler);
+  const activity = () => client.state.threads[0]?.currentOperation;
+  await until(() => activity()?.label === "Running ledger · lookup");
+  assert.deepEqual(Object.keys(activity()).sort(), [
+    "id",
+    "label",
+    "startedAtMs",
+    "turnId",
+  ]);
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].params.limit, 16);
+  assert(!peer.messages.some((q) => q.method === "thread/resume"));
+  hold = true;
+  peer.notify("turn/started", { threadId: rec.id, turn: turnInfo });
+  await until(() => pending);
+  const read = {
+    id: "reader",
+    type: "commandExecution",
+    status: "inProgress",
+    command: "cat report",
+    commandActions: [
+      { type: "read", name: "report", path: "a/" + "x".repeat(130) },
+    ],
+  };
+  peer.notify("item/started", { threadId: rec.id, turnId: "live", item: read });
+  assert(activity().label.startsWith("Reading a/"));
+  assert.equal(activity().label.length, 88);
+  peer.notify("item/completed", {
+    threadId: rec.id,
+    turnId: "live",
+    item: { ...read, status: "completed" },
+  });
+  assert.equal(activity(), null);
+  reply();
+  await setImmediate();
+  assert.equal(activity(), null);
+  assert.equal(reads.length, 2);
+});
+
 test("catalog reads pending questions across pushes and answer-only turns without opening any session", async (t) => {
   const source = ask("call", ["Choose?", "Choose?"]);
   const thread = row("thread");
