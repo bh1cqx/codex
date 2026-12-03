@@ -950,7 +950,7 @@ fn client_message(
                     rpc_error(
                         Some(&req.id),
                         -32602,
-                        "Invalid web preference fields or values.",
+                        preferences::Operation::invalid_message(req.params.as_ref()),
                     )
                 },
             )?;

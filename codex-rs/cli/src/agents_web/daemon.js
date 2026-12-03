@@ -35,6 +35,15 @@ function headerPreferences(overrides = {}) {
     throw new Error("The host returned invalid appearance preferences.");
   return { ...DEFAULT_HEADER, ...overrides };
 }
+function installationTitle(value) {
+  if (typeof value === "string" && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value)) {
+    const name = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    if ([...name].length <= 64) return name;
+  }
+  throw new Error(
+    "Use one line of up to 64 characters for the installation name, without control characters.",
+  );
+}
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const PIN_SOURCES = ["cli", "vscode", ...SOURCES[1]];
 const PINS_CHANGED =
@@ -862,6 +871,7 @@ export function createAgentClient({
         ? "collapsed"
         : activityGroups,
       copyFormat = "raw",
+      installationName = "",
       diffLayout = "auto",
       diffWrap = false,
     } = preferences || {};
@@ -881,6 +891,7 @@ export function createAgentClient({
       throw new Error("The host returned invalid appearance preferences.");
     state.preferences = {
       ...preferences,
+      installationName: installationTitle(installationName),
       desktopHeader: headerPreferences(preferences.desktopHeader),
       mobileHeader: headerPreferences(preferences.mobileHeader),
       activityGroups,
@@ -2600,7 +2611,12 @@ export function createAgentClient({
     acknowledgeRead,
     refreshAccountRateLimits,
     loadPreferences,
-    updatePreferences(patch) {
+    async updatePreferences(patch) {
+      if (Object.hasOwn(patch, "installationName"))
+        patch = {
+          ...patch,
+          installationName: installationTitle(patch.installationName),
+        };
       return request("web/preferences/update", patch, applyPreferences);
     },
     async listArchived(cursor = null, limit = THREAD_PAGE) {
