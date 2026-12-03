@@ -180,6 +180,29 @@ async function verify(browser, phone) {
     );
     await folderAction.click();
     await inspect();
+    const copied = await diff
+      .locator('[data-new-line="1"]')
+      .first()
+      .evaluate((cell) => {
+        const range = new Range();
+        range.selectNodeContents(cell);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const data = new DataTransfer();
+        const event = new Event("copy", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: data });
+        cell.dispatchEvent(event);
+        selection.removeAllRanges();
+        return {
+          handled: event.defaultPrevented,
+          text: data.getData("text/plain"),
+        };
+      });
+    assert(
+      copied.handled && copied.text.length > 0,
+      "copy from the active diff over a folder preview",
+    );
     await p.goBack();
     await preview.waitFor();
     await folderAction.waitFor();
