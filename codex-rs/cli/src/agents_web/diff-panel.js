@@ -28,12 +28,34 @@ function stats(node, counts) {
   node.toggleAttribute("data-partial", counts.partial);
   node.title = `${counts.added} additions, ${counts.removed} deletions in recorded patches${counts.partial ? ". Some changes have no line counts." : ""}`;
 }
-// Inserting only missing or moved nodes preserves keyboard focus and patch scrolling.
+// A state-preserving move keeps a live patch focused and horizontally scrolled.
 function order(parent, children) {
   let current = parent.firstElementChild;
   for (const child of children) {
     if (current === child) current = current.nextElementSibling;
-    else parent.insertBefore(child, current);
+    else if (child.parentElement !== parent)
+      parent.insertBefore(child, current);
+    else if (parent.moveBefore) parent.moveBefore(child, current);
+    else {
+      const focus = document.activeElement;
+      const restoreFocus = child.contains(focus);
+      const pane = restoreFocus && parent.closest("#diff-details");
+      const position = pane && focus.getBoundingClientRect();
+      const viewport = pane && pane.getBoundingClientRect();
+      const patches = Array.from(
+        child.querySelectorAll(".diff-patch"),
+        (pre) => [pre, pre.scrollLeft],
+      );
+      parent.insertBefore(child, current);
+      if (restoreFocus) focus.focus({ preventScroll: true });
+      for (const [pre, offset] of patches) pre.scrollLeft = offset;
+      if (
+        pane &&
+        position.top < viewport.bottom &&
+        position.bottom > viewport.top
+      )
+        pane.scrollTop += focus.getBoundingClientRect().top - position.top;
+    }
   }
   while (current) {
     const next = current.nextElementSibling;
