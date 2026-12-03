@@ -5,6 +5,7 @@ import {
   activityOrder,
   createAgentClient,
   DEFAULT_HEADER,
+  DEFAULT_VIEWER,
   reasoningPreview,
 } from "../../src/agents_web/daemon.js";
 
@@ -753,6 +754,10 @@ test("attachment shows the newest live turn first and fills in the original rece
   assert.equal(client.state.hasOlderTurns, true);
 });
 
+function legacyViewer(wrap) {
+  return { ...DEFAULT_VIEWER, desktopViewerWrap: wrap, mobileViewerWrap: wrap };
+}
+
 const visibleHeaders = {
   installationName: "",
   desktopHeader: DEFAULT_HEADER,
@@ -893,6 +898,7 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     sessionListWidth: 480,
     diffLayout: "split",
     diffWrap: true,
+    ...legacyViewer(true),
   };
   const { client, peer, peers } = await fixture(t, (p, q) => {
     if (q.method === "web/preferences/update") {
@@ -931,6 +937,7 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
       sessionListWidth: 480,
       diffLayout: "split",
       diffWrap: true,
+      ...legacyViewer(true),
     });
   }
   stored = {
@@ -943,6 +950,7 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     copyFormat: "raw",
     diffLayout: "unified",
     diffWrap: false,
+    ...legacyViewer(false),
   };
   peer.notify("web/preferences/changed", stored);
   assert.deepEqual(client.state.preferences, stored);
@@ -957,6 +965,7 @@ test("loads the host appearance, follows changes and reloads it on reconnect", a
     copyFormat: "markdown",
     diffLayout: "auto",
     diffWrap: false,
+    ...legacyViewer(false),
   };
   t.mock.timers.tick(2000);
   await until(() => client.state.connection === "connected");
@@ -997,6 +1006,7 @@ test("keeps host preference errors separate from the catalog and applies only co
     copyFormat: "raw",
     diffLayout: "auto",
     diffWrap: false,
+    ...DEFAULT_VIEWER,
   };
   assert.deepEqual(client.state.preferences, saved);
   assert.equal(client.state.preferencesError, null);
@@ -1094,6 +1104,7 @@ test("accepts older host widths as automatic and rejects invalid values without 
     copyFormat: "raw",
     diffLayout: "auto",
     diffWrap: false,
+    ...DEFAULT_VIEWER,
   });
 });
 
@@ -1108,6 +1119,7 @@ test("defaults an omitted copy format to raw and rejects malformed formats", asy
     sessionListWidth: 480,
     diffLayout: "unified",
     diffWrap: true,
+    ...legacyViewer(true),
   };
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "web/preferences/get") p.respond(q, other);
@@ -1129,6 +1141,64 @@ test("defaults an omitted copy format to raw and rejects malformed formats", asy
   peer.notify("web/preferences/changed", other);
   assert.equal(client.state.preferencesError, null);
   assert.deepEqual(client.state.preferences, { ...other, copyFormat: "raw" });
+});
+
+test("normalizes device viewer defaults and legacy wrap without erasing explicit choices", async (t) => {
+  const { client, peer } = await fixture(t);
+  const snapshot = { colorScheme: "system", palette: "classic" };
+  const viewer = () =>
+    Object.fromEntries(
+      Object.keys(DEFAULT_VIEWER).map((key) => [
+        key,
+        client.state.preferences[key],
+      ]),
+    );
+  assert.deepEqual(viewer(), {
+    desktopViewerWrap: false,
+    mobileViewerWrap: true,
+    desktopViewerFontSize: 14,
+    mobileViewerFontSize: 12,
+  });
+  for (const wrap of [false, true]) {
+    peer.notify("web/preferences/changed", { ...snapshot, diffWrap: wrap });
+    assert.deepEqual(viewer(), legacyViewer(wrap));
+  }
+  peer.notify("web/preferences/changed", {
+    ...snapshot,
+    diffWrap: false,
+    mobileViewerWrap: true,
+    desktopViewerFontSize: 24,
+    mobileViewerFontSize: 11,
+  });
+  assert.deepEqual(viewer(), {
+    ...DEFAULT_VIEWER,
+    desktopViewerFontSize: 24,
+    mobileViewerFontSize: 11,
+  });
+  const saved = client.state.preferences;
+  for (const [key, bad] of [
+    ["desktopViewerWrap", 0],
+    ["mobileViewerWrap", "true"],
+    ["mobileViewerWrap", null],
+    ["desktopViewerFontSize", 10],
+    ["desktopViewerFontSize", 12.5],
+    ["desktopViewerFontSize", "14"],
+    ["mobileViewerFontSize", 25],
+    ["mobileViewerFontSize", false],
+    ["mobileViewerFontSize", null],
+  ]) {
+    await assert.rejects(client.updatePreferences({ [key]: bad }), /[Vv]iewer/);
+    peer.notify("web/preferences/changed", { ...snapshot, [key]: bad });
+    assert.equal(client.state.preferences, saved);
+    assert.match(client.state.preferencesError, /invalid appearance/);
+  }
+  assert.equal(
+    peer.messages.filter((q) => q.method === "web/preferences/update").length,
+    0,
+  );
+  peer.notify("web/preferences/changed", snapshot);
+  assert.deepEqual(viewer(), DEFAULT_VIEWER);
+  assert.equal(client.state.preferencesError, null);
 });
 
 test("defaults missing diff options and validates saved settings and change notifications", async (t) => {
@@ -1156,6 +1226,7 @@ test("defaults missing diff options and validates saved settings and change noti
     ...original,
     diffLayout: "auto",
     diffWrap: false,
+    ...DEFAULT_VIEWER,
   });
   await client.updatePreferences({ diffWrap: true });
   await client.updatePreferences({ diffLayout: "split" });
@@ -1163,6 +1234,7 @@ test("defaults missing diff options and validates saved settings and change noti
   assert.deepEqual(client.state.preferences, {
     ...original,
     diffWrap: true,
+    ...legacyViewer(true),
     diffLayout: "split",
   });
   for (const invalid of [
@@ -1174,7 +1246,10 @@ test("defaults missing diff options and validates saved settings and change noti
   ]) {
     peer.notify("web/preferences/changed", { ...stored, ...invalid });
     assert.match(client.state.preferencesError, /invalid appearance/);
-    assert.deepEqual(client.state.preferences, stored);
+    assert.deepEqual(client.state.preferences, {
+      ...stored,
+      ...legacyViewer(true),
+    });
   }
   peer.notify("web/preferences/changed", {
     ...original,
@@ -1184,6 +1259,7 @@ test("defaults missing diff options and validates saved settings and change noti
     ...original,
     diffLayout: "unified",
     diffWrap: false,
+    ...DEFAULT_VIEWER,
   });
   assert.equal(client.state.preferencesError, null);
 });

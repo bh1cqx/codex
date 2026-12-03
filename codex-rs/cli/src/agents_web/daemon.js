@@ -12,6 +12,21 @@ export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 export const activityOrder = Symbol("activity order");
 export const reasoningPreview = Symbol("latest reasoning part");
 export const itemLifecycle = Symbol("observed item lifecycle");
+export const MIN_VIEWER_FONT_SIZE = 11;
+export const MAX_VIEWER_FONT_SIZE = 24;
+export const DEFAULT_VIEWER = Object.freeze({
+  desktopViewerWrap: false,
+  mobileViewerWrap: true,
+  desktopViewerFontSize: 14,
+  mobileViewerFontSize: 12,
+});
+function viewerFontSize(size) {
+  return (
+    Number.isInteger(size) &&
+    size >= MIN_VIEWER_FONT_SIZE &&
+    size <= MAX_VIEWER_FONT_SIZE
+  );
+}
 export const DEFAULT_HEADER = Object.freeze({
   usage5h: true,
   usageWeekly: true,
@@ -900,6 +915,12 @@ export function createAgentClient({
       installationName = "",
       diffLayout = "auto",
       diffWrap = false,
+      desktopViewerWrap = preferences?.diffWrap ??
+        DEFAULT_VIEWER.desktopViewerWrap,
+      mobileViewerWrap = preferences?.diffWrap ??
+        DEFAULT_VIEWER.mobileViewerWrap,
+      desktopViewerFontSize = DEFAULT_VIEWER.desktopViewerFontSize,
+      mobileViewerFontSize = DEFAULT_VIEWER.mobileViewerFontSize,
     } = preferences || {};
     const width = preferences?.sessionListWidth;
     if (
@@ -912,7 +933,11 @@ export function createAgentClient({
       !["expanded", "collapsed"].includes(mobileActivityGroups) ||
       !["raw", "markdown"].includes(copyFormat) ||
       !["auto", "unified", "split"].includes(diffLayout) ||
-      typeof diffWrap !== "boolean"
+      typeof diffWrap !== "boolean" ||
+      typeof desktopViewerWrap !== "boolean" ||
+      typeof mobileViewerWrap !== "boolean" ||
+      !viewerFontSize(desktopViewerFontSize) ||
+      !viewerFontSize(mobileViewerFontSize)
     )
       throw new Error("The host returned invalid appearance preferences.");
     state.preferences = {
@@ -926,6 +951,10 @@ export function createAgentClient({
       copyFormat,
       diffLayout,
       diffWrap,
+      desktopViewerWrap,
+      mobileViewerWrap,
+      desktopViewerFontSize,
+      mobileViewerFontSize,
     };
     state.preferencesError = null;
     changed();
@@ -2704,6 +2733,20 @@ export function createAgentClient({
     refreshAccountRateLimits,
     loadPreferences,
     async updatePreferences(patch) {
+      for (const [key, value] of Object.entries(patch)) {
+        if (
+          (key === "desktopViewerWrap" || key === "mobileViewerWrap") &&
+          typeof value !== "boolean"
+        )
+          throw new Error("Choose whether viewer lines should wrap.");
+        if (
+          (key === "desktopViewerFontSize" || key === "mobileViewerFontSize") &&
+          !viewerFontSize(value)
+        )
+          throw new Error(
+            `Viewer font size must be a whole number between ${MIN_VIEWER_FONT_SIZE} and ${MAX_VIEWER_FONT_SIZE} pixels.`,
+          );
+      }
       if (Object.hasOwn(patch, "installationName"))
         patch = {
           ...patch,
