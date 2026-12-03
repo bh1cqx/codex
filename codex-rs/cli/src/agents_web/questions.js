@@ -99,6 +99,7 @@ export function questionProjection(turns) {
         const rows = questions.map((q) => ({
           prompt: q.title,
           answers: [],
+          options: q.options,
           order: sequence,
         }));
         sources.set(item, rows);
@@ -232,6 +233,18 @@ export function questionDetails(rows) {
         answer.textContent = value;
         group.append(answer);
       }
+    } else if (!row.answers?.length && row.options?.length) {
+      const choices = document.createElement("dd");
+      choices.className = "question-outcome";
+      const options = document.createElement("ul");
+      options.setAttribute("aria-label", "Suggested answers");
+      for (const option of row.options) {
+        const choice = document.createElement("li");
+        choice.textContent = option;
+        options.append(choice);
+      }
+      choices.append(options);
+      group.append(choices);
     } else {
       const status = document.createElement("dd");
       status.className = "question-outcome";
