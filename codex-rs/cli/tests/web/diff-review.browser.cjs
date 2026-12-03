@@ -89,13 +89,15 @@ function mock() {
         writes.push(method);
       return false;
     }),
-    update(patch) {
-      main.diff = `diff --git a/${source} b/${source}\n--- a/${source}\n+++ b/${source}\n${patch}${binary}`;
+    update(patch, session = id) {
+      const latest = session === id ? main : large;
+      const path = session === id ? source : "src/long-line.js";
+      latest.diff = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${patch}${session === id ? binary : ""}`;
       for (const peer of peers)
         peer.send(
           JSON.stringify({
             method: "turn/diff/updated",
-            params: { threadId: id, turnId: "patch", diff: main.diff },
+            params: { threadId: session, turnId: latest.id, diff: latest.diff },
           }),
         );
     },
@@ -123,6 +125,13 @@ const wrap = (p) =>
   p.getByRole("checkbox", { name: "Wrap lines", exact: true });
 const filter = (p) =>
   p.getByRole("searchbox", { name: "Filter changed files", exact: true });
+async function visiblePatchHeight(node) {
+  return node.evaluate((n) => {
+    const a = n.getBoundingClientRect(),
+      b = document.getElementById("diff-details").getBoundingClientRect();
+    return Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  });
+}
 async function layout(p, path, mode) {
   await group(p, path)
     .locator(`pre.diff-patch[data-layout="${mode}"]`)
@@ -175,6 +184,13 @@ async function review(browser, mobile) {
     permissions: ["clipboard-read", "clipboard-write"],
   });
   try {
+    if (mobile)
+      await ctx.addInitScript(() => {
+        Object.defineProperty(Element.prototype, "moveBefore", {
+          value: undefined,
+          configurable: true,
+        });
+      });
     const p = await ctx.newPage(),
       host = mock();
     await host.setup(ctx);
@@ -202,6 +218,10 @@ async function review(browser, mobile) {
     assert(!/[+−-]\s*0\b/.test(await nav(p, image).innerText()));
     await layout(p, image, "raw");
     assert((await patch(p, image).textContent()).includes("Binary files"));
+    if (!mobile) {
+      await range(p, '#diff-changes pre.diff-patch[data-layout="raw"]');
+      await copy(p, binary);
+    }
     assert.equal(await actual(".diff-hunk-start").count(), 2);
     if (mobile) {
       assert.equal(await block.textContent(), original);
@@ -356,6 +376,56 @@ async function review(browser, mobile) {
       .first()
       .evaluate((n) => getComputedStyle(n).whiteSpace);
     assert.match(wrapped, /wrap/);
+    await wrap(p).uncheck();
+    await format(p).selectOption("split");
+    await layout(p, "src/long-line.js", "split");
+    await long.focus();
+    await long.evaluate((n) => n.scrollIntoView({ block: "center" }));
+    const beforeHeight = await visiblePatchHeight(long);
+    assert(beforeHeight > 0);
+    const scroll = await long.evaluate((n) => {
+      n.scrollLeft = n.scrollWidth / 2;
+      const grid = n.firstElementChild,
+        style = getComputedStyle(grid),
+        a = getComputedStyle(grid, "::before"),
+        b = getComputedStyle(grid, "::after");
+      const tracks = style.gridTemplateColumns.split(" ").map(parseFloat),
+        x = grid.getBoundingClientRect().x;
+      return {
+        dx: n.scrollLeft,
+        headers: [a.content, b.content],
+        columns: [a.gridColumnStart, b.gridColumnStart],
+        oldGap: grid.querySelector(".diff-old").getBoundingClientRect().x - x,
+        newGap:
+          grid.querySelector(".diff-new").getBoundingClientRect().x -
+          x -
+          tracks[0],
+      };
+    });
+    assert(scroll.dx > 0);
+    assert.deepEqual(scroll.headers, ['"Before"', '"After"']);
+    assert.deepEqual(scroll.columns, ["1", "2"]);
+    assert(Math.abs(scroll.oldGap) < 1 && Math.abs(scroll.newGap) < 1);
+    host.update(wide.replace("old\n", "was\n"), largeId);
+    await p.waitForFunction(() =>
+      document
+        .querySelector('.diff-patch[data-layout="split"] .removed')
+        ?.textContent.includes("was"),
+    );
+    const after = await long.evaluate((n) => ({
+      focused: document.activeElement === n,
+      scroll: n.scrollLeft,
+      width: n.scrollWidth,
+    }));
+    assert(
+      after.focused && Math.abs(after.scroll - scroll.dx) < 2,
+      JSON.stringify({ viewport: p.viewportSize(), before: scroll.dx, after }),
+    );
+    const afterHeight = await visiblePatchHeight(long);
+    assert(
+      afterHeight > 0,
+      JSON.stringify({ viewport: p.viewportSize(), beforeHeight, afterHeight }),
+    );
     assert.deepEqual(host.writes, []);
   } finally {
     await ctx.close();
