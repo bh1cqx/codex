@@ -2904,17 +2904,17 @@ function renderRecap(
 
 function historyReadingAnchor() {
   const box = scroller.getBoundingClientRect();
+  const messages = $("messages").getBoundingClientRect();
   if (!box.height) return;
-  // Hit-test the reading area without walking or measuring the entire transcript.
-  for (const fraction of [0.5, 0.25, 0.75]) {
-    const row = document
-      .elementFromPoint(
-        box.left + box.width / 2,
-        box.top + box.height * fraction,
-      )
-      ?.closest("[data-item-id], [data-disclosure-key], #messages > *");
-    if (row && scroller.contains(row))
-      return { row, top: row.getBoundingClientRect().top };
+  // Short user prompts occupy only the right edge of the reading column.
+  for (const x of [messages.left + messages.width / 2, messages.right - 2]) {
+    for (const fraction of [0.5, 0.25, 0.75]) {
+      const row = document
+        .elementFromPoint(x, box.top + box.height * fraction)
+        ?.closest("[data-item-id], [data-disclosure-key], #messages > *");
+      if (row && scroller.contains(row))
+        return { row, top: row.getBoundingClientRect().top };
+    }
   }
 }
 

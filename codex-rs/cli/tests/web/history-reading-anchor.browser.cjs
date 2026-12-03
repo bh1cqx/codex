@@ -45,7 +45,15 @@ async function verify(browser, width, readingTool) {
         ...command("parallel", "inProgress", lines),
         startedAtMs: 10,
       };
-    const items = Array.from({ length: 35 }, (_, i) => note(i));
+    const items = Array.from({ length: 35 }, (_, i) =>
+      readingTool
+        ? note(i)
+        : {
+            id: `note-${i}`,
+            type: "userMessage",
+            content: [{ type: "text", text: "Check this." }],
+          },
+    );
     const inspect = command("inspection", "completed", lines);
     if (readingTool) items.splice(23, 0, inspect);
     items.splice(18, 0, waiting, first);
