@@ -4661,3 +4661,62 @@ test("unconfirmed temporary side drafts follow their original owner through hidd
   );
   assert.equal(events.filter((e) => e.status === "recover").length, 1);
 });
+
+test("historical search jumps validate the inclusive cursor, preserve the live suffix, and discard stale owners", async (t) => {
+  const old = turn("old", [assistant("match", "old match")]),
+    latest = turn("latest", [user("latest-u", "Latest")]);
+  let pending, search;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page([latest]),
+      });
+    else if (
+      q.method === "thread/turns/list" &&
+      q.params.cursor === "old-cursor"
+    )
+      pending = q;
+    else if (q.method === "thread/searchOccurrences") search = q;
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  const reading = client.locateTurn("one", "old", "old-cursor");
+  await until(() => pending);
+  assert.equal(pending.params.limit, 1);
+  peer.respond(pending, page([turn("different")]));
+  assert.equal(await reading, false);
+  assert.equal(client.state.historyTurn, null);
+  const cancelled = client.locateTurn(
+    "one",
+    "old",
+    "old-cursor",
+    () => !client.state.turns.some((t) => t.id === "new"),
+  );
+  peer.notify("turn/started", {
+    threadId: "one",
+    turn: turn("new", [], "inProgress"),
+  });
+  peer.respond(pending, page([old]));
+  assert.equal(await cancelled, false);
+  const accepted = client.locateTurn("one", "old", "old-cursor");
+  peer.respond(pending, page([old]));
+  assert.equal(await accepted, true);
+  assert.equal(client.state.historyTurn.id, "old");
+  assert.deepEqual(
+    client.state.turns.map((t) => t.id),
+    ["latest", "new"],
+  );
+  assert.equal(client.state.activeTurnId, "new");
+  const abandoned = client.searchMessages("one", "text", null);
+  await until(() => search);
+  await client.openThread("two");
+  peer.respond(search, page([]));
+  await assert.rejects(abandoned, /session changed/);
+  assert.equal(client.state.historyTurn, null);
+  await assert.rejects(
+    client.searchMessages("one", "text", null),
+    /session changed/,
+  );
+});

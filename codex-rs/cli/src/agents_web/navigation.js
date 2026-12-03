@@ -823,6 +823,8 @@ export function installNavigator({
   pill,
   sessionGroup,
   restorePrompt,
+  jumpToTurn,
+  turnOutline,
 }) {
   const dialog = byId("navigator");
   const input = byId("navigator-search");
@@ -887,6 +889,15 @@ export function installNavigator({
     dialog.close();
     byId("open-decision-inbox")?.click();
   };
+  const author = byId("navigator-author").querySelector("select");
+  let searchCursor,
+    localSearch,
+    lookup = 0;
+  const seenSearchCursors = new Set();
+  const current = (n) =>
+    generation === n &&
+    dialog.open &&
+    client.state.selectedId === sourceThreadId;
   let archiveCursor = null;
   let scope = "";
   let restoring = false;
@@ -914,6 +925,28 @@ export function installNavigator({
   async function choose(index) {
     const item = matches[index];
     if (!item || restoring) return;
+    if (mode === "messages" || mode === "outline") {
+      const n = generation,
+        token = ++lookup;
+      try {
+        const ok = await jumpToTurn(
+          sourceThreadId,
+          item,
+          () => current(n) && token === lookup,
+          () => dialog.close(),
+        );
+        if (!ok && current(n) && lookup === token) {
+          empty.textContent = "This message or turn is no longer available.";
+          empty.hidden = false;
+        }
+      } catch (error) {
+        if (current(n) && lookup === token) {
+          empty.textContent = error.message;
+          empty.hidden = false;
+        }
+      }
+      return;
+    }
     if (mode === "archived") {
       const whenSelected = generation;
       restoring = true;
@@ -961,7 +994,12 @@ export function installNavigator({
       const name = document.createElement("span");
       name.className = "option-name";
       const title = document.createElement("strong");
-      title.textContent = row.title;
+      if (row.range) {
+        const { start, end } = row.range;
+        const mark = document.createElement("mark");
+        mark.textContent = row.title.slice(start, end);
+        title.append(row.title.slice(0, start), mark, row.title.slice(end));
+      } else title.textContent = row.title;
       name.append(title);
       if (row.detail) {
         const detail = document.createElement("small");
@@ -996,11 +1034,143 @@ export function installNavigator({
     empty.hidden = !message;
   }
 
+  function loadedMessages(term, role) {
+    const query = term.toLocaleLowerCase();
+    const rows = [];
+    const turns = client.state.historyTurn
+      ? [client.state.historyTurn, ...client.state.turns]
+      : client.state.turns;
+    for (const turn of turns)
+      for (const item of turn.items || []) {
+        if (
+          !["userMessage", "agentMessage"].includes(item.type) ||
+          (role !== "all" && item.type !== role)
+        )
+          continue;
+        const text =
+          item.type === "userMessage"
+            ? (item.content ?? [])
+                .filter((p) => p.type === "text")
+                .map((p) => p.text)
+                .join(" ")
+            : (item.text ?? "");
+        const pos = text.toLocaleLowerCase().indexOf(query);
+        if (pos < 0 || !text.trim()) continue;
+        const start = Math.max(0, pos - 40),
+          end = Math.min(text.length, pos + query.length + 100);
+        const title =
+          (start ? "…" : "") +
+          text.slice(start, end) +
+          (end < text.length ? "…" : "");
+        rows.push({
+          id: JSON.stringify([turn.id, item.id]),
+          itemId: item.id,
+          turnId: turn.id,
+          title,
+          detail: item.type === "userMessage" ? "You" : "Codex",
+          range: query
+            ? {
+                start: pos - start + (start ? 1 : 0),
+                end: pos - start + (start ? 1 : 0) + query.length,
+              }
+            : null,
+        });
+      }
+    return rows.reverse();
+  }
+
+  function loadedResults(query, message) {
+    localSearch = true;
+    const rows = loadedMessages(query, author.value);
+    more.hidden = !client.state.hasOlderTurns;
+    more.textContent = "Load earlier turns";
+    draw(rows, message || (rows.length ? "" : "No matches in loaded turns."));
+  }
+
+  async function findMessages(n, query, cursor) {
+    try {
+      const page = await client.searchMessages(
+        sourceThreadId,
+        query,
+        cursor,
+        author.value,
+      );
+      if (!current(n)) return;
+      if (page.nextCursor && seenSearchCursors.has(page.nextCursor))
+        throw new Error("Codex returned a repeated search cursor.");
+      if (page.nextCursor) seenSearchCursors.add(page.nextCursor);
+      const rows = cursor ? [...matches] : [];
+      const counts = new Map();
+      for (const row of rows) {
+        const key = JSON.stringify([row.turnId, row.itemId]);
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      for (const hit of page.data) {
+        const key = JSON.stringify([hit.turnId, hit.itemId]);
+        const occurrence = counts.get(key) || 0;
+        counts.set(key, occurrence + 1);
+        rows.push({
+          occurrence,
+          id: JSON.stringify([cursor, rows.length]),
+          itemId: hit.itemId,
+          turnId: hit.turnId,
+          turnCursor: hit.turnCursor,
+          title: hit.snippet,
+          range: hit.snippetMatchRange,
+        });
+      }
+      searchCursor = page.nextCursor;
+      more.hidden = !searchCursor;
+      more.textContent = "More matches";
+      draw(
+        rows,
+        rows.length
+          ? ""
+          : searchCursor
+            ? "No matches for this author on this page."
+            : "No matching messages.",
+      );
+    } catch (error) {
+      if (!current(n)) return;
+      loadedResults(query, `Searching loaded turns. ${error.message}`);
+    }
+  }
+
   function update() {
     const current = ++generation;
     clearTimeout(timer);
     updateHeader();
     const query = input.value.trim().toLowerCase();
+    if (mode === "outline") {
+      const turns = turnOutline().filter((row) =>
+        row.title.toLowerCase().includes(query),
+      );
+      more.hidden = !client.state.hasOlderTurns;
+      more.textContent = "Load earlier turns";
+      draw(turns, turns.length ? "" : "No matching turns.");
+      return;
+    }
+    if (mode === "messages") {
+      searchCursor = null;
+      localSearch = false;
+      seenSearchCursors.clear();
+      if (!query || !client.supportsIndexedHistory()) {
+        loadedResults(
+          query,
+          client.supportsIndexedHistory()
+            ? ""
+            : "Searching loaded turns. Load earlier turns to include more messages.",
+        );
+        return;
+      }
+      more.hidden = true;
+      draw([], "Searching conversation…");
+      timer = setTimeout(
+        () => findMessages(current, input.value.trim(), null),
+        160,
+      );
+      return;
+    }
     if (mode === "archived") {
       archiveCursor = null;
       more.hidden = true;
@@ -1146,6 +1316,8 @@ export function installNavigator({
     )
       return;
     mode = next;
+    byId("navigator-author").hidden = mode !== "messages";
+    author.value = "all";
     scope = filter;
     sourceThreadId = client.state.selectedId;
     matches = [];
@@ -1159,12 +1331,18 @@ export function installNavigator({
         ? "Switch sessions"
         : mode === "recall"
           ? "Recall a prompt"
-          : "Find a prompt");
+          : mode === "outline"
+            ? "Turn outline"
+            : "Search this conversation");
     input.placeholder = scope
       ? "Filter these sessions"
       : sessions
         ? "Search sessions and conversations"
-        : "Search this session’s prompts";
+        : mode === "outline"
+          ? "Filter turns"
+          : mode === "messages"
+            ? "Search messages"
+            : "Search this session’s prompts";
     dialog.showModal();
     update();
     input.focus();
@@ -1175,7 +1353,9 @@ export function installNavigator({
     trigger.onclick = () => show("sessions", trigger.dataset.scope);
   }
   byId("switch-session").onclick = () => show("sessions");
-  byId("find-prompt").onclick = () => show("prompts");
+  byId("find-prompt").onclick = () => show("messages");
+  byId("open-turn-outline").onclick = () => show("outline");
+  author.onchange = update;
   archive.onclick = () => {
     if (sessionWindow) return;
     mode = mode === "archived" ? "sessions" : "archived";
@@ -1223,6 +1403,10 @@ export function installNavigator({
   more.onclick = async () => {
     more.disabled = true;
     try {
+      if (mode === "messages" && !localSearch && searchCursor) {
+        await findMessages(generation, input.value.trim(), searchCursor);
+        return;
+      }
       if (mode === "archived") {
         await loadArchived(generation, input.value.trim(), archiveCursor);
         return;
