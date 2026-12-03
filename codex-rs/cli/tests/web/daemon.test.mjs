@@ -2840,6 +2840,378 @@ test("settings received during attachment survive an older resume snapshot", asy
   assert.equal(client.state.thread.reasoningEffort, "high");
 });
 
+function catalogBatchStore() {
+  const rows = new Map(
+    ["alpha", "bravo", "charlie", "subagent", "work"].map((id) => [
+      id,
+      row(id, 1, id === "subagent" ? { parentThreadId: "alpha" } : {}),
+    ]),
+  );
+  const pinned = new Set(["bravo"]),
+    writes = [],
+    archived = new Set();
+  const store = {
+    rows,
+    writes,
+    archived,
+    held: null,
+    reject: null,
+    drop: false,
+  };
+  store.handle = (peer, q) => {
+    if (q.method === "thread/list") {
+      if (q.params.archived && q.params.includedThreadIds) {
+        assert.equal(q.params.currentAccountOnly, true);
+        peer.respond(
+          q,
+          page(
+            q.params.includedThreadIds
+              .filter((id) => archived.has(id))
+              .map((id) => rows.get(id)),
+          ),
+        );
+        return true;
+      }
+      const selected = q.params.sectionId
+        ? [...pinned].map((id) => rows.get(id))
+        : q.params.sourceKinds.length
+          ? []
+          : [...rows.values()];
+      if (store.releasePinOnRead && q.params.sectionId) {
+        store.releasePinOnRead();
+        store.releasePinOnRead = null;
+      }
+      peer.respond(q, page(selected.filter((r) => r && !archived.has(r.id))));
+    } else if (
+      ["thread/section/move", "thread/archive", "web/tmux/open"].includes(
+        q.method,
+      )
+    ) {
+      writes.push(q);
+      if (store.drop) {
+        peer.close();
+        return true;
+      }
+      const perform = () => {
+        const id = q.params.threadId;
+        if (id === store.reject) {
+          peer.receive({
+            id: q.id,
+            error: { code: -32602, message: "Session operation rejected" },
+          });
+          return;
+        }
+        if (q.method === "thread/archive") {
+          archived.add(id);
+          peer.respond(q, {});
+          peer.notify("thread/archived", { threadId: id });
+          if (id === "alpha" && !archived.has("subagent")) {
+            archived.add("subagent");
+            if (!store.delayChildNote)
+              peer.notify("thread/archived", { threadId: "subagent" });
+          }
+        } else if (q.method === "thread/section/move") {
+          if (q.params.sectionId) pinned.add(id);
+          else pinned.delete(id);
+          peer.respond(q, {});
+          const note = () =>
+            peer.notify("thread/section/changed", {
+              threadId: id,
+              sectionId: q.params.sectionId,
+            });
+          if (store.delayPinNote) store.releasePinOnRead = note;
+          else note();
+        } else
+          peer.respond(q, {
+            reused: id === "bravo",
+            windowId: "@2",
+            paneId: "%2",
+          });
+      };
+      if (store.held) {
+        const held = store.held;
+        store.held = null;
+        held(perform);
+      } else perform();
+    } else return;
+    return true;
+  };
+  return store;
+}
+
+test("batch pins preserve captured order, skip desired states and coalesce catalog reads", async (t) => {
+  const store = catalogBatchStore();
+  const { client, peer } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(() => client.state.threads.length === 5);
+  const catalogs = () =>
+    peer.messages.filter((q) => q.method === "thread/loaded/list").length;
+  const start = catalogs();
+  let release;
+  store.held = (resume) => {
+    release = resume;
+  };
+  const work = client.runSessionBatch(
+    ["charlie", "bravo", "alpha", "charlie", "gone"],
+    "pin",
+  );
+  await until(() => release);
+  await assert.rejects(
+    client.runSessionBatch(["charlie"], "unpin"),
+    /progress/,
+  );
+  await client.refresh();
+  assert.equal(catalogs(), start);
+  release();
+  assert.deepEqual(await work, {
+    succeeded: ["charlie", "alpha"],
+    skipped: ["bravo"],
+    failed: [
+      {
+        id: "gone",
+        message: "This session is no longer available in the catalog.",
+      },
+    ],
+  });
+  assert.deepEqual(
+    store.writes.map((q) => q.params),
+    [
+      { threadId: "charlie", sectionId: "pins" },
+      { threadId: "alpha", sectionId: "pins" },
+    ],
+  );
+  assert.equal(catalogs(), start + 1);
+  const result = await client.runSessionBatch(
+    ["charlie", "work", "alpha"],
+    "unpin",
+  );
+  assert.deepEqual(result, {
+    succeeded: ["charlie", "alpha"],
+    skipped: ["work"],
+    failed: [],
+  });
+  assert.equal(catalogs(), start + 2);
+  assert.deepEqual(
+    client.state.threads.filter((r) => r.isPinned).map((r) => r.id),
+    ["bravo"],
+  );
+});
+
+test("a bulk pin's delayed position notification does not repeat its final catalog read", async (t) => {
+  const store = catalogBatchStore();
+  store.delayPinNote = true;
+  const { client, peer } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(() => client.state.threads.length === 5);
+  const ticks = () =>
+      peer.messages.filter((q) => q.method === "thread/loaded/list").length,
+    before = ticks();
+  const outcome = await client.runSessionBatch(["charlie"], "pin");
+  assert.deepEqual(outcome.succeeded, ["charlie"]);
+  assert.equal(ticks(), before + 1);
+  assert(client.state.threads.find((row) => row.id === "charlie").isPinned);
+  peer.notify("thread/section/changed", {
+    threadId: "charlie",
+    sectionId: "pins",
+  });
+  await until(() => ticks() === before + 2);
+});
+
+test("batch archive skips native cascading archives, retains partial errors and retries explicit IDs", async (t) => {
+  const store = catalogBatchStore();
+  const { client, peer } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(() => client.state.threads.length === 5);
+  const before = peer.messages.filter(
+    (q) => q.method === "thread/loaded/list",
+  ).length;
+  store.reject = "charlie";
+  const first = await client.runSessionBatch(
+    ["alpha", "subagent", "charlie", "bravo"],
+    "archive",
+  );
+  assert.deepEqual(first, {
+    succeeded: ["alpha", "bravo"],
+    skipped: ["subagent"],
+    failed: [{ id: "charlie", message: "Session operation rejected" }],
+  });
+  assert.deepEqual(
+    store.writes.map((q) => q.params.threadId),
+    ["alpha", "charlie", "bravo"],
+  );
+  assert.deepEqual(client.state.threads.map((r) => r.id).sort(), [
+    "charlie",
+    "work",
+  ]);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "thread/loaded/list").length,
+    before + 1,
+  );
+  store.reject = null;
+  assert.deepEqual(
+    await client.runSessionBatch(
+      first.failed.map((x) => x.id),
+      "archive",
+    ),
+    { succeeded: ["charlie"], skipped: [], failed: [] },
+  );
+  assert.deepEqual(
+    store.writes.map((q) => q.params.threadId),
+    ["alpha", "charlie", "bravo", "charlie"],
+  );
+});
+
+test("a delayed archive notification does not submit an already-archived descendant again", async (t) => {
+  const store = catalogBatchStore();
+  store.delayChildNote = true;
+  const { client, peer } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(() => client.state.threads.length === 5);
+  const result = await client.runSessionBatch(
+    ["alpha", "subagent", "bravo"],
+    "archive",
+  );
+  assert.deepEqual(result, {
+    succeeded: ["alpha", "bravo"],
+    skipped: ["subagent"],
+    failed: [],
+  });
+  assert.deepEqual(
+    store.writes.map((q) => q.params.threadId),
+    ["alpha", "bravo"],
+  );
+  assert.deepEqual(
+    peer.messages
+      .filter((q) => q.method === "thread/list" && q.params.archived)
+      .map((q) => q.params.includedThreadIds),
+    [["subagent"]],
+  );
+});
+
+test("batch tmux targets one immutable destination sequentially and only eligible catalog IDs", async (t) => {
+  const store = catalogBatchStore();
+  store.rows.set("side", row("side", 5, { attachedToThreadId: "alpha" }));
+  store.rows.set("temporary", row("temporary", 4, { ephemeral: true }));
+  store.rows.set(
+    "legacy-side",
+    row("legacy-side", 3, { threadSource: "tui_side_chat" }),
+  );
+  const { client, peer } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(() => client.state.threads.length === 6);
+  const destination = "opaque-session";
+  let release;
+  store.held = (resume) => {
+    release = resume;
+  };
+  const work = client.runSessionBatch(
+    ["work", "temporary", "side", "bravo", "legacy-side", "bravo", "charlie"],
+    "tmux",
+    destination,
+  );
+  await until(() => release);
+  assert.deepEqual(
+    store.writes.map((q) => q.params),
+    [{ threadId: "work", sessionId: destination }],
+  );
+  release();
+  const result = await work;
+  assert.deepEqual(result.succeeded, ["work", "bravo", "charlie"]);
+  assert.deepEqual(
+    result.failed.map((x) => x.id),
+    ["temporary", "side", "legacy-side"],
+  );
+  assert.deepEqual(
+    store.writes.map((q) => q.params),
+    ["work", "bravo", "charlie"].map((threadId) => ({
+      threadId,
+      sessionId: destination,
+    })),
+  );
+  assert.equal(
+    peer.messages.some((q) => q.method === "thread/resume"),
+    false,
+  );
+  for (const [ids, action, session] of [
+    [[], "archive"],
+    [[2], "pin"],
+    [["alpha"], "tmux", ""],
+    [["alpha"], "delete"],
+  ])
+    await assert.rejects(client.runSessionBatch(ids, action, session));
+  assert.equal(store.writes.length, 3);
+});
+
+test("a lost connection leaves one unconfirmed action, never dispatching remaining catalog IDs", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const store = catalogBatchStore();
+  const { client, peers } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(() => client.state.threads.length === 5);
+  store.drop = true;
+  const work = client.runSessionBatch(["alpha", "bravo", "work"], "archive");
+  const result = await work;
+  assert.deepEqual(
+    store.writes.map((q) => q.params.threadId),
+    ["alpha"],
+  );
+  assert.deepEqual(
+    result.failed.map((f) => f.id),
+    ["alpha", "bravo", "work"],
+  );
+  assert.match(result.failed[0].message, /closed before Codex confirmed/);
+  assert.match(result.failed[1].message, /Not attempted/);
+  store.drop = false;
+  t.mock.timers.tick(2000);
+  await until(
+    () => peers.length === 2 && client.state.connection === "connected",
+  );
+  assert.equal(store.writes.length, 1);
+});
+
+test("account switches stop in-progress batches and focused windows cannot run catalog actions", async (t) => {
+  const store = catalogBatchStore();
+  const { client, peer } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(() => client.state.threads.length === 5);
+  let release;
+  store.held = (resume) => {
+    release = resume;
+  };
+  const work = client.runSessionBatch(["alpha", "bravo"], "tmux", "$1");
+  await until(() => release);
+  peer.notify("account/updated", { authMode: "apiKey" });
+  release();
+  const result = await work;
+  assert.deepEqual(result.succeeded, ["alpha"]);
+  assert.deepEqual(
+    result.failed.map((x) => x.id),
+    ["bravo"],
+  );
+  assert.equal(store.writes.length, 1);
+  const f = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+    singleThreadId: "alpha",
+  });
+  await assert.rejects(
+    f.client.runSessionBatch(["alpha"], "tmux", "$1"),
+    /limited/,
+  );
+  assert.equal(
+    f.peer.messages.some(
+      (q) => q.method === "web/tmux/open" || q.method === "thread/list",
+    ),
+    false,
+  );
+});
+
 test("tmux actions target the chosen catalog row and an immutable terminal session ID", async (t) => {
   const sessions = [{ id: "$5", name: "project one" }];
   const result = { reused: true, windowId: "@13", paneId: "%37" };
