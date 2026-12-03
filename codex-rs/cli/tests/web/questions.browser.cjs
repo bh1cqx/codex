@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const threadId = "00000000-0000-4000-8000-000000000323";
@@ -9,7 +9,7 @@ const text = (id, value) => ({
   id,
   content: [{ type: "text", text: value }],
 });
-const answer = (id, value) =>
+const answer = (id, value, question = "Where?") =>
   text(
     id,
     "<send_user_message_question_reply>" +
@@ -20,7 +20,7 @@ const answer = (id, value) =>
             "ask",
             0,
           ]),
-          question: "Where?",
+          question,
           answer: value,
         },
       ]) +
@@ -225,14 +225,127 @@ async function verify(browser, mobile) {
   }
 }
 
-(async () => {
-  const browser = await chromium.launch();
+const longQuestion =
+  "When the report contains one incomplete sample, how should the reader handle the remaining entries so the reviewer can compare the original and revised totals?";
+const longWord = "sample_identifier_".repeat(9);
+const options = [
+  "Keep the complete entries and list the skipped sample separately.",
+  "Wait for all of the entries before calculating the final report.",
+  longWord,
+];
+const prompt = { title: longQuestion, options };
+const questions = [
+  prompt,
+  {
+    title: "Which comparison label should the table use?",
+    options: [longWord, "Current period"],
+  },
+];
+const layoutItems = [
+  { ...ask, id: "single", text: "", questions: [prompt] },
+  { ...ask, text: "", questions },
+  answer("recorded", options[0], longQuestion),
+];
+
+async function checkLayout(browser, width) {
+  const phone = width < 761,
+    ctx = await browser.newContext({
+      viewport: { width, height: 844 },
+      hasTouch: phone,
+      isMobile: phone,
+      colorScheme: "dark",
+    });
   try {
-    for (const mobile of [false, true]) await verify(browser, mobile);
+    const p = await ctx.newPage();
+    await fixture([threadId], ({ id, peer, method }) => {
+      let result;
+      if (method === "web/preferences/get")
+        result = {
+          colorScheme: "dark",
+          palette: "codex",
+          sessionListWidth: 420,
+        };
+      else if (method === "thread/resume")
+        result = {
+          thread: {
+            id: threadId,
+            name: "Review incomplete samples",
+            cwd: "/workspace/reader",
+            status: { type: "idle" },
+            canAcceptDirectInput: true,
+          },
+          initialTurnsPage: page([
+            { id: "review", status: "completed", items: layoutItems },
+          ]),
+        };
+      else return false;
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(p);
+    await p.goto(`${origin}/?thread=${threadId}#token=test`);
+    const single = p.locator('[data-item-id="single"] .transcript-question'),
+      batch = p.locator('[data-item-id="ask"] .transcript-question');
+    await single.waitFor();
+    assert.equal(await batch.count(), 2);
+    assert.deepEqual(
+      await single.getByRole("listitem").allTextContents(),
+      options,
+    );
+    assert.equal(
+      await batch.first().locator(".question-answer").innerText(),
+      options[0],
+    );
+    assert.deepEqual(
+      await batch.nth(1).getByRole("listitem").allTextContents(),
+      questions[1].options,
+    );
+    for (const row of [single, batch.first(), batch.nth(1)]) {
+      const g = await row.evaluate((el) => {
+        const box = el.getBoundingClientRect(),
+          label = el.querySelector("dt").getBoundingClientRect(),
+          value = el.querySelector("dd"),
+          bounds = value.getBoundingClientRect(),
+          r = new Range();
+        r.selectNodeContents(value.querySelector("li") || value);
+        return {
+          width: box.width,
+          valueWidth: bounds.width,
+          gap: bounds.top - label.bottom,
+          lines: new Set([...r.getClientRects()].map((x) => x.y)).size,
+          overflow: el.scrollWidth - el.clientWidth,
+          bodyOverflow: document.documentElement.scrollWidth - innerWidth,
+          pane: document.getElementById("conversation").clientWidth,
+        };
+      });
+      assert(
+        g.gap >= -1 && g.valueWidth >= g.width - 1,
+        `${width}px screen: answer gets ${g.valueWidth}px of ${g.width}px with a ${g.gap}px gap below question`,
+      );
+      assert(g.overflow <= 1 && g.bodyOverflow <= 1);
+      if (row === single)
+        assert(
+          g.lines <= 4,
+          `First option wraps to ${g.lines} lines at ${width}px`,
+        );
+      if (width === 1000) assert(g.pane > 560 && g.pane <= 600);
+    }
   } finally {
-    await browser.close();
+    await ctx.close();
   }
-})().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+}
+
+if (require.main === module)
+  (async () => {
+    const engine = process.argv.includes("--webkit") ? webkit : chromium,
+      browser = await engine.launch();
+    try {
+      for (const mobile of [false, true]) await verify(browser, mobile);
+      for (const width of [320, 390, 1000, 1440])
+        await checkLayout(browser, width);
+    } finally {
+      await browser.close();
+    }
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
