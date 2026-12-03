@@ -1,4 +1,5 @@
 // Run with Playwright installed. The saved initial page omits the first turn.
+const { openDiffControl } = require("./diff-mobile-controls.cjs");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
@@ -104,6 +105,9 @@ async function fillsViewport(page) {
     const r = d.getBoundingClientRect();
     return (
       d.open &&
+      (document.getElementById("diff-popout").parentElement.id ===
+        "diff-options") ===
+        matchMedia("(max-width: 640px)").matches &&
       Math.abs(r.left) < 1 &&
       Math.abs(r.top) < 1 &&
       Math.abs(r.width - innerWidth) <= 1 &&
@@ -160,6 +164,7 @@ async function verify(browser, phone) {
       (await texts(page)).sort(),
       [firstPatch, secondPatch, readmePatch].sort(),
     );
+    await openDiffControl(page, "files");
     const files = modal.getByRole("navigation", { name: "Changed files" });
     assert.equal(
       await files.getByRole("button", { name: path, exact: true }).count(),
@@ -177,9 +182,11 @@ async function verify(browser, phone) {
     await fillsViewport(page);
     await page.setViewportSize(originalSize);
     await fillsViewport(page);
+    await openDiffControl(page, "files");
     await files.getByRole("button", { name: path, exact: true }).click();
     await modal.getByRole("heading", { name: path, exact: true }).waitFor();
     assert.deepEqual(await texts(page), [firstPatch, secondPatch]);
+    await openDiffControl(page, "files");
     await all.click();
     await waitTexts(page, [firstPatch, secondPatch, readmePatch]);
     // Updating the current turn replaces its provisional per-file patch; previous turns keep their own changes.

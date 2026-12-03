@@ -1,4 +1,5 @@
 // Real DOM selection and layout with deterministic recorded patches and a draft-only host callback.
+const { openDiffControl } = require("./diff-mobile-controls.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -39,7 +40,9 @@ async function verify(browser, mobile) {
     await p.locator("#workspace").evaluate((n) => (n.hidden = true));
     await p.evaluate(async (source) => {
       const { installDiffPanel } = await import("/diff-panel.js");
+      const { installDiffNavigation } = await import("/navigation.js");
       const { sessionDiff, resolveDiffFile } = await import("/diff.js");
+      installDiffNavigation();
       const change = (id, file, diff, kind = { type: "update" }) => ({
         id,
         type: "fileChange",
@@ -123,7 +126,9 @@ async function verify(browser, mobile) {
     await click(ask);
     assert.equal((await read()).oldLines, "6–7");
     assert.equal((await read()).excerpt, "-one\n-two\n");
+    await openDiffControl(p, "options");
     await p.locator("#diff-layout").selectOption("split");
+    if (mobile) await p.locator("#diff-options-toggle").click();
     await p.waitForFunction(
       () => document.querySelector("#diff-panel").dataset.layout === "split",
     );
@@ -207,18 +212,21 @@ async function verify(browser, mobile) {
       ["old", "old"],
     );
     assert.equal(await p.evaluate(() => pages), 0);
+    await openDiffControl(p, "files");
     await click(p.locator('#diff-files [data-path="old.txt"]'));
     assert.deepEqual(await p.evaluate(() => destination), [
       "old.txt",
       "old",
       "turn",
     ]);
+    await openDiffControl(p, "files");
     await click(p.locator("#diff-this-turn"));
     assert.deepEqual(await p.evaluate(() => destination), [
       null,
       "old",
       "turn",
     ]);
+    await openDiffControl(p, "files");
     await click(p.locator("#diff-all"));
     assert.deepEqual(await p.evaluate(() => destination), [null, null, null]);
     const first = old.locator(".removed").first();
