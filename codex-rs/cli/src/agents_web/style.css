@@ -3753,6 +3753,8 @@ dialog h2 {
     column-gap: 6px;
   }
   .composer-meta #queued {
+    min-inline-size: 0;
+    max-inline-size: 100%;
     margin-inline-start: auto;
     padding-block: 0;
   }
