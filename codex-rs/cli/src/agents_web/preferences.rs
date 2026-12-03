@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -199,6 +200,7 @@ fn width_patch<'de, D: serde::Deserializer<'de>>(
 enum HeaderItem {
     Usage5h,
     UsageWeekly,
+    Resources,
     Activity,
     Connection,
     Status,
@@ -253,6 +255,46 @@ impl InstallationName {
     }
 }
 
+const MOUNTS_ERROR: &str = "Choose disk volumes by their absolute mount paths, without duplicates.";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "Vec<String>")]
+struct ResourceMounts(Vec<String>);
+
+impl Default for ResourceMounts {
+    fn default() -> Self {
+        Self(vec!["/".to_owned()])
+    }
+}
+
+impl ResourceMounts {
+    fn is_default(&self) -> bool {
+        self.0.len() == 1 && self.0[0] == "/"
+    }
+}
+
+impl TryFrom<Vec<String>> for ResourceMounts {
+    type Error = &'static str;
+
+    fn try_from(paths: Vec<String>) -> Result<Self, Self::Error> {
+        let mut seen = HashSet::new();
+        for path in &paths {
+            if !path.starts_with('/')
+                || path.len() >= 4096
+                || path.chars().any(char::is_control)
+                || (path != "/"
+                    && path[1..]
+                        .split('/')
+                        .any(|part| matches!(part, "" | "." | "..")))
+                || !seen.insert(path)
+            {
+                return Err(MOUNTS_ERROR);
+            }
+        }
+        Ok(Self(paths))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Preferences {
@@ -260,6 +302,8 @@ pub(super) struct Preferences {
     palette: Palette,
     #[serde(default, skip_serializing_if = "InstallationName::is_empty")]
     installation_name: InstallationName,
+    #[serde(default, skip_serializing_if = "ResourceMounts::is_default")]
+    resource_mounts: ResourceMounts,
     #[serde(default, deserialize_with = "grouping")]
     activity_groups: ActivityGroups,
     #[serde(
@@ -322,6 +366,7 @@ pub(super) struct Patch {
     color_scheme: Option<ColorScheme>,
     palette: Option<Palette>,
     installation_name: Option<InstallationName>,
+    resource_mounts: Option<ResourceMounts>,
     activity_groups: Option<ActivityGroups>,
     desktop_activity_groups: Option<DeviceGroups>,
     mobile_activity_groups: Option<DeviceGroups>,
@@ -341,6 +386,10 @@ pub(super) struct Patch {
 }
 
 impl Preferences {
+    pub(super) fn resource_mounts(&self) -> &[String] {
+        &self.resource_mounts.0
+    }
+
     fn groups(&self) -> (DeviceGroups, DeviceGroups) {
         let (desktop, mobile) = self.activity_groups.devices();
         (
@@ -381,6 +430,11 @@ impl Operation {
             .is_some_and(|name| serde_json::from_value::<InstallationName>(name.clone()).is_err())
         {
             NAME_ERROR
+        } else if params
+            .and_then(|p| p.get("resourceMounts"))
+            .is_some_and(|value| serde_json::from_value::<ResourceMounts>(value.clone()).is_err())
+        {
+            MOUNTS_ERROR
         } else {
             "Invalid web preference fields or values."
         }
@@ -397,6 +451,7 @@ impl Operation {
                         "diffWrap" | "desktopViewerWrap" | "mobileViewerWrap" => value.is_boolean(),
                         "desktopViewerFontSize" | "mobileViewerFontSize" => value.is_u64(),
                         "desktopHeader" | "mobileHeader" => value.is_object(),
+                        "resourceMounts" => value.is_array(),
                         _ => value.is_string(),
                     }) =>
             {
@@ -418,9 +473,10 @@ pub(super) struct Store {
 
 impl Store {
     pub(super) fn new(home: &Path) -> Self {
-        let (changes, _) = watch::channel(None);
+        let path = home.join(FILE_NAME);
+        let (changes, _) = watch::channel(read(&path).ok());
         Self {
-            path: home.join(FILE_NAME),
+            path,
             operations: Mutex::new(()),
             changes,
         }
@@ -472,9 +528,16 @@ impl Store {
                 if let Some(name) = patch.installation_name {
                     updated.installation_name = name;
                 }
+                if let Some(mounts) = patch.resource_mounts {
+                    updated.resource_mounts = mounts;
+                }
                 apply_header(&mut updated.desktop_header, patch.desktop_header);
                 apply_header(&mut updated.mobile_header, patch.mobile_header);
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
+                ensure!(
+                    contents.len() as u64 <= MAX_BYTES,
+                    "These preferences exceed the size limit. Select fewer disk volumes."
+                );
                 codex_utils_path::write_atomically(&self.path, &contents)
                     .context("Could not replace agents-web-preferences.json")?;
                 File::options()
@@ -560,6 +623,65 @@ mod tests {
 
     fn update(patch: Value) -> Operation {
         Operation::parse("web/preferences/update", Some(&patch)).expect("valid test patch")
+    }
+
+    #[test]
+    fn disk_selection_survives_restart_and_can_be_empty() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path());
+        assert_eq!(store.execute(Operation::Get)?.resource_mounts(), ["/"]);
+        let selected = store.execute(update(json!({
+            "resourceMounts":["/","/mounted data"], "mobileHeader":{"resources":false}
+        })))?;
+        let restarted = Store::new(dir.path());
+        assert_eq!(restarted.subscribe().borrow().as_ref(), Some(&selected));
+        assert_eq!(
+            restarted
+                .execute(update(json!({"palette":"aurora"})))?
+                .resource_mounts(),
+            ["/", "/mounted data"]
+        );
+        for paths in [
+            json!(null),
+            json!(["relative"]),
+            json!(["/disk/.."]),
+            json!(["/", "/"]),
+            json!(["/a\nb"]),
+        ] {
+            assert!(
+                Operation::parse(
+                    "web/preferences/update",
+                    Some(&json!({"resourceMounts":paths}))
+                )
+                .is_none()
+            );
+        }
+        let too_large = vec![
+            format!("/{}", "a".repeat(3000)),
+            format!("/{}", "b".repeat(3000)),
+        ];
+        assert!(
+            restarted
+                .execute(update(json!({"resourceMounts":too_large})))
+                .is_err()
+        );
+        assert_eq!(
+            restarted.execute(Operation::Get)?.resource_mounts(),
+            selected.resource_mounts()
+        );
+        let no_disks = restarted.execute(update(json!({"resourceMounts":[]})))?;
+        assert!(no_disks.resource_mounts().is_empty());
+        assert_eq!(
+            serde_json::to_value(no_disks)?["mobileHeader"]["resources"],
+            false
+        );
+        assert!(
+            Store::new(dir.path())
+                .execute(Operation::Get)?
+                .resource_mounts()
+                .is_empty()
+        );
+        Ok(())
     }
 
     #[test]
@@ -1169,6 +1291,7 @@ mod tests {
                 installation_name: InstallationName::default(),
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Collapsed,
+                resource_mounts: ResourceMounts::default(),
                 desktop_activity_groups: None,
                 mobile_activity_groups: Some(DeviceGroups::Expanded),
                 copy_format: CopyFormat::Raw,
