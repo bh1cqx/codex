@@ -902,6 +902,13 @@ h1 {
   text-decoration: underline;
   text-underline-offset: 0.15em;
 }
+.row-project:has(mark) {
+  direction: ltr;
+}
+.session-row .snippet:has(mark) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
 ::placeholder {
   color: var(--muted);
   opacity: 1;
@@ -3353,6 +3360,9 @@ pre {
   }
   #session-list .session-row:has(.scheduled) .row-project {
     grid-column: 1 / 3;
+  }
+  #session-list .session-row .row-project:has(mark) {
+    grid-area: auto / 1 / auto / -1;
   }
   #session-list .session-row .snippet {
     grid-column: 1 / -1;
