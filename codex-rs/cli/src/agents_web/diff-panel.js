@@ -1,4 +1,5 @@
 import { parsePatch, renderPatch, patchExcerpt } from "./diff-patch.js";
+import { worktreeDiff } from "./diff.js";
 import { installViewerDisplay } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
@@ -36,7 +37,7 @@ function stats(node, counts) {
   setText(node.firstElementChild, `+${counts.added}`);
   setText(node.lastElementChild, `−${counts.removed}`);
   node.toggleAttribute("data-partial", counts.partial);
-  node.title = `${counts.added} additions, ${counts.removed} deletions in recorded patches${counts.partial ? ". Some changes have no line counts." : ""}`;
+  node.title = `${counts.added} additions, ${counts.removed} deletions in the displayed patches${counts.partial ? ". Some changes have no line counts." : ""}`;
 }
 // A state-preserving move keeps a live patch focused and horizontally scrolled.
 function order(parent, children) {
@@ -130,6 +131,9 @@ export function installDiffPanel({
   onPopOut,
   onSelect,
   onAsk,
+  listWorktrees,
+  readWorktree,
+  onSource,
 }) {
   const panel = $("diff-panel"),
     list = $("diff-files"),
@@ -172,6 +176,136 @@ export function installDiffPanel({
     hunkIndex = -1,
     lastScroll,
     saving = false;
+  const source = $("diff-source"),
+    compare = $("diff-compare");
+  const noChanges = { files: [], other: [] };
+  let git = null,
+    registry = null,
+    registryJob,
+    registryOwner,
+    registryError = "",
+    gitJob,
+    gitReview,
+    gitModel,
+    gitError = "";
+  function sourceOptions() {
+    const choices = [new Option("Session changes", "")];
+    for (const entry of registry ?? [])
+      choices.push(
+        new Option(
+          `${entry.branch || "Detached HEAD"} · ${entry.path}`,
+          entry.path,
+        ),
+      );
+    if (git && !choices.some((option) => option.value === git.root))
+      choices.push(new Option(git.root || "Invalid worktree link", git.root));
+    source.replaceChildren(...choices);
+    source.value = git?.root ?? "";
+  }
+  function resetGit() {
+    gitJob = null;
+    gitModel = gitReview = null;
+    gitError = "";
+  }
+  function loadGit(owner, cwd) {
+    if (!listWorktrees || !readWorktree) return;
+    const currentOwner = JSON.stringify([owner, cwd]);
+    const stillAttached = () => {
+      const state = getState();
+      return (
+        panel.open &&
+        state.connection === "connected" &&
+        !state.loadingThread &&
+        state.selectedId === owner &&
+        state.thread?.id === owner &&
+        state.thread.cwd === cwd
+      );
+    };
+    if (registryOwner !== currentOwner) {
+      registryOwner = currentOwner;
+      registryJob = null;
+      registry = null;
+      registryError = "";
+      resetGit();
+      sourceOptions();
+    }
+    if (!registry && !registryJob && !registryError) {
+      const request = {};
+      registryJob = request;
+      Promise.resolve()
+        .then(() =>
+          registryJob === request && stillAttached() ? listWorktrees() : null,
+        )
+        .then((entries) => {
+          if (registryJob !== request || !stillAttached()) return;
+          if (!Array.isArray(entries))
+            throw Error("The host returned an invalid worktree list.");
+          registry = entries;
+          sourceOptions();
+        })
+        .catch((error) => {
+          if (registryJob === request)
+            registryError = error.message || "Could not list Git worktrees.";
+        })
+        .finally(() => {
+          if (registryJob === request) {
+            registryJob = null;
+            sync();
+          }
+        });
+    }
+    if (!git || !registry || gitJob || gitReview || gitError) return;
+    if (!["branch", "working"].includes(git.mode)) {
+      gitError = "Unknown Git comparison mode.";
+      return;
+    }
+    if (!registry.some((entry) => entry.path === git.root)) {
+      gitError = "This checkout is not registered for the selected session.";
+      return;
+    }
+    const request = {};
+    gitJob = request;
+    const { root, mode } = git;
+    Promise.resolve()
+      .then(() =>
+        gitJob === request && stillAttached() ? readWorktree(root, mode) : null,
+      )
+      .then((review) => {
+        if (gitJob !== request || !stillAttached()) return;
+        if (
+          !review ||
+          review.root !== root ||
+          typeof review.diff !== "string" ||
+          !Array.isArray(review.warnings)
+        )
+          throw Error("The host returned an unexpected worktree review.");
+        gitReview = review;
+        gitModel = worktreeDiff(review.diff, root);
+      })
+      .catch((error) => {
+        if (gitJob === request)
+          gitError = error.message || "Could not read Git changes.";
+      })
+      .finally(() => {
+        if (gitJob === request) {
+          gitJob = null;
+          sync();
+        }
+      });
+  }
+  function refreshGit() {
+    clearPick();
+    registryJob = registry = null;
+    registryError = "";
+    resetGit();
+    sync();
+  }
+  source.onchange = () =>
+    onSource?.(source.value ? { root: source.value, mode: "branch" } : null);
+  compare.onchange = () => {
+    if (git) onSource?.({ root: git.root, mode: compare.value });
+  };
+  $("diff-git-refresh").onclick = refreshGit;
   const blocks = new WeakMap();
   const cardNodes = new WeakMap();
   let windowed = false;
@@ -225,6 +359,11 @@ export function installDiffPanel({
       picked &&
       panel.open &&
       threadId === getState()?.selectedId &&
+      (!git ||
+        (Boolean(gitReview) &&
+          !gitJob &&
+          !gitError &&
+          getState()?.connection === "connected")) &&
       content.contains(picked.block) &&
       !picked.block.closest("[hidden]") &&
       blocks.has(picked.block)
@@ -234,6 +373,15 @@ export function installDiffPanel({
     const info = blocks.get(block);
     if (!info || block.closest("[hidden]")) return clearPick();
     clearPick();
+    if (
+      git &&
+      (!gitReview ||
+        gitJob ||
+        gitError ||
+        !getState().thread ||
+        getState().connection !== "connected")
+    )
+      return clearPick();
     if (getState().thread?.canAcceptDirectInput === false)
       return clearPick("This session is read-only.");
     const selection =
@@ -364,6 +512,15 @@ export function installDiffPanel({
       await onAsk({
         threadId: owner,
         turnId,
+        ...(git && {
+          git: {
+            root: git.root,
+            mode: git.mode,
+            baseLabel: gitReview.baseLabel,
+            baseOid: gitReview.baseOid,
+            headOid: gitReview.headOid,
+          },
+        }),
         path,
         oldPath,
         newPath,
@@ -464,9 +621,9 @@ export function installDiffPanel({
     }
     lastScroll = undefined;
     const same = path === reference && turn === turnId && scope === turnScope;
-    show(path, turn, scope);
+    show(path, turn, scope, git);
     if (same) panel.dispatchEvent(new Event("diffcontextchange"));
-    onSelect?.(path, turn, scope);
+    onSelect?.(path, turn, scope, ...(git ? [git] : []));
   }
   list.onclick = (event) => {
     const target = event.target.closest("button[data-path]");
@@ -474,7 +631,7 @@ export function installDiffPanel({
   };
   all.onclick = () => select(null, null, null);
   $("diff-this-turn").onclick = () => select(null, turnId, "turn");
-  $("diff-popout").onclick = () => onPopOut(reference, turnId, turnScope);
+  $("diff-popout").onclick = () => onPopOut(reference, turnId, turnScope, git);
   $("diff-close").onclick = onClose;
   panel.addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -483,7 +640,11 @@ export function installDiffPanel({
   $("diff-retry").onclick = () => {
     const state = getState();
     if (state.selectedId !== threadId) return;
-    if (state.threadLoadError && !state.thread) return retryThread(threadId);
+    if (state.threadLoadError && !state.thread) {
+      registryOwner = undefined;
+      return retryThread(threadId);
+    }
+    if (git) return refreshGit();
     failure = "";
     sync();
   };
@@ -493,6 +654,10 @@ export function installDiffPanel({
     clearPick();
     job = null;
     threadId = null;
+    git = null;
+    resetGit();
+    registryJob = registry = registryOwner = null;
+    registryError = "";
     panel.close();
     reading.reset();
     remainingList.replaceChildren();
@@ -515,17 +680,31 @@ export function installDiffPanel({
     opener = null;
   }
 
-  function show(path = null, turn = null, scope = null) {
+  function show(path = null, turn = null, scope = null, requestedGit = null) {
     const state = getState();
     if (!state?.selectedId) return;
     if (panel.open && threadId !== state.selectedId) close();
-    scope = scope === "turn" && turn ? "turn" : null;
+    const gitChanged =
+      git?.root !== requestedGit?.root || git?.mode !== requestedGit?.mode;
+    if (gitChanged) {
+      git = requestedGit;
+      resetGit();
+      sourceOptions();
+      filter.value = "";
+    }
+    if (git) turn = null;
+    scope = !git && scope === "turn" && turn ? "turn" : null;
     const changed =
+      gitChanged ||
       !panel.open ||
       path !== reference ||
       turn !== turnId ||
       scope !== turnScope;
-    const scopedTurn = scope ? turn : null;
+    const scopedTurn = git
+      ? JSON.stringify(["git", git.root, git.mode])
+      : scope
+        ? turn
+        : null;
     if (reviewThread !== state.selectedId || reviewScope !== scopedTurn) {
       if (reviewThread === state.selectedId) {
         for (const path of filesByPath.keys())
@@ -847,7 +1026,11 @@ export function installDiffPanel({
         toggle.title = path;
         toggle.setAttribute("aria-label", path);
       }
-      toggle.append(pathLabel(path ?? "Other recorded changes"));
+      toggle.append(
+        pathLabel(
+          path ?? (git ? "Other Git changes" : "Other recorded changes"),
+        ),
+      );
       title.append(toggle);
       const stat = element("span", "diff-stats");
       header.append(title, stat);
@@ -918,7 +1101,7 @@ export function installDiffPanel({
       let card = group.cards.get(key);
       if (!card) {
         const node = element("section", "diff-edit");
-        node.dataset.turnId = turnId;
+        if (turnId != null) node.dataset.turnId = turnId;
         const header = element("div", "diff-edit-heading");
         const kind = element("span", "diff-kind");
         const ordinal = element("span", "diff-turn");
@@ -930,9 +1113,9 @@ export function installDiffPanel({
       card.kind.dataset.kind = kind || "other";
       setText(card.kind, changeKinds[kind] || "Change");
       const ordinal = ordinals.get(turnId);
-      setText(card.ordinal, ordinal ? `Turn ${ordinal}` : "Turn");
-      card.ordinal.title = turnId;
-      card.label = `Diff${path ? ` for ${path}` : ""} in turn ${ordinal ?? turnId}${display === "split" && patch.lines ? ", before on the left and after on the right" : ""}`;
+      setText(card.ordinal, git ? "Git" : ordinal ? `Turn ${ordinal}` : "Turn");
+      card.ordinal.title = git ? git.root : turnId;
+      card.label = `Diff${path ? ` for ${path}` : ""} ${git ? `in ${git.root}` : `in turn ${ordinal ?? turnId}`}${display === "split" && patch.lines ? ", before on the left and after on the right" : ""}`;
       if (card.patch !== patch || card.display !== display) {
         card.scroll = card.block?.scrollLeft ?? card.scroll;
         const focused = card.block?.contains(document.activeElement);
@@ -977,7 +1160,49 @@ export function installDiffPanel({
     if (!panel.open) return;
     const state = getState();
     if (state?.selectedId !== threadId) return close();
-    const cwd = state.thread?.cwd;
+    const connected = state.connection === "connected";
+    const confirmed =
+      connected && state.thread?.id === threadId && !state.loadingThread;
+    if (confirmed) loadGit(threadId, state.thread.cwd);
+    else if (registryOwner !== undefined) {
+      registryOwner = undefined;
+      registry = registryJob = null;
+      registryError = "";
+      resetGit();
+      sourceOptions();
+    }
+    setText($("diff-title"), git ? "Worktree diff" : "Session diff");
+    source.parentElement.hidden = !listWorktrees;
+    source.disabled = !confirmed || Boolean(registryJob);
+    compare.parentElement.hidden = !git;
+    compare.value = git?.mode ?? "branch";
+    compare.disabled = !confirmed;
+    $("diff-git-refresh").hidden = !git && !registryError;
+    $("diff-git-refresh").disabled =
+      !confirmed || Boolean(registryJob || gitJob);
+    const info = $("diff-git-info"),
+      warn = $("diff-git-warnings"),
+      warnings = gitReview?.warnings ?? [];
+    $("diff-git-source-info").hidden = !git;
+    if (git) {
+      const meta = gitReview
+        ? [
+            gitReview.branch || "Detached HEAD",
+            gitReview.baseLabel,
+            gitReview.baseOid?.slice(0, 12),
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : "";
+      setText(
+        info,
+        [git.root || "Invalid worktree", meta].filter(Boolean).join(" · "),
+      );
+      setText(warn, warnings.join(" "));
+      warn.hidden = !warnings.length;
+    }
+    const cwd = git ? git.root : state.thread?.cwd;
+    const input = git ? (gitModel ?? noChanges) : state.turns;
     const prefs = state.preferences;
     const mode = prefs?.diffLayout ?? "auto";
     const display =
@@ -991,14 +1216,14 @@ export function installDiffPanel({
       Boolean(state.preferencesError) ||
       state.connection !== "connected";
     if (!saving) layout.value = mode;
-    const changed = !diff || lastTurns !== state.turns || lastCwd !== cwd;
+    const changed = !diff || lastTurns !== input || lastCwd !== cwd;
     const anchor =
       changed && lastSelection === reference && !pendingJump
         ? readingAnchor(details, picked?.rows)
         : null;
     if (changed) {
-      diff = getDiff(state, turnScope ? turnId : null);
-      lastTurns = state.turns;
+      diff = git ? input : getDiff(state, turnScope ? turnId : null);
+      lastTurns = input;
       lastCwd = cwd;
     }
     const { files, other } = diff;
@@ -1022,7 +1247,7 @@ export function installDiffPanel({
       }
       if (other.length) present.add(null);
       for (const path of new Set([...filesByPath.keys(), ...folded]))
-        if (!present.has(path)) {
+        if ((!git || gitReview) && !present.has(path)) {
           release(groups.get(path));
           filesByPath.delete(path);
           folded.delete(path);
@@ -1064,7 +1289,9 @@ export function installDiffPanel({
         );
       }
       fileList(files, selected?.path);
-      const ordinals = new Map(state.turns.map((turn, i) => [turn.id, i + 1]));
+      const ordinals = new Map(
+        git ? [] : state.turns.map((turn, i) => [turn.id, i + 1]),
+      );
       const visible = reference === null ? files : selected ? [selected] : [];
       const visiblePaths = new Set(visible.map((file) => file.path));
       if (reference === null && other.length) visiblePaths.add(null);
@@ -1113,25 +1340,39 @@ export function installDiffPanel({
       setText(
         empty,
         missing
-          ? "No recorded diff for this file."
-          : turnScope
-            ? "No file changes recorded for this turn."
-            : "No file changes recorded in this session.",
+          ? git
+            ? "No Git patch for this file in this comparison."
+            : "No recorded diff for this file."
+          : git
+            ? warnings.length
+              ? "No file patches were returned."
+              : "No changes in this Git comparison."
+            : turnScope
+              ? "No file changes recorded for this turn."
+              : "No file changes recorded in this session.",
       );
       const count = `${files.length} ${files.length === 1 ? "file" : "files"}`;
       setText($("diff-count"), count);
       setText($("diff-desktop-count"), count);
     }
     const remaining =
-      state.loadingThread ||
-      (state.hasOlderTurns &&
-        (!turnScope || !state.turns.some((turn) => turn.id === turnId)));
-    const offline = state.connection !== "connected";
-    const error = (!state.thread && state.threadLoadError) || failure;
-    const loading = remaining && !error && !offline;
+      !git &&
+      (state.loadingThread ||
+        (state.hasOlderTurns &&
+          (!turnScope || !state.turns.some((turn) => turn.id === turnId))));
+    const offline = !connected;
+    const error =
+      (!state.thread && state.threadLoadError) ||
+      (git ? gitError || registryError : failure);
+    const loading =
+      (git ? !gitReview || Boolean(registryJob || gitJob) : remaining) &&
+      !error &&
+      !offline;
     const done = $("diff-review-done");
     done.hidden =
-      !files.length || viewed.size !== files.length || Boolean(error);
+      !files.length ||
+      viewed.size !== files.length ||
+      Boolean(error || (git && (loading || warnings.length)));
     if (!done.hidden) {
       setText(
         done,
@@ -1144,10 +1385,18 @@ export function installDiffPanel({
     }
     const message =
       error ||
-      (remaining && offline ? "Reconnect to load earlier changes." : "");
-    empty.hidden = content.childElementCount > 0 || Boolean(remaining || error);
+      (git && offline
+        ? "Reconnect to load Git changes."
+        : remaining && offline
+          ? "Reconnect to load earlier changes."
+          : "");
+    empty.hidden =
+      content.childElementCount > 0 || Boolean(remaining || message || loading);
     progress.hidden = !loading;
-    if (loading) setText(progress, "Loading…");
+    if (loading) {
+      progress.title = git ? "Loading Git changes" : "Loading recorded changes";
+      setText(progress, "Loading…");
+    }
     problem.hidden = !message;
     setText($("diff-error"), message);
     $("diff-retry").hidden = !error || offline;
@@ -1162,7 +1411,7 @@ export function installDiffPanel({
         pendingJump = false;
       }
     }
-    if (!job && loading && !state.loadingThread) {
+    if (!git && !job && loading && !state.loadingThread) {
       job = {};
       void readHistory(job);
     }
