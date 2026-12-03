@@ -98,6 +98,7 @@ regex-lite = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+similar = { workspace = true }
 sqlx = { workspace = true }
 supports-color = { workspace = true }
 sys-locale = { workspace = true }
