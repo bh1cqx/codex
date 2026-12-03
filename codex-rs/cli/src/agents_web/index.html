@@ -653,6 +653,46 @@
           Close
         </button>
       </header>
+      <div class="diff-toolbar" role="group" aria-label="Diff display">
+        <label class="diff-layout-label" for="diff-layout"
+          ><span>Diff layout</span>
+          <select id="diff-layout" disabled>
+            <option value="auto">Auto layout</option>
+            <option value="unified">Unified</option>
+            <option value="split">Side by side</option>
+          </select>
+        </label>
+        <label class="diff-wrap-label"
+          ><input id="diff-wrap" type="checkbox" disabled />Wrap lines</label
+        >
+        <span id="diff-total-stats" class="diff-stats" hidden></span>
+        <span id="diff-review-progress" hidden></span>
+        <div class="diff-hunk-nav" role="group" aria-label="Change navigation">
+          <button
+            id="diff-prev-hunk"
+            type="button"
+            aria-label="Previous hunk"
+            aria-keyshortcuts="P"
+            title="Previous hunk (P)"
+            disabled
+          >
+            <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
+          </button>
+          <button
+            id="diff-next-hunk"
+            type="button"
+            aria-label="Next hunk"
+            aria-keyshortcuts="N"
+            title="Next hunk (N)"
+            disabled
+          >
+            <svg class="icon" aria-hidden="true">
+              <use href="#arrow-down" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <p id="diff-display-error" role="alert" hidden></p>
       <div id="diff-close-help" role="status" hidden>
         Use your browser’s close button to close this tab.
       </div>
@@ -663,10 +703,19 @@
       </div>
       <div class="diff-workspace">
         <nav aria-label="Changed files" class="diff-navigation">
+          <input
+            id="diff-filter"
+            type="search"
+            aria-label="Filter changed files"
+            placeholder="Filter files…"
+            autocomplete="off"
+            spellcheck="false"
+          />
           <button id="diff-all" type="button" aria-pressed="true">
             Full diff
           </button>
           <ul id="diff-files"></ul>
+          <p id="diff-filter-empty" hidden>No matching files</p>
         </nav>
         <section id="diff-details" aria-label="Recorded changes" tabindex="0">
           <h3 id="diff-missing-file" dir="auto" hidden></h3>

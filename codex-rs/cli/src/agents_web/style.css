@@ -2571,6 +2571,160 @@ dialog h2 {
 #diff-retry {
   margin-inline-start: auto;
 }
+.diff-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 3px 12px;
+  border-block-end: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 12px;
+}
+.diff-layout-label,
+.diff-wrap-label,
+.diff-viewed-label,
+.diff-hunk-nav,
+.diff-stats {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+#diff-layout,
+#diff-filter {
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font: inherit;
+  background: var(--surface);
+  color: var(--ink);
+}
+#diff-filter {
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+}
+#diff-filter-empty {
+  margin: 4px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.diff-wrap-label,
+.diff-viewed-label {
+  cursor: pointer;
+}
+.diff-wrap-label input,
+.diff-viewed-label input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.diff-hunk-nav {
+  margin-inline-start: auto;
+  gap: 0;
+}
+.diff-hunk-nav button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 5px;
+  color: var(--ink);
+}
+.diff-hunk-nav button:hover:enabled {
+  background: var(--subtle);
+}
+.diff-hunk-nav .icon {
+  width: 16px;
+  height: 16px;
+}
+#diff-display-error {
+  padding: 4px 12px;
+  background: var(--error-bg);
+  color: var(--error);
+  font-size: 12px;
+}
+.diff-stats,
+#diff-review-progress {
+  font: 12px var(--mono);
+}
+.diff-stats .diff-plus {
+  color: var(--success);
+}
+.diff-stats .diff-minus {
+  color: var(--error);
+}
+.diff-stats[data-partial]::after {
+  content: "*";
+  color: var(--muted);
+}
+.diff-file-heading {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-block-end: 4px;
+  min-height: 32px;
+  padding: 0 6px;
+  border-block-end: 1px solid var(--line);
+  background: var(--surface);
+}
+.diff-file-heading h3 {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+}
+.diff-file-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  text-align: start;
+  font: inherit;
+}
+.diff-file-toggle::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  flex: none;
+}
+.diff-file-toggle[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+.diff-file-toggle bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diff-viewed-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+#diff-files button {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+#diff-files .diff-path {
+  flex: 1;
+  min-width: 0;
+}
+#diff-files button[data-viewed] .diff-path::before {
+  content: "✓ ";
+  color: var(--success);
+}
 .diff-workspace {
   display: grid;
   grid-template-columns: clamp(150px, 25%, 360px) minmax(0, 1fr);
@@ -2641,6 +2795,8 @@ dialog h2 {
 #diff-missing-file {
   font: 650 13px/1.5 var(--mono);
   overflow-wrap: anywhere;
+}
+#diff-missing-file {
   margin-bottom: 4px;
 }
 .diff-edit-heading {
@@ -2692,6 +2848,23 @@ dialog h2 {
   width: max-content;
   min-width: 100%;
   grid-template-columns: repeat(2, minmax(max-content, 1fr));
+}
+.diff-split-grid::before,
+.diff-split-grid::after {
+  grid-row: 1;
+  padding-inline: 6px;
+  border-block-end: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  user-select: none;
+}
+.diff-split-grid::before {
+  content: "Before";
+  grid-column: 1;
+}
+.diff-split-grid::after {
+  content: "After";
+  grid-column: 2;
 }
 .diff-patch[data-layout="raw"] {
   padding-inline: 8px;
@@ -2805,8 +2978,9 @@ dialog h2 {
     grid-template-rows: auto minmax(0, 1fr);
   }
   .diff-navigation {
-    flex-direction: row;
-    align-items: stretch;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
     gap: 4px;
     padding: 3px 5px;
     border-inline-end: 0;
@@ -2819,8 +2993,18 @@ dialog h2 {
   }
   #diff-files {
     display: flex;
+    grid-column: 1 / -1;
     gap: 3px;
     margin: 0;
+  }
+  #diff-files:empty {
+    display: none;
+  }
+  #diff-filter-empty {
+    grid-column: 1 / -1;
+  }
+  #diff-filter {
+    font-size: 16px;
   }
   #diff-details {
     padding: 8px;
@@ -2834,6 +3018,20 @@ dialog h2 {
   }
 }
 @media (max-width: 420px) {
+  .diff-toolbar {
+    padding-inline: 8px;
+    gap: 2px 8px;
+  }
+  .diff-layout-label span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .diff-file-heading {
+    gap: 4px;
+  }
   .diff-panel-header {
     gap: 6px;
     padding-inline: 8px;
@@ -2847,6 +3045,17 @@ dialog h2 {
   }
 }
 @media (pointer: coarse) {
+  #diff-layout,
+  #diff-filter,
+  .diff-hunk-nav button,
+  .diff-wrap-label,
+  .diff-file-toggle,
+  .diff-viewed-label {
+    min-height: 44px;
+  }
+  .diff-hunk-nav button {
+    width: 44px;
+  }
   .diff-navigation button,
   #show-diff {
     min-height: 44px;
