@@ -95,6 +95,8 @@ Choose **Nord** for cool grays and frost blue, **Solarized** for warm paper in l
 
 Each theme follows your device’s light or dark mode unless you choose **Light** or **Dark** under **Color scheme**. **Save** applies your choices to every connected browser and stores them in `$CODEX_HOME/agents-web-preferences.json`. **Cancel** discards the preview.
 
+The header shows the percentage remaining in each 5-hour or weekly Codex limit that the daemon reports. Select the percentages to see the reset times in your local time zone. Under **Preferences → Header**, choose which limits and session details to show on **Desktop** and **Mobile**. Both layouts are saved on the host.
+
 Select text in a session or diff and right-click the selection. **Copy raw text** copies the visible words. **Copy Markdown** keeps formatting such as emphasis, link destinations, lists, and code fences. Set **Preferences → Default copy format** to choose what Cmd+C or Ctrl+C copies. The default is raw text. Text selected in an editable field copies literally.
 
 The current tool opens as it runs. Commands show highlighted shell input and live output. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
