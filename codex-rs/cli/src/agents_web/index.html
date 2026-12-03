@@ -129,6 +129,23 @@
         >Codex
       </div>
       <span class="product">Command Center</span>
+      <button
+        id="account-usage"
+        class="account-usage"
+        type="button"
+        aria-haspopup="dialog"
+        aria-controls="dialog"
+        aria-label="Codex usage"
+        hidden
+      >
+        <span id="usage-5h" class="usage-window" hidden
+          ><span>5h</span> <strong></strong
+        ></span>
+        <span id="usage-weekly" class="usage-window" hidden
+          ><span>Weekly</span> <strong></strong
+        ></span>
+        <span class="usage-left">left</span>
+      </button>
       <span id="connection" class="connection" role="status"
         ><span id="connection-label">Connecting</span></span
       >
@@ -987,6 +1004,22 @@
             Applies to Cmd+C and Ctrl+C on selected session content.
           </p>
         </fieldset>
+        <details id="header-preferences">
+          <summary>Header</summary>
+          <fieldset disabled>
+            <legend class="sr-only">Header</legend>
+            <table class="header-options">
+              <thead>
+                <tr>
+                  <td></td>
+                  <th scope="col">Desktop</th>
+                  <th scope="col">Mobile</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </fieldset>
+        </details>
         <p class="appearance-status" role="status"></p>
         <p class="appearance-error" role="alert"></p>
       </div>

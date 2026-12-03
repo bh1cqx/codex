@@ -492,6 +492,34 @@ h2:focus {
 .connection::before {
   background: var(--connecting);
 }
+.account-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin-inline-start: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--bar-line);
+  border-radius: 6px;
+  font: 12px/1.3 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--bar-muted);
+}
+.account-usage:not([hidden]) + .connection {
+  margin-left: 0;
+}
+.usage-window strong {
+  color: var(--on-bar);
+  font-weight: 650;
+}
+.usage-window:not([hidden]) + .usage-window {
+  border-inline-start: 1px solid var(--bar-line);
+  padding-inline-start: 8px;
+}
+.appbar:has(#account-usage[hidden] ~ #connection[hidden]) #switch-session {
+  margin-inline-start: auto;
+}
 .connection[data-state="connected"]::before {
   background: var(--connected);
 }
@@ -1354,6 +1382,16 @@ kbd {
 #session-effort {
   border-inline-start: 1px solid var(--line);
   padding-inline-start: 8px;
+}
+#session-model[hidden] + #session-effort {
+  padding-inline-start: 0;
+  border: 0;
+}
+.header-item-off {
+  display: none;
+}
+#thread-status[hidden] + .thread-action-control {
+  margin-inline-start: auto;
 }
 .context-status {
   display: inline-flex;
@@ -3503,6 +3541,48 @@ dialog h2 {
   color: var(--ink);
   font: inherit;
 }
+#header-preferences summary {
+  width: fit-content;
+  padding-block: 5px;
+  color: var(--ink);
+  font-weight: 650;
+  cursor: pointer;
+}
+.header-options {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--ink);
+  font-size: 13px;
+}
+.header-options thead th {
+  width: 4.5em;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.header-options tbody th {
+  font-weight: 500;
+  text-align: start;
+}
+.header-options tbody tr + tr {
+  border-block-start: 1px solid var(--line);
+}
+#dialog-body .header-options label {
+  display: grid;
+  place-items: center;
+  min-height: 28px;
+  cursor: pointer;
+}
+.header-options input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+@media (pointer: coarse) {
+  #dialog-body .header-options label,
+  #header-preferences summary {
+    min-height: 44px;
+  }
+}
 .appearance-hint {
   margin-top: 4px;
   font-size: 12px;
@@ -3799,6 +3879,24 @@ dialog h2 {
   }
   .composer-tools .queue-icon {
     display: block;
+  }
+  .appbar:has(.account-usage:not([hidden])) {
+    flex-wrap: wrap;
+    gap: 0 8px;
+  }
+  .appbar .account-usage {
+    order: 1;
+    flex: 0 0 100%;
+    justify-content: flex-start;
+    gap: 8px;
+    min-height: 24px;
+    padding: 1px 0 3px;
+    border: 0;
+    border-radius: 0;
+    font-size: 11px;
+  }
+  .appbar .account-usage ~ .connection {
+    margin-left: auto;
   }
   .appbar:has(> .conversation-title-row) {
     min-height: 44px;
