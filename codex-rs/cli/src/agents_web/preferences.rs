@@ -38,6 +38,9 @@ enum Palette {
     #[default]
     Github,
     Aurora,
+    Ember,
+    Lagoon,
+    Velvet,
     GithubDimmed,
     GithubContrast,
     Catppuccin,
@@ -659,6 +662,9 @@ mod tests {
         for palette in [
             "github",
             "aurora",
+            "ember",
+            "lagoon",
+            "velvet",
             "github-dimmed",
             "github-contrast",
             "catppuccin",

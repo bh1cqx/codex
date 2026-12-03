@@ -3,6 +3,16 @@ const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
+const previewPalettes = [
+  "aurora",
+  "catppuccin",
+  "nord",
+  "solarized",
+  "tokyo-night",
+  "ember",
+  "lagoon",
+  "velvet",
+];
 const defaults = {
   colorScheme: "system",
   palette: "github",
@@ -188,6 +198,9 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
       [
         ["github", "GitHub"],
         ["aurora", "Aurora"],
+        ["ember", "Ember"],
+        ["lagoon", "Lagoon"],
+        ["velvet", "Velvet"],
         ["codex", "Codex TUI"],
         ["github-dimmed", "GitHub Dimmed"],
         ["github-contrast", "GitHub High Contrast"],
@@ -249,13 +262,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     }
     await phone.setViewportSize({ width: 320, height: 710 });
     const previews = new Set();
-    for (const palette of [
-      "aurora",
-      "catppuccin",
-      "nord",
-      "solarized",
-      "tokyo-night",
-    ]) {
+    for (const palette of previewPalettes) {
       await selector.selectOption(palette);
       await applied(phone, { colorScheme: "dark", palette });
       await applied(home, choice);
@@ -275,7 +282,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
         ),
       );
     }
-    assert.equal(previews.size, 5);
+    assert.equal(previews.size, previewPalettes.length);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await applied(phone, choice);
     assert.deepEqual(await appearance(phone), classic);
@@ -288,14 +295,8 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     await applied(home, { colorScheme: "light", palette: "bright" });
     await phone.keyboard.press("Escape");
     await applied(phone, { colorScheme: "light", palette: "bright" });
-    for (const [page, palette] of [
-      [phone, "aurora"],
-      [home, "catppuccin"],
-      [phone, "nord"],
-      [home, "solarized"],
-      [phone, "tokyo-night"],
-    ]) {
-      await save(page, { palette });
+    for (const [i, palette] of previewPalettes.entries()) {
+      await save(i % 2 === 0 ? phone : home, { palette });
       choice.palette = palette;
       await applied(home, choice);
       await applied(phone, choice);
@@ -500,11 +501,7 @@ if (require.main === module) {
         { palette: "classic" },
         { colorScheme: "light" },
         { palette: "bright" },
-        { palette: "aurora" },
-        { palette: "catppuccin" },
-        { palette: "nord" },
-        { palette: "solarized" },
-        { palette: "tokyo-night" },
+        ...previewPalettes.map((palette) => ({ palette })),
       ]);
       await verifyFailure(b, id);
       await verifyReturningTab(b, id);
