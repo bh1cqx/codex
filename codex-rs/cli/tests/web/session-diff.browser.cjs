@@ -97,6 +97,8 @@ function source() {
 }
 const panel = (p) =>
   p.getByRole("dialog", { name: "Session diff", exact: true });
+const changesLink = (root) =>
+  root.getByRole("link", { name: `View changes for ${path}`, exact: true });
 const fullHeader = (p) => p.locator("#show-diff");
 const texts = (p) => panel(p).locator("pre.diff").allTextContents();
 async function fillsViewport(page) {
@@ -140,6 +142,21 @@ async function verify(browser, phone) {
       errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await fixture([threadId, noChanges], state.handle)(page);
+    await page.route("**/local-file/preview", (route) => {
+      const target = route.request().postDataJSON().path;
+      const name = target.split("/").pop();
+      const text = `Current contents of ${name}\nSecond line`;
+      return route.fulfill({
+        json: {
+          path: target,
+          name,
+          kind: "text",
+          size: text.length,
+          text,
+          truncated: false,
+        },
+      });
+    });
     await page.goto(origin + "/#token=test");
     await page.locator(`[data-thread-id="${threadId}"]`).click();
     await page.locator('[data-item-id="reply-links"]').waitFor();
@@ -200,7 +217,7 @@ async function verify(browser, phone) {
     await modal.waitFor({ state: "hidden" });
     assert.equal(new URL(page.url()).searchParams.get("thread"), threadId);
     const item = page.locator('[data-item-id="second-file"]');
-    await item.locator("summary").getByRole("link", { name: path }).click();
+    await changesLink(item.locator("summary")).click();
     await modal.getByRole("heading", { name: path, exact: true }).waitFor();
     const route = new URL(page.url());
     assert.equal(route.searchParams.get("diff"), path);
@@ -219,27 +236,29 @@ async function verify(browser, phone) {
     assert.equal(await box.inputValue(), "Keep this draft open");
     if (!(await item.evaluate((el) => el.open)))
       await item.locator("summary").click({ position: { x: 4, y: 4 } });
-    await item
-      .locator(".tool-content")
-      .getByRole("link", { name: path })
-      .click();
+    await changesLink(item.locator(".tool-content")).click();
     await modal.getByRole("heading", { name: path, exact: true }).waitFor();
     await modal.getByRole("button", { name: "Close", exact: true }).click();
     await page.waitForFunction(
       () => !new URL(location.href).searchParams.has("diff"),
     );
     for (const label of ["Local line", "Line range", "Unrecorded"]) {
-      const a = page.getByText(label, { exact: true });
-      await a.click();
-      assert.equal(new URL(page.url()).searchParams.get("turn"), "last");
-      const title = label === "Unrecorded" ? unrecorded : path;
-      await modal.getByRole("heading", { name: title, exact: true }).waitFor();
-      if (label === "Unrecorded")
-        await modal
-          .getByText("No recorded diff for this file.", { exact: true })
-          .waitFor();
+      const target = label === "Unrecorded" ? unrecorded : path;
+      await page.getByRole("link", { name: label, exact: true }).click();
+      const preview = page.locator("#file-preview");
+      await preview
+        .getByText(`Current contents of ${target.split("/").pop()}`, {
+          exact: false,
+        })
+        .first()
+        .waitFor();
+      assert.equal(
+        new URL(page.url()).searchParams.get("file"),
+        `/project/${target}`,
+      );
+      assert(!(await modal.isVisible()));
       await page.keyboard.press("Escape");
-      await modal.waitFor({ state: "hidden" });
+      await preview.waitFor({ state: "hidden" });
       assert.equal(new URL(page.url()).searchParams.get("thread"), threadId);
     }
     await box.fill("/diff");
@@ -279,7 +298,7 @@ async function detached(browser) {
     const main = await context.newPage();
     await main.goto(origin + `/?thread=${threadId}#token=test`);
     const item = main.locator('[data-item-id="second-file"] summary');
-    await item.getByRole("link", { name: path, exact: true }).click();
+    await changesLink(item).click();
     await panel(main)
       .getByRole("heading", { name: path, exact: true })
       .waitFor();

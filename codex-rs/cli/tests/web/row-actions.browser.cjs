@@ -7,7 +7,7 @@ const { chromium } = require("playwright");
 const assets = path.resolve(__dirname, "../../src/agents_web");
 const origin = "http://127.0.0.1:3001";
 
-function fixture(ids, onRequest) {
+function fixture(ids, onRequest, baseUrl = origin) {
   const threads = ids.map((id, i) => ({
     id,
     name: `Fixture ${i}`,
@@ -19,7 +19,7 @@ function fixture(ids, onRequest) {
   }));
   const pinned = new Set();
   return async (page) => {
-    await page.route(`${origin}/**`, async (route) => {
+    await page.route(`${baseUrl}/**`, async (route) => {
       const file =
         new URL(route.request().url()).pathname.slice(1) || "index.html";
       const type = {
