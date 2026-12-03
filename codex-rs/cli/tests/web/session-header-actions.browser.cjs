@@ -130,7 +130,7 @@ async function focus(p, name) {
 }
 async function titleAction(page, mobile) {
   const control = page
-    .locator("#conversation header")
+    .locator("header")
     .getByRole("button", { name: "Rename session", exact: true });
   await control.waitFor();
   assert.equal(await control.getAttribute("id"), "rename-title");
@@ -142,7 +142,10 @@ async function titleAction(page, mobile) {
       r = range.getBoundingClientRect(),
       b = button.getBoundingClientRect();
     return {
-      textEnd: range.getClientRects().length === 1 ? r.right : h.right,
+      textEnd:
+        range.getClientRects().length === 1
+          ? Math.min(r.right, h.right)
+          : h.right,
       top: h.top,
       bottom: h.bottom,
       x: b.left,
