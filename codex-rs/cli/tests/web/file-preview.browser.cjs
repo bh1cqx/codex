@@ -1,0 +1,388 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const http = require("node:http");
+const path = require("node:path");
+const { randomBytes } = require("node:crypto");
+const { chromium, webkit } = require("playwright");
+const { fixture } = require("./row-actions.browser.cjs");
+const id = "00000000-0000-4000-8000-000000000009";
+const cwd = "/sample/project";
+const guide = `${cwd}/notes/guide.md`;
+const data = `${cwd}/samples/counts & totals.csv`;
+const outside = "/sample/reports/unchanged.md";
+const folder = `${cwd}/notes`;
+const texts = new Map([
+  [
+    guide,
+    "# Report guide\n\nCompare [sample counts](../samples/counts%20%26%20totals.csv#L2-L3) with the [public guide](https://example.org/guide).",
+  ],
+  [data, "region,count\nnorth,12\nsouth,8\n"],
+  [outside, "# Published report\n\nThe recorded sample has **20 rows**."],
+]);
+const turn = {
+  id: "report",
+  status: "completed",
+  items: [
+    {
+      id: "edit",
+      type: "fileChange",
+      status: "completed",
+      changes: [
+        {
+          path: "notes/guide.md",
+          kind: { type: "update" },
+          diff: "@@ -1 +1 @@\n-Old title\n+Report guide\n",
+        },
+      ],
+    },
+    {
+      id: "links",
+      type: "agentMessage",
+      phase: "final_answer",
+      text: "Read the [report guide](notes/guide.md), browse the [notes directory](notes/), or open the [published report](file:///sample/reports/unchanged.md). The [public guide](https://example.org/guide) has background information.",
+    },
+  ],
+};
+async function serve(context, origin, tickets) {
+  await fixture(
+    [id],
+    ({ peer, id: rid, method }) => {
+      if (method !== "thread/resume") return false;
+      peer.send(
+        JSON.stringify({
+          id: rid,
+          result: {
+            thread: {
+              id,
+              cwd,
+              name: "Weekly report",
+              status: { type: "idle" },
+              canAcceptDirectInput: true,
+            },
+            initialTurnsPage: { data: [turn], nextCursor: null },
+          },
+        }),
+      );
+      return true;
+    },
+    origin,
+  )(context);
+  await context.route("**/local-file/**", async (route) => {
+    const req = route.request(),
+      url = new URL(req.url());
+    if (req.method() === "GET") return route.continue();
+    assert.equal(req.method(), "POST");
+    assert.equal(req.headers().authorization, "Bearer test");
+    const raw = req.postDataJSON().path;
+    assert(raw.startsWith("/sample/"));
+    const target = path.posix.resolve(raw);
+    const name = path.posix.basename(target),
+      text = texts.get(target);
+    if (url.pathname === "/local-file/download") {
+      const directory = target === folder,
+        filename = directory ? "notes.tar" : name;
+      const href = `/local-file/download/${randomBytes(32).toString("base64url")}`;
+      tickets.set(href, {
+        filename,
+        body: directory ? "fixture archive bytes" : text,
+      });
+      return route.fulfill({ json: { url: href, filename } });
+    }
+    assert.equal(url.pathname, "/local-file/preview");
+    if (target === folder)
+      return route.fulfill({
+        json: {
+          path: target,
+          name,
+          kind: "directory",
+          size: null,
+          truncated: false,
+          entries: [{ name: "guide.md", kind: "file" }],
+        },
+      });
+    if (text === undefined)
+      return route.fulfill({
+        status: 404,
+        json: { error: "Sample file is unavailable." },
+      });
+    return route.fulfill({
+      json: {
+        path: target,
+        name,
+        kind: "text",
+        size: Buffer.byteLength(text),
+        truncated: false,
+        text,
+      },
+    });
+  });
+}
+const menuItem = (p, name) => p.getByRole("menuitem", { name, exact: true });
+async function download(page, action, filename, content) {
+  const [result] = await Promise.all([page.waitForEvent("download"), action()]);
+  const platform = page.context().browser().browserType().name();
+  const suggested = result.suggestedFilename();
+  assert(
+    suggested === filename ||
+      (platform === "webkit" && suggested === filename.replaceAll(" ", "_")),
+    suggested,
+  );
+  assert.equal(await fs.readFile(await result.path(), "utf8"), content);
+  await result.delete();
+}
+async function verify(browser, width, capture = async () => {}) {
+  const tickets = new Map();
+  const server = http.createServer((req, res) => {
+    const attachment = tickets.get(req.url);
+    if (req.method !== "GET" || !attachment) {
+      res.writeHead(404).end();
+      return;
+    }
+    tickets.delete(req.url);
+    res
+      .writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="${attachment.filename}"; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`,
+      })
+      .end(attachment.body);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const mobile = width < 700,
+    ctx = await browser.newContext({
+      viewport: { width, height: mobile ? 780 : 860 },
+      isMobile: mobile,
+      hasTouch: mobile,
+      acceptDownloads: true,
+    });
+  try {
+    await serve(ctx, origin, tickets);
+    const page = await ctx.newPage(),
+      errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto(`${origin}/?thread=${id}#token=test`);
+    const transcript = page.locator('[data-item-id="links"]'),
+      dialog = page.locator("#file-preview"),
+      body = dialog.locator("#file-preview-content");
+    const open = (node) => (mobile ? node.tap() : node.click());
+    const local = transcript.getByRole("link", {
+      name: "report guide",
+      exact: true,
+    });
+    const unchanged = transcript.getByRole("link", {
+      name: "published report",
+      exact: true,
+    });
+    await local.waitFor();
+    const internal = new URL(await local.getAttribute("href"), origin);
+    assert.equal(internal.origin, origin);
+    assert.equal(internal.searchParams.get("file"), guide);
+    assert.equal(internal.searchParams.get("thread"), id);
+    assert.equal(internal.hash, "");
+    assert.equal(
+      await transcript
+        .getByRole("link", { name: "public guide" })
+        .getAttribute("href"),
+      "https://example.org/guide",
+    );
+    await page.locator("#message").fill("Keep my review notes.");
+    if (!mobile) {
+      const summary = page.locator('[data-item-id="edit"] summary');
+      const fileLink = summary.getByRole("link", {
+        name: "notes/guide.md",
+        exact: true,
+      });
+      const reviewLink = summary.getByRole("link", {
+        name: "View changes for notes/guide.md",
+        exact: true,
+      });
+      if (!(await fileLink.isVisible()))
+        await page.locator("#messages .activity-group > summary").click();
+      await fileLink.click({ button: "right" });
+      await menuItem(page, "Open preview").waitFor();
+      await menuItem(page, "Download").waitFor();
+      await page.keyboard.press("Escape");
+      await fileLink.click();
+      await body
+        .getByRole("heading", { name: "Report guide", exact: true })
+        .waitFor();
+      await dialog.locator("#file-preview-close").click();
+      await dialog.waitFor({ state: "hidden" });
+      await reviewLink.click();
+      const diff = page.locator("#diff-panel");
+      await diff
+        .getByRole("heading", { name: "notes/guide.md", exact: true })
+        .waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("turn"), turn.id);
+      await diff.getByRole("button", { name: "Close", exact: true }).click();
+      await diff.waitFor({ state: "hidden" });
+      for (const gesture of [
+        { modifiers: ["ControlOrMeta"] },
+        { button: "middle" },
+      ]) {
+        const [tab] = await Promise.all([
+          ctx.waitForEvent("page"),
+          unchanged.click(gesture),
+        ]);
+        await tab
+          .locator("#file-preview-content")
+          .getByRole("heading", { name: "Published report" })
+          .waitFor();
+        assert.equal(new URL(tab.url()).searchParams.get("file"), outside);
+        await tab.close();
+        assert(!(await dialog.isVisible()));
+      }
+      await local.click({ button: "right" });
+      await menuItem(page, "Open preview").waitFor();
+      await menuItem(page, "Download").waitFor();
+      await menuItem(page, "Copy path").waitFor();
+      await download(
+        page,
+        () => menuItem(page, "Download").click(),
+        "guide.md",
+        texts.get(guide),
+      );
+      await local.evaluate((el) => {
+        const range = new Range();
+        range.selectNodeContents(el);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      await local.click({ button: "right" });
+      const selection = page.locator("#selection-menu");
+      for (const name of [
+        "Copy raw text",
+        "Copy Markdown",
+        "Open preview",
+        "Download",
+      ])
+        await selection.getByRole("menuitem", { name, exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => getSelection().removeAllRanges());
+      await local.focus();
+      await page.keyboard.press("Shift+F10");
+      await menuItem(page, "Open preview").focus();
+      await page.keyboard.press("Enter");
+    } else await open(local);
+    const heading = body.getByRole("heading", {
+      name: "Report guide",
+      exact: true,
+    });
+    await heading.waitFor();
+    await capture(page, "markdown");
+    const bounds = await dialog.boundingBox();
+    assert(
+      Math.abs(bounds.x) < 1 &&
+        Math.abs(bounds.y) < 1 &&
+        Math.abs(bounds.width - width) <= 1 &&
+        Math.abs(bounds.height - page.viewportSize().height) <= 1,
+    );
+    assert.equal(await page.locator("#diff-panel").isVisible(), false);
+    const crosslink = body.getByRole("link", {
+      name: "sample counts",
+      exact: true,
+    });
+    const address = new URL(await crosslink.getAttribute("href"), origin);
+    assert.equal(path.posix.resolve(address.searchParams.get("file")), data);
+    assert.equal(address.searchParams.get("line"), "2");
+    assert.equal(address.searchParams.get("endLine"), "3");
+    assert.equal(
+      await body
+        .getByRole("link", { name: "public guide" })
+        .getAttribute("href"),
+      "https://example.org/guide",
+    );
+    await open(dialog.locator("#file-preview-source"));
+    await body
+      .getByText(/\[sample counts\]/)
+      .first()
+      .waitFor();
+    await open(dialog.locator("#file-preview-rendered"));
+    await heading.waitFor();
+    await open(crosslink);
+    await body
+      .getByText(/north,12/)
+      .first()
+      .waitFor();
+    const target = body.locator("[data-line-target]").first();
+    assert(await target.isVisible());
+    assert.equal(await target.textContent(), "north,12\nsouth,8");
+    await capture(page, "source");
+    await download(
+      page,
+      () => open(dialog.locator("#file-preview-download")),
+      "counts & totals.csv",
+      texts.get(data),
+    );
+    await page.goBack();
+    await heading.waitFor();
+    await page.goBack();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(
+      await page.locator("#message").inputValue(),
+      "Keep my review notes.",
+    );
+    await open(unchanged);
+    await body.getByRole("heading", { name: "Published report" }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("file"), outside);
+    await open(dialog.locator("#file-preview-close"));
+    await dialog.waitFor({ state: "hidden" });
+    await open(transcript.getByRole("link", { name: "notes directory" }));
+    const entry = body.getByRole("link", { name: /^guide\.md\b/ });
+    await entry.waitFor();
+    await capture(page, "directory");
+    assert.equal(
+      new URL(await entry.getAttribute("href"), origin).searchParams.get(
+        "file",
+      ),
+      guide,
+    );
+    await download(
+      page,
+      () => open(dialog.locator("#file-preview-download")),
+      "notes.tar",
+      "fixture archive bytes",
+    );
+    await open(entry);
+    await heading.waitFor();
+    if (!mobile) {
+      const [child] = await Promise.all([
+        ctx.waitForEvent("page"),
+        dialog.getByRole("button", { name: "Pop out", exact: true }).click(),
+      ]);
+      await child
+        .locator("#file-preview-content")
+        .getByRole("heading", { name: "Report guide" })
+        .waitFor();
+      assert.equal(new URL(child.url()).searchParams.get("view"), "file");
+      await child.close();
+      await heading.waitFor();
+    }
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth,
+      ),
+      0,
+    );
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+if (require.main === module)
+  (async () => {
+    const b = await (
+      process.argv.includes("--webkit") ? webkit : chromium
+    ).launch();
+    try {
+      for (const width of [1280, 320, 390]) await verify(b, width);
+    } finally {
+      await b.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+module.exports = { verify };
