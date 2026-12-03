@@ -4548,6 +4548,30 @@ dialog h2 {
   font-weight: 650;
   cursor: pointer;
 }
+#resource-volume-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+#resource-volume-choices label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font: 13px var(--mono);
+  cursor: pointer;
+}
+#resource-volume-choices input {
+  flex: none;
+  accent-color: var(--accent);
+}
+@media (pointer: coarse) {
+  #resource-volume-choices label {
+    min-height: 44px;
+  }
+}
 .header-options {
   width: 100%;
   border-collapse: collapse;
