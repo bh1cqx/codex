@@ -6,7 +6,8 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 const defaults = {
   colorScheme: "system",
   palette: "github",
-  activityGroups: "auto",
+  desktopActivityGroups: "expanded",
+  mobileActivityGroups: "collapsed",
 };
 const capitalize = (value) => value[0].toUpperCase() + value.slice(1);
 
@@ -37,6 +38,12 @@ async function save(page, changes) {
           exact: true,
         })
         .selectOption(value);
+    else if (key === "desktopActivityGroups" || key === "mobileActivityGroups")
+      await deviceChoice(
+        dialog,
+        key === "desktopActivityGroups" ? "Desktop" : "Mobile",
+        value,
+      ).check();
     else
       await dialog
         .getByRole("radio", { name: capitalize(value), exact: true })
@@ -44,6 +51,22 @@ async function save(page, changes) {
   }
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
+}
+function deviceChoice(dialog, device, value) {
+  return dialog
+    .getByRole("group", { name: "Activity groups", exact: true })
+    .getByRole("group", { name: device, exact: true })
+    .getByRole("radio", { name: capitalize(value), exact: true });
+}
+async function checkDeviceChoices(dialog, desktop, mobile) {
+  assert(await deviceChoice(dialog, "Desktop", desktop).isChecked());
+  assert(await deviceChoice(dialog, "Mobile", mobile).isChecked());
+  assert.equal(
+    await dialog
+      .getByRole("radio", { name: "Device default", exact: true })
+      .count(),
+    0,
+  );
 }
 async function appearance(page) {
   return page.evaluate(() => {
@@ -106,6 +129,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     await phone.locator(`.session-row[data-thread-id="${threadId}"]`).tap();
     await phone.locator("#conversation:not([hidden])").waitFor();
     const initial = await showSettings(phone);
+    await checkDeviceChoices(initial, "expanded", "collapsed");
     const copyFormat = initial.getByRole("combobox", {
       name: "Default copy format",
       exact: true,
@@ -125,7 +149,8 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
       () => document.getElementById("copy-format").value === "markdown",
     );
     await initial.getByRole("button", { name: "Cancel", exact: true }).click();
-    await save(home, { colorScheme: "dark", activityGroups: "collapsed" });
+    await save(home, { colorScheme: "dark", mobileActivityGroups: "expanded" });
+    await save(phone, { desktopActivityGroups: "collapsed" });
     await applied(home, { colorScheme: "dark", palette: "github" });
     await applied(phone, { colorScheme: "dark", palette: "github" });
     assert.deepEqual(await appearance(home), await appearance(phone));
@@ -139,7 +164,8 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     const choice = {
       colorScheme: "light",
       palette: "classic",
-      activityGroups: "collapsed",
+      desktopActivityGroups: "collapsed",
+      mobileActivityGroups: "expanded",
       copyFormat: "markdown",
     };
     await applied(home, choice);
@@ -150,7 +176,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     assert.deepEqual(classic, await appearance(home));
     const dialog = await showSettings(phone);
     const controls = dialog.getByRole("radio");
-    assert.equal(await controls.count(), 6);
+    assert.equal(await controls.count(), 7);
     const selector = dialog.getByRole("combobox", {
       name: "Theme",
       exact: true,
@@ -172,11 +198,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
         ["classic", "Classic"],
       ],
     );
-    assert(
-      await dialog
-        .getByRole("radio", { name: "Collapsed", exact: true })
-        .isChecked(),
-    );
+    await checkDeviceChoices(dialog, "collapsed", "expanded");
     assert(
       await dialog
         .getByRole("radio", { name: "Light", exact: true })
@@ -259,11 +281,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
           .inputValue(),
         choice.palette,
       );
-      assert(
-        await saved
-          .getByRole("radio", { name: "Collapsed", exact: true })
-          .isChecked(),
-      );
+      await checkDeviceChoices(saved, "collapsed", "expanded");
       assert.equal(
         await saved
           .getByRole("combobox", { name: "Default copy format", exact: true })
@@ -433,7 +451,8 @@ if (require.main === module) {
       });
       assert.deepEqual(state.updates, [
         { copyFormat: "markdown" },
-        { colorScheme: "dark", activityGroups: "collapsed" },
+        { colorScheme: "dark", mobileActivityGroups: "expanded" },
+        { desktopActivityGroups: "collapsed" },
         { palette: "classic" },
         { colorScheme: "light" },
         { palette: "bright" },
@@ -452,4 +471,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = { verifyShared, mockPreferences, save };
+module.exports = { verifyShared, mockPreferences, save, deviceChoice };
