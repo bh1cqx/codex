@@ -4481,11 +4481,16 @@ function composerState() {
   updatePicker();
   const sideCommand =
     !sideSelected() && /^\/(?:side|btw)(?:\s|$)/i.test(messageBox.value);
-  $("send").querySelector("span").textContent = sideCommand
-    ? "Side chat"
+  const [action, glyph] = sideCommand
+    ? ["Side chat", "side-chat-icon"]
     : state.activeTurnId
-      ? "Steer"
-      : "Send";
+      ? ["Steer", "steer-icon"]
+      : ["Send", "arrow-up"];
+  if ($("send-label").textContent !== action) {
+    $("send-label").textContent = action;
+    $("send").title = action;
+    $("send").querySelector("use").setAttribute("href", `#${glyph}`);
+  }
   $("stop").hidden = !state.activeTurnId || readOnly;
   $("stop").disabled =
     !writable || !state.activeTurnId || pendingButtons.has($("stop"));
