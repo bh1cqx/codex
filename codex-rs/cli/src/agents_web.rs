@@ -13,6 +13,7 @@ use axum::response::Html;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
+use axum::routing::post;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
@@ -65,6 +66,9 @@ const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 #[path = "agents_web/context.rs"]
 mod context;
 
+#[path = "agents_web/local_files.rs"]
+mod local_files;
+
 #[path = "agents_web/preferences.rs"]
 mod preferences;
 
@@ -87,6 +91,7 @@ struct WebState {
     auth: WebsocketAuthPolicy,
     content_policy: HeaderValue,
     preferences: preferences::Store,
+    downloads: local_files::Downloads,
     sides: side::CreationLocks,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tmux: tmux::TmuxState,
@@ -108,7 +113,7 @@ impl WebState {
             format!("127.0.0.1:{port}")
         };
         let content_policy = format!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         ).parse()?;
         let auth = policy_from_settings(&WebsocketAuthSettings {
             config: Some(WebsocketAuthConfig::CapabilityToken {
@@ -128,6 +133,7 @@ impl WebState {
             auth,
             content_policy,
             preferences: preferences::Store::new(codex_home),
+            downloads: local_files::Downloads::default(),
             sides: side::CreationLocks::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             tmux: tmux::TmuxState::default(),
@@ -186,6 +192,9 @@ async fn connect_daemon(path: &Path) -> anyhow::Result<WebSocketStream<UnixStrea
 fn routes(state: Arc<WebState>) -> Router {
     Router::new()
         .route("/rpc", get(upgrade))
+        .route("/local-file/preview", post(local_files::preview))
+        .route("/local-file/download", post(local_files::prepare))
+        .route("/local-file/download/{ticket}", get(local_files::download))
         .fallback(get(static_asset))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -204,6 +213,7 @@ async fn static_asset(uri: http::Uri) -> Response {
             let root = match view.as_ref().map(|(_, value)| value.as_ref()) {
                 Some("session") => Some("<html data-session-window "),
                 Some("diff") => Some("<html data-session-window data-diff-window "),
+                Some("file") => Some("<html data-session-window data-file-window "),
                 _ => None,
             };
             if let Some(root) = root {

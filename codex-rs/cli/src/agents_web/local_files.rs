@@ -1,0 +1,528 @@
+//! Previews and one-use downloads for files explicitly opened in the local browser UI.
+
+use super::WebState;
+use super::exact_header;
+use axum::Json;
+use axum::body::Body;
+use axum::body::Bytes;
+use axum::extract::Path as RoutePath;
+use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use codex_websocket_auth::authorize_upgrade;
+use http::HeaderMap;
+use http::HeaderValue;
+use http::Method;
+use http::StatusCode;
+use http::header;
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::fs::Metadata;
+use std::io;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+use std::time::Instant;
+use tokio::sync::Semaphore;
+use tokio::sync::mpsc;
+
+#[cfg(unix)]
+#[path = "local_files_unix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "local_files_windows.rs"]
+mod platform;
+
+const IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+const PREVIEW_BYTES: usize = 128 * 1024;
+const DIRECTORY_ENTRIES: usize = 200;
+const ARCHIVE_DEPTH: usize = 128;
+const CHUNK_BYTES: usize = 64 * 1024;
+const TICKET_LIFETIME: Duration = Duration::from_secs(60);
+
+pub(super) struct Downloads {
+    pending: Mutex<HashMap<String, (Instant, Target)>>,
+    workers: Arc<Semaphore>,
+}
+
+impl Default for Downloads {
+    fn default() -> Self {
+        Self {
+            pending: Mutex::new(HashMap::new()),
+            workers: Arc::new(Semaphore::new(8)),
+        }
+    }
+}
+
+fn expand_home(path: PathBuf, home: impl FnOnce() -> Option<PathBuf>) -> Result<PathBuf, Failure> {
+    if let Ok(rest) = path.strip_prefix("~") {
+        Ok(home()
+            .ok_or(Failure(
+                StatusCode::BAD_REQUEST,
+                "The local home directory is unavailable.",
+            ))?
+            .join(rest))
+    } else {
+        Ok(path)
+    }
+}
+
+struct Target {
+    path: PathBuf,
+    name: String,
+    file: File,
+    metadata: Metadata,
+}
+
+impl Target {
+    fn open(path: PathBuf) -> Result<Self, Failure> {
+        let path = expand_home(path, std::env::home_dir)?;
+        if !path.is_absolute()
+            || path.as_os_str().len() > 8192
+            || path.to_string_lossy().contains('\0')
+        {
+            return Err(Failure(
+                StatusCode::BAD_REQUEST,
+                "Choose an absolute path on this host.",
+            ));
+        }
+        let file = platform::open(&path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(unsupported().into());
+        }
+        let name = path
+            .file_name()
+            .and_then(|x| x.to_str())
+            .filter(|x| !x.is_empty())
+            .unwrap_or("root")
+            .to_owned();
+        Ok(Self {
+            path,
+            name,
+            file,
+            metadata,
+        })
+    }
+
+    fn filename(&self) -> String {
+        let mut name = self.name.clone();
+        if self.metadata.is_dir() {
+            name.push_str(".tar");
+        }
+        name
+    }
+
+    fn preview(self) -> Result<Response, Failure> {
+        let Self {
+            path,
+            name,
+            mut file,
+            metadata,
+        } = self;
+        if metadata.is_dir() {
+            let (entries, truncated) = platform::listing(&file, &path)?;
+            return Ok(Json(json!({"path":path,"name":name,"kind":"directory","size":null,"truncated":truncated,"entries":entries})).into_response());
+        }
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut file)
+            .take((PREVIEW_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        let size = metadata.len();
+        if size <= IMAGE_BYTES
+            && let Ok(format) = image::guess_format(&bytes)
+            && matches!(
+                format,
+                image::ImageFormat::Png
+                    | image::ImageFormat::Jpeg
+                    | image::ImageFormat::Gif
+                    | image::ImageFormat::WebP
+            )
+        {
+            Read::by_ref(&mut file)
+                .take(IMAGE_BYTES + 1 - bytes.len() as u64)
+                .read_to_end(&mut bytes)?;
+            // Bound decoded dimensions as well as encoded data for very large compressed rasters.
+            if bytes.len() as u64 == size
+                && image::ImageReader::with_format(io::Cursor::new(&bytes), format)
+                    .into_dimensions()
+                    .is_ok_and(|(w, h)| {
+                        w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 32 * 1024 * 1024
+                    })
+            {
+                let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                return Ok(Json(json!({"path":path,"name":name,"kind":"image","size":size,"truncated":false,"dataUrl":format!("data:{};base64,{data}",format.to_mime_type())})).into_response());
+            }
+        }
+        let truncated = bytes.len() > PREVIEW_BYTES;
+        bytes.truncate(PREVIEW_BYTES);
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(s) => Some(s),
+            Err(e) if truncated && e.error_len().is_none() => {
+                std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()
+            }
+            Err(_) => None,
+        }
+        .filter(|text| {
+            !text.chars().any(|c| {
+                c == '\0' || (c.is_ascii_control() && !matches!(c, '\n' | '\t' | '\r' | '\x0c'))
+            })
+        });
+        Ok(if let Some(text) = text {
+            Json(json!({"path":path,"name":name,"kind":"text","size":size,"truncated":truncated,"text":text.strip_prefix('\u{feff}').unwrap_or(text)})).into_response()
+        } else {
+            Json(json!({"path":path,"name":name,"kind":"binary","size":size,"truncated":false}))
+                .into_response()
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct Entry {
+    name: String,
+    kind: &'static str,
+}
+
+fn sort_entries(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| (a.kind != "directory", &a.name).cmp(&(b.kind != "directory", &b.name)));
+}
+
+fn unsupported() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Choose a regular file or directory on this host.",
+    )
+}
+
+#[derive(Debug)]
+pub(super) struct Failure(StatusCode, &'static str);
+
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+                Self(StatusCode::NOT_FOUND, "This path could not be found.")
+            }
+            io::ErrorKind::PermissionDenied => {
+                Self(StatusCode::FORBIDDEN, "This path is not readable.")
+            }
+            io::ErrorKind::Unsupported
+            | io::ErrorKind::InvalidInput
+            | io::ErrorKind::InvalidData => Self(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Choose a regular file or directory on this host.",
+            ),
+            _ => Self(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The host could not read this path.",
+            ),
+        }
+    }
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let mut response = (self.0, Json(json!({"error":self.1}))).into_response();
+        if self.0 == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        response
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Selected {
+    path: PathBuf,
+}
+
+fn forbid() -> Failure {
+    Failure(
+        StatusCode::FORBIDDEN,
+        "Open this download from the same browser site.",
+    )
+}
+fn busy() -> Failure {
+    Failure(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many file operations are in progress. Try again shortly.",
+    )
+}
+fn internal() -> Failure {
+    Failure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "The host could not complete this file operation.",
+    )
+}
+
+fn same_origin_site(headers: &HeaderMap) -> bool {
+    !headers.contains_key("sec-fetch-site")
+        || exact_header(
+            headers,
+            http::HeaderName::from_static("sec-fetch-site"),
+            "same-origin",
+        )
+}
+
+async fn selected(
+    state: &WebState,
+    headers: &HeaderMap,
+    body: Result<Json<Selected>, JsonRejection>,
+) -> Result<(tokio::sync::OwnedSemaphorePermit, Target), Failure> {
+    if !exact_header(headers, header::ORIGIN, &state.origin) || !same_origin_site(headers) {
+        return Err(forbid());
+    }
+    if headers.get_all(header::AUTHORIZATION).iter().count() != 1
+        || authorize_upgrade(headers, &state.auth).is_err()
+    {
+        return Err(Failure(
+            StatusCode::UNAUTHORIZED,
+            "The browser session token is required.",
+        ));
+    }
+    let Json(Selected { path }) = body.map_err(|_| {
+        Failure(
+            StatusCode::BAD_REQUEST,
+            "Send a JSON object with a local path.",
+        )
+    })?;
+    let permit = Arc::clone(&state.downloads.workers)
+        .try_acquire_owned()
+        .map_err(|_| busy())?;
+    let target = tokio::task::spawn_blocking(move || Target::open(path))
+        .await
+        .map_err(|_| internal())??;
+    Ok((permit, target))
+}
+
+pub(super) async fn preview(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    body: Result<Json<Selected>, JsonRejection>,
+) -> Result<Response, Failure> {
+    let (permit, target) = selected(&state, &headers, body).await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        target.preview()
+    })
+    .await
+    .map_err(|_| internal())?
+}
+
+pub(super) async fn prepare(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    body: Result<Json<Selected>, JsonRejection>,
+) -> Result<Response, Failure> {
+    let (_permit, target) = selected(&state, &headers, body).await?;
+    let filename = target.filename();
+    let ticket = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
+    let now = Instant::now();
+    let mut pending = state.downloads.pending.lock().map_err(|_| internal())?;
+    pending.retain(|_, (until, _)| *until > now);
+    if pending.len() >= 64 {
+        return Err(busy());
+    }
+    pending.insert(ticket.clone(), (now + TICKET_LIFETIME, target));
+    Ok(
+        Json(json!({"url":format!("/local-file/download/{ticket}"),"filename":filename}))
+            .into_response(),
+    )
+}
+
+pub(super) async fn download(
+    State(state): State<Arc<WebState>>,
+    method: Method,
+    headers: HeaderMap,
+    RoutePath(ticket): RoutePath<String>,
+) -> Result<Response, Failure> {
+    if method != Method::GET {
+        return Err(Failure(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Use a GET request to download this file.",
+        ));
+    }
+    let origin = headers.contains_key(header::ORIGIN);
+    if !same_origin_site(&headers)
+        || (origin && !exact_header(&headers, header::ORIGIN, &state.origin))
+        || (!origin && !headers.contains_key("sec-fetch-site"))
+    {
+        return Err(forbid());
+    }
+    let permit = Arc::clone(&state.downloads.workers)
+        .try_acquire_owned()
+        .map_err(|_| busy())?;
+    let (_, target) = state
+        .downloads
+        .pending
+        .lock()
+        .map_err(|_| internal())?
+        .remove(&ticket)
+        .filter(|(until, _)| *until > Instant::now())
+        .ok_or(Failure(
+            StatusCode::NOT_FOUND,
+            "This download expired or was already used. Start a new download.",
+        ))?;
+    let mut response = Response::new(Body::empty());
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        disposition(&target.filename())?,
+    );
+    let size = target.metadata.len();
+    let dir = target.metadata.is_dir();
+    if !dir {
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    }
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(if dir {
+            "application/x-tar"
+        } else {
+            "application/octet-stream"
+        }),
+    );
+    let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(2);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut sink = StreamWriter(&tx);
+        let result = if dir {
+            platform::archive(&mut sink, target)
+        } else {
+            io::copy(&mut target.file.take(size), &mut sink).and_then(|copied| {
+                if copied == size {
+                    Ok(())
+                } else {
+                    Err(io::Error::from(io::ErrorKind::UnexpectedEof))
+                }
+            })
+        };
+        if let Err(error) = result {
+            let _ = tx.blocking_send(Err(error));
+        }
+    });
+    *response.body_mut() = Body::from_stream(futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|v| (v, rx))
+    }));
+    Ok(response)
+}
+
+struct StreamWriter<'a>(&'a mpsc::Sender<io::Result<Bytes>>);
+impl Write for StreamWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let count = data.len().min(CHUNK_BYTES);
+        self.0
+            .blocking_send(Ok(Bytes::copy_from_slice(&data[..count])))
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        Ok(count)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn disposition(filename: &str) -> Result<HeaderValue, Failure> {
+    let safe: String = filename
+        .chars()
+        .map(|x| {
+            if x.is_control() || matches!(x, '/' | '\\') {
+                '_'
+            } else {
+                x
+            }
+        })
+        .collect();
+    let ascii: String = safe
+        .chars()
+        .map(|x| {
+            if x.is_ascii_alphanumeric() || matches!(x, '.' | '_' | '-' | ' ') {
+                x
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut encoded = String::new();
+    for &b in safe.as_bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            encoded.push(char::from(b));
+        } else {
+            write!(&mut encoded, "%{b:02X}").map_err(|_| internal())?;
+        }
+    }
+    HeaderValue::from_str(&format!(
+        "attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"
+    ))
+    .map_err(|_| internal())
+}
+
+fn member_name(name: &std::ffi::OsStr) -> io::Result<()> {
+    use std::path::Component;
+    let path = Path::new(name);
+    let mut parts = path.components();
+    if !matches!(parts.next(), Some(Component::Normal(_)))
+        || parts.next().is_some()
+        || name.as_encoded_bytes().contains(&b'\\')
+        || name.as_encoded_bytes().get(1) == Some(&b':')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unsupported archive member name.",
+        ));
+    }
+    Ok(())
+}
+
+fn append<W: Write>(
+    archive: &mut tar::Builder<W>,
+    path: &Path,
+    file: &File,
+    meta: &Metadata,
+) -> io::Result<()> {
+    let mut header = tar::Header::new_gnu();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        header.set_mode(meta.permissions().mode() & 0o777);
+    }
+    #[cfg(not(unix))]
+    header.set_mode(if meta.is_dir() { 0o755 } else { 0o644 });
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    header.set_mtime(modified);
+    if meta.is_dir() {
+        header.set_size(0);
+        header.set_entry_type(tar::EntryType::Directory);
+        archive.append_data(&mut header, path, io::empty())
+    } else {
+        header.set_size(meta.len());
+        header.set_entry_type(tar::EntryType::Regular);
+        let mut contents = file.take(meta.len());
+        archive.append_data(&mut header, path, &mut contents)?;
+        if contents.limit() != 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "local_files_tests.rs"]
+mod tests;
