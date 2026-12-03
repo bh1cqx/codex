@@ -80,6 +80,29 @@ export function isAsyncQuestionOnly(item) {
   return Boolean(nativeQuestions(item) && !asyncQuestionNarrative(item).trim());
 }
 
+const encoder = new TextEncoder();
+
+// Match the TUI's AnsweredQuestion UTF-8 budget without splitting a character.
+export function asyncAnswerText(row, answer) {
+  if (!row.questionItemId || typeof answer !== "string" || !answer.trim())
+    throw new Error("Enter or choose an answer first.");
+  const bytes = new Uint8Array(512);
+  const { written } = encoder.encodeInto(row.prompt, bytes);
+  const question = new TextDecoder("utf-8", { ignoreBOM: true })
+    .decode(bytes.subarray(0, written))
+    .replace(/[\n\r]/g, " ");
+  const reply = JSON.stringify([
+    { answer, question, questionItemId: row.questionItemId },
+  ]);
+  const text = `${opening}\n${reply}\n${closing}`;
+  if (
+    text.length > 1_048_576 &&
+    (text.length > 2 * 1_048_576 || Array.from(text).length > 1_048_576)
+  )
+    throw new Error("The answer is too long. Shorten it and try again.");
+  return text;
+}
+
 function register(map, key, value) {
   // Reused item IDs across turns do not give a unique owner for the answer.
   map.set(key, map.has(key) ? null : value);
@@ -104,12 +127,13 @@ export function questionProjection(turns) {
         }));
         sources.set(item, rows);
         register(legacy, item.id, rows);
-        for (const [i, row] of rows.entries())
-          register(
-            byId,
-            JSON.stringify(["request_user_input_async", item.id, i]),
-            row,
-          );
+        if (typeof item.id === "string" && item.id)
+          for (const [i, row] of rows.entries())
+            register(
+              byId,
+              JSON.stringify(["request_user_input_async", item.id, i]),
+              row,
+            );
       }
       const parsed = parseQuestionReply(item);
       if (parsed) replies.set(item, { batch: parsed, order: sequence });
@@ -134,6 +158,15 @@ export function questionProjection(turns) {
       } else unpaired.push({ prompt: reply.question, answers: [reply.answer] });
     }
     fallbacks.set(item, unpaired);
+  }
+  for (const [id, row] of byId) {
+    if (
+      row &&
+      !row.answers.length &&
+      id.length <= 512 &&
+      encoder.encode(id).length <= 512
+    )
+      row.questionItemId = id;
   }
   return { sources, fallbacks };
 }

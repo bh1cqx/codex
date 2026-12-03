@@ -253,6 +253,166 @@ test("quota expiry never promises replenishment, even with unsupported reads", a
   assert.equal(peer.messages.filter((q) => q.method === quotaMethod).length, 2);
 });
 
+test("async answers target the original turn and are confirmed only by acceptance or native history", async (t) => {
+  const source = {
+    id: "choices",
+    type: "agentMessage",
+    delivery: "async",
+    text: "",
+    questions: [
+      { title: "Which?", options: ["$literal", "Other"] },
+      { title: "Notes?" },
+    ],
+  };
+  const key = (i) => JSON.stringify(["request_user_input_async", source.id, i]);
+  const sends = [];
+  let state = "inProgress";
+  let echo = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, {
+          canAcceptDirectInput: q.params.threadId !== "reader",
+        }),
+        initialTurnsPage: page([
+          { id: "original", status: state, items: [source, ...echo] },
+        ]),
+      });
+      return true;
+    }
+    if (["turn/start", "turn/steer"].includes(q.method)) {
+      sends.push(q);
+      return true;
+    }
+  });
+  await client.openThread("main");
+  const answer = (id, i, value) =>
+    client.answerAsyncQuestion(id, "original", key(i), value);
+  await assert.rejects(answer("wrong", 0, "Other"), /session/);
+  await assert.rejects(answer("main", 0, "\n"), /answer/);
+  const oldSet = client.state.submittedQuestions;
+  const sent = answer("main", 0, "$literal");
+  await assert.rejects(answer("main", 0, "Other"), /already/);
+  assert.equal(client.state.submittedQuestions.size, 0);
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].method, "turn/steer");
+  assert.equal(sends[0].params.expectedTurnId, "original");
+  assert.equal(sends[0].params.threadId, "main");
+  assert.deepEqual(
+    sends[0].params.input.map((i) => i.type),
+    ["text"],
+  );
+  const content = sends[0].params.input;
+  assert.deepEqual(JSON.parse(content[0].text.split("\n")[1]), [
+    { answer: "$literal", question: "Which?", questionItemId: key(0) },
+  ]);
+  assert.equal(
+    peer.messages.some((q) => q.method === "skills/list"),
+    false,
+  );
+  peer.respond(sends[0], {});
+  await sent;
+  assert.equal(oldSet.size, 0);
+  assert(client.state.submittedQuestions.has(key(0)));
+  await assert.rejects(answer("main", 0, "again"), /already/);
+  peer.notify("turn/started", {
+    threadId: "main",
+    turn: { id: "other", status: "inProgress", items: [] },
+  });
+  await assert.rejects(answer("main", 1, "later"), /after the current turn/);
+  peer.notify("turn/completed", {
+    threadId: "main",
+    turn: { id: "other", status: "completed", items: [] },
+  });
+  const rejected = answer("main", 1, "draft");
+  assert.equal(sends[1].method, "turn/start");
+  peer.receive({
+    id: sends[1].id,
+    error: { code: -32602, message: "Not accepted" },
+  });
+  await assert.rejects(rejected, /Not accepted/);
+  const otherText = sends[1].params.input[0].text.replace(
+    '"draft"',
+    '"From another client"',
+  );
+  echo = [
+    {
+      type: "userMessage",
+      id: "external",
+      content: [{ type: "text", text: otherText }],
+    },
+  ];
+  peer.notify("item/completed", {
+    threadId: "main",
+    turnId: "original",
+    item: echo[0],
+  });
+  await assert.rejects(answer("main", 1, "again"), /already/);
+  state = "completed";
+  await client.openThread("reader");
+  await assert.rejects(answer("reader", 1, "x"), /read-only/);
+  await client.openThread("main");
+  await assert.rejects(answer("main", 1, "again"), /already/);
+  assert.equal(sends.length, 2);
+});
+
+test("unconfirmed question delivery is never resent and a fresh writable snapshot permits a manual retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const prompt = {
+    type: "agentMessage",
+    id: "q",
+    text: "",
+    questions: [{ title: "Proceed?" }],
+  };
+  const key = JSON.stringify(["request_user_input_async", "q", 0]);
+  const sends = [];
+  let suspend;
+  const { client, peer, peers } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      const reply = () =>
+        p.respond(q, {
+          thread: row(q.params.threadId, 1, { canAcceptDirectInput: true }),
+          initialTurnsPage: page([
+            { id: "t", status: "completed", items: [prompt] },
+          ]),
+        });
+      if (q.params.threadId === "hold") suspend = reply;
+      else reply();
+      return true;
+    }
+    if (q.method === "turn/start") {
+      sends.push(q);
+      return true;
+    }
+  });
+  await client.openThread("main");
+  const answer = () => client.answerAsyncQuestion("main", "t", key, "Yes");
+  const first = answer();
+  peer.close();
+  await assert.rejects(first, /closed/);
+  assert.equal(client.state.submittedQuestions.size, 0);
+  assert(client.state.unconfirmedQuestions.has(key));
+  t.mock.timers.tick(2000);
+  await until(
+    () =>
+      peers.length === 2 &&
+      client.state.thread?.id === "main" &&
+      !client.state.loadingThread,
+  );
+  assert.equal(client.state.unconfirmedQuestions.size, 0);
+  assert.equal(sends.length, 1);
+  const again = answer();
+  peers[1].respond(sends[1], {});
+  await again;
+  const selecting = client.openThread("hold");
+  await until(() => suspend);
+  await assert.rejects(answer(), /connect/);
+  suspend();
+  await selecting;
+  assert.equal(client.state.submittedQuestions.size, 0);
+  assert.equal(sends.length, 2);
+});
+
 test("a direct session link starts attaching before background catalog requests", async (t) => {
   const peer = new Peer((p, q) => {
     if (q.method !== "thread/resume") return;
