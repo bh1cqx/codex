@@ -2058,6 +2058,189 @@ function renderPlan(plan, turnId) {
   return box;
 }
 
+function approvalPermissions(profile) {
+  const list = el("dl", "approval-context");
+  const add = (label, value) => {
+    const row = el("div");
+    row.append(el("dt", "", label), el("dd", "plain", value));
+    list.append(row);
+  };
+  if (profile?.network?.enabled != null)
+    add("Network access", profile.network.enabled ? "Enabled" : "Disabled");
+  const fs = profile?.fileSystem;
+  const paths = new Map();
+  function path(access, value) {
+    if (typeof value !== "string" || !value) return;
+    if (!paths.has(access)) paths.set(access, new Set());
+    paths.get(access).add(value);
+  }
+  if (fs?.entries == null) {
+    for (const mode of ["read", "write"])
+      for (const value of fs?.[mode] ?? []) path(mode, value);
+  }
+  for (const entry of fs?.entries ?? []) {
+    const location = entry?.path;
+    if (location?.type === "path") path(entry.access, location.path);
+    if (location?.type === "glob_pattern")
+      path(entry.access, `Pattern: ${location.pattern}`);
+    if (location?.type === "special" && location.value) {
+      const { kind, subpath } = location.value;
+      const base =
+        {
+          root: ":root",
+          minimal: ":minimal",
+          project_roots: ":workspace_roots",
+          tmpdir: ":tmpdir",
+          slash_tmp: "/tmp",
+        }[kind] ??
+        location.value.path ??
+        kind;
+      path(entry.access, subpath ? `${base}/${subpath}` : base);
+    }
+  }
+  for (const [mode, values] of paths)
+    add(
+      { read: "Read files", write: "Write files", deny: "Deny file access" }[
+        mode
+      ] ?? mode,
+      [...values].join("\n"),
+    );
+  if (fs?.globScanMaxDepth != null)
+    add("Maximum glob depth", fs.globScanMaxDepth);
+  return list;
+}
+
+function renderApproval(request) {
+  const { method, params: p } = request;
+  const permissions = method === "item/permissions/requestApproval";
+  const files = method === "item/fileChange/requestApproval";
+  const human = p.kind === "humanCommand";
+  const network = p.networkApprovalContext;
+  const form = el("form", "request question-card approval-request");
+  form.onsubmit = (event) => event.preventDefault();
+  const header = el("header", "question-card-header");
+  const title = permissions
+    ? "Review requested permissions"
+    : files
+      ? "Review file changes"
+      : human
+        ? "Human approval required"
+        : p.kind === "writeStdin"
+          ? "Review terminal input"
+          : network
+            ? "Review network access"
+            : "Review command";
+  form.setAttribute("aria-label", title);
+  header.append(
+    el("span", "question-card-kind", "Permission request"),
+    el("h3", "", title),
+  );
+  form.append(header);
+  if (p.reason) form.append(el("p", "plain", p.reason));
+  const command =
+    typeof p.command === "string" && p.command.trim() ? p.command : null;
+  if (command) form.append(toolCode(command, "sh", "command"));
+  else if (human)
+    form.append(el("p", "plain", "The exact command is unavailable."));
+  else if (p.commandActions?.length)
+    form.append(toolCode(p.commandActions, "json"));
+  if (p.cwd) form.append(el("p", "file-path", `Working directory: ${p.cwd}`));
+  if (p.environmentId)
+    form.append(el("p", "plain", `Environment: ${p.environmentId}`));
+  if (network)
+    form.append(el("p", "plain", `${network.protocol} · ${network.host}`));
+  const profile = permissions ? p.permissions : p.additionalPermissions;
+  if (profile) {
+    form.append(approvalPermissions(profile));
+    const details = el("details");
+    details.append(
+      el("summary", "", "Permission details"),
+      toolCode(profile, "json"),
+    );
+    form.append(details);
+  }
+  if (files) {
+    if (p.grantRoot)
+      form.append(
+        el("p", "file-path", `Requested session write access: ${p.grantRoot}`),
+      );
+    const item = state.turns
+      .find((turn) => turn.id === p.turnId)
+      ?.items.find((item) => item.id === p.itemId);
+    if (item?.type === "fileChange" && item.changes?.length)
+      form.append(fileChanges(item, p.turnId));
+  }
+  const actions = el("div", "actions question-card-actions approval-actions");
+  const add = (label, result, primary = false) =>
+    actions.append(
+      button(label, primary ? "primary" : "secondary", (event) =>
+        busy(event.currentTarget, () =>
+          client.answer(request.id, result, request),
+        ),
+      ),
+    );
+  if (permissions) {
+    if (profile && (profile.network || profile.fileSystem))
+      add("Allow for this turn", { permissions: profile, scope: "turn" }, true);
+    add("Deny", { permissions: {}, scope: "turn" });
+  } else {
+    // Older command requests omit the menu. Their negative decision aborts the turn.
+    const fallback =
+      files || human
+        ? ["accept", "decline", "cancel"]
+        : network
+          ? ["accept", "acceptForSession", "cancel"]
+          : ["accept", "cancel"];
+    const offered = p.availableDecisions ?? fallback;
+    const choices = new Set(Array.isArray(offered) ? offered : []);
+    if (choices.has("accept") && (!human || command))
+      add("Allow once", { decision: "accept" }, true);
+    if (!human && choices.has("acceptForSession"))
+      add(
+        network
+          ? "Allow this host for this session"
+          : files
+            ? "Allow these files for this session"
+            : profile
+              ? "Allow these permissions for this session"
+              : "Allow this command for this session",
+        { decision: "acceptForSession" },
+      );
+    if (choices.has("decline")) add("Deny", { decision: "decline" });
+    if (choices.has("cancel"))
+      add(choices.has("decline") ? "Cancel turn" : "Deny and stop turn", {
+        decision: "cancel",
+      });
+    if (
+      !actions.childElementCount ||
+      (!human && [...choices].some((choice) => typeof choice === "object"))
+    )
+      form.append(
+        el(
+          "p",
+          "question-card-caption",
+          "Review additional decisions in the terminal.",
+        ),
+      );
+  }
+  const canReply =
+    state.connection === "connected" &&
+    !state.loadingThread &&
+    state.thread?.id === p.threadId &&
+    state.thread.canAcceptDirectInput !== false;
+  if (canReply) form.append(actions);
+  else
+    form.append(
+      el(
+        "p",
+        "question-card-caption",
+        state.thread?.canAcceptDirectInput === false
+          ? "This session is read-only."
+          : "Waiting for the session to connect.",
+      ),
+    );
+  return form;
+}
 function renderRequest(request) {
   const { id, method, params } = request;
   const form = el("form", "request");
