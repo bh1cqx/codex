@@ -3841,16 +3841,69 @@ dialog h2 {
 }
 #diff-files button {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
 }
 #diff-files .diff-path {
+  display: flex;
+  flex-direction: column-reverse;
   flex: 1;
   min-width: 0;
 }
-#diff-files button[data-viewed] .diff-path::before {
+#diff-files :is(.diff-basename, .diff-directory) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#diff-files .diff-basename {
+  color: var(--ink);
+  font-weight: 600;
+}
+#diff-files .diff-directory {
+  color: var(--muted);
+  font-size: 11px;
+}
+#diff-files button[aria-pressed="true"] .diff-basename {
+  color: var(--accent);
+}
+#diff-files button[data-viewed] .diff-basename::before {
   content: "✓ ";
   color: var(--success);
+}
+#diff-files h3 {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 7px 4px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font: 600 12px/1.4 var(--mono);
+}
+#diff-files ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.diff-review-next {
+  display: block;
+  min-block-size: 34px;
+  margin: 6px 0 10px auto;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--selected);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+#diff-review-done {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-inline-start: 3px solid var(--success);
+  background: var(--success-bg);
+  color: var(--success);
+  font-size: 13px;
 }
 .diff-workspace {
   display: grid;
@@ -4250,11 +4303,6 @@ dialog h2 {
   }
   #diff-files {
     margin: 0;
-    border-block-start: 1px solid var(--line);
-  }
-  #diff-files button {
-    align-items: center;
-    min-height: 44px;
   }
   #diff-details {
     padding: 0 6px 8px;
@@ -4284,17 +4332,6 @@ dialog h2 {
   .diff-directory {
     color: var(--muted);
   }
-  #diff-files .diff-path {
-    display: flex;
-    flex-direction: column-reverse;
-  }
-  #diff-files button[data-viewed] .diff-path::before {
-    content: none;
-  }
-  #diff-files button[data-viewed] .diff-basename::before {
-    content: "✓ ";
-    color: var(--success);
-  }
   #diff-ask-bar {
     order: 1;
     border-block-start: 1px solid var(--line);
@@ -4317,7 +4354,8 @@ dialog h2 {
   #diff-filter,
   .diff-hunk-nav button,
   .diff-file-toggle,
-  .diff-viewed-label {
+  .diff-viewed-label,
+  .diff-review-next {
     min-height: 44px;
   }
   .diff-hunk-nav button {

@@ -1126,12 +1126,32 @@
           <button id="diff-this-turn" type="button" aria-pressed="true" hidden>
             This turn
           </button>
-          <ul id="diff-files"></ul>
+          <div id="diff-files">
+            <section hidden>
+              <h3 id="diff-remaining-label">
+                Remaining <span id="diff-remaining-count"></span>
+              </h3>
+              <ul
+                id="diff-remaining-files"
+                aria-labelledby="diff-remaining-label"
+              ></ul>
+            </section>
+            <section hidden>
+              <h3 id="diff-viewed-label">
+                Viewed <span id="diff-viewed-count"></span>
+              </h3>
+              <ul
+                id="diff-viewed-files"
+                aria-labelledby="diff-viewed-label"
+              ></ul>
+            </section>
+          </div>
           <p id="diff-filter-empty" hidden>No matching files</p>
         </nav>
         <section id="diff-details" aria-label="Recorded changes" tabindex="0">
           <h3 id="diff-missing-file" dir="auto" hidden></h3>
           <p id="diff-empty" class="empty" hidden></p>
+          <p id="diff-review-done" role="status" hidden></p>
           <div id="diff-changes"></div>
         </section>
       </div>

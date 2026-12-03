@@ -599,6 +599,10 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               [
                 "#diff-title",
                 "#diff-files button",
+                "#diff-files h3",
+                "#diff-files .diff-basename",
+                "#diff-files .diff-directory",
+                "#diff-changes .diff-review-next",
                 "#diff-changes .diff-stats .diff-plus",
                 "#diff-changes .diff-stats .diff-minus",
                 "#diff-changes .added",
