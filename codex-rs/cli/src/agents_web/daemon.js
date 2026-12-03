@@ -340,6 +340,7 @@ export function createAgentClient({
       singleThreadId && initialSideId ? initialSideId : singleThreadId,
     readConflictRevision: null,
     sessionUnavailable: null,
+    threadLoadError: null,
     thread: null,
     turns: [],
     tokenUsage: null,
@@ -1249,6 +1250,7 @@ export function createAgentClient({
     olderRequest = null;
     visitedHistoryCursors.clear();
     Object.assign(state, {
+      threadLoadError: null,
       thread: null,
       turns: [],
       hasOlderTurns: false,
@@ -1458,8 +1460,12 @@ export function createAgentClient({
         }
       })
       .catch((error) => {
-        if (!singleThreadId || sideStorage) throw error;
-        if (current()) unavailable(error.message);
+        if (!current()) return;
+        if (!singleThreadId || sideStorage) {
+          state.threadLoadError = error.message;
+          throw error;
+        }
+        unavailable(error.message);
       })
       .finally(() => {
         if (current()) {

@@ -116,6 +116,7 @@ export function installDiffPanel({
   resolveDiffFile,
   savePreferences,
   loadOlder,
+  retryThread,
   onClose,
   onPopOut,
   onSelect,
@@ -465,6 +466,9 @@ export function installDiffPanel({
     onClose();
   });
   $("diff-retry").onclick = () => {
+    const state = getState();
+    if (state.selectedId !== threadId) return;
+    if (state.threadLoadError && !state.thread) return retryThread(threadId);
     failure = "";
     sync();
   };
@@ -1028,17 +1032,18 @@ export function installDiffPanel({
       (state.hasOlderTurns &&
         (!turnScope || !state.turns.some((turn) => turn.id === turnId)));
     const offline = state.connection !== "connected";
-    const loading = remaining && !failure && !offline;
+    const error = (!state.thread && state.threadLoadError) || failure;
+    const loading = remaining && !error && !offline;
     const message =
-      failure ||
+      error ||
       (remaining && offline ? "Reconnect to load earlier changes." : "");
     empty.hidden =
-      content.childElementCount > 0 || Boolean(remaining || failure);
+      content.childElementCount > 0 || Boolean(remaining || error);
     progress.hidden = !loading;
     if (loading) setText(progress, "Loading recorded changes…");
     problem.hidden = !message;
     setText($("diff-error"), message);
-    $("diff-retry").hidden = !failure || offline;
+    $("diff-retry").hidden = !error || offline;
     if (pendingJump) {
       const target = Array.from(
         content.querySelectorAll("[data-turn-id]"),
