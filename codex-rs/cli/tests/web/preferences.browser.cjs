@@ -102,7 +102,7 @@ async function storage(page) {
   return page.evaluate(() => ({
     local: Object.keys(localStorage),
     session: Object.keys(sessionStorage).filter(
-      (key) => key !== "codex-web-token",
+      (key) => key !== "codex-web-token" && key !== "codex-web-session-visits",
     ),
     cookie: document.cookie,
   }));
