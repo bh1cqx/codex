@@ -790,10 +790,136 @@ test("queues a follow-up separately from steering and forks the selected history
     peer.messages.some((m) => m.method === "turn/steer"),
     false,
   );
-  await client.removeQueued("queued");
+  assert.deepEqual(await client.removeQueued("queued"), {
+    threadId: "source",
+    queuedSubmissionId: "queued",
+    input: [{ type: "text", text: "later", text_elements: [] }],
+  });
   assert.deepEqual(client.state.queued, []);
   assert.equal(await client.forkSession(), "fork");
   assert.equal(client.state.turns[0].items[0].content[0].text, "original");
+});
+
+test("returns the originating queue input after a confirmed removal races navigation and a queue notification", async (t) => {
+  const parts = [
+    { type: "text", text: "\nEdited as queued.\n", text_elements: [] },
+    { type: "image", fileId: "asset-a", detail: "high" },
+    { type: "mention", name: "doc", path: "/repo/doc" },
+  ];
+  const queues = {
+    a: [
+      {
+        id: "shared",
+        clientUserMessageId: "draft-a",
+        input: parts,
+        content: [{ type: "text", text: "old alias" }],
+      },
+    ],
+    b: [
+      {
+        id: "shared",
+        clientUserMessageId: "draft-b",
+        input: [{ type: "text", text: "other" }],
+      },
+    ],
+  };
+  let deleting;
+  const { client, peer } = await fixture(t, (p, q) => {
+    const threadId = q.params?.threadId;
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row(threadId), initialTurnsPage: page() });
+    else if (q.method === "thread/queue/list")
+      p.respond(q, page(queues[threadId]));
+    else if (q.method === "thread/queue/delete") deleting = q;
+    else return;
+    return true;
+  });
+  await client.openThread("a");
+  await until(() => client.state.queued.length);
+  const remove = client.removeQueued("shared", "a");
+  assert.deepEqual(deleting.params, {
+    threadId: "a",
+    queuedSubmissionId: "shared",
+  });
+  queues.a = [];
+  peer.notify("thread/queue/changed", { threadId: "a" });
+  await until(() => !client.state.queued.length);
+  await client.openThread("b");
+  await until(() => client.state.queued.length);
+  await assert.rejects(client.removeQueued("shared", "a"), /session changed/);
+  const counts = peer.messages.filter(
+    (q) => q.method === "thread/queue/list",
+  ).length;
+  peer.respond(deleting, { deleted: true });
+  assert.deepEqual(await remove, {
+    threadId: "a",
+    queuedSubmissionId: "shared",
+    input: parts,
+  });
+  assert.deepEqual(client.state.queued, queues.b);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "thread/queue/list").length,
+    counts,
+  );
+  assert.equal(
+    peer.messages.filter((q) => q.method === "thread/queue/delete").length,
+    1,
+  );
+});
+
+test("restores a legacy queue row only on a positive result, even while the follow-up list request is stalled", async (t) => {
+  const input = [{ type: "text", text: "legacy text", text_elements: [] }];
+  const pending = [];
+  let rows = [
+      { id: "one", content: input },
+      { id: "unavailable" },
+      { id: "unsupported", input: [null] },
+    ],
+    delay = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row("a"), initialTurnsPage: page() });
+    else if (q.method === "thread/queue/list") {
+      if (!delay) p.respond(q, page(rows));
+    } else if (q.method === "thread/queue/delete") pending.push(q);
+    else return;
+    return true;
+  });
+  await client.openThread("a");
+  await until(() => client.state.queued.length === 3);
+  assert.equal(await client.removeQueued("absent", "a"), null);
+  for (const id of ["unavailable", "unsupported"])
+    await assert.rejects(client.removeQueued(id, "a"), /restorable input/);
+  assert.equal(pending.length, 0);
+  for (const result of [null, {}, { deleted: "true" }, { deleted: 1 }]) {
+    const deleting = client.removeQueued("one", "a");
+    peer.respond(pending.at(-1), result);
+    await assert.rejects(deleting, /did not confirm/);
+    assert.equal(client.state.queued[0].id, "one");
+  }
+  const failed = client.removeQueued("one", "a");
+  peer.receive({
+    id: pending.at(-1).id,
+    error: { message: "Already starting" },
+  });
+  await assert.rejects(failed, /Already starting/);
+  const gone = client.removeQueued("one", "a");
+  rows = rows.slice(1);
+  peer.respond(pending.at(-1), { deleted: false });
+  assert.equal(await gone, null);
+  assert.deepEqual(client.state.queued, rows);
+  rows = [{ id: "legacy", content: input }];
+  peer.notify("thread/queue/changed", { threadId: "a" });
+  await until(() => client.state.queued[0]?.id === "legacy");
+  delay = true;
+  const deleted = client.removeQueued("legacy", "a");
+  peer.respond(pending.at(-1), { deleted: true });
+  assert.deepEqual(await deleted, {
+    threadId: "a",
+    queuedSubmissionId: "legacy",
+    input,
+  });
+  assert.deepEqual(client.state.queued, []);
 });
 
 test("lists recent sessions, loaded children, current last interactions, and older results", async (t) => {
@@ -895,6 +1021,77 @@ test("delivers native image inputs for new turns, steering, and queued follow-up
     /16 MiB encoded message/,
   );
   assert.equal(peer.messages.length, count);
+});
+
+test("preserves recovered native attachments and skill identities on send, steer and requeue", async (t) => {
+  const restored = { type: "skill", name: "inspect", path: "/two/SKILL.md" };
+  const parts = [
+    restored,
+    { type: "image", url: "data:image/png;base64,AA==", detail: "original" },
+    { type: "image", fileId: "fixture-image", detail: "high" },
+    { type: "localImage", path: "/fixture/p.png", detail: "low" },
+    { type: "mention", name: "docs", path: "/fixture/refs" },
+    { type: "audio", fileId: "audio-id" },
+    { type: "audio", url: "data:audio/wav;base64,AA==" },
+    { type: "localAudio", path: "/fixture/a.wav" },
+  ];
+  const requests = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("a", 1, { cwd: "/repo" }),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "skills/list")
+      p.respond(q, {
+        data: [
+          {
+            cwd: "/repo",
+            skills: [
+              { name: "inspect", enabled: true, path: "/one/SKILL.md" },
+              { ...restored, enabled: true },
+              { name: "search", enabled: true, path: "/search/SKILL.md" },
+            ],
+          },
+        ],
+      });
+    else if (
+      ["turn/start", "turn/steer", "thread/queue/add"].includes(q.method)
+    ) {
+      requests.push(q);
+      p.respond(q, {});
+    } else return;
+    return true;
+  });
+  await client.openThread("a");
+  await client.send("Try $inspect", parts);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "skills/list").length,
+    0,
+  );
+  assert.deepEqual(requests.at(-1).params.input, [
+    { type: "text", text: "Try $inspect", text_elements: [] },
+    ...parts,
+  ]);
+  peer.notify("turn/started", {
+    threadId: "a",
+    turn: turn("active", [], "inProgress"),
+  });
+  await client.send("", parts);
+  assert.equal(requests.at(-1).method, "turn/steer");
+  assert.deepEqual(requests.at(-1).params.input, parts);
+  await client.queue(
+    "Pair [$inspect](skill:///two/SKILL.md) with $search",
+    parts,
+  );
+  assert.deepEqual(requests.at(-1).params.input.slice(1), [
+    { type: "skill", name: "search", path: "/search/SKILL.md" },
+    ...parts,
+  ]);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "skills/list").length,
+    1,
+  );
 });
 
 test("keeps the latest live plan and combined diff on their turn", async (t) => {
@@ -2550,12 +2747,29 @@ test("an unverified or externally removed side never becomes a writable main", a
 
 test("unconfirmed temporary side drafts follow their original owner through hidden delivery and disconnect", async (t) => {
   const events = [];
+  let queued = [];
   const fallback = sideResponses({ storage: "temporary", busySide: true });
   const { client, peer } = await fixture(
     t,
     (p, q) => {
+      if (q.method === "thread/queue/list") {
+        p.respond(q, page(queued));
+        return true;
+      }
+      if (q.method === "thread/queue/add") {
+        const entry = {
+          id: q.params.clientUserMessageId,
+          input: q.params.input,
+        };
+        queued.push(entry);
+        p.respond(q, { queuedSubmission: entry });
+        p.notify("thread/queue/changed", { threadId: q.params.threadId });
+        return true;
+      }
       if (q.method === "thread/queue/delete") {
-        p.respond(q, { deleted: true });
+        const before = queued.length;
+        queued = queued.filter((row) => row.id !== q.params.queuedSubmissionId);
+        p.respond(q, { deleted: queued.length !== before });
         return true;
       }
       return fallback(p, q);
@@ -2571,9 +2785,23 @@ test("unconfirmed temporary side drafts follow their original owner through hidd
   assert.equal(first.sideId, sideChild);
   assert.deepEqual(first.images, ["data:image/png;base64,Yg=="]);
   assert.equal(first.status, "queued");
-  await client.queue("Remove this one");
+  const restoredPart = {
+    type: "mention",
+    name: "README",
+    path: "/fixture/README.md",
+  };
+  await client.queue("Remove this one", [restoredPart]);
   const removed = events.at(-1).id;
-  await client.removeQueued(removed);
+  await until(() => client.state.queued.some((item) => item.id === removed));
+  assert.equal(events.at(-1).images[0], restoredPart);
+  assert.deepEqual(await client.removeQueued(removed, sideChild), {
+    threadId: sideChild,
+    queuedSubmissionId: removed,
+    input: [
+      { type: "text", text: "Remove this one", text_elements: [] },
+      restoredPart,
+    ],
+  });
   assert.equal(events.at(-1).status, "settled");
   await client.queue("Survives loss");
   const lost = events.at(-1).id;
