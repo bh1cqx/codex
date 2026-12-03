@@ -1,6 +1,6 @@
 const { openDiffControl } = require("./diff-mobile-controls.cjs");
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { mockPreferences } = require("./preferences.browser.cjs");
 
@@ -446,16 +446,197 @@ async function review(browser, mobile) {
     await ctx.close();
   }
 }
-(async () => {
-  const b = await chromium.launch({
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+async function reviewQueue(browser, mobile) {
+  const ctx = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1360, height: mobile ? 750 : 880 },
+    isMobile: mobile,
+    hasTouch: mobile,
   });
   try {
-    for (const mobile of [false, true]) await review(b, mobile);
+    const host = mock();
+    await host.setup(ctx);
+    const p = await ctx.newPage();
+    const url = new URL(origin);
+    url.search = new URLSearchParams({
+      thread: id,
+      diff: "",
+      ...(mobile ? { view: "diff", scope: "turn", turn: "patch" } : {}),
+    });
+    url.hash = "token=test";
+    await p.goto(url.href);
+    const remaining = p.locator("#diff-remaining-files"),
+      seen = p.locator("#diff-viewed-files");
+    const paths = (list) =>
+      list
+        .locator("button:visible")
+        .evaluateAll((nodes) => nodes.map((n) => n.dataset.path));
+    const choose = async (path) => {
+      await openDiffControl(p, "files");
+      await nav(p, path).click();
+    };
+    const act = async (button) => {
+      if (mobile) await button.tap();
+      else {
+        await button.focus();
+        await button.press("Enter");
+      }
+    };
+    const advance = (path) => group(p, path).locator(".diff-review-next");
+    const menu = p.locator("#diff-files-toggle");
+    async function hidePicker() {
+      if (mobile && (await menu.getAttribute("aria-expanded")) === "true")
+        await menu.tap();
+    }
+    await panel(p).waitFor();
+    await openDiffControl(p, "files");
+    await nav(p, source).waitFor();
+    const originalOrder = await paths(remaining);
+    assert.deepEqual([...originalOrder].sort(), [source, config, image].sort());
+    assert(!(await seen.isVisible()));
+    assert.equal(
+      await nav(p, source).locator(".diff-basename").textContent(),
+      "cache.js",
+    );
+    assert.equal(
+      await nav(p, source).locator(".diff-directory").textContent(),
+      "src/",
+    );
+    await nav(p, originalOrder[0]).click();
+    await act(advance(originalOrder[0]));
+    await group(p, originalOrder[1]).waitFor();
+    assert.equal(new URL(p.url()).searchParams.get("diff"), originalOrder[1]);
+    if (mobile) {
+      assert.equal(new URL(p.url()).searchParams.get("scope"), "turn");
+      assert.equal(new URL(p.url()).searchParams.get("view"), "diff");
+    }
+    assert(
+      await group(p, originalOrder[1])
+        .locator(".diff-file-toggle")
+        .evaluate((el) => el === document.activeElement),
+    );
+    await openDiffControl(p, "files");
+    assert.deepEqual(await paths(remaining), originalOrder.slice(1));
+    assert.deepEqual(await paths(seen), [originalOrder[0]]);
+    await filter(p).fill(originalOrder[1]);
+    assert.deepEqual(await paths(remaining), [originalOrder[1]]);
+    await hidePicker();
+    assert.equal(await advance(originalOrder[1]).textContent(), "Mark viewed");
+    await act(advance(originalOrder[1]));
+    await openDiffControl(p, "files");
+    await p.getByText("All matching files viewed.", { exact: true }).waitFor();
+    assert.equal(await p.locator("#diff-review-done").isVisible(), false);
+    await filter(p).fill("does-not-match");
+    await p.getByText("No matching files", { exact: true }).waitFor();
+    await filter(p).fill("");
+    assert.deepEqual(await paths(remaining), originalOrder.slice(2));
+    await nav(p, originalOrder[2]).click();
+    await act(advance(originalOrder[2]));
+    await p
+      .getByRole("status")
+      .getByText("All files viewed.", { exact: true })
+      .waitFor();
+    await openDiffControl(p, "files");
+    assert(!(await remaining.isVisible()));
+    assert.deepEqual(await paths(seen), originalOrder);
+    if (mobile) {
+      await p.locator("#diff-all").click();
+      await openDiffControl(p, "files");
+      assert.deepEqual(await paths(remaining), originalOrder);
+      assert(!(await seen.isVisible()));
+      return;
+    }
+    host.update(original.replace("readIndex(key)", "readRevision(key)"));
+    await remaining
+      .getByRole("button", { name: source, exact: true })
+      .waitFor();
+    assert(!(await p.locator("#diff-review-done").isVisible()));
+    await choose(image);
+    assert.equal(await advance(image).textContent(), "Next unviewed file");
+    await act(advance(image));
+    await group(p, source)
+      .locator(".diff-patch")
+      .getByText("readRevision", { exact: false })
+      .first()
+      .waitFor();
+    assert(!(await viewed(p, source).isChecked()));
+    assert(!(await p.locator("#diff-review-done").isVisible()));
+    assert.deepEqual(host.store.updates, []);
+    assert.deepEqual(host.writes, []);
   } finally {
-    await b.close();
+    await ctx.close();
   }
-})().catch((e) => {
-  console.error(e);
-  process.exitCode = 1;
-});
+}
+async function loadedFiles(browser) {
+  const ctx = await browser.newContext();
+  try {
+    let older;
+    const recent = turn("recent", [file(source, original)]);
+    const previous = turn("previous", [
+      file(source, settings),
+      file(config, settings),
+    ]);
+    await fixture([id], ({ peer, id: request, method, params }) => {
+      const respond = (result) =>
+        peer.send(JSON.stringify({ id: request, result }));
+      if (method === "thread/resume")
+        respond({
+          thread: { id, cwd: "/workspace/sample" },
+          initialTurnsPage: { data: [recent], nextCursor: "earlier" },
+        });
+      else if (method === "thread/turns/list" && params.cursor === "earlier")
+        older = () => respond({ data: [previous], nextCursor: null });
+      else return false;
+      return true;
+    })(ctx);
+    const p = await ctx.newPage();
+    await p.goto(`${origin}/?thread=${id}&diff=#token=test`);
+    await panel(p).waitFor();
+    await group(p, source)
+      .getByRole("button", { name: "Mark viewed", exact: true })
+      .click();
+    await p
+      .getByText("All loaded files viewed. Earlier changes may add files.", {
+        exact: true,
+      })
+      .waitFor();
+    older();
+    await p
+      .locator("#diff-remaining-files")
+      .getByRole("button", { name: config, exact: true })
+      .waitFor();
+    await p.locator("#diff-review-done").waitFor({ state: "hidden" });
+    assert(
+      !(await viewed(p, source).isChecked()),
+      "An older, previously unseen patch must be reviewed too",
+    );
+    await group(p, source)
+      .getByRole("button", { name: "Mark viewed & next", exact: true })
+      .click();
+    await nav(p, config).waitFor();
+    await group(p, source).waitFor({ state: "hidden" });
+    assert.equal(new URL(p.url()).searchParams.get("diff"), config);
+  } finally {
+    await ctx.close();
+  }
+}
+if (require.main === module)
+  (async () => {
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const b = await engine.launch(
+      engine === chromium
+        ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH }
+        : {},
+    );
+    try {
+      for (const mobile of [false, true]) {
+        if (engine === chromium) await review(b, mobile);
+        await reviewQueue(b, mobile);
+      }
+      await loadedFiles(b);
+    } finally {
+      await b.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
