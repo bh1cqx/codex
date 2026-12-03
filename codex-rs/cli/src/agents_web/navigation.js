@@ -267,11 +267,9 @@ export function installSelectionCopy({
   let saved, opener;
 
   function selection(target) {
-    const root = preview.open
-      ? preview
-      : diff.open
-        ? diff
-        : byId("conversation");
+    const root =
+      target.closest("#file-preview[open], #diff-panel[open]") ??
+      byId("conversation");
     if (
       root.hidden ||
       !root.contains(target) ||
