@@ -2212,7 +2212,8 @@ kbd {
 .item-time {
   font-size: 11px;
 }
-.rich {
+.rich,
+.transcript-questions {
   overflow-wrap: anywhere;
   font-size: 15px;
   line-height: 1.55;
@@ -2353,7 +2354,7 @@ kbd {
 :root[data-palette="codex"] #messages {
   font-family: var(--mono);
 }
-:root[data-palette="codex"] .rich {
+:root[data-palette="codex"] :is(.rich, .transcript-questions) {
   font-size: 14px;
   line-height: 1.5;
 }
@@ -2755,8 +2756,8 @@ pre {
   padding-block: 3px;
   overflow-wrap: anywhere;
 }
-.question-prompt {
-  font-weight: 600;
+.transcript-question .question-prompt {
+  font-weight: 500;
 }
 .question-answer,
 .question-outcome {

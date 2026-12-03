@@ -2501,7 +2501,9 @@ function renderItem(item, turn, questions) {
         article.append(markdown(asyncQuestionNarrative(item)));
       if (questions.length)
         article.append(
-          user ? questionDetails(questions) : el("div", "question-list"),
+          user
+            ? questionDetails(questions, inlineText)
+            : el("div", "question-list"),
         );
       if (user && item.content.some((part) => part.type !== "text"))
         article.append(
@@ -2796,7 +2798,7 @@ function renderAsyncQuestions(
         ]),
         build() {
           if (!id || outcome || blocked)
-            return recordedQuestion({ ...row, outcome }, blocked);
+            return recordedQuestion({ ...row, outcome }, inlineText, blocked);
           const question = {
             prompt: row.prompt,
             choices: row.options?.map((label) => ({ label })),
@@ -4099,7 +4101,7 @@ function renderHistory(changedThread) {
         entries.push({
           key: JSON.stringify(["question", turn.id, record.callId]),
           version: record,
-          build: () => questionDetails(observedRows(record)),
+          build: () => questionDetails(observedRows(record), inlineText),
         });
       }
     }
