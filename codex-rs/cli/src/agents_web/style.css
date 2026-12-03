@@ -68,6 +68,16 @@
 :root[data-color-scheme="dark"] {
   color-scheme: dark;
 }
+:root:is(
+    [data-palette="aurora"],
+    [data-palette="ember"],
+    [data-palette="lagoon"],
+    [data-palette="velvet"]
+  ) {
+  --user: var(--input);
+  --user-rail: var(--user);
+  --agent: var(--terminal);
+}
 :root[data-palette="aurora"] {
   --canvas: light-dark(#f8f7fc, #101226);
   --surface: light-dark(#fffefd, #1a1c36);
@@ -92,15 +102,108 @@
   --catalog-hover: light-dark(#efebfa, #292a46);
   --catalog-selected: light-dark(#dfd7fa, #373052);
   --catalog-selected-muted: light-dark(#494161, #cbc2e9);
-  --user: var(--input);
-  --user-rail: var(--user);
   --user-bg: light-dark(#ffe7ef, #392437);
-  --agent: var(--terminal);
   --agent-bg: light-dark(#e9f4f7, #1a2d3e);
   --tool-bg: light-dark(#e1dfef, #30324a);
   --output-bg: light-dark(#f6f3fb, #141629);
   --markdown-strong: light-dark(#a02768, #ffacd2);
   --link: light-dark(#3642ad, #b2baff);
+}
+:root[data-palette="ember"] {
+  --canvas: light-dark(#fbf4eb, #201815);
+  --surface: light-dark(#fffbf5, #2a201c);
+  --subtle: light-dark(#f2e7dc, #392d27);
+  --ink: light-dark(#342921, #faebdf);
+  --muted: light-dark(#5f5047, #d0bbab);
+  --line: light-dark(#cfbdb0, #594539);
+  --bar: light-dark(#f4e6d8, #2c1d18);
+  --accent: light-dark(#91400d, #ffb77e);
+  --selected: light-dark(#f9dfc5, #503120);
+  --working: light-dark(#315782, #9acdf7);
+  --working-bg: light-dark(#e2edf6, #24374a);
+  --input: light-dark(#922f35, #ffaa9f);
+  --input-bg: light-dark(#ffe5d9, #492a27);
+  --success: light-dark(#3f601e, #bddc99);
+  --success-bg: light-dark(#e7efd7, #2a3523);
+  --attention: light-dark(#74500c, #f4d28f);
+  --attention-bg: light-dark(#f9edce, #413322);
+  --error: light-dark(#91183f, #ffa2bb);
+  --error-bg: light-dark(#f9dfe5, #432530);
+  --terminal: light-dark(#275778, #a6daf0);
+  --code: light-dark(#f3e9df, #211b19);
+  --transcript-bg: light-dark(#fffaf2, #1b1413);
+  --catalog-hover: light-dark(#f6eadc, #352b24);
+  --catalog-selected: light-dark(#f4d8bf, #493124);
+  --user-bg: light-dark(#ffe2cf, #4c2c24);
+  --agent-bg: light-dark(#e3f0f3, #243139);
+  --tool-bg: light-dark(#e2dacd, #39302c);
+  --output-bg: light-dark(#fbf3e8, #241d19);
+  --markdown-strong: light-dark(#902c49, #ffb1aa);
+  --link: light-dark(#234f90, #9dcdff);
+}
+:root[data-palette="lagoon"] {
+  --canvas: light-dark(#edf8f7, #081f2b);
+  --surface: light-dark(#f8fffc, #102d37);
+  --subtle: light-dark(#deefec, #1a3b45);
+  --ink: light-dark(#14333a, #e4f7f5);
+  --muted: light-dark(#39575e, #b0d0d1);
+  --line: light-dark(#acc9c8, #345761);
+  --bar: light-dark(#dcefeb, #102b35);
+  --accent: light-dark(#006369, #67dad2);
+  --selected: light-dark(#ceedeb, #16454a);
+  --working: light-dark(#16598b, #93cdff);
+  --working-bg: light-dark(#dbeef9, #19394d);
+  --input: light-dark(#814704, #ffd28a);
+  --input-bg: light-dark(#fff0ce, #403527);
+  --success: light-dark(#136143, #81e1b0);
+  --success-bg: light-dark(#daf3df, #183b32);
+  --attention: light-dark(#94431a, #ffb78b);
+  --attention-bg: light-dark(#ffe6d6, #443027);
+  --error: light-dark(#a02542, #ffa3b4);
+  --error-bg: light-dark(#fde4e9, #422831);
+  --terminal: light-dark(#005b62, #80e4dc);
+  --code: light-dark(#e5f2f1, #0a252e);
+  --transcript-bg: light-dark(#f6fcfa, #0a202a);
+  --catalog-hover: light-dark(#def2ed, #143641);
+  --catalog-selected: light-dark(#c5e7e1, #19434b);
+  --user-bg: light-dark(#fcedcb, #403526);
+  --agent-bg: light-dark(#ddf0ec, #15383c);
+  --tool-bg: light-dark(#d1e3e9, #24404e);
+  --output-bg: light-dark(#edf8f6, #102a34);
+  --markdown-strong: light-dark(#97324d, #ffb5bb);
+  --link: light-dark(#125588, #9bd5ff);
+}
+:root[data-palette="velvet"] {
+  --canvas: light-dark(#faf1f6, #271421);
+  --surface: light-dark(#fff9fc, #321d2c);
+  --subtle: light-dark(#f0e2eb, #412b39);
+  --ink: light-dark(#342331, #ffedf5);
+  --muted: light-dark(#614958, #d8bdce);
+  --line: light-dark(#ccb5c4, #5b3c51);
+  --bar: light-dark(#f1e0eb, #31172a);
+  --accent: light-dark(#87285f, #f6a5d5);
+  --selected: light-dark(#f4daea, #512940);
+  --working: light-dark(#51417e, #c8b5ff);
+  --working-bg: light-dark(#eae4f7, #392b4b);
+  --input: light-dark(#663489, #ddb1ff);
+  --input-bg: light-dark(#f1e4fa, #3d274c);
+  --success: light-dark(#166043, #8bddb0);
+  --success-bg: light-dark(#dff2e6, #21392e);
+  --attention: light-dark(#834115, #ffc493);
+  --attention-bg: light-dark(#ffead7, #442c23);
+  --error: light-dark(#a12140, #ffa2b1);
+  --error-bg: light-dark(#fbdfe6, #472430);
+  --terminal: light-dark(#755006, #f9d38d);
+  --code: light-dark(#f4e8ef, #281b26);
+  --transcript-bg: light-dark(#fff8fb, #21121d);
+  --catalog-hover: light-dark(#f5e5ee, #3b2434);
+  --catalog-selected: light-dark(#eed0e1, #4c2b42);
+  --user-bg: light-dark(#eee2fb, #3d294e);
+  --agent-bg: light-dark(#fcf0d5, #332e24);
+  --tool-bg: light-dark(#e4d6df, #462e3e);
+  --output-bg: light-dark(#faf0f6, #2c1c29);
+  --markdown-strong: light-dark(#912c62, #ffacd7);
+  --link: light-dark(#4b4494, #bcbbff);
 }
 :root[data-palette="github-dimmed"] {
   --transcript-bg: light-dark(#ffffff, #1c222a);
