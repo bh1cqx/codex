@@ -1,6 +1,170 @@
 const pinDragThreshold = 6;
 const horizontalSwipe = (dx, dy) => Math.abs(dx) >= 1.5 * Math.abs(dy);
 
+export function installSessionSelection(list, { onChange = () => {} } = {}) {
+  let selected = new Set(),
+    anchor = null,
+    mode = false,
+    announcedMode = false;
+  let announced = [];
+  const rows = () => [
+    ...list.querySelectorAll("button.session-row[data-thread-id]"),
+  ];
+  // Filtering removes rows and collapsed groups hide their entries. Offscreen rows still count.
+  const eligible = (row) =>
+    !row.disabled &&
+    !row.hidden &&
+    !row.closest(".session-entry")?.matches("[hidden], [inert]");
+  const visible = () => rows().filter(eligible);
+  const idsOf = (nodes) => nodes.map((row) => row.dataset.threadId);
+  const selectedIds = () => idsOf(visible()).filter((id) => selected.has(id));
+
+  function sync() {
+    const current = new Set();
+    let anchorVisible = false;
+    for (const row of rows()) {
+      const id = row.dataset.threadId,
+        enabled = eligible(row);
+      const pressed = enabled && selected.has(id);
+      if (pressed) current.add(id);
+      if (enabled && id === anchor) anchorVisible = true;
+      if (row.getAttribute("aria-pressed") !== String(pressed))
+        row.setAttribute("aria-pressed", String(pressed));
+      row.toggleAttribute("data-selected", pressed);
+      row.closest(".session-entry")?.toggleAttribute("data-selected", pressed);
+    }
+    selected = current;
+    if (!anchorVisible) anchor = null;
+    const next = [...current];
+    if (
+      announcedMode === mode &&
+      next.length === announced.length &&
+      next.every((id, i) => id === announced[i])
+    )
+      return;
+    announced = next;
+    announcedMode = mode;
+    onChange([...next], mode);
+  }
+  function clear() {
+    mode = false;
+    anchor = null;
+    selected.clear();
+    sync();
+  }
+  function setMode(value) {
+    if (!value) return clear();
+    if (!mode && selected.size < 2) {
+      selected.clear();
+      anchor = null;
+    }
+    mode = true;
+    sync();
+  }
+  function selectAll() {
+    const ids = idsOf(visible());
+    selected = new Set(ids);
+    if (!ids.includes(anchor)) anchor = ids[0] ?? null;
+    sync();
+  }
+  function range(ids, target, additive, fallback) {
+    if (!ids.includes(anchor)) anchor = fallback;
+    const start = ids.indexOf(anchor),
+      end = ids.indexOf(target);
+    if (!additive) selected.clear();
+    for (const id of ids.slice(Math.min(start, end), Math.max(start, end) + 1))
+      selected.add(id);
+    sync();
+  }
+  function activate(event, id) {
+    const ids = idsOf(visible());
+    if (
+      !ids.includes(id) ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.button > 0
+    )
+      return false;
+    const additive = event.metaKey || event.ctrlKey;
+    if (event.shiftKey) range(ids, id, additive, id);
+    else {
+      anchor = id;
+      if (additive || mode) {
+        if (selected.has(id)) selected.delete(id);
+        else selected.add(id);
+      } else selected = new Set([id]);
+      sync();
+    }
+    return !mode && !additive && !event.shiftKey;
+  }
+  function targetsFor(id) {
+    if (!id || !visible().some((row) => row.dataset.threadId === id)) return [];
+    if (!selected.has(id)) {
+      anchor = id;
+      selected = new Set([id]);
+    }
+    sync();
+    return [...selected];
+  }
+
+  list.addEventListener("keydown", (event) => {
+    const row = event.target.closest?.("button.session-row[data-thread-id]");
+    if (
+      !row ||
+      event.isComposing ||
+      event.defaultPrevented ||
+      event.altKey ||
+      !eligible(row)
+    )
+      return;
+    if (event.key === "Escape" && (selected.size || mode)) clear();
+    else if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "a"
+    )
+      selectAll();
+    else if (event.shiftKey && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+      const nodes = visible(),
+        i = nodes.indexOf(row);
+      const next =
+        nodes[
+          Math.max(
+            0,
+            Math.min(nodes.length - 1, i + (event.key === "ArrowUp" ? -1 : 1)),
+          )
+        ];
+      if (!next) return;
+      range(
+        idsOf(nodes),
+        next.dataset.threadId,
+        event.metaKey || event.ctrlKey,
+        row.dataset.threadId,
+      );
+      next.focus();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  return {
+    activate,
+    targetsFor,
+    sync,
+    clear,
+    selectAll,
+    setMode,
+    get selectedIds() {
+      return selectedIds();
+    },
+    get count() {
+      return selected.size;
+    },
+    get mode() {
+      return mode;
+    },
+  };
+}
+
 // Capture on the list so live row replacements don't interrupt a reorder.
 export function installPinReorder(list, { enabled, move, step }) {
   const catalog = list.closest(".catalog");
@@ -189,7 +353,10 @@ export function installPinReorder(list, { enabled, move, step }) {
 }
 
 // Touch drags reveal actions on the same session even when a catalog refresh replaces its row.
-export function installSessionSwipes(list, { run, actionsFor, icon }) {
+export function installSessionSwipes(
+  list,
+  { run, actionsFor, icon, enabled = () => true },
+) {
   let shown,
     drag,
     tap,
@@ -307,7 +474,11 @@ export function installSessionSwipes(list, { run, actionsFor, icon }) {
   }
   function perform(id, key) {
     clear(true);
-    if (!rowFor(id) || !actionsFor(id).some((action) => action.key === key))
+    if (
+      !enabled() ||
+      !rowFor(id) ||
+      !actionsFor(id).some((action) => action.key === key)
+    )
       return;
     run(id, key);
     const dialog = document.querySelector("#dialog[open]");
@@ -323,6 +494,7 @@ export function installSessionSwipes(list, { run, actionsFor, icon }) {
     }
   }
   function advance(event) {
+    if ((drag || tap) && !enabled()) return cancel();
     if (
       tap?.pointer === event.pointerId &&
       Math.hypot(event.clientX - tap.x, event.clientY - tap.y) >= 10
@@ -389,6 +561,11 @@ export function installSessionSwipes(list, { run, actionsFor, icon }) {
       const recoverTap = suppressClick && !shown;
       suppressClick = false;
       if (event.pointerType !== "touch" || event.button !== 0) return;
+      if (!enabled()) {
+        cancel();
+        suppressClick = false;
+        return;
+      }
       const face = event.target.closest?.(".session-face");
       const button = event.target.closest?.("button");
       if (
