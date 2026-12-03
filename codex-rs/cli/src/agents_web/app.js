@@ -839,7 +839,8 @@ function fileTarget(url) {
 function fileHref(target) {
   const url = new URL(location.href);
   clearFileTarget(url);
-  for (const key of ["diff", "scope", "turn"]) url.searchParams.delete(key);
+  for (const key of ["diff", "scope", "turn", "worktree", "compare"])
+    url.searchParams.delete(key);
   if (state?.mainId) {
     url.searchParams.set("thread", state.mainId);
     if (sideSelected()) url.searchParams.set("side", state.selectedId);
@@ -936,6 +937,8 @@ const filePreview = installFilePreview({
   onClose: closeFile,
   onPopOut: (target) => openFileTab(target, true),
   renderMarkdown: (text, target) => markdown(text, target.path),
+  canReviewWorktree: discoverWorktree,
+  onReviewWorktree: openWorktreeDiff,
   reportError: showError,
   detached: fileWindow,
 });
@@ -979,8 +982,137 @@ function followFileLink(event) {
 document.addEventListener("click", followFileLink);
 document.addEventListener("auxclick", followFileLink);
 
+let worktreeLinks;
+const WORKTREE_DISCOVERY_INTERVAL_MS = 3000;
+function syncWorktreeOwner() {
+  if (!worktreeLinks) return;
+  if (
+    state?.connection === "connected" &&
+    !state.loadingThread &&
+    !state.sessionUnavailable &&
+    state.selectedId === worktreeLinks.id &&
+    state.thread?.id === worktreeLinks.id &&
+    state.thread.cwd === worktreeLinks.cwd
+  )
+    return;
+  clearTimeout(worktreeLinks.timer);
+  worktreeLinks = null;
+  for (const link of document.querySelectorAll(".worktree-diff-link"))
+    link.remove();
+  $("file-preview-worktree").hidden = true;
+}
+function currentWorktreeRegistry() {
+  syncWorktreeOwner();
+  if (
+    !state?.thread ||
+    state.thread.id !== state.selectedId ||
+    state.loadingThread ||
+    state.connection !== "connected" ||
+    state.sessionUnavailable
+  )
+    return null;
+  return (worktreeLinks ??= {
+    id: state.thread.id,
+    cwd: state.thread.cwd,
+    candidates: new Set(),
+    roots: new Set(),
+  });
+}
+function readRegisteredWorktrees(registry = currentWorktreeRegistry()) {
+  if (!registry)
+    throw new Error("Open a connected session to review a worktree.");
+  if (registry.job) return registry.job;
+  clearTimeout(registry.timer);
+  registry.timer = null;
+  registry.lastRead = performance.now();
+  const job = Promise.resolve()
+    .then(() => {
+      if (registry !== worktreeLinks)
+        throw new Error("The open session changed.");
+      return client.listWorktrees();
+    })
+    .then((entries) => {
+      if (registry !== worktreeLinks)
+        throw new Error("The open session changed.");
+      registry.roots = new Set(entries.map((entry) => entry.path));
+      return entries;
+    })
+    .catch((error) => {
+      registry.roots.clear();
+      throw error;
+    })
+    .finally(() => {
+      if (registry !== worktreeLinks) return;
+      registry.job = null;
+      for (const anchor of document.querySelectorAll(
+        "a[data-worktree-candidate]",
+      ))
+        addWorktreeLink(anchor);
+      filePreview.syncWorktree();
+    });
+  registry.job = job;
+  return job;
+}
+function discoverWorktree(path) {
+  const registry = currentWorktreeRegistry();
+  if (!registry) return false;
+  if (!registry.candidates.has(path)) {
+    // One list serves all links added when a page of conversation history arrives.
+    const refresh = () => {
+      if (registry === worktreeLinks)
+        readRegisteredWorktrees(registry).catch(() => {});
+    };
+    if (registry.candidates.size >= 2048)
+      registry.candidates.delete(registry.candidates.values().next().value);
+    registry.candidates.add(path);
+    if (!registry.job && !registry.timer) {
+      const delay =
+        registry.lastRead === undefined
+          ? 0
+          : registry.lastRead +
+            WORKTREE_DISCOVERY_INTERVAL_MS -
+            performance.now();
+      if (delay > 0) registry.timer = setTimeout(refresh, delay);
+      else refresh();
+    }
+  }
+  return registry.roots.has(path);
+}
 function worktreeDiffUrl(path, mode = "branch", file = null) {
   return diffUrl(file, null, null, { root: path, mode });
+}
+function addWorktreeLink(anchor) {
+  const path = anchor.dataset.localPath;
+  const next = anchor.nextElementSibling;
+  const existing = next?.matches(".worktree-diff-link") ? next : null;
+  if (!worktreeLinks?.roots?.has(path)) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  const link = el("a", "worktree-diff-link file-review-link");
+  link.href = worktreeDiffUrl(path).href;
+  link.title = `View worktree diff for ${path}`;
+  link.setAttribute("aria-label", "View worktree diff");
+  link.append(icon("diff-icon"));
+  link.onclick = (event) => {
+    if (
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.button
+    )
+      return;
+    event.preventDefault();
+    const owner = new URL(link.href).searchParams;
+    if (
+      state?.selectedId === (owner.get("side") ?? owner.get("thread")) &&
+      currentWorktreeRegistry()?.roots.has(path)
+    )
+      openWorktreeDiff(path);
+  };
+  anchor.after(link);
 }
 function openWorktreeDiff(path, mode = "branch", file = null) {
   if (!state?.selectedId || !path) return;
@@ -1040,7 +1172,7 @@ function askAboutDiff({
     newLines && `after ${newLines}`,
   ].filter(Boolean);
   const note = `${filename || (git ? "Unattributed Git change" : "Recorded change")}${ranges.length ? ` (${ranges.join(", ")})` : ""}\n${fencedMarkdown(excerpt, "diff")}`;
-  if (diffWindow) {
+  if (diffWindow || fileWindow) {
     const next = [readDraft(threadId), note].filter(Boolean).join("\n\n");
     try {
       sessionStorage.setItem(`codex-draft:${threadId}`, next);
@@ -1070,7 +1202,7 @@ const diffPanel = installDiffPanel({
   savePreferences: (patch) => client.updatePreferences(patch),
   loadOlder: () => client.loadOlderTurns(),
   retryThread: (id) => openThread(id, false),
-  listWorktrees: () => client.listWorktrees(),
+  listWorktrees: readRegisteredWorktrees,
   readWorktree: (path, mode) => client.readWorktreeDiff(path, mode),
   onSource: (git) => (git ? openWorktreeDiff(git.root, git.mode) : openDiff()),
   onSelect: (path, turnId, scope, git) =>
@@ -2024,6 +2156,10 @@ function inlineText(parent, text, documentPath, links = true) {
       if (match[8]) inlineText(link, match[8], documentPath, false);
       else link.textContent = target;
       parent.append(link);
+      if (local && !local.line && !local.anchor) {
+        link.dataset.worktreeCandidate = "";
+        if (discoverWorktree(local.path)) addWorktreeLink(link);
+      }
     }
     offset = match.index + match[0].length;
   }
@@ -6367,6 +6503,7 @@ function showWindowStatus(message) {
 
 function render() {
   if (!state) return;
+  syncWorktreeOwner();
   decisionInbox.sync();
   if (previousMain !== state.mainId) {
     previousMain = state.mainId;
@@ -6374,7 +6511,10 @@ function render() {
   }
   syncHeaderActions();
   applyTheme(state.preferences);
-  if ($("file-preview").open) filePreview.syncDisplay();
+  if ($("file-preview").open) {
+    filePreview.syncDisplay();
+    filePreview.syncWorktree();
+  }
   applyInstallationName(state.preferences?.installationName);
   renderHeader(state.preferences);
   const online = state.connection === "connected";
@@ -6391,6 +6531,26 @@ function render() {
   connection.dataset.state = state.connection;
   $("workspace").toggleAttribute("data-connected", online);
   if (fileWindow) {
+    const route = new URLSearchParams(location.search);
+    if (route.has("diff")) {
+      const message = !singleThreadId
+        ? "Open this worktree from its session."
+        : state.sessionUnavailable || (!state.thread && state.sideError);
+      if (message) showWindowStatus(message);
+      else {
+        $("session-window-empty").hidden = true;
+        const root = route.get("worktree");
+        setTabTitle(
+          root
+            ? `Worktree diff · ${root}`
+            : state.thread
+              ? `Diff · ${threadTitle(state.thread)}`
+              : "Session diff",
+        );
+        syncDiffRoute();
+      }
+      return;
+    }
     const target = syncFileRoute();
     if (target) {
       $("session-window-empty").hidden = true;

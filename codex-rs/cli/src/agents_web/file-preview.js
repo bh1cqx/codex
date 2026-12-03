@@ -194,6 +194,8 @@ export function installFilePreview({
   hrefFor,
   onClose,
   onPopOut,
+  canReviewWorktree,
+  onReviewWorktree,
   renderMarkdown,
   reportError,
   getPreferences = () => null,
@@ -267,6 +269,15 @@ export function installFilePreview({
       ? { ...current, path: displayPath(path) }
       : current;
   }
+  function syncWorktree() {
+    const directory = source?.data.kind === "directory" && sourceTarget();
+    $("worktree").hidden = !directory || !canReviewWorktree?.(directory.path);
+  }
+  $("worktree").onclick = () => {
+    const target = sourceTarget();
+    if (source?.data.kind === "directory" && canReviewWorktree?.(target.path))
+      onReviewWorktree?.(target.path);
+  };
   function directory(data, target) {
     const list = node("ul", "preview-entries");
     for (const entry of data.entries) {
@@ -309,6 +320,7 @@ export function installFilePreview({
     if (!source || !current) return;
     const { data, mode } = source;
     const target = sourceTarget();
+    syncWorktree();
     showLocation(target);
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && syntax === "markdown";
@@ -405,6 +417,7 @@ export function installFilePreview({
     closeMenu();
     current = { ...target };
     source = null;
+    syncWorktree();
     const name = target.path.replace(/\/+$/, "").split("/").at(-1) || "/";
     $("title").textContent = name;
     showLocation(target);
@@ -450,6 +463,7 @@ export function installFilePreview({
     closeMenu();
     display.reset();
     current = source = controller = null;
+    syncWorktree();
     pane.replaceChildren();
     pane.removeAttribute("aria-busy");
     if (panel.open) panel.close();
@@ -540,5 +554,5 @@ export function installFilePreview({
   $("popout").onclick = () => {
     if (current && !detached) onPopOut?.(current);
   };
-  return { show, close, openMenu, syncDisplay: display.sync };
+  return { show, close, openMenu, syncDisplay: display.sync, syncWorktree };
 }
