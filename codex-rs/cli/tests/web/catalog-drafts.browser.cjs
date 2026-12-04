@@ -49,6 +49,7 @@ async function check(browser, mobile) {
       .locator(".snippet mark")
       .getByText("telescope", { exact: true })
       .waitFor();
+    assert(await page.locator("#search-all-sessions").isHidden());
     assert(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth + 1,
@@ -61,10 +62,41 @@ async function check(browser, mobile) {
     await draftCount(separate, 0);
     assert.equal(await separate.locator(".draft-marker").count(), 0);
 
-    await page.locator("#query").fill("");
+    await page.locator("#query").fill("Fixture");
     await row(page, ids[0]).click();
     const composer = page.locator("#message");
     assert.equal(await composer.inputValue(), text);
+    const changes = await page.evaluate(async () => {
+      const frame = () =>
+        new Promise((resolve) => requestAnimationFrame(resolve));
+      await frame();
+      await frame();
+      let changes = 0;
+      const observer = new MutationObserver(
+        (records) => (changes += records.length),
+      );
+      observer.observe(document.getElementById("filters"), {
+        childList: true,
+        subtree: true,
+      });
+      const field = document.getElementById("message");
+      field.value += " tomorrow";
+      field.dispatchEvent(new Event("input"));
+      await frame();
+      await frame();
+      observer.disconnect();
+      return changes;
+    });
+    assert.equal(
+      changes,
+      0,
+      "Typing outside the search result leaves the catalog in place",
+    );
+    await composer.fill("Check the fixture diagram");
+    await row(page, ids[0])
+      .locator(".snippet mark")
+      .getByText("fixture", { exact: true })
+      .waitFor({ state: "attached" });
     await composer.fill("  ");
     await draftCount(page, 0);
     await page.locator("#image-files").setInputFiles({
@@ -82,6 +114,7 @@ async function check(browser, mobile) {
     await page.getByRole("button", { name: "Remove star.png" }).click();
     await draftCount(page, 0);
     await page.locator("#back").click();
+    await page.locator("#query").fill("");
     await page.getByText("No drafts in this tab.", { exact: true }).waitFor();
     assert(!rpc.some((request) => request?.includes(text)));
     assert(!rpc.some((request) => request?.includes("telescope")));
