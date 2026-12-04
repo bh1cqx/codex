@@ -169,6 +169,33 @@ async function verify(browser, mobile) {
     await page.getByRole("button", { name: "Create session" }).click();
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.deepEqual(starts, [{ cwd: "/new directory/新" }]);
+    await page.locator("#back").click();
+    await launch.click();
+    const advanced = page
+      .locator("#dialog details > summary")
+      .filter({ hasText: "Advanced options" });
+    const summary = page.getByRole("combobox", { name: "Reasoning summaries" });
+    assert(await summary.isHidden());
+    await advanced.click();
+    assert.equal(await summary.inputValue(), "");
+    assert.deepEqual(await summary.locator("option").allTextContents(), [
+      "Use configured default",
+      "Auto",
+      "Concise",
+      "Detailed",
+      "None",
+    ]);
+    await summary.selectOption("detailed");
+    await page.getByRole("button", { name: "Create session" }).click();
+    await page.locator("#dialog").waitFor({ state: "hidden" });
+    assert.deepEqual(starts[1], {
+      config: { model_reasoning_summary: "detailed" },
+    });
+    await page.locator("#back").click();
+    await launch.click();
+    await advanced.click();
+    assert.equal(await summary.inputValue(), "");
+    await cancel.click();
   } finally {
     await context.close();
   }

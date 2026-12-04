@@ -7227,7 +7227,7 @@ function editDialog(mode, target = state?.thread) {
       : archiving
         ? "Archive session?"
         : "Rename session";
-  let field, body;
+  let field, body, summary;
   if (archiving) {
     body = el(
       "p",
@@ -7258,6 +7258,25 @@ function editDialog(mode, target = state?.thread) {
     body.append(field);
     if (creating) {
       const label = body;
+      const advanced = el("details", "new-session-options");
+      const summaryLabel = el("label", "", "Reasoning summaries");
+      summary = el("select", "answer-field");
+      summary.append(new Option("Use configured default", ""));
+      for (const name of ["Auto", "Concise", "Detailed", "None"])
+        summary.append(new Option(name, name.toLowerCase()));
+      const hint = el(
+        "small",
+        "",
+        "Applies to this session when the model supports summaries.",
+      );
+      hint.id = "new-session-summary-hint";
+      summary.setAttribute("aria-describedby", hint.id);
+      summaryLabel.append(summary);
+      advanced.append(
+        el("summary", "", "Advanced options"),
+        summaryLabel,
+        hint,
+      );
       body = el("div");
       body.append(
         label,
@@ -7266,6 +7285,7 @@ function editDialog(mode, target = state?.thread) {
           field.dispatchEvent(new Event("input"));
           submit.focus({ preventScroll: true });
         }),
+        advanced,
       );
     }
   }
@@ -7290,6 +7310,7 @@ function editDialog(mode, target = state?.thread) {
       if (creating) {
         const created = await client.createSession(
           field.value.trim() || undefined,
+          { summary: summary.value },
         );
         updateUrl(created);
       } else if (sideArchive) {
