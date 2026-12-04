@@ -8,6 +8,7 @@ import {
   finishQuestion,
   isQuestionOutput,
   observeQuestion,
+  submitQuestion,
   parseQuestionReply,
 } from "./questions.js";
 
@@ -3856,6 +3857,7 @@ export function createAgentClient({
       state.requests = state.requests.filter(
         (r) => r.method !== ELICITATION_REQUEST,
       );
+      state.observedQuestions = [];
       state.historyTurn = null;
       state.hookRuns = [];
       catalogAccount++;
@@ -5195,12 +5197,17 @@ export function createAgentClient({
       const threadId = writableThread();
       if (threadId !== state.selectedId || threadId !== pending.params.threadId)
         throw new Error("This request has already closed.");
+      if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
       socket.send(JSON.stringify({ id, result }));
-      state.observedQuestions = state.observedQuestions.map((q) =>
-        q.requestId === id && q.status === "pending"
-          ? { ...q, status: "submitted" }
-          : q,
-      );
+      if (pending.method === "item/tool/requestUserInput")
+        state.observedQuestions = state.observedQuestions.map((q) =>
+          q.requestId === id &&
+          q.turnId === pending.params.turnId &&
+          q.callId === pending.params.itemId &&
+          q.status === "pending"
+            ? submitQuestion(q, result)
+            : q,
+        );
       state.requests = state.requests.filter((req) => req.id !== id);
       changed();
     },

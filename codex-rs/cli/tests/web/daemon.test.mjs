@@ -2608,13 +2608,27 @@ test("observed questions distinguish local submission, unqualified resolution an
       pw: { answers: ["fixture-secret"] },
     },
   };
+  peer.readyState = 2;
+  await assert.rejects(client.answer(70, submitted), /Disconnected/);
+  assert.equal(client.state.observedQuestions[0].status, "pending");
+  peer.readyState = 1;
+  const transportSend = peer.send;
+  peer.send = () => {
+    throw new Error("Fixture transport unavailable");
+  };
+  await assert.rejects(client.answer(70, submitted), /transport unavailable/);
+  assert.equal(client.state.observedQuestions[0].status, "pending");
+  assert.equal(client.state.observedQuestions[0].answers, undefined);
+  peer.send = transportSend;
   await client.answer(70, submitted);
   assert.equal(client.state.observedQuestions[0].status, "submitted");
   assert.ok(!JSON.stringify(client.state).includes("fixture-secret"));
-  assert.ok(!JSON.stringify(client.state).includes("Local selection"));
+  const sentAnswers = [["Local selection"], []];
+  assert.deepEqual(client.state.observedQuestions[0].answers, sentAnswers);
   peer.notify("serverRequest/resolved", { threadId: "a", requestId: 70 });
   assert.equal(client.state.observedQuestions[0].status, "resolved");
-  assert.deepEqual(client.state.observedQuestions[0].answers, []);
+  assert.equal(client.state.observedQuestions[0].submittedHere, true);
+  assert.deepEqual(client.state.observedQuestions[0].answers, sentAnswers);
   peer.receive(request);
   assert.equal(client.state.requests.length, 0);
   const completed = {
@@ -2641,11 +2655,16 @@ test("observed questions distinguish local submission, unqualified resolution an
     ["Other client’s confirmed choice"],
     [],
   ]);
+  assert.equal(client.state.observedQuestions[0].submittedHere, false);
   assert.ok(!JSON.stringify(client.state).includes("fixture-secret"));
   assert.equal(
     client.state.turns[0].items.find((i) => i.id === "call").output,
     undefined,
   );
+  peer.notify("account/updated", { reason: "workspaceRoutingReady" });
+  assert.equal(client.state.observedQuestions.length, 1);
+  peer.notify("account/updated", {});
+  assert.deepEqual(client.state.observedQuestions, []);
   await client.openThread("b");
   assert.deepEqual(client.state.observedQuestions, []);
   peer.notify("serverRequest/resolved", { threadId: "a", requestId: 70 });
