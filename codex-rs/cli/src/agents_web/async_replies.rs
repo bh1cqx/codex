@@ -55,6 +55,15 @@ fn identity(id: &str) -> Option<(String, usize)> {
     (tool == "request_user_input_async" && !call.is_empty()).then_some((call, index))
 }
 
+pub(super) fn answer_sources(parts: &Value) -> Option<Vec<String>> {
+    Some(
+        replies(parts)?
+            .into_iter()
+            .map(|r| identity(&r.question_item_id).map_or(r.question_item_id, |(call, _)| call))
+            .collect(),
+    )
+}
+
 pub(super) struct Submission {
     pub id: RequestId,
     pub thread: ThreadId,
@@ -180,11 +189,17 @@ impl Claims {
             struct ErrorCode {
                 code: i64,
             }
-            match serde_json::from_str::<ErrorReply>(text) {
-                Ok(e) if matches!(e.error.code, -32602..=-32600 | -32001) => self.release(&claim),
-                Err(_) => self.phase(&claim, Phase::Accepted),
-                _ => (),
-            }
+            let code = serde_json::from_str::<ErrorReply>(text)
+                .ok()
+                .map(|e| e.error.code);
+            self.settle_reply(&claim, code);
+        }
+    }
+    pub(super) fn settle_reply(&self, claim: &Claim, code: Option<i64>) {
+        match code {
+            Some(-32602..=-32600 | -32001) => self.release(claim),
+            None => self.phase(claim, Phase::Accepted),
+            _ => (),
         }
     }
     pub(super) fn recorded_claim(&self, keys: &[Key]) -> Option<Claim> {
@@ -373,11 +388,20 @@ async fn indexed_answers(
 }
 
 pub(super) async fn check(path: &Path, req: &Submission, legacy: bool) -> anyhow::Result<Check> {
-    let mut peer = DaemonRpc::new(path, "codex_agents_web_questions").await?;
+    let mut peer =
+        DaemonRpc::new_with_human_approval(path, "codex_agents_web_questions", false).await?;
+    check_with_peer(&mut peer, req, legacy).await
+}
+
+pub(super) async fn check_with_peer(
+    peer: &mut DaemonRpc,
+    req: &Submission,
+    legacy: bool,
+) -> anyhow::Result<Check> {
     let mut history = History::new(&req.keys);
     history.expected_turn = req.origin_turn.as_deref();
     if !legacy {
-        indexed_answers(&mut peer, req, &mut history).await?;
+        indexed_answers(peer, req, &mut history).await?;
         if history.answered {
             return Ok(Check::Answered);
         }
@@ -481,7 +505,8 @@ pub(super) async fn verify_recorded(
     item: &str,
     mut claim: Claim,
 ) -> anyhow::Result<Claim> {
-    let mut peer = DaemonRpc::new(path, "codex_agents_web_questions").await?;
+    let mut peer =
+        DaemonRpc::new_with_human_approval(path, "codex_agents_web_questions", false).await?;
     let reply = peer
         .call(
             "thread/items/read",

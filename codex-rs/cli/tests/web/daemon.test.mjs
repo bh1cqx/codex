@@ -5764,6 +5764,106 @@ test("provider errors and cycles discard partial model pages and permit a scoped
   assert.deepEqual(ids, Array(5).fill("nested"));
 });
 
+test("auto-answer follows the current attachment across changes, delayed replies, and reconnects", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const requests = [];
+  const sessions = sideResponses();
+  const { client, peer, peers } = await fixture(t, (p, q) => {
+    if (!q.method?.startsWith("web/autoAnswer/")) return sessions(p, q);
+    requests.push(q);
+    return true;
+  });
+  const mode = (threadId, enabled) => ({ threadId, enabled });
+  const update = (threadId, enabled) =>
+    peer.notify("web/autoAnswer/changed", mode(threadId, enabled));
+  assert.deepEqual(requests, []);
+  await client.openThread(sideParent);
+  const get = requests.at(-1);
+  assert.deepEqual(get.params, { threadId: sideParent });
+  await assert.rejects(
+    client.setAutoAnswer(sideParent, true),
+    /writable session/,
+  );
+  update(sideParent, true);
+  peer.respond(get, mode(sideParent, false));
+  assert.equal(client.state.autoAnswer.enabled, true);
+
+  const write = client.setAutoAnswer(sideParent, false);
+  const set = requests.at(-1);
+  assert.deepEqual(set.params, mode(sideParent, false));
+  await client.setAutoAnswer(sideParent, false);
+  assert.equal(requests.at(-1), set);
+  update(sideParent, false);
+  update(sideParent, true);
+  peer.respond(set, mode(sideParent, false));
+  await write;
+  assert.equal(client.state.autoAnswer.enabled, true);
+  const bad = client.setAutoAnswer(sideParent, false);
+  peer.respond(requests.at(-1), mode(sideChild, false));
+  await assert.rejects(bad, /did not confirm/);
+  assert.deepEqual(client.state.autoAnswer, mode(sideParent, true));
+
+  await client.openThread(sideParent, sideChild);
+  const sideRead = requests.at(-1);
+  update(sideParent, true);
+  assert.equal(client.state.autoAnswer.enabled, undefined);
+  peer.respond(sideRead, mode(sideChild, false));
+  const leaving = client.setAutoAnswer(sideChild, true);
+  const late = requests.at(-1);
+  await client.openThread(sideParent);
+  peer.respond(requests.at(-1), mode(sideParent, true));
+  peer.respond(late, mode(sideChild, true));
+  await leaving;
+  assert.deepEqual(client.state.autoAnswer, mode(sideParent, true));
+  peer.notify("account/updated", {});
+  update(sideParent, true);
+  assert.equal(client.state.autoAnswer, null);
+  const beforeReconnect = requests.length;
+  peer.close();
+  t.mock.timers.tick(2000);
+  await until(() => peers.length === 2 && requests.length > beforeReconnect);
+  peers[1].respond(requests.at(-1), mode(sideParent, false));
+  assert.deepEqual(client.state.autoAnswer, mode(sideParent, false));
+  peers[1].notify("thread/closed", { threadId: sideParent });
+  peers[1].notify("web/autoAnswer/changed", mode(sideParent, true));
+  assert.equal(client.state.autoAnswer, null);
+});
+
+test("auto-answer requires a saved thread with confirmed direct input", async (t) => {
+  const requests = [];
+  const temporary = sideResponses({ storage: "temporary" });
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method?.startsWith("web/autoAnswer/")) {
+      requests.push(q.params.threadId);
+      p.respond(q, { threadId: q.params.threadId, enabled: false });
+      return true;
+    }
+    if (q.method === "thread/resume" && q.params.threadId === otherMain) {
+      p.receive({ id: q.id, error: { message: "Writer unavailable" } });
+      return true;
+    }
+    return temporary(p, q);
+  });
+  await client.openThread(sideParent);
+  await assert.rejects(
+    client.setAutoAnswer(sideChild, true),
+    /writable session/,
+  );
+  await client.openThread(sideParent, sideChild);
+  await assert.rejects(
+    client.setAutoAnswer(sideChild, true),
+    /writable session/,
+  );
+  await client.openThread(otherMain);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  await assert.rejects(client.setAutoAnswer(otherMain, true), /read-only/);
+  const unknown = "00000000-0000-4000-8000-000000000104";
+  await client.openThread(unknown);
+  assert.equal(client.state.thread.canAcceptDirectInput, undefined);
+  await assert.rejects(client.setAutoAnswer(unknown, true), /writable session/);
+  assert.deepEqual(requests, [sideParent]);
+});
+
 test("session goal hydration is scoped to the selected attachment and cannot overwrite a newer event", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   const reads = [];

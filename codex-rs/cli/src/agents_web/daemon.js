@@ -886,6 +886,7 @@ export function createAgentClient({
     turns: [],
     tokenUsage: null,
     goal: null,
+    autoAnswer: null,
     rateLimits: null,
     accountRateLimits: [],
     loadingThread: Boolean(singleThreadId),
@@ -1269,6 +1270,61 @@ export function createAgentClient({
         if (revision === goalRevision && error.code === -32601)
           goalsUnsupported = true;
       });
+  }
+
+  function applyAutoAnswer(result) {
+    if (
+      !state.autoAnswer ||
+      result?.threadId !== state.autoAnswer.threadId ||
+      typeof result.enabled !== "boolean"
+    )
+      return false;
+    state.autoAnswer = { threadId: result.threadId, enabled: result.enabled };
+    changed();
+    return true;
+  }
+
+  function loadAutoAnswer() {
+    const thread = state.thread;
+    if (
+      thread?.canAcceptDirectInput !== true ||
+      !uuid.test(thread.id) ||
+      thread.id !== thread.id.toLowerCase() ||
+      thread.ephemeral ||
+      activeSideStorage === "temporary"
+    )
+      return;
+    const scope = (state.autoAnswer = { threadId: thread.id });
+    request("web/autoAnswer/get", { threadId: thread.id }, (result) => {
+      if (state.autoAnswer === scope) applyAutoAnswer(result);
+    }).catch(() => {});
+  }
+
+  async function setAutoAnswer(threadId, enabled) {
+    const current = state.autoAnswer;
+    if (
+      writableThread() !== threadId ||
+      state.selectedId !== threadId ||
+      state.creatingSide ||
+      current?.threadId !== threadId ||
+      typeof current.enabled !== "boolean" ||
+      typeof enabled !== "boolean"
+    )
+      throw new Error("Open a writable session to change auto-answer.");
+    if (current.saving || current.enabled === enabled) return;
+    const pending = (state.autoAnswer = { ...current, saving: true });
+    changed();
+    try {
+      await request("web/autoAnswer/set", { threadId, enabled }, (result) => {
+        if (state.autoAnswer === pending && !applyAutoAnswer(result))
+          throw new Error("The host did not confirm the auto-answer setting.");
+      });
+    } catch (error) {
+      if (state.autoAnswer !== pending) return;
+      state.autoAnswer = current;
+      changed();
+      throw error;
+    }
   }
 
   function hydrateContext() {
@@ -2630,6 +2686,7 @@ export function createAgentClient({
 
   function clearThread() {
     clearGoal();
+    state.autoAnswer = null;
     pendingRead = null;
     frozenReceipt = false;
     holdUnread = false;
@@ -2765,6 +2822,7 @@ export function createAgentClient({
           }
           hydrateContext();
           hydrateGoal();
+          loadAutoAnswer();
           changed();
           const remaining = HISTORY.limit - page.data.length;
           if (olderCursor && remaining > 0) {
@@ -2969,6 +3027,7 @@ export function createAgentClient({
             resolveDefaultEffort();
             hydrateContext();
             hydrateGoal();
+            loadAutoAnswer();
             loadSelectedReceipt(id, generation, peer);
             changed();
           },
@@ -3649,6 +3708,7 @@ export function createAgentClient({
         return;
       }
       clearGoal();
+      state.autoAnswer = null;
       state.requests = state.requests.filter(
         (r) => r.method !== ELICITATION_REQUEST,
       );
@@ -3691,6 +3751,10 @@ export function createAgentClient({
       return;
     }
     const id = p.threadId;
+    if (method === "web/autoAnswer/changed") {
+      applyAutoAnswer(p);
+      return;
+    }
     if (sessionBatch?.targets.has(id) && method === "thread/archived")
       sessionBatch.archived.add(id);
     if (method === "web/sideConversation/queuedResult") {
@@ -3788,6 +3852,7 @@ export function createAgentClient({
       return;
     }
     if (method === "thread/closed" && state.selectedId === id) {
+      state.autoAnswer = null;
       updateReceipt(id, undefined);
       return;
     }
@@ -4072,6 +4137,7 @@ export function createAgentClient({
     sendingQuestions.clear();
     socket = null;
     clearGoal();
+    state.autoAnswer = null;
     goalsUnsupported = false;
     clearInterval(resourceTimer);
     resourceJob = null;
@@ -4437,6 +4503,7 @@ export function createAgentClient({
     acknowledgeRead,
     markCatalogRead,
     answerAsyncQuestion,
+    setAutoAnswer,
     refreshAccountRateLimits,
     refreshHostResources,
     loadPreferences,

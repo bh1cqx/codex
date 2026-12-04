@@ -69,6 +69,15 @@ const TOKEN_PREFIX: &str = "codex-token.";
 // Match the maximum response accepted by the native remote app-server client.
 const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 
+#[path = "agents_web/answer_choices.rs"]
+mod answer_choices;
+#[path = "agents_web/auto_answer.rs"]
+mod auto_answer;
+#[path = "agents_web/auto_answer_control.rs"]
+mod auto_answer_control;
+
+const AUTO_ANSWER_GUIDANCE: &str = "Auto-answer is enabled for this task. Use the existing requirements and evidence to choose routine preferences yourself and continue until the task is complete. Follow the recommended choice when one is offered. If information is missing, proceed with reasonable assumptions where possible. This setting grants no new permissions. Follow any later user direction, pause, or stop. This guidance ends with this task or when auto-answer is turned off.";
+
 #[path = "agents_web/async_replies.rs"]
 mod async_replies;
 
@@ -116,6 +125,7 @@ struct WebState {
     downloads: local_files::Downloads,
     sides: side::CreationLocks,
     answers: async_replies::Claims,
+    auto_answers: answer_choices::Store,
     worktree_slots: Arc<tokio::sync::Semaphore>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tmux: tmux::TmuxState,
@@ -163,6 +173,7 @@ impl WebState {
             downloads: local_files::Downloads::default(),
             sides: side::CreationLocks::default(),
             answers: async_replies::Claims::default(),
+            auto_answers: answer_choices::Store::new(codex_home),
             worktree_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             tmux: tmux::TmuxState::default(),
@@ -192,7 +203,11 @@ pub(crate) async fn run(socket_path: &Path, port: u16, cwd: &Path) -> anyhow::Re
         state.origin
     )?;
     drop(token);
-    axum::serve(listener, routes(Arc::new(state))).await?;
+    let state = Arc::new(state);
+    let auto_answers = auto_answer::start(Arc::clone(&state));
+    let server = axum::serve(listener, routes(state)).await;
+    auto_answers.abort();
+    server?;
     Ok(())
 }
 
@@ -417,6 +432,11 @@ async fn relay(
 ) -> anyhow::Result<()> {
     let mut tab = BrowserTab::default();
     let mut preferences = state.preferences.subscribe();
+    let mut auto_answer_runs = state.auto_answers.subscribe();
+    let mut auto_answer_view: Option<auto_answer_control::View> = None;
+    let mut auto_answer_jobs = tokio::task::JoinSet::new();
+    let mut auto_answer_pending = None;
+    let mut auto_answer_owner: Option<String> = None;
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
@@ -434,6 +454,25 @@ async fn relay(
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::AutoAnswer(id, op))) => {
+                        let generation = (tab.selection_generation, account_generation);
+                        match auto_answer_pending.take() {
+                            Some((previous, scope)) if scope == generation => {
+                                auto_answer_pending = Some((previous, scope));
+                                browser.send(BrowserMessage::text(auto_answer_control::error(&id, "Another auto-answer request is pending. Try again."))).await?;
+                                continue;
+                            }
+                            Some((previous, _)) => {
+                                auto_answer_jobs.abort_all();
+                                browser.send(BrowserMessage::text(auto_answer_control::error(&previous, "The selected session changed."))).await?;
+                            }
+                            None => (),
+                        }
+                        auto_answer_pending = Some((id.clone(), generation));
+                        let service = Arc::clone(&state);
+                        let owner = auto_answer_owner.clone();
+                        auto_answer_jobs.spawn(async move { (id, generation, op.prepare(&service, owner).await) });
+                    }
                     Ok(Some(BrowserRequest::Side(id,request,home)))=>{
                         if side_job.is_some() {
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"A side conversation operation is already in progress."}}).to_string())).await?;
@@ -567,6 +606,44 @@ async fn relay(
                 Some(BrowserMessage::Ping(_) | BrowserMessage::Pong(_)) => (),
                 _ => break,
             },
+            Some(done) = auto_answer_jobs.join_next(), if !auto_answer_jobs.is_empty() => {
+                let (id, generation, prepared) = match done {
+                    Ok(value) => value,
+                    Err(error) if error.is_cancelled() => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                if !auto_answer_pending.as_ref().is_some_and(|(request, scope)| *request == id && *scope == generation) { continue; }
+                auto_answer_pending = None;
+                let result = match prepared {
+                    Ok(change) if generation == (tab.selection_generation, account_generation) && auto_answer_control::writable(&tab, change.thread) => {
+                        change.apply(Arc::clone(&state)).await
+                    }
+                    Ok(_) => Err(anyhow::anyhow!("The selected session changed. Reopen the session and try again.")),
+                    Err(error) => Err(error),
+                };
+                let reply = match result {
+                    Ok(mut view) => {
+                        auto_answer_owner = Some(view.owner.clone());
+                        view.sync(&auto_answer_runs.borrow());
+                        let result = view.value();
+                        auto_answer_view = Some(view);
+                        json!({"id":id,"result":result}).to_string()
+                    }
+                    Err(err) => auto_answer_control::error(&id, &err.to_string()),
+                };
+                browser.send(BrowserMessage::text(reply)).await?;
+            }
+            Ok(()) = auto_answer_runs.changed() => {
+                let note = {
+                    let runs = auto_answer_runs.borrow_and_update();
+                    auto_answer_view.as_mut().and_then(|view| {
+                        (auto_answer_control::writable(&tab, view.thread) && view.sync(&runs)).then(|| view.value())
+                    })
+                };
+                if let Some(params) = note {
+                    browser.send(BrowserMessage::text(json!({"method":"web/autoAnswer/changed","params":params}).to_string())).await?;
+                }
+            }
             Ok(()) = preferences.changed() => {
                 let latest = preferences.borrow_and_update().clone();
                 if let Some(prefs) = latest {
@@ -697,6 +774,9 @@ async fn relay(
                             match note["method"].as_str() {
                                 Some("account/updated") if !workspace_routing_ready(&note["params"]) => {
                                     account_generation = account_generation.wrapping_add(1);
+                                    auto_answer_view = None;
+                                    auto_answer_owner = None;
+                                    tab.auto_answer_attached = false;
                                 }
                                 Some("thread/reverted" | "thread/deleted") => {
                                     if let Some(id) = note["params"]["threadId"].as_str().and_then(|s| ThreadId::from_string(s).ok()) {
@@ -752,6 +832,7 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 
 enum BrowserRequest {
     AsyncAnswer(async_replies::Submission),
+    AutoAnswer(RequestId, auto_answer_control::Operation),
     Side(RequestId, side::Request, PathBuf),
     PermissionModes(RequestId, ThreadScope, PermissionRequest),
     Preferences(RequestId, preferences::Operation),
@@ -1075,12 +1156,19 @@ struct DaemonRpc {
 }
 impl DaemonRpc {
     async fn new(path: &Path, client_name: &str) -> anyhow::Result<Self> {
+        Self::new_with_human_approval(path, client_name, true).await
+    }
+    async fn new_with_human_approval(
+        path: &Path,
+        client_name: &str,
+        required_human_approval: bool,
+    ) -> anyhow::Result<Self> {
         let mut peer = Self {
             socket: connect_daemon(path).await?,
             id: 0,
             supports_list_ids: false,
         };
-        let initialized = peer.call("initialize",json!({"clientInfo":{"name":client_name,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":true}})).await?;
+        let initialized = peer.call("initialize",json!({"clientInfo":{"name":client_name,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":required_human_approval}})).await?;
         peer.supports_list_ids = catalog_membership::supported(&initialized);
         peer.socket
             .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
@@ -1238,6 +1326,25 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/autoAnswer/get" | "web/autoAnswer/set"
+            ) =>
+        {
+            let mut op = auto_answer_control::Operation::parse(req)
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Invalid auto-answer request."))?;
+            if !auto_answer_control::writable(tab, op.thread) {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Open the writable saved session before changing auto-answer.",
+                ));
+            }
+            op.parent = tab.thread.as_ref().and_then(|t| t.attached_to.clone());
+            op.just_created = tab.auto_answer_new;
+            return Ok(Some(BrowserRequest::AutoAnswer(req.id.clone(), op)));
+        }
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
@@ -1723,6 +1830,8 @@ struct BrowserTab {
     selection_generation: u64,
     catalog_membership: catalog_membership::LoadedSessions,
     interactive_attachment: bool,
+    auto_answer_attached: bool,
+    auto_answer_new: bool,
     pending: HashMap<RequestId, ReplyRule>,
     goal_reads: HashMap<RequestId, (String, u64)>,
     goal_owner: Option<String>,
@@ -1747,6 +1856,8 @@ struct ThreadDirectory {
     history_mode: Option<String>,
     #[serde(rename = "canAcceptDirectInput")]
     direct_input: Option<bool>,
+    #[serde(default)]
+    ephemeral: bool,
     #[serde(rename = "attachedToThreadId")]
     attached_to: Option<String>,
     #[serde(rename = "threadSource")]
@@ -1850,6 +1961,8 @@ impl BrowserTab {
 
     fn invalidate_selection(&mut self) {
         self.selection_generation += 1;
+        self.auto_answer_attached = false;
+        self.auto_answer_new = false;
         self.goal_owner = None;
         self.pending
             .retain(|_, rule| !matches!(rule, ReplyRule::Elicitation { .. }));
@@ -1893,6 +2006,7 @@ impl BrowserTab {
                 self.context_lifetime = None;
                 self.opening = Some(req.id.clone());
                 self.reading = None;
+                self.auto_answer_new = req.method == "thread/start";
                 self.resume_selection = (req.method == "thread/resume")
                     .then(|| thread_id.map(str::to_owned))
                     .flatten();
@@ -2030,6 +2144,7 @@ impl BrowserTab {
                 if let Some(cwd) = result.cwd {
                     thread.cwd = cwd;
                 }
+                self.auto_answer_attached = attached;
                 self.interactive_attachment = attached;
                 self.thread = Some(thread);
             }

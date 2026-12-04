@@ -8165,8 +8165,21 @@ async function forkSelectedSession() {
   if (!id || id !== state.selectedId) return false;
   updateUrl(id);
 }
+function selectedAutoAnswer() {
+  const mode = state?.autoAnswer;
+  return mode && mode.threadId === state.selectedId && canCompose()
+    ? mode
+    : null;
+}
+$("auto-answer-active").onclick = (event) => {
+  const mode = selectedAutoAnswer();
+  if (!mode?.enabled || mode.saving) return;
+  if (!event.detail) $("thread-actions").focus({ preventScroll: true });
+  void client.setAutoAnswer(mode.threadId, false).catch(showError);
+};
 const syncHeaderActions = installHeaderActions({
   colorOptions,
+  getAutoAnswer: selectedAutoAnswer,
   getThread: () =>
     state?.connection === "connected" &&
     state.thread?.id === state.selectedId &&
@@ -8188,6 +8201,10 @@ const syncHeaderActions = installHeaderActions({
       });
     } else if (action === "pin") {
       void runRowAction(thread.id, action);
+    } else if (action === "auto-answer") {
+      const mode = selectedAutoAnswer();
+      if (mode?.threadId === thread.id)
+        void client.setAutoAnswer(thread.id, !mode.enabled).catch(showError);
     } else {
       editDialog(action, thread);
     }
@@ -8376,6 +8393,16 @@ function render() {
     closeSideChooser();
   }
   syncHeaderActions();
+  const autoAnswer = selectedAutoAnswer();
+  const autoButton = $("auto-answer-active");
+  autoButton.hidden = !autoAnswer?.enabled && !autoAnswer?.saving;
+  autoButton.disabled = Boolean(autoAnswer?.saving);
+  autoButton.lastElementChild.hidden = autoButton.disabled;
+  const autoLabel = autoAnswer?.saving
+    ? `Turning auto-answer ${autoAnswer.enabled ? "off" : "on"}…`
+    : "Auto-answer on";
+  if (autoButton.firstElementChild.textContent !== autoLabel)
+    autoButton.firstElementChild.textContent = autoLabel;
   applyTheme(state.preferences);
   if ($("file-preview").open) {
     filePreview.syncDisplay();
