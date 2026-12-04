@@ -2,6 +2,7 @@
 
 use anyhow::Context;
 use anyhow::ensure;
+use codex_protocol::ThreadId;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -22,7 +23,8 @@ use std::time::Instant;
 use tokio::sync::watch;
 
 const FILE_NAME: &str = "agents-web-preferences.json";
-const MAX_BYTES: u64 = 4096;
+const MAX_APPEARANCE_BYTES: usize = 4096;
+const MAX_BYTES: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -295,11 +297,47 @@ impl TryFrom<Vec<String>> for ResourceMounts {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "String")]
+struct SessionColor(String);
+
+impl TryFrom<String> for SessionColor {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "blue" | "teal" | "green" | "amber" | "orange" | "rose" | "violet" => Ok(Self(value)),
+            _ => Err("Unknown session color."),
+        }
+    }
+}
+
+fn session_colors<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let colors = BTreeMap::<String, T>::deserialize(deserializer)?;
+    if !colors
+        .keys()
+        .all(|key| ThreadId::from_string(key).is_ok_and(|id| id.to_string() == *key))
+    {
+        return Err(serde::de::Error::custom("Invalid session ID."));
+    }
+    Ok(colors)
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Preferences {
     color_scheme: ColorScheme,
     palette: Palette,
+    #[serde(
+        default,
+        deserialize_with = "session_colors",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    session_colors: BTreeMap<String, SessionColor>,
     #[serde(default, skip_serializing_if = "InstallationName::is_empty")]
     installation_name: InstallationName,
     #[serde(default, skip_serializing_if = "ResourceMounts::is_default")]
@@ -365,6 +403,8 @@ pub(super) struct Preferences {
 pub(super) struct Patch {
     color_scheme: Option<ColorScheme>,
     palette: Option<Palette>,
+    #[serde(default, deserialize_with = "session_colors")]
+    session_colors: BTreeMap<String, Option<SessionColor>>,
     installation_name: Option<InstallationName>,
     resource_mounts: Option<ResourceMounts>,
     activity_groups: Option<ActivityGroups>,
@@ -386,6 +426,28 @@ pub(super) struct Patch {
 }
 
 impl Preferences {
+    fn check_size(&mut self, bytes: usize) -> anyhow::Result<()> {
+        ensure!(
+            bytes as u64 <= MAX_BYTES,
+            "Too many session colors. Remove some colors before saving."
+        );
+        if bytes > MAX_APPEARANCE_BYTES {
+            ensure!(
+                !self.session_colors.is_empty(),
+                "These preferences exceed the size limit. Select fewer disk volumes."
+            );
+            // Only per-session colors use the larger file budget.
+            let colors = std::mem::take(&mut self.session_colors);
+            let appearance = serde_json::to_vec_pretty(&*self);
+            self.session_colors = colors;
+            ensure!(
+                appearance?.len() < MAX_APPEARANCE_BYTES,
+                "These preferences exceed the size limit. Select fewer disk volumes."
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn resource_mounts(&self) -> &[String] {
         &self.resource_mounts.0
     }
@@ -451,6 +513,9 @@ impl Operation {
                         "diffWrap" | "desktopViewerWrap" | "mobileViewerWrap" => value.is_boolean(),
                         "desktopViewerFontSize" | "mobileViewerFontSize" => value.is_u64(),
                         "desktopHeader" | "mobileHeader" => value.is_object(),
+                        "sessionColors" => value.as_object().is_some_and(|map| {
+                            !map.is_empty() && map.len() <= MAX_BYTES as usize / 36
+                        }),
                         "resourceMounts" => value.is_array(),
                         _ => value.is_string(),
                     }) =>
@@ -531,13 +596,17 @@ impl Store {
                 if let Some(mounts) = patch.resource_mounts {
                     updated.resource_mounts = mounts;
                 }
+                for (id, color) in patch.session_colors {
+                    if let Some(color) = color {
+                        updated.session_colors.insert(id, color);
+                    } else {
+                        updated.session_colors.remove(&id);
+                    }
+                }
                 apply_header(&mut updated.desktop_header, patch.desktop_header);
                 apply_header(&mut updated.mobile_header, patch.mobile_header);
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
-                ensure!(
-                    contents.len() as u64 <= MAX_BYTES,
-                    "These preferences exceed the size limit. Select fewer disk volumes."
-                );
+                updated.check_size(contents.len())?;
                 codex_utils_path::write_atomically(&self.path, &contents)
                     .context("Could not replace agents-web-preferences.json")?;
                 File::options()
@@ -584,9 +653,11 @@ fn read(path: &Path) -> anyhow::Result<Preferences> {
         bytes.len() as u64 <= MAX_BYTES,
         "agents-web-preferences.json is too large. Repair or remove the file before saving preferences."
     );
-    serde_json::from_slice(&bytes).context(
+    let mut prefs: Preferences = serde_json::from_slice(&bytes).context(
         "Invalid agents-web-preferences.json. Repair or remove the file before saving preferences",
-    )
+    )?;
+    prefs.check_size(bytes.len())?;
+    Ok(prefs)
 }
 
 fn lock_for_update(path: &Path) -> io::Result<File> {
@@ -623,6 +694,122 @@ mod tests {
 
     fn update(patch: Value) -> Operation {
         Operation::parse("web/preferences/update", Some(&patch)).expect("valid test patch")
+    }
+
+    #[test]
+    fn patches_session_colors_by_id_and_persists_them_across_restarts() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let initial = br#"{"colorScheme":"light","palette":"classic","resourceMounts":["/disk"]}"#;
+        fs::write(&store.path, initial)?;
+        let before = store.execute(Operation::Get)?;
+        assert!(
+            serde_json::to_value(&before)?
+                .get("sessionColors")
+                .is_none()
+        );
+        assert_eq!(fs::read(&store.path)?, initial);
+        let mut subscriber = store.subscribe();
+        let ids = [
+            "00000000-0000-4000-8000-0000000000aa",
+            "00000000-0000-4000-8000-0000000000bb",
+        ];
+        let colors = json!({(ids[0]):"teal",(ids[1]):"violet"});
+        let saved = store.execute(update(json!({"sessionColors":colors})))?;
+        assert_eq!(serde_json::to_value(&saved)?["sessionColors"], colors);
+        assert!(subscriber.has_changed()?);
+        assert_eq!(subscriber.borrow_and_update().as_ref(), Some(&saved));
+        assert_eq!(saved.resource_mounts(), ["/disk"]);
+        assert_eq!(Store::new(home.path()).execute(Operation::Get)?, saved);
+        let one = store.execute(update(
+            json!({"sessionColors":{(ids[0]):"blue",(ids[1]):null}}),
+        ))?;
+        assert_eq!(
+            serde_json::to_value(&one)?["sessionColors"],
+            json!({(ids[0]):"blue"})
+        );
+        subscriber.borrow_and_update();
+        store.execute(update(
+            json!({"sessionColors":{(ids[0]):"blue",(ids[1]):null}}),
+        ))?;
+        assert!(!subscriber.has_changed()?);
+        assert_eq!(
+            store.execute(update(json!({"sessionColors":{(ids[0]):null}})))?,
+            before
+        );
+        let disk: Value = serde_json::from_slice(&fs::read(&store.path)?)?;
+        assert!(disk.get("sessionColors").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_session_colors_without_partial_updates() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path());
+        let id = "00000000-0000-4000-8000-0000000000aa";
+        let colors = json!({(id):"amber"});
+        store.execute(update(json!({"sessionColors":colors})))?;
+        let receiver = store.subscribe();
+        let original = fs::read(&store.path)?;
+        for invalid in [
+            json!(null),
+            json!(true),
+            json!([]),
+            json!({}),
+            json!({"other":"blue"}),
+            json!({(id.to_uppercase()):null}),
+            json!({(id.replace('-', "")):"blue"}),
+            json!({(id):"unknown"}),
+            json!({(id):12}),
+            json!({(id):{"blue":null}}),
+        ] {
+            assert!(
+                Operation::parse(
+                    "web/preferences/update",
+                    Some(&json!({"palette":"aurora","sessionColors":invalid}))
+                )
+                .is_none()
+            );
+        }
+        let mut corrupt: Value = serde_json::from_slice(&original)?;
+        corrupt["sessionColors"][id] = Value::Null;
+        let bad = serde_json::to_vec(&corrupt)?;
+        fs::write(&store.path, &bad)?;
+        assert!(store.execute(Operation::Get).is_err());
+        assert!(store.execute(update(json!({"palette":"aurora"}))).is_err());
+        assert_eq!(fs::read(&store.path)?, bad);
+        assert!(!receiver.has_changed()?);
+        Ok(())
+    }
+
+    #[test]
+    fn session_colors_have_a_separate_bounded_file_budget() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path());
+        let catalog = |range: std::ops::Range<u128>| {
+            Value::Object(
+                range
+                    .map(|n| (ThreadId::from_u128(n).to_string(), json!("orange")))
+                    .collect(),
+            )
+        };
+        let colors = catalog(0..256);
+        let saved = store.execute(update(json!({"sessionColors":colors})))?;
+        assert!(fs::metadata(&store.path)?.len() > MAX_APPEARANCE_BYTES as u64);
+        assert_eq!(Store::new(dir.path()).execute(Operation::Get)?, saved);
+        assert!(
+            store
+                .execute(update(json!({
+                    "sessionColors":catalog(256..6256), "palette":"velvet"
+                })))
+                .is_err()
+        );
+        assert!(store.execute(update(json!({
+            "resourceMounts":[format!("/{}", "x".repeat(3000)), format!("/{}", "y".repeat(3000))],
+            "sessionColors":{(ThreadId::from_u128(0).to_string()):null}
+        }))).is_err());
+        assert_eq!(store.execute(Operation::Get)?, saved);
+        Ok(())
     }
 
     #[test]
@@ -1269,15 +1456,17 @@ mod tests {
         let first = Store::new(dir.path());
         let second = Store::new(dir.path());
         let both_ready = Barrier::new(2);
+        let first_id = ThreadId::from_u128(10).to_string();
+        let second_id = ThreadId::from_u128(11).to_string();
         std::thread::scope(|s| -> anyhow::Result<()> {
             let dark = s.spawn(|| {
                 both_ready.wait();
-                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopViewerWrap":true,"desktopViewerFontSize":15,"desktopActivityGroups":"collapsed","desktopHeader":{"directory":false}})))
+                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopViewerWrap":true,"desktopViewerFontSize":15,"desktopActivityGroups":"collapsed","desktopHeader":{"directory":false},"sessionColors":{(first_id.clone()):"amber"}})))
             });
             let classic = s.spawn(|| {
                 both_ready.wait();
                 second.execute(update(
-                    json!({"palette":"classic","mobileViewerWrap":false,"mobileViewerFontSize":11,"mobileActivityGroups":"expanded","desktopHeader":{"effort":false},"mobileHeader":{"status":false}}),
+                    json!({"palette":"classic","mobileViewerWrap":false,"mobileViewerFontSize":11,"mobileActivityGroups":"expanded","desktopHeader":{"effort":false},"mobileHeader":{"status":false},"sessionColors":{(second_id.clone()):"green"}}),
                 ))
             });
             dark.join().unwrap()?;
@@ -1289,6 +1478,11 @@ mod tests {
             Preferences {
                 color_scheme: ColorScheme::Dark,
                 installation_name: InstallationName::default(),
+                session_colors: [
+                    (first_id, SessionColor("amber".into())),
+                    (second_id, SessionColor("green".into()))
+                ]
+                .into(),
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Collapsed,
                 resource_mounts: ResourceMounts::default(),
