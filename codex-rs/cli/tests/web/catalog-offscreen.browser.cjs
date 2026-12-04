@@ -14,7 +14,7 @@ async function check(browser, touch) {
       id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
       name: `Review ${index}`,
       updatedAt: 1700000000 - index,
-      cwd: "/project",
+      cwd: index < 280 ? "/project" : "/review",
       status: { type: "idle" },
       source: "cli",
       historyMode: "paginated",
@@ -77,8 +77,29 @@ async function check(browser, touch) {
         { timeout: 4000 },
       );
     }
+    const sessions = page.locator("#session-list .session-row");
+    const catalog = page.locator("#catalog");
+    const focusId = () =>
+      page.evaluate(() => document.activeElement.dataset.threadId);
+    const scrollTop = () => catalog.evaluate((node) => node.scrollTop);
+    await sessions.nth(4).focus();
+    const before = await scrollTop();
+    await page.keyboard.press("PageDown");
+    const down = await scrollTop();
+    const next = ids.indexOf(await focusId());
+    assert(next > 5 && next < ids.length - 1);
+    assert(down - before > (await catalog.boundingBox()).height / 2);
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await focusId(), ids[next + 1]);
+    assert(
+      Math.abs((await scrollTop()) - down) <
+        (await sessions.nth(next).boundingBox()).height,
+    );
+    await page.keyboard.press("PageUp");
+    assert(ids.indexOf(await focusId()) < next);
+    assert((await scrollTop()) < down);
+    await page.keyboard.press("End");
     const row = last.locator(".session-row");
-    await row.focus();
     await page.waitForFunction((id) => {
       const button = document.activeElement;
       const bounds = button.getBoundingClientRect();
@@ -93,6 +114,16 @@ async function check(browser, touch) {
       .locator('#session-list .session-row[aria-pressed="true"]')
       .evaluateAll((nodes) => nodes.map((n) => n.dataset.threadId));
     assert.deepEqual(selected, ids.slice(-2));
+    await page.keyboard.press("PageUp");
+    await page.keyboard.press("End");
+    assert.equal(await focusId(), ids.at(-1));
+    assert.equal(
+      await page
+        .locator('#session-list .session-row[aria-pressed="true"]')
+        .count(),
+      2,
+    );
+    assert.equal(new URL(page.url()).searchParams.has("thread"), false);
     const activate = (control) => (touch ? control.tap() : control.click());
     await activate(last.locator(".row-more"));
     await page.locator("#row-menu").waitFor();
@@ -141,6 +172,25 @@ async function check(browser, touch) {
       (n) =>
         document.querySelectorAll("#session-list .session-row").length === n,
       rows.length,
+    );
+    await page.locator("#grouping").selectOption("directory");
+    const heading = page.getByRole("button", { name: "/review, 40 sessions" });
+    await activate(heading);
+    await page
+      .locator('#session-list .group-toggle[aria-expanded="false"]')
+      .waitFor();
+    await sessions.first().press("End");
+    assert(await heading.evaluate((node) => node === document.activeElement));
+    const query = page.locator("#query");
+    await query.fill("Review");
+    await query.evaluate((input) => input.setSelectionRange(0, 0));
+    await query.press("End");
+    assert(
+      await query.evaluate(
+        (input) =>
+          input === document.activeElement &&
+          input.selectionStart === input.value.length,
+      ),
     );
     console.log(
       `${touch ? "Touch" : "Desktop"} catalog keeps offscreen sessions reachable`,

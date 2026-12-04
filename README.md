@@ -93,6 +93,8 @@ Choose the folder beside the search field to filter the list to one exact workin
 
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout. Reloading this tab also restores its directory, status filter, search, grouping and collapsed groups. A fresh tab opens the full session list.
 
+With a session row or group heading focused, **Page Up** and **Page Down** move through the list one screen at a time. **End** focuses the last visible entry. **Home** takes you back to the filters.
+
 Choose **By color** to group sessions by their assigned color. Pinned sessions keep their order at the top. Sessions without a color appear together at the end. Search and status filters work within this view.
 
 Press `/` to search the list. Matching text is highlighted, including matches later in the latest prompt or reply. Press **Enter** to open the first visible match, or use the arrow keys to choose one. **Search all sessions** carries the same query into saved conversations. Enter with no visible matches opens that search. In saved-session search, select **Last active** to switch to **Created** and see the newest sessions first. Choose **More matches** to read the next page. Returning to the list restores focus to the session row when it is still visible.
