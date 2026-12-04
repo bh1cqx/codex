@@ -24,6 +24,8 @@ use crate::hook_runtime::run_post_compact_hooks;
 use crate::hook_runtime::run_pre_compact_hooks;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CompactionTurnMetadata;
+use crate::responses_retry::ResponsesStreamRetryState;
+use crate::responses_retry::is_early_stream_close;
 use crate::session::FileAudioDurations;
 use crate::session::RequestEffortUsage;
 use crate::session::session::Session;
@@ -304,6 +306,7 @@ async fn run_compact_task_inner_impl(
 
     let max_retries = turn_context.provider.info().stream_max_retries();
     let mut retries = 0;
+    let mut stream_retry = ResponsesStreamRetryState::default();
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
@@ -368,6 +371,22 @@ async fn run_compact_task_inner_impl(
                 }
                 sess.set_total_tokens_full(turn_context.as_ref()).await;
                 return Err(e);
+            }
+            Err(e)
+                if !matches!(compaction_metadata.phase(), CompactionPhase::PostTurn)
+                    && is_early_stream_close(&e) =>
+            {
+                stream_retry
+                    .wait_after_early_close(
+                        &e,
+                        max_retries,
+                        codex_client::RetryOperation::Sampling,
+                        &mut client_session,
+                        &sess,
+                        &turn_context,
+                    )
+                    .or_cancel(&step_context.turn_cancellation)
+                    .await?;
             }
             Err(e) if retries < max_retries => {
                 retries += 1;
