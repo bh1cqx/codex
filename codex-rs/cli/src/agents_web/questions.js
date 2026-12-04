@@ -1,3 +1,5 @@
+export const ELICITATION_REQUEST = "mcpServer/elicitation/request";
+
 const opening = "<send_user_message_question_reply>";
 const closing = "</send_user_message_question_reply>";
 const idePrefix = "# Context from my IDE setup:\n";
@@ -662,9 +664,11 @@ export function installDecisionInbox({
     projectionInputs = inputs;
     const items = [];
     for (const request of s.requests) {
+      const external = request.method === ELICITATION_REQUEST;
       if (
         request.params.threadId !== s.thread.id ||
-        (request.params.turnId &&
+        (!external &&
+          request.params.turnId &&
           s.activeTurnId &&
           request.params.turnId !== s.activeTurnId)
       )
@@ -678,8 +682,10 @@ export function installDecisionInbox({
           ? request.params.questions[0].question ||
             request.params.questions[0].header ||
             "Feedback"
-          : approvalTitle(request),
-        kind: question ? "input" : "approval",
+          : external
+            ? `External action · ${request.params.serverName}`
+            : approvalTitle(request),
+        kind: question || external ? "input" : "approval",
         turnId: request.params.turnId,
       });
     }
@@ -976,7 +982,10 @@ export function installDecisionInbox({
           );
         };
         let draft;
-        if (current.kind === "input") {
+        if (
+          current.kind === "input" &&
+          current.request?.method !== ELICITATION_REQUEST
+        ) {
           const key = JSON.stringify([
             id,
             current.turnId,
