@@ -274,9 +274,47 @@ async function verify(browser, mobile) {
       "Saved before quota",
     );
     await waitText("Saved before quota");
-    limited.reply({ result: {} });
+    assert.equal(await field.evaluate((element) => element.readOnly), true);
+    assert.match(await page.locator("#composer-status").innerText(), /Sending/);
+    await field.focus();
+    await field.press("End");
+    await field.pressSequentially("Next prompt");
+    await waitText("Saved before quota");
+    limited.reply({ error: { code: -32000, message: "Try again" } });
+    await page.waitForFunction(
+      () => !document.querySelector("#message").readOnly,
+    );
+    assert.equal(await field.inputValue(), "Saved before quota");
+    assert.deepEqual(await names.allTextContents(), ["keep.png"]);
+    await field.fill("Changed after rejection");
+    const confirmed = await submit(
+      "#send",
+      "turn/start",
+      idle,
+      "Changed after rejection",
+      1,
+    );
+    confirmed.reply({ result: {} });
     await waitText("");
     await names.waitFor({ state: "hidden" });
+    await field.fill("Keep through disconnect");
+    const lost = await submit(
+      "#send",
+      "turn/start",
+      idle,
+      "Keep through disconnect",
+      0,
+    );
+    lost.disconnect();
+    await page.waitForFunction(
+      () => !document.querySelector("#message").readOnly,
+    );
+    assert.equal(await field.inputValue(), "Keep through disconnect");
+    assert.equal(
+      await recovery.isVisible(),
+      false,
+      "The original remains in the composer for an explicit retry",
+    );
   } finally {
     await page.close();
   }
