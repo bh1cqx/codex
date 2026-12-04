@@ -493,6 +493,27 @@ fn browser_actions_preserve_the_threads_permissions() {
 }
 
 #[test]
+fn queue_reorder_requires_the_current_writable_session() -> anyhow::Result<()> {
+    let request = |thread: &str| {
+        json!({"id":12,"method":"thread/queue/reorder","params":{"threadId":thread,"queuedSubmissionIds":["c","b","a"]}}).to_string()
+    };
+    let mut tab = BrowserTab::default();
+    tab.thread = Some(serde_json::from_value(
+        json!({"id":"t","cwd":"/fixture", "canAcceptDirectInput":true}),
+    )?);
+    assert!(client_message(&request("t"), &mut tab, "/fixture").is_err());
+    tab.interactive_attachment = true;
+    assert!(client_message(&request("other"), &mut tab, "/fixture").is_err());
+    assert!(matches!(
+        client_message(&request("t"), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+    tab.thread.as_mut().unwrap().direct_input = Some(false);
+    assert!(client_message(&request("t"), &mut tab, "/fixture").is_err());
+    Ok(())
+}
+
+#[test]
 fn only_outstanding_browser_approval_requests_can_be_answered() {
     let mut tab = BrowserTab::default();
     let approval =

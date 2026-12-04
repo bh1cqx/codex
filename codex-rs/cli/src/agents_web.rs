@@ -1633,6 +1633,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/queue/add" => &["threadId", "input", "clientUserMessageId"],
         "thread/queue/list" => &["threadId", "limit", "cursor"],
         "thread/queue/delete" => &["threadId", "queuedSubmissionId"],
+        "thread/queue/reorder" => &["threadId", "queuedSubmissionIds"],
         "thread/resume" => &["threadId", "excludeTurns", "initialTurnsPage"],
         "turn/start" => &[
             "threadId",
@@ -1810,6 +1811,16 @@ impl BrowserTab {
                     self.opening = None;
                     self.resume_selection = None;
                     self.reading = None;
+                }
+            }
+            "thread/queue/reorder" => {
+                if !self.interactive_attachment
+                    || self.opening.is_some()
+                    || self.thread.as_ref().is_none_or(|thread| {
+                        Some(thread.id.as_str()) != thread_id || thread.direct_input == Some(false)
+                    })
+                {
+                    return Err("Open a writable session before reordering its queue.");
                 }
             }
             "web/threadFileSearch" => {

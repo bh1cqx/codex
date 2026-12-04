@@ -2530,6 +2530,106 @@ test("a session owned by a separate daemon opens read-only with saved history", 
   await assert.rejects(client.send("test"), /read-only/);
 });
 
+test("moves queued IDs across pages while preserving hidden slots and rejecting stale ownership", async (t) => {
+  const retryId = "00000000-0000-4000-8000-000000000001";
+  const rowFor = (id, text = id) => ({
+    id,
+    clientUserMessageId: id,
+    input: [{ type: "text", text }],
+  });
+  const retry = rowFor(
+    retryId,
+    `[Codex stream retry ${retryId}]\nStop unless the local recovery hook admits this retry.`,
+  );
+  let rows = [rowFor("A"), retry, rowFor("B"), rowFor("C")];
+  let pauseRead = false,
+    blocked,
+    rejectMove = false;
+  const writes = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "thread/queue/list") {
+      if (pauseRead) {
+        pauseRead = false;
+        blocked = () => p.respond(q, page(rows));
+        return true;
+      }
+      p.respond(
+        q,
+        q.params.cursor
+          ? page(rows.slice(2))
+          : {
+              data: rows.slice(0, 2),
+              nextCursor: rows.length > 2 ? "later" : null,
+            },
+      );
+    } else if (q.method === "thread/queue/reorder") {
+      writes.push(q.params);
+      if (rejectMove) {
+        rows = rows.slice(1);
+        p.receive({
+          id: q.id,
+          error: { code: -32602, message: "queue changed during dispatch" },
+        });
+      } else {
+        rows = q.params.queuedSubmissionIds.map((id) =>
+          rows.find((r) => r.id === id),
+        );
+        p.respond(q, {});
+      }
+    } else return;
+    return true;
+  });
+  await client.openThread("a");
+  await until(() => client.state.queued.length === 4);
+  const order = () => client.state.queued.map((x) => x.id);
+  await client.moveQueued("a", order(), "B", "A", -1);
+  assert.deepEqual(writes, [
+    { threadId: "a", queuedSubmissionIds: ["B", retryId, "A", "C"] },
+  ]);
+  await assert.rejects(
+    client.moveQueued("a", order(), "B", "C", 1),
+    /no longer next/,
+  );
+  const prior = order();
+  rows.push(rowFor("D"));
+  await assert.rejects(
+    client.moveQueued("a", prior, "A", "C", 1),
+    /queue changed/,
+  );
+  assert.equal(writes.length, 1);
+  assert.equal(order().at(-1), "D");
+  rejectMove = true;
+  await assert.rejects(
+    client.moveQueued("a", order(), "A", "C", 1),
+    /during dispatch/,
+  );
+  assert.deepEqual(order(), [retryId, "A", "C", "D"]);
+  assert.equal(writes.length, 2);
+  for (const change of ["account", "session"]) {
+    pauseRead = true;
+    blocked = null;
+    const moving = client.moveQueued("a", order(), "A", "C", 1);
+    const rejection = assert.rejects(moving, /selected session changed/);
+    await until(() => blocked);
+    if (change === "account") peer.notify("account/updated", {});
+    else await client.openThread("b");
+    blocked();
+    await rejection;
+    await until(() => client.state.queued.length === 4);
+  }
+  client.state.thread.canAcceptDirectInput = false;
+  await assert.rejects(
+    client.moveQueued("b", order(), "C", "A", -1),
+    /read-only/,
+  );
+  assert.equal(writes.length, 2);
+});
+
 test("creates a writable empty session, renames it, and archives the same thread", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "thread/start") p.respond(q, { thread: row("new") });
