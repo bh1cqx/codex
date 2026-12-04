@@ -2149,6 +2149,7 @@ export function createAgentClient({
     prompt = "",
     images = [],
     restoring = false,
+    deliveryId,
   ) {
     if (sideOpen) {
       if (
@@ -2254,7 +2255,7 @@ export function createAgentClient({
       if (!current() || state.selectedId !== id || state.thread?.id !== id)
         throw new Error("Session selection changed.");
       if (prompt.trim() || images.length)
-        await deliver(prompt, Boolean(state.activeTurnId), images);
+        await deliver(prompt, Boolean(state.activeTurnId), images, deliveryId);
       return id;
     })()
       .catch((error) => {
@@ -3685,6 +3686,7 @@ export function createAgentClient({
         "turn/start",
         "turn/steer",
         "thread/queue/add",
+        "review/start",
       ].includes(waiter.method);
       waiter.reject(error);
     }
@@ -4108,8 +4110,8 @@ export function createAgentClient({
     openThread,
     openMain: () => openThread(state.mainId),
     openSideChat: (id = null) => openSide("reuse", id),
-    createSideChat: (prompt = "", images = []) =>
-      openSide("new", null, prompt, images),
+    createSideChat: (prompt = "", images = [], deliveryId) =>
+      openSide("new", null, prompt, images, false, deliveryId),
     listSideChats,
     archiveSideConversation,
     loadOlderTurns,
