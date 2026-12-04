@@ -27,7 +27,7 @@ async fn model_picker_only_saves_new_thread_defaults_on_d() -> Result<()> {
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut preset = app
         .model_catalog
-        .models
+        .models()
         .iter()
         .find(|p| p.model == "gpt-5.6-terra")
         .unwrap()
@@ -60,7 +60,7 @@ async fn model_picker_only_saves_new_thread_defaults_on_d() -> Result<()> {
         app.enqueue_thread_notification(id, ServerNotification::ThreadSettingsUpdated(updated))
             .await?;
         assert_eq!(std::fs::read_to_string(&multiline)?, layout);
-        let (next, _) = app.load_new_session_config(&server).await?;
+        let (next, _, _) = app.load_new_session_config(&server).await?;
         let fresh = server.start_thread(&next).await?;
         let saved = std::fs::read_to_string(&shared)?;
         if key == KeyCode::Enter {

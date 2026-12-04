@@ -406,7 +406,10 @@ async fn checkpoint(
                     return Ok(Some(line.timestamp));
                 }
             }
-            RolloutItem::EventMsg(EventMsg::TurnStarted(_)) => break,
+            RolloutItem::EventMsg {
+                event: EventMsg::TurnStarted(_),
+                ..
+            } => break,
             _ => {}
         }
     }

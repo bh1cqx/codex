@@ -597,6 +597,7 @@ impl StreamCore {
 pub(crate) struct StreamController {
     core: StreamCore,
     emitted_cells: usize,
+    pub(crate) phase: Option<MessagePhase>,
 }
 
 impl StreamController {
@@ -635,6 +636,7 @@ impl StreamController {
         Self {
             core: StreamCore::new(width, cwd, render_mode, inline_visualization_context),
             emitted_cells: 0,
+            phase: None,
         }
     }
 
@@ -758,7 +760,8 @@ impl StreamController {
         }
         self.emitted_cells += 1;
         Some(Box::new(
-            history_cell::AgentMessageCell::new_hyperlink_lines(lines, self.emitted_cells == 1),
+            history_cell::AgentMessageCell::new_hyperlink_lines(lines, self.emitted_cells == 1)
+                .with_phase(self.phase.clone()),
         ))
     }
 }

@@ -32,7 +32,6 @@ pub(super) enum SidebarContent {
     Chat(ThreadId),
     Document(uuid::Uuid),
     Subagents,
-    Diff,
 }
 
 impl SidebarContent {
@@ -101,7 +100,7 @@ pub(super) struct SidebarInputState {
 
 #[derive(Default)]
 pub(super) struct SidebarPane {
-    pub(super) diff: Option<super::diff_panel::DiffPanel>,
+    pub(super) pending_inline_diff: Option<uuid::Uuid>,
     pub(super) creation: Option<SideCreation>,
     pub(super) close: Option<super::sidebar_close::Confirmation>,
     pub(super) files: Option<super::sidebar_files::Files>,
@@ -175,10 +174,11 @@ impl SidebarPane {
         let selected = self.visible_content();
         let visible = visible && self.close.is_none();
         for (&id, doc) in &mut self.documents {
-            if (!visible || selected != Some(SidebarContent::Document(id)))
-                && let Some((view, _)) = doc.reader()
-            {
-                view.cancel_primary();
+            if !visible || selected != Some(SidebarContent::Document(id)) {
+                doc.pause_diff_refresh();
+                if let Some((view, _)) = doc.reader() {
+                    view.cancel_primary();
+                }
             }
         }
     }
@@ -225,10 +225,7 @@ impl SidebarPane {
                 }
                 self.visit(SidebarTab::Subagents);
             }
-            SidebarContent::Chooser | SidebarContent::Diff => {}
-        }
-        if content != SidebarContent::Diff {
-            self.diff = None;
+            SidebarContent::Chooser => {}
         }
         if content != SidebarContent::Chooser || focus == PaneFocus::Main {
             self.opening = None;
@@ -592,9 +589,6 @@ impl SidebarPane {
             files.scan = None;
         }
         self.focus = None;
-        if let Some(diff) = &mut self.diff {
-            diff.pause_refresh();
-        }
     }
 
     /// A closed tab cannot paint the slide-out frames. Keep a hidden tab available for Restore.
@@ -661,10 +655,6 @@ impl SidebarPane {
 
     pub(super) fn visible_content(&self) -> Option<SidebarContent> {
         self.focus.map(|_| self.content)
-    }
-
-    pub(super) fn is_diff(&self) -> bool {
-        self.content == SidebarContent::Diff
     }
 }
 
@@ -938,13 +928,6 @@ pub(super) fn content_layout(
         }),
         SidebarContent::Chat(child) => {
             side_pane::pair_layout(app, child, [main, sidebar]).map(SidebarLayout::Chat)
-        }
-        SidebarContent::Diff => {
-            (!app.chat_widget.has_active_view()).then_some(SidebarLayout::Panel {
-                main,
-                sidebar,
-                focus,
-            })
         }
     }
 }

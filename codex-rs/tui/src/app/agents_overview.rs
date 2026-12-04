@@ -106,7 +106,7 @@ impl OverviewThreads {
 
 #[derive(Default)]
 pub(super) struct AgentsOverviewState {
-    pub(super) cloud_rows: super::cloud_rows::CloudRows,
+    pub(super) tabs: super::session_tabs::SessionTabs,
     pub(super) workspace: super::conversation_workspace::Workspace,
     pub(super) cloud_previews: super::agents_overview_preload::CloudPreviews,
     pub(super) cloud_open: Option<Box<super::cloud_open::CloudOpen>>,
@@ -608,6 +608,9 @@ impl App {
     }
 
     pub(super) fn repaint_agents_overview(&mut self) {
+        if self.session_tabs_available() {
+            self.chat_widget.request_redraw();
+        }
         let Some(selected) = self.overview_selected_index() else {
             return;
         };

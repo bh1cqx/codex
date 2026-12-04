@@ -153,7 +153,9 @@ impl App {
                 (close
                     && action.context == crate::keymap::KeymapContext::Pager
                     && action.action == "close_transcript")
-                    || ((action.is_side_pane() || action.action == "open_agents")
+                    || ((action.is_side_pane()
+                        || action.action == "open_agents"
+                        || action.is_conversation_navigation())
                         && contexts.contains_action(action))
             };
             let chord = match self.key_chord_matcher.clone().advance(
@@ -392,9 +394,6 @@ impl App {
                 KeymapContextSet::transcript()
             }
             .with_voice_toggle(&self.keymap);
-        }
-        if self.diff_panel_focused() && self.chat_widget.no_modal_or_popup_active() {
-            return KeymapContextSet::new(KeymapContext::Pager);
         }
         if self.transcript_view.is_search_editing() && self.chat_widget.no_modal_or_popup_active() {
             return KeymapContextSet::transcript_search().with_voice_toggle(&self.keymap);
