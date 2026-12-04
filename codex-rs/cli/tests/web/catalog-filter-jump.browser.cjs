@@ -74,6 +74,8 @@ async function verify(browser, touch) {
       });
     }
     await goDown();
+    // Rendering distant rows can change the scroll extent after the initial jump.
+    await page.locator("#more-sessions").scrollIntoViewIfNeeded();
     await page.waitForFunction(() => {
       const more = document.getElementById("more-sessions");
       const b = more.getBoundingClientRect();
