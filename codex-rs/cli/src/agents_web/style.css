@@ -865,6 +865,27 @@ h1 {
   background: transparent;
   font-size: 14px;
 }
+.catalog-jump-slot {
+  position: sticky;
+  inset-block-end: max(8px, env(safe-area-inset-bottom));
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+#catalog-filter-jump {
+  pointer-events: auto;
+  padding-inline: 8px;
+  min-height: 34px;
+  color: var(--accent);
+  border-radius: 2rem;
+  box-shadow: var(--soft-shadow);
+}
+@media (pointer: coarse) {
+  #catalog-filter-jump {
+    min-height: 44px;
+  }
+}
 #catalog-search-summary {
   display: flex;
   align-items: center;
