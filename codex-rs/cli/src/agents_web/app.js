@@ -1907,6 +1907,7 @@ function sessionRow(thread, elapsed, displayStatus, operation, match, color) {
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
   const face = el("div", "session-face");
+  if (color) face.dataset.color = color;
   const row = button("", "session-row", (event) => {
     if (sessionSelection.activate(event, thread.id)) openThread(thread.id);
   });
@@ -6225,6 +6226,9 @@ function applyTheme(preferences) {
     dataset.palette = preferences.palette;
   if (dataset.colorScheme !== preferences.colorScheme)
     dataset.colorScheme = preferences.colorScheme;
+  const sessionColorStyle = preferences.sessionColorStyle ?? "marker";
+  if (dataset.sessionColorStyle !== sessionColorStyle)
+    dataset.sessionColorStyle = sessionColorStyle;
 }
 let installationName = "";
 let tabContext = "Agents";
@@ -6304,8 +6308,10 @@ function openPreferences() {
     for (const group of fields) group.disabled = disabled;
     for (const control of controls) {
       const key = control.name;
-      if (current?.[key] === draft[key]) delete draft[key];
-      const value = draft[key] ?? current?.[key];
+      const saved =
+        current?.[key] ?? (key === "sessionColorStyle" ? "marker" : undefined);
+      if (saved === draft[key]) delete draft[key];
+      const value = draft[key] ?? saved;
       if (control.type === "radio") control.checked = control.value === value;
       else if (control.type === "checkbox") control.checked = Boolean(value);
       else if (control.type === "text") {

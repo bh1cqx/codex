@@ -1041,25 +1041,25 @@ kbd {
   border: 1px solid color-mix(in srgb, var(--session-color) 65%, var(--ink));
   background-color: var(--session-color);
 }
-.session-color-swatch[data-color="blue"] {
+:is(.session-color-swatch, .session-face)[data-color="blue"] {
   --session-color: light-dark(#246adb, #75aaff);
 }
-.session-color-swatch[data-color="teal"] {
+:is(.session-color-swatch, .session-face)[data-color="teal"] {
   --session-color: light-dark(#00847e, #56d6c6);
 }
-.session-color-swatch[data-color="green"] {
+:is(.session-color-swatch, .session-face)[data-color="green"] {
   --session-color: light-dark(#51852e, #9bda74);
 }
-.session-color-swatch[data-color="amber"] {
+:is(.session-color-swatch, .session-face)[data-color="amber"] {
   --session-color: light-dark(#a87b08, #f2cb63);
 }
-.session-color-swatch[data-color="orange"] {
+:is(.session-color-swatch, .session-face)[data-color="orange"] {
   --session-color: light-dark(#c15c1b, #ffa46c);
 }
-.session-color-swatch[data-color="rose"] {
+:is(.session-color-swatch, .session-face)[data-color="rose"] {
   --session-color: light-dark(#c64473, #ff90ac);
 }
-.session-color-swatch[data-color="violet"] {
+:is(.session-color-swatch, .session-face)[data-color="violet"] {
   --session-color: light-dark(#8551c5, #c19bff);
 }
 .session-color-swatch[data-color="none"] {
@@ -1305,6 +1305,32 @@ kbd {
 .row-title > .session-color-swatch {
   margin-inline-end: 0.4em;
   vertical-align: baseline;
+}
+:root[data-session-color-style="background"]
+  #session-list
+  .session-face[data-color] {
+  --row-tint: 20%;
+  --muted: color-mix(in srgb, var(--ink) 80%, var(--surface));
+  --catalog-selected-muted: var(--muted);
+  background-color: color-mix(
+    in srgb,
+    var(--session-color) var(--row-tint),
+    var(--surface)
+  );
+}
+:root[data-session-color-style="background"]
+  #session-list
+  .session-entry
+  > .session-face[data-color]
+  > .session-row {
+  background-color: transparent;
+}
+@media (hover: hover) {
+  :root[data-session-color-style="background"]
+    #session-list
+    .session-face[data-color]:hover {
+    --row-tint: 28%;
+  }
 }
 .conversation-title-row > .session-color-swatch {
   flex: none;
