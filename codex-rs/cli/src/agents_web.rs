@@ -1517,7 +1517,24 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/list" | "thread/loaded/list" | "thread/turns/list" | "thread/items/list"
         | "thread/unsubscribe" | "thread/read" => return true,
         "thread/start" if req.params.is_none() => return true,
-        "thread/start" => &["cwd"],
+        "thread/start" => {
+            if let Some(config) = req.params.as_ref().and_then(|p| p.get("config")) {
+                let Some(settings) = config.as_object() else {
+                    return false;
+                };
+                if settings.len() != 1
+                    || !matches!(
+                        settings
+                            .get("model_reasoning_summary")
+                            .and_then(serde_json::Value::as_str),
+                        Some("auto" | "concise" | "detailed" | "none")
+                    )
+                {
+                    return false;
+                }
+            }
+            &["cwd", "config"]
+        }
         "thread/section/move" => {
             let Some(section) = req.params.as_ref().and_then(|p| p.get("sectionId")) else {
                 return false;
