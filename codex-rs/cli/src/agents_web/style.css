@@ -2460,6 +2460,10 @@ kbd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.user-content > .plain {
+  font-size: calc(1em - 1px);
+  line-height: 1.5;
+}
 .rich :is(h3, h4, h5, h6) {
   margin-block: 5px 1px;
   font-weight: 630;
