@@ -30,6 +30,14 @@ function catalog(sidebar, unread = []) {
   let receiptWrites = 0;
   let socket;
   return {
+    setColors(sessionColors) {
+      socket.send(
+        JSON.stringify({
+          method: "web/preferences/changed",
+          params: { colorScheme: "system", palette: "github", sessionColors },
+        }),
+      );
+    },
     readElsewhere(index) {
       const threadId = threads[index].id;
       const readState = { revision: "seen", firstUnread: null };
@@ -262,6 +270,47 @@ async function verify(browser, touch) {
       "/work/atlas": 2,
       "/work/boreal": 2,
     });
+    const colors = {
+      [threads[0].id]: "violet",
+      [threads[1].id]: "blue",
+      [threads[3].id]: "rose",
+    };
+    host.setColors(colors);
+    await group.selectOption("color");
+    await assertGroups(page, {
+      "Pinned": 1,
+      "Blue": 1,
+      "Rose": 1,
+      "No color": 2,
+    });
+    assert.deepEqual(await page.locator(".group-label").allTextContents(), [
+      "Pinned",
+      "Blue",
+      "Rose",
+      "No color",
+    ]);
+    assert.equal(
+      await toggle(page, "Blue")
+        .locator(".session-color-swatch")
+        .getAttribute("data-color"),
+      "blue",
+    );
+    await toggle(page, "Blue").click();
+    await row(1).waitFor({ state: "hidden" });
+    await page.locator("#query").fill("Atlas");
+    await assertGroups(page, { "Pinned": 1, "Blue": 1, "No color": 1 });
+    await row(1).waitFor();
+    host.setColors({ ...colors, [threads[2].id]: "blue" });
+    await assertGroups(page, { Pinned: 1, Blue: 2 });
+    await page.locator("#query").fill("");
+    await assertGroups(page, {
+      "Pinned": 1,
+      "Blue": 2,
+      "Rose": 1,
+      "No color": 1,
+    });
+    await row(2).waitFor({ state: "hidden" });
+    await row(1).waitFor({ state: "hidden" });
     pinned.clear();
     await page.locator("#refresh").click();
     await group.selectOption("recent");
