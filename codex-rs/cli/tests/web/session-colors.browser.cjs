@@ -12,7 +12,9 @@ async function verify(browser, phone) {
     isMobile: phone,
   });
   let colors = { [ids[2]]: "teal" },
-    reject = false;
+    reject = false,
+    hold = false,
+    finish;
   const writes = [],
     peers = new Set();
   const prefs = () => ({
@@ -48,90 +50,132 @@ async function verify(browser, phone) {
               },
             }),
           );
-          reject = false;
+          (reject = false), (hold = false), finish;
         } else {
-          colors = { ...colors, ...params.sessionColors };
-          for (const key of Object.keys(colors))
-            if (colors[key] === null) delete colors[key];
-          peer.send(JSON.stringify({ id, result: prefs() }));
-          push();
+          const complete = () => {
+            colors = { ...colors, ...params.sessionColors };
+            for (const key of Object.keys(colors))
+              if (colors[key] === null) delete colors[key];
+            peer.send(JSON.stringify({ id, result: prefs() }));
+            push();
+          };
+          if (hold) finish = complete;
+          else complete();
         }
       } else return false;
       return true;
     })(page);
-    const dialog = page.getByRole("dialog", {
-      name: "Session color",
-      exact: true,
-    });
-    const choice = (name) => dialog.getByRole("button", { name, exact: true });
-    const action = page.getByRole("menuitem", {
-      name: "Session color",
-      exact: true,
-    });
+    const rowMenu = page.locator("#row-menu");
+    const headerMenu = page.locator("#thread-actions-menu");
+    let menu = rowMenu;
+    const palette = () =>
+      menu.getByRole("group", { name: "Session color", exact: true });
+    const choice = (name) =>
+      palette().getByRole("menuitemradio", { name, exact: true });
     const row = (i) => page.locator(`.session-row[data-thread-id="${ids[i]}"]`);
     const tap = (el) => (phone ? el.tap() : el.click());
     const open = async (i) => {
       if (phone) await row(i).locator("..").locator(".row-more").tap();
       else await row(i).click({ button: "right" });
-      await tap(action);
-      await dialog.waitFor();
+      await palette().waitFor();
+      assert.equal(await page.locator("dialog[open]").count(), 0);
     };
+    const pressed = (name) => choice(name).getAttribute("aria-checked");
+    const hasFocus = (locator) =>
+      locator.evaluate((n) => n === document.activeElement);
     await page.goto(origin + "/#token=test");
     await open(0);
-    assert.equal(await choice("None").getAttribute("aria-pressed"), "true");
-    assert.equal(await dialog.locator("button[data-color]").count(), 8);
-    const paletteWidth = await dialog
-      .locator(".session-color-options")
-      .evaluate((n) => n.scrollWidth - n.clientWidth);
-    assert(paletteWidth <= 1);
-    if (phone) assert((await choice("Blue").boundingBox()).height >= 44);
-    await choice("None").press("Tab");
-    assert(await choice("Blue").evaluate((n) => n === document.activeElement));
+    assert.equal(await pressed("None"), "true");
+    assert.equal(await palette().getByRole("menuitemradio").count(), 8);
+    assert(
+      await menu
+        .getByRole("menuitem", { name: "Rename", exact: true })
+        .isVisible(),
+    );
+    const width = await menu.evaluate((n) => n.scrollWidth - n.clientWidth);
+    assert(width <= 1);
+    const swatch = await choice("Blue")
+      .locator(".session-color-swatch")
+      .boundingBox();
+    assert(swatch.width > swatch.height && swatch.height >= 16);
+    if (phone) {
+      const box = await choice("Blue").boundingBox();
+      assert(box.height >= 44 && box.width >= 44);
+    }
+    await choice("None").press("ArrowRight");
+    assert(await hasFocus(choice("Blue")));
+    await choice("Blue").press("ArrowDown");
+    if (phone) assert(await hasFocus(choice("Orange")));
+    else
+      assert(
+        await hasFocus(
+          menu.getByRole("menuitem", { name: "Copy ID", exact: true }),
+        ),
+      );
+    await page.keyboard.press("v");
+    assert(await hasFocus(choice("Violet")));
     reject = true;
     await choice("Blue").press("Enter");
-    await dialog
+    await palette()
       .getByRole("alert")
       .getByText("Could not save the session color.")
       .waitFor();
-    assert.equal(await choice("None").getAttribute("aria-pressed"), "true");
+    assert.equal(await pressed("None"), "true");
     await tap(choice("Blue"));
-    await dialog.waitFor({ state: "hidden" });
+    await menu.waitFor({ state: "hidden" });
     assert.deepEqual(writes, [{ [ids[0]]: "blue" }, { [ids[0]]: "blue" }]);
     await open(0);
-    assert.equal(await choice("Blue").getAttribute("aria-pressed"), "true");
+    assert.equal(await pressed("Blue"), "true");
     colors = { ...colors, [ids[0]]: "violet" };
     push();
-    await dialog
-      .locator('[data-color="violet"][aria-pressed="true"]')
-      .waitFor();
-    await choice("Cancel").press("Escape");
-    await dialog.waitFor({ state: "hidden" });
+    await choice("Violet").filter({ visible: true }).waitFor();
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('#row-menu button[data-color="violet"]')
+          ?.getAttribute("aria-checked") === "true",
+    );
+    // A late acknowledgement from a dismissed menu must not dismiss the next menu.
+    hold = true;
+    await tap(choice("Green"));
+    await choice("Green").press("Escape");
+    await open(2);
+    assert.equal(await pressed("Teal"), "true");
+    assert(finish);
+    hold = false;
+    finish();
+    await row(0).getByRole("img", { name: "Session color: green" }).waitFor();
+    assert(await palette().isVisible());
+    await choice("Teal").press("Escape");
+    await menu.waitFor({ state: "hidden" });
     await page
       .getByRole("button", { name: "Select sessions", exact: true })
       .click();
     await tap(row(0));
     await tap(row(1));
     await open(0);
-    await dialog.getByText("2 selected sessions · Mixed colors").waitFor();
-    assert.equal(await dialog.locator('[aria-pressed="true"]').count(), 0);
+    await palette()
+      .getByText(/Mixed colors/)
+      .waitFor();
+    assert.equal(await palette().locator('[aria-checked="true"]').count(), 0);
     await tap(choice("Rose"));
-    await dialog.waitFor({ state: "hidden" });
-    assert.deepEqual(writes[2], { [ids[0]]: "rose", [ids[1]]: "rose" });
+    await menu.waitFor({ state: "hidden" });
+    assert.deepEqual(writes.at(-1), { [ids[0]]: "rose", [ids[1]]: "rose" });
     assert.equal(colors[ids[2]], "teal");
     await open(1);
-    assert.equal(await choice("Rose").getAttribute("aria-pressed"), "true");
+    assert.equal(await pressed("Rose"), "true");
     await tap(choice("None"));
-    await dialog.waitFor({ state: "hidden" });
-    assert.deepEqual(writes[3], { [ids[0]]: null, [ids[1]]: null });
+    await menu.waitFor({ state: "hidden" });
+    assert.deepEqual(writes.at(-1), { [ids[0]]: null, [ids[1]]: null });
     await page.goto(`${origin}/?thread=${ids[2]}&view=session#token=test`);
     const header = page.locator("#thread-actions");
+    menu = headerMenu;
     await tap(header);
-    await tap(action);
-    assert.equal(await choice("Teal").getAttribute("aria-pressed"), "true");
+    assert.equal(await pressed("Teal"), "true");
     await tap(choice("Amber"));
-    await dialog.waitFor({ state: "hidden" });
-    assert(await header.evaluate((n) => n === document.activeElement));
-    assert.deepEqual(writes[4], { [ids[2]]: "amber" });
+    await menu.waitFor({ state: "hidden" });
+    assert(await hasFocus(header));
+    assert.deepEqual(writes.at(-1), { [ids[2]]: "amber" });
   } finally {
     await context.close();
   }
