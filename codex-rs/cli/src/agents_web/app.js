@@ -1865,6 +1865,14 @@ $("more-sessions").onclick = (event) =>
 $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 $("query").oninput = renderCatalog;
+$("reset-catalog-filters").onclick = () => {
+  filter = "all";
+  catalogDirectory = "";
+  catalogColor = "";
+  $("query").value = "";
+  renderCatalog();
+  activeCatalogFilter()?.focus({ preventScroll: true });
+};
 $("grouping").onchange = schedule;
 const syncCatalogColorFilter = installCatalogColorFilter((color) => {
   catalogColor = color;
@@ -2734,6 +2742,11 @@ function renderCatalog() {
     $("catalog-match-count").textContent = countText;
   const empty = $("list-empty");
   empty.hidden = visible.length > 0;
+  $("reset-catalog-filters").hidden =
+    empty.hidden ||
+    state.connection !== "connected" ||
+    state.catalogStatus !== "ready" ||
+    !(query || filter !== "all" || catalogColor || catalogDirectory);
   $("retry-catalog").hidden =
     empty.hidden ||
     state.connection !== "connected" ||

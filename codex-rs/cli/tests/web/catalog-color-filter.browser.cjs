@@ -208,6 +208,22 @@ async function verify(browser, touch) {
     await expectIds([25]);
     await choose("All sessions");
     await expectIds(rows.map((_, i) => i));
+    const clear = page.getByRole("button", {
+      name: "Clear filters and search",
+    });
+    assert(!(await clear.isVisible()));
+    await choose("Blue");
+    await hit(page.locator("#filter-directory"));
+    await hit(page.getByRole("button", { name: "/project", exact: true }));
+    await hit(filter("attention"));
+    await query.fill("no such session");
+    await expectIds([]);
+    await hit(clear);
+    await expectIds(rows.map((_, i) => i));
+    assert.equal(await query.inputValue(), "");
+    assert.equal(await page.locator("#grouping").inputValue(), "color");
+    assert(await filter("all").evaluate((el) => el === document.activeElement));
+    assert(!(await clear.isVisible()));
   } finally {
     await ctx.close();
   }
