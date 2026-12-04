@@ -357,6 +357,19 @@ async function verifyFilters(browser, width, sidebar = 0) {
       );
     }
     await counts([5, 1, 0, 0, 3, 1]);
+    const rowGap = await p
+      .locator("#session-list .session-entry + .session-entry")
+      .first()
+      .evaluate((entry) => {
+        const bounds = (item) =>
+          item.querySelector(".session-face").getBoundingClientRect();
+        return bounds(entry).top - bounds(entry.previousElementSibling).bottom;
+      });
+    assert.equal(
+      rowGap,
+      width >= 761 ? 5 : 1,
+      "Spacing between adjacent session rows",
+    );
     if (width === 320) await checkLargeFilterCounts(p);
     if (touch) {
       const more = group.getByRole("combobox", {

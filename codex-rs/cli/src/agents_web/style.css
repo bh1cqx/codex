@@ -953,6 +953,11 @@ kbd {
 #session-list li + li {
   border-top: 1px solid var(--line);
 }
+@media (min-width: 761px) {
+  #session-list .session-entry + .session-entry {
+    margin-block-start: 4px;
+  }
+}
 .session-row {
   width: 100%;
   min-height: 48px;
