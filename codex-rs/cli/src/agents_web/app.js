@@ -2075,7 +2075,34 @@ function catalogEntries(visible, grouping, collapsed) {
       return [heading, ...entries];
     });
 }
-let catalogThreads, catalogOptions, catalogColors;
+// Follow the previous visible order when a live filter drops the focused row.
+function focusAfterCatalogRemoval(list, previous, id) {
+  let preceding = null;
+  let passed = false;
+  for (const key of previous.keys()) {
+    if (key === id) {
+      passed = true;
+      continue;
+    }
+    const entry = $(`session-entry-${key}`);
+    if (!entry || entry.hidden) continue;
+    if (passed) {
+      entry.querySelector(".session-row").focus({ preventScroll: true });
+      return;
+    }
+    preceding = entry;
+  }
+  const target =
+    (
+      preceding || list.querySelector(".session-entry:not([hidden])")
+    )?.querySelector(".session-row") ||
+    [...$("filters").querySelectorAll('[aria-pressed="true"], select')].find(
+      (control) => control.getClientRects().length,
+    );
+  target?.focus({ preventScroll: true });
+}
+
+let catalogThreads, catalogOptions, catalogColors, catalogOwner;
 $("session-list").addEventListener("click", (event) => {
   const toggle = event.target.closest(".group-toggle");
   if (!toggle) return;
@@ -2117,6 +2144,7 @@ function renderCatalog() {
     selectedStatus,
     selectedOperation,
     state.hasMoreThreads,
+    state.catalogAccount,
   ]);
   if (
     catalogThreads === threads &&
@@ -2211,7 +2239,23 @@ function renderCatalog() {
   for (const node of $("session-activity").querySelectorAll("button"))
     node.querySelector(".count").textContent = counts[node.dataset.scope];
   const list = $("session-list");
-  const focusedRow = document.activeElement?.closest(".session-entry")?.id;
+  if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
+    const ownedFocus =
+      list.contains(document.activeElement) || rowMenu.focusedRowId;
+    rowMenu.dismiss();
+    if (ownedFocus) $("catalog-title").focus({ preventScroll: true });
+  }
+  const entry = document.activeElement?.closest(".session-entry");
+  const control = document.activeElement?.matches(".row-more")
+    ? ".row-more"
+    : document.activeElement?.matches(".row-pin")
+      ? ".row-pin"
+      : null;
+  const focusedId =
+    rowMenu.focusedRowId ||
+    entry?.querySelector(".session-row")?.dataset.threadId;
+  const previous = renderedLists.get(list);
+  catalogOwner = state.catalogAccount;
   reconcile(
     list,
     catalogEntries(
@@ -2222,12 +2266,20 @@ function renderCatalog() {
   );
   sessionSelection.sync();
   syncPinReorder();
-  if (focusedRow && $(focusedRow)?.hidden)
-    list
-      .querySelector(
-        `.group-toggle[aria-controls~="${CSS.escape(focusedRow)}"]`,
-      )
-      ?.focus({ preventScroll: true });
+  if (focusedId) {
+    const updated = $(`session-entry-${focusedId}`);
+    if (updated?.hidden) {
+      list
+        .querySelector(
+          `.group-toggle[aria-controls~="${CSS.escape(updated.id)}"]`,
+        )
+        ?.focus({ preventScroll: true });
+    } else if (!updated) {
+      focusAfterCatalogRemoval(list, previous, focusedId);
+    } else if (control && !entry.isConnected) {
+      updated.querySelector(control).focus({ preventScroll: true });
+    }
+  }
   $("more-sessions").hidden = !state.hasMoreThreads;
   $("catalog-search-summary").hidden = !query;
   $("search-all-sessions").disabled = state.connection !== "connected";
