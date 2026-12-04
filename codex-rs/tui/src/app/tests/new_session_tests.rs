@@ -396,8 +396,10 @@ async fn cloud_fresh_session_refreshes_account_without_project_config() -> Resul
             .collect::<Vec<_>>()
             .join("\n");
         insta::allow_duplicates! {
-            insta::assert_snapshot!(normalize_snapshot_paths(history).trim(), @"
-            >_ OpenAI Codex (v0.0.0)
+            insta::assert_snapshot!(normalize_snapshot_paths(history).trim().replace(
+                crate::version::CODEX_CLI_VERSION, "<VERSION>"
+            ), @"
+            >_ OpenAI Codex (v<VERSION>)
                  /tmp/project
             ");
         }
