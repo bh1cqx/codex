@@ -3029,6 +3029,23 @@ pre {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+.url-request h3 {
+  font-size: 1em;
+}
+.url-request a {
+  color: var(--link, var(--accent));
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-underline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .url-request a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
 .approval-request {
   --card-accent: var(--attention);
 }

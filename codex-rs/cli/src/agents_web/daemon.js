@@ -1,5 +1,6 @@
 import {
   asyncAnswerText,
+  ELICITATION_REQUEST,
   catalogQuestionScan,
   questionProjection,
   finishQuestion,
@@ -152,6 +153,7 @@ const PALETTES = new Set([
   "classic",
 ]);
 const QUESTIONS = new Set([
+  ELICITATION_REQUEST,
   "item/commandExecution/requestApproval",
   "item/fileChange/requestApproval",
   "item/permissions/requestApproval",
@@ -3374,6 +3376,9 @@ export function createAgentClient({
       return;
     }
     if (method === "account/updated") {
+      state.requests = state.requests.filter(
+        (r) => r.method !== ELICITATION_REQUEST,
+      );
       state.historyTurn = null;
       catalogAccount++;
       modelCatalogs.clear();
@@ -3705,6 +3710,16 @@ export function createAgentClient({
     if (message.method && message.id !== undefined) {
       if (
         QUESTIONS.has(message.method) &&
+        (message.method !== ELICITATION_REQUEST ||
+          (message.params?.mode === "url" &&
+            typeof message.params.message === "string" &&
+            typeof message.params.url === "string" &&
+            typeof message.params.serverName === "string" &&
+            message.params.serverName.trim() &&
+            typeof message.params.elicitationId === "string" &&
+            message.params.elicitationId.trim() &&
+            (message.params.serverName !== "codex_apps" ||
+              message.params.environmentId != null))) &&
         !state.sessionUnavailable &&
         message.params.threadId === state.selectedId &&
         (state.selectedId === state.mainId ||

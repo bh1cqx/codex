@@ -23,6 +23,7 @@ import { fencedMarkdown } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
 import {
   asyncQuestionNarrative,
+  ELICITATION_REQUEST,
   feedbackCard,
   isAsyncQuestionOnly,
   installDecisionInbox,
@@ -219,12 +220,17 @@ function status(thread) {
   const requests =
     selected && state.requests.length
       ? state.requests.filter(
-          ({ params }) =>
+          ({ method, params }) =>
             params.threadId === thread.id &&
-            (!active || !params.turnId || params.turnId === active),
+            (method === ELICITATION_REQUEST ||
+              !active ||
+              !params.turnId ||
+              params.turnId === active),
         )
       : [];
   const flags = reported?.activeFlags ?? [];
+  if (requests.some((r) => r.method === ELICITATION_REQUEST))
+    return ["input", "Needs input"];
   if (
     flags.includes("waitingOnApproval") ||
     requests.some((r) => r.method.endsWith("/requestApproval"))
@@ -3666,7 +3672,72 @@ function renderAsyncQuestions(
     }),
   );
 }
+function renderUrlRequest(request, allowed) {
+  const { message, url, serverName } = request.params;
+  const card = el("section", "request question-card url-request");
+  const title = `External action · ${serverName}`;
+  card.setAttribute("aria-label", title);
+  card.append(el("h3", "", title), el("p", "plain", message));
+  if (request.params.environmentId)
+    card.append(
+      el(
+        "p",
+        "question-card-caption",
+        `Environment: ${request.params.environmentId}`,
+      ),
+    );
+  let target;
+  try {
+    const address = new URL(url);
+    if (
+      address.protocol === "https:" &&
+      !address.username &&
+      !address.password &&
+      !/[\u0000-\u001f\u007f]/.test(url)
+    )
+      target = address;
+  } catch {}
+  if (target) {
+    const link = el("a", "", `Open ${target.origin}`);
+    link.href = target.href;
+    link.rel = "noopener noreferrer";
+    link.target = "_blank";
+    link.referrerPolicy = "no-referrer";
+    card.append(link);
+  } else
+    card.append(
+      el(
+        "p",
+        "question-card-caption",
+        "This request has no usable HTTPS link.",
+      ),
+    );
+  const actions = el("div", "actions question-card-actions");
+  for (const [label, action] of [
+    ["Mark complete", "accept"],
+    ["Decline", "decline"],
+    ["Cancel", "cancel"],
+  ]) {
+    if (action === "accept" && !target) continue;
+    actions.append(
+      button(label, action === "accept" ? "primary" : "secondary", (event) =>
+        busy(event.currentTarget, () => {
+          if (allowed())
+            return client.answer(
+              request.id,
+              { action, content: null, _meta: null },
+              request,
+            );
+        }),
+      ),
+    );
+  }
+  card.append(actions);
+  return card;
+}
 function renderRequest(request, allowed = () => true, draft) {
+  if (request.method === ELICITATION_REQUEST)
+    return renderUrlRequest(request, allowed);
   if (request.method !== "item/tool/requestUserInput")
     return renderApproval(request, allowed);
   const questions = (request.params.questions ?? []).map((q) => ({

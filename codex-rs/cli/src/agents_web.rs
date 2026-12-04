@@ -17,6 +17,8 @@ use axum::routing::post;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
+use codex_app_server_protocol::McpServerElicitationRequest;
+use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
 use codex_app_server_protocol::ThreadReadState;
@@ -1494,7 +1496,7 @@ fn client_message(
             if !tab
                 .pending
                 .get(&res.id)
-                .is_some_and(|rule| rule.allows(&res.result))
+                .is_some_and(|rule| rule.allows(&res.result, tab))
             {
                 return Ok(None);
             }
@@ -1753,6 +1755,12 @@ impl BrowserTab {
         })
     }
 
+    fn invalidate_selection(&mut self) {
+        self.selection_generation += 1;
+        self.pending
+            .retain(|_, rule| !matches!(rule, ReplyRule::ElicitationUrl { .. }));
+    }
+
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
@@ -1760,7 +1768,7 @@ impl BrowserTab {
             "thread/resume" | "thread/start" | "thread/fork" => {
                 self.read_state = None;
                 self.receipt_query = None;
-                self.selection_generation += 1;
+                self.invalidate_selection();
                 self.interactive_attachment = false;
                 self.context_lifetime = None;
                 self.opening = Some(req.id.clone());
@@ -1791,7 +1799,7 @@ impl BrowserTab {
                     .as_ref()
                     .is_some_and(|t| Some(t.id.as_str()) == thread_id)
                 {
-                    self.selection_generation += 1;
+                    self.invalidate_selection();
                     self.interactive_attachment = false;
                     self.thread = None;
                     self.context_lifetime = None;
@@ -1914,7 +1922,7 @@ impl BrowserTab {
                 self.read_state = None;
                 self.receipt_query = None;
                 self.interactive_attachment = false;
-                self.selection_generation += 1;
+                self.invalidate_selection();
             }
         } else if envelope.method == Some("thread/settings/updated")
             && let Some(thread) = self.thread.as_mut()
@@ -1942,12 +1950,36 @@ impl BrowserTab {
 enum ReplyRule {
     Ordinary,
     HumanCommand(Vec<&'static str>),
+    ElicitationUrl {
+        owner: String,
+        generation: u64,
+        can_complete: bool,
+    },
 }
 
 impl ReplyRule {
-    fn allows(&self, result: &serde_json::Value) -> bool {
+    fn allows(&self, result: &serde_json::Value, tab: &BrowserTab) -> bool {
         match self {
             Self::Ordinary => true,
+            Self::ElicitationUrl {
+                owner,
+                generation,
+                can_complete,
+            } => {
+                *generation == tab.selection_generation
+                    && tab.permission_thread(owner).is_some()
+                    && result.as_object().is_some_and(|o| {
+                        o.keys()
+                            .all(|key| matches!(key.as_str(), "action" | "content" | "_meta"))
+                            && result["content"].is_null()
+                            && result["_meta"].is_null()
+                            && match result["action"].as_str() {
+                                Some("accept") => *can_complete,
+                                Some("decline" | "cancel") => true,
+                                _ => false,
+                            }
+                    })
+            }
             Self::HumanCommand(choices) => result.as_object().is_some_and(|object| {
                 object.len() == 1
                     && object
@@ -1956,6 +1988,40 @@ impl ReplyRule {
                         .is_some_and(|value| choices.contains(&value))
             }),
         }
+    }
+
+    fn for_url(text: &str, tab: &BrowserTab) -> Option<Self> {
+        let params = serde_json::from_str::<WithParams<McpServerElicitationRequestParams>>(text)
+            .ok()?
+            .params;
+        let McpServerElicitationRequest::Url {
+            url,
+            elicitation_id,
+            ..
+        } = params.request
+        else {
+            return None;
+        };
+        // The built-in connector's auth links have additional native checks.
+        if (params.server_name == "codex_apps" && params.environment_id.is_none())
+            || params.server_name.trim().is_empty()
+            || elicitation_id.trim().is_empty()
+        {
+            return None;
+        }
+        tab.permission_thread(&params.thread_id)?;
+        let can_complete = !url.chars().any(char::is_control)
+            && url::Url::parse(&url).is_ok_and(|u| {
+                u.scheme() == "https"
+                    && u.host().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            });
+        Some(Self::ElicitationUrl {
+            owner: params.thread_id,
+            generation: tab.selection_generation,
+            can_complete,
+        })
     }
 
     fn for_command(text: &str) -> Option<Self> {
@@ -1997,6 +2063,12 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
     };
     tab.observe_directory(&envelope, text);
     match (envelope.method, envelope.id) {
+        (Some("mcpServer/elicitation/request"), Some(id)) => {
+            let Some(rule) = ReplyRule::for_url(text, tab) else {
+                return false;
+            };
+            tab.pending.insert(id, rule);
+        }
         (Some("item/commandExecution/requestApproval"), Some(id)) => {
             let Some(rule) = ReplyRule::for_command(text) else {
                 return false;
@@ -2014,11 +2086,18 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
             tab.pending.insert(id, ReplyRule::Ordinary);
         }
         (Some(_), Some(_)) => return false,
+        (Some("account/updated"), None) => {
+            tab.pending
+                .retain(|_, rule| !matches!(rule, ReplyRule::ElicitationUrl { .. }));
+        }
         (Some("serverRequest/resolved"), None) => {
             if let Ok(resolved) =
                 serde_json::from_str::<WithParams<ServerRequestResolvedNotification>>(text)
             {
-                tab.pending.remove(&resolved.params.request_id);
+                if !matches!(tab.pending.get(&resolved.params.request_id), Some(ReplyRule::ElicitationUrl { owner, .. }) if owner != &resolved.params.thread_id)
+                {
+                    tab.pending.remove(&resolved.params.request_id);
+                }
             }
         }
         _ => (),
