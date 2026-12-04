@@ -1,5 +1,6 @@
 import {
   activityOrder,
+  itemLifecycle,
   catalogOperationLabel,
   commandSummary,
   executableTools,
@@ -19,7 +20,10 @@ import { resolveLocalLink, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
 import { inlineImagePreview, installFilePreview } from "./file-preview.js";
 import { inlineImage, TabAttachmentDrafts } from "./attachment-drafts.js";
-import { prepareFileCitations } from "./file-citations.js";
+import {
+  followupLabels,
+  prepareAssistantDirectives,
+} from "./file-citations.js";
 import { fencedMarkdown } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
 import {
@@ -2889,6 +2893,63 @@ function renderCatalog() {
   }
 }
 
+function reviewFollowup(control) {
+  const { followupThread: id, followupPrompt: prompt } = control.dataset;
+  const owner = Number(control.dataset.followupAccount);
+  const current = () =>
+    control.isConnected &&
+    state.catalogAccount === owner &&
+    state.selectedId === id &&
+    state.thread?.id === id &&
+    !state.sessionUnavailable;
+  if (!current()) return;
+  const modal = $("dialog");
+  const preview = el("p", "followup-prompt", prompt);
+  preview.dir = "auto";
+  const cancel = button("Cancel", "secondary", () => modal.close());
+  const add = button("Add to draft", "primary", () => {
+    if (!current() || !canCompose() || sending.has(id)) return;
+    try {
+      appendToDraft(id, prompt, [], MAX_WEB_FRAME_BYTES);
+      modal.close();
+      messageBox.focus({ preventScroll: true });
+      messageBox.setSelectionRange(
+        messageBox.value.length,
+        messageBox.value.length,
+      );
+    } catch (error) {
+      showError(error);
+    }
+  });
+  dialog("Suggested follow-up", preview, [cancel, add], owner);
+  refreshDialog = () => {
+    if (!current()) modal.close();
+    else add.disabled = !canCompose() || sending.has(id);
+  };
+  refreshDialog();
+}
+
+function followupSuggestion(suggestion, documentPath) {
+  const actionable = Boolean(suggestion.prompt?.trim());
+  const node = el(
+    actionable ? "button" : "span",
+    actionable ? "followup-suggestion" : "",
+  );
+  inlineText(node, suggestion.label, documentPath, !actionable);
+  if (actionable) {
+    node.type = "button";
+    node.dir = "auto";
+    node.setAttribute("aria-haspopup", "dialog");
+    node.title = "Review suggested prompt";
+    node.dataset.followupThread = state.selectedId;
+    node.dataset.followupAccount = String(state.catalogAccount);
+    node.dataset.followupPrompt = suggestion.prompt;
+    node.append(icon("chevron"));
+    node.onclick = () => reviewFollowup(node);
+  }
+  return node;
+}
+
 function inlineText(parent, text, documentPath, links = true, citations) {
   const tokens =
     /\\([\\`*_{}\[\]()#+.!:|<>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|(!?)\[((?:\\.|[^\]\\\n])*)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
@@ -2911,6 +2972,11 @@ function inlineText(parent, text, documentPath, links = true, citations) {
       const citation = citations?.get(authored);
       const image = match[8] === "!" && !citation;
       if (match[8] && citation) parent.append("!");
+      if (citation?.followup) {
+        parent.append(followupSuggestion(citation, documentPath));
+        offset = match.index + match[0].length;
+        continue;
+      }
       const label = citation?.label ?? match[9];
       const target = citation ? citation.href : authored;
       let url;
@@ -3138,9 +3204,11 @@ function markdown(text, documentPath, citations) {
   }
   return body;
 }
-function assistantMarkdown(text) {
-  const prepared = prepareFileCitations(text, state?.thread?.cwd);
-  return markdown(prepared?.text ?? text, undefined, prepared?.links);
+function assistantMarkdown(text, live = false) {
+  const prepared = prepareAssistantDirectives(text, state?.thread?.cwd, live);
+  const body = markdown(prepared?.text ?? text, undefined, prepared?.links);
+  if (prepared?.pending) body.dataset.pendingFollowup = "";
+  return body;
 }
 function userContent(inputs = []) {
   const body = el("div", "rich user-content");
@@ -3446,11 +3514,20 @@ function patchReply(node, old, item) {
     return false;
   const body = node.lastElementChild;
   if (!body?.classList.contains("rich")) return false;
-  updateMarkdownChildren(body, assistantMarkdown(item.text));
+  const fresh = assistantMarkdown(
+    item.text,
+    node.dataset.turnId === state.activeTurnId &&
+      item[itemLifecycle] !== "item/completed",
+  );
+  updateMarkdownChildren(body, fresh);
+  body.toggleAttribute(
+    "data-pending-followup",
+    fresh.hasAttribute("data-pending-followup"),
+  );
   return true;
 }
 
-function renderItem(item, turn, questions) {
+function renderItem(item, turn, questions, liveProse = false) {
   if (["userMessage", "agentMessage", "plan"].includes(item.type)) {
     const user = item.type === "userMessage";
     const article = el("article", `message ${user ? "user" : "agent"}`);
@@ -3483,7 +3560,9 @@ function renderItem(item, turn, questions) {
     article.append(byline);
     if (questions) {
       if (!user && !isAsyncQuestionOnly(item))
-        article.append(assistantMarkdown(asyncQuestionNarrative(item)));
+        article.append(
+          assistantMarkdown(asyncQuestionNarrative(item), liveProse),
+        );
       if (questions.length)
         article.append(
           user
@@ -3496,7 +3575,9 @@ function renderItem(item, turn, questions) {
         );
     } else
       article.append(
-        user ? userContent(item.content) : assistantMarkdown(item.text),
+        user
+          ? userContent(item.content)
+          : assistantMarkdown(item.text, liveProse),
       );
     return article;
   }
@@ -5256,6 +5337,11 @@ function renderHistory(changedThread) {
         });
       } else {
         const asyncRows = questions.sources.get(item);
+        const liveProse =
+          !finished &&
+          turn.id === state.activeTurnId &&
+          index === items.length - 1 &&
+          item[itemLifecycle] !== "item/completed";
         const entry = {
           key,
           version: asyncRows
@@ -5270,10 +5356,15 @@ function renderHistory(changedThread) {
               : item === source
                 ? source
                 : [source, retryItem.clientId],
-          build: () => renderItem(item, turn, rows),
+          build: () => renderItem(item, turn, rows, liveProse),
         };
+        if (item.type === "plan" && item.text?.includes(":codex-followup["))
+          entry.version = [item, liveProse];
         if (item.type === "agentMessage") {
           entry.update = (node) => {
+            const body = node.lastElementChild;
+            if (!liveProse && body?.hasAttribute("data-pending-followup"))
+              body.replaceWith(assistantMarkdown(item.text));
             node.classList.toggle("turn-final-answer", item === finalItem);
             if (asyncRows)
               renderAsyncQuestions(
@@ -6737,11 +6828,16 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     case "status":
       return showSessionStatus();
     case "copy": {
-      const reply = state.turns
-        .toReversed()
-        .flatMap((turn) => turn.items.toReversed())
-        .find((item) => item.type === "agentMessage" && item.text)?.text;
-      if (!reply) throw new Error("There is no reply to copy.");
+      const hasReply = (item) => item.type === "agentMessage" && item.text;
+      const turn = state.turns.findLast((turn) => turn.items.some(hasReply));
+      const item = turn?.items.findLast(hasReply);
+      if (!item) throw new Error("There is no reply to copy.");
+      const live =
+        turn.id === state.activeTurnId &&
+        turn.items.at(-1) === item &&
+        item[itemLifecycle] !== "item/completed";
+      const reply = followupLabels(item.text, live);
+      if (!reply.trim()) throw new Error("There is no reply to copy yet.");
       try {
         await navigator.clipboard.writeText(reply);
       } catch {
