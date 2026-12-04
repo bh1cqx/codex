@@ -65,7 +65,14 @@ async function verify(browser, mobile) {
     );
     await field.fill("studio");
     assert.equal(await options.count(), 3);
-    await page.getByRole("button", { name: paths[1], exact: true }).click();
+    assert.deepEqual(await options.locator("strong").allTextContents(), [
+      "left/Studio",
+      "right/Studio",
+      "sub",
+    ]);
+    await field.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
     assert.equal(await field.inputValue(), paths[1]);
     assert.equal(starts.length, 0);
     await cancel.click();
@@ -106,8 +113,16 @@ async function verify(browser, mobile) {
     assert.equal(await page.locator("#grouping").inputValue(), "status");
     assert.equal(
       await page.locator("#clear-directory span").first().textContent(),
-      paths[0],
+      "left/Studio",
     );
+    await scope.click();
+    assert.equal(
+      await options
+        .filter({ has: page.locator("strong", { hasText: "left/Studio" }) })
+        .getAttribute("aria-current"),
+      "true",
+    );
+    await cancel.click();
     await heading.click();
     assert.equal(
       await page.locator(".session-row:visible mark").first().textContent(),
