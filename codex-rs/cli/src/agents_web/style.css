@@ -2501,6 +2501,36 @@ kbd {
   gap: 10px;
   margin-bottom: 2px;
 }
+.byline .message-copy {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  margin-inline-start: auto;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+  background: transparent;
+}
+.message.user .message-copy {
+  margin-inline: 0 auto;
+}
+.message-copy:is(:hover, :focus-visible) {
+  background: var(--surface);
+  color: var(--accent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .message:not(:hover, :focus-within) .message-copy {
+    opacity: 0;
+  }
+}
+@media (pointer: coarse) {
+  .byline .message-copy {
+    width: 44px;
+    height: 28px;
+  }
+}
 .speaker {
   color: var(--accent);
   font-weight: 650;
