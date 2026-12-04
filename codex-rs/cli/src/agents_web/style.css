@@ -5431,6 +5431,90 @@ dialog h2 {
   color: var(--ink);
   white-space: pre-wrap;
 }
+#dialog:has(.status-report) {
+  padding: 16px;
+}
+#dialog-form:has(.status-report) {
+  display: flex;
+  flex-direction: column;
+  max-block-size: calc(85dvh - 34px);
+}
+#dialog-body:has(.status-report) {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#dialog:has(.status-report) #dialog-actions {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.status-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  display: flex;
+  gap: 2px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.status-tabs button {
+  min-height: 32px;
+  padding: 2px 10px;
+  color: var(--muted);
+  border-block-end: 2px solid transparent;
+}
+.status-tabs [aria-selected="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.status-report .command-facts {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: baseline;
+  gap: 0 8px;
+}
+.status-report dd {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+}
+.status-copy-field {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 4px;
+  color: var(--muted);
+}
+.status-copy-field:is(:hover, :focus-visible) {
+  color: var(--accent);
+  background: var(--selected);
+}
+.status-copy-field svg {
+  width: 14px;
+  height: 14px;
+}
+.status-copy-feedback {
+  flex: 1;
+  min-width: min(100%, 13ch);
+  font-size: 12px;
+  color: var(--accent);
+}
+.status-copy-feedback:empty {
+  display: none;
+}
+@media (pointer: coarse) {
+  .status-tabs button,
+  .status-copy-field {
+    min-height: 44px;
+  }
+  .status-copy-field {
+    min-width: 44px;
+  }
+}
 .model-choices {
   display: grid;
   gap: 14px;

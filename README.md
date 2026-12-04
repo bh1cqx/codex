@@ -177,7 +177,7 @@ To select several sessions, **⌘-click** on macOS or **Ctrl-click** on Windows 
 
 On desktop, **Open in tmux** lists the existing tmux sessions on the host running the web server. Choose a destination to focus the window and pane showing that Codex thread. If the thread is not open there, `ccx` resumes it in a new window in the chosen tmux session, using the same daemon as the browser.
 
-The conversation header shows the selected model, reasoning effort, and estimated context remaining. Select it or use `/status` for the exact number of tokens in context, the window size, and lifetime token usage. The remaining percentage uses the same 12,000-token baseline as the TUI.
+The conversation header shows the selected model, reasoning effort, and estimated context remaining. Select it or use `/status` to open the live report. **Overview** shows exact token counts, context size, and any available 5-hour and weekly account limits. **Details** shows the session, directory, and reported permission settings. Use the copy button beside a field for its value or **Copy report** for both tabs as plain text. The remaining context percentage uses the same 12,000-token baseline as the TUI.
 
 On a phone, the session title and rename pencil share the top bar. Tap **Details** to see the full title, working directory, model, effort, context usage and **Permissions**. Tap it again to give the space back to the conversation. On desktop these details are visible in the header.
 
