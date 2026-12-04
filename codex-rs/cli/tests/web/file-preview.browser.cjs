@@ -14,7 +14,7 @@ const folder = `${cwd}/notes`;
 const texts = new Map([
   [
     guide,
-    "# Report guide\n\nCompare [sample counts](../samples/counts%20%26%20totals.csv#L2-L3) with the [public guide](https://example.org/guide).",
+    "# Report guide\n\nCompare [sample counts](../samples/counts%20%26%20totals.csv:2:1-3:7) with the [public guide](https://example.org/guide).",
   ],
   [data, "region,count\nnorth,12\nsouth,8\n"],
   [outside, "# Published report\n\nThe recorded sample has **20 rows**."],
