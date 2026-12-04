@@ -6624,8 +6624,11 @@ async function planCommand(prompt) {
   ]);
 }
 async function runSlashCommand(name, args, manual = false, parts, deliveryId) {
-  await runCommand(name, args, manual, parts, deliveryId);
+  const account = state.catalogAccount;
+  const result = await runCommand(name, args, manual, parts, deliveryId);
+  if (result === false || account !== state.catalogAccount) return false;
   recordCommand(name);
+  return true;
 }
 async function runCommand(name, args, manual = false, parts, deliveryId) {
   if (sideSelected() && !sideCommands.has(name))
@@ -6682,8 +6685,9 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     }
     case "new": {
       const id = await client.createSession(thread.cwd);
+      if (!id || id !== state.selectedId) return false;
       updateUrl(id);
-      if (args) await client.renameSession(args);
+      if (args) await client.renameSession(args, id);
       return;
     }
     case "fork":
@@ -7284,8 +7288,7 @@ $("composer").onsubmit = async (event) => {
       );
     } else {
       composerState();
-      await runSlashCommand(name, args);
-      clearSubmittedText(id, text);
+      if (await runSlashCommand(name, args)) clearSubmittedText(id, text);
     }
   } catch (error) {
     showError(error);
@@ -7768,6 +7771,7 @@ function editDialog(mode, target = state?.thread) {
           field.value.trim() || undefined,
           { summary: summary.value },
         );
+        if (!created || created !== state.selectedId) return;
         updateUrl(created);
       } else if (sideArchive) {
         await client.archiveSideConversation(parentId, id);
@@ -7831,7 +7835,8 @@ $("rename-title").onclick = () => {
 };
 async function forkSelectedSession() {
   const id = await client.forkSession();
-  if (id === state.selectedId) updateUrl(id);
+  if (!id || id !== state.selectedId) return false;
+  updateUrl(id);
 }
 const syncHeaderActions = installHeaderActions({
   colorOptions,

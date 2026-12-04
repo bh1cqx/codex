@@ -2639,6 +2639,49 @@ test("moves queued IDs across pages while preserving hidden slots and rejecting 
   assert.equal(writes.length, 2);
 });
 
+test("a late create or fork cannot replace the new account's selection", async (t) => {
+  for (const method of ["thread/start", "thread/fork"]) {
+    let pending;
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "thread/resume")
+        p.respond(q, {
+          thread: row(q.params.threadId),
+          initialTurnsPage: page(),
+        });
+      else if (q.method === method && !pending) pending = q;
+      else if (q.method === "thread/start")
+        p.respond(q, { thread: row("new-b") });
+      else return;
+      return true;
+    });
+    await client.openThread("current-a");
+    const old =
+      method === "thread/fork"
+        ? client.forkSession()
+        : client.createSession("/a");
+    await until(() => pending);
+    peer.notify("account/updated", { authMode: "chatgpt" });
+    assert.equal(client.state.loadingThread, false);
+    assert.equal(await client.createSession("/b"), "new-b");
+    peer.respond(pending, { thread: row("new-a") });
+    assert.equal(await old, null);
+    assert.equal(client.state.selectedId, "new-b");
+    assert(!client.state.threads.some((thread) => thread.id === "new-a"));
+    assert(
+      peer.messages.some(
+        (q) =>
+          q.method === "thread/unsubscribe" && q.params.threadId === "new-a",
+      ),
+    );
+    assert(
+      !peer.messages.some(
+        (q) =>
+          q.method === "thread/turns/list" && q.params.threadId === "new-a",
+      ),
+    );
+  }
+});
+
 test("creates a writable empty session, renames it, and archives the same thread", async (t) => {
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method === "thread/start") p.respond(q, { thread: row("new") });
