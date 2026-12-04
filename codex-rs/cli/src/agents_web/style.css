@@ -3590,6 +3590,47 @@ pre {
 .catalog-search .search {
   flex: 1;
 }
+#filter-directory {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+}
+#filter-directory[aria-pressed="true"],
+#clear-directory {
+  color: var(--accent);
+  background: var(--selected);
+}
+#clear-directory {
+  display: flex;
+  align-items: center;
+  align-self: start;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font: 12px var(--mono);
+}
+#clear-directory span:first-of-type {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  #filter-directory {
+    width: 44px;
+  }
+  #clear-directory {
+    min-height: 44px;
+  }
+}
 .group-row {
   padding: 0;
   color: var(--muted);
