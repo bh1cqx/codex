@@ -2829,6 +2829,137 @@ test("follows all loaded cursors and backs off when a legacy preview has no read
   assert.equal(previews, 2);
 });
 
+test("busy catalogs read older loaded sessions in bounded lists and keep live metadata", async (t) => {
+  const rows = Array.from({ length: 135 }, (_, index) =>
+    row(`row-${index}`, 135 - index),
+  );
+  const ids = rows.map((r) => r.id);
+  const [newId, sideId, childId, staleId] = ids.slice(-4);
+  rows.at(-3).attachedToThreadId = ids[0];
+  rows.at(-2).source = { subAgent: { thread_spawn: {} } };
+  rows.at(-1).status = { type: "notLoaded" };
+  const groups = [],
+    reads = [];
+  const receipt = { revision: "saved", firstUnread: { type: "threadStart" } };
+  let release;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/loaded/list") p.respond(q, page(ids));
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      const wanted = q.params.includedThreadIds;
+      assert.equal(q.params.currentAccountOnly, true);
+      assert.equal(q.params.useStateDbOnly, true);
+      assert(wanted.length <= 100 && q.params.limit >= wanted.length);
+      groups.push(wanted);
+      const data = rows.filter((r) => wanted.includes(r.id) && r.id !== newId);
+      const reply = () =>
+        p.respond(q, { ...page(data), readStates: { [ids[60]]: receipt } });
+      if (groups.length === 3) release = reply;
+      else reply();
+    } else if (q.method === "thread/list")
+      p.respond(q, page(q.params.sourceKinds.length ? [] : rows.slice(0, 25)));
+    else if (q.method === "thread/read") {
+      reads.push(q.params.threadId);
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, { canAcceptDirectInput: false }),
+      });
+    } else return;
+    return true;
+  });
+  await until(() => client.state.threads.length >= rows.length - 1);
+  assert.deepEqual(
+    groups.map((group) => group.length),
+    [100, 10],
+  );
+  assert.deepEqual([...reads].sort(), [newId, childId, staleId].sort());
+  const find = (id) => client.state.threads.find((r) => r.id === id);
+  assert(!find(sideId));
+  assert.equal(find(childId).canAcceptDirectInput, false);
+  assert.deepEqual(find(ids[60]).readState, receipt);
+
+  const refreshed = client.refresh(true);
+  await until(() => release);
+  const live = { revision: "newer", firstUnread: null };
+  peer.notify("thread/readState/changed", {
+    threadId: ids[60],
+    readState: live,
+  });
+  release();
+  await refreshed;
+  assert.deepEqual(find(ids[60]).readState, live);
+  assert.deepEqual(
+    reads.sort(),
+    [newId, newId, childId, childId, staleId, staleId].sort(),
+  );
+});
+
+test("a daemon that ignores the loaded ID filter falls back to targeted metadata reads", async (t) => {
+  const ids = Array.from({ length: 12 }, (_, index) => `live-${index}`);
+  const attempts = [],
+    reads = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/loaded/list") p.respond(q, page(ids));
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      attempts.push(q);
+      p.respond(q, {
+        ...page([row("unrelated"), row(ids[0], 1, { name: "stale" })]),
+        readStates: {},
+      });
+    } else if (q.method === "thread/read") {
+      reads.push(q.params.threadId);
+      p.respond(q, { thread: row(q.params.threadId, 2, { name: "current" }) });
+    } else return;
+    return true;
+  });
+  await until(() => client.state.threads.length === ids.length);
+  await client.refresh(true);
+  assert.equal(attempts.length, 1);
+  assert.equal(reads.length, ids.length * 2);
+  assert(
+    client.state.threads.every(
+      (r) => ids.includes(r.id) && r.name === "current",
+    ),
+  );
+});
+
+test("loaded metadata retries incomplete snapshots without dropping read receipts", async (t) => {
+  const rows = Array.from({ length: 10 }, (_, index) => row(`live-${index}`));
+  const receipt = { revision: "saved", firstUnread: { type: "threadStart" } };
+  let attempts = 0,
+    reads = 0;
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/loaded/list")
+      p.respond(q, page(rows.map((r) => r.id)));
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      attempts++;
+      if (attempts === 1)
+        p.receive({
+          id: q.id,
+          error: { code: -32603, message: "Temporary read error" },
+        });
+      else if (attempts === 2) p.respond(q, page(rows));
+      else
+        p.respond(q, { ...page(rows), readStates: { [rows[0].id]: receipt } });
+    } else if (q.method === "thread/read") {
+      reads++;
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        readState: q.params.threadId === rows[0].id ? receipt : undefined,
+      });
+    } else return;
+    return true;
+  });
+  const saved = () =>
+    client.state.threads.find((r) => r.id === rows[0].id)?.readState;
+  await until(() => client.state.threads.length === rows.length);
+  assert.deepEqual(saved(), receipt);
+  await client.refresh(true);
+  assert.deepEqual(saved(), receipt);
+  await client.refresh(true);
+  assert.deepEqual(saved(), receipt);
+  assert.equal(attempts, 3);
+  assert.equal(reads, 2 * rows.length);
+});
+
 test("polling expanded history reuses stable older pages and reconciles an archived row", async (t) => {
   const rows = Array.from({ length: 152 }, (_, index) =>
     row(`row-${index}`, 152 - index),

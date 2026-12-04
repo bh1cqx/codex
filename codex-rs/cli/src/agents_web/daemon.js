@@ -103,10 +103,12 @@ function mergeHostResources(previous, frame, after) {
   };
 }
 const SOURCES = [[], ["exec", "appServer", "subAgent"]];
-const PIN_SOURCES = ["cli", "vscode", ...SOURCES[1]];
+const NAMED_SOURCES = ["cli", "vscode", ...SOURCES[1]];
 const PINS_CHANGED =
   "Pinned sessions changed. Refresh their order and try again.";
 const THREAD_PAGE = 25;
+const METADATA_READ_CONCURRENCY = 8;
+const THREAD_LIST_ID_LIMIT = 100;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
@@ -900,6 +902,7 @@ export function createAgentClient({
   const pending = new Map();
   let visible = THREAD_PAGE;
   let listing, catalogPeer, sessionBatch;
+  let acceptsListIds = true;
   let catalogAccount = 0;
   let pinOrder = [];
   let pinRevision = 0;
@@ -1849,7 +1852,7 @@ export function createAgentClient({
   async function listPins() {
     if (!pinnedSectionId) return [];
     const [combined, interactive] = await Promise.all([
-      listSource(PIN_SOURCES, Infinity, true),
+      listSource(NAMED_SOURCES, Infinity, true),
       listSource(SOURCES[0], Infinity, true),
     ]);
     const ids = new Set(combined.rows.map((row) => row.id));
@@ -1898,7 +1901,7 @@ export function createAgentClient({
         throw new Error(PINS_CHANGED);
       const previous = await request("thread/list", {
         ...params,
-        sourceKinds: PIN_SOURCES,
+        sourceKinds: NAMED_SOURCES,
         sortDirection: "desc",
         cursor: page.backwardsCursor,
       });
@@ -1912,6 +1915,43 @@ export function createAgentClient({
       ...(after.get(null) ?? []),
       ...combined.rows.flatMap((row) => [row, ...(after.get(row.id) ?? [])]),
     ];
+  }
+
+  async function listLoadedMetadata(ids, peer) {
+    let page;
+    try {
+      page = await request("thread/list", {
+        includedThreadIds: ids,
+        sourceKinds: NAMED_SOURCES,
+        limit: ids.length,
+        modelProviders: [],
+        currentAccountOnly: true,
+        useStateDbOnly: true,
+      });
+    } catch (error) {
+      if (socket === peer && error.code === -32602) acceptsListIds = false;
+      return [];
+    }
+    if (socket !== peer) return [];
+    const wanted = new Set(ids);
+    if (page.data.some((row) => !wanted.has(row.id))) {
+      // Older daemons can ignore an unrecognized list filter.
+      acceptsListIds = false;
+      return [];
+    }
+    if (!page.readStates) return [];
+    return page.data
+      .filter(
+        (row) =>
+          row.status?.type &&
+          row.status.type !== "notLoaded" &&
+          (!row.source?.subAgent?.thread_spawn ||
+            typeof row.canAcceptDirectInput === "boolean"),
+      )
+      .map((row) => ({
+        ...row,
+        readState: readReceipt(page.readStates[row.id]),
+      }));
   }
 
   async function loadedIds() {
@@ -1985,13 +2025,32 @@ export function createAgentClient({
         for (const id of loaded)
           if (stored.has(id) && fresh.has(id))
             candidates.set(id, stored.get(id));
-        // New threads can already run before their first turn appears in the saved session list.
         const missing = loaded.filter((id) => !fresh.has(id));
-        for (let offset = 0; offset < missing.length; offset += 8) {
+        if (missing.length > METADATA_READ_CONCURRENCY) {
+          for (
+            let offset = 0;
+            acceptsListIds && offset < missing.length;
+            offset += THREAD_LIST_ID_LIMIT
+          ) {
+            if (socket !== peer || batch.account !== catalogAccount) return;
+            const ids = missing.slice(offset, offset + THREAD_LIST_ID_LIMIT);
+            for (const row of await listLoadedMetadata(ids, peer)) {
+              candidates.set(row.id, row);
+              fresh.add(row.id);
+            }
+          }
+        }
+        // Very new threads can already run before the saved list contains them.
+        const unresolved = missing.filter((id) => !fresh.has(id));
+        for (
+          let offset = 0;
+          offset < unresolved.length;
+          offset += METADATA_READ_CONCURRENCY
+        ) {
           if (socket !== peer || batch.account !== catalogAccount) return;
           const reads = await Promise.allSettled(
-            missing
-              .slice(offset, offset + 8)
+            unresolved
+              .slice(offset, offset + METADATA_READ_CONCURRENCY)
               .map((threadId) => readThread(threadId)),
           );
           for (const read of reads)
@@ -2871,7 +2930,7 @@ export function createAgentClient({
                 includedThreadIds: [id],
                 archived: true,
                 currentAccountOnly: true,
-                sourceKinds: PIN_SOURCES,
+                sourceKinds: NAMED_SOURCES,
                 modelProviders: [],
                 useStateDbOnly: true,
                 limit: 1,
@@ -3686,6 +3745,7 @@ export function createAgentClient({
     clearInterval(resourceTimer);
     resourceJob = null;
     resourcesUnsupported = false;
+    acceptsListIds = true;
     state.hostResources = null;
     quotas.clear();
     skillCatalogs.clear();
