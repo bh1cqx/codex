@@ -491,12 +491,36 @@ function openThread(id, push = true, side = null) {
   return client.openThread(id, side).catch(reportRouteError);
 }
 
+function sessionUrl(thread, side) {
+  const url = new URL(location.origin);
+  url.pathname = location.pathname;
+  url.searchParams.set("thread", thread);
+  if (side) url.searchParams.set("side", side);
+  return url;
+}
+async function copySessionLink(thread, side) {
+  const url = sessionUrl(thread, side).href;
+  try {
+    await navigator.clipboard.writeText(url);
+    rowFeedback("Session link copied");
+  } catch {
+    const field = el("input", "answer-field");
+    field.readOnly = true;
+    field.value = url;
+    const label = el("label", "", "Copy this session link");
+    label.append(field);
+    const close = button("Close", "secondary", () => $("dialog").close());
+    $("dialog-form").onsubmit = (event) => {
+      event.preventDefault();
+      $("dialog").close();
+    };
+    dialog("Clipboard unavailable", label, [close]);
+  }
+}
 function popOut(targetView, path, turnId, scope = null, git = null) {
   const id = state?.selectedId;
   if (!id || diffWindow || (sessionWindow && targetView === "session")) return;
-  const url = new URL(location.pathname, location.origin);
-  url.searchParams.set("thread", state.mainId ?? id);
-  if (sideSelected()) url.searchParams.set("side", id);
+  const url = sessionUrl(state.mainId ?? id, sideSelected() ? id : null);
   url.searchParams.set("view", targetView);
   if (targetView === "diff") {
     url.searchParams.set("diff", path ?? "");
@@ -647,7 +671,7 @@ function renderSideNavigation() {
     marker.dataset.status = kind;
     marker.hidden = !marker.textContent;
   }
-  $("thread-actions").parentElement.hidden = side;
+  $("thread-actions").parentElement.hidden = side && state.sideStorage !== "attached";
   $("side-chooser").hidden = !open;
   if (!open) {
     sideRowMenu.dismiss();
@@ -723,7 +747,7 @@ function renderSideNavigation() {
             more.title = actions;
             more.setAttribute("aria-label", actions);
           }
-          more.disabled = !canArchiveSide();
+          more.disabled = !online || state.creatingSide;
         }
         if (state.selectedId === chat.id)
           pick.setAttribute("aria-current", "true");
@@ -1487,11 +1511,16 @@ async function movePin(id, target, placement) {
     movingPins = null;
   }
 }
+const copyLinkAction = {
+  key: "copy-link",
+  label: "Copy session link",
+  icon: "copy-id",
+};
 function actionsFor(id) {
   const thread = sessionById(id);
   if (!thread) return [];
   const copy = { key: "copy", label: "Copy ID", icon: "copy-id" };
-  if (state.connection !== "connected") return [copy];
+  if (state.connection !== "connected") return [copyLinkAction, copy];
   return [
     ...(thread.readState?.firstUnread
       ? [
@@ -1527,6 +1556,7 @@ function actionsFor(id) {
     ...(thread.cwd
       ? [{ key: "create", label: "New session here…", icon: "folder" }]
       : []),
+    copyLinkAction,
     copy,
     { key: "archive", label: "Archive", icon: "archive-box" },
   ];
@@ -1593,6 +1623,8 @@ async function runRowAction(id, key, revision) {
         neighboringPin(id, up ? -1 : 1),
         up ? "before" : "after",
       );
+    } else if (key === "copy-link") {
+      await copySessionLink(id);
     } else if (key === "copy") {
       try {
         await navigator.clipboard.writeText(id);
@@ -1791,13 +1823,24 @@ const sideRowMenu = installRowMenu($("side-chat-list"), {
   fallbackFocus: $("side-conversations"),
   icon,
   actionsFor(id) {
-    return canArchiveSide() && state.sideChats.some((chat) => chat.id === id)
-      ? [{ key: "archive", label: "Archive", icon: "archive-box" }]
-      : [];
+    if (
+      state.sideStorage !== "attached" ||
+      !state.sideChats.some((chat) => chat.id === id)
+    )
+      return [];
+    return canArchiveSide()
+      ? [
+          copyLinkAction,
+          { key: "archive", label: "Archive", icon: "archive-box" },
+        ]
+      : [copyLinkAction];
   },
-  run(id) {
+  run(id, key) {
     const chat = state.sideChats.find((chat) => chat.id === id);
-    if (chat) editDialog("archive-side", chat);
+    if (!chat || state.sideStorage !== "attached") return;
+    if (key === "copy-link") void copySessionLink(state.mainId, id);
+    else if (key === "archive" && canArchiveSide())
+      editDialog("archive-side", chat);
   },
 });
 const syncPinReorder = installPinReorder($("session-list"), {
@@ -7718,15 +7761,21 @@ async function forkSelectedSession() {
 const syncHeaderActions = installHeaderActions({
   colorOptions,
   getThread: () =>
-    !sideSelected() &&
     state?.connection === "connected" &&
-    state.thread?.id === state.selectedId
+    state.thread?.id === state.selectedId &&
+    (!sideSelected() || state.sideStorage === "attached")
       ? state.thread
       : null,
+  linkOnly: sideSelected,
   sessionWindow,
   run(item, thread) {
     const action = item.dataset.action;
-    if (action === "fork") {
+    if (action === "copy-link") {
+      void copySessionLink(
+        state.mainId ?? thread.id,
+        sideSelected() ? thread.id : null,
+      );
+    } else if (action === "fork") {
       busy(item, () => {
         if (state.selectedId === thread.id) return forkSelectedSession();
       });
