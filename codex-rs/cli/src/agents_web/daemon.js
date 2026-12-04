@@ -292,6 +292,7 @@ function sessionMetadata(result) {
     null;
   return {
     ...result.thread,
+    modelProvider: result.modelProvider ?? result.thread.modelProvider,
     model: result.model ?? mode?.model ?? result.thread.model,
     reasoningEffort: effort,
     reasoningEffortSource: effort == null ? null : "session",
@@ -912,7 +913,8 @@ export function createAgentClient({
   let subscription = null;
   let removed = null;
   let archivedRoot = null;
-  let modelCatalog;
+  const modelCatalogs = new Map();
+  let scopedModels = false;
   let settingsRevision = 0;
   let permissionsRevision = 0;
   let permissionCatalog = null;
@@ -1125,6 +1127,7 @@ export function createAgentClient({
   function resolveDefaultEffort() {
     const generation = selection,
       revision = settingsRevision,
+      account = catalogAccount,
       { model, reasoningEffort } = state.thread;
     if (!model || reasoningEffort != null) return;
     listModels()
@@ -1136,6 +1139,7 @@ export function createAgentClient({
           !effort ||
           generation !== selection ||
           revision !== settingsRevision ||
+          account !== catalogAccount ||
           state.thread?.model !== model
         )
           return;
@@ -1173,7 +1177,11 @@ export function createAgentClient({
   }
 
   function applySettings(settings) {
-    if (state.thread.model !== settings.model) {
+    if (
+      state.thread.model !== settings.model ||
+      (Object.hasOwn(settings, "modelProvider") &&
+        settings.modelProvider !== state.thread.modelProvider)
+    ) {
       contextRevision++;
       state.tokenUsage = null;
     }
@@ -3368,6 +3376,7 @@ export function createAgentClient({
     if (method === "account/updated") {
       state.historyTurn = null;
       catalogAccount++;
+      modelCatalogs.clear();
       catalogMarks.clear();
       holdUnread = false;
       catalogPeer = null;
@@ -3378,6 +3387,14 @@ export function createAgentClient({
       historyChanged = true;
       forgetPreviews();
       quotas.clear();
+      if (state.thread?.reasoningEffortSource === "modelDefault") {
+        state.thread = {
+          ...state.thread,
+          reasoningEffort: null,
+          reasoningEffortSource: null,
+        };
+      }
+      if (state.thread) resolveDefaultEffort();
       refreshAccountRateLimits();
       refresh().catch(report);
       return;
@@ -3491,7 +3508,9 @@ export function createAgentClient({
       const snapshot = {
         cwd: settings.cwd,
         model: settings.model,
-        modelProvider: settings.modelProvider,
+        ...(Object.hasOwn(settings, "modelProvider")
+          ? { modelProvider: settings.modelProvider }
+          : {}),
         reasoningEffort:
           settings.collaborationMode?.settings?.reasoning_effort ??
           settings.effort ??
@@ -3752,7 +3771,8 @@ export function createAgentClient({
     state.hostResources = null;
     quotas.clear();
     skillCatalogs.clear();
-    modelCatalog = null;
+    modelCatalogs.clear();
+    scopedModels = false;
     permissionCatalog = null;
     clearInterval(poll);
     for (const waiter of pending.values()) {
@@ -3828,6 +3848,16 @@ export function createAgentClient({
           capabilities: { experimentalApi: true, requiredHumanApproval: true },
         });
         if (peer !== socket) return;
+        // Earlier daemons silently ignore modelProvider and return their default catalog.
+        const version = /^[^/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(
+          initialized?.userAgent ?? "",
+        );
+        scopedModels = Boolean(
+          version &&
+            (+version[1] > 0 ||
+              +version[2] > 169 ||
+              (+version[2] === 169 && (+version[3] > 0 || !version[4]))),
+        );
         if (singleThreadId)
           archivedRoot =
             typeof initialized?.codexHome === "string"
@@ -3893,25 +3923,42 @@ export function createAgentClient({
   }
 
   function listModels() {
-    if (!modelCatalog) {
-      const job = loadModels().catch((error) => {
-        if (job === modelCatalog) modelCatalog = null;
+    const provider = state.thread?.modelProvider || null;
+    if (provider && !scopedModels)
+      return Promise.reject(
+        new Error(
+          `Cannot verify the ${provider} model catalog on this daemon. Provider selection requires Codex 0.169.0 or later.`,
+        ),
+      );
+    if (!modelCatalogs.has(provider)) {
+      const job = loadModels(provider).catch((error) => {
+        if (modelCatalogs.get(provider) === job) modelCatalogs.delete(provider);
         throw error;
       });
-      modelCatalog = job;
+      modelCatalogs.set(provider, job);
     }
-    return modelCatalog;
+    return modelCatalogs.get(provider);
   }
 
-  async function loadModels() {
+  async function loadModels(provider) {
     const models = [];
+    const cursors = new Set();
+    const peer = socket,
+      account = catalogAccount;
     let cursor = null;
     do {
-      const page = await request("model/list", { cursor, limit: 50 });
+      const page = await request("model/list", {
+        cursor,
+        limit: 50,
+        ...(provider ? { modelProvider: provider } : {}),
+      });
+      if (peer !== socket || account !== catalogAccount)
+        throw new Error("The model catalog changed. Reopen the model picker.");
       models.push(...page.data.filter((model) => !model.hidden));
-      if (cursor && page.nextCursor === cursor)
-        throw new Error("Codex returned a repeated model cursor.");
       cursor = page.nextCursor;
+      if (cursors.has(cursor))
+        throw new Error("Codex returned a repeated model cursor.");
+      cursors.add(cursor);
     } while (cursor);
     return models;
   }
@@ -4227,6 +4274,18 @@ export function createAgentClient({
       disconnected(peer);
     },
     listSkills,
+    modelSelection() {
+      const threadId = writableThread(),
+        provider = state.thread.modelProvider,
+        visit = selection,
+        account = catalogAccount;
+      return () =>
+        state.connection === "connected" &&
+        state.selectedId === threadId &&
+        state.thread?.modelProvider === provider &&
+        selection === visit &&
+        account === catalogAccount;
+    },
     listModels,
     async searchFiles(query) {
       const threadId = writableThread();
