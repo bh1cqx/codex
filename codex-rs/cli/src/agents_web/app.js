@@ -17,6 +17,7 @@ import {
 import { resolveLocalLink, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
 import { installFilePreview } from "./file-preview.js";
+import { inlineImage, TabAttachmentDrafts } from "./attachment-drafts.js";
 import { fencedMarkdown } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
 import {
@@ -377,7 +378,7 @@ function recordDraftDelivery(change) {
         sessionStorage.setItem(draftDeliveryKey, JSON.stringify(drafts));
       } catch {
         // Large queued images may only fit in memory. Keep the text and attachment names across reload.
-        sessionStorage.setItem(
+        const saved = attachmentDrafts.saveValue(
           draftDeliveryKey,
           JSON.stringify(
             drafts.map((draft) =>
@@ -396,6 +397,10 @@ function recordDraftDelivery(change) {
             ),
           ),
         );
+        if (!saved) {
+          schedule();
+          return false;
+        }
       }
     } else sessionStorage.removeItem(draftDeliveryKey);
   } catch {
@@ -1319,7 +1324,8 @@ function askAboutDiff({
   if (diffWindow || fileWindow) {
     const next = [readDraft(threadId), note].filter(Boolean).join("\n\n");
     try {
-      sessionStorage.setItem(`codex-draft:${threadId}`, next);
+      if (!attachmentDrafts.saveValue(`${draftPrefix}${threadId}`, next))
+        throw new Error();
       if (token && !sessionStorage.getItem("codex-web-token"))
         sessionStorage.setItem("codex-web-token", token);
     } catch {
@@ -4928,7 +4934,7 @@ function writeDraft(id, text) {
   if (text) drafts.set(id, text);
   else drafts.delete(id);
   try {
-    if (text) sessionStorage.setItem(`codex-draft:${id}`, text);
+    if (text) attachmentDrafts.saveValue(`${draftPrefix}${id}`, text);
     else sessionStorage.removeItem(`codex-draft:${id}`);
   } catch {
     // The in-memory draft remains available when tab storage is full or disabled.
@@ -6122,16 +6128,13 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
   }
 }
 
-const inlineImage = /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i;
-const attachmentDrafts = new Map();
-const noAttachments = [];
+const attachmentDrafts = new TabAttachmentDrafts(schedule);
 function attachmentsFor(id) {
-  return attachmentDrafts.get(id) || noAttachments;
+  return attachmentDrafts.get(id);
 }
 function setAttachments(id, attachments) {
   const hadDraft = hasDraft(id);
-  if (attachments.length) attachmentDrafts.set(id, attachments);
-  else attachmentDrafts.delete(id);
+  attachmentDrafts.set(id, attachments);
   updateDraftCatalog(id, hadDraft);
   if (state?.selectedId === id) composerState();
 }
@@ -6204,7 +6207,7 @@ async function imageUrl(file) {
     reader.readAsDataURL(file.slice(0, file.size, mime));
   });
 }
-function addImages(files) {
+function addImages(files, replacementId) {
   const thread = state?.thread;
   if (
     !files.length ||
@@ -6215,35 +6218,45 @@ function addImages(files) {
     return;
   const id = thread.id;
   const old = attachmentsFor(id);
+  const replacement =
+    replacementId &&
+    old.find((file) => file.id === replacementId && file.missingInput);
+  if (replacementId && !replacement) return;
   const batch = Array.from(files, (file) => ({
     id: crypto.randomUUID(),
     name: file.name,
     size: Math.ceil(file.size / 3) * 4 + 23,
   }));
+  const next = replacement
+    ? old.flatMap((file) => (file === replacement ? batch : [file]))
+    : [...old, ...batch];
   if (
-    [...old, ...batch].reduce((total, image) => total + image.size, 0) >=
-    MAX_WEB_FRAME_BYTES
+    next.reduce((total, image) => total + image.size, 0) >= MAX_WEB_FRAME_BYTES
   ) {
     showError(
       "These images exceed the 16 MiB encoded message limit. Remove an image or use a smaller file.",
     );
     return;
   }
-  setAttachments(id, [...old, ...batch]);
+  setAttachments(id, next);
   batch.forEach(async (entry, index) => {
     try {
       const url = await imageUrl(files[index]);
       setAttachments(
         id,
-        attachmentsFor(id).map((image) =>
-          image === entry ? { ...entry, url } : image,
-        ),
+        attachmentsFor(id).map((image) => {
+          if (image !== entry) return image;
+          const part = replacement && { ...replacement.missingInput, url };
+          return { ...entry, url, part };
+        }),
       );
     } catch (error) {
       if (attachmentsFor(id).includes(entry)) {
         setAttachments(
           id,
-          attachmentsFor(id).filter((image) => image !== entry),
+          attachmentsFor(id).flatMap((image) =>
+            image !== entry ? [image] : replacement ? [replacement] : [],
+          ),
         );
         if (selected === id) showError(error);
       }
@@ -6257,7 +6270,7 @@ function renderAttachments(images) {
     list,
     images.map((image) => ({
       key: image.id,
-      version: image,
+      version: [image, attachmentDrafts.isVolatile(image)],
       build() {
         const row = el("li", "attachment-draft");
         if (image.url) {
@@ -6266,12 +6279,32 @@ function renderAttachments(images) {
           img.alt = "";
           row.append(img);
         }
-        const name = el(
-          "span",
-          "attachment-name",
-          attachmentInput(image) ? image.name : `Reading ${image.name}…`,
-        );
-        name.title = image.name;
+        let name;
+        if (image.missingInput?.type === "image") {
+          name = button(
+            `Reattach ${image.name}`,
+            "attachment-name reattach-image",
+            () => chooseImages(image.id),
+          );
+        } else {
+          const label = image.missingInput
+            ? `${image.name} · unavailable after reload`
+            : !attachmentInput(image)
+              ? `Reading ${image.name}…`
+              : image.name;
+          name = el("span", "attachment-name", label);
+        }
+        name.title = name.textContent;
+        row.append(name);
+        if (attachmentInput(image) && attachmentDrafts.isVolatile(image)) {
+          const notice = el(
+            "small",
+            "attachment-temporary",
+            "Reattach after reload",
+          );
+          notice.title = `The browser could not save ${image.name} in tab storage`;
+          row.append(notice);
+        }
         const remove = button("×", "remove-image", () => {
           setAttachments(
             selected,
@@ -6280,26 +6313,30 @@ function renderAttachments(images) {
           (list.querySelector("button") || $("attach-image")).focus();
         });
         remove.setAttribute("aria-label", `Remove ${image.name}`);
-        row.append(name, remove);
+        row.append(remove);
         return row;
       },
     })),
   );
 }
-let filePickerThread;
-$("attach-image").onclick = () => {
-  filePickerThread = selected;
-  $("image-files").click();
-};
+let filePicker;
+function chooseImages(replacementId) {
+  filePicker = { threadId: selected, replacementId };
+  const input = $("image-files");
+  input.multiple = !replacementId;
+  input.click();
+}
+$("attach-image").onclick = () => chooseImages();
 $("image-files").oncancel = () => {
-  filePickerThread = null;
+  filePicker = null;
 };
 $("image-files").onchange = (event) => {
   const files = Array.from(event.target.files);
   event.target.value = "";
-  const sameThread = !filePickerThread || filePickerThread === selected;
-  filePickerThread = null;
-  if (sameThread) addImages(files);
+  const target = filePicker;
+  filePicker = null;
+  if (!target || target.threadId === selected)
+    addImages(files, target?.replacementId);
   else
     showError(
       "The session changed while choosing images. Select the files again in this session.",
@@ -6436,9 +6473,11 @@ function composerState() {
     sessionWindow || !(readOnly && state.thread?.parentThreadId);
   const images = attachmentsFor(state.selectedId);
   renderAttachments(images);
-  for (const remove of $("attachments").querySelectorAll("button"))
-    remove.disabled =
-      messageBox.readOnly || sending.get(state.selectedId) === "command";
+  for (const action of $("attachments").querySelectorAll("button"))
+    action.disabled =
+      messageBox.readOnly ||
+      sending.get(state.selectedId) === "command" ||
+      (!writable && action.classList.contains("reattach-image"));
   $("attach-image").disabled = !writable;
   renderDraftActions(writable, images);
   $("command-trigger").disabled = $("skill-trigger").disabled =
@@ -7476,6 +7515,7 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("pagehide", (event) => {
+  attachmentDrafts.flushEvicted();
   clearInterval(turnClock);
   turnClock = undefined;
   if (!event.persisted) client.close();

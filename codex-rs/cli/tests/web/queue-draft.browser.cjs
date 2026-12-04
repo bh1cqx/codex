@@ -226,6 +226,9 @@ async function run(browser, mobile) {
     await activeQueue(p).waitFor({ state: "hidden" });
     const edited = sourceText + "\nKeep this edit.";
     await composer(p).fill(edited);
+    await p.reload();
+    await value(p, edited);
+    await p.locator("#attachments li").nth(2).waitFor();
     await click(p.locator("#queue-message"));
     await value(p, "");
     await showQueue(p);
@@ -358,7 +361,10 @@ async function run(browser, mobile) {
       p,
       "Keep my newer draft\n\nRestore after reconnect\n\nRestore after reconnect",
     );
-    assert.equal(await p.locator("#attachments li").count(), 2);
+    assert.deepEqual(
+      await p.locator("#attachments .attachment-name").allTextContents(),
+      ["Image", mention.name, "Image", mention.name],
+    );
     h.rows.set(second, [item("large", contents)]);
     h.changed(second);
     await p.evaluate(() => {
@@ -381,7 +387,7 @@ async function run(browser, mobile) {
     await click(recovery.getByRole("button", { name: "Add to draft" }));
     assert.deepEqual(
       await p.locator("#attachments .attachment-name").allTextContents(),
-      [mention.name],
+      ["Image", mention.name, "Image", mention.name, mention.name],
     );
     h.rows.set(second, [item("still-queued", contents)]);
     h.changed(second);
