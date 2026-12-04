@@ -102,6 +102,79 @@ async function fixture(t, handler = () => {}, options = {}) {
   return { client, peer: peers[0], peers };
 }
 
+test("pre-tool checks retain reported owners and coalesce live and replayed events", async (t) => {
+  const a = "session-a",
+    b = "session-b";
+  const { client, peer } = await fixture(t, (peer, req) => {
+    if (req.method !== "thread/resume") return false;
+    peer.respond(req, {
+      thread: row(req.params.threadId),
+      initialTurnsPage: page([
+        turn("turn-a", [user("prompt", "Continue")], "inProgress"),
+      ]),
+    });
+    return true;
+  });
+  await client.openThread(a);
+  const send = (
+    method,
+    threadId,
+    turnId,
+    id,
+    status,
+    eventName = "preToolUse",
+  ) =>
+    peer.notify(method, {
+      threadId,
+      turnId,
+      run: {
+        id,
+        status,
+        eventName,
+        entries: [{ kind: "feedback", text: "Checked the sample." }],
+      },
+    });
+  const start = (thread, turn, id) =>
+    send("hook/started", thread, turn, id, "running");
+  const end = (thread, turn, id) =>
+    send("hook/completed", thread, turn, id, "blocked");
+  const rows = () =>
+    client.state.hookRuns.map((r) => [r.threadId, r.turnId, r.id, r.status]);
+  start(a, "turn-a", "shared");
+  end(a, "turn-a", "shared");
+  end(a, "turn-a", "shared");
+  start(a, "turn-a", "shared");
+  end(a, "turn-b", "shared");
+  end(a, null, "session-run");
+  start(a, null, "later-bound");
+  end(a, "turn-a", "later-bound");
+  end(a, null, "reverse");
+  start(a, "turn-a", "reverse");
+  end(b, "turn-a", "unselected");
+  end(null, "turn-a", "no-thread");
+  end(a, "turn-a", undefined);
+  send("hook/completed", a, "turn-a", "other", "failed", "postToolUse");
+  assert.deepEqual(rows(), [
+    [a, "turn-a", "shared", "blocked"],
+    [a, "turn-b", "shared", "blocked"],
+    [a, null, "session-run", "blocked"],
+    [a, "turn-a", "later-bound", "blocked"],
+    [a, "turn-a", "reverse", "blocked"],
+  ]);
+  assert.equal(client.state.hookRuns[0].after, "prompt");
+  assert.equal(client.state.hookRuns[2].after, null);
+  peer.notify("turn/completed", { threadId: a, turn: turn("turn-a", []) });
+  start(a, null, "interrupted-subscription");
+  await client.openThread(b);
+  end(b, "turn-a", "shared");
+  await client.openThread(a);
+  assert.equal(rows().length, 6);
+  assert.deepEqual(rows().at(-1), [b, "turn-a", "shared", "blocked"]);
+  assert.deepEqual(client.state.requests, []);
+  peer.notify("account/updated", {});
+  assert.deepEqual(rows(), []);
+});
+
 test("saved search passes the requested order with its opaque cursor and timestamps", async (t) => {
   const hits = [
     {

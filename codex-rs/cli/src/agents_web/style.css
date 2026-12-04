@@ -3000,6 +3000,8 @@ pre {
 }
 .tool[data-outcome="failed"] .tool-meta,
 .tool[data-outcome="failed"] .tool-glyph,
+.tool[data-outcome="blocked"] .tool-meta,
+.tool[data-outcome="blocked"] .tool-glyph,
 .tool[data-outcome="declined"] .tool-meta,
 .turn-error {
   color: var(--error);

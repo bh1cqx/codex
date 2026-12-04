@@ -436,7 +436,7 @@ let catalogColor = "";
 let selected;
 let renderedThread;
 let catalogReturn;
-let previousTurns;
+let previousTurns, previousHooks;
 let previousRequests;
 let previousQuestions;
 let previousSubmittedQuestions,
@@ -3337,7 +3337,19 @@ function toolCode(value, language, className = "") {
 }
 function toolContent(item) {
   const body = el("div", "tool-content");
-  if (item.type === "commandExecution") {
+  if (item.type === "preToolCheck") {
+    if (item.statusMessage) body.append(el("p", "", item.statusMessage));
+    for (const entry of item.entries) {
+      const label = {
+        feedback: "Feedback",
+        error: "Error",
+        stop: "Stop reason",
+        warning: "Warning",
+      }[entry.kind];
+      body.append(el("div", "tool-field", label), el("pre", "", entry.text));
+    }
+    if (!body.childNodes.length) body.textContent = "No check output.";
+  } else if (item.type === "commandExecution") {
     if (item.cwd) {
       const directory = el("p", "file-path");
       directory.append(pathLink(item.cwd));
@@ -3484,6 +3496,8 @@ function fileChanges(item, turnId) {
 }
 
 function toolLabel(item) {
+  if (item.type === "preToolCheck")
+    return item.turnId ? "Pre-tool check" : "Session pre-tool check";
   return (
     {
       fileChange: "Files",
@@ -3502,6 +3516,14 @@ function toolLabel(item) {
 }
 
 function toolTitle(item) {
+  if (item.type === "preToolCheck") {
+    const kind = item.status === "blocked" ? "feedback" : "error";
+    return (
+      item.entries.find((e) => e.kind === kind)?.text ||
+      item.entries[0]?.text ||
+      item.statusMessage
+    );
+  }
   return (
     item.command ||
     (item.server && item.tool ? `${item.server} · ${item.tool}` : item.tool) ||
@@ -3514,6 +3536,14 @@ function toolTitle(item) {
 }
 
 function toolStatus(item) {
+  if (item.type === "preToolCheck")
+    return {
+      running: "Running",
+      failed: "Check failed",
+      blocked: "Tool blocked",
+      stopped: "Stopped",
+      completed: "Done",
+    }[item.status];
   if (
     item.type === "commandExecution" &&
     toolOutcome(item) === "inProgress" &&
@@ -3690,6 +3720,8 @@ function renderItem(item, turn, questions, liveProse = false) {
     [toolStatus(item), durationText(duration)].filter(Boolean).join(" · "),
   );
   details.dataset.itemId = item.id;
+  if (item.type === "preToolCheck" && item.turnId)
+    details.dataset.turnId = item.turnId;
   details.dataset.outcome = toolOutcome(item) || "";
   return details;
 }
@@ -4593,6 +4625,7 @@ function newActivityGroup() {
 }
 
 const activityNouns = {
+  preToolCheck: "check",
   commandExecution: "command",
   mcpToolCall: "tool call",
   dynamicToolCall: "tool call",
@@ -4603,6 +4636,12 @@ const activityNouns = {
   reasoning: "reasoning update",
   webSearch: "search",
 };
+function visibleCheck(run) {
+  return (
+    run.threadId === state.thread?.id &&
+    (run.status !== "completed" || run.entries.length > 0)
+  );
+}
 function activityBreakdown(rows) {
   const categories = new Map(),
     outcomes = new Map();
@@ -4610,7 +4649,7 @@ function activityBreakdown(rows) {
     const noun = activityNouns[activity.type] || "other step";
     categories.set(noun, (categories.get(noun) || 0) + 1);
     const outcome = toolOutcome(activity);
-    if (["failed", "declined", "interrupted"].includes(outcome))
+    if (["blocked", "failed", "declined", "interrupted"].includes(outcome))
       outcomes.set(outcome, (outcomes.get(outcome) || 0) + 1);
   }
   const count = [...categories]
@@ -5295,6 +5334,7 @@ function renderHistory(changedThread) {
   if (
     !changedThread &&
     previousTurns === state.turns &&
+    previousHooks === state.hookRuns &&
     previousHistoryTurn === state.historyTurn &&
     renderedUnread === unreadKey &&
     previousRequests === state.requests &&
@@ -5318,6 +5358,7 @@ function renderHistory(changedThread) {
   const oldHeight = prepended ? scroller.scrollHeight : 0;
   $("older").hidden = !state.hasOlderTurns;
   previousTurns = state.turns;
+  previousHooks = state.hookRuns;
   previousHistoryTurn = state.historyTurn;
   renderedUnread = unreadKey;
   previousFirst = first;
@@ -5329,6 +5370,18 @@ function renderHistory(changedThread) {
   previousGroupsExpanded = expanded;
   previousLiveTurn = liveTurn;
   const entries = [];
+  const hooks = new Map();
+  for (const run of state.hookRuns) {
+    if (!visibleCheck(run)) continue;
+    if (!hooks.has(run.turnId)) hooks.set(run.turnId, []);
+    hooks.get(run.turnId).push({
+      key: JSON.stringify(["hook", run.threadId, run.turnId, run.id]),
+      version: run,
+      activity: run,
+      build: () => renderItem(run),
+    });
+  }
+  addActivityRun(entries, hooks.get(null) || [], expanded);
   const displayTurns = state.historyTurn
     ? [state.historyTurn, ...state.turns]
     : state.turns;
@@ -5379,6 +5432,16 @@ function renderHistory(changedThread) {
       activities = [];
     }
     const syncByAnchor = new Map();
+    const hooksByAnchor = new Map();
+    for (const row of hooks.get(turn.id) || []) {
+      const after = row.activity.after;
+      const anchor =
+        after === null || items.some((i) => i.id === after)
+          ? after
+          : (items.at(-1)?.id ?? null);
+      if (!hooksByAnchor.has(anchor)) hooksByAnchor.set(anchor, []);
+      hooksByAnchor.get(anchor).push(row);
+    }
     for (const record of state.observedQuestions) {
       if (record.turnId !== turn.id || record.status === "pending") continue;
       const after = items.some((item) => item.id === record.after)
@@ -5387,7 +5450,8 @@ function renderHistory(changedThread) {
       if (!syncByAnchor.has(after)) syncByAnchor.set(after, []);
       syncByAnchor.get(after).push(record);
     }
-    function addQuestionRecords(after) {
+    function addObservedActivity(after) {
+      activities.push(...(hooksByAnchor.get(after) || []));
       for (const record of syncByAnchor.get(after) ?? []) {
         flush();
         entries.push({
@@ -5398,7 +5462,7 @@ function renderHistory(changedThread) {
       }
     }
     for (let index = 0; index < items.length; index++) {
-      addQuestionRecords(index ? items[index - 1].id : null);
+      addObservedActivity(index ? items[index - 1].id : null);
       const source = items[index];
       let item = source;
       if (retryItem && isStreamRetry(item)) continue;
@@ -5424,7 +5488,8 @@ function renderHistory(changedThread) {
         const group = [item];
         while (
           items[index + 1]?.type === "reasoning" &&
-          !syncByAnchor.has(items[index].id)
+          !syncByAnchor.has(items[index].id) &&
+          !hooksByAnchor.has(items[index].id)
         )
           group.push(items[++index]);
         activities.push({
@@ -5503,7 +5568,7 @@ function renderHistory(changedThread) {
           });
       }
     }
-    addQuestionRecords(items.at(-1)?.id ?? null);
+    addObservedActivity(items.at(-1)?.id ?? null);
     if (turn.plan) {
       flush();
       entries.push({
@@ -8579,6 +8644,13 @@ function render() {
     : "Open this diff in a separate window";
   $("conversation-empty").hidden =
     state.turns.some((turn) => turn.items?.length || turn.error) ||
+    state.hookRuns.some(
+      (r) =>
+        visibleCheck(r) &&
+        (!r.turnId ||
+          state.turns.some((t) => t.id === r.turnId) ||
+          state.historyTurn?.id === r.turnId),
+    ) ||
     state.requests.length > 0;
   $("conversation-empty").textContent = sideSelected()
     ? state.sideError && !state.thread

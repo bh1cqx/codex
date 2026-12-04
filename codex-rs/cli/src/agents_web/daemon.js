@@ -884,6 +884,7 @@ export function createAgentClient({
     threadLoadError: null,
     thread: null,
     turns: [],
+    hookRuns: [],
     tokenUsage: null,
     goal: null,
     autoAnswer: null,
@@ -2687,6 +2688,7 @@ export function createAgentClient({
 
   function clearThread() {
     clearGoal();
+    state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
     state.autoAnswer = null;
     pendingRead = null;
     frozenReceipt = false;
@@ -3776,6 +3778,7 @@ export function createAgentClient({
         (r) => r.method !== ELICITATION_REQUEST,
       );
       state.historyTurn = null;
+      state.hookRuns = [];
       catalogAccount++;
       if (creating?.generation === selection) state.loadingThread = false;
       creating = null;
@@ -4042,7 +4045,71 @@ export function createAgentClient({
       state.threads = state.threads.filter((row) => row.id !== id);
       changed();
     }
+    if (
+      ["thread/reverted", "thread/archived", "thread/deleted"].includes(method)
+    )
+      state.hookRuns = state.hookRuns.filter((run) => run.threadId !== id);
     if (!id || id !== state.selectedId) return;
+    if (method === "hook/started" || method === "hook/completed") {
+      const run = p.run,
+        started = method === "hook/started";
+      if (
+        frozenReceipt ||
+        run?.eventName !== "preToolUse" ||
+        typeof run.id !== "string" ||
+        !run.id.trim() ||
+        (p.turnId != null && (typeof p.turnId !== "string" || !p.turnId)) ||
+        (started
+          ? run.status !== "running"
+          : !["completed", "failed", "blocked", "stopped"].includes(run.status))
+      )
+        return;
+      const owners = state.hookRuns.filter(
+        (r) => r.threadId === id && r.id === run.id,
+      );
+      // Only an unambiguous start or completion can supply a missing turn ID.
+      const prior =
+        owners.find((r) => r.turnId === (p.turnId ?? null)) ??
+        (owners.length === 1 && (!owners[0].turnId || !p.turnId)
+          ? owners[0]
+          : null);
+      const finished = prior && prior.status !== "running";
+      if (finished && (!p.turnId || prior.turnId)) return;
+      const turnId = p.turnId ?? prior?.turnId ?? null;
+      const turn = state.turns.find((t) => t.id === turnId);
+      const after =
+        turn || !turnId ? (turn?.items?.at(-1)?.id ?? null) : undefined;
+      const item = finished
+        ? { ...prior, turnId, after }
+        : {
+            type: "preToolCheck",
+            id: run.id,
+            threadId: id,
+            turnId,
+            after: prior?.turnId === turnId ? prior.after : after,
+            status: run.status,
+            statusMessage:
+              typeof run.statusMessage === "string" ? run.statusMessage : "",
+            durationMs: run.durationMs,
+            entries: Array.isArray(run.entries)
+              ? run.entries.filter(
+                  (entry) =>
+                    ["warning", "stop", "feedback", "error"].includes(
+                      entry?.kind,
+                    ) &&
+                    typeof entry.text === "string" &&
+                    entry.text.trim(),
+                )
+              : [],
+            [activityOrder]: ++nextActivityOrder,
+          };
+      // Turn snapshots omit hook notifications. Keep the most recent runs in this tab.
+      state.hookRuns = prior
+        ? state.hookRuns.with(state.hookRuns.indexOf(prior), item)
+        : [...state.hookRuns, item].slice(-256);
+      changed();
+      return;
+    }
     if (method === "thread/queue/changed") {
       refreshQueue(id);
       return;
@@ -4256,6 +4323,7 @@ export function createAgentClient({
     subscription = null;
     state.historyTurn = null;
     state.connection = "disconnected";
+    state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
     state.catalogStatus = "loading";
     state.requests = [];
     state.observedQuestions = [];
