@@ -2,6 +2,7 @@ import {
   activityOrder,
   itemLifecycle,
   catalogOperationLabel,
+  checkpointPrompt,
   commandSummary,
   executableTools,
   isStreamRetry,
@@ -436,7 +437,7 @@ let catalogColor = "";
 let selected;
 let renderedThread;
 let catalogReturn;
-let previousTurns, previousHooks;
+let previousTurns, previousHooks, previousCheckpointAccess;
 let previousRequests;
 let previousQuestions;
 let previousSubmittedQuestions,
@@ -3648,7 +3649,13 @@ function patchReply(node, old, item) {
   return true;
 }
 
-function renderItem(item, turn, questions, liveProse = false) {
+function renderItem(
+  item,
+  turn,
+  questions,
+  liveProse = false,
+  checkpoint = false,
+) {
   if (["userMessage", "agentMessage", "plan"].includes(item.type)) {
     const user = item.type === "userMessage";
     const article = el("article", `message ${user ? "user" : "agent"}`);
@@ -3709,6 +3716,16 @@ function renderItem(item, turn, questions, liveProse = false) {
       const action = messageCopyButton(article, name);
       if (user) byline.prepend(action);
       else byline.append(action);
+    }
+    if (checkpoint) {
+      const action = button("", "message-revert", () =>
+        showCheckpointDialog(turn.id),
+      );
+      action.title = "Roll back to before this prompt";
+      action.setAttribute("aria-label", action.title);
+      action.setAttribute("aria-haspopup", "dialog");
+      action.append(icon("rewind"));
+      byline.prepend(action);
     }
     return article;
   }
@@ -5336,6 +5353,7 @@ function renderHistory(changedThread) {
     ? state.preferences?.mobileActivityGroups === "expanded"
     : state.preferences?.desktopActivityGroups !== "collapsed";
   const availability = questionAvailability(state.selectedId);
+  const checkpoints = client.canRevert();
   if (changedThread) CSS.highlights?.delete("conversation-find");
   if (
     state.connection !== "connected" ||
@@ -5358,6 +5376,7 @@ function renderHistory(changedThread) {
     !changedThread &&
     previousTurns === state.turns &&
     previousHooks === state.hookRuns &&
+    previousCheckpointAccess === checkpoints &&
     previousHistoryTurn === state.historyTurn &&
     renderedUnread === unreadKey &&
     previousRequests === state.requests &&
@@ -5382,6 +5401,7 @@ function renderHistory(changedThread) {
   $("older").hidden = !state.hasOlderTurns;
   previousTurns = state.turns;
   previousHooks = state.hookRuns;
+  previousCheckpointAccess = checkpoints;
   previousHistoryTurn = state.historyTurn;
   renderedUnread = unreadKey;
   previousFirst = first;
@@ -5441,6 +5461,7 @@ function renderHistory(changedThread) {
     });
     resultIndex = undefined;
     const items = turn.items || [];
+    const checkpoint = checkpoints && checkpointPrompt(turn);
     const retryItem = items.find(isStreamRetry);
     const retryError = isStreamRetryError(turn, turn.error?.message);
     const liveTool =
@@ -5542,8 +5563,10 @@ function renderHistory(changedThread) {
               : item === source
                 ? source
                 : [source, retryItem.clientId],
-          build: () => renderItem(item, turn, rows, liveProse),
+          build: () =>
+            renderItem(item, turn, rows, liveProse, item === checkpoint),
         };
+        if (item === checkpoint) entry.version = [item, "checkpoint"];
         if (item.type === "plan" && item.text?.includes(":codex-followup["))
           entry.version = [item, liveProse];
         if (item.type === "agentMessage") {
@@ -8255,6 +8278,166 @@ async function forkSelectedSession() {
   if (!id || id !== state.selectedId) return false;
   updateUrl(id);
 }
+function checkpointTurns() {
+  return state.historyTurn ? [state.historyTurn, ...state.turns] : state.turns;
+}
+function checkpointText(prompt) {
+  return prompt.content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+}
+function showCheckpointDialog(turnId) {
+  const scope = client.checkpointScope();
+  if (!scope || sending.has(scope.threadId)) return;
+  const turns = checkpointTurns();
+  const modal = $("dialog");
+  const body = el("div", "checkpoint-dialog");
+  const account = state.catalogAccount;
+  const cancel = button("Cancel", "secondary", () => modal.close());
+  if (!turnId) {
+    const field = el("select", "answer-field");
+    field.id = "checkpoint-turn";
+    const label = el("label", "", "Checkpoint");
+    label.htmlFor = field.id;
+    function fill() {
+      const choice = field.value;
+      field.replaceChildren();
+      for (const turn of checkpointTurns().toReversed()) {
+        const prompt = checkpointPrompt(turn);
+        if (!prompt) continue;
+        const text = checkpointText(prompt).trim().replace(/\s+/g, " ");
+        const time = turn.startedAt
+          ? new Date(turn.startedAt * 1000).toLocaleString()
+          : "";
+        field.add(
+          new Option(
+            [text.slice(0, 100) || "Attached input", time]
+              .filter(Boolean)
+              .join(" · "),
+            turn.id,
+          ),
+        );
+      }
+      if (choice && [...field.options].some((o) => o.value === choice))
+        field.value = choice;
+    }
+    const earlier = button("Load earlier turns", "secondary", () =>
+      busy(earlier, () => client.loadOlderTurns()),
+    );
+    body.append(label, field, earlier);
+    const next = button("Continue", "primary", () => {
+      if (scope.valid() && field.value) showCheckpointDialog(field.value);
+    });
+    $("dialog-form").onsubmit = (event) => event.preventDefault();
+    dialog("Choose a checkpoint", body, [cancel, next], account);
+    let listed, earlierTurn;
+    refreshDialog = () => {
+      if (!scope.valid()) return modal.close();
+      if (listed !== state.turns || earlierTurn !== state.historyTurn) {
+        listed = state.turns;
+        earlierTurn = state.historyTurn;
+        fill();
+      }
+      next.disabled = !field.value;
+      if (!state.hasOlderTurns && document.activeElement === earlier)
+        field.focus();
+      earlier.hidden = !state.hasOlderTurns;
+    };
+    refreshDialog();
+    return;
+  }
+  const turn = turns.find((row) => row.id === turnId);
+  const prompt = checkpointPrompt(turn);
+  if (!prompt) return;
+  const text = checkpointText(prompt);
+  const mixed = prompt.content.some(
+    (part) =>
+      part.type !== "text" ||
+      part.text_elements?.length ||
+      part.textElements?.length,
+  );
+  const name = sideSelected() ? selectedSideTitle() : threadTitle(state.thread);
+  const count = state.turns.length - state.turns.indexOf(turn);
+  const removed =
+    state.historyTurn === turn
+      ? "this turn and all later turns"
+      : count === 1
+        ? "this turn"
+        : count === 2
+          ? "this turn and one later turn"
+          : `this turn and ${count - 1} later turns`;
+  body.append(
+    el(
+      "p",
+      "",
+      `Permanently remove ${removed} from “${name}”. Workspace files stay as they are.`,
+    ),
+  );
+  body.append(
+    el("blockquote", "checkpoint-quote", text.trim() || "Attached input"),
+  );
+  const restore = el("input");
+  restore.type = "checkbox";
+  if (text.trim()) {
+    const choice = el("label", "checkpoint-restore");
+    choice.append(
+      restore,
+      mixed
+        ? "Append this prompt’s text to my draft"
+        : "Append this prompt to my draft",
+    );
+    body.append(choice);
+    if (mixed)
+      body.append(
+        el(
+          "small",
+          "",
+          "Only plain text will be copied. Reattach any files or mentions you need.",
+        ),
+      );
+  }
+  const submit = el("button", "secondary danger", "Roll back session");
+  submit.type = "submit";
+  let pending = false;
+  const ownsDialog = () =>
+    modal.open && body.parentElement === $("dialog-body");
+  $("dialog-form").onsubmit = async (event) => {
+    event.preventDefault();
+    if (pending || !scope.valid() || sending.has(scope.threadId)) return;
+    pending = submit.disabled = true;
+    submit.textContent = "Rolling back…";
+    cancel.textContent = "Close";
+    restore.disabled = true;
+    const addToDraft = restore.checked;
+    try {
+      const sameAccount = await scope.revert(turnId);
+      if (sameAccount && addToDraft) appendToDraft(scope.threadId, text, []);
+      if (ownsDialog()) modal.close();
+      if (sameAccount && state.selectedId === scope.threadId) {
+        rowFeedback("Session rolled back");
+        messageBox.focus({ preventScroll: true });
+      }
+    } catch (error) {
+      if (ownsDialog()) {
+        submit.hidden = true;
+        showError(error);
+        cancel.focus();
+      } else if (
+        state.selectedId === scope.threadId &&
+        state.catalogAccount === account
+      ) {
+        rowFeedback(error.message);
+      }
+    }
+  };
+  dialog("Roll back session?", body, [cancel, submit], account);
+  refreshDialog = () => {
+    if (!pending && (!scope.valid() || sending.has(scope.threadId)))
+      modal.close();
+  };
+  cancel.focus({ preventScroll: true });
+}
 function selectedAutoAnswer() {
   const mode = state?.autoAnswer;
   return mode && mode.threadId === state.selectedId && canCompose()
@@ -8270,6 +8453,9 @@ $("auto-answer-active").onclick = (event) => {
 const syncHeaderActions = installHeaderActions({
   colorOptions,
   getAutoAnswer: selectedAutoAnswer,
+  canRevert: () =>
+    client.canRevert() &&
+    (state.hasOlderTurns || checkpointTurns().some(checkpointPrompt)),
   getThread: () =>
     state?.connection === "connected" &&
     state.thread?.id === state.selectedId &&
@@ -8289,6 +8475,8 @@ const syncHeaderActions = installHeaderActions({
       busy(item, () => {
         if (state.selectedId === thread.id) return forkSelectedSession();
       });
+    } else if (action === "revert") {
+      showCheckpointDialog();
     } else if (action === "pin") {
       void runRowAction(thread.id, action);
     } else if (action === "auto-answer") {
@@ -8475,6 +8663,7 @@ function showWindowStatus(message) {
 
 function render() {
   if (!state) return;
+  $("messages").inert = state.loadingThread;
   syncWorktreeOwner();
   decisionInbox.sync();
   const priorMain = previousMain;

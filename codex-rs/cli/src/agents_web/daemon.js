@@ -401,6 +401,17 @@ export function isStreamRetry(item) {
   );
 }
 
+export function checkpointPrompt(turn) {
+  if (!["completed", "interrupted", "failed"].includes(turn?.status)) return;
+  const item = turn.items?.find((part) => part.type === "userMessage");
+  if (
+    item?.content?.some((part) => part.type !== "text" || part.text?.trim()) &&
+    !isStreamRetry(item) &&
+    !parseQuestionReply(item)
+  )
+    return item;
+}
+
 export function isStreamRetryError(turn, message) {
   if (message !== earlyStreamClose) return false;
   const latestUserInput = turn?.items?.findLast(
@@ -927,6 +938,8 @@ export function createAgentClient({
   const skillCatalogs = new Map();
   let socket, poll, retry;
   let previewWatch;
+  const reverting = new Set();
+  let revertUnsupported = false;
   let resourceTimer,
     resourceJob,
     resourcesUnsupported = false;
@@ -2755,7 +2768,13 @@ export function createAgentClient({
     writableThread();
   }
 
-  function attach(id, generation, peer, sideStorage = null) {
+  function attach(
+    id,
+    generation,
+    peer,
+    sideStorage = null,
+    history = INITIAL_HISTORY,
+  ) {
     const current = () => selection === generation && socket === peer;
     const parent = state.mainId;
     function verify(thread) {
@@ -2846,7 +2865,7 @@ export function createAgentClient({
             {
               threadId: id,
               excludeTurns: true,
-              initialTurnsPage: INITIAL_HISTORY,
+              initialTurnsPage: history,
             },
             (result) => {
               if (socket !== peer) return;
@@ -2900,9 +2919,9 @@ export function createAgentClient({
           const metadata = await readThread(id);
           if (!current()) return;
           verify(metadata.thread);
-          const history = await request("thread/turns/list", {
+          const page = await request("thread/turns/list", {
             threadId: id,
-            ...INITIAL_HISTORY,
+            ...history,
           });
           if (!current()) return;
           state.error = `Opened read-only. ${error.message}`;
@@ -2913,7 +2932,7 @@ export function createAgentClient({
               canAcceptDirectInput: false,
               readState: readReceipt(metadata.readState),
             },
-            history,
+            page,
           );
         }
       })
@@ -2945,6 +2964,41 @@ export function createAgentClient({
     changed();
     if (state.connection !== "connected") return Promise.resolve();
     return attach(id, selection, socket, sideStorage);
+  }
+
+  let revertingHistory;
+  function refreshRevertedHistory(id, fromNotification = false) {
+    if (
+      fromNotification &&
+      revertingHistory?.generation === selection &&
+      revertingHistory.awaitingNotification
+    ) {
+      revertingHistory.awaitingNotification = false;
+      return;
+    }
+    const generation = ++selection;
+    const refresh = (revertingHistory = {
+      generation,
+      awaitingNotification: !fromNotification,
+    });
+    const thread = state.thread,
+      turns = state.turns;
+    clearThread();
+    // Keep this same-session snapshot on screen until its replacement is ready.
+    state.thread = thread;
+    state.turns = turns;
+    state.loadingThread = true;
+    changed();
+    void attach(id, generation, socket, activeSideStorage, HISTORY)
+      .catch((error) => {
+        if (selection !== generation) return;
+        state.thread = null;
+        state.turns = [];
+        report(error);
+      })
+      .finally(() => {
+        if (revertingHistory === refresh) revertingHistory = null;
+      });
   }
 
   function openThread(id, sideId = null) {
@@ -4146,7 +4200,7 @@ export function createAgentClient({
           : q,
       );
     } else if (method === "thread/reverted") {
-      selectThread(id, activeSideStorage).catch(report);
+      refreshRevertedHistory(id, true);
     } else if (method === "thread/archived" || method === "thread/deleted") {
       openThread(null).catch(report);
       refresh().catch(report);
@@ -4297,6 +4351,7 @@ export function createAgentClient({
     clearInterval(resourceTimer);
     resourceJob = null;
     resourcesUnsupported = false;
+    revertUnsupported = false;
     acceptsListIds = true;
     verifyLoadedMembership = false;
     state.hostResources = null;
@@ -4504,6 +4559,96 @@ export function createAgentClient({
     if (state.thread.canAcceptDirectInput === false)
       throw new Error("This session is read-only.");
     return state.thread.id;
+  }
+
+  function canRevert() {
+    const thread = state.thread;
+    return Boolean(
+      thread?.id === state.selectedId &&
+        thread?.canAcceptDirectInput === true &&
+        thread.historyMode === "paginated" &&
+        !thread.ephemeral &&
+        activeSideStorage !== "temporary" &&
+        subscription === thread.id &&
+        state.connection === "connected" &&
+        !state.loadingThread &&
+        !state.creatingSide &&
+        !state.sessionUnavailable &&
+        ["idle", "systemError"].includes(thread.status?.type) &&
+        !state.activeTurnId &&
+        !state.queued.length &&
+        !state.queueStartingId &&
+        !state.requests.length &&
+        !reverting.has(thread.id) &&
+        !revertUnsupported &&
+        ["completed", "interrupted", "failed"].includes(
+          state.turns.at(-1)?.status,
+        ),
+    );
+  }
+
+  // Scope the confirmation to the same visit and the same observed end of history.
+  function checkpointScope() {
+    if (!canRevert()) return null;
+    const threadId = state.selectedId,
+      expectedLatestTurnId = state.turns.at(-1).id,
+      peer = socket,
+      account = catalogAccount,
+      visit = selection;
+    const current = () =>
+      peer === socket &&
+      account === catalogAccount &&
+      state.selectedId === threadId;
+    const valid = () =>
+      current() &&
+      visit === selection &&
+      canRevert() &&
+      state.turns.at(-1)?.id === expectedLatestTurnId;
+    return {
+      threadId,
+      valid,
+      async revert(beforeTurnId) {
+        const turn =
+          state.historyTurn?.id === beforeTurnId
+            ? state.historyTurn
+            : state.turns.find((t) => t.id === beforeTurnId);
+        if (!valid() || !checkpointPrompt(turn))
+          throw new Error(
+            "Session history changed. Choose a checkpoint again.",
+          );
+        reverting.add(threadId);
+        changed();
+        try {
+          const response = await request("web/thread/revert", {
+            threadId,
+            beforeTurnId,
+            expectedLatestTurnId,
+          });
+          if (
+            response?.threadId !== threadId ||
+            response.beforeTurnId !== beforeTurnId
+          )
+            throw new Error(
+              "Rollback was not confirmed. Check the session history.",
+            );
+          // The native notification also reloads history and can arrive before the response.
+          if (current() && visit === selection)
+            refreshRevertedHistory(threadId);
+          return account === catalogAccount;
+        } catch (error) {
+          if (error.code === -32601 && socket === peer)
+            revertUnsupported = true;
+          if (error.connectionClosed)
+            throw new Error(
+              "Connection lost during rollback. Check the session history after reconnecting.",
+            );
+          throw error;
+        } finally {
+          reverting.delete(threadId);
+          changed();
+        }
+      },
+    };
   }
 
   async function answerAsyncQuestion(threadId, turnId, questionItemId, answer) {
@@ -4792,6 +4937,8 @@ export function createAgentClient({
       }
     },
     createSession,
+    canRevert,
+    checkpointScope,
     async forkSession() {
       if (singleThreadId) throw new Error(fixedWindow);
       return createSession(undefined, { forkFrom: writableThread() });

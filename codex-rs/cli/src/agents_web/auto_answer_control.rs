@@ -21,7 +21,7 @@ pub(super) struct Operation {
 }
 
 pub(super) fn writable(tab: &BrowserTab, thread: ThreadId) -> bool {
-    tab.auto_answer_attached
+    tab.account_attached
         && tab
             .permission_thread(&thread.to_string())
             .is_some_and(|t| !t.ephemeral)

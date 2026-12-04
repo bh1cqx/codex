@@ -99,6 +99,9 @@ mod preferences;
 #[path = "agents_web/resources.rs"]
 mod resources;
 
+#[path = "agents_web/session_revert.rs"]
+mod session_revert;
+
 #[path = "agents_web/side.rs"]
 mod side;
 
@@ -113,6 +116,22 @@ mod tmux;
 #[path = "agents_web/schedules.rs"]
 mod schedules;
 
+#[derive(Default)]
+struct ThreadLocks(std::sync::Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>);
+
+impl ThreadLocks {
+    fn for_thread(&self, thread: ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut owners = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        owners.retain(|_, owner| owner.strong_count() != 0);
+        if let Some(owner) = owners.get(&thread).and_then(|owner| owner.upgrade()) {
+            return owner;
+        }
+        let owner = Arc::new(tokio::sync::Mutex::new(()));
+        owners.insert(thread, Arc::downgrade(&owner));
+        owner
+    }
+}
+
 struct WebState {
     socket: PathBuf,
     cwd: String,
@@ -123,7 +142,8 @@ struct WebState {
     preferences: preferences::Store,
     resources: resources::Resources,
     downloads: local_files::Downloads,
-    sides: side::CreationLocks,
+    side_locks: ThreadLocks,
+    revert_locks: ThreadLocks,
     answers: async_replies::Claims,
     auto_answers: answer_choices::Store,
     worktree_slots: Arc<tokio::sync::Semaphore>,
@@ -171,7 +191,8 @@ impl WebState {
             preferences,
             resources,
             downloads: local_files::Downloads::default(),
-            sides: side::CreationLocks::default(),
+            side_locks: ThreadLocks::default(),
+            revert_locks: ThreadLocks::default(),
             answers: async_replies::Claims::default(),
             auto_answers: answer_choices::Store::new(codex_home),
             worktree_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -443,6 +464,8 @@ async fn relay(
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
     let mut worktree_jobs = tokio::task::JoinSet::new();
     let mut catalog_marks = tokio::task::JoinSet::new();
+    let mut revert_checks = tokio::task::JoinSet::new();
+    let mut reverting = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
@@ -602,6 +625,20 @@ async fn relay(
                             });
                         }
                     }
+                    Ok(Some(BrowserRequest::Revert(id, request))) => {
+                        let guard = state.revert_locks.for_thread(request.thread).try_lock_owned();
+                        if let Ok(guard) = guard && revert_checks.is_empty() && reverting.is_none() {
+                            let socket = state.socket.clone();
+                            let scope = (tab.selection_generation, account_generation);
+                            let activity = tab.checkpoint_activity;
+                            revert_checks.spawn(async move {
+                                let peer = request.check(&socket).await;
+                                (id, request, scope, activity, peer, guard)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(session_revert::error(&id, "A checkpoint restore is already in progress."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::CatalogMark(mark))) => {
                         if catalog_marks.len() >= 4 {
                             browser.send(BrowserMessage::text(json!({"id":mark.id,"error":{"code":-32000,"message":"Read-state updates are busy. Try again."}}).to_string())).await?;
@@ -716,6 +753,25 @@ async fn relay(
                 let excluded = if account == account_generation { result.unwrap_or_default() } else { Vec::new() };
                 browser.send(BrowserMessage::text(json!({"id":id,"result":{"excludedThreadIds":excluded}}).to_string())).await?;
             }
+            Some(done) = revert_checks.join_next(), if !revert_checks.is_empty() => {
+                let (id, request, scope, activity, peer, guard) = done?;
+                match peer {
+                    Ok(_) if tab.checkpoint_activity != activity => browser.send(BrowserMessage::text(session_revert::error(&id, session_revert::CHANGED))).await?,
+                    Ok(peer) if scope == (tab.selection_generation, account_generation) && request.selected(&tab) => {
+                        // A browser disconnect cannot cancel a native history change already dispatched.
+                        reverting = Some(tokio::spawn(async move {
+                            let _guard = guard;
+                            request.apply(peer, &id).await
+                        }));
+                    }
+                    Ok(_) => browser.send(BrowserMessage::text(session_revert::error(&id, "The selected session changed. Reopen checkpoints to continue."))).await?,
+                    Err(e) => browser.send(BrowserMessage::text(session_revert::error(&id, &e.to_string()))).await?,
+                }
+            }
+            done = async { reverting.as_mut().expect("pending revert").await }, if reverting.is_some() => {
+                reverting = None;
+                browser.send(BrowserMessage::text(done?)).await?;
+            }
             Some(done) = catalog_marks.join_next(), if !catalog_marks.is_empty() => {
                 let (mark, account, receipt) = done?;
                 let receipt = receipt.and_then(|receipt| {
@@ -800,7 +856,7 @@ async fn relay(
                                     account_generation = account_generation.wrapping_add(1);
                                     auto_answer_view = None;
                                     auto_answer_owner = None;
-                                    tab.auto_answer_attached = false;
+                                    tab.account_attached = false;
                                 }
                                 Some("thread/reverted" | "thread/deleted") => {
                                     if let Some(id) = note["params"]["threadId"].as_str().and_then(|s| ThreadId::from_string(s).ok()) {
@@ -855,6 +911,7 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 }
 
 enum BrowserRequest {
+    Revert(RequestId, session_revert::Request),
     FilePreview(RequestId, local_files::watch::Request),
     AsyncAnswer(async_replies::Submission),
     AutoAnswer(RequestId, auto_answer_control::Operation),
@@ -1351,6 +1408,11 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req) if req.method == "web/thread/revert" => {
+            let request = session_revert::Request::parse(req, tab)
+                .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
+            return Ok(Some(BrowserRequest::Revert(req.id.clone(), request)));
+        }
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
@@ -1865,12 +1927,19 @@ struct WithParams<T> {
     params: T,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadReference {
+    thread_id: String,
+}
+
 #[derive(Default)]
 struct BrowserTab {
     selection_generation: u64,
+    checkpoint_activity: u64,
     catalog_membership: catalog_membership::LoadedSessions,
     interactive_attachment: bool,
-    auto_answer_attached: bool,
+    account_attached: bool,
     auto_answer_new: bool,
     pending: HashMap<RequestId, ReplyRule>,
     goal_reads: HashMap<RequestId, (String, u64)>,
@@ -2001,7 +2070,7 @@ impl BrowserTab {
 
     fn invalidate_selection(&mut self) {
         self.selection_generation += 1;
-        self.auto_answer_attached = false;
+        self.account_attached = false;
         self.auto_answer_new = false;
         self.goal_owner = None;
         self.pending
@@ -2119,6 +2188,15 @@ impl BrowserTab {
     }
 
     fn observe_directory(&mut self, envelope: &DaemonEnvelope<'_>, text: &str) {
+        if matches!(
+            envelope.method,
+            Some("turn/started" | "thread/queue/changed" | "thread/reverted")
+        ) && let Some(thread) = &self.thread
+            && serde_json::from_str::<WithParams<ThreadReference>>(text)
+                .is_ok_and(|note| note.params.thread_id == thread.id)
+        {
+            self.checkpoint_activity = self.checkpoint_activity.wrapping_add(1);
+        }
         if envelope.method == Some("thread/readState/changed") {
             if self.interactive_attachment
                 && let Ok(note) =
@@ -2184,7 +2262,7 @@ impl BrowserTab {
                 if let Some(cwd) = result.cwd {
                     thread.cwd = cwd;
                 }
-                self.auto_answer_attached = attached;
+                self.account_attached = attached;
                 self.interactive_attachment = attached;
                 self.thread = Some(thread);
             }
