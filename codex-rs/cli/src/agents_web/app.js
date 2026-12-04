@@ -12,6 +12,7 @@ import {
   MIN_VIEWER_FONT_SIZE,
   MAX_VIEWER_FONT_SIZE,
   MAX_WEB_FRAME_BYTES,
+  SESSION_COLORS,
   reasoningPreview,
 } from "./daemon.js";
 import { resolveLocalLink, resolveDiffFile, sessionDiff } from "./diff.js";
@@ -32,6 +33,7 @@ import {
   recordedQuestion,
 } from "./questions.js";
 import {
+  installCatalogColorFilter,
   installDiffNavigation,
   installHeaderActions,
   installNavigator,
@@ -412,6 +414,7 @@ function recordDraftDelivery(change) {
 }
 let filter = "all";
 let catalogDirectory = "";
+let catalogColor = "";
 let selected;
 let renderedThread;
 let catalogReturn;
@@ -1849,6 +1852,10 @@ $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 $("query").oninput = renderCatalog;
 $("grouping").onchange = schedule;
+const syncCatalogColorFilter = installCatalogColorFilter((color) => {
+  catalogColor = color;
+  renderCatalog();
+});
 $("more-filters").onchange = (event) => {
   filter = event.currentTarget.value;
   schedule();
@@ -2224,6 +2231,7 @@ function rememberCatalogView() {
         grouping: $("grouping").value,
         filter,
         directory: catalogDirectory,
+        color: catalogColor,
         query: $("query").value,
         collapsed: [...collapsedCatalogGroups],
         collapsedSearch: [...collapsedSearchGroups],
@@ -2252,6 +2260,8 @@ function restoreCatalogView() {
     )
       filter = view.filter;
     catalogDirectory = typeof view.directory === "string" ? view.directory : "";
+    if (view.color === "any" || SESSION_COLORS.includes(view.color))
+      catalogColor = view.color;
     if (typeof view.query === "string") $("query").value = view.query;
     for (const [keys, set] of [
       [view.collapsed, collapsedCatalogGroups],
@@ -2434,6 +2444,12 @@ function restoreCatalogRow(id) {
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner;
+function matchesCatalogScope(thread) {
+  if (catalogDirectory && thread.cwd !== catalogDirectory) return false;
+  if (!catalogColor) return true;
+  const assigned = state.preferences?.sessionColors?.[thread.id];
+  return catalogColor === "any" ? Boolean(assigned) : assigned === catalogColor;
+}
 $("session-list").addEventListener("click", (event) => {
   const toggle = event.target.closest(".group-toggle");
   if (!toggle) return;
@@ -2450,6 +2466,7 @@ function renderCatalog() {
   if (!state) return;
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
     catalogDirectory = "";
+    catalogColor = "";
     filter = "all";
     $("query").value = "";
     collapsedCatalogGroups.clear();
@@ -2480,6 +2497,7 @@ function renderCatalog() {
     grouping,
     filter,
     catalogDirectory,
+    catalogColor,
     state.connection,
     state.mainId,
     state.selectedId,
@@ -2494,6 +2512,7 @@ function renderCatalog() {
     catalogColors === colors
   )
     return;
+  syncCatalogColorFilter(catalogColor);
   $("open-decision-inbox").hidden = filter !== "attention";
   $("filter-directory").setAttribute(
     "aria-pressed",
@@ -2528,7 +2547,7 @@ function renderCatalog() {
     const [key, label] = displayStatus;
     const group = statusGroup(key);
     if (group in globalActivity) globalActivity[group]++;
-    if (catalogDirectory && thread.cwd !== catalogDirectory) continue;
+    if (!matchesCatalogScope(thread)) continue;
     counts.all++;
     const unread = Boolean(thread.readState?.firstUnread);
     const draft = hasDraft(thread.id);
@@ -2688,7 +2707,8 @@ function renderCatalog() {
   $("more-sessions").hidden = !state.hasMoreThreads;
   $("catalog-search-summary").hidden = !query;
   const searchAll = $("search-all-sessions");
-  searchAll.hidden = filter === "drafts" || Boolean(catalogDirectory);
+  searchAll.hidden =
+    filter === "drafts" || Boolean(catalogDirectory || catalogColor);
   searchAll.disabled = searchAll.hidden || state.connection !== "connected";
   const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"} in this list`;
   if (query && $("catalog-match-count").textContent !== countText)
@@ -2701,6 +2721,10 @@ function renderCatalog() {
         state.connection === "connecting"
           ? "Connecting to the daemon…"
           : "Waiting for the daemon. If the web server restarted, reopen the private URL printed by the CLI.";
+    else if (catalogColor)
+      empty.textContent = state.hasMoreThreads
+        ? "No loaded sessions match this color filter."
+        : "No sessions match this color filter.";
     else if (catalogDirectory)
       empty.textContent = state.hasMoreThreads
         ? "No matching sessions loaded in this directory."
@@ -3652,7 +3676,7 @@ const decisionInbox = installDecisionInbox({
   },
 });
 $("open-decision-inbox").onclick = () => {
-  if (!sessionWindow) decisionInbox.open(catalogDirectory);
+  if (!sessionWindow) decisionInbox.open(matchesCatalogScope);
 };
 const scroller = $("history");
 let followingLatest = true;

@@ -171,6 +171,8 @@ Right-click a session row, press Shift+F10 on a focused row, or use its **••
 
 Right-click a session row or open its **•••** menu, then select a colored rectangle. The conversation’s **•••** menu has the same swatches. Choose **None** to clear a color, or select several rows first to color them together. In **Preferences → Session colors**, choose **Marker** for a square beside the title or **Row background** to tint the full list row. The host saves both the assigned colors and the display preference.
 
+Use **Filter by session color** beside the session search box to pick one swatch. **Any color** includes all assigned colors. **All sessions** clears the color filter and keeps your other filters. **Load more sessions** applies the same filter to older sessions. Reloading the tab restores your choice.
+
 To select several sessions, **⌘-click** on macOS or **Ctrl-click** on Windows and Linux. **Shift-click** selects a range in the current list order. Hold ⌘ or Ctrl with Shift to add another range. On a phone, tap **Select sessions** and then the rows. Right-click a selected row or tap its **•••** to pin, unpin, or archive the group. On desktop, choose **Open in tmux** to open them in one existing tmux session. The archive confirmation lists the selected sessions and includes any sessions they spawned. **Retry failed** repeats only unsuccessful actions.
 
 On desktop, **Open in tmux** lists the existing tmux sessions on the host running the web server. Choose a destination to focus the window and pane showing that Codex thread. If the thread is not open there, `ccx` resumes it in a new window in the chosen tmux session, using the same daemon as the browser.

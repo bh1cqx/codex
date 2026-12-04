@@ -624,6 +624,82 @@ function installMenuKeys(menu, dismiss) {
   });
 }
 
+export function installCatalogColorFilter(onChange) {
+  const trigger = byId("filter-color");
+  const menu = byId("catalog-color-menu");
+  const marker = trigger.querySelector(".session-color-swatch");
+  for (const value of ["", "any", ...SESSION_COLORS]) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.tabIndex = -1;
+    item.value = value;
+    item.setAttribute("role", "menuitemradio");
+    const label =
+      value === "any"
+        ? "Any color"
+        : value
+          ? value[0].toUpperCase() + value.slice(1)
+          : "All sessions";
+    if (SESSION_COLORS.includes(value)) {
+      const swatch = marker.cloneNode();
+      swatch.hidden = false;
+      swatch.dataset.color = value;
+      item.append(swatch);
+    }
+    item.append(label);
+    item.onclick = () => {
+      dismiss(true);
+      onChange(value);
+    };
+    menu.append(item);
+  }
+  let selected;
+  function sync(value) {
+    if (selected === value) return;
+    selected = value;
+    for (const item of menu.children) {
+      const checked = item.value === value;
+      item.setAttribute("aria-checked", String(checked));
+      if (checked) {
+        trigger.title = `Filter by session color · ${item.textContent}`;
+        trigger.setAttribute("aria-label", trigger.title);
+      }
+    }
+    trigger.toggleAttribute("data-active", Boolean(value));
+    marker.hidden = !SESSION_COLORS.includes(value);
+    marker.dataset.color = value;
+  }
+  function dismiss(restore = false) {
+    if (!menu.matches(":popover-open")) return;
+    menu.hidePopover();
+    if (restore) trigger.focus({ preventScroll: true });
+  }
+  function open() {
+    menu.showPopover();
+    const box = trigger.getBoundingClientRect();
+    placeContextMenu(menu, {
+      x: box.right - menu.offsetWidth,
+      y: box.bottom + 4,
+    });
+    menu.querySelector('[aria-checked="true"]').focus({ preventScroll: true });
+  }
+  trigger.onclick = (event) => {
+    event.preventDefault();
+    if (menu.matches(":popover-open")) dismiss(true);
+    else open();
+  };
+  trigger.onkeydown = (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    open();
+  };
+  installMenuKeys(menu, dismiss);
+  byId("catalog").addEventListener("scroll", () => dismiss());
+  window.addEventListener("resize", () => dismiss());
+  sync("");
+  return sync;
+}
+
 export function installHeaderActions({
   getThread,
   sessionWindow,
