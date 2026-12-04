@@ -957,6 +957,7 @@ export function installRowMenu(
 }
 
 export function installNavigator({
+  openDecisionInbox,
   client,
   sessionWindow,
   openThread,
@@ -1015,9 +1016,7 @@ export function installNavigator({
     previousButton.hidden = !previous;
     previousButton.title = previous ? threadTitle(previous) : "";
     inboxButton.hidden =
-      mode !== "sessions" ||
-      scope !== "attention" ||
-      !byId("open-decision-inbox");
+      mode !== "sessions" || scope !== "attention" || !openDecisionInbox;
   }
   previousButton.onclick = () => {
     const previous = previousSession();
@@ -1028,7 +1027,7 @@ export function installNavigator({
   };
   inboxButton.onclick = () => {
     dialog.close();
-    byId("open-decision-inbox")?.click();
+    openDecisionInbox?.();
   };
   const author = byId("navigator-author").querySelector("select");
   let sessionSearch,

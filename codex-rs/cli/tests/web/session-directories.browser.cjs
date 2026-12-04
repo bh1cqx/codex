@@ -9,13 +9,22 @@ async function verify(browser, mobile) {
     hasTouch: mobile,
   });
   try {
-    const paths = ["/left/Studio", "/right/Studio", "/left/Studio", "/"];
+    const paths = [
+      "/left/Studio",
+      "/right/Studio",
+      "/left/Studio",
+      "/",
+      "/left/Studio/sub",
+    ];
     const sessions = paths.map((cwd, i) => ({
       id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
       name: `Session ${i}`,
       cwd,
       updatedAt: 30 - i,
-      status: { type: "idle" },
+      status:
+        i < 2
+          ? { type: "active", activeFlags: ["waitingOnUserInput"] }
+          : { type: "idle" },
     }));
     const starts = [];
     const page = await context.newPage();
@@ -25,8 +34,11 @@ async function verify(browser, mobile) {
         let result;
         if (method === "thread/list") {
           result = {
-            data:
-              params.sourceKinds?.length || params.sectionId ? [] : sessions,
+            data: params.sourceKinds?.length
+              ? []
+              : params.sectionId
+                ? [sessions[1]]
+                : sessions,
             nextCursor: null,
           };
         } else if (method === "thread/start") {
@@ -49,14 +61,59 @@ async function verify(browser, mobile) {
       await options.evaluateAll((nodes) =>
         nodes.map((n) => n.getAttribute("aria-label")),
       ),
-      [paths[0], paths[1], "/"],
+      [paths[0], paths[1], "/", paths[4]],
     );
     await field.fill("studio");
-    assert.equal(await options.count(), 2);
+    assert.equal(await options.count(), 3);
     await page.getByRole("button", { name: paths[1], exact: true }).click();
     assert.equal(await field.inputValue(), paths[1]);
     assert.equal(starts.length, 0);
     await cancel.click();
+    const scope = page.getByRole("button", {
+      name: "Filter by working directory",
+    });
+    await scope.click();
+    await page
+      .getByRole("searchbox", { name: "Find a directory" })
+      .fill("absent");
+    await page
+      .getByText("No matching directories in the loaded sessions.")
+      .waitFor();
+    await page
+      .getByRole("searchbox", { name: "Find a directory" })
+      .fill("Studio");
+    await page.getByRole("button", { name: paths[0], exact: true }).click();
+    assert.equal(await page.locator(".session-row:visible").count(), 2);
+    const localCount = page.locator('#filters [data-filter="attention"]');
+    assert.equal(await localCount.locator(".count").textContent(), "1");
+    assert.equal(
+      await page
+        .locator('#session-activity [data-scope="attention"] .count')
+        .textContent(),
+      "2",
+    );
+    assert.equal(await page.locator(".session-entry[data-pinned]").count(), 0);
+    await localCount.click();
+    await page.locator("#open-decision-inbox").click();
+    assert.equal(await page.locator("#inbox-list .inbox-entry").count(), 1);
+    await page.locator("#inbox-close").click();
+    if (!mobile) {
+      await page.locator('#session-activity [data-scope="attention"]').click();
+      await page.locator("#open-inbox-from-switcher").click();
+      assert.equal(await page.locator("#inbox-list .inbox-entry").count(), 2);
+      await page.locator("#inbox-close").click();
+    }
+    await launch.click();
+    assert.equal(await field.inputValue(), paths[0]);
+    await cancel.click();
+    await page.locator("#query").fill("absent");
+    await page
+      .getByText("No sessions in this directory match the current filters.")
+      .waitFor();
+    assert(await page.locator("#search-all-sessions").isHidden());
+    await page.locator("#query").fill("");
+    await page.getByRole("button", { name: "Show all directories" }).click();
+    await page.locator('#filters [data-filter="all"]').click();
     const entry = page
       .locator(".session-entry")
       .filter({ hasText: "Session 1" });

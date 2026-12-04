@@ -585,6 +585,7 @@ export function installDecisionInbox({
     visited = new Set();
   let projectionInputs, projected, fetchCheckpoint, cardEvidence;
   const edits = new Map();
+  let directory;
   let draftOwner;
   const titleFor = (row) => threadTitle(row);
   const isDecision = (kind) => kind === "input" || kind === "approval";
@@ -697,6 +698,7 @@ export function installDecisionInbox({
   }
   function updateList(s) {
     const candidates = s.threads
+      .filter((row) => !directory || row.cwd === directory)
       .map((row) => ({ row, kind: catalogStatus(row)[0] }))
       .filter(({ kind }) => isDecision(kind) || kind === "error");
     rows = candidates;
@@ -959,10 +961,11 @@ export function installDecisionInbox({
     )
       checkEarlier();
   }
-  function open() {
+  function open(cwd) {
     if (panel.open) return;
     const s = getState();
     if (!s) return;
+    directory = cwd;
     original = {
       id: s.mainId,
       side: s.selectedId !== s.mainId ? s.selectedId : null,

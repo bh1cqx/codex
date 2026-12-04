@@ -406,6 +406,7 @@ function recordDraftDelivery(change) {
   return true;
 }
 let filter = "all";
+let catalogDirectory = "";
 let selected;
 let renderedThread;
 let previousTurns;
@@ -1796,6 +1797,7 @@ const { recallPrompt, refreshScopedSessions } = installNavigator({
   client,
   sessionWindow,
   openThread,
+  openDecisionInbox: () => decisionInbox.open(),
   threadTitle,
   pill: (thread) => pill(thread, null, catalogStatus(thread)),
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
@@ -2310,6 +2312,8 @@ $("session-list").addEventListener("click", (event) => {
 });
 function renderCatalog() {
   if (!state) return;
+  if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount)
+    catalogDirectory = "";
   const threads = state.threads;
   const query = $("query").value.trim();
   if (query !== previousCatalogQuery) {
@@ -2334,6 +2338,7 @@ function renderCatalog() {
     query,
     grouping,
     filter,
+    catalogDirectory,
     state.connection,
     state.mainId,
     state.selectedId,
@@ -2349,13 +2354,21 @@ function renderCatalog() {
   )
     return;
   $("open-decision-inbox").hidden = filter !== "attention";
+  $("filter-directory").setAttribute(
+    "aria-pressed",
+    String(Boolean(catalogDirectory)),
+  );
+  const clearDirectory = $("clear-directory");
+  clearDirectory.hidden = !catalogDirectory;
+  clearDirectory.querySelector("span").textContent = catalogDirectory;
+  clearDirectory.title = `Show all directories · ${catalogDirectory}`;
   refreshScopedSessions();
   catalogThreads = threads;
   catalogOptions = options;
   catalogColors = colors;
   const match = catalogMatch;
   const counts = {
-    all: threads.length,
+    all: 0,
     working: 0,
     attention: 0,
     unread: 0,
@@ -2364,11 +2377,15 @@ function renderCatalog() {
     drafts: 0,
   };
   const visible = [];
+  const globalActivity = { working: 0, attention: 0 };
   const shortTime = catalogTimeFormatter();
   for (const thread of threads) {
     const displayStatus = catalogStatus(thread);
     const [key, label] = displayStatus;
     const group = statusGroup(key);
+    if (group in globalActivity) globalActivity[group]++;
+    if (catalogDirectory && thread.cwd !== catalogDirectory) continue;
+    counts.all++;
     const unread = Boolean(thread.readState?.firstUnread);
     const draft = hasDraft(thread.id);
     if (group in counts) counts[group]++;
@@ -2456,7 +2473,8 @@ function renderCatalog() {
     ? filter
     : "";
   for (const node of $("session-activity").querySelectorAll("button"))
-    node.querySelector(".count").textContent = counts[node.dataset.scope];
+    node.querySelector(".count").textContent =
+      globalActivity[node.dataset.scope];
   const list = $("session-list");
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
     const ownedFocus =
@@ -2523,7 +2541,7 @@ function renderCatalog() {
   $("more-sessions").hidden = !state.hasMoreThreads;
   $("catalog-search-summary").hidden = !query;
   const searchAll = $("search-all-sessions");
-  searchAll.hidden = filter === "drafts";
+  searchAll.hidden = filter === "drafts" || Boolean(catalogDirectory);
   searchAll.disabled = searchAll.hidden || state.connection !== "connected";
   const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"} in this list`;
   if (query && $("catalog-match-count").textContent !== countText)
@@ -2536,6 +2554,10 @@ function renderCatalog() {
         state.connection === "connecting"
           ? "Connecting to the daemon…"
           : "Waiting for the daemon. If the web server restarted, reopen the private URL printed by the CLI.";
+    else if (catalogDirectory)
+      empty.textContent = state.hasMoreThreads
+        ? "No matching sessions loaded in this directory."
+        : "No sessions in this directory match the current filters.";
     else if (!query && filter === "unread")
       empty.textContent = state.hasMoreThreads
         ? "No unread results in the loaded sessions."
@@ -3483,7 +3505,7 @@ const decisionInbox = installDecisionInbox({
   },
 });
 $("open-decision-inbox").onclick = () => {
-  if (!sessionWindow) decisionInbox.open();
+  if (!sessionWindow) decisionInbox.open(catalogDirectory);
 };
 const scroller = $("history");
 let followingLatest = true;
@@ -6877,7 +6899,7 @@ function openPreferences() {
   refreshDialog = sync;
 }
 $("preferences").onclick = openPreferences;
-function recentDirectories(field, choose) {
+function recentDirectories(field, choose, showEmpty = false) {
   const directories = new Map();
   for (const { cwd, updatedAt } of state.threads) {
     if (cwd)
@@ -6889,7 +6911,8 @@ function recentDirectories(field, choose) {
   const section = el("section", "recent-directories");
   section.append(el("h3", "", "Recent directories"));
   const list = el("div", "directory-choices");
-  section.append(list);
+  const empty = el("p", "", "No matching directories in the loaded sessions.");
+  section.append(list, empty);
   const sync = () => {
     const query = field.value.toLowerCase();
     list.replaceChildren();
@@ -6903,12 +6926,39 @@ function recentDirectories(field, choose) {
       if (name !== path) pick.append(el("small", "", path));
       list.append(pick);
     }
-    section.hidden = !list.childElementCount;
+    empty.hidden = Boolean(list.childElementCount);
+    section.hidden = !showEmpty && !list.childElementCount;
   };
   field.addEventListener("input", sync);
   sync();
   return section;
 }
+function selectDirectory(path) {
+  catalogDirectory = path;
+  $("dialog").close();
+  renderCatalog();
+  $("filter-directory").focus({ preventScroll: true });
+}
+$("clear-directory").onclick = () => selectDirectory("");
+$("filter-directory").onclick = () => {
+  const field = el("input", "answer-field");
+  field.type = "search";
+  field.setAttribute("aria-label", "Find a directory");
+  field.placeholder = "Find a directory…";
+  field.autocomplete = "off";
+  field.setAttribute("autocapitalize", "none");
+  field.spellcheck = false;
+  const body = el("div");
+  const choices = recentDirectories(field, selectDirectory, true);
+  body.append(field, choices);
+  const cancel = button("Cancel", "secondary", () => $("dialog").close());
+  $("dialog-form").onsubmit = (event) => {
+    event.preventDefault();
+    const matches = choices.querySelectorAll(".directory-choice");
+    if (matches.length === 1) matches[0].click();
+  };
+  dialog("Filter by working directory", body, [cancel]);
+};
 function editDialog(mode, target = state?.thread) {
   const sideArchive = mode === "archive-side";
   if (sessionWindow && mode !== "rename" && !sideArchive) return;
@@ -7031,7 +7081,8 @@ function editDialog(mode, target = state?.thread) {
     };
   }
 }
-$("new-session").onclick = () => editDialog("create", null);
+$("new-session").onclick = () =>
+  editDialog("create", { cwd: catalogDirectory });
 function canRenameTitle() {
   const side = sideSelected();
   return (
