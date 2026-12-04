@@ -19,31 +19,41 @@ async function verify(browser, width) {
   };
   let rows = [],
     fail = false,
-    pending;
+    pending,
+    socket;
   try {
     await fixture([id], ({ method, peer, params, id: seq }) => {
+      socket = peer;
       if (method !== "thread/list") return false;
       const answer = (result) =>
         peer.send(JSON.stringify({ id: seq, ...result }));
       if (params.sectionId || params.sourceKinds?.length)
         answer({ result: { data: [], nextCursor: null } });
-      else
+      else {
+        const offset = Number(params.cursor || 0);
+        const end = offset + params.limit;
+        const result = {
+          data: rows.slice(offset, end),
+          nextCursor: end < rows.length ? String(end) : null,
+        };
         pending = () =>
           answer(
             fail
               ? { error: { code: -32000, message: "Example read failed" } }
-              : { result: { data: rows, nextCursor: null } },
+              : { result },
           );
+      }
       return true;
     })(page);
-    const finishRead = async () => {
+    const nextRead = async () => {
       for (let i = 0; !pending && i < 80; i++)
         await new Promise((r) => setTimeout(r, 25));
       assert(pending, "A session list read is pending");
       const reply = pending;
       pending = undefined;
-      reply();
+      return reply;
     };
+    const finishRead = async () => (await nextRead())();
     await page.goto(origin + "/#token=test");
     await page.locator('#connection[data-state="connected"]').waitFor();
     const notice = page.locator("#list-empty");
@@ -69,6 +79,92 @@ async function verify(browser, width) {
     await page.locator("#notice").getByText("Example read failed").waitFor();
     assert.equal(await row.count(), 1);
     assert.equal(await notice.isVisible(), false);
+    await page.getByRole("button", { name: "Dismiss notice" }).click();
+
+    rows = Array.from({ length: 82 }, (_, i) => ({
+      ...thread,
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      name: `${[52, 77, 80].includes(i) ? "Review" : "Session"} ${i}`,
+      updatedAt: 1000 - i,
+    }));
+    fail = false;
+    await refresh.click();
+    await finishRead();
+    const query = page.locator("#query");
+    const more = page.getByRole("button", { name: "Load more sessions" });
+    const activate = () => (width === 320 ? more.tap() : more.press("Enter"));
+    const focused = (control) =>
+      control.evaluate((el) => document.activeElement === el);
+    await query.fill("Review");
+    await activate();
+    assert(await focused(more));
+    assert.equal(await more.getAttribute("aria-disabled"), "true");
+    await more.press("Enter");
+    await finishRead();
+    await page.waitForFunction(
+      () =>
+        !document.getElementById("more-sessions").hasAttribute("aria-disabled"),
+    );
+    assert(await focused(more));
+    assert.equal(await row.count(), 0);
+    await activate();
+    await query.focus();
+    await finishRead();
+    await row.filter({ hasText: "Review 52" }).waitFor();
+    assert(await focused(query));
+    await activate();
+    await finishRead();
+    await more.waitFor({ state: "hidden" });
+    const focusedId = () =>
+      page.evaluate(() => document.activeElement.dataset.threadId);
+    assert.equal(await focusedId(), rows[77].id);
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await focusedId(), rows[80].id);
+    assert(!new URL(page.url()).searchParams.has("thread"));
+
+    rows = rows.slice(0, 26);
+    await page.reload();
+    await finishRead();
+    await query.fill("no match");
+    await activate();
+    await finishRead();
+    await more.waitFor({ state: "hidden" });
+    assert(await focused(page.locator("#reset-catalog-filters")));
+
+    async function switchOwner(prefix) {
+      rows = rows.map((r, i) => ({
+        ...r,
+        id: prefix + r.id.slice(8),
+        name: `Session ${i} (${prefix})`,
+      }));
+      socket.send(JSON.stringify({ method: "account/updated", params: {} }));
+      await finishRead();
+      await row.first().getByText(rows[0].name, { exact: true }).waitFor();
+    }
+    await switchOwner("aaaaaaaa");
+    await activate();
+    const oldPage = await nextRead();
+    await switchOwner("bbbbbbbb");
+    assert.equal(await more.getAttribute("aria-disabled"), null);
+    assert(await focused(page.locator("#catalog-title")));
+    await activate();
+    const currentPage = await nextRead();
+    oldPage();
+    socket.send(
+      JSON.stringify({
+        method: "thread/name/updated",
+        params: { threadId: rows[0].id, threadName: "Updated session" },
+      }),
+    );
+    await row.first().getByText("Updated session").waitFor();
+    assert.equal(await more.getAttribute("aria-disabled"), "true");
+    currentPage();
+    await more.waitFor({ state: "hidden" });
+    assert.equal(await focusedId(), rows[25].id);
+    assert.equal(await row.filter({ hasText: "aaaaaaaa" }).count(), 0);
+    console.log(
+      `${width === 320 ? "Touch" : "Desktop"} catalog restores focus after pagination`,
+    );
   } finally {
     await page.close();
   }

@@ -538,7 +538,8 @@ button {
 .row-swipe-actions button {
   touch-action: manipulation;
 }
-button:disabled {
+button:disabled,
+#more-sessions[aria-disabled="true"] {
   cursor: default;
   opacity: 0.48;
 }
