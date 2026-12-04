@@ -41,15 +41,25 @@ async function check(browser, touch) {
         return true;
       }
       if (method !== "thread/list") return false;
+      const offset = Number(params.cursor || 0);
       const data = params.includedThreadIds
         ? rows.filter((row) => params.includedThreadIds.includes(row.id))
         : params.sectionId || params.sourceKinds.length
           ? []
-          : rows.slice(0, params.limit);
+          : rows.slice(offset, offset + params.limit);
       peer.send(
         JSON.stringify({
           id,
-          result: { data, nextCursor: null, readStates: {} },
+          result: {
+            data,
+            nextCursor:
+              data.length > 0 &&
+              !params.includedThreadIds &&
+              offset + data.length < rows.length
+                ? String(offset + data.length)
+                : null,
+            readStates: {},
+          },
         }),
       );
       return true;
@@ -100,15 +110,40 @@ async function check(browser, touch) {
     assert((await scrollTop()) < down);
     await page.keyboard.press("End");
     const row = last.locator(".session-row");
-    await page.waitForFunction((id) => {
-      const button = document.activeElement;
-      const bounds = button.getBoundingClientRect();
-      return (
-        button.dataset.threadId === id &&
-        bounds.top >= 0 &&
-        bounds.bottom <= innerHeight
-      );
-    }, ids.at(-1));
+    const visibleLast = () =>
+      page.waitForFunction((id) => {
+        const button = document.activeElement;
+        const bounds = button.getBoundingClientRect();
+        return (
+          button.dataset.threadId === id &&
+          bounds.top >=
+            document.getElementById("catalog").getBoundingClientRect().top &&
+          bounds.bottom <= innerHeight &&
+          button.contains(
+            document.elementFromPoint(
+              bounds.x + bounds.width / 2,
+              bounds.y + bounds.height / 2,
+            ),
+          )
+        );
+      }, ids.at(-1));
+    await visibleLast();
+    await page.locator("#more-sessions").waitFor();
+    await page.locator("#catalog-filter-jump").waitFor();
+    // Scrolling by hand leaves keyboard focus on the last session.
+    await catalog.evaluate((node) => {
+      node.scrollTop = 0;
+    });
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    assert.equal(await scrollTop(), 0);
+    assert.equal(await focusId(), ids.at(-1));
+    await page.keyboard.press("End");
+    await visibleLast();
     await page.keyboard.press("Shift+ArrowUp");
     const selected = await page
       .locator('#session-list .session-row[aria-pressed="true"]')
