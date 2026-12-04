@@ -703,6 +703,7 @@ export function installCatalogColorFilter(onChange) {
 export function installHeaderActions({
   getThread,
   sessionWindow,
+  linkOnly,
   run,
   colorOptions,
 }) {
@@ -710,8 +711,6 @@ export function installHeaderActions({
   const menu = byId("thread-actions-menu");
   const items = [...menu.querySelectorAll("[data-action]")];
   const pin = menu.querySelector('[data-action="pin"]');
-  for (const item of items)
-    item.hidden = sessionWindow && item.dataset.action !== "rename";
   let openedFor, colors;
   function dismiss(restoreFocus = false) {
     if (menu.hidden) return;
@@ -725,6 +724,12 @@ export function installHeaderActions({
   function sync() {
     const thread = getThread();
     trigger.disabled = !thread;
+    for (const item of items) {
+      const action = item.dataset.action;
+      item.hidden =
+        action !== "copy-link" &&
+        (linkOnly() || (sessionWindow && action !== "rename"));
+    }
     if (openedFor && openedFor !== thread?.id) dismiss();
     const label = thread?.isPinned ? "Unpin" : "Pin";
     if (pin.textContent !== label) pin.textContent = label;
@@ -736,12 +741,14 @@ export function installHeaderActions({
     colors?.group.remove();
     openedFor = getThread().id;
     menu.hidden = false;
-    colors = sessionColorsMenu(
-      colorOptions,
-      () => (openedFor && openedFor === getThread()?.id ? [openedFor] : []),
-      dismiss,
-    );
-    menu.querySelector('[data-action="fork"]').before(colors.group);
+    if (!linkOnly()) {
+      colors = sessionColorsMenu(
+        colorOptions,
+        () => (openedFor && openedFor === getThread()?.id ? [openedFor] : []),
+        dismiss,
+      );
+      menu.querySelector('[data-action="fork"]').before(colors.group);
+    }
     trigger.setAttribute("aria-expanded", "true");
     const choices = [...menu.querySelectorAll(menuChoices)];
     choices.at(last ? -1 : 0).focus();
