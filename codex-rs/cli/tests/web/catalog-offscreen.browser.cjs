@@ -132,22 +132,32 @@ async function check(browser, touch) {
     const menuAfterScroll = await last.evaluate(async (entry) => {
       const catalog = document.getElementById("catalog");
       const menu = document.getElementById("row-menu");
-      const row = entry.querySelector(".session-row");
-      const nextScroll = () =>
-        new Promise((done) =>
-          catalog.addEventListener("scroll", done, { once: true }),
-        );
-      const top = nextScroll();
+      const nextScroll = (action) =>
+        new Promise((resolve, reject) => {
+          const done = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            catalog.removeEventListener("scroll", done);
+            reject(new Error(`Catalog did not scroll ${action}`));
+          }, 4000);
+          catalog.addEventListener("scroll", done, { once: true });
+        });
+      const top = nextScroll("to the top");
       catalog.scrollTop = 0;
       await top;
-      const arrival = nextScroll();
+      const row = document
+        .getElementById(entry.id)
+        .querySelector(".session-row");
+      const arrival = nextScroll("to the last session");
       row.scrollIntoView({ block: "center" });
       row.dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
       );
       await arrival;
       const stayed = !menu.hidden;
-      const departure = nextScroll();
+      const departure = nextScroll("away from the open menu");
       catalog.scrollTop -= 80;
       await departure;
       return { stayed, dismissed: menu.hidden };
