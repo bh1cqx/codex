@@ -32,6 +32,10 @@ function pathKey(path, cwd) {
   return /^[A-Za-z]:[/\\]/.test(cwd) ? path.toLowerCase() : path;
 }
 
+const colonLocation =
+  /:(\d+)(?::(\d+))?(?:(?:[-–]|%e2%80%93)(\d+)(?::(\d+))?)?$/i;
+const hashLocation = /#L(\d+)(?:C(\d+))?(?:-L?(\d+)(?:C(\d+))?)?$/i;
+
 function localTarget(href, directories = false) {
   if (
     typeof href !== "string" ||
@@ -43,10 +47,11 @@ function localTarget(href, directories = false) {
     return null;
   if (/^[A-Za-z]:[/\\]/.test(href)) return href;
   if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(href)) return href;
-  // A single filename can end in a line number, e.g. README:14.
+  // A bare filename with a location, such as Makefile:14-20, resembles a URL scheme.
+  const beforeHash = href.split("#", 1)[0];
   if (
     !/^(?:javascript|data|https?|ftp|mailto|tel|about|blob):/i.test(href) &&
-    /^[^:/\\]+:\d+(?::\d+)?(?:#L\d+(?:-L?\d+)?)?$/.test(href)
+    colonLocation.exec(beforeHash)?.index === href.indexOf(":")
   )
     return href;
   if (!/^file:\//i.test(href) || /^file:\/{4}|\\/i.test(href)) return null;
@@ -94,14 +99,15 @@ export function resolveLocalLink(
   let fragment = "";
   let lineHint;
   if (!literal) {
-    const hash = target.indexOf("#");
+    const hash = target.lastIndexOf("#");
     if (hash >= 0) {
       fragment = decodedPath(target.slice(hash + 1));
       path = target.slice(0, hash);
     }
     lineHint = fragment
-      ? /^L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(fragment)
-      : /:(\d+)(?::\d+)?$/.exec(path);
+      ? hashLocation.exec(`#${fragment}`)
+      : colonLocation.exec(path);
+    if (fragment && lineHint?.index !== 0) lineHint = null;
     if (!fragment && lineHint) path = path.slice(0, lineHint.index);
     path = decodedPath(path);
   }
@@ -131,12 +137,24 @@ export function resolveLocalLink(
   if (!path) return null;
   if (home) path = path === "/" ? "~" : `~${path}`;
   const line = Number(lineHint?.[1]);
+  const end = Number(lineHint?.[3]);
+  if (lineHint?.[3]) {
+    const points = lineHint
+      .slice(1)
+      .filter((n) => n !== undefined)
+      .map(Number);
+    if (
+      points.some((n) => !Number.isSafeInteger(n) || n < 1) ||
+      end < line ||
+      (end === line && Number(lineHint[4]) < Number(lineHint[2]))
+    )
+      return null;
+  }
   if (Number.isSafeInteger(line) && line >= 1) {
-    const end = Number(lineHint[2]);
     return {
       path,
       line,
-      ...(Number.isSafeInteger(end) && end > line ? { endLine: end } : {}),
+      ...(end > line ? { endLine: end } : {}),
     };
   }
   return fragment && !lineHint ? { path, anchor: fragment } : { path };
@@ -158,13 +176,10 @@ export function resolveDiffFile(
     } catch {
       /* An undecodable % can be part of a filename. */
     }
-    for (const path of [...candidates])
-      candidates.push(
-        path.replace(
-          /(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?::\d+)?)$/i,
-          "",
-        ),
-      );
+    for (const path of [...candidates]) {
+      const suffix = hashLocation.exec(path) ?? colonLocation.exec(path);
+      if (suffix) candidates.push(path.slice(0, suffix.index));
+    }
   }
   for (const path of new Set(candidates)) {
     if (!literal && /[\u0000-\u001f\u007f]/.test(path)) continue;
