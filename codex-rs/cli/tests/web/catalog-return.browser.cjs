@@ -45,6 +45,24 @@ async function check(browser, phone) {
         return true;
       },
     )(page);
+    await page.addInitScript(() => {
+      document.addEventListener(
+        "click",
+        (event) => {
+          const row = event.target.closest?.(".session-row");
+          if (!row) return;
+          const catalog = document.getElementById("catalog");
+          window.openedCatalogRow = {
+            id: row.dataset.threadId,
+            y: Math.round(
+              row.getBoundingClientRect().top -
+                catalog.getBoundingClientRect().top,
+            ),
+          };
+        },
+        true,
+      );
+    });
     await page.goto(origin + "/#token=test");
     const row = (i) =>
       page.locator(`.session-row[data-thread-id="${threads[i].id}"]`);
@@ -63,17 +81,25 @@ async function check(browser, phone) {
           el.getBoundingClientRect().top - catalog.getBoundingClientRect().top;
         catalog.scrollTop +=
           offset() - (catalog.clientHeight - el.offsetHeight) / 2;
-        return Math.round(offset());
       });
+    const openingPosition = async (i) => {
+      const opened = await page.evaluate(() => window.openedCatalogRow);
+      assert.equal(opened.id, threads[i].id);
+      assert(
+        opened.y >= 0 && opened.y < 640,
+        "the session was activated on screen",
+      );
+      return opened.y;
+    };
     const open = async (i) => {
       const target = row(i);
-      const y = await center(target);
+      await center(target);
       await target.press("Enter");
       await page
         .locator("#conversation-title")
         .getByText(threads[i].name, { exact: true })
         .waitFor();
-      return y;
+      return openingPosition(i);
     };
     const returned = async (target, y) => {
       await page.locator("#workspace.reading").waitFor({ state: "hidden" });
@@ -108,17 +134,27 @@ async function check(browser, phone) {
     if (!phone) {
       await open(14);
       const sidebarRow = row(13);
-      const ySidebar = await center(sidebarRow);
+      await center(sidebarRow);
       await sidebarRow.click();
       await page
         .locator("#conversation-title")
         .getByText(threads[13].name, { exact: true })
         .waitFor();
       await page.locator("#back").click();
-      await returned(sidebarRow, ySidebar);
+      await returned(sidebarRow, await openingPosition(13));
     }
     // The active filter can lose the session while the reader is in its conversation.
     await page.locator('[data-filter="working"]').click();
+    // Scroll anchoring can move the catalog between a row click and the scheduled render.
+    await page.evaluate(() =>
+      document.getElementById("session-list").addEventListener(
+        "click",
+        () => {
+          document.getElementById("catalog").scrollTop = 0;
+        },
+        { once: true },
+      ),
+    );
     const y = await open(17);
     socket.send(
       JSON.stringify({
