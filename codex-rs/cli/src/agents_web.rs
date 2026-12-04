@@ -257,6 +257,10 @@ async fn static_asset(uri: http::Uri) -> Response {
                 include_str!("agents_web/file-preview.css")
             ),
         ),
+        "/file-citations.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("agents_web/file-citations.js"),
+        ),
         "/file-preview.js" => (
             "text/javascript; charset=utf-8",
             include_str!("agents_web/file-preview.js"),
