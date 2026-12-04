@@ -1,5 +1,5 @@
 import { selectionMarkdown } from "./copy-markdown.js";
-import { isStreamRetry } from "./daemon.js";
+import { isStreamRetry, SESSION_COLORS } from "./daemon.js";
 
 const byId = (id) => document.getElementById(id);
 
@@ -480,6 +480,79 @@ export function installSelectionCopy({
   return dismiss;
 }
 
+const menuChoices =
+  ':is([role="menuitem"],[role="menuitemradio"]):not([hidden]):not(:disabled)';
+
+function sessionColorsMenu({ current, apply }, targets, dismiss, place) {
+  const group = document.createElement("div");
+  group.className = "session-color-menu";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Session color");
+  const caption = document.createElement("div");
+  caption.className = "session-color-caption";
+  const grid = document.createElement("div");
+  grid.className = "session-color-options";
+  const error = document.createElement("p");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  group.append(caption, grid, error);
+  let saving = false;
+  function sync() {
+    const color = current(targets());
+    const title =
+      color === "mixed" ? "Session color · Mixed colors" : "Session color";
+    if (caption.textContent !== title) caption.textContent = title;
+    for (const item of grid.children)
+      item.setAttribute("aria-checked", String(item.dataset.color === color));
+  }
+  for (const color of ["none", ...SESSION_COLORS]) {
+    const label = color[0].toUpperCase() + color.slice(1);
+    const item = document.createElement("button");
+    item.type = "button";
+    item.tabIndex = -1;
+    item.dataset.color = color;
+    item.title = label;
+    item.setAttribute("aria-label", label);
+    item.setAttribute("role", "menuitemradio");
+    const swatch = document.createElement("span");
+    swatch.className = "session-color-swatch";
+    swatch.dataset.color = color;
+    swatch.setAttribute("aria-hidden", "true");
+    item.append(swatch);
+    item.onclick = async () => {
+      const ids = targets();
+      if (saving || !ids.length) return;
+      if (current(ids) === color) return dismiss(true);
+      saving = true;
+      error.hidden = true;
+      for (const button of grid.children)
+        button.setAttribute("aria-disabled", "true");
+      const stillOpen = () =>
+        group.isConnected &&
+        !group.closest("[hidden]") &&
+        ids.join() === targets().join();
+      try {
+        await apply(ids, color === "none" ? null : color);
+        if (stillOpen()) dismiss(true);
+      } catch (problem) {
+        if (stillOpen()) {
+          error.textContent =
+            problem.message || "Could not save the session color.";
+          error.hidden = false;
+          place?.();
+        }
+      } finally {
+        saving = false;
+        for (const button of grid.children)
+          button.removeAttribute("aria-disabled");
+      }
+    };
+    grid.append(item);
+  }
+  sync();
+  return { group, sync };
+}
+
 function installMenuKeys(menu, dismiss) {
   menu.addEventListener("keydown", (event) => {
     if (event.key === "Escape" || event.key === "Tab") {
@@ -487,14 +560,36 @@ function installMenuKeys(menu, dismiss) {
       dismiss(true);
       return;
     }
-    const items = [
-      ...menu.querySelectorAll(
-        '[role="menuitem"]:not([hidden]):not(:disabled)',
-      ),
-    ];
+    const items = [...menu.querySelectorAll(menuChoices)];
     if (!items.length) return;
     const i = items.indexOf(document.activeElement);
     let next;
+    const color = items[i]?.closest(".session-color-options");
+    if (
+      color &&
+      ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)
+    ) {
+      const choices = [...color.children];
+      const from = choices.indexOf(items[i]);
+      let target;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        const step = event.key === "ArrowRight" ? 1 : -1;
+        target = choices[(from + step + choices.length) % choices.length];
+      } else {
+        const columns =
+          getComputedStyle(color).gridTemplateColumns.split(" ").length;
+        const up = event.key === "ArrowUp";
+        const adjacent = up
+          ? items.indexOf(choices[0]) - 1
+          : items.indexOf(choices.at(-1)) + 1;
+        target =
+          choices[from + (up ? -columns : columns)] ??
+          items[(adjacent + items.length) % items.length];
+      }
+      event.preventDefault();
+      target.focus();
+      return;
+    }
     switch (event.key) {
       case "ArrowDown":
         next = (i + 1) % items.length;
@@ -517,7 +612,7 @@ function installMenuKeys(menu, dismiss) {
         )
           return;
         next = items.findIndex((item) =>
-          item.textContent
+          (item.getAttribute("aria-label") || item.textContent)
             .trimStart()
             .toLowerCase()
             .startsWith(event.key.toLowerCase()),
@@ -529,18 +624,24 @@ function installMenuKeys(menu, dismiss) {
   });
 }
 
-export function installHeaderActions({ getThread, sessionWindow, run }) {
+export function installHeaderActions({
+  getThread,
+  sessionWindow,
+  run,
+  colorOptions,
+}) {
   const trigger = byId("thread-actions");
   const menu = byId("thread-actions-menu");
   const items = [...menu.querySelectorAll("[data-action]")];
   const pin = menu.querySelector('[data-action="pin"]');
   for (const item of items)
-    item.hidden =
-      sessionWindow && !["rename", "color"].includes(item.dataset.action);
-  let openedFor;
+    item.hidden = sessionWindow && item.dataset.action !== "rename";
+  let openedFor, colors;
   function dismiss(restoreFocus = false) {
     if (menu.hidden) return;
     menu.hidden = true;
+    colors?.group.remove();
+    colors = null;
     openedFor = null;
     trigger.setAttribute("aria-expanded", "false");
     if (restoreFocus) trigger.focus();
@@ -551,14 +652,22 @@ export function installHeaderActions({ getThread, sessionWindow, run }) {
     if (openedFor && openedFor !== thread?.id) dismiss();
     const label = thread?.isPinned ? "Unpin" : "Pin";
     if (pin.textContent !== label) pin.textContent = label;
+    colors?.sync();
   }
   function open(last = false) {
     sync();
     if (trigger.disabled) return;
+    colors?.group.remove();
     openedFor = getThread().id;
     menu.hidden = false;
+    colors = sessionColorsMenu(
+      colorOptions,
+      () => (openedFor && openedFor === getThread()?.id ? [openedFor] : []),
+      dismiss,
+    );
+    menu.querySelector('[data-action="fork"]').before(colors.group);
     trigger.setAttribute("aria-expanded", "true");
-    const choices = items.filter((item) => !item.hidden);
+    const choices = [...menu.querySelectorAll(menuChoices)];
     choices.at(last ? -1 : 0).focus();
   }
   trigger.onclick = () => (menu.hidden ? open() : dismiss(true));
@@ -604,6 +713,7 @@ export function installRowMenu(
     listTmux,
     openTmux,
     selection,
+    colorOptions,
     menu = byId("row-menu"),
     rowAttribute = "data-thread-id",
     moreSelector = ".row-more",
@@ -611,7 +721,7 @@ export function installRowMenu(
     scrollRoot = byId("catalog"),
   },
 ) {
-  let id, opener, choices, anchorPoint, tmuxGroup;
+  let id, opener, choices, anchorPoint, tmuxGroup, colors;
   const entryFor = (target) => target.closest("li");
   const rowIn = (entry) => entry?.querySelector(`button[${rowAttribute}]`);
   const currentRow = () =>
@@ -697,6 +807,8 @@ export function installRowMenu(
     row?.setAttribute("aria-expanded", "false");
     id = null;
     tmuxGroup = null;
+    colors?.group.remove();
+    colors = null;
     menu.hidden = true;
     if (restore) (trigger || fallbackFocus).focus({ preventScroll: true });
   }
@@ -724,13 +836,31 @@ export function installRowMenu(
       tmuxGroup = null;
     }
     const labels = [summary, ...items.map((item) => item.label)].join("\n");
+    if (colorOptions && connected() && !colors)
+      colors = sessionColorsMenu(
+        colorOptions,
+        () => (id ? selection.selectedIds : []),
+        dismiss,
+        place,
+      );
+    else if (colors && !connected()) {
+      colors.group.remove();
+      colors = null;
+    }
+    colors?.sync();
     if (choices === labels) return;
-    const activeKey = document.activeElement?.dataset.action;
+    const focused =
+      menu.contains(document.activeElement) && document.activeElement;
+    const activeKey = focused?.dataset?.action;
     choices = labels;
+    const beforeColors = items.some((action) => action.key === "copy")
+      ? "copy"
+      : "archive";
     menu.replaceChildren(
-      ...items.map(({ key, label, icon: symbol }) =>
-        menuItem(key, label, symbol, (target) => run(target, key)),
-      ),
+      ...items.flatMap(({ key, label, icon: symbol }) => {
+        const item = menuItem(key, label, symbol, (target) => run(target, key));
+        return key === beforeColors && colors ? [colors.group, item] : [item];
+      }),
       ...(tmuxGroup ? [tmuxGroup] : []),
     );
     if (summary) {
@@ -739,7 +869,8 @@ export function installRowMenu(
       caption.textContent = summary;
       menu.prepend(caption);
     }
-    if (activeKey)
+    if (focused?.isConnected) focused.focus({ preventScroll: true });
+    else if (activeKey)
       (
         menu.querySelector(`[data-action="${CSS.escape(activeKey)}"]`) ||
         menu.querySelector('[role="menuitem"]')
