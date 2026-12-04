@@ -863,6 +863,7 @@ export function createAgentClient({
     thread: null,
     turns: [],
     tokenUsage: null,
+    goal: null,
     rateLimits: null,
     accountRateLimits: [],
     loadingThread: Boolean(singleThreadId),
@@ -927,6 +928,9 @@ export function createAgentClient({
   let permissionCatalog = null;
   let openingSettings = null;
   let contextRevision = 0;
+  let goalRevision = 0;
+  let goalOwner = null;
+  let goalsUnsupported = false;
   let receiptVersion = 0;
   const receiptReads = new Map();
   let frozenReceipt = false;
@@ -1158,6 +1162,46 @@ export function createAgentClient({
         changed();
       })
       .catch(() => {});
+  }
+
+  function clearGoal() {
+    goalRevision++;
+    goalOwner = null;
+    state.goal = null;
+  }
+  function setGoal(goal, owner) {
+    if (
+      goal &&
+      (goal.threadId !== owner ||
+        typeof goal.objective !== "string" ||
+        !goal.objective.trim() ||
+        typeof goal.status !== "string")
+    )
+      return;
+    state.goal = goal ?? null;
+    changed();
+  }
+  function hydrateGoal() {
+    const owner = state.thread?.id;
+    if (
+      !owner ||
+      state.connection !== "connected" ||
+      owner !== state.selectedId ||
+      activeSideStorage === "temporary" ||
+      goalsUnsupported ||
+      goalOwner === owner
+    )
+      return;
+    goalOwner = owner;
+    const revision = ++goalRevision;
+    request("thread/goal/get", { threadId: owner })
+      .then(({ goal }) => {
+        if (revision === goalRevision) setGoal(goal, owner);
+      })
+      .catch((error) => {
+        if (revision === goalRevision && error.code === -32601)
+          goalsUnsupported = true;
+      });
   }
 
   function hydrateContext() {
@@ -2463,6 +2507,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    clearGoal();
     pendingRead = null;
     frozenReceipt = false;
     holdUnread = false;
@@ -2597,6 +2642,7 @@ export function createAgentClient({
             resolveDefaultEffort();
           }
           hydrateContext();
+          hydrateGoal();
           changed();
           const remaining = HISTORY.limit - page.data.length;
           if (olderCursor && remaining > 0) {
@@ -2798,6 +2844,7 @@ export function createAgentClient({
             state.loadingThread = false;
             resolveDefaultEffort();
             hydrateContext();
+            hydrateGoal();
             loadSelectedReceipt(id, generation, peer);
             changed();
           },
@@ -3471,6 +3518,7 @@ export function createAgentClient({
         refresh(true).catch(report);
         return;
       }
+      clearGoal();
       state.requests = state.requests.filter(
         (r) => r.method !== ELICITATION_REQUEST,
       );
@@ -3623,6 +3671,20 @@ export function createAgentClient({
       };
       if (state.thread?.id === id) applySettings(snapshot);
       else openingSettings = snapshot;
+      return;
+    }
+    if (method === "thread/goal/updated" || method === "thread/goal/cleared") {
+      if (
+        !id ||
+        id !== goalOwner ||
+        id !== state.selectedId ||
+        id !== state.thread?.id ||
+        state.connection !== "connected" ||
+        (method === "thread/goal/updated" && p.goal?.threadId !== id)
+      )
+        return;
+      goalRevision++;
+      setGoal(method === "thread/goal/updated" ? p.goal : null, id);
       return;
     }
     if (method === "thread/tokenUsage/updated" && state.selectedId === id) {
@@ -3877,6 +3939,8 @@ export function createAgentClient({
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
     socket = null;
+    clearGoal();
+    goalsUnsupported = false;
     clearInterval(resourceTimer);
     resourceJob = null;
     resourcesUnsupported = false;

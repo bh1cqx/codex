@@ -179,6 +179,8 @@ On desktop, **Open in tmux** lists the existing tmux sessions on the host runnin
 
 The conversation header shows the selected model, reasoning effort, and estimated context remaining. Select it or use `/status` to open the live report. **Overview** shows exact token counts, context size, and any available 5-hour and weekly account limits. **Details** shows the session, directory, and reported permission settings. Use the copy button beside a field for its value or **Copy report** for both tabs as plain text. The remaining context percentage uses the same 12,000-token baseline as the TUI.
 
+When the selected session has a goal, its **Goal** row shows the state and objective. Expand it to read the entire objective and the daemon's latest token and elapsed-time figures. The row updates while the session is open.
+
 On a phone, the session title and rename pencil share the top bar. Tap **Details** to see the full title, working directory, model, effort, context usage and **Permissions**. Tap it again to give the space back to the conversation. On desktop these details are visible in the header.
 
 Use **Permissions** to see or change the session’s permission mode. The shared daemon supplies the available profiles and enforces any restrictions. Choosing **Full Access** asks for confirmation. Changes apply to subsequent turns and appear in other clients attached to the session.

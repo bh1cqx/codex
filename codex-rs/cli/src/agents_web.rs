@@ -21,6 +21,9 @@ use codex_app_server_protocol::McpServerElicitationRequest;
 use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
+use codex_app_server_protocol::ThreadGoalClearedNotification;
+use codex_app_server_protocol::ThreadGoalGetResponse;
+use codex_app_server_protocol::ThreadGoalUpdatedNotification;
 use codex_app_server_protocol::ThreadReadState;
 use codex_app_server_protocol::ThreadReadStateChangedNotification;
 use codex_app_server_protocol::ThreadReadStateOperation;
@@ -679,7 +682,9 @@ async fn relay(
                             }
                         }
                     }
-                    if forward_daemon(&text, &mut tab) {
+                    if let Some(response) = tab.goal_response(&text) {
+                        browser.send(BrowserMessage::text(response)).await?;
+                    } else if forward_daemon(&text, &mut tab) {
                         let bytes = axum::body::Bytes::from(text);
                         browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
                     }
@@ -1636,6 +1641,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/queue/list" => &["threadId", "limit", "cursor"],
         "thread/queue/delete" => &["threadId", "queuedSubmissionId"],
         "thread/queue/reorder" => &["threadId", "queuedSubmissionIds"],
+        "thread/goal/get" => &["threadId"],
         "thread/resume" => &["threadId", "excludeTurns", "initialTurnsPage"],
         "turn/start" => &[
             "threadId",
@@ -1675,6 +1681,8 @@ struct BrowserTab {
     selection_generation: u64,
     interactive_attachment: bool,
     pending: HashMap<RequestId, ReplyRule>,
+    goal_reads: HashMap<RequestId, (String, u64)>,
+    goal_owner: Option<String>,
     opening: Option<RequestId>,
     initializing: Option<RequestId>,
     context_lifetime: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -1723,6 +1731,45 @@ struct ThreadView {
 }
 
 impl BrowserTab {
+    fn goal_response(&mut self, text: &str) -> Option<String> {
+        if self.goal_reads.is_empty() {
+            return None;
+        }
+        let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+        if envelope.method.is_some() {
+            return None;
+        }
+        let id = envelope.id?;
+        let (owner, generation) = self.goal_reads.remove(&id)?;
+        let current = generation == self.selection_generation
+            && self.goal_owner.as_ref() == Some(&owner)
+            && self.readable_thread(&owner).is_some();
+        // Resolve obsolete reads without exposing an old objective or leaving a pending browser request.
+        if !current {
+            return Some(json!({"id":id,"result":{"goal":null}}).to_string());
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            result: Option<ThreadGoalGetResponse>,
+            error: Option<serde_json::Value>,
+        }
+        let reply = serde_json::from_str::<Reply>(text).ok();
+        if let Some(code) = reply
+            .as_ref()
+            .and_then(|r| r.error.as_ref())
+            .and_then(|e| e["code"].as_i64())
+        {
+            return Some(
+                json!({"id":id,"error":{"code":code,"message":"Session goal unavailable."}})
+                    .to_string(),
+            );
+        }
+        let goal = reply
+            .and_then(|r| r.result)
+            .and_then(|r| r.goal)
+            .filter(|g| g.thread_id == owner);
+        Some(json!({"id":id,"result":{"goal":goal}}).to_string())
+    }
     fn readable_thread(&self, id: &str) -> Option<&ThreadDirectory> {
         self.thread.as_ref().filter(|t| {
             self.opening.is_none()
@@ -1760,6 +1807,7 @@ impl BrowserTab {
 
     fn invalidate_selection(&mut self) {
         self.selection_generation += 1;
+        self.goal_owner = None;
         self.pending
             .retain(|_, rule| !matches!(rule, ReplyRule::ElicitationUrl { .. }));
     }
@@ -1768,6 +1816,31 @@ impl BrowserTab {
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
+            "thread/goal/get" => {
+                let owner = thread_id
+                    .and_then(|id| self.readable_thread(id))
+                    .ok_or("Open this session to read its goal.")?
+                    .id
+                    .clone();
+                if self
+                    .temporary_owner
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &owner)
+                {
+                    return Err("Session goals are unavailable for temporary side conversations.");
+                }
+                if self
+                    .goal_reads
+                    .values()
+                    .any(|(_, generation)| *generation == self.selection_generation)
+                    || self.goal_reads.contains_key(&req.id)
+                {
+                    return Err("A session goal read is already pending.");
+                }
+                self.goal_owner = Some(owner.clone());
+                self.goal_reads
+                    .insert(req.id.clone(), (owner, self.selection_generation));
+            }
             "thread/resume" | "thread/start" | "thread/fork" => {
                 self.read_state = None;
                 self.receipt_query = None;
@@ -2080,6 +2153,21 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
     };
     tab.observe_directory(&envelope, text);
     match (envelope.method, envelope.id) {
+        (Some("thread/goal/updated"), None) => {
+            return serde_json::from_str::<WithParams<ThreadGoalUpdatedNotification>>(text)
+                .is_ok_and(|n| {
+                    n.params.goal.thread_id == n.params.thread_id
+                        && tab.goal_owner.as_ref() == Some(&n.params.thread_id)
+                        && tab.readable_thread(&n.params.thread_id).is_some()
+                });
+        }
+        (Some("thread/goal/cleared"), None) => {
+            return serde_json::from_str::<WithParams<ThreadGoalClearedNotification>>(text)
+                .is_ok_and(|n| {
+                    tab.goal_owner.as_ref() == Some(&n.params.thread_id)
+                        && tab.readable_thread(&n.params.thread_id).is_some()
+                });
+        }
         (Some("mcpServer/elicitation/request"), Some(id)) => {
             let Some(rule) = ReplyRule::for_url(text, tab) else {
                 return false;
@@ -2107,8 +2195,7 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
             let same_owner = serde_json::from_str::<WithParams<serde_json::Value>>(text)
                 .is_ok_and(|note| workspace_routing_ready(&note.params));
             if !same_owner {
-                tab.pending
-                    .retain(|_, rule| !matches!(rule, ReplyRule::ElicitationUrl { .. }));
+                tab.invalidate_selection();
             }
         }
         (Some("serverRequest/resolved"), None) => {

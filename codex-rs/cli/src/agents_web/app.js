@@ -4561,6 +4561,53 @@ function childAgentRows(parent, turns, threads) {
 }
 
 let childSession, childTurns, childThreads;
+const goalStatuses = new Map(
+  Object.entries({
+    active: "Active",
+    paused: "Paused",
+    blocked: "Blocked",
+    usageLimited: "Usage limited",
+    budgetLimited: "Budget limited",
+    complete: "Complete",
+  }),
+);
+let displayedGoal;
+function renderGoal() {
+  const panel = $("session-goal");
+  const goal = state.goal;
+  if (goal === displayedGoal) return;
+  const ownerChanged = goal?.threadId !== displayedGoal?.threadId;
+  if (!goal || ownerChanged) panel.open = false;
+  displayedGoal = goal;
+  panel.hidden = !goal;
+  const text = goal?.objective || "";
+  const preview = $("goal-preview");
+  if (ownerChanged || preview.textContent !== text) {
+    preview.textContent = text;
+    $("goal-objective").replaceChildren();
+    inlineText($("goal-objective"), text);
+  }
+  if (!goal) return;
+  panel.dataset.status = goal.status;
+  $("goal-status").textContent = goalStatuses.get(goal.status) || "Unknown";
+  const available = (n) => Number.isSafeInteger(n) && n >= 0;
+  const parts = [];
+  if (available(goal.tokensUsed) && available(goal.tokenBudget))
+    parts.push(
+      `${exactTokens.format(goal.tokensUsed)} of ${exactTokens.format(goal.tokenBudget)} tokens`,
+    );
+  else if (available(goal.tokensUsed))
+    parts.push(`${exactTokens.format(goal.tokensUsed)} tokens used`);
+  else if (available(goal.tokenBudget))
+    parts.push(`${exactTokens.format(goal.tokenBudget)} token budget`);
+  if (available(goal.timeUsedSeconds))
+    parts.push(
+      `${goal.timeUsedSeconds < 60 ? `${goal.timeUsedSeconds}s` : durationText(goal.timeUsedSeconds * 1000)} elapsed`,
+    );
+  $("goal-usage").textContent = parts.join(" · ");
+  $("goal-usage").hidden = !parts.length;
+}
+
 function renderChildAgents(reset) {
   const panel = $("child-agents"),
     parent = state.thread;
@@ -7993,6 +8040,7 @@ function render() {
     syncDiffRoute();
     syncFileRoute();
   } else diffPanel.sync();
+  renderGoal();
   if (!detail) {
     setTabTitle("Agents");
     return;

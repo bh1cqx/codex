@@ -2227,6 +2227,80 @@ kbd {
   padding: 10px clamp(12px, 2.5vw, 32px);
   scrollbar-gutter: stable;
 }
+#session-goal {
+  flex: none;
+  min-inline-size: 0;
+  padding-inline: clamp(12px, 2.5vw, 32px);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 13px;
+}
+#session-goal summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  cursor: pointer;
+  list-style: none;
+}
+#session-goal summary::-webkit-details-marker {
+  display: none;
+}
+#session-goal .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+#session-goal[open] .icon {
+  transform: rotate(90deg);
+}
+#goal-status {
+  flex: none;
+  color: var(--accent);
+  font-weight: 600;
+}
+#session-goal:is(
+    [data-status="paused"],
+    [data-status="blocked"],
+    [data-status$="Limited"]
+  )
+  #goal-status {
+  color: var(--attention);
+}
+#session-goal[data-status="complete"] #goal-status {
+  color: var(--success);
+}
+#goal-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+#session-goal[open] #goal-preview {
+  display: none;
+}
+#goal-body {
+  max-height: min(24dvh, 12rem);
+  overflow: auto;
+  padding: 3px 0 7px 21px;
+}
+#goal-objective {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#goal-objective a {
+  color: var(--link, var(--accent));
+}
+#goal-usage {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+@media (pointer: coarse) {
+  #session-goal summary {
+    min-height: 34px;
+  }
+}
 #child-agents {
   flex: none;
   padding-inline: clamp(12px, 2.5vw, 32px);

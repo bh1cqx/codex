@@ -1465,3 +1465,87 @@ fn url_elicitations_accept_only_the_owning_attachment_and_plain_actions() -> any
     }
     Ok(())
 }
+
+#[test]
+fn session_goals_read_only_the_confirmed_owner_and_redact_superseded_results() -> anyhow::Result<()>
+{
+    let mut tab = BrowserTab::default();
+    let rpc = |tab: &mut BrowserTab, id: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":id,"method":method,"params":params}).to_string(),
+            tab,
+            "/project",
+        )
+    };
+    let attach = |tab: &mut BrowserTab, owner: &str| -> anyhow::Result<()> {
+        rpc(tab, 1, "thread/resume", json!({"threadId":owner})).map_err(anyhow::Error::msg)?;
+        assert!(forward_daemon(&json!({"id":1,"result":{"thread":{"id":owner,"cwd":"/project","canAcceptDirectInput":true}}}).to_string(),tab));
+        Ok(())
+    };
+    let sample = |owner: &str| json!({"threadId":owner,"objective":"Restore the sample workspace","status":"active","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1,"updatedAt":1});
+    let update = |owner: &str, nested: &str| {
+        json!({"method":"thread/goal/updated","params":{"threadId":owner,"turnId":null,"goal":sample(nested)}}).to_string()
+    };
+    let clear = |owner: &str| {
+        json!({"method":"thread/goal/cleared","params":{"threadId":owner}}).to_string()
+    };
+    assert!(rpc(&mut tab, 2, "thread/goal/get", json!({"threadId":"one"})).is_err());
+    assert!(!forward_daemon(&update("one", "one"), &mut tab));
+    attach(&mut tab, "one")?;
+    for method in ["thread/goal/set", "thread/goal/clear"] {
+        assert!(rpc(&mut tab, 2, method, json!({"threadId":"one"})).is_err());
+    }
+    for params in [
+        json!({"threadId":"two"}),
+        json!({"threadId":"one","objective":"foo"}),
+        json!({}),
+    ] {
+        assert!(rpc(&mut tab, 2, "thread/goal/get", params).is_err());
+    }
+    let get = |tab: &mut BrowserTab, id: i64, owner: &str| {
+        rpc(tab, id, "thread/goal/get", json!({"threadId":owner})).map_err(anyhow::Error::msg)
+    };
+    let response = |tab: &mut BrowserTab, id: i64, g: Value| -> anyhow::Result<Value> {
+        Ok(serde_json::from_str(
+            &tab.goal_response(&json!({"id":id,"result":{"goal":g}}).to_string())
+                .context("reply")?,
+        )?)
+    };
+    assert!(get(&mut tab, 2, "one")?.is_some());
+    assert!(get(&mut tab, 3, "one").is_err());
+    assert!(forward_daemon(&update("one", "one"), &mut tab));
+    assert!(forward_daemon(&clear("one"), &mut tab));
+    assert!(!forward_daemon(&clear("two"), &mut tab));
+    assert!(!forward_daemon(&update("two", "two"), &mut tab));
+    assert!(!forward_daemon(&update("one", "two"), &mut tab));
+    assert_eq!(
+        response(&mut tab, 2, sample("one"))?["result"]["goal"],
+        sample("one")
+    );
+    for id in [3, 4] {
+        assert!(get(&mut tab, id, "one")?.is_some());
+        if id == 4 {
+            attach(&mut tab, "two")?;
+        }
+        assert_eq!(
+            response(&mut tab, id, sample(if id == 3 { "two" } else { "one" }))?["result"]["goal"],
+            Value::Null
+        );
+    }
+    assert!(get(&mut tab, 5, "two")?.is_some());
+    assert!(forward_daemon(
+        r#"{"method":"account/updated","params":{}}"#,
+        &mut tab
+    ));
+    assert!(!forward_daemon(&update("two", "two"), &mut tab));
+    assert_eq!(
+        response(&mut tab, 5, sample("two"))?["result"]["goal"],
+        Value::Null
+    );
+    get(&mut tab, 6, "two")?;
+    assert!(
+        tab.goal_response(r#"{"id":6,"error":{"code":-32601,"message":"private text"}}"#)
+            .is_some_and(|r| r.contains("-32601") && !r.contains("private text"))
+    );
+    Ok(())
+}
