@@ -390,6 +390,15 @@ test("providers without an account quota read can still report rolling limits", 
   assert.equal(client.state.rateLimits, null);
 });
 
+test("workspace routing readiness preserves the active catalog owner", async (t) => {
+  const { client, peer } = await fixture(t);
+  const owner = client.state.catalogAccount;
+  peer.notify("account/updated", { reason: "workspaceRoutingReady" });
+  assert.equal(client.state.catalogAccount, owner);
+  peer.notify("account/updated", {});
+  assert.equal(client.state.catalogAccount, owner + 1);
+});
+
 test("quota expiry never promises replenishment, even with unsupported reads", async (t) => {
   t.mock.timers.enable({
     apis: ["Date", "setTimeout", "setInterval"],

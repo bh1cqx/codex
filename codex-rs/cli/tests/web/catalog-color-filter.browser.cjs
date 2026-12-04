@@ -185,6 +185,20 @@ async function verify(browser, touch) {
     assert.equal(colors[ids[1]], "rose");
     assign({ [ids[4]]: "blue", [ids[2]]: null });
     await expectIds([0, 4]);
+    for (const peer of peers)
+      peer.send(
+        JSON.stringify({
+          method: "account/updated",
+          params: { reason: "workspaceRoutingReady" },
+        }),
+      );
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    await expectIds([0, 4]);
     await choose("Amber");
     await expectIds([]);
     await page
