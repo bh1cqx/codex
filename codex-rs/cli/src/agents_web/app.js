@@ -494,7 +494,7 @@ function toggleSideChooser() {
     : $("new-side")
   ).focus();
 }
-async function enterSide(mode, value = "", images = []) {
+async function enterSide(mode, value = "", images = [], deliveryId) {
   const parent = state.mainId;
   if (permissionView?.id === parent && permissionView.saving)
     throw new Error(
@@ -517,7 +517,7 @@ async function enterSide(mode, value = "", images = []) {
   try {
     opened =
       mode === "new"
-        ? await client.createSideChat(value, images)
+        ? await client.createSideChat(value, images, deliveryId)
         : await client.openSideChat(mode === "pick" ? value : undefined);
   } finally {
     // An opening question can fail after the daemon has already created the side.
@@ -1731,7 +1731,8 @@ const { recallPrompt, refreshScopedSessions } = installNavigator({
   jumpToTurn,
   turnOutline,
   restorePrompt(id, text) {
-    if (state?.selectedId !== id || $("message").disabled) return;
+    if (state?.selectedId !== id || messageBox.disabled || messageBox.readOnly)
+      return;
     const field = $("message");
     field.value = text;
     field.setSelectionRange(text.length, text.length);
@@ -4904,6 +4905,7 @@ let pickerOptions = [],
 
 function completionAtCaret() {
   if (
+    messageBox.readOnly ||
     !state?.thread ||
     state.loadingThread ||
     state.connection !== "connected" ||
@@ -5902,7 +5904,7 @@ async function planCommand(prompt) {
     revert,
   ]);
 }
-async function runCommand(name, args, manual = false) {
+async function runCommand(name, args, manual = false, parts, deliveryId) {
   if (sideSelected() && !sideCommands.has(name))
     throw new Error(`Return to the main session to use /${name}.`);
   if (sessionWindow && otherSessionCommands.has(name))
@@ -5937,17 +5939,22 @@ async function runCommand(name, args, manual = false) {
   switch (name) {
     case "side":
     case "btw": {
-      const images = attachmentsFor(thread.id);
+      const menuImages = parts === undefined ? attachmentsFor(thread.id) : [];
+      const images = parts ?? menuImages.map(attachmentInput);
       await enterSide(
         args || images.length ? "new" : "reuse",
         args,
-        images.map(attachmentInput),
+        images,
+        deliveryId,
       );
-      if (images.length)
+      if (menuImages.length) {
         setAttachments(
           thread.id,
-          attachmentsFor(thread.id).filter((image) => !images.includes(image)),
+          attachmentsFor(thread.id).filter(
+            (entry) => !menuImages.includes(entry),
+          ),
         );
+      }
       return;
     }
     case "new": {
@@ -6054,7 +6061,8 @@ function restoredAttachment(part) {
 }
 function appendToDraft(id, text, attachments, maxBytes = Infinity) {
   const active = selected === id;
-  const current = active ? messageBox.value : readDraft(id);
+  const retained = sending.get(id) === "retained";
+  const current = retained ? "" : active ? messageBox.value : readDraft(id);
   const next = [current, text].filter(Boolean).join("\n\n");
   const merged = [...attachmentsFor(id), ...attachments];
   if (
@@ -6067,10 +6075,17 @@ function appendToDraft(id, text, attachments, maxBytes = Infinity) {
     throw new Error(
       "The combined drafts exceed the message size limit. Shorten the current draft and try again.",
     );
-  writeDraft(id, next);
-  if (active) messageBox.value = next;
+  if (retained && text) sending.set(id, "delivery");
+  if (!retained || text) {
+    writeDraft(id, next);
+    if (active) messageBox.value = next;
+  }
   setAttachments(id, merged);
-  if (active && !document.querySelector("dialog[open]")) {
+  if (
+    active &&
+    !messageBox.readOnly &&
+    !document.querySelector("dialog[open]")
+  ) {
     messageBox.focus({ preventScroll: true });
     messageBox.setSelectionRange(next.length, next.length);
   }
@@ -6198,7 +6213,7 @@ messageBox.addEventListener("paste", (event) => {
   if (!files.length) return;
   event.preventDefault();
   const text = event.clipboardData.getData("text/plain");
-  if (text) {
+  if (text && !messageBox.readOnly) {
     messageBox.setRangeText(
       text,
       messageBox.selectionStart,
@@ -6312,6 +6327,7 @@ function composerState() {
   const writable = canCompose();
   $("message").disabled =
     readOnly || !state.selectedId || (sideSelected() && !state.thread);
+  messageBox.readOnly = sending.get(state.selectedId) === "retained";
   messageBox.placeholder = sideSelected()
     ? "Message side conversation…"
     : "Message Codex…";
@@ -6324,10 +6340,13 @@ function composerState() {
   const images = attachmentsFor(state.selectedId);
   renderAttachments(images);
   for (const remove of $("attachments").querySelectorAll("button"))
-    remove.disabled = Boolean(sending.get(state.selectedId));
+    remove.disabled =
+      messageBox.readOnly || sending.get(state.selectedId) === "command";
   $("attach-image").disabled = !writable;
   renderDraftActions(writable, images);
-  $("command-trigger").disabled = $("skill-trigger").disabled = !writable;
+  $("command-trigger").disabled = $("skill-trigger").disabled =
+    !writable || messageBox.readOnly;
+  $("file-trigger").disabled = messageBox.readOnly;
   $("file-trigger").hidden = !writable || !state.thread.cwd;
   const modelTrigger = $("model-trigger");
   modelTrigger.hidden = !writable || sideSelected();
@@ -6354,7 +6373,12 @@ function composerState() {
         : finePointer.matches && $("turn-status").hidden
           ? "Shift + Enter for a new line"
           : "";
-  if (!readOnly && online && state.thread?.collaborationMode?.mode === "plan")
+  if (messageBox.readOnly) hint = "Sending…";
+  else if (
+    !readOnly &&
+    online &&
+    state.thread?.collaborationMode?.mode === "plan"
+  )
     hint = hint ? "Plan mode · " + hint : "Plan mode";
   const statusHint = $("composer-status");
   if (statusHint.textContent !== hint) statusHint.textContent = hint;
@@ -6412,8 +6436,7 @@ $("message").onkeydown = (event) => {
     if (!$("send").disabled) $("composer").requestSubmit($("send"));
   }
 };
-async function deliverDraft(id, text, queue) {
-  const images = attachmentsFor(id);
+async function deliverDraft(id, text, images, dispatch) {
   const temporary = sideSelected() && state.sideStorage === "temporary";
   const key = crypto.randomUUID();
   const stored = recordDraftDelivery({
@@ -6429,35 +6452,44 @@ async function deliverDraft(id, text, queue) {
   if (stored) {
     writeDraft(id, "");
     messageBox.value = "";
-    setAttachments(id, []);
-  } else composerState();
+    if (images.length) setAttachments(id, []);
+    else composerState();
+  } else {
+    sending.set(id, "retained");
+    composerState();
+  }
   try {
-    const parts = images.map(attachmentInput);
-    if (queue) await client.queue(text, parts, key);
-    else await client.send(text, parts, key);
+    await dispatch(images.map(attachmentInput), key);
   } catch (error) {
-    if (error.deliveryUnconfirmed || (temporary && error.connectionClosed)) {
-      if (draftDeliveries.has(key))
+    if (
+      error.deliveryUnconfirmed ||
+      (temporary && error.connectionClosed) ||
+      (error.connectionClosed && error.code === -32000)
+    ) {
+      if (!stored && sending.get(id) === "retained" && !temporary) {
+        // The original is still in the composer when the recovery copy could not be saved.
+        recordDraftDelivery({ id: key, status: "settled" });
+      } else if (draftDeliveries.has(key))
         recordDraftDelivery({ id: key, status: "recover" });
     } else {
-      if (stored) {
+      if (stored || sending.get(id) !== "retained") {
         const restored = [text, readDraft(id)].filter(Boolean).join("\n\n");
+        if (stored) setAttachments(id, [...images, ...attachmentsFor(id)]);
         writeDraft(id, restored);
         if (state.selectedId === id) messageBox.value = restored;
-        setAttachments(id, [...images, ...attachmentsFor(id)]);
       }
       recordDraftDelivery({ id: key, status: "settled" });
     }
     throw error;
   }
   if (!stored) {
-    clearSubmittedText(id, text);
+    if (sending.get(id) === "retained") clearSubmittedText(id, text);
     setAttachments(
       id,
       attachmentsFor(id).filter((attachment) => !images.includes(attachment)),
     );
   }
-  if (!(temporary && queue))
+  if (draftDeliveries.get(key)?.status === "sending")
     recordDraftDelivery({ id: key, status: "settled" });
 }
 function clearSubmittedText(id, text) {
@@ -6474,16 +6506,31 @@ $("composer").onsubmit = async (event) => {
   const text = messageBox.value;
   const command =
     !queue && /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(text.trimEnd());
-  sending.set(id, Boolean(command));
+  const name = command?.[1]?.toLowerCase();
+  const args = command?.[2]?.trim() || "";
+  const images = attachmentsFor(id);
+  const side = name === "side" || name === "btw";
+  const submitsPrompt =
+    (side && (args || images.length)) ||
+    ((name === "plan" || name === "review") && Boolean(args));
+  sending.set(id, command && !submitsPrompt ? "command" : "delivery");
   try {
     if (!command) {
-      await deliverDraft(id, text, queue);
+      await deliverDraft(id, text, images, (parts, key) =>
+        queue ? client.queue(text, parts, key) : client.send(text, parts, key),
+      );
       return;
     }
-    composerState();
     dismissPicker();
-    await runCommand(command[1].toLowerCase(), (command[2] || "").trim());
-    clearSubmittedText(id, text);
+    if (submitsPrompt) {
+      await deliverDraft(id, text, side ? images : [], (parts, key) =>
+        runCommand(name, args, false, parts, key),
+      );
+    } else {
+      composerState();
+      await runCommand(name, args);
+      clearSubmittedText(id, text);
+    }
   } catch (error) {
     showError(error);
   } finally {
