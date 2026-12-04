@@ -261,6 +261,7 @@ async function verify(browser, mobile) {
     assert.deepEqual(await panel.getByRole("menuitem").allInnerTexts(), [
       "Pin",
       "Rename",
+      "Copy session link",
       "Fork",
       "Archive",
     ]);
@@ -295,6 +296,8 @@ async function verify(browser, mobile) {
     await button.press("ArrowDown");
     await p.keyboard.press("r");
     await focus(p, "Rename");
+    await p.keyboard.press("c");
+    await focus(p, "Copy session link");
     await p.keyboard.press("f");
     await focus(p, "Fork");
     await p.keyboard.press("Escape");
