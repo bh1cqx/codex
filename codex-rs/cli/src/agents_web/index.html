@@ -729,6 +729,17 @@
           </button>
           <ul id="side-chat-list" aria-label="Side conversations"></ul>
         </section>
+        <details id="session-goal" hidden>
+          <summary>
+            <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+            <strong>Goal</strong><span id="goal-status"></span
+            ><span id="goal-preview" dir="auto"></span>
+          </summary>
+          <div id="goal-body">
+            <p id="goal-objective" dir="auto"></p>
+            <p id="goal-usage" hidden></p>
+          </div>
+        </details>
         <details id="child-agents" hidden>
           <summary id="child-agents-summary" aria-controls="child-agent-list">
             <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>

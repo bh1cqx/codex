@@ -5619,3 +5619,141 @@ test("provider errors and cycles discard partial model pages and permit a scoped
   assert.deepEqual(await client.listModels(), [{ model: "usable" }]);
   assert.deepEqual(ids, Array(5).fill("nested"));
 });
+
+test("session goal hydration is scoped to the selected attachment and cannot overwrite a newer event", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const reads = [];
+  const { client, peer, peers } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "thread/goal/get") reads.push(q);
+    else return;
+    return true;
+  });
+  const goal = (threadId, objective) => ({
+    threadId,
+    objective,
+    status: "active",
+    tokenBudget: null,
+    tokensUsed: 0,
+    timeUsedSeconds: 0,
+    createdAt: 1,
+    updatedAt: 2,
+  });
+  await client.refresh();
+  assert.equal(reads.length, 0);
+  await client.openThread("one");
+  assert.deepEqual(
+    reads.map((q) => q.params),
+    [{ threadId: "one" }],
+  );
+  await client.refresh(true);
+  assert.equal(reads.length, 1);
+  peer.notify("thread/goal/updated", {
+    threadId: "one",
+    goal: goal("two", "wrong owner"),
+  });
+  assert.equal(client.state.goal, null);
+  peer.notify("thread/goal/updated", {
+    threadId: "one",
+    goal: goal("one", "new activity"),
+  });
+  peer.respond(reads[0], { goal: goal("one", "old snapshot") });
+  await setImmediate();
+  assert.equal(client.state.goal.objective, "new activity");
+  await client.openThread("two");
+  assert.equal(client.state.goal, null);
+  peer.notify("thread/goal/updated", {
+    threadId: "one",
+    goal: goal("one", "foreign"),
+  });
+  peer.notify("thread/goal/cleared", { threadId: "two" });
+  peer.respond(reads[1], { goal: goal("two", "stale") });
+  await setImmediate();
+  assert.equal(client.state.goal, null);
+  peer.notify("thread/goal/updated", {
+    threadId: "two",
+    goal: goal("two", "selected"),
+  });
+  assert.equal(client.state.goal.objective, "selected");
+  peer.notify("account/updated", {});
+  assert.equal(client.state.goal, null);
+  peer.notify("thread/goal/updated", {
+    threadId: "two",
+    goal: goal("two", "old account"),
+  });
+  assert.equal(client.state.goal, null);
+  await client.openThread("one");
+  await client.openThread("two");
+  peer.respond(reads[2], { goal: goal("one", "late") });
+  peer.respond(reads[3], { goal: goal("two", "current") });
+  await setImmediate();
+  assert.equal(client.state.goal.objective, "current");
+  peer.close();
+  assert.equal(client.state.goal, null);
+  t.mock.timers.tick(2000);
+  await until(() => peers.length === 2 && reads.length === 5);
+  peers[1].respond(reads[4], { goal: goal("two", "reconnected") });
+  await until(() => client.state.goal?.objective === "reconnected");
+});
+
+test("daemons without thread goals leave ordinary attachments available without repeated probes", async (t) => {
+  const reads = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "thread/goal/get") {
+      reads.push(q);
+      p.receive({ id: q.id, error: { code: -32601, message: "unknown" } });
+    } else return;
+    return true;
+  });
+  await client.openThread("one");
+  await setImmediate();
+  await client.openThread("two");
+  assert.equal(client.state.thread.id, "two");
+  assert.equal(client.state.goal, null);
+  assert.equal(reads.length, 1);
+});
+
+test("a side conversation uses only its own materialized goal", async (t) => {
+  for (const storage of ["attached", "temporary"]) {
+    const reads = [];
+    const fallback = sideResponses({ storage });
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method !== "thread/goal/get") return fallback(p, q);
+      const owner = q.params.threadId;
+      reads.push(owner);
+      p.respond(q, {
+        goal: { threadId: owner, status: "active", objective: owner },
+      });
+      return true;
+    });
+    await client.openThread(sideParent);
+    await until(() => client.state.goal?.threadId === sideParent);
+    await client.openThread(sideParent, sideChild);
+    await setImmediate();
+    assert.equal(
+      client.state.goal?.threadId,
+      storage === "attached" ? sideChild : undefined,
+    );
+    const expected =
+      storage === "attached" ? [sideParent, sideChild] : [sideParent];
+    assert.deepEqual(reads, expected);
+    peer.notify("thread/goal/updated", {
+      threadId: sideParent,
+      goal: {
+        threadId: sideParent,
+        status: "active",
+        objective: "Parent only",
+      },
+    });
+    assert.notEqual(client.state.goal?.objective, "Parent only");
+  }
+});
