@@ -187,6 +187,69 @@ function rasterUrl(data) {
     : null;
 }
 
+let activeInlineImage;
+
+// Only a reader's explicit toggle starts a local-file request.
+export function inlineImagePreview(link, alt, read) {
+  const ref = node("span", "markdown-image");
+  const toggle = node("button", "markdown-image-toggle");
+  toggle.type = "button";
+  const label = (open) => {
+    const action = open ? "Hide" : "Show";
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-label", `${action} image: ${alt || link.title}`);
+    toggle.title = `${action} image`;
+    toggle.textContent = `${action} image`;
+  };
+  label(false);
+  ref.append(link, toggle);
+  toggle.onclick = async () => {
+    const current = activeInlineImage?.ref === ref;
+    activeInlineImage?.close();
+    if (current) return;
+    const job = new AbortController();
+    const display = node("span", "markdown-image-display", "Loading image…");
+    display.setAttribute("role", "status");
+    const owner =
+      ref.closest("#messages, #file-preview-content") ?? document.body;
+    const observer = new MutationObserver(() => {
+      if (!ref.isConnected) close();
+    });
+    function close() {
+      job.abort();
+      observer.disconnect();
+      display.remove();
+      label(false);
+      activeInlineImage = null;
+    }
+    activeInlineImage = { ref, close };
+    observer.observe(owner, { childList: true, subtree: true });
+    label(true);
+    ref.append(display);
+    try {
+      const data = await read(
+        { path: link.dataset.localPath },
+        { signal: job.signal },
+      );
+      if (job.signal.aborted || !ref.isConnected) return;
+      const url = data.kind === "image" && rasterUrl(data);
+      if (!url) throw new Error("Inline preview unavailable for this file.");
+      const image = node("img");
+      image.alt = alt;
+      image.decoding = "async";
+      image.onerror = () => {
+        display.textContent = "Could not display this image.";
+      };
+      display.replaceChildren(image);
+      image.src = url;
+    } catch (error) {
+      if (!job.signal.aborted && ref.isConnected)
+        display.textContent = error?.message || "Could not load this image.";
+    }
+  };
+  return ref;
+}
+
 export function installFilePreview({
   read,
   download,

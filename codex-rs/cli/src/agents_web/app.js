@@ -17,7 +17,7 @@ import {
 } from "./daemon.js";
 import { resolveLocalLink, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
-import { installFilePreview } from "./file-preview.js";
+import { inlineImagePreview, installFilePreview } from "./file-preview.js";
 import { inlineImage, TabAttachmentDrafts } from "./attachment-drafts.js";
 import { fencedMarkdown } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
@@ -1083,9 +1083,11 @@ async function downloadFile(target) {
   link.click();
   link.remove();
 }
+const readLocalPreview = (target, options) =>
+  fileRequest("preview", target, options);
 const filePreview = installFilePreview({
   getPreferences: () => state?.preferences,
-  read: (target, options) => fileRequest("preview", target, options),
+  read: readLocalPreview,
   download: downloadFile,
   navigate: openFile,
   hrefFor: fileHref,
@@ -2758,7 +2760,7 @@ function renderCatalog() {
 
 function inlineText(parent, text, documentPath, links = true) {
   const tokens =
-    /\\([\\`*_{}\[\]()#+.!|>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|\[([^\]\n]+)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
+    /\\([\\`*_{}\[\]()#+.!|>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|(!?)\[([^\]\n]*)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
   let offset = 0;
   for (const match of text.matchAll(tokens)) {
     parent.append(text.slice(offset, match.index));
@@ -2767,20 +2769,27 @@ function inlineText(parent, text, documentPath, links = true) {
       const code = el("code", "", match[3]);
       code.dir = "auto";
       parent.append(code);
-    }
-    else if (match[4] || match[6]) {
+    } else if (match[4] || match[6]) {
       const span = el(match[4] === "~~" ? "del" : match[4] ? "strong" : "em");
       inlineText(span, match[5] || match[7], documentPath, links);
       parent.append(span);
+    } else if (!match[8] && match[9] === "") {
+      parent.append(match[0]);
     } else {
-      const target = (match[9] || match[10]).replace(/^<|>$/g, "");
+      const image = match[8] === "!";
+      const label = match[9];
+      const target = (match[10] || match[11]).replace(/^<|>$/g, "");
       let url;
       try {
         url = new URL(target);
       } catch {
         /* Relative paths can refer to a file in this session. */
       }
-      const web = links && url && ["https:", "http:"].includes(url.protocol);
+      const web =
+        links &&
+        url &&
+        ["https:", "http:"].includes(url.protocol) &&
+        (!image || (!url.username && !url.password));
       const local =
         links && resolveLocalLink(target, state?.thread?.cwd, { documentPath });
       const link = local ? fileAnchor(local) : el(web ? "a" : "span");
@@ -2792,10 +2801,14 @@ function inlineText(parent, text, documentPath, links = true) {
         link.target = "_blank";
         link.rel = "noopener noreferrer";
       }
-      if (match[8]) inlineText(link, match[8], documentPath, false);
-      else link.textContent = target;
-      parent.append(link);
-      if (local && !local.line && !local.anchor) {
+      if (image) link.dataset.imageAlt = label;
+      if (label) inlineText(link, label, documentPath, false);
+      else
+        link.textContent = image ? target.split("/").at(-1) || "Image" : target;
+      if (image && local) {
+        parent.append(inlineImagePreview(link, label, readLocalPreview));
+      } else parent.append(link);
+      if (local && !image && !local.line && !local.anchor) {
         link.dataset.worktreeCandidate = "";
         if (discoverWorktree(local.path)) addWorktreeLink(link);
       }
@@ -3252,6 +3265,14 @@ function updateMarkdownChildren(parent, fresh) {
     const previous = current;
     current = current.nextSibling;
     if (previous.isEqualNode(next)) continue;
+    // Keep a reader's expanded image while the surrounding reply streams.
+    if (
+      previous.matches?.(".markdown-image") &&
+      next.matches?.(".markdown-image") &&
+      previous.firstChild.isEqualNode(next.firstChild)
+    )
+      continue;
+
     if (
       previous.nodeType === Node.TEXT_NODE &&
       next.nodeType === Node.TEXT_NODE &&
@@ -3259,8 +3280,9 @@ function updateMarkdownChildren(parent, fresh) {
     ) {
       previous.appendData(next.data.slice(previous.length));
     } else if (
-      ["P", "UL", "OL", "LI", "BLOCKQUOTE"].includes(previous.nodeName) &&
-      previous.cloneNode(false).isEqualNode(next.cloneNode(false))
+      previous.cloneNode(false).isEqualNode(next.cloneNode(false)) &&
+      (["P", "UL", "OL", "LI", "BLOCKQUOTE"].includes(previous.nodeName) ||
+        previous.querySelector?.('.markdown-image-toggle[aria-expanded="true"]'))
     ) {
       updateMarkdownChildren(previous, next);
     } else previous.replaceWith(next);
