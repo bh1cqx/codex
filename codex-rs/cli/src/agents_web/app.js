@@ -41,6 +41,8 @@ import {
   recordedQuestion,
 } from "./questions.js";
 import {
+  appendSearchMatch,
+  catalogMatchParts,
   installCatalogColorFilter,
   installDiffNavigation,
   installHeaderActions,
@@ -49,6 +51,7 @@ import {
   installRowMenu,
   installSelectionCopy,
   installSessionDivider,
+  sessionSearchPattern,
 } from "./navigation.js";
 import {
   installPinReorder,
@@ -2162,27 +2165,13 @@ function catalogOperation(thread, status, selectedTool) {
           : `${Math.floor(minutes / 1440)}d ago`;
   return `${text} · turn started ${age}`;
 }
-function catalogMatchParts(text, match, excerpt) {
-  const found = match?.exec(text);
-  if (!found) return null;
-  const { index } = found;
-  const start = excerpt ? Math.max(0, index - 6) : 0;
-  return [
-    (start ? "…" : "") + text.slice(start, index),
-    found[0],
-    text.slice(
-      index + found[0].length,
-      excerpt ? index + found[0].length + 120 : undefined,
-    ),
-  ];
-}
 function markCatalogMatch(parent, text, match, excerpt = false) {
   const parts = catalogMatchParts(text, match, excerpt);
   if (!parts) {
     parent.append(text);
     return false;
   }
-  parent.append(parts[0], el("mark", "", parts[1]), parts[2]);
+  appendSearchMatch(parent, parts);
   return true;
 }
 function draftExcerpt(text) {
@@ -2259,6 +2248,16 @@ function sessionRow(
   labels.append(title, project);
   identity.append(labels);
   const snippet = el("span", "snippet");
+  const branch = thread.gitInfo?.branch;
+  const branchMatch = catalogMatchParts(branch, match, true);
+  if (branchMatch) {
+    const line = el("span", "snippet-line");
+    const preview = el("bdi");
+    appendSearchMatch(preview, branchMatch);
+    line.append(el("b", "", "Branch"), preview);
+    line.title = branch;
+    snippet.append(line);
+  }
   if (draftMatch) {
     const line = el("span", "snippet-line user");
     const preview = el("bdi");
@@ -2276,7 +2275,7 @@ function sessionRow(
     ["You", thread.latestPrompt],
     ["Codex", thread.lastMessage],
   ]) {
-    if (!text || (operation && !match?.test(text))) continue;
+    if (!text || ((operation || branchMatch) && !match?.test(text))) continue;
     const line = el(
       "span",
       `snippet-line ${label === "You" ? "user" : "agent"}`,
@@ -2609,9 +2608,7 @@ function renderCatalog() {
   if (query !== previousCatalogQuery) {
     if (previousCatalogQuery !== null) collapsedSearchGroups.clear();
     previousCatalogQuery = query;
-    catalogMatch = query
-      ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")
-      : null;
+    catalogMatch = sessionSearchPattern(query);
   }
   const grouping = $("grouping").value;
   const colors = state.preferences?.sessionColors;
@@ -2707,6 +2704,7 @@ function renderCatalog() {
         threadTitle(thread),
         thread.id,
         thread.cwd,
+        thread.gitInfo?.branch,
         thread.latestPrompt,
         thread.lastMessage,
         operation,
@@ -2732,6 +2730,7 @@ function renderCatalog() {
           thread.preview,
           thread.agentNickname,
           thread.cwd,
+          match && thread.gitInfo?.branch,
           thread.latestPrompt,
           thread.lastMessage,
           thread.updatedAt,

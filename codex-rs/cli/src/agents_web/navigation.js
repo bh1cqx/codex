@@ -1054,6 +1054,32 @@ export function installRowMenu(
   };
 }
 
+export function sessionSearchPattern(query) {
+  return query
+    ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")
+    : null;
+}
+
+export function catalogMatchParts(text, match, excerpt) {
+  const found = text && match?.exec(text);
+  if (!found) return null;
+  const { index } = found;
+  const start = excerpt ? Math.max(0, index - 6) : 0;
+  return [
+    (start ? "…" : "") + text.slice(start, index),
+    found[0],
+    text.slice(
+      index + found[0].length,
+      excerpt ? index + found[0].length + 120 : undefined,
+    ),
+  ];
+}
+export function appendSearchMatch(node, [before, match, after]) {
+  const mark = document.createElement("mark");
+  mark.textContent = match;
+  node.append(before, mark, after);
+}
+
 export function installNavigator({
   openDecisionInbox,
   client,
@@ -1244,15 +1270,21 @@ export function installNavigator({
       title.dir = "auto";
       if (row.range) {
         const { start, end } = row.range;
-        const mark = document.createElement("mark");
-        mark.textContent = row.title.slice(start, end);
-        title.append(row.title.slice(0, start), mark, row.title.slice(end));
+        appendSearchMatch(title, [
+          row.title.slice(0, start),
+          row.title.slice(start, end),
+          row.title.slice(end),
+        ]);
       } else title.textContent = row.title;
       name.append(title);
-      if (row.detail) {
+      if (row.branchMatch || row.detail) {
         const detail = document.createElement("small");
         detail.dir = "auto";
-        detail.textContent = row.detail;
+        if (row.branchMatch) {
+          detail.title = row.thread.gitInfo.branch;
+          detail.append("Branch · ");
+          appendSearchMatch(detail, row.branchMatch);
+        } else detail.textContent = row.detail;
         name.append(detail);
       }
       option.append(name);
@@ -1451,11 +1483,12 @@ export function installNavigator({
     }
   }
 
-  function sessionEntry(thread) {
+  function sessionEntry(thread, match) {
     return {
       id: thread.id,
       title: threadTitle(thread),
       detail: thread.searchSnippet || thread.cwd,
+      branchMatch: catalogMatchParts(thread.gitInfo?.branch, match, true),
       thread,
     };
   }
@@ -1503,8 +1536,15 @@ export function installNavigator({
       if (!activeSessionSearch(search)) return;
       const rows = new Map(matches.map((row) => [row.id, row]));
       for (const thread of page.data) {
-        const known = rows.get(thread.id)?.thread;
-        rows.set(thread.id, sessionEntry({ ...known, ...thread }));
+        const known = rows.get(thread.id);
+        const merged = { ...known?.thread, ...thread };
+        // A saved result can omit branch metadata that already matched.
+        if (known?.branchMatch && !thread.gitInfo?.branch)
+          merged.gitInfo = {
+            ...merged.gitInfo,
+            branch: known.thread.gitInfo.branch,
+          };
+        rows.set(thread.id, sessionEntry(merged, search.match));
       }
       const repeated = page.nextCursor && search.seen.has(page.nextCursor);
       search.cursor = repeated ? null : page.nextCursor;
@@ -1640,11 +1680,13 @@ export function installNavigator({
       );
       return;
     }
+    const match = sessionSearchPattern(input.value.trim());
     const local = client.state.threads
       .filter((thread) => !scope || sessionGroup(thread) === scope)
       .filter(
         (thread) =>
           !query ||
+          (thread.gitInfo?.branch && match.test(thread.gitInfo.branch)) ||
           [
             threadTitle(thread),
             thread.cwd,
@@ -1653,7 +1695,7 @@ export function installNavigator({
             thread.lastMessage,
           ].some((value) => value?.toLowerCase().includes(query)),
       )
-      .map(sessionEntry);
+      .map((thread) => sessionEntry(thread, match));
     if (scope) {
       draw(
         local,
@@ -1675,6 +1717,7 @@ export function installNavigator({
     const search = (sessionSearch = {
       generation: current,
       query,
+      match,
       byCreation,
       note,
       restoreId,

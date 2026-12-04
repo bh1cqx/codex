@@ -184,6 +184,18 @@
     justify-content: center;
   }
 }
+@media (max-width: 480px) {
+  #navigator-list:has(small mark) .navigator-option {
+    flex-wrap: wrap;
+    gap: 2px 6px;
+  }
+  #navigator-list:has(small mark) .option-name {
+    flex-basis: 100%;
+  }
+  #navigator-list:has(small mark) .pill {
+    margin-inline-start: auto;
+  }
+}
 @media (pointer: coarse) {
   .navigator-option,
   #navigator .icon-button,
