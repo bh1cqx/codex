@@ -1332,3 +1332,109 @@ fn permission_catalog_preserves_managed_constraints_and_guardian_selection() -> 
     );
     Ok(())
 }
+
+#[test]
+fn url_elicitations_accept_only_the_owning_attachment_and_plain_actions() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let attach = |tab: &mut BrowserTab, thread: &str, writable: bool| -> anyhow::Result<()> {
+        client_message(
+            &json!({"id":1,"method":"thread/resume","params":{"threadId":thread}}).to_string(),
+            tab,
+            "/work",
+        )
+        .map_err(anyhow::Error::msg)?;
+        assert!(forward_daemon(&json!({"id":1,"result":{"thread":{"id":thread,"cwd":"/work","canAcceptDirectInput":writable}}}).to_string(),tab));
+        Ok(())
+    };
+    let mut params = json!({"threadId":"one","turnId":null,"serverName":"sample","environmentId":null,"mode":"url","message":"Finish the setup.","url":"https://example.org/join?code=sample","elicitationId":"setup"});
+    let offer = |tab: &mut BrowserTab, p: &Value| {
+        forward_daemon(
+            &json!({"id":82,"method":"mcpServer/elicitation/request","params":p}).to_string(),
+            tab,
+        )
+    };
+    let reply = |tab: &mut BrowserTab, r: Value| {
+        matches!(
+            client_message(&json!({"id":82,"result":r}).to_string(), tab, "/work"),
+            Ok(Some(_))
+        )
+    };
+    let answer = |action: &str| json!({"action":action,"content":null,"_meta":null});
+    assert!(!offer(&mut tab, &params));
+    attach(&mut tab, "other", true)?;
+    assert!(!offer(&mut tab, &params));
+    attach(&mut tab, "one", false)?;
+    assert!(!offer(&mut tab, &params));
+    attach(&mut tab, "one", true)?;
+    for mode in [
+        "form",
+        "openai/form",
+        "openaiForm",
+        "openai/userVerification",
+    ] {
+        let mut foreign = params.clone();
+        foreign["mode"] = json!(mode);
+        foreign["title"] = json!("Synthetic validation");
+        foreign["description"] = json!("Proof required");
+        foreign["challenge"] = json!("sample");
+        foreign["requestedSchema"] = json!({"type":"object","properties":{}});
+        assert!(!offer(&mut tab, &foreign));
+        assert!(!reply(&mut tab, answer("accept")));
+    }
+    for action in ["accept", "decline", "cancel"] {
+        assert!(offer(&mut tab, &params));
+        for invalid in [
+            json!({"action":"accept","content":{"code":"1234"}}),
+            json!({"action":"accept","_meta":{"proof":"x"}}),
+            json!({"action":"accept","extra":null}),
+            json!({"decision":"accept"}),
+            answer("approve"),
+        ] {
+            assert!(!reply(&mut tab, invalid));
+        }
+        assert!(reply(&mut tab, answer(action)));
+        assert!(!reply(&mut tab, answer(action)));
+    }
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
+        &json!({"method":"serverRequest/resolved","params":{"threadId":"other","requestId":82}})
+            .to_string(),
+        &mut tab
+    ));
+    assert!(reply(&mut tab, answer("decline")));
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
+        &json!({"method":"serverRequest/resolved","params":{"threadId":"one","requestId":82}})
+            .to_string(),
+        &mut tab
+    ));
+    assert!(!reply(&mut tab, answer("accept")));
+    assert!(offer(&mut tab, &params));
+    attach(&mut tab, "other", true)?;
+    assert!(!reply(&mut tab, answer("accept")));
+    attach(&mut tab, "one", true)?;
+    assert!(!reply(&mut tab, answer("accept")));
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
+        r#"{"method":"account/updated","params":{}}"#,
+        &mut tab
+    ));
+    assert!(!reply(&mut tab, answer("accept")));
+    params["serverName"] = json!("codex_apps");
+    assert!(!offer(&mut tab, &params));
+    params["serverName"] = json!("sample");
+    params["turnId"] = json!("correlated-turn");
+    for link in [
+        "http://example.org",
+        "javascript:alert(1)",
+        "https://name:pass@example.org",
+        "https://exam\nple.org",
+        "relative",
+    ] {
+        params["url"] = json!(link);
+        assert!(offer(&mut tab, &params));
+        assert!(!reply(&mut tab, answer("accept")));
+        assert!(reply(&mut tab, answer("cancel")));
+    }
+    Ok(())
+}
