@@ -152,6 +152,176 @@ async function verify(browser, mobile) {
     await field.fill("/skills");
     await field.press("Control+Enter");
     await expectText("$");
+    await page.waitForFunction(
+      () =>
+        JSON.stringify(
+          JSON.parse(sessionStorage.getItem("codex-web-command-usage")),
+        ) === JSON.stringify(["plan", "review", "side", "side", "skills"]),
+    );
+  } finally {
+    await page.close();
+  }
+}
+async function verifyRanking(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1280, height: 760 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  page.setDefaultTimeout(4000);
+  const key = "codex-web-command-usage";
+  const hit = (control) => (mobile ? control.tap() : control.click());
+  try {
+    let socket;
+    await fixture([parent], ({ peer, method, params, id }) => {
+      socket = peer;
+      if (method !== "thread/name/set") return false;
+      const response =
+        params.name === "reject this request"
+          ? { error: { code: -32000, message: "Request rejected" } }
+          : { result: {} };
+      peer.send(JSON.stringify({ id, ...response }));
+      return true;
+    })(page);
+    await page.goto(`${origin}/?thread=${parent}#token=test`);
+    const field = page.locator("#message"),
+      trigger = page.locator("#command-trigger"),
+      picker = page.locator("#composer-picker"),
+      labels = picker.locator('[role="option"] strong');
+    const snapshot = () =>
+      page.evaluate((k) => JSON.parse(sessionStorage.getItem(k)) ?? [], key);
+    const top = async (value, name) => {
+      await field.fill(value);
+      await page.waitForFunction(
+        (label) =>
+          document.querySelector(
+            '#composer-picker:not([hidden]) [role="option"] strong',
+          )?.textContent ===
+          "/" + label,
+        name,
+      );
+    };
+    const menu = async () => {
+      await hit(trigger);
+      await picker.waitFor();
+    };
+    const select = async (name) =>
+      hit(labels.getByText("/" + name, { exact: true }));
+    const close = () =>
+      hit(page.getByRole("button", { name: "Close", exact: true }).last());
+    await top("/", "side");
+    await field.press("Escape");
+    await field.fill("");
+    await field.fill("Report draft");
+    await menu();
+    await select("pwd");
+    await page.locator("#dialog[open]").waitFor();
+    await close();
+    assert.equal(await field.inputValue(), "Report draft");
+    assert.deepEqual(await snapshot(), ["pwd"]);
+    await field.fill("/rename private-proposal-name");
+    await field.press("Control+Enter");
+    await page.waitForFunction(
+      () => document.getElementById("message").value === "",
+    );
+    await top("/", "rename");
+    await top("/status", "status");
+    await field.press("Tab");
+    assert.equal(await field.inputValue(), "/status ");
+    assert.deepEqual(await snapshot(), ["pwd", "rename"]);
+    await field.press("Control+Enter");
+    await page.locator("#dialog[open]").waitFor();
+    await close();
+    await top("/stat", "status");
+    await field.press("Enter");
+    await page.locator("#dialog[open]").waitFor();
+    await close();
+    await field.fill("");
+    await page.reload();
+    await top("/", "status");
+    await top("/re", "rename");
+    await field.fill("/rename reject this request");
+    await field.press("Control+Enter");
+    await page.locator("#notice").getByText("Request rejected").waitFor();
+    assert.deepEqual(await snapshot(), ["pwd", "rename", "status", "status"]);
+    await field.fill("unrelated prompt");
+    await menu();
+    await select("pwd");
+    await close();
+    assert.deepEqual(await snapshot(), [
+      "pwd",
+      "rename",
+      "status",
+      "status",
+      "pwd",
+    ]);
+    await top("/", "status");
+    // Fill the most recent 50 entries, including an unavailable command and a corrupt entry.
+    await page.evaluate(
+      (k) =>
+        sessionStorage.setItem(
+          k,
+          JSON.stringify([
+            ...Array(50).fill("pwd"),
+            "unknown argument",
+            ...Array(49).fill("compact"),
+          ]),
+        ),
+      key,
+    );
+    await page.reload();
+    await top("/", "compact");
+    socket.send(
+      JSON.stringify({
+        method: "turn/started",
+        params: {
+          threadId: parent,
+          turn: { id: "busy", status: "inProgress", items: [] },
+        },
+      }),
+    );
+    await top("/", "side");
+    assert(!(await labels.allTextContents()).includes("/compact"));
+    await field.fill("/compact ");
+    await field.press("Control+Enter");
+    await page
+      .locator("#notice")
+      .getByText(/Wait for the current turn/)
+      .waitFor();
+    await field.fill("/pwd");
+    await field.press("Control+Enter");
+    await page.locator("#dialog[open]").waitFor();
+    await close();
+    const saved = await snapshot();
+    assert.equal(saved.length, 50);
+    assert(saved.every((n) => n === "compact" || n === "pwd"));
+    assert(!JSON.stringify(saved).includes("private-proposal-name"));
+    await field.fill("/status");
+    await hit(page.locator("#queue-message"));
+    await page.waitForFunction(
+      () => document.getElementById("message").value === "",
+    );
+    assert.deepEqual(await snapshot(), saved);
+    await field.fill("");
+    await page.addInitScript(() => {
+      const read = Storage.prototype.getItem,
+        write = Storage.prototype.setItem;
+      Storage.prototype.getItem = function (k) {
+        if (k === "codex-web-command-usage") throw Error("no command history");
+        return read.call(this, k);
+      };
+      Storage.prototype.setItem = function (k, v) {
+        if (k === "codex-web-command-usage") throw Error("no storage");
+        return write.call(this, k, v);
+      };
+    });
+    await page.reload();
+    await top("/", "side");
+    await top("/pwd", "pwd");
+    await field.press("Enter");
+    await page.locator("#dialog[open]").waitFor();
+    await close();
+    await top("/", "pwd");
   } finally {
     await page.close();
   }
@@ -163,7 +333,10 @@ async function verify(browser, mobile) {
         executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
       });
   try {
-    for (const mobile of [false, true]) await verify(browser, mobile);
+    for (const mobile of [false, true]) {
+      await verify(browser, mobile);
+      await verifyRanking(browser, mobile);
+    }
   } finally {
     await browser.close();
   }
