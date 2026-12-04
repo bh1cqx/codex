@@ -2519,8 +2519,9 @@ function renderCatalog() {
   }
   $("more-sessions").hidden = !state.hasMoreThreads;
   $("catalog-search-summary").hidden = !query;
-  $("search-all-sessions").hidden = filter === "drafts";
-  $("search-all-sessions").disabled = state.connection !== "connected";
+  const searchAll = $("search-all-sessions");
+  searchAll.hidden = filter === "drafts";
+  searchAll.disabled = searchAll.hidden || state.connection !== "connected";
   const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"} in this list`;
   if (query && $("catalog-match-count").textContent !== countText)
     $("catalog-match-count").textContent = countText;
