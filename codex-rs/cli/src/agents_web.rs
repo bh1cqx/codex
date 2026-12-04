@@ -17,7 +17,6 @@ use axum::routing::post;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
-use codex_app_server_protocol::McpServerElicitationRequest;
 use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
@@ -75,6 +74,9 @@ mod async_replies;
 
 #[path = "agents_web/context.rs"]
 mod context;
+
+#[path = "agents_web/elicitation.rs"]
+mod elicitation;
 
 #[path = "agents_web/local_files.rs"]
 mod local_files;
@@ -1503,7 +1505,7 @@ fn client_message(
             if !tab
                 .pending
                 .get(&res.id)
-                .is_some_and(|rule| rule.allows(&res.result, tab))
+                .is_some_and(|rule| rule.prepare_reply(&mut res.result, tab))
             {
                 return Ok(None);
             }
@@ -1809,7 +1811,7 @@ impl BrowserTab {
         self.selection_generation += 1;
         self.goal_owner = None;
         self.pending
-            .retain(|_, rule| !matches!(rule, ReplyRule::ElicitationUrl { .. }));
+            .retain(|_, rule| !matches!(rule, ReplyRule::Elicitation { .. }));
     }
 
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
@@ -2036,35 +2038,25 @@ impl BrowserTab {
 enum ReplyRule {
     Ordinary,
     HumanCommand(Vec<&'static str>),
-    ElicitationUrl {
+    Elicitation {
         owner: String,
         generation: u64,
-        can_complete: bool,
+        kind: elicitation::Kind,
     },
 }
 
 impl ReplyRule {
-    fn allows(&self, result: &serde_json::Value, tab: &BrowserTab) -> bool {
+    fn prepare_reply(&self, result: &mut serde_json::Value, tab: &BrowserTab) -> bool {
         match self {
             Self::Ordinary => true,
-            Self::ElicitationUrl {
+            Self::Elicitation {
                 owner,
                 generation,
-                can_complete,
+                kind,
             } => {
                 *generation == tab.selection_generation
                     && tab.permission_thread(owner).is_some()
-                    && result.as_object().is_some_and(|o| {
-                        o.keys()
-                            .all(|key| matches!(key.as_str(), "action" | "content" | "_meta"))
-                            && result["content"].is_null()
-                            && result["_meta"].is_null()
-                            && match result["action"].as_str() {
-                                Some("accept") => *can_complete,
-                                Some("decline" | "cancel") => true,
-                                _ => false,
-                            }
-                    })
+                    && kind.prepare_reply(result)
             }
             Self::HumanCommand(choices) => result.as_object().is_some_and(|object| {
                 object.len() == 1
@@ -2076,37 +2068,23 @@ impl ReplyRule {
         }
     }
 
-    fn for_url(text: &str, tab: &BrowserTab) -> Option<Self> {
-        let params = serde_json::from_str::<WithParams<McpServerElicitationRequestParams>>(text)
-            .ok()?
-            .params;
-        let McpServerElicitationRequest::Url {
-            url,
-            elicitation_id,
-            ..
-        } = params.request
-        else {
+    fn for_elicitation(text: &str, tab: &BrowserTab) -> Option<Self> {
+        // Decode decimal bounds as JSON numbers before the protocol's untagged schema variants.
+        let value: WithParams<serde_json::Value> = serde_json::from_str(text).ok()?;
+        let params: McpServerElicitationRequestParams =
+            serde_json::from_value(value.params).ok()?;
+        if params.server_name.trim().is_empty() {
             return None;
-        };
-        // The built-in connector's auth links have additional native checks.
-        if (params.server_name == "codex_apps" && params.environment_id.is_none())
-            || params.server_name.trim().is_empty()
-            || elicitation_id.trim().is_empty()
-        {
+        }
+        // The built-in connector uses native verification and approval flows.
+        if params.server_name == "codex_apps" && params.environment_id.is_none() {
             return None;
         }
         tab.permission_thread(&params.thread_id)?;
-        let can_complete = !url.chars().any(char::is_control)
-            && url::Url::parse(&url).is_ok_and(|u| {
-                u.scheme() == "https"
-                    && u.host().is_some()
-                    && u.username().is_empty()
-                    && u.password().is_none()
-            });
-        Some(Self::ElicitationUrl {
+        Some(Self::Elicitation {
             owner: params.thread_id,
             generation: tab.selection_generation,
-            can_complete,
+            kind: elicitation::Kind::from_request(params.request)?,
         })
     }
 
@@ -2169,7 +2147,7 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
                 });
         }
         (Some("mcpServer/elicitation/request"), Some(id)) => {
-            let Some(rule) = ReplyRule::for_url(text, tab) else {
+            let Some(rule) = ReplyRule::for_elicitation(text, tab) else {
                 return false;
             };
             tab.pending.insert(id, rule);
@@ -2202,7 +2180,7 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
             if let Ok(resolved) =
                 serde_json::from_str::<WithParams<ServerRequestResolvedNotification>>(text)
             {
-                if !matches!(tab.pending.get(&resolved.params.request_id), Some(ReplyRule::ElicitationUrl { owner, .. }) if owner != &resolved.params.thread_id)
+                if !matches!(tab.pending.get(&resolved.params.request_id), Some(ReplyRule::Elicitation { owner, .. }) if owner != &resolved.params.thread_id)
                 {
                     tab.pending.remove(&resolved.params.request_id);
                 }
