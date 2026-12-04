@@ -151,6 +151,8 @@ async function inspect(browser, width) {
     await page.locator("#opener").click();
     const md = view.getByRole("link", { name: /notes\.md/ });
     await md.waitFor();
+    const goTo = view.getByRole("button", { name: "Go to line", exact: true });
+    assert(!(await goTo.isVisible()));
     await view.getByRole("button", { name: "Download folder" }).click();
     assert.deepEqual(await page.evaluate(() => window.downloads), ["/sample"]);
     const modalBox = await view.boundingBox();
@@ -190,6 +192,30 @@ async function inspect(browser, width) {
       "true",
     );
     assert(!(await page.locator("#file-preview-notice").isVisible()));
+    const reads = await page.evaluate(() => window.reads.length);
+    await goTo.click();
+    const lineInput = view.getByLabel("Line or range", { exact: true });
+    for (const invalid of ["2-1", "0", "1-999"]) {
+      await lineInput.fill(invalid);
+      await lineInput.press("Enter");
+      assert.equal(await lineInput.getAttribute("aria-invalid"), "true");
+    }
+    await lineInput.fill("2–3");
+    await lineInput.press("Enter");
+    const sourceLine = content.locator("[data-line-target]");
+    assert.match(await sourceLine.textContent(), /<script>literal<\/script>/);
+    assert.equal(await page.evaluate(() => window.reads.length), reads);
+    assert.equal(
+      await view
+        .getByRole("button", { name: "Source", exact: true })
+        .getAttribute("aria-pressed"),
+      "true",
+    );
+    await page.keyboard.press("Control+g");
+    assert.equal(await lineInput.inputValue(), "2–3");
+    await lineInput.press("Escape");
+    assert(await goTo.evaluate((el) => el === document.activeElement));
+    assert(await view.isVisible());
     await view.getByRole("button", { name: "Pop out", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.pops), [
       "/sample/notes.md",

@@ -272,6 +272,66 @@ export function installFilePreview({
   const display = installViewerDisplay(panel, $("wrap"), getPreferences);
   let current, controller, source, opener, menuTarget, menuAnchor;
 
+  const goTo = $("goto"),
+    lineForm = $("line-form"),
+    lineInput = $("line-input");
+  function setLineForm(open, restoreFocus = false) {
+    lineForm.hidden = !open;
+    goTo.setAttribute("aria-expanded", String(open));
+    $("line-error").textContent = "";
+    lineInput.removeAttribute("aria-invalid");
+    if (open) {
+      lineInput.value = current?.line
+        ? [current.line, current.endLine].filter(Boolean).join("–")
+        : "";
+      lineInput.focus();
+      lineInput.select();
+    } else if (restoreFocus) goTo.focus({ preventScroll: true });
+  }
+  goTo.onclick = () => setLineForm(lineForm.hidden);
+  $("line-cancel").onclick = () => setLineForm(false, true);
+  lineForm.onsubmit = (event) => {
+    event.preventDefault();
+    if (source?.data.kind !== "text") return;
+    const match = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(lineInput.value.trim());
+    const line = Number(match?.[1]),
+      end = Number(match?.[2] ?? line);
+    let error = "";
+    if (
+      !Number.isSafeInteger(line) ||
+      !Number.isSafeInteger(end) ||
+      line < 1 ||
+      end < line
+    )
+      error = "Enter a line or an ascending range.";
+    else if (!previewLineSpan(source.data.text, end))
+      error = `Line ${end} is outside this preview.`;
+    if (error) {
+      $("line-error").textContent = error;
+      lineInput.setAttribute("aria-invalid", "true");
+      lineInput.focus();
+      return;
+    }
+    const target = { ...childTarget(current, current.path), line };
+    if (end > line) target.endLine = end;
+    setLineForm(false, true);
+    source.mode = "source";
+    if (current.line === line && current.endLine === target.endLine) render();
+    else navigate(target);
+  };
+  panel.addEventListener("keydown", (event) => {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "g" &&
+      !goTo.hidden &&
+      !event.isComposing
+    ) {
+      event.preventDefault();
+      setLineForm(true);
+    }
+  });
   function notice(text = "") {
     $("notice").textContent = text;
     $("notice").hidden = !text;
@@ -387,6 +447,7 @@ export function installFilePreview({
     showLocation(target);
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && syntax === "markdown";
+    goTo.hidden = data.kind !== "text" || !data.text;
     const notes = [];
     if (data.truncated)
       notes.push(
@@ -477,6 +538,8 @@ export function installFilePreview({
     controller?.abort();
     const job = new AbortController();
     controller = job;
+    setLineForm(false);
+    goTo.hidden = true;
     closeMenu();
     current = { ...target };
     source = null;
@@ -514,7 +577,7 @@ export function installFilePreview({
       if (job.signal.aborted) return;
       source = null;
       notice();
-      $("modes").hidden = $("download").hidden = true;
+      $("modes").hidden = $("download").hidden = goTo.hidden = true;
       pane.replaceChildren();
       problem(error?.message || "Could not open this file.", true);
     } finally {
@@ -523,6 +586,7 @@ export function installFilePreview({
   }
   function close() {
     controller?.abort();
+    setLineForm(false);
     closeMenu();
     display.reset();
     current = source = controller = null;
@@ -594,6 +658,7 @@ export function installFilePreview({
   panel.oncancel = (e) => {
     e.preventDefault();
     if (!menu.hidden) closeMenu(true);
+    else if (!lineForm.hidden) setLineForm(false, true);
     else onClose();
   };
   $("retry").onclick = () => {
