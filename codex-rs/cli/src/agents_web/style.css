@@ -4914,6 +4914,12 @@ dialog h2 {
   display: grid;
   gap: 5px;
 }
+.new-session-options {
+  margin-block-start: 12px;
+}
+.new-session-options summary {
+  cursor: pointer;
+}
 .recent-directories h3 {
   margin: 14px 0 4px;
   font: inherit;

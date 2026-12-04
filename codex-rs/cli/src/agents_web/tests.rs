@@ -553,6 +553,40 @@ fn new_threads_start_in_the_cli_working_directory() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn new_session_reasoning_summary_is_the_only_permitted_config_override() -> anyhow::Result<()> {
+    for value in ["auto", "concise", "detailed", "none"] {
+        let config = json!({"model_reasoning_summary": value});
+        let payload = json!({"id": 3, "method": "thread/start", "params": {"config": config}});
+        let mut tab = BrowserTab::default();
+        let Some(BrowserRequest::Forward(text)) =
+            client_message(&payload.to_string(), &mut tab, "/sample")
+                .map_err(anyhow::Error::msg)?
+        else {
+            bail!("expected session creation to reach the daemon");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text)?["params"],
+            json!({"cwd": "/sample", "config": config})
+        );
+    }
+    for config in [
+        json!(null),
+        json!([]),
+        json!({}),
+        json!({"model_reasoning_summary": null}),
+        json!({"model_reasoning_summary": "unknown"}),
+        json!({"model_reasoning_summary": ["auto"]}),
+        json!({"model_reasoning_summary": "auto", "model": "other"}),
+        json!({"model": "other"}),
+    ] {
+        let payload = json!({"id": 3, "method": "thread/start", "params": {"config": config}});
+        let mut tab = BrowserTab::default();
+        assert!(client_message(&payload.to_string(), &mut tab, "/sample").is_err());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn serves_the_same_pinned_section_as_the_tui_and_limits_section_edits() -> anyhow::Result<()>
 {
