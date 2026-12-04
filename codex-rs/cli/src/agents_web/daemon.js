@@ -925,6 +925,7 @@ export function createAgentClient({
   };
   const skillCatalogs = new Map();
   let socket, poll, retry;
+  let previewWatch;
   let resourceTimer,
     resourceJob,
     resourcesUnsupported = false;
@@ -3697,7 +3698,69 @@ export function createAgentClient({
     };
   }
 
+  function watchFilePreview({ path }, onChange) {
+    previewWatch?.stop();
+    const watch = { path, onChange, stop, watchId: null, registered: false };
+    previewWatch = watch;
+    subscribeFilePreview();
+    return stop;
+
+    function stop() {
+      if (previewWatch !== watch) return;
+      previewWatch = null;
+      clearTimeout(watch.retry);
+      if (watch.watchId && state.connection === "connected")
+        request("web/filePreview/unwatch", { watchId: watch.watchId }).catch(
+          () => {},
+        );
+    }
+  }
+
+  function subscribeFilePreview() {
+    const watch = previewWatch;
+    if (!watch || state.connection !== "connected") return;
+    clearTimeout(watch.retry);
+    const wasOpen = Boolean(watch.watchId);
+    const watchId = crypto.randomUUID();
+    watch.watchId = watchId;
+    watch.registered = false;
+    const current = () =>
+      previewWatch === watch &&
+      watch.watchId === watchId &&
+      state.connection === "connected";
+    request("web/filePreview/watch", { path: watch.path, watchId }).then(
+      (result) => {
+        if (
+          current() &&
+          result &&
+          typeof result === "object" &&
+          !Array.isArray(result) &&
+          Object.keys(result).length === 0
+        ) {
+          // Recheck edits made between the first preview read and watch registration.
+          watch.registered = true;
+          watch.onChange();
+        }
+      },
+      () => {
+        if (wasOpen && current()) watch.onChange();
+      },
+    );
+  }
+
   function notify(method, p, local = false) {
+    if (method === "web/filePreview/watchEnded") {
+      if (previewWatch?.registered && previewWatch.watchId === p.watchId) {
+        previewWatch.registered = false;
+        previewWatch.retry = setTimeout(subscribeFilePreview, 1000);
+      }
+      return;
+    }
+    if (method === "web/filePreview/changed") {
+      if (previewWatch?.registered && previewWatch.watchId === p.watchId)
+        previewWatch.onChange();
+      return;
+    }
     if (method === "account/rateLimits/updated") {
       quotas.update(p.rateLimits);
       return;
@@ -4238,6 +4301,7 @@ export function createAgentClient({
               : null;
         peer.send(JSON.stringify({ method: "initialized" }));
         state.connection = "connected";
+        subscribeFilePreview();
         loadPreferences().catch(() => {});
         changed();
         const reportIfConnected = (error) => {
@@ -4498,6 +4562,7 @@ export function createAgentClient({
   return {
     state,
     resolveThreadLink,
+    watchFilePreview,
     refresh,
     refreshQueue,
     acknowledgeRead,

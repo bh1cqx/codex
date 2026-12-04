@@ -37,6 +37,9 @@ use std::time::Instant;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 
+#[path = "local_file_watch.rs"]
+pub(super) mod watch;
+
 #[cfg(unix)]
 #[path = "local_files_unix.rs"]
 mod platform;
@@ -44,6 +47,7 @@ mod platform;
 #[path = "local_files_windows.rs"]
 mod platform;
 
+const MAX_PATH_BYTES: usize = 8192;
 const IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 const PREVIEW_BYTES: usize = 128 * 1024;
 const DIRECTORY_ENTRIES: usize = 200;
@@ -89,7 +93,7 @@ impl Target {
     fn open(path: PathBuf) -> Result<Self, Failure> {
         let path = expand_home(path, std::env::home_dir)?;
         if !path.is_absolute()
-            || path.as_os_str().len() > 8192
+            || path.as_os_str().len() > MAX_PATH_BYTES
             || path.to_string_lossy().contains('\0')
         {
             return Err(Failure(

@@ -1187,6 +1187,8 @@ const readLocalPreview = (target, options) =>
 const filePreview = installFilePreview({
   getPreferences: () => state?.preferences,
   read: readLocalPreview,
+  watch: client.watchFilePreview,
+  updateMarkdownChildren,
   download: downloadFile,
   navigate: openFile,
   hrefFor: fileHref,

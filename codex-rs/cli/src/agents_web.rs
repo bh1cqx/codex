@@ -431,6 +431,7 @@ async fn relay(
     state: Arc<WebState>,
 ) -> anyhow::Result<()> {
     let mut tab = BrowserTab::default();
+    let mut file_preview: Option<local_files::watch::Subscription> = None;
     let mut preferences = state.preferences.subscribe();
     let mut auto_answer_runs = state.auto_answers.subscribe();
     let mut auto_answer_view: Option<auto_answer_control::View> = None;
@@ -454,6 +455,22 @@ async fn relay(
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::FilePreview(id, request))) => {
+                        let (previous, stopped) = match request {
+                            local_files::watch::Request::Watch { watch_id, path } => {
+                                (file_preview.replace(local_files::watch::Subscription::new(id, watch_id, path, &state)), None)
+                            }
+                            local_files::watch::Request::Unwatch { watch_id } => {
+                                (file_preview.take_if(|active| active.watch_id == watch_id), Some(id))
+                            }
+                        };
+                        if let Some(message) = previous.and_then(local_files::watch::Subscription::cancel) {
+                            browser.send(BrowserMessage::text(message)).await?;
+                        }
+                        if let Some(id) = stopped {
+                            browser.send(BrowserMessage::text(json!({"id":id,"result":{}}).to_string())).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::AutoAnswer(id, op))) => {
                         let generation = (tab.selection_generation, account_generation);
                         match auto_answer_pending.take() {
@@ -606,6 +623,13 @@ async fn relay(
                 Some(BrowserMessage::Ping(_) | BrowserMessage::Pong(_)) => (),
                 _ => break,
             },
+            update = async { file_preview.as_mut().expect("active file preview").next().await }, if file_preview.is_some() => {
+                if let Some(message) = update {
+                    browser.send(BrowserMessage::text(message)).await?;
+                } else {
+                    file_preview = None;
+                }
+            }
             Some(done) = auto_answer_jobs.join_next(), if !auto_answer_jobs.is_empty() => {
                 let (id, generation, prepared) = match done {
                     Ok(value) => value,
@@ -831,6 +855,7 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 }
 
 enum BrowserRequest {
+    FilePreview(RequestId, local_files::watch::Request),
     AsyncAnswer(async_replies::Submission),
     AutoAnswer(RequestId, auto_answer_control::Operation),
     Side(RequestId, side::Request, PathBuf),
@@ -1326,6 +1351,21 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/filePreview/watch" | "web/filePreview/unwatch"
+            ) =>
+        {
+            let request = req
+                .params
+                .as_ref()
+                .and_then(|params| local_files::watch::Request::parse(&req.method, params))
+                .ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32602, "Invalid file preview watch request.")
+                })?;
+            return Ok(Some(BrowserRequest::FilePreview(req.id.clone(), request)));
+        }
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
@@ -2289,6 +2329,9 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
     tab.catalog_membership.observe(&envelope, text);
     tab.observe_directory(&envelope, text);
     match (envelope.method, envelope.id) {
+        (Some("fs/changed" | "web/filePreview/changed" | "web/filePreview/watchEnded"), _) => {
+            return false;
+        }
         (Some("thread/goal/updated"), None) => {
             return serde_json::from_str::<WithParams<ThreadGoalUpdatedNotification>>(text)
                 .is_ok_and(|n| {
