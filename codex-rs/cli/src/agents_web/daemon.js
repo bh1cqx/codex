@@ -119,6 +119,7 @@ export const SESSION_COLORS = Object.freeze([
   "rose",
   "violet",
 ]);
+const sessionColorStyles = new Set(["marker", "background"]);
 function validSessionColors(colors, allowClear = false) {
   return (
     colors !== null &&
@@ -1220,6 +1221,8 @@ export function createAgentClient({
       !viewerFontSize(desktopViewerFontSize) ||
       !viewerFontSize(mobileViewerFontSize) ||
       !mountList(resourceMounts) ||
+      (Object.hasOwn(preferences, "sessionColorStyle") &&
+        !sessionColorStyles.has(preferences.sessionColorStyle)) ||
       (Object.hasOwn(preferences, "sessionColors") &&
         !validSessionColors(preferences.sessionColors))
     )
@@ -3852,6 +3855,8 @@ export function createAgentClient({
     loadPreferences,
     async updatePreferences(patch) {
       for (const [key, value] of Object.entries(patch)) {
+        if (key === "sessionColorStyle" && !sessionColorStyles.has(value))
+          throw new Error("Choose a marker or background for session colors.");
         if (key === "sessionColors" && !validSessionColors(value, true))
           throw new Error("Choose a valid session and color.");
         if (

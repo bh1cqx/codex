@@ -995,6 +995,57 @@ test("session colors accept sparse updates and keep the previous map on invalid 
   );
 });
 
+test("session color display validates updates and defaults to a marker on legacy bridges", async (t) => {
+  const id = "12345678-aaaa-4000-8000-000000000001";
+  const base = {
+    colorScheme: "dark",
+    palette: "github",
+    sessionColors: { [id]: "rose" },
+  };
+  const writes = [];
+  const { client, peer } = await fixture(t, (p, req) => {
+    if (req.method === "web/preferences/get") p.respond(req, base);
+    else if (req.method === "web/preferences/update") {
+      writes.push(req.params);
+      p.respond(
+        req,
+        req.params.sessionColorStyle === "marker"
+          ? base
+          : { ...base, ...req.params },
+      );
+    } else return;
+    return true;
+  });
+  assert.equal(client.state.preferences.sessionColorStyle, undefined);
+  const tint = { sessionColorStyle: "background" };
+  await client.updatePreferences(tint);
+  assert.equal(client.state.preferences.sessionColorStyle, "background");
+  for (const invalid of [null, [], "Background", { marker: null }]) {
+    await assert.rejects(
+      client.updatePreferences({ sessionColorStyle: invalid }),
+      /marker or background/,
+    );
+    peer.notify("web/preferences/changed", {
+      ...base,
+      palette: "classic",
+      sessionColorStyle: invalid,
+    });
+    assert.match(client.state.preferencesError, /invalid appearance/);
+    assert.equal(client.state.preferences.sessionColorStyle, "background");
+    assert.equal(client.state.preferences.palette, base.palette);
+  }
+  peer.notify("web/preferences/changed", {
+    ...base,
+    sessionColorStyle: "marker",
+  });
+  assert.equal(client.state.preferences.sessionColorStyle, "marker");
+  const reset = { sessionColorStyle: "marker" };
+  await client.updatePreferences(reset);
+  assert.equal(client.state.preferences.sessionColorStyle, undefined);
+  assert.deepEqual(client.state.preferences.sessionColors, base.sessionColors);
+  assert.deepEqual(writes, [tint, reset]);
+});
+
 test("normalizes each device's sparse header settings and rejects invalid notifications atomically", async (t) => {
   const base = { colorScheme: "light", palette: "github" };
   const { client, peer } = await fixture(t, (p, q) => {

@@ -84,7 +84,7 @@ impl ActivityGroups {
 }
 
 // Decode the string first so Serde rejects object-encoded unit variants.
-fn grouping<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+fn string_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -96,7 +96,7 @@ where
 fn device_grouping<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<DeviceGroups>, D::Error> {
-    grouping(deserializer).map(Some)
+    string_enum(deserializer).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -301,6 +301,20 @@ impl TryFrom<Vec<String>> for ResourceMounts {
 #[serde(try_from = "String")]
 struct SessionColor(String);
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SessionColorStyle {
+    #[default]
+    Marker,
+    Background,
+}
+
+impl SessionColorStyle {
+    fn is_marker(&self) -> bool {
+        *self == Self::Marker
+    }
+}
+
 impl TryFrom<String> for SessionColor {
     type Error = &'static str;
 
@@ -338,11 +352,17 @@ pub(super) struct Preferences {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     session_colors: BTreeMap<String, SessionColor>,
+    #[serde(
+        default,
+        deserialize_with = "string_enum",
+        skip_serializing_if = "SessionColorStyle::is_marker"
+    )]
+    session_color_style: SessionColorStyle,
     #[serde(default, skip_serializing_if = "InstallationName::is_empty")]
     installation_name: InstallationName,
     #[serde(default, skip_serializing_if = "ResourceMounts::is_default")]
     resource_mounts: ResourceMounts,
-    #[serde(default, deserialize_with = "grouping")]
+    #[serde(default, deserialize_with = "string_enum")]
     activity_groups: ActivityGroups,
     #[serde(
         default,
@@ -405,6 +425,7 @@ pub(super) struct Patch {
     palette: Option<Palette>,
     #[serde(default, deserialize_with = "session_colors")]
     session_colors: BTreeMap<String, Option<SessionColor>>,
+    session_color_style: Option<SessionColorStyle>,
     installation_name: Option<InstallationName>,
     resource_mounts: Option<ResourceMounts>,
     activity_groups: Option<ActivityGroups>,
@@ -574,6 +595,9 @@ impl Store {
                 let mut updated = Preferences {
                     color_scheme: patch.color_scheme.unwrap_or(saved.color_scheme),
                     palette: patch.palette.unwrap_or(saved.palette),
+                    session_color_style: patch
+                        .session_color_style
+                        .unwrap_or(saved.session_color_style),
                     copy_format: patch.copy_format.unwrap_or(saved.copy_format),
                     diff_layout: patch.diff_layout.unwrap_or(saved.diff_layout),
                     desktop_viewer_wrap: patch.desktop_viewer_wrap.or(saved.desktop_viewer_wrap),
@@ -783,6 +807,44 @@ mod tests {
     }
 
     #[test]
+    fn toggling_session_color_style_preserves_colors_and_other_preferences() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let original = br#"{"colorScheme":"dark","palette":"nord","sessionColors":{"00000000-0000-4000-8000-000000000001":"rose"}}"#;
+        fs::write(&store.path, original)?;
+        let before = store.execute(Operation::Get)?;
+        assert_eq!(before.session_color_style, SessionColorStyle::Marker);
+        assert!(
+            serde_json::to_value(&before)?
+                .get("sessionColorStyle")
+                .is_none()
+        );
+        assert_eq!(fs::read(&store.path)?, original);
+        let mut subscriber = store.subscribe();
+        let tinted = store.execute(update(json!({"sessionColorStyle":"background"})))?;
+        assert!(subscriber.has_changed()?);
+        assert_eq!(subscriber.borrow_and_update().as_ref(), Some(&tinted));
+        let restarted = Store::new(home.path());
+        assert_eq!(restarted.execute(Operation::Get)?, tinted);
+        let mut expected = serde_json::to_value(&before)?;
+        expected["sessionColorStyle"] = json!("background");
+        assert_eq!(serde_json::to_value(&tinted)?, expected);
+        let recolored = restarted.execute(update(
+            json!({"sessionColors":{"00000000-0000-4000-8000-000000000001":"violet"}}),
+        ))?;
+        assert_eq!(recolored.session_color_style, SessionColorStyle::Background);
+        let reset = store.execute(update(json!({"sessionColorStyle":"marker"})))?;
+        let mut expected = serde_json::to_value(&before)?;
+        expected["sessionColors"]["00000000-0000-4000-8000-000000000001"] = json!("violet");
+        assert_eq!(serde_json::to_value(reset)?, expected);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&store.path)?)?,
+            expected
+        );
+        Ok(())
+    }
+
+    #[test]
     fn session_colors_have_a_separate_bounded_file_budget() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::new(dir.path());
@@ -941,6 +1003,10 @@ mod tests {
             json!([]),
             json!({}),
             json!({"colorScheme":null}),
+            json!({"palette":"aurora","sessionColorStyle":null}),
+            json!({"sessionColorStyle":"stripe"}),
+            json!({"sessionColorStyle":false}),
+            json!({"sessionColorStyle":{"marker":null}}),
             json!({"palette":"unknown"}),
             json!({"palette":"githubDimmed"}),
             json!({"palette":null}),
@@ -1005,6 +1071,9 @@ mod tests {
             b"bad json".as_slice(),
             br#"{"colorScheme":"dark"}"#,
             br#"{"colorScheme":"dark","palette":"bright","futureOption":true}"#,
+            br#"{"colorScheme":"dark","palette":"bright","sessionColorStyle":null}"#,
+            br#"{"colorScheme":"dark","palette":"bright","sessionColorStyle":"unknown"}"#,
+            br#"{"colorScheme":"dark","palette":"bright","sessionColorStyle":{"background":null}}"#,
             br#"{"colorScheme":"dark","palette":"bright","activityGroups":{"auto":null}}"#,
             br#"{"colorScheme":"dark","palette":"bright","desktopActivityGroups":null}"#,
             br#"{"colorScheme":"dark","palette":"bright","mobileActivityGroups":{"collapsed":null}}"#,
@@ -1483,6 +1552,7 @@ mod tests {
                     (second_id, SessionColor("green".into()))
                 ]
                 .into(),
+                session_color_style: SessionColorStyle::Marker,
                 palette: Palette::Classic,
                 activity_groups: ActivityGroups::Collapsed,
                 resource_mounts: ResourceMounts::default(),
