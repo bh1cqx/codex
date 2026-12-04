@@ -302,6 +302,14 @@ function timeElement(seconds, cls, text) {
   return time;
 }
 const drafts = new Map();
+const draftPrefix = "codex-draft:";
+try {
+  for (const key of Object.keys(sessionStorage))
+    if (key.startsWith(draftPrefix))
+      drafts.set(key.slice(draftPrefix.length), null);
+} catch {
+  // Drafts still work in memory when tab storage is unavailable.
+}
 const sideDraftKey = "codex-pending-side-drafts";
 const sideDrafts = new Map();
 try {
@@ -593,7 +601,7 @@ function renderSideNavigation() {
     $("side-chat-list"),
     chats.map((chat) => ({
       key: chat.id,
-      version: state.sideStorage,
+      version: [state.sideStorage, hasDraft(chat.id)],
       build() {
         const li = el("li");
         const pick = button("", "", () => {
@@ -602,6 +610,8 @@ function renderSideNavigation() {
         });
         pick.dataset.sideId = chat.id;
         pick.dir = "auto";
+        if (hasDraft(chat.id)) pick.append(draftMarker());
+        pick.append(el("span"));
         li.append(pick);
         if (state.sideStorage === "attached") {
           const more = el("button", "side-more");
@@ -619,7 +629,8 @@ function renderSideNavigation() {
       update(li) {
         const pick = li.firstElementChild,
           label = sideTitle(chat);
-        if (pick.textContent !== label) pick.textContent = label;
+        if (pick.lastElementChild.textContent !== label)
+          pick.lastElementChild.textContent = label;
         pick.title = label;
         pick.disabled = !online || state.creatingSide;
         const more = pick.nextElementSibling;
@@ -1879,7 +1890,20 @@ function showSessionColor(marker, color) {
     marker.removeAttribute("aria-label");
   }
 }
-function sessionRow(thread, elapsed, displayStatus, operation, match, color) {
+function draftMarker() {
+  const marker = el("span", "draft-marker", "Draft");
+  marker.title = "Unsent reply in this tab";
+  return marker;
+}
+function sessionRow(
+  thread,
+  elapsed,
+  displayStatus,
+  operation,
+  match,
+  color,
+  draftMatch,
+) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
@@ -1900,6 +1924,7 @@ function sessionRow(thread, elapsed, displayStatus, operation, match, color) {
   const title = el("span", "row-title");
   title.title = threadTitle(thread);
   const titleMatches = markCatalogMatch(title, title.title, match, true);
+  if (hasDraft(thread.id)) title.prepend(draftMarker());
   if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
   if (thread.readState?.firstUnread) {
     const dot = el("span", "unread-dot");
@@ -1921,6 +1946,12 @@ function sessionRow(thread, elapsed, displayStatus, operation, match, color) {
   labels.append(title, project);
   identity.append(labels);
   const snippet = el("span", "snippet");
+  if (draftMatch) {
+    const line = el("span", "snippet-line user");
+    line.append(el("b", "", "Draft"));
+    markCatalogMatch(line, draftMatch, match, true);
+    snippet.append(line);
+  }
   if (operation) {
     const progress = el("span", "snippet-line row-operation");
     markCatalogMatch(progress, operation, match, true);
@@ -1999,6 +2030,7 @@ const groupNames = {
   saved: "Inactive",
   unknown: "Unknown",
   unread: "Unread",
+  drafts: "Drafts",
 };
 const collapsedCatalogGroups = new Set();
 const collapsedSearchGroups = new Set();
@@ -2194,6 +2226,7 @@ function renderCatalog() {
     unread: 0,
     idle: 0,
     saved: 0,
+    drafts: 0,
   };
   const visible = [];
   const shortTime = catalogTimeFormatter();
@@ -2202,16 +2235,26 @@ function renderCatalog() {
     const [key, label] = displayStatus;
     const group = statusGroup(key);
     const unread = Boolean(thread.readState?.firstUnread);
+    const draft = hasDraft(thread.id);
     if (group in counts) counts[group]++;
     if (unread) counts.unread++;
-    if (filter !== "all" && (filter === "unread" ? !unread : group !== filter))
+    if (draft) counts.drafts++;
+    if (
+      filter !== "all" &&
+      group !== filter &&
+      !(filter === "unread" && unread) &&
+      !(filter === "drafts" && draft)
+    )
       continue;
     const operation =
       key === "working" && state.thread?.id === thread.id
         ? selectedOperation
         : catalogOperation(thread, key);
+    const draftText = draft && match ? readDraft(thread.id) : "";
+    const draftMatch = draftText && match.test(draftText) ? draftText : "";
     if (
       match &&
+      !draftMatch &&
       ![
         threadTitle(thread),
         thread.id,
@@ -2230,11 +2273,13 @@ function renderCatalog() {
       color,
       row: {
         key: thread.id,
-        version: JSON.stringify([
+        version: [
           query,
           color,
           thread.isPinned,
           unread,
+          draft,
+          draftMatch,
           thread.name,
           thread.preview,
           thread.agentNickname,
@@ -2245,15 +2290,25 @@ function renderCatalog() {
           elapsed,
           operation,
           label,
-          upcomingWake(thread),
+          JSON.stringify(upcomingWake(thread)),
           thread.id === state.mainId,
-        ]),
+        ],
         build: () =>
-          sessionRow(thread, elapsed, displayStatus, operation, match, color),
+          sessionRow(
+            thread,
+            elapsed,
+            displayStatus,
+            operation,
+            match,
+            color,
+            draftMatch,
+          ),
       },
     });
   }
   for (const node of $("filters").querySelectorAll("button")) {
+    if (node.dataset.filter === "drafts")
+      node.hidden = !counts.drafts && filter !== "drafts";
     node.setAttribute("aria-pressed", String(node.dataset.filter === filter));
     node.querySelector(".count").textContent = counts[node.dataset.filter];
   }
@@ -2262,7 +2317,9 @@ function renderCatalog() {
     if (option.value)
       option.textContent = `${groupNames[option.value]} ${counts[option.value]}`;
   }
-  more.value = ["unread", "idle", "saved"].includes(filter) ? filter : "";
+  more.value = ["unread", "idle", "saved", "drafts"].includes(filter)
+    ? filter
+    : "";
   for (const node of $("session-activity").querySelectorAll("button"))
     node.querySelector(".count").textContent = counts[node.dataset.scope];
   const list = $("session-list");
@@ -2346,6 +2403,10 @@ function renderCatalog() {
       empty.textContent = state.hasMoreThreads
         ? "No unread results in the loaded sessions."
         : "No unread results.";
+    else if (!query && filter === "drafts")
+      empty.textContent = state.hasMoreThreads
+        ? "No drafts in the loaded sessions in this tab."
+        : "No drafts in this tab.";
     else if (query)
       empty.textContent =
         "Search all sessions to look through saved conversations.";
@@ -4685,8 +4746,20 @@ function renderHistory(changedThread) {
   else if (!restoreHistoryReadingAnchor(anchor) && prepended)
     scroller.scrollTop += scroller.scrollHeight - oldHeight;
 }
+function hasDraft(id) {
+  return (
+    attachmentDrafts.has(id) || (drafts.has(id) && /\S/.test(readDraft(id)))
+  );
+}
+function updateDraftCatalog(id, hadDraft, textChanged = false) {
+  if (hadDraft === hasDraft(id) && !(textChanged && $("query").value.trim()))
+    return;
+  catalogOptions = null;
+  schedule();
+}
 function writeDraft(id, text) {
   if (!id) return;
+  const hadDraft = hasDraft(id);
   if (text) drafts.set(id, text);
   else drafts.delete(id);
   try {
@@ -4695,12 +4768,16 @@ function writeDraft(id, text) {
   } catch {
     // The in-memory draft remains available when tab storage is full or disabled.
   }
+  updateDraftCatalog(id, hadDraft, true);
 }
 function readDraft(id) {
   if (!id) return "";
-  if (drafts.has(id)) return drafts.get(id);
+  const current = drafts.get(id);
+  if (current != null) return current;
   try {
-    return sessionStorage.getItem(`codex-draft:${id}`) ?? "";
+    const text = sessionStorage.getItem(`${draftPrefix}${id}`) ?? "";
+    if (text) drafts.set(id, text);
+    return text;
   } catch {
     return "";
   }
@@ -5877,8 +5954,10 @@ function attachmentsFor(id) {
   return attachmentDrafts.get(id) || noAttachments;
 }
 function setAttachments(id, attachments) {
+  const hadDraft = hasDraft(id);
   if (attachments.length) attachmentDrafts.set(id, attachments);
   else attachmentDrafts.delete(id);
+  updateDraftCatalog(id, hadDraft);
   if (state?.selectedId === id) composerState();
 }
 function attachmentInput(attachment) {
