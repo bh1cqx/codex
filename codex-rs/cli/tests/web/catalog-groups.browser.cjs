@@ -391,6 +391,15 @@ async function verifyFilters(browser, width, sidebar = 0) {
         search.height <= 35,
       `Catalog search and grouping should share a compact row: ${JSON.stringify({ grouping, search })}`,
     );
+    if (width === 320 || sidebar === 240) {
+      const query = p.getByRole("searchbox", {
+        name: "Search loaded sessions",
+      });
+      await query.fill("Search");
+      await query.press("End");
+      assert.equal(await query.evaluate((field) => field.scrollLeft), 0);
+      await query.fill("");
+    }
     const group = p.getByRole("group", {
         name: "Filter sessions",
         exact: true,

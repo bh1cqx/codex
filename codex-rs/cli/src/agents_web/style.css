@@ -3627,6 +3627,7 @@ pre {
   font-size: 13px;
 }
 .catalog-search {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 6px;
@@ -3636,7 +3637,55 @@ pre {
 .catalog-search .search {
   flex: 1;
 }
-#filter-directory {
+#grouping-label {
+  position: absolute;
+  pointer-events: none;
+}
+#grouping-label .icon {
+  display: none;
+}
+@container (max-width: 400px) {
+  .catalog-search .search {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .catalog-search .search .icon {
+    width: 14px;
+  }
+  .catalog-search kbd {
+    display: none;
+  }
+}
+@container (max-width: 340px) {
+  .catalog-search .search > .icon {
+    display: none;
+  }
+}
+@container (max-width: 280px) {
+  #grouping {
+    width: 34px;
+    padding: 0;
+    appearance: none;
+    color: transparent;
+  }
+  #grouping option {
+    color: var(--ink);
+  }
+  #grouping-label {
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: 34px;
+    display: grid;
+    place-items: center;
+    z-index: 1;
+    color: var(--muted);
+  }
+  #grouping-label .icon {
+    display: block;
+  }
+}
+#filter-directory,
+#filter-color {
   display: grid;
   place-items: center;
   width: 34px;
@@ -3647,9 +3696,31 @@ pre {
   color: var(--muted);
 }
 #filter-directory[aria-pressed="true"],
+#filter-color[data-active],
 #clear-directory {
   color: var(--accent);
   background: var(--selected);
+}
+#filter-color:has(.session-color-swatch:not([hidden])) .icon {
+  display: none;
+}
+#catalog-color-menu {
+  inset: auto;
+  margin: 0;
+}
+#catalog-color-menu button[aria-checked="true"] {
+  color: var(--accent);
+  background: var(--selected);
+  font-weight: 600;
+}
+#catalog-color-menu [aria-checked="true"]::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  margin-inline-start: auto;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: rotate(-45deg);
 }
 #clear-directory {
   display: flex;
@@ -3670,7 +3741,8 @@ pre {
   white-space: nowrap;
 }
 @media (pointer: coarse) {
-  #filter-directory {
+  #filter-directory,
+  #filter-color {
     width: 44px;
   }
   #clear-directory {

@@ -1,0 +1,213 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+async function verify(browser, touch) {
+  const ctx = await browser.newContext({
+    viewport: { width: touch ? 320 : 1360, height: 800 },
+    isMobile: touch,
+    hasTouch: touch,
+  });
+  try {
+    const rows = Array.from({ length: 26 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      name: `Review ${i}${i === 0 || i === 3 ? " tests" : ""}`,
+      cwd: i === 2 ? "/other" : "/project",
+      updatedAt: 100 - i,
+      status: [0, 2, 3, 4].includes(i)
+        ? { type: "active", activeFlags: ["waitingOnUserInput"] }
+        : { type: "idle" },
+      historyMode: "paginated",
+    }));
+    const ids = rows.map((row) => row.id);
+    const colors = {
+      [ids[0]]: "blue",
+      [ids[1]]: "blue",
+      [ids[2]]: "blue",
+      [ids[3]]: "rose",
+      [ids[25]]: "amber",
+    };
+    const preferences = () => ({
+      palette: "github",
+      colorScheme: "system",
+      sessionColors: colors,
+    });
+    const peers = new Set();
+    function assign(patch) {
+      Object.assign(colors, patch);
+      for (const [key, value] of Object.entries(colors))
+        if (value === null) delete colors[key];
+      for (const peer of peers)
+        peer.send(
+          JSON.stringify({
+            method: "web/preferences/changed",
+            params: preferences(),
+          }),
+        );
+    }
+    await fixture(ids, ({ method, params, peer, id }) => {
+      if (!peers.has(peer)) {
+        peers.add(peer);
+        peer.onClose(() => peers.delete(peer));
+      }
+      let result;
+      if (method === "web/preferences/get") result = preferences();
+      else if (method === "web/preferences/update") {
+        assign(params.sessionColors);
+        result = preferences();
+      } else if (method === "thread/list") {
+        const source = params.sourceKinds?.length
+          ? []
+          : params.sectionId
+            ? [rows[1], rows[3], rows[4]]
+            : rows;
+        const start = Number(params.cursor ?? 0);
+        const data = source.slice(start, start + params.limit);
+        result = {
+          data,
+          nextCursor:
+            start + data.length < source.length
+              ? String(start + data.length)
+              : null,
+        };
+      } else return false;
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(ctx);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(5000);
+    const trigger = page.getByRole("button", {
+      name: /^Filter by session color/i,
+    });
+    const pick = (name) =>
+      page.getByRole("menuitemradio", { name, exact: true });
+    const hit = (el) => (touch ? el.tap() : el.click());
+    const choose = async (name) => {
+      await hit(trigger);
+      await hit(pick(name));
+    };
+    const expectIds = (indices, inbox = false) =>
+      page.waitForFunction(
+        ({ expected, inbox }) => {
+          const selector = inbox
+            ? "#inbox-list [data-inbox-thread]"
+            : "#session-list .session-row";
+          const found = Array.from(
+            document.querySelectorAll(selector),
+            (row) => (inbox ? row.dataset.inboxThread : row.dataset.threadId),
+          ).sort();
+          return (
+            found.length === expected.length &&
+            found.every((id, i) => id === expected[i])
+          );
+        },
+        { expected: indices.map((i) => ids[i]).sort(), inbox },
+      );
+    const filter = (status) =>
+      page.locator(`#filters [data-filter="${status}"]`);
+    const count = (status) => filter(status).locator(".count").textContent();
+    const query = page.locator("#query");
+    await page.goto(origin + "/#token=test");
+    await page.locator(".session-entry[data-pinned]").first().waitFor();
+    assert.equal(await count("all"), "25");
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(
+      await pick("All sessions").getAttribute("aria-checked"),
+      "true",
+    );
+    await page.keyboard.press("Escape");
+    assert(await trigger.evaluate((el) => el === document.activeElement));
+    await choose("Any color");
+    await expectIds([0, 1, 2, 3]);
+    await choose("Blue");
+    await expectIds([0, 1, 2]);
+    assert.equal(await count("all"), "3");
+    assert.equal(await count("attention"), "2");
+    assert.equal(
+      await page
+        .locator(".session-entry[data-pinned] .session-row")
+        .getAttribute("data-thread-id"),
+      ids[1],
+    );
+    await page.locator("#grouping").selectOption("color");
+    await page
+      .locator("#session-list .group-label")
+      .filter({ hasText: /^Blue$/ })
+      .waitFor();
+    assert.deepEqual(
+      await page.locator("#session-list .group-label").allTextContents(),
+      ["Pinned", "Blue"],
+    );
+    await hit(page.locator("#filter-directory"));
+    await hit(page.getByRole("button", { name: "/project", exact: true }));
+    await expectIds([0, 1]);
+    await hit(filter("attention"));
+    await query.fill("tests");
+    await expectIds([0]);
+    assert.equal(await count("all"), "2");
+    assert.equal(await count("attention"), "1");
+    await page.reload();
+    await expectIds([0]);
+    assert.equal(await query.inputValue(), "tests");
+    await hit(trigger);
+    assert.equal(await pick("Blue").getAttribute("aria-checked"), "true");
+    await page.keyboard.press("Escape");
+    await hit(page.locator("#open-decision-inbox"));
+    await expectIds([0], true);
+    await hit(page.locator("#inbox-close"));
+    if (!touch) {
+      const global = page.locator('#session-activity [data-scope="attention"]');
+      assert.equal(await global.locator(".count").textContent(), "4");
+      await hit(global);
+      await hit(page.locator("#open-inbox-from-switcher"));
+      await expectIds([0, 2, 3, 4], true);
+      await hit(page.locator("#inbox-close"));
+    }
+    const fresh = await ctx.newPage();
+    await fresh.goto(origin + "/#token=test");
+    await fresh.locator(".session-entry[data-pinned]").first().waitFor();
+    assert.equal(await fresh.locator(".session-row").count(), 25);
+    await fresh.close();
+    await query.fill("");
+    await hit(filter("all"));
+    await hit(page.locator("#clear-directory"));
+    await expectIds([0, 1, 2]);
+    const entry = page.locator(`#session-entry-${ids[1]}`);
+    if (touch) await entry.locator(".row-more").tap();
+    else await entry.locator(".session-row").click({ button: "right" });
+    await hit(
+      page
+        .locator("#row-menu")
+        .getByRole("menuitemradio", { name: "Rose", exact: true }),
+    );
+    await expectIds([0, 2]);
+    assert.equal(colors[ids[1]], "rose");
+    assign({ [ids[4]]: "blue", [ids[2]]: null });
+    await expectIds([0, 4]);
+    await choose("Amber");
+    await expectIds([]);
+    await page
+      .getByText("No loaded sessions match this color filter.", { exact: true })
+      .waitFor();
+    await hit(page.getByRole("button", { name: "Load more sessions" }));
+    await expectIds([25]);
+    await choose("All sessions");
+    await expectIds(rows.map((_, i) => i));
+  } finally {
+    await ctx.close();
+  }
+}
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const touch of [false, true]) await verify(browser, touch);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
