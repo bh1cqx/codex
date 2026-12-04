@@ -2177,6 +2177,10 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
             let same_owner = serde_json::from_str::<WithParams<serde_json::Value>>(text)
                 .is_ok_and(|note| workspace_routing_ready(&note.params));
             if !same_owner {
+                // A start or fork still awaiting its thread ID belongs to the previous account.
+                if tab.resume_selection.is_none() {
+                    tab.opening = None;
+                }
                 tab.invalidate_selection();
             }
         }
