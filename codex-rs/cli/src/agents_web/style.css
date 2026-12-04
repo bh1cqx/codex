@@ -2528,7 +2528,7 @@ kbd {
 @media (pointer: coarse) {
   .byline .message-copy {
     width: 44px;
-    height: 28px;
+    height: 44px;
   }
 }
 .speaker {

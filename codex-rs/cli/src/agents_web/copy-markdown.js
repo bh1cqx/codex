@@ -123,8 +123,7 @@ function serialize(root, range, markdown) {
         if (block || previousBlock) {
           if (markdown || !result.endsWith("\n")) result += "\n\n";
           else if (!result.endsWith("\n\n")) result += "\n";
-        }
-        else if (spaced && !/\s$/.test(result) && !/^\s/.test(content))
+        } else if (spaced && !/\s$/.test(result) && !/^\s/.test(content))
           result += " ";
       }
       result += content;
@@ -169,6 +168,10 @@ function serialize(root, range, markdown) {
           if (visible(child)) (nested ??= []).push(child);
         } else text += render(child, rich, false);
       }
+      const status =
+        node.classList.contains("plan-steps") && li.querySelector(".sr-only");
+      if (text && status && range.intersectsNode(status))
+        text = `${status.textContent}${text}`;
       if (text) rows.push(`${indent}${marker} ${text}`);
       for (const child of nested ?? []) {
         const content = list(child, rich, text ? depth + 1 : depth);

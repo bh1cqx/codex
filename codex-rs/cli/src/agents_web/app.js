@@ -3593,20 +3593,7 @@ function renderItem(item, turn, questions, liveProse = false) {
       (!user || item.content.some((part) => part.type === "text" && part.text))
     ) {
       const name = user ? "prompt" : item.type === "plan" ? "plan" : "reply";
-      const action = button("", "message-copy", () => {
-        const format = state.preferences?.copyFormat ?? "raw";
-        const text = messageText(body, format);
-        if (text)
-          void copyText(
-            text,
-            format === "markdown" ? "Markdown copied" : "Raw text copied",
-            `Copy this ${name}`,
-            true,
-          );
-      });
-      action.title = `Copy ${name}`;
-      action.setAttribute("aria-label", action.title);
-      action.append(icon("copy-id"));
+      const action = messageCopyButton(article, name);
       if (user) byline.prepend(action);
       else byline.append(action);
     }
@@ -3646,12 +3633,32 @@ function renderItem(item, turn, questions, liveProse = false) {
   details.dataset.outcome = toolOutcome(item) || "";
   return details;
 }
+function messageCopyButton(article, name) {
+  const action = button("", "message-copy", () => {
+    const body = article.querySelector(":scope > .rich");
+    const format = state.preferences?.copyFormat ?? "raw";
+    const text = messageText(body, format);
+    if (text)
+      void copyText(
+        text,
+        format === "markdown" ? "Markdown copied" : "Raw text copied",
+        `Copy this ${name}`,
+        true,
+      );
+  });
+  action.title = `Copy ${name}`;
+  action.setAttribute("aria-label", action.title);
+  action.append(icon("copy-id"));
+  return action;
+}
 function renderPlan(plan) {
   const box = el("article", "message agent");
   box.dataset.itemType = "plan";
-  box.append(el("b", "speaker", "Plan"));
-  if (plan.explanation) box.append(assistantMarkdown(plan.explanation));
-  box.append(planSteps(plan.steps));
+  const byline = el("header", "byline");
+  byline.append(el("b", "speaker", "Plan"), messageCopyButton(box, "plan"));
+  const body = assistantMarkdown(plan.explanation);
+  body.append(planSteps(plan.steps));
+  box.append(byline, body);
   return box;
 }
 function planSteps(entries) {

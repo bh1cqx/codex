@@ -495,10 +495,16 @@ async function wholeMessage(browser, mobile) {
     await page.goto(`${origin}/?thread=${id}#token=test`);
     const article = page.locator('[data-item-id="sample"]');
     const copy = article.getByRole("button", { name: "Copy plan" });
-    if (!mobile) await article.hover();
+    if (mobile) {
+      const box = await copy.boundingBox();
+      assert(box.width >= 44 && box.height >= 44);
+    } else await article.hover();
     await copy.click();
     await page.waitForFunction(() => window.copied !== undefined);
-    assert.equal(await page.evaluate(() => window.copied), "Example\n\nconst value = 42;\n\nName\tCount\nTools\t2");
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      "Example\n\nconst value = 42;\n\nName\tCount\nTools\t2",
+    );
     await save(page, { copyFormat: "markdown" });
     if (!mobile) await article.hover();
     await copy.click();
@@ -515,6 +521,30 @@ async function wholeMessage(browser, mobile) {
       .getByRole("dialog", { name: "Clipboard unavailable" })
       .getByRole("textbox", { name: "Copy this plan" });
     assert.equal(await field.inputValue(), text);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async (s) => {
+        window.copied = s;
+      };
+    });
+    host.notify("turn/plan/updated", {
+      turnId: turn.id,
+      explanation: "Check **outputs**.",
+      plan: [
+        { step: "Read the file", status: "completed" },
+        { step: "Run the check", status: "inProgress" },
+        { step: "Report results", status: "pending" },
+      ],
+    });
+    const updated = page
+      .locator('#history article[data-item-type="plan"]')
+      .filter({ hasText: "Run the check" });
+    await updated.getByRole("button", { name: "Copy plan" }).click();
+    await page.waitForFunction(() => window.copied.includes("Report results"));
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      "Check **outputs**.\n\n1. Completed. Read the file\n2. In progress. Run the check\n3. Pending. Report results",
+    );
     console.log(`${mobile ? "Touch" : "Desktop"} whole-message copy passed`);
   } finally {
     await ctx.close();
