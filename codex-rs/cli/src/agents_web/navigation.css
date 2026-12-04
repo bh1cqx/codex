@@ -721,12 +721,11 @@
   height: 17px;
 }
 .resource-compact-reading {
+  inline-size: 4ch;
+  min-block-size: 1em;
   font: 600 10px/1 var(--mono);
   color: var(--on-bar);
   font-variant-numeric: tabular-nums;
-}
-.resource-compact-reading:empty {
-  display: none;
 }
 @media (max-width: 1199px) {
   #host-resources {
@@ -797,7 +796,7 @@
     flex: none;
     width: max-content;
     min-width: 108px;
-    max-width: 36vw;
+    max-width: 40vw;
     overflow: hidden;
     justify-content: start;
   }
@@ -834,6 +833,10 @@
   .resource-mini .resource-value {
     text-align: end;
   }
+  .resource-mini [data-reading] {
+    display: inline-block;
+    inline-size: 4ch;
+  }
   .resource-mini .resource-readings {
     justify-content: end;
     font-weight: 600;
@@ -848,6 +851,9 @@
   }
   .resource-mini[data-metric="network"] .resource-name {
     display: none;
+  }
+  .resource-mini[data-metric="network"] [data-reading] {
+    inline-size: 13ch; /* 1,023.9 MiB/s */
   }
   .resource-mini .resource-readings {
     flex-wrap: nowrap;

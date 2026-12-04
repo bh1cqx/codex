@@ -232,16 +232,57 @@ async function check(browser, width, capture) {
           await detail.locator(".resource-note").innerText(),
           /Past 3 minutes/,
         );
+        const headerBoxes = () =>
+          p
+            .locator(
+              "#host-resources, .resource-mini svg, .resource-mini .resource-direction, #preferences",
+            )
+            .evaluateAll((nodes) =>
+              nodes.map((node) => node.getBoundingClientRect().toJSON()),
+            );
+        const initialBoxes = await headerBoxes();
+        const busy = frame(1);
+        const latest = busy.samples.at(-1);
+        latest.cpuPercent = 100;
+        latest.ramUsedBytes = latest.ramTotalBytes;
+        latest.rxBytesPerSec = 1023.9 * 1024 ** 2;
+        latest.txBytesPerSec = 1023.9 * GiB;
+        for (const volume of Object.values(latest.disks))
+          volume.usedBytes = volume.totalBytes;
+        data = busy;
+        await detail.getByText("1,023.9 MiB/s", { exact: true }).waitFor();
+        assert.deepEqual(await headerBoxes(), initialBoxes);
+        if (width >= 1200) {
+          const network = btn.locator('[data-metric="network"]');
+          assert.equal(
+            await network.locator("[data-reading=rx]").innerText(),
+            "1,023.9 MiB/s",
+          );
+          assert.equal(
+            await network.locator("[data-reading=tx]").innerText(),
+            "1,023.9 GiB/s",
+          );
+          assert(
+            await network
+              .locator("[data-reading]")
+              .evaluateAll((readings) =>
+                readings.every((node) => node.scrollWidth <= node.clientWidth),
+              ),
+            "Both full rates fit in their header slots",
+          );
+        }
         await path.evaluate((el) => (window.originalPath = el));
-        const updated = frame(1);
+        const updated = frame(2);
         updated.samples.at(-1).cpuPercent = null;
         updated.samples.at(-1).rxBytesPerSec = null;
+        updated.samples.at(-1).txBytesPerSec = 0;
         delete updated.samples.at(-1).disks[disk];
         data = updated;
         await detail
           .locator("[data-reading=cpu]")
           .getByText("—", { exact: true })
           .waitFor();
+        assert.deepEqual(await headerBoxes(), initialBoxes);
         assert(await path.evaluate((el) => el === window.originalPath));
         assert.equal(
           await detail.locator("[data-reading=cpu]").innerText(),
