@@ -130,13 +130,178 @@ async function verify(browser, phone) {
     await page.close();
   }
 }
+async function verifySort(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1100, height: 750 },
+    hasTouch: phone,
+    isMobile: phone,
+    timezoneId: "UTC",
+  });
+  page.setDefaultTimeout(5000);
+  const stamp = (n) => Date.UTC(2025, 0, n) / 1000;
+  const thread = (id, createdAt, updatedAt, recencyAt) => ({
+    id,
+    name: `Report ${id}`,
+    cwd: "/project",
+    createdAt: createdAt && stamp(createdAt),
+    updatedAt: updatedAt && stamp(updatedAt),
+    recencyAt: recencyAt && stamp(recencyAt),
+    status: { type: "idle" },
+  });
+  const a = thread("A", 2, 4, 5),
+    b = thread("B", 10, 12, 2),
+    c = thread("C", 7, 9),
+    d = thread("D", 1, 6),
+    e = thread("E", 17, 20),
+    undated = thread("Undated");
+  let pending,
+    legacy = false;
+  const calls = [];
+  try {
+    await fixture([a.id, b.id], ({ peer, method, params, id }) => {
+      const reply = (data, nextCursor = null) =>
+        peer.send(JSON.stringify({ id, result: { data, nextCursor } }));
+      if (method === "thread/list") {
+        reply(
+          params.archived || params.sourceKinds?.length
+            ? []
+            : params.sectionId
+              ? [b]
+              : [a, b],
+        );
+      } else if (method === "thread/search") {
+        calls.push([params.sortKey, params.cursor]);
+        const hits = (...threads) =>
+          threads.map((thread) => ({ thread, snippet: "Indexed result" }));
+        if (params.sortKey === "created_at") {
+          if (legacy)
+            peer.send(
+              JSON.stringify({
+                id,
+                error: {
+                  code: -32602,
+                  message: "Unrecognized created_at sort key",
+                },
+              }),
+            );
+          else if (params.cursor) reply(hits(c, undated));
+          else reply(hits(e, b), "created-next");
+        } else if (params.cursor)
+          pending = () => reply(hits(thread("Obsolete", 30, 30)));
+        else reply(hits(c, a, d, undated), "recent-next");
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const mainRows = page.locator("#session-list .session-row");
+    await mainRows.first().waitFor();
+    const hit = (control) => (phone ? control.tap() : control.click());
+    const catalogIds = () =>
+      mainRows.evaluateAll((nodes) => nodes.map((n) => n.dataset.threadId));
+    const before = await catalogIds();
+    await page.locator("#switch-session").click();
+    const box = page.locator("#navigator"),
+      search = box.locator("#navigator-search"),
+      sort = box.getByRole("button", { name: "Sort by creation time" }),
+      more = box.getByRole("button", { name: "More matches" });
+    const results = box.getByRole("listbox").getByRole("option");
+    const chosen = () =>
+      results.locator(
+        'xpath=self::*[@aria-selected="true"]/descendant::strong',
+      );
+    const ordering = async (ids) =>
+      page.waitForFunction(
+        (ids) =>
+          JSON.stringify(
+            [
+              ...document.querySelectorAll(
+                "#navigator-list .option-name strong",
+              ),
+            ].map((n) => n.textContent),
+          ) === JSON.stringify(ids.map((id) => `Report ${id}`)),
+        ids,
+      );
+    assert(await sort.isHidden());
+    await search.fill("report");
+    await ordering(["C", "D", "A", "B", "Undated"]);
+    assert.equal(
+      await results.first().locator("time").getAttribute("datetime"),
+      new Date(stamp(9) * 1000).toISOString(),
+    );
+    assert.equal(
+      await results
+        .filter({ hasText: "Report Undated" })
+        .locator("time")
+        .count(),
+      0,
+    );
+    for (let i = 0; i < 5 && (await chosen().innerText()) !== "Report C"; i++)
+      await search.press("ArrowUp");
+    assert.equal(await chosen().innerText(), "Report C");
+    await hit(more);
+    await page.waitForFunction(
+      () => document.getElementById("navigator-more").disabled,
+    );
+    assert(pending);
+    await hit(sort);
+    await ordering(["E", "B", "A"]);
+    assert.equal(await sort.getAttribute("aria-pressed"), "true");
+    pending();
+    await hit(more);
+    await ordering(["E", "B", "C", "A", "Undated"]);
+    assert.equal(await chosen().innerText(), "Report C");
+    assert.equal(
+      await results
+        .filter({ hasText: "Report C" })
+        .locator("time")
+        .getAttribute("datetime"),
+      new Date(stamp(7) * 1000).toISOString(),
+    );
+    assert.deepEqual(calls, [
+      ["recency_at", undefined],
+      ["recency_at", "recent-next"],
+      ["created_at", undefined],
+      ["created_at", "created-next"],
+    ]);
+    await hit(sort);
+    await ordering(["C", "D", "A", "B", "Undated"]);
+    legacy = true;
+    await hit(sort);
+    await box
+      .getByRole("status")
+      .filter({ hasText: "rejected creation-time search" })
+      .waitFor();
+    await ordering(["C", "D", "A", "B", "Undated"]);
+    assert.equal(await sort.getAttribute("aria-pressed"), "false");
+    assert.equal(await chosen().innerText(), "Report C");
+    assert.deepEqual(calls.slice(-2), [
+      ["created_at", undefined],
+      ["recency_at", undefined],
+    ]);
+    await box.locator("#navigator-archive").click();
+    assert(await sort.isHidden());
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await catalogIds(), before);
+    if (!phone) {
+      await page.locator('#session-activity [data-scope="working"]').click();
+      await search.fill("report");
+      assert(await sort.isHidden());
+      await page.keyboard.press("Escape");
+    }
+  } finally {
+    await page.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const browser = await (
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
-      for (const phone of [false, true]) await verify(browser, phone);
+      for (const phone of [false, true]) {
+        await verify(browser, phone);
+        await verifySort(browser, phone);
+      }
     } finally {
       await browser.close();
     }

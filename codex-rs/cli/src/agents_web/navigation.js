@@ -1,5 +1,5 @@
 import { selectionMarkdown } from "./copy-markdown.js";
-import { isStreamRetry, SESSION_COLORS } from "./daemon.js";
+import { isStreamRetry, recency, SESSION_COLORS } from "./daemon.js";
 
 const byId = (id) => document.getElementById(id);
 
@@ -1056,6 +1056,10 @@ export function installNavigator({
   const dialog = byId("navigator");
   const input = byId("navigator-search");
   const list = byId("navigator-list");
+  const sortButton = byId("navigator-sort");
+  const searchDate = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+  });
   const more = byId("navigator-more");
   const empty = byId("navigator-empty");
   const archive = byId("navigator-archive");
@@ -1135,6 +1139,7 @@ export function installNavigator({
     timer;
 
   function highlight(index, scroll = false) {
+    if (scroll && sessionSearch) sessionSearch.restoreId = null;
     const old = list.children[selected];
     if (old) old.setAttribute("aria-selected", "false");
     selected = Math.min(Math.max(index, 0), list.children.length - 1);
@@ -1206,8 +1211,7 @@ export function installNavigator({
     }
   }
 
-  function draw(rows, message) {
-    const previous = matches?.[selected]?.id;
+  function draw(rows, message, previous = matches?.[selected]?.id) {
     matches = rows;
     const elements = rows.map((row, index) => {
       const option = document.createElement("button");
@@ -1235,6 +1239,15 @@ export function installNavigator({
         name.append(detail);
       }
       option.append(name);
+      if (row.timestamp != null) {
+        const date = new Date(row.timestamp * 1000);
+        const time = document.createElement("time");
+        time.className = "item-time";
+        time.dateTime = date.toISOString();
+        time.title = `${sortButton.textContent}: ${date.toLocaleString()}`;
+        time.textContent = searchDate.format(date);
+        option.append(time);
+      }
       if (row.thread?.id === client.state.mainId && mode === "sessions") {
         const here = document.createElement("small");
         here.className = "navigator-here";
@@ -1374,6 +1387,27 @@ export function installNavigator({
     };
   }
 
+  function orderSessionMatches(rows, byCreation) {
+    for (const row of rows) {
+      const seconds = byCreation ? row.thread.createdAt : recency(row.thread);
+      row.timestamp =
+        Number.isSafeInteger(seconds) &&
+        Number.isFinite(new Date(seconds * 1000).getTime())
+          ? seconds
+          : null;
+    }
+    return rows.sort(
+      (a, b) => (b.timestamp ?? -Infinity) - (a.timestamp ?? -Infinity),
+    );
+  }
+  function setSearchSort(byCreation) {
+    sortButton.setAttribute("aria-pressed", String(byCreation));
+    sortButton.textContent = byCreation ? "Created" : "Last active";
+    sortButton.title = byCreation
+      ? "Show last active first"
+      : "Show newest created first";
+  }
+
   function activeSessionSearch(search) {
     return (
       sessionSearch === search &&
@@ -1388,44 +1422,73 @@ export function installNavigator({
     search.loading = true;
     more.disabled = true;
     try {
-      const page = await client.searchSessions(search.query, search.cursor);
+      const page = await client.searchSessions(
+        search.query,
+        search.cursor,
+        search.byCreation ? "created_at" : "recency_at",
+      );
       if (!activeSessionSearch(search)) return;
       const rows = new Map(matches.map((row) => [row.id, row]));
-      for (const thread of page.data)
-        if (!rows.has(thread.id)) rows.set(thread.id, sessionEntry(thread));
+      for (const thread of page.data) {
+        const known = rows.get(thread.id)?.thread;
+        rows.set(thread.id, sessionEntry({ ...known, ...thread }));
+      }
       const repeated = page.nextCursor && search.seen.has(page.nextCursor);
       search.cursor = repeated ? null : page.nextCursor;
       if (search.cursor) search.seen.add(search.cursor);
       more.hidden = !search.cursor;
       more.textContent = "More matches";
+      let notice = "";
+      if (repeated) notice = "Codex returned a repeated search cursor.";
+      else if (!rows.size)
+        notice = search.cursor
+          ? "No visible matches on this page."
+          : "No matching sessions.";
       draw(
-        [...rows.values()],
-        repeated
-          ? "Codex returned a repeated search cursor."
-          : rows.size
-            ? ""
-            : search.cursor
-              ? "No visible matches on this page."
-              : "No matching sessions.",
+        orderSessionMatches([...rows.values()], search.byCreation),
+        [search.note, notice].filter(Boolean).join(" "),
+        search.restoreId ?? matches?.[selected]?.id,
       );
+      // A selected saved hit may appear on a later page in the other order.
+      if (!search.cursor || rows.has(search.restoreId)) search.restoreId = null;
     } catch (error) {
       if (!activeSessionSearch(search)) return;
+      if (
+        search.byCreation &&
+        (error.code === -32602 ||
+          (error.code === -32600 &&
+            /sort.?key|created_at/i.test(error.message)))
+      ) {
+        setSearchSort(false);
+        update(
+          "This server rejected creation-time search. Showing last active first.",
+          search.restoreId ?? matches?.[selected]?.id,
+        );
+        return;
+      }
       more.textContent = search.cursor ? "Retry more matches" : "Retry search";
       more.hidden = false;
-      draw(matches, `Could not search older sessions. ${error.message}`);
+      draw(
+        matches,
+        [search.note, `Could not search older sessions. ${error.message}`]
+          .filter(Boolean)
+          .join(" "),
+      );
     } finally {
       search.loading = false;
       if (activeSessionSearch(search)) more.disabled = false;
     }
   }
 
-  function update() {
+  function update(note = "", restoreId) {
     const current = ++generation;
     clearTimeout(timer);
     sessionSearch = null;
     more.disabled = false;
     updateHeader();
     const query = input.value.trim().toLowerCase();
+    sortButton.hidden = mode !== "sessions" || Boolean(scope) || !query;
+    const byCreation = sortButton.getAttribute("aria-pressed") === "true";
     if (mode === "outline") {
       const turns = turnOutline().filter((row) =>
         row.title.toLowerCase().includes(query),
@@ -1525,13 +1588,22 @@ export function installNavigator({
       return;
     }
     draw(
-      local,
-      local.length ? "" : query ? "Searching sessions…" : "No sessions loaded.",
+      query ? orderSessionMatches(local, byCreation) : local,
+      note ||
+        (local.length
+          ? ""
+          : query
+            ? "Searching sessions…"
+            : "No sessions loaded."),
+      restoreId,
     );
     if (!query) return;
     const search = (sessionSearch = {
       generation: current,
       query,
+      byCreation,
+      note,
+      restoreId,
       cursor: null,
       seen: new Set(),
       account: client.state.catalogAccount,
@@ -1594,6 +1666,7 @@ export function installNavigator({
     )
       return;
     mode = next;
+    setSearchSort(false);
     byId("navigator-author").hidden = mode !== "messages";
     author.value = "all";
     scope = filter;
@@ -1635,7 +1708,12 @@ export function installNavigator({
     show("sessions", "", byId("query").value.trim());
   byId("find-prompt").onclick = () => show("messages");
   byId("open-turn-outline").onclick = () => show("outline");
-  author.onchange = update;
+  author.onchange = () => update();
+  sortButton.onclick = () => {
+    const id = matches[selected]?.id;
+    setSearchSort(sortButton.getAttribute("aria-pressed") !== "true");
+    update("", id);
+  };
   archive.onclick = () => {
     if (sessionWindow) return;
     mode = mode === "archived" ? "sessions" : "archived";
@@ -1666,7 +1744,7 @@ export function installNavigator({
     }
   });
   byId("close-navigator").onclick = () => dialog.close();
-  input.oninput = update;
+  input.oninput = () => update();
   input.onkeydown = (event) => {
     if (event.isComposing) return;
     if (event.key === "Escape") {

@@ -104,9 +104,28 @@
   margin: 0;
   font-size: 17px;
 }
-#navigator-search {
-  width: 100%;
+.navigator-query {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
   margin-block: 6px;
+}
+#navigator-search {
+  flex: 1;
+  min-width: 0;
+}
+#navigator-sort {
+  padding-inline: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.navigator-option time {
+  color: var(--muted);
+  white-space: nowrap;
+}
+#navigator-sort[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--accent);
 }
 #navigator-list {
   max-height: min(53dvh, 440px);
