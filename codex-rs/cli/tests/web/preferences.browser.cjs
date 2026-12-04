@@ -185,8 +185,20 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
     assert.notDeepEqual(light, classic);
     assert.deepEqual(classic, await appearance(home));
     const dialog = await showSettings(phone);
-    const controls = dialog.getByRole("radio");
-    assert.equal(await controls.count(), 7);
+    const sessionColors = dialog.getByRole("group", {
+      name: "Session colors",
+      exact: true,
+    });
+    assert(
+      await sessionColors
+        .getByRole("radio", { name: "Marker", exact: true })
+        .isChecked(),
+    );
+    assert(
+      !(await sessionColors
+        .getByRole("radio", { name: "Row background", exact: true })
+        .isChecked()),
+    );
     const selector = dialog.getByRole("combobox", {
       name: "Theme",
       exact: true,
