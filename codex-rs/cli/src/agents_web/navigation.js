@@ -1812,6 +1812,7 @@ export function installNavigator({
     }
   });
   byId("catalog").addEventListener("keydown", (event) => {
+    const paging = event.key === "PageUp" || event.key === "PageDown";
     if (
       event.defaultPrevented ||
       event.isComposing ||
@@ -1819,10 +1820,11 @@ export function installNavigator({
       event.ctrlKey ||
       event.metaKey ||
       event.shiftKey ||
-      !["ArrowUp", "ArrowDown", "Enter"].includes(event.key)
+      (!paging && !["ArrowUp", "ArrowDown", "End", "Enter"].includes(event.key))
     )
       return;
     const fromQuery = event.target === byId("query");
+    if (fromQuery && (paging || event.key === "End")) return;
     const list = byId("session-list");
     const sessions = ".session-entry:not([hidden]) .session-row";
     if (event.key === "Enter") {
@@ -1841,15 +1843,21 @@ export function installNavigator({
     ];
     const index = rows.indexOf(document.activeElement);
     if (!rows.length || (index < 0 && !fromQuery)) return;
-    const target =
-      index < 0
-        ? event.key === "ArrowDown"
-          ? 0
-          : rows.length - 1
-        : Math.min(
-            Math.max(index + (event.key === "ArrowDown" ? 1 : -1), 0),
-            rows.length - 1,
-          );
+    const step = ["ArrowUp", "PageUp"].includes(event.key) ? -1 : 1;
+    const last = rows.length - 1;
+    let target = Math.min(Math.max(index + step, 0), last);
+    if (event.key === "End" || (fromQuery && step < 0)) target = last;
+    else if (paging) {
+      const catalog = event.currentTarget;
+      const top = (i) => rows[i].closest("li").getBoundingClientRect().top;
+      const start = top(index);
+      while (
+        rows[target + step] &&
+        Math.abs(top(target + step) - start) < catalog.clientHeight
+      )
+        target += step;
+      catalog.scrollTop += top(target) - start;
+    }
     event.preventDefault();
     rows[target].focus();
   });
