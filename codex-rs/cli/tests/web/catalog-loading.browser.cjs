@@ -170,12 +170,68 @@ async function verify(browser, width) {
   }
 }
 
+async function checkBackgroundPolling(browser, width) {
+  const page = await browser.newPage({
+    viewport: { width, height: 750 },
+    isMobile: width === 320,
+    hasTouch: width === 320,
+  });
+  try {
+    const thread = {
+      id: "00000000-0000-4000-8000-000000000001",
+      name: "Initial name",
+      cwd: "/project",
+      status: { type: "idle" },
+    };
+    let reads = 0;
+    await fixture([thread.id], ({ id, method, params, peer }) => {
+      if (method !== "thread/list") return false;
+      reads++;
+      const data =
+        params.sectionId || params.sourceKinds?.length ? [] : [thread];
+      peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+      return true;
+    })(page);
+    await page.addInitScript(() => {
+      let hidden = true;
+      Object.defineProperties(document, {
+        hidden: { get: () => hidden },
+        visibilityState: { get: () => (hidden ? "hidden" : "visible") },
+      });
+      window.showTab = () => {
+        hidden = false;
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+    });
+    await page.clock.install();
+    await page.goto(origin + "/#token=test");
+    const row = page.locator(".session-row");
+    await row.getByText(thread.name, { exact: true }).waitFor();
+    const initial = reads;
+    thread.name = "Changed in another window";
+    await page.clock.runFor(8500);
+    assert.equal(reads, initial);
+    await page.evaluate(() => window.showTab());
+    await row
+      .getByText(thread.name, { exact: true })
+      .waitFor({ timeout: 2000 });
+    thread.name = "Changed while visible";
+    await page.clock.runFor(4000);
+    await row.getByText(thread.name, { exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
-    for (const width of [1360, 320]) await verify(browser, width);
+    for (const width of [1360, 320]) {
+      await verify(browser, width);
+      await checkBackgroundPolling(browser, width);
+    }
   } finally {
     await browser.close();
   }
