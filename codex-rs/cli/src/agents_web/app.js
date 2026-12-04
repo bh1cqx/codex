@@ -7728,12 +7728,22 @@ async function moveQueuedToDraft(threadId, queuedSubmissionId) {
 
 function renderQueue() {
   const threadId = state.selectedId;
+  const account = state.catalogAccount;
   const queued = state.queued.filter((item) => !isStreamRetry(item));
+  const writable =
+    state.connection === "connected" &&
+    !state.loadingThread &&
+    !state.sessionUnavailable &&
+    state.thread?.id === threadId &&
+    state.thread?.canAcceptDirectInput !== false;
+  const ids = state.queued.map((item) => item.id);
+  const list = $("queued-list");
+  const focus = document.activeElement;
   $("queued").hidden = !queued.length;
   $("queued-count").textContent = `Queued (${queued.length})`;
   reconcile(
-    $("queued-list"),
-    queued.map((item) => {
+    list,
+    queued.map((item, index) => {
       const input = item.input ?? item.content ?? [];
       const preview = input
         .map((part) =>
@@ -7749,6 +7759,21 @@ function renderQueue() {
           const row = el("li");
           const label = el("span", "", preview);
           label.title = preview;
+          row.append(label);
+          for (const [direction, symbol] of [
+            ["earlier", "arrow-up"],
+            ["later", "arrow-down"],
+          ]) {
+            const move = button("", "queue-move secondary");
+            move.dataset.direction = direction;
+            move.title = `Move ${direction}`;
+            move.setAttribute(
+              "aria-label",
+              `Move queued message ${direction}: ${preview.slice(0, 80)}`,
+            );
+            move.append(icon(symbol));
+            row.append(move);
+          }
           const remove = button("Remove", "secondary", (event) =>
             busy(event.currentTarget, () =>
               moveQueuedToDraft(threadId, item.id),
@@ -7759,13 +7784,59 @@ function renderQueue() {
             "aria-label",
             `Remove queued message ${preview.slice(0, 80)}`,
           );
-          row.append(label, remove);
+          row.append(remove);
           return row;
+        },
+        update(row) {
+          for (const move of row.querySelectorAll(".queue-move")) {
+            const step = move.dataset.direction === "earlier" ? -1 : 1;
+            const target = queued[index + step];
+            move.hidden = queued.length < 2 || !writable;
+            const available =
+              Boolean(target) &&
+              !state.movingQueue &&
+              item.id !== state.queueStartingId &&
+              target.id !== state.queueStartingId;
+            move.setAttribute("aria-disabled", String(!available));
+            move.onclick = async () => {
+              if (
+                !available ||
+                !writable ||
+                state.movingQueue ||
+                account !== state.catalogAccount ||
+                threadId !== state.selectedId
+              )
+                return;
+              try {
+                await client.moveQueued(
+                  threadId,
+                  ids,
+                  item.id,
+                  target.id,
+                  step,
+                );
+              } catch (error) {
+                if (
+                  threadId === state.selectedId &&
+                  account === state.catalogAccount
+                )
+                  showError(error);
+              }
+            };
+          }
         },
       };
     }),
   );
+  if (
+    focus?.matches(".queue-move") &&
+    list.contains(focus) &&
+    document.activeElement === document.body &&
+    !focus.hidden
+  )
+    focus.focus({ preventScroll: true });
 }
+
 function showWindowStatus(message) {
   renderTurnStatus();
   $("conversation").hidden = true;
