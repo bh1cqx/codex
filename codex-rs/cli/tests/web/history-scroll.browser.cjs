@@ -56,12 +56,134 @@ async function expectBottom(page, stage) {
     `${stage}: automatic gap ${automatic.gap}px, manual gap ${manual.gap}px, scroll difference ${manual.top - automatic.top}px`,
   );
 }
+async function checkMobileFollow(page, stream, chromium) {
+  const history = page.locator("#history");
+  const latest = page.locator("#jump");
+  const gap = () =>
+    history.evaluate((h) => h.scrollHeight - h.clientHeight - h.scrollTop);
+  async function follows(label) {
+    await settle(page);
+    const distance = await gap();
+    assert(
+      Math.abs(distance) <= 1,
+      `${label}: ${distance}px left below the viewport`,
+    );
+    assert(await latest.isHidden(), `${label}: Latest appeared`);
+  }
+  async function pulseComposer() {
+    await history.evaluate((h) => {
+      const footer = document.querySelector(".composer-area");
+      const previous = h.scrollTop;
+      footer.style.height = `${footer.getBoundingClientRect().height - 3}px`;
+      const clamped = h.scrollTop;
+      footer.style.removeProperty("height");
+      if (previous - clamped !== 3)
+        throw new Error("Expected a 3px native geometry clamp");
+    });
+  }
+  async function staysReading(label) {
+    await latest.waitFor();
+    await settle(page);
+    const pos = await history.evaluate((h) => h.scrollTop);
+    await stream(label);
+    await settle(page);
+    assert(Math.abs((await history.evaluate((h) => h.scrollTop)) - pos) <= 1);
+    assert(await latest.isVisible());
+    await latest.tap();
+    await follows(`Latest after ${label}`);
+  }
+
+  const size = page.viewportSize();
+  // Sample rendered frames as well as the settled state to catch a single-frame Latest flash.
+  const visibleFrames = await latest.evaluateHandle((button) => {
+    let count = 0;
+    let frame;
+    const sample = () => {
+      if (!button.hidden) count++;
+      frame = requestAnimationFrame(sample);
+    };
+    sample();
+    return () => {
+      cancelAnimationFrame(frame);
+      return count;
+    };
+  });
+  for (const change of [3, 48]) {
+    await page.setViewportSize({
+      width: size.width,
+      height: size.height + change,
+    });
+    await history.evaluate((h) => h.scrollTop);
+    await page.setViewportSize(size);
+    await follows(`mobile viewport changed by ${change}px and back`);
+  }
+  await pulseComposer();
+  await follows("composer changed twice");
+  await stream("Live update after the composer changed.");
+  await follows("next update");
+  assert.equal(await visibleFrames.evaluate((stop) => stop()), 0);
+  await visibleFrames.dispose();
+  if (chromium) {
+    const box = await history.boundingBox();
+    const x = Math.floor(box.x + box.width / 2);
+    const y = Math.floor(box.y + box.height / 2);
+    const input = await page.context().newCDPSession(page);
+    const touch = (type, dy = 0) =>
+      input.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: type === "touchEnd" ? [] : [{ x, y: y + dy }],
+      });
+    try {
+      await touch("touchStart");
+      await pulseComposer();
+      await touch("touchEnd");
+      await stream("Live update after stationary touch.");
+      await follows("stationary finger");
+      await touch("touchStart");
+      for (const dy of [12, 24, 36, 48]) {
+        await touch("touchMove", dy);
+        await settle(page);
+      }
+      await touch("touchEnd");
+      await staysReading("reading after a swipe");
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(0, -4);
+      await staysReading("reading four pixels above the bottom");
+      const output = history.locator(".command-output").last();
+      const overflowStyle = await page.addStyleTag({
+        content: ".command-output { max-height: 2em !important; }",
+      });
+      const outputBox = await output.boundingBox();
+      await output.evaluate((node) => (node.scrollTop = 40));
+      await page.mouse.move(outputBox.x + 12, outputBox.y + 12);
+      await page.mouse.wheel(0, -10);
+      await page.waitForFunction(() =>
+        Array.from(document.querySelectorAll("#history .command-output")).some(
+          (node) => node.scrollTop === 30,
+        ),
+      );
+      await pulseComposer();
+      await follows("scrolling inside command output");
+      await overflowStyle.evaluate((style) => style.remove());
+      await follows("restoring command output height");
+    } finally {
+      await input.detach();
+    }
+  }
+  await history.focus();
+  await page.keyboard.press("Home");
+  await page.waitForFunction(
+    () => document.getElementById("history").scrollTop === 0,
+  );
+  await staysReading("reading after keyboard navigation");
+}
 async function verify(browser, width) {
   const phone = width === 390;
   const context = await browser.newContext({
     viewport: { width, height: phone ? 844 : 820 },
     hasTouch: phone,
     isMobile: phone,
+    deviceScaleFactor: phone ? 3 : 1,
     reducedMotion: "reduce",
   });
   const page = await context.newPage();
@@ -168,6 +290,12 @@ async function verify(browser, width) {
     await expectBottom(page, "active group opened");
     await stream("Read the first section.");
     await expectBottom(page, "streamed output");
+    if (phone)
+      await checkMobileFollow(
+        page,
+        stream,
+        browser.browserType().name() === "chromium",
+      );
     queue = [
       {
         id: "queued",
