@@ -48,7 +48,7 @@ async function verify(browser, mobile) {
         peer.send(JSON.stringify({ id, result }));
         return true;
       },
-    )(page);
+    )(context);
     await page.goto(origin + "/#token=test");
     await page.locator(".session-row").first().waitFor();
     const launch = page.locator("#new-session");
@@ -94,6 +94,34 @@ async function verify(browser, mobile) {
     );
     assert.equal(await page.locator(".session-entry[data-pinned]").count(), 0);
     await localCount.click();
+    await page.locator("#grouping").selectOption("status");
+    await page.locator("#query").fill("Session");
+    const heading = page.locator("#session-list .group-toggle").first();
+    await heading.click();
+    await page.reload();
+    await heading.waitFor();
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    assert.equal(await localCount.getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator("#query").inputValue(), "Session");
+    assert.equal(await page.locator("#grouping").inputValue(), "status");
+    assert.equal(
+      await page.locator("#clear-directory span").first().textContent(),
+      paths[0],
+    );
+    await heading.click();
+    assert.equal(
+      await page.locator(".session-row:visible mark").first().textContent(),
+      "Session",
+    );
+    const fresh = await context.newPage();
+    await fresh.goto(origin + "/#token=test");
+    await fresh.locator(".session-row").first().waitFor();
+    assert.equal(await fresh.locator("#query").inputValue(), "");
+    assert.equal(await fresh.locator("#grouping").inputValue(), "recent");
+    assert(await fresh.locator("#clear-directory").isHidden());
+    assert.equal(await fresh.locator(".session-row").count(), sessions.length);
+    await fresh.close();
+    await page.locator("#query").fill("");
     await page.locator("#open-decision-inbox").click();
     assert.equal(await page.locator("#inbox-list .inbox-entry").count(), 1);
     await page.locator("#inbox-close").click();
