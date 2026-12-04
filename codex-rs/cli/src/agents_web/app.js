@@ -1859,23 +1859,31 @@ function catalogOperation(thread, status, selectedTool) {
           : `${Math.floor(minutes / 1440)}d ago`;
   return `${text} · turn started ${age}`;
 }
-function markCatalogMatch(parent, text, match, excerpt = false) {
+function catalogMatchParts(text, match, excerpt) {
   const found = match?.exec(text);
-  if (!found) {
-    parent.append(text);
-    return false;
-  }
+  if (!found) return null;
   const { index } = found;
   const start = excerpt ? Math.max(0, index - 6) : 0;
-  parent.append(
+  return [
     (start ? "…" : "") + text.slice(start, index),
-    el("mark", "", found[0]),
+    found[0],
     text.slice(
       index + found[0].length,
       excerpt ? index + found[0].length + 120 : undefined,
     ),
-  );
+  ];
+}
+function markCatalogMatch(parent, text, match, excerpt = false) {
+  const parts = catalogMatchParts(text, match, excerpt);
+  if (!parts) {
+    parent.append(text);
+    return false;
+  }
+  parent.append(parts[0], el("mark", "", parts[1]), parts[2]);
   return true;
+}
+function draftExcerpt(text) {
+  return catalogMatchParts(text, catalogMatch, true)?.join("") || "";
 }
 function showSessionColor(marker, color) {
   marker.hidden = !color;
@@ -1949,7 +1957,7 @@ function sessionRow(
   if (draftMatch) {
     const line = el("span", "snippet-line user");
     line.append(el("b", "", "Draft"));
-    markCatalogMatch(line, draftMatch, match, true);
+    markCatalogMatch(line, draftMatch, match);
     snippet.append(line);
   }
   if (operation) {
@@ -2035,6 +2043,7 @@ const groupNames = {
 const collapsedCatalogGroups = new Set();
 const collapsedSearchGroups = new Set();
 let previousCatalogQuery = "";
+let catalogMatch = null;
 function catalogEntries(visible, grouping, collapsed) {
   const groups = new Map();
   for (const { thread, row, group, color } of visible) {
@@ -2181,6 +2190,9 @@ function renderCatalog() {
   if (query !== previousCatalogQuery) {
     collapsedSearchGroups.clear();
     previousCatalogQuery = query;
+    catalogMatch = query
+      ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")
+      : null;
   }
   const grouping = $("grouping").value;
   const colors = state.preferences?.sessionColors;
@@ -2216,9 +2228,7 @@ function renderCatalog() {
   catalogThreads = threads;
   catalogOptions = options;
   catalogColors = colors;
-  const match = query
-    ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")
-    : null;
+  const match = catalogMatch;
   const counts = {
     all: threads.length,
     working: 0,
@@ -2250,8 +2260,8 @@ function renderCatalog() {
       key === "working" && state.thread?.id === thread.id
         ? selectedOperation
         : catalogOperation(thread, key);
-    const draftText = draft && match ? readDraft(thread.id) : "";
-    const draftMatch = draftText && match.test(draftText) ? draftText : "";
+    const draftMatch =
+      match && drafts.has(thread.id) ? draftExcerpt(readDraft(thread.id)) : "";
     if (
       match &&
       !draftMatch &&
@@ -2387,6 +2397,7 @@ function renderCatalog() {
   }
   $("more-sessions").hidden = !state.hasMoreThreads;
   $("catalog-search-summary").hidden = !query;
+  $("search-all-sessions").hidden = filter === "drafts";
   $("search-all-sessions").disabled = state.connection !== "connected";
   const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"} in this list`;
   if (query && $("catalog-match-count").textContent !== countText)
@@ -2407,6 +2418,8 @@ function renderCatalog() {
       empty.textContent = state.hasMoreThreads
         ? "No drafts in the loaded sessions in this tab."
         : "No drafts in this tab.";
+    else if (filter === "drafts")
+      empty.textContent = "No drafts in the loaded sessions match this search.";
     else if (query)
       empty.textContent =
         "Search all sessions to look through saved conversations.";
@@ -4751,15 +4764,16 @@ function hasDraft(id) {
     attachmentDrafts.has(id) || (drafts.has(id) && /\S/.test(readDraft(id)))
   );
 }
-function updateDraftCatalog(id, hadDraft, textChanged = false) {
-  if (hadDraft === hasDraft(id) && !(textChanged && $("query").value.trim()))
-    return;
+function updateDraftCatalog(id, hadDraft, excerptChanged = false) {
+  if (hadDraft === hasDraft(id) && !excerptChanged) return;
   catalogOptions = null;
   schedule();
 }
 function writeDraft(id, text) {
   if (!id) return;
   const hadDraft = hasDraft(id);
+  const before =
+    catalogMatch && drafts.has(id) ? draftExcerpt(readDraft(id)) : "";
   if (text) drafts.set(id, text);
   else drafts.delete(id);
   try {
@@ -4768,7 +4782,11 @@ function writeDraft(id, text) {
   } catch {
     // The in-memory draft remains available when tab storage is full or disabled.
   }
-  updateDraftCatalog(id, hadDraft, true);
+  updateDraftCatalog(
+    id,
+    hadDraft,
+    catalogMatch && before !== draftExcerpt(text),
+  );
 }
 function readDraft(id) {
   if (!id) return "";
