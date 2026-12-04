@@ -843,6 +843,7 @@ export function createAgentClient({
     hostResources: null,
     wakes: {},
     threads: [],
+    catalogStatus: "loading",
     hasMoreThreads: false,
     mainId: singleThreadId,
     mainThread: null,
@@ -1992,6 +1993,10 @@ export function createAgentClient({
       return Promise.resolve();
     }
     if (listing) return listing.promise;
+    if (state.catalogStatus === "error" && !recentOnly) {
+      state.catalogStatus = "loading";
+      changed();
+    }
     const reuseOlder = recentOnly && !historyChanged;
     historyChanged = false;
     const batch = {
@@ -2116,6 +2121,7 @@ export function createAgentClient({
           }
         }
         catalogPeer = peer;
+        state.catalogStatus = "ready";
         state.threads = orderRows([...rows.values()]);
         const parent = rows.get(state.mainId);
         if (state.mainThread && parent && state.selectedId !== state.mainId)
@@ -2133,6 +2139,13 @@ export function createAgentClient({
         previewQueue = state.threads.filter(needsPreview);
         changed();
         loadPreviews();
+      })
+      .catch((error) => {
+        if (socket === peer && batch.account === catalogAccount) {
+          state.catalogStatus = "error";
+          changed();
+        }
+        throw error;
       })
       .finally(() => {
         if (listing === batch) {
@@ -3381,6 +3394,7 @@ export function createAgentClient({
       );
       state.historyTurn = null;
       catalogAccount++;
+      state.catalogStatus = "loading";
       modelCatalogs.clear();
       catalogMarks.clear();
       holdUnread = false;
@@ -3832,6 +3846,7 @@ export function createAgentClient({
     subscription = null;
     state.historyTurn = null;
     state.connection = "disconnected";
+    state.catalogStatus = "loading";
     state.requests = [];
     state.observedQuestions = [];
     state.activeTurnId = null;
