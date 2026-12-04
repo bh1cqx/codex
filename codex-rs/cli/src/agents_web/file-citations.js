@@ -56,25 +56,26 @@ function citationLink(path, cwd) {
   return { href, label };
 }
 
-function attributes(text, start, escaped, budget) {
+function attributes(text, start, escaped, budget, field) {
   const keys = new Set();
   const key = /[\w-]+/y;
-  let path,
+  let value,
     i = start;
   try {
     while (i < text.length && i - start < budget[+escaped]) {
       while (text[i] === " " || text[i] === "\t") i++;
-      if (text[i] === "}") return { path, end: i + 1 };
+      if (text[i] === "}") return { value, end: i + 1 };
       key.lastIndex = i;
       const name = key.exec(text)?.[0];
-      if (!name || keys.has(name)) return null;
+      if (!name) return i >= text.length ? { incomplete: true } : null;
+      if (keys.has(name)) return null;
       keys.add(name);
       i = key.lastIndex;
       while (text[i] === " " || text[i] === "\t") i++;
+      if (i >= text.length) return { incomplete: true };
       if (text[i++] !== "=") return null;
       while (text[i] === " " || text[i] === "\t") i++;
       const quote = text[i];
-      let value;
       if (quote === '"' || quote === "'") {
         const first = ++i;
         while (i < text.length && text[i] !== quote) {
@@ -82,8 +83,8 @@ function attributes(text, start, escaped, budget) {
           if (escaped && text[i] === "\\" && text[i + 1] === quote) i++;
           i++;
         }
-        if (i >= text.length) return null;
-        if (name === "path") {
+        if (i >= text.length) return { incomplete: true };
+        if (name === field) {
           value = text.slice(first, i);
           if (escaped) value = value.replaceAll("\\" + quote, quote);
         }
@@ -91,12 +92,11 @@ function attributes(text, start, escaped, budget) {
       } else {
         const first = i;
         while (i < text.length && !/[ \t\r\n}]/.test(text[i])) i++;
-        if (i === first) return null;
-        if (name === "path") value = text.slice(first, i);
+        if (i === first) return i >= text.length ? { incomplete: true } : null;
+        if (name === field) value = text.slice(first, i);
       }
-      if (name === "path") path = value;
     }
-    return null;
+    return i >= text.length ? { incomplete: true } : null;
   } finally {
     // Failed and overlapping parses share a linear allowance across the whole message.
     budget[+escaped] -= i - start + 1;
@@ -140,9 +140,47 @@ const markdownTokens = [
   .map((pattern) => pattern.source)
   .join("|");
 
+// Backticks inside a label may contain closing brackets. An unmatched run stays literal.
+function labelEnd(text, open, spans, budget) {
+  let i = open + 1,
+    depth = 1;
+  try {
+    while (
+      i < text.length &&
+      !/[\r\n]/.test(text[i]) &&
+      i - open <= budget[0]
+    ) {
+      const ch = text[i++];
+      if (ch === "\\") {
+        if (/[\r\n]/.test(text[i] ?? "")) return null;
+        i++;
+      } else if (ch === "`") {
+        const closing = spans.get(i - 1);
+        if (closing && !/[\r\n]/.test(text.slice(i, closing))) i = closing;
+        else while (text[i] === "`") i++;
+      } else if (ch === "[") depth++;
+      else if (ch === "]" && --depth === 0) return i;
+    }
+    return null;
+  } finally {
+    budget[0] -= i - open;
+  }
+}
+
 // Keep examples literal, then reuse ordinary Markdown links for preview, download and copy.
-export function prepareFileCitations(text, cwd) {
-  if (typeof text !== "string" || !text.includes(":codex-file-citation{"))
+export function prepareAssistantDirectives(
+  text,
+  cwd,
+  streaming = false,
+  followups = true,
+) {
+  if (
+    typeof text !== "string" ||
+    !(
+      text.includes(":codex-file-citation{") ||
+      (followups && text.includes(":codex-followup["))
+    )
+  )
     return null;
   const spans = literalSpans(text);
   const definitions = /^ {0,3}\[((?:\\.|[^\[\]\\\n])+)\]:[^\n]*/gm;
@@ -160,6 +198,8 @@ export function prepareFileCitations(text, cwd) {
   const token = new RegExp(markdownTokens, "gim");
   const budget = [4 * text.length, 4 * text.length];
   const links = new Map();
+  const lastLine = streaming ? text.lastIndexOf("\n") : -1;
+  const labelBudget = [4 * text.length];
   const occupied = new Set(text.match(/#file-citation-\d+/g));
   let result = "",
     last = 0,
@@ -219,20 +259,62 @@ export function prepareFileCitations(text, cwd) {
         token.lastIndex = end;
     } else if (directive) {
       const isCitation = directive === "codex-file-citation";
-      let brace = token.lastIndex;
-      if (text[brace] === "[" && directive === "codex-followup")
-        brace = spans.get(brace);
-      if (text[brace] !== "{") continue;
-      const parsed =
-        attributes(text, brace + 1, !isCitation, budget) ||
-        attributes(text, brace + 1, isCitation, budget);
-      if (!parsed) continue;
-      token.lastIndex = parsed.end;
-      if (!isCitation || !parsed.path) continue;
+      const open = token.lastIndex;
+      const bracket = text[open] === "[" && directive === "codex-followup";
+      const isFollowup = followups && bracket && match[0] === ":codex-followup";
       let before = match.index;
       while (before && text[before - 1] === "\\") before--;
-      if ((match.index - before) % 2) continue;
-      const link = citationLink(parsed.path, cwd) ?? { label: parsed.path };
+      const escaped = (match.index - before) % 2 !== 0;
+      const brace = bracket ? labelEnd(text, open, spans, labelBudget) : open;
+      const field = isCitation ? "path" : "prompt";
+      let parsed;
+      if (text[brace] === "{") {
+        parsed = attributes(text, brace + 1, !isCitation, budget, field);
+        if (!parsed?.end) {
+          const alternate = attributes(
+            text,
+            brace + 1,
+            isCitation,
+            budget,
+            field,
+          );
+          if (alternate?.end || !parsed) parsed = alternate;
+        }
+      }
+      if (!parsed?.end) {
+        if (
+          streaming &&
+          isFollowup &&
+          !escaped &&
+          open > lastLine &&
+          (parsed?.incomplete || brace == null || brace === text.length)
+        ) {
+          return {
+            text: result + text.slice(last, match.index),
+            links,
+            pending: true,
+            pendingAt: match.index,
+          };
+        }
+        continue;
+      }
+      token.lastIndex = parsed.end;
+      if (escaped) continue;
+      let link;
+      if (isCitation && parsed.value)
+        link = citationLink(parsed.value, cwd) ?? { label: parsed.value };
+      else if (isFollowup) {
+        const label = text.slice(open + 1, brace - 1);
+        if (label.trim())
+          link = {
+            followup: true,
+            label,
+            prompt: parsed.value,
+            start: match.index,
+            end: parsed.end,
+          };
+      }
+      if (!link) continue;
       // Neutral markers keep punctuation in the filename from ending surrounding emphasis.
       let id;
       do {
@@ -244,4 +326,24 @@ export function prepareFileCitations(text, cwd) {
     }
   }
   return last ? { text: result + text.slice(last), links } : null;
+}
+
+// Older pages use this export while reconnecting after a server update.
+export function prepareFileCitations(text, cwd) {
+  return prepareAssistantDirectives(text, cwd, false, false);
+}
+
+export function followupLabels(text, streaming = false) {
+  if (!text?.includes(":codex-followup[")) return text;
+  const parsed = prepareAssistantDirectives(text, undefined, streaming);
+  let copied = "",
+    last = 0;
+  for (const item of parsed?.links.values() ?? []) {
+    if (!item.followup) continue;
+    copied += text.slice(last, item.start) + item.label;
+    last = item.end;
+  }
+  return parsed?.pending || last
+    ? copied + text.slice(last, parsed?.pendingAt)
+    : text;
 }

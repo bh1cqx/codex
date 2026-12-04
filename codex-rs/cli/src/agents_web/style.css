@@ -2630,6 +2630,32 @@ kbd {
   color: var(--ink);
   background: var(--subtle);
 }
+.followup-suggestion {
+  display: inline;
+  padding: 0 0.25em;
+  border: 1px solid var(--line);
+  border-radius: 0.35em;
+  color: var(--accent);
+  background: var(--surface);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.followup-suggestion:hover {
+  border-color: currentColor;
+}
+.followup-suggestion .icon {
+  width: 0.8em;
+  height: 0.8em;
+  margin-inline-start: 0.25em;
+}
+.followup-prompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 50vh;
+  overflow-y: auto;
+}
 .rich a {
   color: var(--accent);
   text-underline-offset: 3px;
