@@ -6,7 +6,7 @@
 }
 .switch-session {
   color: var(--on-bar);
-  font-size: 13px;
+  font-size: var(--other-font-size, 13px);
   min-height: 36px;
 }
 #session-activity,
@@ -29,7 +29,7 @@
     padding: 2px 9px;
     color: var(--on-bar);
     border-radius: 6px;
-    font-size: 12px;
+    font-size: var(--other-font-size, 12px);
     white-space: nowrap;
   }
   #session-activity button + button {
@@ -70,7 +70,7 @@
     border: 1px solid var(--bar-line);
     border-radius: 3px;
     color: var(--bar-muted);
-    font: 11px var(--mono);
+    font: var(--other-font-size, 11px) var(--mono);
   }
 }
 .bar-preferences {
@@ -81,7 +81,7 @@
   min-width: 44px;
   min-height: 44px;
   color: var(--on-bar);
-  font-size: 13px;
+  font-size: var(--other-font-size, 13px);
 }
 .appbar button:focus-visible {
   outline-color: var(--bar-interaction);
@@ -116,7 +116,7 @@
 }
 #navigator-sort {
   padding-inline: 8px;
-  font-size: 12px;
+  font-size: var(--other-font-size, 12px);
   white-space: nowrap;
 }
 .navigator-option time {
@@ -154,12 +154,12 @@
   text-overflow: ellipsis;
 }
 .navigator-option strong {
-  font-size: 13px;
+  font-size: var(--other-font-size, 13px);
   font-weight: 590;
 }
 .navigator-option small {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--other-font-size, 11px);
 }
 .navigator-option[aria-selected="true"],
 .navigator-option:hover {
@@ -168,7 +168,7 @@
 #navigator-empty {
   margin: 8px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--other-font-size, 13px);
 }
 #navigator-more {
   margin-block: 4px 0;
@@ -268,7 +268,7 @@
   }
 }
 .queued {
-  font-size: 12px;
+  font-size: var(--other-font-size, 12px);
   color: var(--muted);
   padding: 3px 8px;
 }
@@ -293,8 +293,11 @@
   overflow: hidden;
   flex: 1;
 }
+#queued-list li > span {
+  font-size: var(--prompt-font-size, 12px);
+}
 .queued li button {
-  font-size: 12px;
+  font-size: var(--other-font-size, 12px);
 }
 .queued .queue-move {
   display: inline-grid;
@@ -335,7 +338,7 @@
   .catalog .filters button {
     gap: 3px;
     padding-inline: 3px;
-    font-size: 12px;
+    font-size: var(--other-font-size, 12px);
     min-height: 32px;
   }
 }
@@ -382,7 +385,7 @@
   margin-inline-start: auto;
   padding: 5px 8px;
   min-height: 32px;
-  font-size: 12px;
+  font-size: var(--other-font-size, 12px);
 }
 #navigator-archive[aria-pressed="true"] {
   background: var(--selected);
@@ -438,7 +441,7 @@
   white-space: nowrap;
   color: var(--working);
   background: var(--working-bg);
-  font-size: 12px;
+  font-size: var(--other-font-size, 12px);
   font-weight: 650;
 }
 .row-swipe-actions [data-swipe-action="pin"] {
@@ -470,7 +473,7 @@
 }
 
 .navigator-here {
-  font-size: 0.75rem;
+  font-size: var(--other-font-size, 0.75rem);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -513,7 +516,7 @@
   font-size: 19px;
 }
 #inbox-count {
-  font: 12px var(--mono);
+  font: var(--other-font-size, 12px) var(--mono);
   color: var(--bar-muted);
 }
 #inbox-close {
@@ -544,7 +547,7 @@
   gap: 8px;
   align-items: center;
   margin: 12px 5px 6px;
-  font: 600 12px var(--mono);
+  font: 600 var(--other-font-size, 12px) var(--mono);
   color: var(--muted);
 }
 .inbox-group-count {
@@ -572,7 +575,7 @@
 }
 .inbox-kind,
 .inbox-cwd {
-  font: 11px/1.5 var(--mono);
+  font: var(--other-font-size, 11px) / 1.5 var(--mono);
 }
 .inbox-cwd {
   grid-column: 1/-1;
@@ -597,7 +600,7 @@
 }
 #inbox-location {
   margin: 2px 0 13px;
-  font: 12px var(--mono);
+  font: var(--other-font-size, 12px) var(--mono);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -605,7 +608,7 @@
   display: grid;
   gap: 4px;
   margin-bottom: 12px;
-  font-size: 13px;
+  font-size: var(--other-font-size, 13px);
   color: var(--muted);
 }
 #inbox-choice {
@@ -622,7 +625,7 @@
 .inbox-empty,
 #inbox-status {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--other-font-size, 13px);
 }
 .inbox-empty {
   margin: 4px 5px;
@@ -681,7 +684,7 @@
 }
 #catchup-tools button,
 #navigator-author {
-  font-size: 0.78rem;
+  font-size: var(--other-font-size, 0.78rem);
 }
 #navigator-author {
   display: flex;
@@ -701,7 +704,7 @@
 .history-gap {
   color: var(--accent);
   font-weight: 600;
-  font-size: 0.8rem;
+  font-size: var(--other-font-size, 0.8rem);
   display: flex;
   align-items: center;
   gap: 0.6rem;
@@ -1014,7 +1017,7 @@
 .resource-note,
 .resource-axis {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--other-font-size, 11px);
 }
 .resource-note {
   margin: 0 0 10px;
@@ -1041,7 +1044,7 @@
   overflow-wrap: anywhere;
 }
 .resource-card .resource-readings {
-  font-size: 12px;
+  font-size: var(--other-font-size, 12px);
   font-weight: 600;
 }
 .resource-card svg {
