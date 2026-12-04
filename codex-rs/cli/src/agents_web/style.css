@@ -3361,6 +3361,20 @@ pre {
   }
 }
 @media (max-width: 760px) {
+  body:has(#conversation:not([hidden]) #side-draft-recovery:not([hidden]))
+    > .notice {
+    position: static;
+    flex: none;
+    justify-content: space-between;
+    max-width: none;
+    max-height: 25dvh;
+    overflow: auto;
+    padding-inline: max(12px, env(safe-area-inset-left))
+      env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+    border-radius: 0;
+    box-shadow: none;
+  }
   .appbar {
     min-height: 40px;
     padding-inline: max(15px, env(safe-area-inset-left))
