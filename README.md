@@ -107,7 +107,7 @@ Sessions waiting for you have a tinted row and a solid status badge. **Needs inp
 
 Choose **Needs you → Decision inbox** to review requests across the loaded sessions. Questions and approvals appear under **Decisions**. Errors have their own section. Select a session to open its current request. If several requests are pending, use **Pending decisions** to choose a question or approval by name. **Next decision** moves only when you choose it. Closing the inbox returns to the catalog or conversation you were using. Generic MCP requests that ask you to visit a website show the server's message and the HTTPS destination. Open the link, finish on the site, and choose **Mark complete**, or choose **Decline** or **Cancel**. Opening the page sends no decision.
 
-When an MCP server asks for form input, the conversation and decision inbox show the server name, required fields, and available choices. Enter numbers directly, including long integer IDs, then choose **Submit**. **Decline** and **Cancel** discard the form values.
+When an MCP server asks for form input, the conversation and decision inbox show the server name, required fields, and available choices. When several requests are pending, the picker shows the environment beside each server that supplies one. Enter numbers directly, including long integer IDs, then choose **Submit**. **Decline** and **Cancel** discard the form values.
 
 While the inbox is open, you can leave a partially answered question and return to the same request with your choices, text, and place in the form. A secret answer must be entered again when you return. Closing the inbox or disconnecting clears these temporary answers.
 

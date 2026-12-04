@@ -137,6 +137,57 @@ async function run(browser, mobile) {
         _meta: null,
       });
     }
+    host.status(owner, "waitingOnUserInput");
+    const serverName = "Sample tools";
+    host.request(owner, 93, method, { ...params, environmentId: "preview" });
+    host.request(owner, 94, method, { ...params, environmentId: "local" });
+    host.request(owner, 95, method, {
+      mode: "url",
+      serverName,
+      environmentId: "preview",
+      message: "Review the report",
+      url: "https://example.org/review",
+      elicitationId: "review-report",
+    });
+    host.request(owner, 96, method, params);
+    const picker = box.getByRole("combobox", { name: "Pending decisions" });
+    await picker
+      .getByRole("option", {
+        name: "4. Questions from Sample tools",
+        exact: true,
+      })
+      .waitFor({ state: "attached" });
+    assert.deepEqual(await picker.locator("option").allTextContents(), [
+      "Choose a pending decision",
+      "1. Questions from Sample tools · preview",
+      "2. Questions from Sample tools · local",
+      "3. External action · Sample tools · preview",
+      "4. Questions from Sample tools",
+    ]);
+    await picker.selectOption({
+      label: "2. Questions from Sample tools · local",
+    });
+    await b.getByText("Environment: local", { exact: true }).waitFor();
+    await b.getByRole("button", { name: "Decline" }).click();
+    await a
+      .filter({ hasText: "Environment: local" })
+      .waitFor({ state: "detached" });
+    assert.equal(
+      await a.filter({ hasText: "Environment: preview" }).count(),
+      1,
+    );
+    await picker.selectOption({
+      label: "2. External action · Sample tools · preview",
+    });
+    const external = box.getByRole("region", {
+      name: "External action · Sample tools",
+    });
+    await external.getByText("Environment: preview", { exact: true }).waitFor();
+    await external.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.deepEqual(
+      host.responses.slice(-2).map((r) => r.response.action),
+      ["decline", "cancel"],
+    );
   } finally {
     await ctx.close();
   }
