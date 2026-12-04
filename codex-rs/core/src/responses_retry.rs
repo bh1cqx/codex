@@ -22,12 +22,14 @@ use tracing::warn;
 
 const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
-const EARLY_STREAM_CLOSE: &str = "stream closed before response.completed";
+pub(crate) fn is_early_stream_close(error: &CodexErr) -> bool {
+    matches!(error.details(), CodexErrorDetails::Stream(reason) if reason == "stream closed before response.completed")
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ResponsesStreamRequest {
     Sampling,
-    RemoteCompactionV2,
+    RemoteCompactionV2 { retry_early_close: bool },
 }
 
 /// A new generation cannot repair a terminal provider response or settle the
@@ -70,6 +72,28 @@ impl ResponsesStreamRetryState {
             .saturating_mul(2)
             .min(MAX_CONNECTION_RETRY_DELAY);
     }
+
+    pub(crate) async fn wait_after_early_close(
+        &mut self,
+        error: &CodexErr,
+        max_retries: u64,
+        operation: RetryOperation,
+        client: &mut ModelClientSession,
+        session: &Session,
+        turn: &TurnContext,
+    ) {
+        if self.connection_retries >= max_retries
+            && session.services.model_client.responses_websocket_enabled()
+        {
+            client.try_switch_fallback_transport(&turn.session_telemetry, turn.model_info());
+        }
+        let delay = error
+            .retry_after()
+            .map(|advice| advice.deadline().saturating_duration_since(Instant::now()))
+            .unwrap_or_default()
+            .max(self.connection_retry_delay);
+        self.wait_for_reconnect(delay, operation).await;
+    }
 }
 
 /// Server retry advice retained after stream retries are exhausted. The turn ID
@@ -110,7 +134,7 @@ pub(crate) async fn handle_response_stream_error(
     }
     let operation = match request {
         ResponsesStreamRequest::Sampling => RetryOperation::Sampling,
-        ResponsesStreamRequest::RemoteCompactionV2 => RetryOperation::RemoteCompactionV2,
+        ResponsesStreamRequest::RemoteCompactionV2 { .. } => RetryOperation::RemoteCompactionV2,
     };
     let retry_count = retry_state.retries.saturating_add(1);
     let Some(delay) = err.retry_delay(retry_count) else {
@@ -118,22 +142,24 @@ pub(crate) async fn handle_response_stream_error(
     };
     let retry_after = err.retry_after();
 
-    if matches!(request, ResponsesStreamRequest::Sampling)
-        && matches!(err.details(), CodexErrorDetails::Stream(reason) if reason == EARLY_STREAM_CLOSE)
+    if is_early_stream_close(&err)
+        && !matches!(
+            request,
+            ResponsesStreamRequest::RemoteCompactionV2 {
+                retry_early_close: false
+            }
+        )
     {
-        if retry_state.connection_retries >= max_retries
-            && sess.services.model_client.responses_websocket_enabled()
-        {
-            client_session.try_switch_fallback_transport(
-                &turn_context.session_telemetry,
-                turn_context.model_info(),
-            );
-        }
-        let retry_delay = retry_after
-            .map(|advice| advice.deadline().saturating_duration_since(Instant::now()))
-            .unwrap_or_default()
-            .max(retry_state.connection_retry_delay);
-        retry_state.wait_for_reconnect(retry_delay, operation).await;
+        retry_state
+            .wait_after_early_close(
+                &err,
+                max_retries,
+                operation,
+                client_session,
+                sess,
+                turn_context,
+            )
+            .await;
         return Ok(());
     }
 
@@ -239,7 +265,7 @@ fn log_retry(
                 "stream disconnected - retrying sampling request ({retries}/{max_retries} in {delay:?})...",
             );
         }
-        ResponsesStreamRequest::RemoteCompactionV2 => {
+        ResponsesStreamRequest::RemoteCompactionV2 { .. } => {
             warn!(
                 turn_id = %turn_context.sub_id,
                 retries,

@@ -107,7 +107,10 @@ enum CompactionRequestKind<'a> {
 }
 
 enum CompactionRequestTransport<'a> {
-    Foreground(&'a mut ModelClientSession),
+    Foreground {
+        client: &'a mut ModelClientSession,
+        retry_early_close: bool,
+    },
     Background(Option<String>, Option<AuthOwner>),
 }
 
@@ -312,7 +315,7 @@ async fn run_remote_compaction_request_v2(
     submitted_audio: Option<&crate::context_manager::rejected_audio::SubmittedFileAudio>,
 ) -> CodexResult<RemoteCompactionV2Output> {
     let turn_context = &step_context.turn;
-    let client_session = match transport {
+    let (client_session, retry_early_close) = match transport {
         CompactionRequestTransport::Background(turn_state, auth_owner) => {
             let settings = &step_context.settings;
             let cancellation = crate::session::async_compaction::shutdown_cancellation(sess).await;
@@ -351,7 +354,10 @@ async fn run_remote_compaction_request_v2(
             )
             .await;
         }
-        CompactionRequestTransport::Foreground(client_session) => client_session,
+        CompactionRequestTransport::Foreground {
+            client,
+            retry_early_close,
+        } => (&mut **client, *retry_early_close),
     };
     let settings = &turn_context.initial_settings;
     let max_retries = turn_context
@@ -427,9 +433,10 @@ async fn run_remote_compaction_request_v2(
                     client_session,
                     sess,
                     step_context,
-                    ResponsesStreamRequest::RemoteCompactionV2,
+                    ResponsesStreamRequest::RemoteCompactionV2 { retry_early_close },
                 )
-                .await?;
+                .or_cancel(cancellation)
+                .await??;
             }
         }
     }

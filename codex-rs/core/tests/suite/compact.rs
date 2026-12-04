@@ -1534,6 +1534,79 @@ async fn terminal_compaction_failure_preserves_usage_and_history(
     Ok(())
 }
 
+#[test_case::test_case(false; "local")]
+#[test_case::test_case(true; "remote_v2")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_compaction_retries_exact_early_close_without_installing_partial_output(
+    remote: bool,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let discarded = "PARTIAL_SUMMARY_MUST_NOT_SURVIVE";
+    let (provider, partial, completed, expected) = if remote {
+        (
+            openai_model_provider(&server),
+            json!({"type":"response.output_item.done", "item":{"type":"compaction", "encrypted_content":discarded}}),
+            remote_v2_compaction_response(),
+            REMOTE_V2_SUMMARY,
+        )
+    } else {
+        (
+            non_openai_model_provider(&server),
+            ev_assistant_message("partial", discarded),
+            sse(vec![
+                ev_assistant_message("summary", SUMMARY_TEXT),
+                ev_completed("compacted"),
+            ]),
+            SUMMARY_TEXT,
+        )
+    };
+    let log = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_assistant_message("seed", FIRST_REPLY),
+                ev_completed("before"),
+            ]),
+            sse(vec![partial]),
+            completed,
+            sse(vec![
+                ev_assistant_message("after", "done"),
+                ev_completed("after"),
+            ]),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_config(move |config| {
+            config.model_provider = provider;
+            config.model_provider.stream_max_retries = Some(0);
+            set_test_compact_prompt(config);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_turn("Original input.").await?;
+    test.codex.submit(Op::Compact).await?;
+    wait_for_event(&test.codex, |event| {
+        match event {
+            EventMsg::Error(error) => panic!("manual compaction failed: {}", error.message),
+            EventMsg::StreamError(notice) => panic!("unexpected retry row: {}", notice.message),
+            _ => {}
+        }
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    test.submit_turn("continue").await?;
+    let requests = log.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[1].input(), requests[2].input());
+    let following = requests[3].body_json().to_string();
+    assert!(body_contains_text(&following, expected));
+    assert!(!following.contains(discarded));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_compaction_preserves_history_after_restart() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -1572,6 +1645,7 @@ async fn failed_compaction_preserves_history_after_restart() -> Result<()> {
         sse(vec![
             ev_reasoning_item("discarded-reasoning", &["Summarizing"], &[]),
             ev_assistant_message("discarded-summary", "DISCARDED_PARTIAL_SUMMARY"),
+            json!({"type": "response.incomplete", "response": {"id": "failed", "incomplete_details": {"reason": "max_output_tokens"}}}),
         ]),
     )
     .await;
@@ -1586,7 +1660,7 @@ async fn failed_compaction_preserves_history_after_restart() -> Result<()> {
     .await;
     assert_eq!(
         errors,
-        vec!["stream disconnected before completion: stream closed before response.completed"]
+        vec!["Incomplete response returned, reason: max_output_tokens"]
     );
     assert_eq!(test.codex.token_usage_info().await, Some(original_usage));
 

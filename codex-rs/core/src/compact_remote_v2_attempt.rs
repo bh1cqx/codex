@@ -52,7 +52,10 @@ pub(super) struct RemoteCompactV2Attempt {
 }
 
 pub(super) enum RemoteCompactV2AttemptInput<'a> {
-    Foreground(Option<&'a mut ModelClientSession>),
+    Foreground {
+        client: Option<&'a mut ModelClientSession>,
+        retry_early_close: bool,
+    },
     Background(BackgroundCompactionInput),
 }
 
@@ -93,7 +96,10 @@ pub(super) async fn run_remote_compact_v2_attempt(
         mut transport,
         captured_window,
     ) = match input {
-        RemoteCompactV2AttemptInput::Foreground(client_session) => {
+        RemoteCompactV2AttemptInput::Foreground {
+            client: client_session,
+            retry_early_close,
+        } => {
             let model_info = turn_context.model_info();
             let mut history = sess.clone_history().await;
             let input_goal_ids = UserGoalUpdate::message_ids(history.raw_items());
@@ -155,7 +161,10 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 base_instructions,
                 input,
                 metadata,
-                CompactionRequestTransport::Foreground(client_session),
+                CompactionRequestTransport::Foreground {
+                    client: client_session,
+                    retry_early_close,
+                },
                 None,
             )
         }
