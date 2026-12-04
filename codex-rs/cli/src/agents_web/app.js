@@ -1503,6 +1503,9 @@ function actionsFor(id) {
       ? [{ key: "pin-down", label: "Move down in Pinned", icon: "arrow-down" }]
       : []),
     { key: "rename", label: "Rename", icon: "edit-name" },
+    ...(thread.cwd
+      ? [{ key: "create", label: "New session here…", icon: "folder" }]
+      : []),
     copy,
     { key: "archive", label: "Archive", icon: "archive-box" },
   ];
@@ -6871,6 +6874,38 @@ function openPreferences() {
   refreshDialog = sync;
 }
 $("preferences").onclick = openPreferences;
+function recentDirectories(field, choose) {
+  const directories = new Map();
+  for (const { cwd, updatedAt } of state.threads) {
+    if (cwd)
+      directories.set(cwd, Math.max(directories.get(cwd) ?? 0, updatedAt || 0));
+  }
+  const paths = [...directories.keys()].sort(
+    (a, b) => directories.get(b) - directories.get(a) || a.localeCompare(b),
+  );
+  const section = el("section", "recent-directories");
+  section.append(el("h3", "", "Recent directories"));
+  const list = el("div", "directory-choices");
+  section.append(list);
+  const sync = () => {
+    const query = field.value.toLowerCase();
+    list.replaceChildren();
+    for (const path of paths) {
+      if (!path.toLowerCase().includes(query)) continue;
+      const name = path.split(/[/\\]/).filter(Boolean).at(-1) || path;
+      const pick = button("", "directory-choice", () => choose(path));
+      pick.setAttribute("aria-label", path);
+      pick.title = path;
+      pick.append(icon("folder"), el("strong", "", name));
+      if (name !== path) pick.append(el("small", "", path));
+      list.append(pick);
+    }
+    section.hidden = !list.childElementCount;
+  };
+  field.addEventListener("input", sync);
+  sync();
+  return section;
+}
 function editDialog(mode, target = state?.thread) {
   const sideArchive = mode === "archive-side";
   if (sessionWindow && mode !== "rename" && !sideArchive) return;
@@ -6903,13 +6938,29 @@ function editDialog(mode, target = state?.thread) {
     field = el("input", "answer-field");
     field.required = !creating;
     field.autocomplete = "off";
-    if (creating) field.placeholder = "Use the launch directory";
-    else
+    if (creating) {
+      field.placeholder = "Use the launch directory";
+      field.value = target?.cwd ?? "";
+      field.spellcheck = false;
+      field.setAttribute("autocapitalize", "none");
+    } else
       field.value =
         sideSelected() && target?.id === state.selectedId
           ? selectedSideTitle()
           : threadTitle(target, "");
     body.append(field);
+    if (creating) {
+      const label = body;
+      body = el("div");
+      body.append(
+        label,
+        recentDirectories(field, (path) => {
+          field.value = path;
+          field.dispatchEvent(new Event("input"));
+          submit.focus({ preventScroll: true });
+        }),
+      );
+    }
   }
   const cancel = button("Cancel", "secondary", () => $("dialog").close());
   const submit = el(
@@ -6977,7 +7028,7 @@ function editDialog(mode, target = state?.thread) {
     };
   }
 }
-$("new-session").onclick = () => editDialog("create");
+$("new-session").onclick = () => editDialog("create", null);
 function canRenameTitle() {
   const side = sideSelected();
   return (
