@@ -16,6 +16,60 @@ const settings = (model) => ({
   defaultReasoningEffort: "low",
 });
 
+async function verifyTyping(page) {
+  const box = page.locator("#message");
+  await box.fill("Read  next");
+  const result = await box.evaluate((field) => {
+    const observer = new MutationObserver(() => {});
+    observer.observe(field.form, {
+      childList: true,
+      attributes: true,
+      subtree: true,
+    });
+    field.setSelectionRange(5, 5);
+    for (const word of ["these ", "project ", "notes"]) {
+      field.setRangeText(word, field.selectionStart, field.selectionEnd, "end");
+      field.dispatchEvent(
+        new InputEvent("input", {
+          data: word,
+          inputType: "insertText",
+          bubbles: true,
+        }),
+      );
+    }
+    const mutations = observer.takeRecords().map((record) => record.target.id);
+    observer.disconnect();
+    return {
+      mutations,
+      text: field.value,
+      caret: [field.selectionStart, field.selectionEnd],
+      composingEnter: field.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          isComposing: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    };
+  });
+  assert.equal(result.text, "Read these project notes next");
+  assert.deepEqual(result.caret, [24, 24]);
+  assert(result.composingEnter);
+  assert.deepEqual(result.mutations, []);
+  assert(await page.locator("#queue-message").isEnabled());
+  await box.fill(" ");
+  assert(await page.locator("#queue-message").isDisabled());
+  assert(await page.locator("#send").isDisabled());
+  await box.fill("/btw A question");
+  assert.equal(await page.locator("#send-label").textContent(), "Side chat");
+  await box.fill("Continue working");
+  assert.equal(await page.locator("#send-label").textContent(), "Steer");
+  await page.reload();
+  await page.getByText("Plan mode", { exact: true }).waitFor();
+  assert.equal(await box.inputValue(), "Continue working");
+}
+
 async function verify(browser) {
   const ctx = await browser.newContext({
     viewport: { width: 1600, height: 900 },
@@ -24,9 +78,11 @@ async function verify(browser) {
   const writes = [],
     searches = [],
     turns = [];
+  let socket;
   await fixture([main, readonly], ({ method, params, peer, id }) => {
     const reply = (result) => peer.send(JSON.stringify({ id, result }));
-    if (method === "thread/resume" || method === "thread/read")
+    if (method === "thread/resume" || method === "thread/read") {
+      socket = peer;
       reply({
         thread: {
           id: params.threadId,
@@ -39,13 +95,14 @@ async function verify(browser) {
           ...(params.threadId === side ? { attachedToThreadId: main } : {}),
         },
         model: "sample-small",
+        collaborationMode: { mode: "plan" },
         reasoningEffort: "low",
         initialTurnsPage: {
           data: [{ id: "active", status: "inProgress", items: [] }],
           nextCursor: null,
         },
       });
-    else if (method === "model/list")
+    } else if (method === "model/list")
       reply({
         data: [
           settings("sample-small"),
@@ -121,6 +178,35 @@ async function verify(browser) {
     await visit(main);
     await model.waitFor();
     await files.waitFor();
+    await verifyTyping(p);
+    const hint = await p
+      .locator("#composer-status")
+      .evaluateHandle((e) => e.firstChild);
+    socket.send(
+      JSON.stringify({
+        method: "item/started",
+        params: {
+          threadId: main,
+          turnId: "active",
+          item: {
+            type: "agentMessage",
+            id: "response",
+            text: "Checking the project.",
+          },
+        },
+      }),
+    );
+    await p
+      .locator('#messages [data-item-id="response"]')
+      .getByText("Checking the project.")
+      .waitFor();
+    assert(
+      await hint.evaluate(
+        (node) =>
+          node === document.getElementById("composer-status").firstChild,
+      ),
+    );
+    await hint.dispose();
     assert.match(await model.innerText(), /sample-small.*low/);
     await choose("Keep this draft ready", 5, 9, true);
     const original = await selection();
