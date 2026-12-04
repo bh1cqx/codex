@@ -414,6 +414,7 @@ let filter = "all";
 let catalogDirectory = "";
 let selected;
 let renderedThread;
+let catalogReturn;
 let previousTurns;
 let previousRequests;
 let previousQuestions;
@@ -2336,27 +2337,64 @@ function activeCatalogFilter() {
 }
 
 // Follow the previous visible order when a live filter drops the focused row.
-function focusAfterCatalogRemoval(list, previous, id) {
+function adjacentCatalogRow(list, order, id) {
   let preceding = null;
   let passed = false;
-  for (const key of previous.keys()) {
+  for (const key of order) {
     if (key === id) {
       passed = true;
       continue;
     }
     const entry = $(`session-entry-${key}`);
     if (!entry || entry.hidden) continue;
-    if (passed) {
-      entry.querySelector(".session-row").focus({ preventScroll: true });
-      return;
-    }
+    if (passed) return entry.querySelector(".session-row");
     preceding = entry;
   }
-  const target =
-    (
-      preceding || list.querySelector(".session-entry:not([hidden])")
-    )?.querySelector(".session-row") || activeCatalogFilter();
-  target?.focus({ preventScroll: true });
+  return (
+    preceding || list.querySelector(".session-entry:not([hidden])")
+  )?.querySelector(".session-row");
+}
+
+function rememberCatalogRow(id) {
+  const catalog = $("catalog");
+  const row = $(`session-entry-${id}`)?.querySelector(".session-row");
+  if (!row?.getClientRects().length) return null;
+  const top =
+    row.getBoundingClientRect().top - catalog.getBoundingClientRect().top;
+  if (top + row.offsetHeight <= 0 || top >= catalog.clientHeight) return null;
+  return {
+    id,
+    account: state.catalogAccount,
+    top,
+    order: [...(renderedLists.get($("session-list"))?.keys() ?? [])],
+  };
+}
+
+function restoreCatalogRow(id) {
+  const saved = catalogReturn;
+  catalogReturn = null;
+  const entry = $(`session-entry-${id}`);
+  const list = $("session-list");
+  const same = saved?.id === id && saved.account === state.catalogAccount;
+  let target = entry?.hidden
+    ? list.querySelector(
+        `.group-toggle[aria-controls~="${CSS.escape(entry.id)}"]`,
+      )
+    : entry?.querySelector(".session-row");
+  if (!target && same) target = adjacentCatalogRow(list, saved.order, id);
+  if (!target) target = $("catalog-title");
+  target.focus({ preventScroll: true });
+  if (same && target !== $("catalog-title")) {
+    const catalog = $("catalog");
+    const top = Math.min(
+      Math.max(0, saved.top),
+      Math.max(0, catalog.clientHeight - target.offsetHeight),
+    );
+    catalog.scrollTop +=
+      target.getBoundingClientRect().top -
+      catalog.getBoundingClientRect().top -
+      top;
+  } else target.scrollIntoView({ block: "nearest" });
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner;
@@ -2584,7 +2622,10 @@ function renderCatalog() {
         )
         ?.focus({ preventScroll: true });
     } else if (!updated) {
-      focusAfterCatalogRemoval(list, previous, focusedId);
+      const next =
+        adjacentCatalogRow(list, previous.keys(), focusedId) ||
+        activeCatalogFilter();
+      next?.focus({ preventScroll: true });
     } else if (control && !entry.isConnected) {
       updated.querySelector(control).focus({ preventScroll: true });
     }
@@ -7474,6 +7515,8 @@ function render() {
   renderUnconfirmedDrafts();
   if ($("dialog").open) refreshDialog?.();
   else refreshDialog = null;
+  if (!sessionWindow && detail && state.mainId !== priorMain)
+    catalogReturn = rememberCatalogRow(state.mainId);
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
   if (changedThread) detailsToggle.setAttribute("aria-expanded", "false");
@@ -7495,23 +7538,13 @@ function render() {
     attemptedRead = readPending = null;
     const returning = !id && renderedThread;
     if (returning) updateUrl(null, true);
-    const previousEntry =
-      returning && $(`session-entry-${priorMain || renderedThread}`);
+    const previousId = priorMain || renderedThread;
     renderedThread = id;
     if (detail) {
       if (document.activeElement !== messageBox)
         $("conversation-title").focus({ preventScroll: true });
-    } else if (returning) {
-      const row =
-        previousEntry &&
-        !previousEntry.hidden &&
-        previousEntry.querySelector(".session-row");
-      const group =
-        previousEntry?.hidden &&
-        $("session-list").querySelector(
-          `.group-toggle[aria-controls~="${CSS.escape(previousEntry.id)}"]`,
-        );
-      (row || group || $("catalog-title")).focus({ preventScroll: true });
+    } else if (returning && !sessionWindow) {
+      restoreCatalogRow(previousId);
     }
     previousTurns = previousRequests = previousFirst = undefined;
   }
