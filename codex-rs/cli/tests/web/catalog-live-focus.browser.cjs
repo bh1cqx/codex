@@ -1,0 +1,183 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+async function verify(browser, phone) {
+  const context = await browser.newContext({
+    viewport: { width: phone ? 320 : 1280, height: 800 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    const ids = Array.from(
+      { length: 12 },
+      (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    );
+    const threads = ids.map((id, i) => ({
+      id,
+      name: `Report ${i + 1}`,
+      cwd: "/workspace/notes",
+      updatedAt: 1700000000 - i,
+      status: { type: "idle" },
+      historyMode: "paginated",
+      canAcceptDirectInput: true,
+    }));
+    let socket;
+    const readStates = Object.fromEntries(
+      ids.map((id) => [
+        id,
+        { revision: "new", firstUnread: { type: "threadStart" } },
+      ]),
+    );
+    await fixture(ids, ({ id, method, params, peer }) => {
+      socket = peer;
+      let result;
+      if (method === "thread/list")
+        result = {
+          data:
+            params.archived || params.sourceKinds?.length
+              ? []
+              : (params.sectionId ? threads.slice(0, 2) : threads).filter(
+                  (thread) => !thread.archived,
+                ),
+          readStates,
+          nextCursor: null,
+        };
+      else if (method === "thread/resume" || method === "thread/read")
+        result = {
+          thread: threads.find((t) => t.id === params.threadId),
+          readState: readStates[params.threadId],
+          initialTurnsPage: { data: [], nextCursor: null },
+        };
+      else return false;
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(page);
+    const row = (i) => page.locator(`.session-row[data-thread-id="${ids[i]}"]`);
+    const more = (i) => page.locator(`#session-entry-${ids[i]} .row-more`);
+    const read = (i) => {
+      const readState = (readStates[ids[i]] = {
+        revision: "seen",
+        firstUnread: null,
+      });
+      socket.send(
+        JSON.stringify({
+          method: "thread/readState/changed",
+          params: { threadId: ids[i], readState },
+        }),
+      );
+    };
+    const focusOn = async (locator) =>
+      assert(await locator.evaluate((el) => el === document.activeElement));
+    await page.goto(origin + "/#token=test");
+    await row(11).waitFor();
+    const filter = page.locator(
+      phone ? "#more-filters" : '[data-filter="unread"]',
+    );
+    if (phone) await filter.selectOption("unread");
+    else await filter.click();
+    await page.locator("#grouping").selectOption("directory");
+    await row(2).focus();
+    read(2);
+    await row(2).waitFor({ state: "hidden" });
+    await focusOn(row(3));
+    await page.keyboard.press("ArrowDown");
+    await focusOn(row(4));
+
+    const rename = () => {
+      threads[4].name = "Updated report";
+      socket.send(
+        JSON.stringify({
+          method: "thread/name/updated",
+          params: { threadId: ids[4], threadName: threads[4].name },
+        }),
+      );
+    };
+    await more(4).focus();
+    rename();
+    await row(4)
+      .locator(".row-title")
+      .filter({ hasText: "Updated report" })
+      .waitFor();
+    await focusOn(more(4));
+    if (phone) await more(4).tap();
+    else await row(4).click({ button: "right" });
+    await page.locator("#row-menu").waitFor();
+    read(4);
+    await page.locator("#row-menu").waitFor({ state: "hidden" });
+    await focusOn(row(5));
+    assert(!new URL(page.url()).searchParams.has("thread"));
+
+    const query = page.locator("#query");
+    await query.focus();
+    read(5);
+    await row(5).waitFor({ state: "hidden" });
+    await focusOn(query);
+    if (!phone) {
+      await row(0).click();
+      await page
+        .locator("#conversation-title")
+        .filter({ hasText: "Report 1" })
+        .waitFor();
+      await page.locator("#message:enabled").waitFor();
+      await page.locator("#message").focus();
+      await focusOn(page.locator("#message"));
+      read(6);
+      await row(6).waitFor({ state: "hidden" });
+      await focusOn(page.locator("#message"));
+      await page.locator("#back").click();
+      await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+    }
+    await row(11).focus();
+    read(11);
+    await row(11).waitFor({ state: "hidden" });
+    await focusOn(row(10));
+    for (const i of [0, 1, 3, 7, 8, 9, 6]) read(i);
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll("#session-list .session-row").length === 1,
+    );
+    read(10);
+    await row(10).waitFor({ state: "hidden" });
+    await focusOn(filter);
+
+    await page.locator('[data-filter="all"]').click();
+    await row(3).focus();
+    threads[4].updatedAt += 3600;
+    threads[3].archived = true;
+    await page.locator("#refresh").evaluate((button) => button.click());
+    await page.waitForFunction(
+      (id) =>
+        document.querySelectorAll(
+          ".session-entry:not([data-pinned]) .session-row",
+        )[0]?.dataset.threadId === id,
+      ids[4],
+    );
+    await row(3).waitFor({ state: "hidden" });
+    await focusOn(row(4));
+    if (phone) await more(4).tap();
+    else await row(4).press("Shift+F10");
+    await page.locator("#row-menu").waitFor();
+    socket.send(JSON.stringify({ method: "account/updated", params: {} }));
+    await page.locator("#row-menu").waitFor({ state: "hidden" });
+    await focusOn(page.locator("#catalog-title"));
+  } finally {
+    await context.close();
+  }
+}
+if (require.main === module)
+  (async () => {
+    const browser = await (
+      process.argv.includes("--webkit") ? webkit : chromium
+    ).launch();
+    try {
+      for (const phone of [false, true]) await verify(browser, phone);
+    } finally {
+      await browser.close();
+    }
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

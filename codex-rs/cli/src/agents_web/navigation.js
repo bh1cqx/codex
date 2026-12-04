@@ -945,7 +945,13 @@ export function installRowMenu(
   scrollRoot.addEventListener("scroll", () => dismiss());
   window.addEventListener("resize", () => dismiss());
   window.addEventListener("blur", () => dismiss());
-  return { sync, dismiss };
+  return {
+    sync,
+    dismiss,
+    get focusedRowId() {
+      return id && menu.contains(document.activeElement) ? id : null;
+    },
+  };
 }
 
 export function installNavigator({
