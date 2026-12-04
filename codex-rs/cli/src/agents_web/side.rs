@@ -207,7 +207,12 @@ impl Temporary {
             return Ok(true);
         }
         match method {
-            Some(method @ ("thread/queue/add" | "thread/queue/list" | "thread/queue/delete")) => {
+            Some(
+                method @ ("thread/queue/add"
+                | "thread/queue/list"
+                | "thread/queue/delete"
+                | "thread/queue/reorder"),
+            ) => {
                 self.queue_request(method, &value["params"], &id, message.len(), browser)
                     .await?;
             }

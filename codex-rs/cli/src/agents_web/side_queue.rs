@@ -1,5 +1,7 @@
 use super::*;
 use codex_app_server_protocol::ThreadQueueAddParams;
+use codex_app_server_protocol::ThreadQueueReorderParams;
+use std::collections::HashMap;
 use std::collections::VecDeque;
 
 pub(super) const START: &str = "web-side-queue-start";
@@ -40,6 +42,45 @@ impl Queue {
         self.entries.push_back((entry.clone(), size));
         self.bytes += size;
         Ok(json!({"queuedSubmission":entry}))
+    }
+
+    fn reorder(&mut self, ids: &[String]) -> anyhow::Result<()> {
+        let positions: HashMap<&str, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        ensure!(
+            ids.len() == self.entries.len()
+                && positions.len() == ids.len()
+                && self.entries.iter().all(|(entry, _)| entry["id"]
+                    .as_str()
+                    .is_some_and(|id| positions.contains_key(id))),
+            "The queue changed. Check the order and try again."
+        );
+        ensure!(
+            !self.starting || ids.first().is_some_and(|id| self.entries[0].0["id"] == *id),
+            "The first queued message is already starting."
+        );
+        self.entries.make_contiguous().sort_by_key(|(entry, _)| {
+            positions[entry["id"].as_str().expect("validated queued ID")]
+        });
+        Ok(())
+    }
+
+    fn page(&self) -> Value {
+        let entries = self
+            .entries
+            .iter()
+            .map(|(entry, _)| entry)
+            .collect::<Vec<_>>();
+        let mut page = json!({"data": entries, "nextCursor": null});
+        if self.starting
+            && let Some((entry, _)) = self.entries.front()
+        {
+            page["webStartingId"] = entry["id"].clone();
+        }
+        page
     }
 
     fn remove(&mut self, id: &Value) -> anyhow::Result<bool> {
@@ -101,13 +142,17 @@ impl Temporary {
         } else {
             match method {
                 "thread/queue/add" => self.queue.add(params, size),
+                "thread/queue/reorder" => {
+                    serde_json::from_value::<ThreadQueueReorderParams>(params.clone())
+                        .map_err(anyhow::Error::from)
+                        .and_then(|params| self.queue.reorder(&params.queued_submission_ids))
+                        .map(|()| json!({}))
+                }
                 "thread/queue/delete" => self
                     .queue
                     .remove(&params["queuedSubmissionId"])
                     .map(|deleted| json!({"deleted":deleted})),
-                _ => Ok(
-                    json!({"data":self.queue.entries.iter().map(|(entry,_)|entry).collect::<Vec<_>>(),"nextCursor":null}),
-                ),
+                _ => Ok(self.queue.page()),
             }
         };
         let changed = method != "thread/queue/list" && result.is_ok();
@@ -120,7 +165,9 @@ impl Temporary {
             .await?;
         if changed {
             self.queue_changed(browser).await?;
-            self.start_next_queued().await?;
+            if method != "thread/queue/reorder" {
+                self.start_next_queued().await?;
+            }
         }
         Ok(())
     }
@@ -183,6 +230,34 @@ impl Temporary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reordering_side_queue_keeps_inputs_and_a_starting_head() -> anyhow::Result<()> {
+        let mut q = Queue::default();
+        let ids: Vec<String> = (0..3).map(|_| ThreadId::new().to_string()).collect();
+        for id in &ids {
+            q.add(&json!({"threadId":ThreadId::new(), "clientUserMessageId":id, "input":[{"type":"image","url":"data:image/png;base64,AA=="}]}), 100)?;
+        }
+        q.starting = true;
+        let reordered = vec![ids[0].clone(), ids[2].clone(), ids[1].clone()];
+        let reversed: Vec<_> = ids.iter().rev().cloned().collect();
+        let previous = q.entries.clone();
+        for invalid in [ids[..2].to_vec(), vec![ids[0].clone(); 3], reversed.clone()] {
+            assert!(q.reorder(&invalid).is_err());
+            assert_eq!(q.entries, previous);
+        }
+        q.reorder(&reordered)?;
+        assert_eq!(q.page()["webStartingId"], ids[0]);
+        assert_eq!(q.entries[0], previous[0]);
+        assert_eq!(q.entries[1], previous[2]);
+        assert_eq!(q.entries[2], previous[1]);
+        assert_eq!(q.bytes, 300);
+        q.starting = false;
+        q.reorder(&reversed)?;
+        assert_eq!(q.entries[0], previous[2]);
+        assert!(q.page().get("webStartingId").is_none());
+        Ok(())
+    }
 
     #[test]
     fn queued_drafts_deduplicate_without_reordering_and_cannot_be_removed_while_starting()

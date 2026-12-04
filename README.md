@@ -87,7 +87,7 @@ Select **Side chats** in the conversation header to start a chat or reopen one. 
 
 To archive a saved side conversation, right-click its name in **Side chats** or use its **⋯** button, then choose **Archive** and confirm the chat’s name. **Shift+F10** opens the same menu from the keyboard. The chat leaves the list, and browser tabs viewing it return to the parent. Temporary side chats last for the connection and have no archive entry.
 
-If a temporary side is busy, a queued follow-up runs there after its active turn finishes, even if you switch to the main thread. If the connection closes before delivery is confirmed, **Unconfirmed side drafts** lets you review the message and put it in a side composer to send yourself.
+Expand **Queued** and use the arrows beside a follow-up to move it earlier or later. If a temporary side is busy, a queued follow-up runs there after its active turn finishes, even if you switch to the main thread. If the connection closes before delivery is confirmed, **Unconfirmed side drafts** lets you review the message and put it in a side composer to send yourself.
 
 Choose the folder beside the search field to filter the list to one exact working directory. Status counts, **Decision inbox**, and **New session** then use that directory. Select the path below the search field to show all directories. The activity buttons in the top bar cover every directory.
 

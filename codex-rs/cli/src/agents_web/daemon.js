@@ -835,6 +835,9 @@ export function createAgentClient({
   const fixedWindow = "This window is limited to its selected session.";
   const state = {
     connection: "disconnected",
+    get movingQueue() {
+      return Boolean(queueMove && queueMove.id === state.selectedId);
+    },
     get catalogAccount() {
       return catalogAccount;
     },
@@ -871,6 +874,7 @@ export function createAgentClient({
     submittedQuestions: new Set(),
     unconfirmedQuestions: new Set(),
     queued: [],
+    queueStartingId: null,
     error: null,
   };
   const submissions = new Map(),
@@ -1201,17 +1205,20 @@ export function createAgentClient({
 
   let creating = Promise.resolve();
   let queueRevision = 0;
+  let queueMove = null;
   async function refreshQueue(threadId) {
     if (threadId !== state.selectedId) return;
     const revision = ++queueRevision;
     const peer = socket;
+    const account = catalogAccount;
     const current = () =>
       revision === queueRevision &&
       peer === socket &&
+      account === catalogAccount &&
       threadId === state.selectedId;
     const rows = [];
     const cursors = new Set();
-    let cursor;
+    let cursor, startingId;
     try {
       do {
         const page = await request("thread/queue/list", {
@@ -1222,6 +1229,7 @@ export function createAgentClient({
         if (!current()) return;
         if (!Array.isArray(page?.data))
           throw new Error("The daemon returned an invalid queue.");
+        if (!cursor) startingId = page.webStartingId ?? null;
         rows.push(...page.data);
         cursor = page.nextCursor;
         if (cursor && cursors.has(cursor))
@@ -1229,10 +1237,79 @@ export function createAgentClient({
         cursors.add(cursor);
       } while (cursor);
       state.queued = rows;
+      state.queueStartingId = startingId;
       onQueueSnapshot(threadId, rows);
       changed();
+      return rows;
     } catch {
       if (current()) onQueueSnapshot(threadId, null);
+    }
+  }
+
+  async function moveQueued(threadId, expected, fromId, toId, direction) {
+    const generation = selection;
+    const account = catalogAccount;
+    const peer = socket;
+    function checkOwner() {
+      if (
+        peer !== socket ||
+        account !== catalogAccount ||
+        generation !== selection ||
+        writableThread() !== threadId ||
+        state.selectedId !== threadId
+      )
+        throw new Error(
+          "The selected session changed before moving the message.",
+        );
+    }
+    checkOwner();
+    if (queueMove?.id === threadId) return;
+    const move = { id: threadId };
+    queueMove = move;
+    changed();
+    async function apply() {
+      checkOwner();
+      const rows = await refreshQueue(threadId);
+      checkOwner();
+      const ids = rows?.map((row) => row.id);
+      if (
+        !ids ||
+        (direction !== -1 && direction !== 1) ||
+        ids.length !== expected.length ||
+        ids.some((id, i) => id !== expected[i]) ||
+        new Set(ids).size !== ids.length
+      )
+        throw new Error("The queue changed. Check the order and try again.");
+      const visible = rows.filter((row) => !isStreamRetry(row));
+      const index = visible.findIndex((row) => row.id === fromId);
+      if (fromId === state.queueStartingId || toId === state.queueStartingId)
+        throw new Error("The first queued message is already starting.");
+      if (index < 0 || visible[index + direction]?.id !== toId)
+        throw new Error(
+          "The queued messages are no longer next to each other.",
+        );
+      const from = ids.indexOf(fromId);
+      const to = ids.indexOf(toId);
+      [ids[from], ids[to]] = [ids[to], ids[from]];
+      await request("thread/queue/reorder", {
+        threadId,
+        queuedSubmissionIds: ids,
+      });
+    }
+    try {
+      if (globalThis.navigator?.locks)
+        await navigator.locks.request(`codex-web-queue-${threadId}`, apply);
+      else await apply();
+    } finally {
+      if (
+        peer === socket &&
+        account === catalogAccount &&
+        generation === selection &&
+        threadId === state.selectedId
+      )
+        await refreshQueue(threadId);
+      if (queueMove === move) queueMove = null;
+      changed();
     }
   }
   let olderCursor, olderRequest;
@@ -2406,6 +2483,7 @@ export function createAgentClient({
       requests: [],
       observedQuestions: [],
       queued: [],
+      queueStartingId: null,
     });
   }
 
@@ -3395,6 +3473,8 @@ export function createAgentClient({
       state.historyTurn = null;
       catalogAccount++;
       state.catalogStatus = "loading";
+      state.queued = [];
+      if (state.selectedId) void refreshQueue(state.selectedId);
       modelCatalogs.clear();
       catalogMarks.clear();
       holdUnread = false;
@@ -4468,6 +4548,7 @@ export function createAgentClient({
     },
     send: (text, attachments, id) => deliver(text, false, attachments, id),
     queue: (text, attachments, id) => deliver(text, true, attachments, id),
+    moveQueued,
     async removeQueued(
       queuedSubmissionId,
       expectedThreadId = state.selectedId,
