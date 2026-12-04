@@ -721,11 +721,16 @@ export function installRowMenu(
     scrollRoot = byId("catalog"),
   },
 ) {
-  let id, opener, choices, anchorPoint, tmuxGroup, colors;
+  let id, opener, choices, anchorPoint, triggerBox, tmuxGroup, colors;
   const entryFor = (target) => target.closest("li");
   const rowIn = (entry) => entry?.querySelector(`button[${rowAttribute}]`);
   const currentRow = () =>
     list.querySelector(`button[${rowAttribute}="${CSS.escape(id)}"]`);
+  function triggerFor(row) {
+    return opener === "more"
+      ? row?.closest("li")?.querySelector(moreSelector)
+      : row;
+  }
   function place() {
     placeContextMenu(menu, anchorPoint);
   }
@@ -891,10 +896,8 @@ export function installRowMenu(
     menu.hidden = false;
     sync();
     if (menu.hidden) return false;
-    const box = (
-      opener === "more" ? anchor.closest(moreSelector) : row
-    ).getBoundingClientRect();
-    anchorPoint = { x: x ?? box.left, y: y ?? box.bottom };
+    triggerBox = triggerFor(row).getBoundingClientRect();
+    anchorPoint = { x: x ?? triggerBox.left, y: y ?? triggerBox.bottom };
     place();
     menu.querySelector('[role="menuitem"]').focus({ preventScroll: true });
     const desktopInput = pointerType
@@ -944,7 +947,13 @@ export function installRowMenu(
   document.addEventListener("focusin", (event) => {
     if (id && !menu.contains(event.target)) dismiss();
   });
-  scrollRoot.addEventListener("scroll", () => dismiss());
+  scrollRoot.addEventListener("scroll", () => {
+    if (!id) return;
+    // Scrolling a row into view can deliver its event after the menu opens.
+    const box = triggerFor(currentRow())?.getBoundingClientRect();
+    if (!box || box.left !== triggerBox.left || box.top !== triggerBox.top)
+      dismiss();
+  });
   window.addEventListener("resize", () => dismiss());
   window.addEventListener("blur", () => dismiss());
   return {
