@@ -502,6 +502,64 @@ async function verifyFilters(browser, width, sidebar = 0) {
     await ctx.close();
   }
 }
+async function verifyUnchangedRefresh(browser) {
+  const context = await browser.newContext({
+    locale: "en-US",
+    timezoneId: "America/Los_Angeles",
+  });
+  try {
+    const page = await context.newPage();
+    const host = catalog();
+    const seconds = (date) => Date.parse(date) / 1000;
+    host.threads[0].updatedAt = seconds("2026-12-29T20:00:00Z");
+    host.threads[1].updatedAt = seconds("2027-01-01T07:58:00Z");
+    await page.clock.setFixedTime(new Date("2027-01-01T07:59:00Z"));
+    await host.setup(page);
+    await page.goto(`${origin}/#token=test`);
+    const entry = (i) => page.locator(`#session-entry-${host.threads[i].id}`);
+    const time = (i) => entry(i).locator("time");
+    await time(0)
+      .filter({ hasText: /^Dec 29$/ })
+      .waitFor();
+    assert.equal(await time(1).innerText(), "1m ago");
+    const pinned = page.locator('.group-toggle[data-group="pinned"]');
+    await pinned.click();
+    await entry(0).waitFor({ state: "hidden" });
+    await page.evaluate(() => {
+      const list = document.getElementById("session-list");
+      window.listWrites = 0;
+      new MutationObserver((records) => {
+        window.listWrites += records.length;
+      }).observe(list, { attributes: true, childList: true, subtree: true });
+    });
+    async function refresh() {
+      await page.locator("#refresh").click();
+      await page.waitForFunction(
+        () => !document.getElementById("refresh").disabled,
+      );
+      await page.evaluate(
+        () =>
+          new Promise((r) =>
+            requestAnimationFrame(() => requestAnimationFrame(r)),
+          ),
+      );
+    }
+    await refresh();
+    assert.equal(await page.evaluate(() => window.listWrites), 0);
+    await page.clock.setFixedTime(new Date("2027-01-01T08:01:00Z"));
+    host.threads[2].name = "Revised title";
+    await refresh();
+    assert.equal(await time(1).innerText(), "3m ago");
+    assert.equal(await time(0).textContent(), "Dec 29, 2026");
+    assert.equal(
+      await entry(2).locator(".row-title").innerText(),
+      "Revised title",
+    );
+    assert.equal(await pinned.getAttribute("aria-expanded"), "false");
+  } finally {
+    await context.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const engine = process.argv.includes("--webkit") ? webkit : chromium;
@@ -511,6 +569,7 @@ if (require.main === module)
         : {},
     );
     try {
+      await verifyUnchangedRefresh(b);
       for (const touch of [false, true]) await verify(b, touch);
       for (const w of [320, 390, 1280]) await verifyFilters(b, w);
       for (const w of [240, 330, 440]) await verifyFilters(b, 1280, w);
