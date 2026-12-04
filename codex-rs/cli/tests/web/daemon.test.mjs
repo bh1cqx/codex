@@ -102,6 +102,38 @@ async function fixture(t, handler = () => {}, options = {}) {
   return { client, peer: peers[0], peers };
 }
 
+test("saved search passes the requested order with its opaque cursor and timestamps", async (t) => {
+  const hits = [
+    {
+      thread: row("sample", 300, { createdAt: 100, recencyAt: 200 }),
+      snippet: "indexed",
+    },
+  ];
+  const calls = [];
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method !== "thread/search") return false;
+    calls.push(req.params);
+    peer.respond(req, page(hits));
+    return true;
+  });
+  await client.searchSessions("sample");
+  const result = await client.searchSessions(
+    "sample",
+    "created:2",
+    "created_at",
+  );
+  assert.deepEqual(
+    calls.map(({ sortKey, cursor }) => [sortKey, cursor]),
+    [
+      ["recency_at", undefined],
+      ["created_at", "created:2"],
+    ],
+  );
+  assert.deepEqual(result.data, [
+    { ...hits[0].thread, searchSnippet: "indexed" },
+  ]);
+});
+
 test("only a matching stream-retry envelope suppresses its terminal disconnect notice", async (t) => {
   const token = "12e450b4-b953-41f0-a529-8b41d8ad4073";
   const content = [

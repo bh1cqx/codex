@@ -301,7 +301,7 @@ function sessionMetadata(result) {
   };
 }
 
-function recency(thread) {
+export function recency(thread) {
   return thread.recencyAt ?? thread.updatedAt;
 }
 
@@ -4177,7 +4177,7 @@ export function createAgentClient({
       historyChanged = true;
       refresh().catch(report);
     },
-    async searchSessions(searchTerm, cursor = null) {
+    async searchSessions(searchTerm, cursor = null, sortKey = "recency_at") {
       if (singleThreadId) throw new Error(fixedWindow);
       const peer = socket,
         account = catalogAccount;
@@ -4186,7 +4186,7 @@ export function createAgentClient({
         ...(cursor !== null && { cursor }),
         currentAccountOnly: true,
         sourceKinds: ["cli", "vscode", "exec", "appServer", "subAgent"],
-        sortKey: "recency_at",
+        sortKey,
         limit: THREAD_PAGE,
       });
       if (

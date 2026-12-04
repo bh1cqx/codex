@@ -1080,17 +1080,29 @@
           ×
         </button>
       </div>
-      <input
-        id="navigator-search"
-        type="search"
-        class="answer-field"
-        autocomplete="off"
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded="true"
-        aria-controls="navigator-list"
-        aria-labelledby="navigator-title"
-      />
+      <div class="navigator-query">
+        <input
+          id="navigator-search"
+          type="search"
+          class="answer-field"
+          autocomplete="off"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-controls="navigator-list"
+          aria-labelledby="navigator-title"
+        />
+        <button
+          id="navigator-sort"
+          type="button"
+          class="secondary"
+          aria-pressed="false"
+          aria-label="Sort by creation time"
+          hidden
+        >
+          Last active
+        </button>
+      </div>
       <label id="navigator-author" hidden
         >Author
         <select>
