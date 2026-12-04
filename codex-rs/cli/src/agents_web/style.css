@@ -2342,7 +2342,33 @@ kbd {
   color: var(--muted);
   font-size: var(--other-font-size, 12px);
 }
+#goal-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 0 8px 21px;
+}
+#goal-controls button {
+  min-height: 30px;
+  font: inherit;
+}
+#goal-toggle {
+  color: var(--accent);
+}
+#goal-input {
+  width: 100%;
+  resize: vertical;
+}
+.goal-dialog .goal-explanation {
+  color: var(--muted);
+}
+.goal-dialog blockquote {
+  overflow-wrap: anywhere;
+}
 @media (pointer: coarse) {
+  #goal-controls button {
+    min-height: 44px;
+  }
   #session-goal summary {
     min-height: 34px;
   }
@@ -5216,7 +5242,8 @@ dialog h2 {
   display: grid;
   gap: 5px;
 }
-.checkpoint-dialog {
+.checkpoint-dialog,
+.goal-dialog {
   display: grid;
   gap: 12px;
   min-width: 0;
