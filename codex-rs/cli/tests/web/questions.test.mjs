@@ -6,8 +6,10 @@ import {
   finishQuestion,
   isAsyncQuestionOnly,
   observeQuestion,
+  observedRows,
   parseQuestionReply,
   questionProjection,
+  submitQuestion,
 } from "../../src/agents_web/questions.js";
 
 const key = (id, index) =>
@@ -237,4 +239,49 @@ test("exact typed question output reveals only known non-secret answers and a ge
         .answers,
       [],
     );
+});
+
+test("only unambiguous non-secret values get a submitted-answer label", () => {
+  const questions = [
+    { id: "layout", question: "Which layout?" },
+    { id: "shared", question: "Which value?" },
+    { id: "shared", question: "Private?", isSecret: true },
+  ];
+  const base = observeQuestion(
+    { id: 4, params: { turnId: "t", itemId: "c", questions } },
+    [],
+  );
+  const result = {
+    answers: {
+      layout: { answers: ["Wide"] },
+      shared: { answers: ["keep-private"] },
+      unknown: { answers: ["never-requested"] },
+    },
+  };
+  const sending = submitQuestion(base, result);
+  result.answers.layout.answers[0] = "Later change";
+  const expected = [
+    [["Wide"], true],
+    [[], false],
+    [[], false],
+  ];
+  const answers = (record) =>
+    observedRows(record).map((r) => [r.answers, r.submittedHere]);
+  assert.deepEqual(answers(sending), expected);
+  assert.deepEqual(answers(finishQuestion(sending)), expected);
+  assert.deepEqual(
+    answers(
+      finishQuestion(sending, {
+        type: "functionCallOutput",
+        id: "c",
+        name: "request_user_input",
+        output: { answers: {} },
+      }),
+    ),
+    [
+      [[], false],
+      [[], false],
+      [[], false],
+    ],
+  );
 });

@@ -3139,12 +3139,6 @@ pre {
 .turn-error {
   font-size: var(--other-font-size, 13px);
 }
-.transcript-questions {
-  margin: 0;
-  padding: 4px 8px;
-  border-inline-start: 2px solid var(--input);
-  background: var(--input-bg);
-}
 .question-list {
   display: grid;
   gap: 6px;
@@ -3152,16 +3146,40 @@ pre {
 .transcript-question {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
-  padding-block: 3px;
+  gap: 3px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--input);
+  border-radius: 8px;
+  background: var(--surface);
   overflow-wrap: anywhere;
+}
+.question-role {
+  display: block;
+  color: var(--muted);
+  font-size: var(--other-font-size, 12px);
+  font-weight: 650;
+  line-height: 1.4;
+}
+.transcript-question > .question-role:first-child,
+.mcp-form-field > .question-role:first-child {
+  color: var(--agent);
+}
+.question-role.answer-role {
+  color: var(--user);
+}
+.transcript-question > dt:not(:first-child) {
+  margin-block-start: 3px;
+  padding-block-start: 6px;
+  border-block-start: 1px solid var(--line);
+}
+.transcript-question > dd {
+  min-width: 0;
+  margin: 0;
 }
 .transcript-question .question-prompt {
   font-weight: 500;
-}
-.question-answer,
-.question-outcome {
-  margin: 0;
 }
 .question-answer {
   font-size: var(--prompt-font-size, inherit);
@@ -3250,6 +3268,10 @@ pre {
   color: var(--input);
   font: 600 var(--other-font-size, 12px) / 1.4 var(--mono);
 }
+.feedback-request .question-card-kind {
+  background: var(--agent-bg);
+  color: var(--agent);
+}
 .approval-request .question-card-kind {
   color: var(--attention);
   background: var(--attention-bg);
@@ -3307,6 +3329,9 @@ pre {
   padding: 0;
   font-weight: 600;
   line-height: 1.4;
+}
+.feedback-field > .answer-role {
+  margin-block: 2px 4px;
 }
 .question-required,
 .question-card-error {

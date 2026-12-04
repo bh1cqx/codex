@@ -85,6 +85,10 @@ async function verify(browser) {
       }),
     );
     await card.waitFor();
+    assert.equal(
+      await card.getByText("Your decision", { exact: true }).isVisible(),
+      expected.length > 0,
+    );
     assert.deepEqual(await actions.allTextContents(), expected);
     assert.equal(await card.locator('button:not([type="button"])').count(), 0);
     await card.evaluate((form) => form.requestSubmit());
