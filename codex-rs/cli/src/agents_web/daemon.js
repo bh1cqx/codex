@@ -1914,7 +1914,8 @@ export function createAgentClient({
     let cursor = null;
     const seenCursors = new Set();
     const cached = storedPages.get(sourceKinds);
-    const peer = socket;
+    const peer = socket,
+      account = catalogAccount;
     do {
       const page = await request("thread/list", {
         sourceKinds,
@@ -1932,6 +1933,8 @@ export function createAgentClient({
         useStateDbOnly: true,
       });
       if (socket !== peer) throw new Error("Disconnected from Codex.");
+      if (account !== catalogAccount)
+        throw new Error("The session catalog changed. Refresh the list.");
       for (const row of page.data.filter(visibleThread))
         rows.push({
           ...row,
@@ -2050,12 +2053,17 @@ export function createAgentClient({
     ];
   }
 
-  async function listLoadedMetadata(ids, peer) {
+  async function listLoadedMetadata(
+    ids,
+    peer,
+    members,
+    sourceKinds = NAMED_SOURCES,
+  ) {
     let page;
     try {
       page = await request("thread/list", {
         includedThreadIds: ids,
-        sourceKinds: NAMED_SOURCES,
+        sourceKinds,
         limit: ids.length,
         modelProviders: [],
         currentAccountOnly: true,
@@ -2072,6 +2080,7 @@ export function createAgentClient({
       acceptsListIds = false;
       return [];
     }
+    if (members) for (const row of page.data) members.add(row.id);
     if (!page.readStates) return [];
     return page.data
       .filter(
@@ -2163,7 +2172,8 @@ export function createAgentClient({
           if (stored.has(id) && fresh.has(id))
             candidates.set(id, stored.get(id));
         const missing = loaded.filter((id) => !fresh.has(id));
-        if (missing.length > METADATA_READ_CONCURRENCY) {
+        const members = batch.account > 0 ? new Set(stored.keys()) : null;
+        if (members || missing.length > METADATA_READ_CONCURRENCY) {
           for (
             let offset = 0;
             acceptsListIds && offset < missing.length;
@@ -2171,14 +2181,31 @@ export function createAgentClient({
           ) {
             if (socket !== peer || batch.account !== catalogAccount) return;
             const ids = missing.slice(offset, offset + THREAD_LIST_ID_LIMIT);
-            for (const row of await listLoadedMetadata(ids, peer)) {
+            const rows = await listLoadedMetadata(ids, peer, members);
+            if (socket !== peer || batch.account !== catalogAccount) return;
+            // Custom interactive sources are not expressible in the named source filter.
+            if (members && acceptsListIds) {
+              const unmatched = ids.filter((id) => !members.has(id));
+              if (unmatched.length)
+                rows.push(
+                  ...(await listLoadedMetadata(
+                    unmatched,
+                    peer,
+                    members,
+                    SOURCES[0],
+                  )),
+                );
+            }
+            for (const row of rows) {
               candidates.set(row.id, row);
               fresh.add(row.id);
             }
           }
         }
-        // Very new threads can already run before the saved list contains them.
-        const unresolved = missing.filter((id) => !fresh.has(id));
+        // Loaded IDs span accounts. After an owner change, only enrich rows in the new catalog.
+        const unresolved = missing.filter(
+          (id) => !fresh.has(id) && (!members || members.has(id)),
+        );
         for (
           let offset = 0;
           offset < unresolved.length;
@@ -2263,7 +2290,8 @@ export function createAgentClient({
         loadPreviews();
       })
       .catch((error) => {
-        if (socket === peer && batch.account === catalogAccount) {
+        if (batch.account !== catalogAccount) return;
+        if (socket === peer) {
           state.catalogStatus = "error";
           changed();
         }
@@ -2272,11 +2300,7 @@ export function createAgentClient({
       .finally(() => {
         if (listing === batch) {
           listing = null;
-          if (
-            (batch.pinRevision !== pinRevision ||
-              batch.account !== catalogAccount) &&
-            socket === peer
-          )
+          if (batch.pinRevision !== pinRevision && socket === peer)
             return refresh(true);
         }
       });
@@ -3525,6 +3549,14 @@ export function createAgentClient({
       );
       state.historyTurn = null;
       catalogAccount++;
+      listing = null;
+      receiptReads.clear();
+      visible = THREAD_PAGE;
+      pinOrder = [];
+      pinRevision++;
+      state.threads = [];
+      state.wakes = {};
+      state.hasMoreThreads = false;
       state.catalogStatus = "loading";
       state.queued = [];
       if (state.selectedId) void refreshQueue(state.selectedId);
