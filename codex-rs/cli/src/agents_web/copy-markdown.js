@@ -1,5 +1,5 @@
 const excluded =
-  '[hidden],[inert],[aria-hidden="true"],.sr-only,.copy-code,.worktree-diff-link,input,textarea,svg,script,style,template';
+  '[hidden],[inert],[aria-hidden="true"],.sr-only,.copy-code,.markdown-image-toggle,.markdown-image-display,.worktree-diff-link,input,textarea,svg,script,style,template';
 const blocks = new Set(
   "article aside blockquote details dialog div fieldset figure figcaption footer form h1 h2 h3 h4 h5 h6 header hr legend li main nav ol p pre section summary table ul".split(
     " ",
@@ -263,6 +263,8 @@ export function selectionMarkdown(root, range) {
     if (!rich || raw || !text) return text;
     if (tag === "a") {
       const target = linkTarget(node);
+      if (target && node.dataset.imageAlt !== undefined)
+        return `![${node.dataset.imageAlt ? text : ""}](${target})`;
       return target ? `[${text}](${target})` : text;
     }
     if (tag === "blockquote") return text.replace(/^/gm, "> ");
