@@ -270,18 +270,27 @@ function upcomingWake(thread) {
   const wake = state?.wakes?.[thread.id];
   return wake?.atMs > Date.now() ? wake : null;
 }
-function shortTime(seconds) {
-  if (!seconds) return "";
-  const minutes = Math.max(0, Math.floor((Date.now() / 1000 - seconds) / 60));
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
-  const date = new Date(seconds * 1000);
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    ...(date.getFullYear() !== new Date().getFullYear() && { year: "numeric" }),
-  });
+function catalogTimeFormatter() {
+  const now = Date.now();
+  const year = new Date(now).getFullYear();
+  const options = { month: "short", day: "numeric" };
+  let shortDate, fullDate;
+  return (seconds) => {
+    if (!seconds) return "";
+    const minutes = Math.max(0, Math.floor((now / 1000 - seconds) / 60));
+    if (minutes < 1) return "Just now";
+    if (minutes < 60) return `${minutes}m ago`;
+    if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
+    const date = new Date(seconds * 1000);
+    const format =
+      date.getFullYear() === year
+        ? (shortDate ??= new Intl.DateTimeFormat(undefined, options))
+        : (fullDate ??= new Intl.DateTimeFormat(undefined, {
+            ...options,
+            year: "numeric",
+          }));
+    return format.format(date);
+  };
 }
 function timeElement(seconds, cls, text) {
   const time = el("time", cls, text);
@@ -2014,7 +2023,7 @@ function catalogEntries(visible, grouping, collapsed) {
       const entries = rows.map((row) => ({
         ...row,
         update(node) {
-          node.hidden = !expanded;
+          node.toggleAttribute("hidden", !expanded);
         },
       }));
       if (!showHeadings) return entries;
@@ -2046,16 +2055,21 @@ function catalogEntries(visible, grouping, collapsed) {
         },
         update(item) {
           const toggle = item.querySelector("button");
-          toggle.setAttribute("aria-expanded", String(expanded));
-          toggle.setAttribute(
-            "aria-controls",
-            rows.map((row) => `session-entry-${row.key}`).join(" "),
-          );
-          toggle.setAttribute(
-            "aria-label",
-            `${label}, ${rows.length} ${rows.length === 1 ? "session" : "sessions"}`,
-          );
-          toggle.lastElementChild.textContent = String(rows.length);
+          const controls = rows
+            .map((row) => `session-entry-${row.key}`)
+            .join(" ");
+          if (toggle.getAttribute("aria-controls") !== controls)
+            toggle.setAttribute("aria-controls", controls);
+          if (toggle.getAttribute("aria-expanded") !== String(expanded))
+            toggle.setAttribute("aria-expanded", String(expanded));
+          const count = String(rows.length);
+          if (toggle.lastElementChild.textContent !== count) {
+            toggle.lastElementChild.textContent = count;
+            toggle.setAttribute(
+              "aria-label",
+              `${label}, ${count} ${rows.length === 1 ? "session" : "sessions"}`,
+            );
+          }
         },
       };
       return [heading, ...entries];
@@ -2127,6 +2141,7 @@ function renderCatalog() {
     saved: 0,
   };
   const visible = [];
+  const shortTime = catalogTimeFormatter();
   for (const thread of threads) {
     const displayStatus = catalogStatus(thread);
     const [key, label] = displayStatus;
