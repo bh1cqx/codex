@@ -918,6 +918,8 @@ export function createAgentClient({
   const receiptReads = new Map();
   let frozenReceipt = false;
   let pendingRead = null;
+  const catalogMarks = new Map();
+  let holdUnread = false;
   const temporaryDrafts = new Map();
   function finishSideDraft(id, status, reason) {
     const draft = temporaryDrafts.get(id);
@@ -985,6 +987,8 @@ export function createAgentClient({
       !displayed?.firstUnread ||
       displayed.revision !== revision ||
       state.readConflictRevision === revision ||
+      holdUnread ||
+      catalogMarks.get(id) === "unread" ||
       pendingRead
     )
       return null;
@@ -1036,6 +1040,76 @@ export function createAgentClient({
         pendingRead = null;
         if (received) changed();
       }
+    }
+  }
+
+  async function markCatalogRead(id, type, revision) {
+    const peer = socket,
+      account = catalogAccount,
+      visit = selection;
+    const current = () =>
+      peer === socket &&
+      account === catalogAccount &&
+      state.connection === "connected";
+    const row = () => state.threads.find((thread) => thread.id === id);
+    const observed = row()?.readState;
+    if (
+      singleThreadId ||
+      !current() ||
+      catalogPeer !== peer ||
+      !uuid.test(id) ||
+      !observed ||
+      observed.revision !== revision ||
+      type !== (observed.firstUnread ? "read" : "unread")
+    )
+      throw new Error("Read state changed. Reopen the session menu.");
+    if (catalogMarks.has(id))
+      throw new Error(
+        "A read-state update is already pending for this session.",
+      );
+    catalogMarks.set(id, type);
+    try {
+      let receipt,
+        conflict = false;
+      try {
+        const reply = await request("web/catalog/readState/update", {
+          threadId: id,
+          operation: { type },
+          expectedRevision: revision,
+        });
+        receipt = readReceipt(reply.readState);
+      } catch (error) {
+        if (!current() || error.data?.reason !== "readStateConflict")
+          throw error;
+        receipt = readReceipt(error.data.readState);
+        conflict = true;
+      }
+      if (!current() || !row())
+        throw new Error("The session catalog changed. Refresh the list.");
+      if (
+        !receipt ||
+        (!conflict &&
+          (type === "read"
+            ? receipt.firstUnread !== null
+            : receipt.firstUnread?.type !== "threadStart"))
+      )
+        throw new Error(
+          "Codex did not confirm the read state. Refresh the list.",
+        );
+      if (
+        visit === selection &&
+        state.selectedId === id &&
+        !conflict &&
+        [revision, receipt.revision].includes(row().readState?.revision)
+      )
+        holdUnread = type === "unread";
+      if (row().readState?.revision === revision)
+        updateReceipt(id, receipt, !frozenReceipt);
+      if (conflict)
+        throw new Error("Read state changed. Reopen the session menu.");
+    } finally {
+      if (peer === socket && account === catalogAccount)
+        catalogMarks.delete(id);
     }
   }
 
@@ -2211,6 +2285,7 @@ export function createAgentClient({
   function clearThread() {
     pendingRead = null;
     frozenReceipt = false;
+    holdUnread = false;
     state.readConflictRevision = null;
     permissionCatalog = null;
     openingSettings = null;
@@ -3210,6 +3285,8 @@ export function createAgentClient({
     if (method === "account/updated") {
       state.historyTurn = null;
       catalogAccount++;
+      catalogMarks.clear();
+      holdUnread = false;
       catalogPeer = null;
       storedPages.clear();
       submissions.clear();
@@ -3308,7 +3385,15 @@ export function createAgentClient({
     }
     if (method === "thread/readState/changed") {
       const readState = readReceipt(p.readState);
-      if (id && readState) updateReceipt(id, readState, !frozenReceipt);
+      if (id && readState) {
+        if (state.thread?.id === id) {
+          // Explicit marks from another client must survive the current visit.
+          if (readState.firstUnread?.type !== "threadStart") holdUnread = false;
+          else if (state.thread.readState?.firstUnread?.type !== "threadStart")
+            holdUnread = true;
+        }
+        updateReceipt(id, readState, !frozenReceipt);
+      }
       return;
     }
     if (method === "thread/closed" && state.selectedId === id) {
@@ -3594,6 +3679,7 @@ export function createAgentClient({
         "The connection closed before delivery was confirmed.",
       );
     receiptReads.clear();
+    catalogMarks.clear();
     storedPages.clear();
     forgetPreviews();
     state.threads = state.threads.map((row) => ({
@@ -3889,6 +3975,7 @@ export function createAgentClient({
     state,
     refresh,
     acknowledgeRead,
+    markCatalogRead,
     answerAsyncQuestion,
     refreshAccountRateLimits,
     refreshHostResources,
