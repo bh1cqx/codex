@@ -930,6 +930,7 @@ export function createAgentClient({
   const storedPages = new Map();
   let historyChanged = false;
   let selection = 0;
+  let linkLookup = 0;
   let subscription = null;
   let removed = null;
   let archivedRoot = null;
@@ -1002,6 +1003,49 @@ export function createAgentClient({
     });
     receiptReads.set(id, read);
     return read;
+  }
+
+  async function resolveThreadLink(id) {
+    const lookup = ++linkLookup,
+      generation = selection,
+      account = catalogAccount,
+      peer = socket;
+    const current = () =>
+      lookup === linkLookup &&
+      generation === selection &&
+      account === catalogAccount &&
+      peer === socket;
+    if (singleThreadId) throw new Error(fixedWindow);
+    if (!uuid.test(id) || id !== id.toLowerCase())
+      throw new Error("Invalid conversation link.");
+    if (state.connection !== "connected")
+      throw new Error("Wait for Codex to connect.");
+    if (id === state.selectedId) return null;
+    try {
+      const thread = (await readThread(id))?.thread;
+      if (!current()) return null;
+      if (thread?.id !== id)
+        throw new Error("Linked conversation unavailable.");
+      if (thread.ephemeral)
+        throw new Error("This conversation has no saved transcript.");
+      const owner = thread.attachedToThreadId;
+      if (owner == null) return { main: id, side: null };
+      if (!uuid.test(owner) || owner !== owner.toLowerCase() || owner === id)
+        throw new Error("Invalid side conversation owner.");
+      const parent =
+        state.mainThread?.id === owner
+          ? state.mainThread
+          : (await readThread(owner))?.thread;
+      if (!current()) return null;
+      if (parent?.id !== owner || parent.ephemeral || parent.attachedToThreadId)
+        throw new Error(
+          "The main session for this side conversation is unavailable.",
+        );
+      return { main: owner, side: id };
+    } catch (error) {
+      if (current()) throw error;
+      return null;
+    }
   }
 
   async function acknowledgeRead(id, revision) {
@@ -4372,6 +4416,7 @@ export function createAgentClient({
 
   return {
     state,
+    resolveThreadLink,
     refresh,
     refreshQueue,
     acknowledgeRead,

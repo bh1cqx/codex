@@ -25,7 +25,7 @@ import {
   inlineMarkdownTokens,
   prepareAssistantDirectives,
 } from "./file-citations.js";
-import { fencedMarkdown, messageText } from "./copy-markdown.js";
+import { fencedMarkdown, messageText, threadLinkId } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
 import {
   asyncQuestionNarrative,
@@ -139,6 +139,8 @@ const fileWindow = view === "file";
 const sessionWindow = view === "session" || diffWindow || fileWindow;
 const launchThread = launchParams.get("thread");
 const launchSide = launchParams.get("side");
+let launchLink =
+  !sessionWindow && launchParams.get("linked") === "1" && launchThread;
 let draftHandoffFocus =
   sessionWindow && !diffWindow && location.hash === "#message";
 const singleThreadId =
@@ -200,6 +202,13 @@ const client = createAgentClient({
   },
   onChange(next) {
     state = next;
+    if (launchLink && next.connection === "connected") {
+      const id = launchLink;
+      launchLink = null;
+      const params = new URLSearchParams(location.search);
+      if (params.get("linked") === "1" && params.get("thread") === id)
+        void followThreadLink(id, true);
+    }
     if (!diffWindow && selected !== next.selectedId) {
       selected = next.selectedId;
       messageBox.value = readDraft(selected);
@@ -478,6 +487,7 @@ function sideSelected() {
 function updateUrl(id, replace = false, side = null) {
   if (sessionWindow && id !== singleThreadId) return;
   const url = new URL(location.href);
+  url.searchParams.delete("linked");
   if (sessionWindow) url.searchParams.set("view", view);
   if (id) url.searchParams.set("thread", id);
   else url.searchParams.delete("thread");
@@ -507,6 +517,48 @@ function sessionUrl(thread, side) {
   url.searchParams.set("thread", thread);
   if (side) url.searchParams.set("side", side);
   return url;
+}
+async function followThreadLink(id, replace = false) {
+  const from = location.href;
+  try {
+    const route = await client.resolveThreadLink(id);
+    if (!route || location.href !== from) return;
+    if (replace) updateUrl(route.main, true, route.side);
+    openThread(route.main, !replace, route.side);
+  } catch (error) {
+    if (location.href === from) showError(error);
+  }
+}
+
+function threadAnchor(id) {
+  const anchor = el("a");
+  const url = sessionUrl(id);
+  // The destination may be a saved side conversation whose owner is known only after a read.
+  url.searchParams.set("linked", "1");
+  anchor.href = url.href;
+  if (sessionWindow) {
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+  }
+  anchor.onclick = anchor.onauxclick = (event) => {
+    if (event.defaultPrevented || event.altKey || event.button > 1) return;
+    if (
+      sessionWindow ||
+      event.button ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    ) {
+      if (url.protocol === "http:" && token) {
+        event.preventDefault();
+        openPrivateTab(new URL(url));
+      }
+      return;
+    }
+    event.preventDefault();
+    void followThreadLink(id);
+  };
+  return anchor;
 }
 function copySessionLink(thread, side) {
   return copyText(
@@ -549,13 +601,7 @@ function popOut(targetView, path, turnId, scope = null, git = null) {
       if (git.mode !== "branch") url.searchParams.set("compare", git.mode);
     }
   }
-  // The loopback server grants access through the launch fragment. HTTPS tunnels bootstrap their own.
-  if (url.protocol === "http:") url.hash = new URLSearchParams({ token });
-  window.open(
-    url.href,
-    "_blank",
-    "popup,noopener,noreferrer,width=920,height=760",
-  );
+  openPrivateTab(url, true);
 }
 $("pop-out-session").onclick = () => popOut("session");
 
@@ -1066,6 +1112,10 @@ function openFile(target) {
 function openFileTab(target, popup = false) {
   const url = new URL(fileHref(target));
   url.searchParams.set("view", "file");
+  openPrivateTab(url, popup);
+}
+function openPrivateTab(url, popup = false) {
+  // The loopback server grants access through the launch fragment. HTTPS tunnels bootstrap their own.
   if (url.protocol === "http:" && token)
     url.hash = new URLSearchParams({ token });
   window.open(
@@ -1909,7 +1959,10 @@ window.addEventListener("popstate", () => {
   $("dialog").close();
   const params = new URLSearchParams(location.search);
   const id = params.get("thread");
-  if (
+  if (!sessionWindow && params.get("linked") === "1" && id) {
+    if (state?.connection === "connected") void followThreadLink(id, true);
+    else launchLink = id;
+  } else if (
     sessionWindow &&
     (id?.toLowerCase() !== singleThreadId || params.get("view") !== view)
   ) {
@@ -2998,10 +3051,15 @@ function inlineText(parent, text, documentPath, links = true, citations) {
         (!image || (!url.username && !url.password));
       const local =
         links && resolveLocalLink(target, state?.thread?.cwd, { documentPath });
-      const link = local ? fileAnchor(local) : el(web ? "a" : "span");
+      const thread = links && !image && !citation && threadLinkId(target);
+      const link = thread
+        ? threadAnchor(thread)
+        : local
+          ? fileAnchor(local)
+          : el(web ? "a" : "span");
       link.dir = "auto";
       link.title = citation ? local?.path || label : target;
-      if (web || local) link.dataset.markdownHref = target;
+      if (web || local || thread) link.dataset.markdownHref = target;
       if (web) {
         link.href = url.href;
         link.target = "_blank";
@@ -8390,7 +8448,7 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
   showWindowStatus("This window needs a valid session link.");
 } else if (token && /^[a-zA-Z0-9_-]+$/.test(token)) {
   syncFileRoute();
-  if (launchThread && !sessionWindow)
+  if (launchThread && !sessionWindow && !launchLink)
     openThread(launchThread, false, launchSide);
   client.start();
 } else {

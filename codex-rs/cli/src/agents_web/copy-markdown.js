@@ -24,9 +24,16 @@ function codeSpan(text) {
   return pad ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
 }
 
+export function threadLinkId(destination) {
+  return /^codex:\/\/threads\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.exec(
+    destination,
+  )?.[1];
+}
+
 function linkTarget(link) {
   const target = link.dataset.markdownHref;
   if (!target || /[\x00-\x1f\x7f]/.test(target)) return "";
+  if (threadLinkId(target)) return target;
   // A local path has an in-app navigation href. Only emit the author's destination.
   if (new URLSearchParams(target.split("#", 2)[1] || "").has("token"))
     return "";
