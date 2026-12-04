@@ -420,6 +420,16 @@ async function run(browser, mobile) {
     h.rows.set(second, []);
     inMemory.disconnect();
     await recovery.waitFor();
+    if (mobile) {
+      const notice = p.locator("#notice");
+      await notice.waitFor();
+      const banner = await notice.boundingBox();
+      const workspace = await p.locator("#workspace").boundingBox();
+      assert(
+        banner.y >= workspace.y + workspace.height - 1,
+        "The disconnect notice must leave the conversation controls reachable",
+      );
+    }
     if (!(await recovery.evaluate((node) => node.open)))
       await recovery.locator("summary").click();
     await click(recovery.getByRole("button", { name: "Add to draft" }));
