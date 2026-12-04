@@ -1592,6 +1592,48 @@ test("defaults an omitted copy format to raw and rejects malformed formats", asy
   assert.deepEqual(client.state.preferences, { ...other, copyFormat: "raw" });
 });
 
+test("rejects invalid font overrides without changing saved sizes or sending a patch", async (t) => {
+  const { client, peer } = await fixture(t);
+  const snapshot = {
+    colorScheme: "system",
+    palette: "github",
+    desktopFontSizes: { reply: 24 },
+  };
+  peer.notify("web/preferences/changed", snapshot);
+  const saved = client.state.preferences;
+  assert.deepEqual(saved.desktopFontSizes, { reply: 24 });
+  for (const key of ["desktopFontSizes", "mobileFontSizes"]) {
+    for (const bad of [
+      null,
+      [],
+      "14",
+      { prompt: 25 },
+      { reply: 10 },
+      { other: 14.5 },
+      { extra: 14 },
+    ]) {
+      await assert.rejects(
+        client.updatePreferences({ [key]: bad }),
+        /Text sizes/,
+      );
+      peer.notify("web/preferences/changed", { ...snapshot, [key]: bad });
+      assert.equal(client.state.preferences, saved);
+      assert.match(client.state.preferencesError, /invalid appearance/);
+    }
+    peer.notify("web/preferences/changed", {
+      ...snapshot,
+      [key]: { prompt: null },
+    });
+    assert.equal(client.state.preferences, saved);
+  }
+  assert.equal(
+    peer.messages.filter((q) => q.method === "web/preferences/update").length,
+    0,
+  );
+  peer.notify("web/preferences/changed", snapshot);
+  assert.equal(client.state.preferencesError, null);
+});
+
 test("normalizes device viewer defaults and legacy wrap without erasing explicit choices", async (t) => {
   const { client, peer } = await fixture(t);
   const snapshot = { colorScheme: "system", palette: "classic" };

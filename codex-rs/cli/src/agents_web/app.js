@@ -10,8 +10,9 @@ import {
   toolOutcome,
   createAgentClient,
   DEFAULT_HEADER,
-  MIN_VIEWER_FONT_SIZE,
-  MAX_VIEWER_FONT_SIZE,
+  FONT_ROLES,
+  MIN_FONT_SIZE,
+  MAX_FONT_SIZE,
   MAX_WEB_FRAME_BYTES,
   SESSION_COLORS,
   reasoningPreview,
@@ -7581,16 +7582,36 @@ function dialog(title, body, buttons, account = null) {
     if (firstInput.type !== "radio") firstInput.select?.();
   }
 }
-function applyTheme(preferences) {
+let appearanceDraft;
+function applyTextSizes(preferences, draft) {
+  const { style } = document.documentElement;
+  for (const device of ["desktop", "mobile"]) {
+    const key = `${device}FontSizes`;
+    const sizes = draft?.[key];
+    for (const role of FONT_ROLES) {
+      const size =
+        sizes && Object.hasOwn(sizes, role)
+          ? sizes[role]
+          : preferences[key]?.[role];
+      const property = `--${device}-${role}-font-size`;
+      const value = size == null ? "" : `${size}px`;
+      if (style.getPropertyValue(property) !== value)
+        style.setProperty(property, value);
+    }
+  }
+}
+function applyTheme(preferences, draft = appearanceDraft) {
   if (!preferences) return;
   const { dataset } = document.documentElement;
-  if (dataset.palette !== preferences.palette)
-    dataset.palette = preferences.palette;
-  if (dataset.colorScheme !== preferences.colorScheme)
-    dataset.colorScheme = preferences.colorScheme;
-  const sessionColorStyle = preferences.sessionColorStyle ?? "marker";
+  const palette = draft?.palette ?? preferences.palette;
+  const colorScheme = draft?.colorScheme ?? preferences.colorScheme;
+  if (dataset.palette !== palette) dataset.palette = palette;
+  if (dataset.colorScheme !== colorScheme) dataset.colorScheme = colorScheme;
+  const sessionColorStyle =
+    draft?.sessionColorStyle ?? preferences.sessionColorStyle ?? "marker";
   if (dataset.sessionColorStyle !== sessionColorStyle)
     dataset.sessionColorStyle = sessionColorStyle;
+  applyTextSizes(preferences, draft);
 }
 let installationName = "";
 let tabContext = "Agents";
@@ -7625,8 +7646,33 @@ function openPreferences() {
   const body =
     $("appearance-options").content.firstElementChild.cloneNode(true);
   const controls = body.querySelectorAll("input, select");
+  const fontControls = [];
+  const fontRows = body.querySelector(".text-size-options tbody");
+  const fontLabels = {
+    prompt: "Prompts",
+    reply: "Replies",
+    other: "Other text",
+  };
+  for (const role of FONT_ROLES) {
+    const row = fontRows.insertRow();
+    const heading = el("th", "", fontLabels[role]);
+    heading.scope = "row";
+    row.append(heading);
+    for (const device of ["Desktop", "Mobile"]) {
+      const select = el("select");
+      select.name = `${device.toLowerCase()}FontSizes`;
+      select.dataset.fontRole = role;
+      select.setAttribute(
+        "aria-label",
+        `${device} ${role === "other" ? "other text" : role} size`,
+      );
+      select.add(new Option("Theme default", ""));
+      row.insertCell().append(select);
+      fontControls.push(select);
+    }
+  }
   for (const select of body.querySelectorAll(".viewer-options select"))
-    for (let px = MIN_VIEWER_FONT_SIZE; px <= MAX_VIEWER_FONT_SIZE; px++)
+    for (let px = MIN_FONT_SIZE; px <= MAX_FONT_SIZE; px++)
       select.add(new Option(`${px} px`, String(px)));
   const fields = body.querySelectorAll("fieldset");
   const headerRows = body.querySelector("#header-preferences tbody");
@@ -7680,6 +7726,19 @@ function openPreferences() {
         if (control.value !== (value ?? "")) control.value = value ?? "";
       } else if (value) control.value = value;
     }
+    for (const select of fontControls) {
+      const key = select.name;
+      const role = select.dataset.fontRole;
+      const saved = current?.[key]?.[role] ?? null;
+      if (draft[key]?.[role] === saved) {
+        delete draft[key][role];
+        if (!Object.keys(draft[key]).length) delete draft[key];
+      }
+      const value = Object.hasOwn(draft[key] ?? {}, role)
+        ? draft[key][role]
+        : saved;
+      select.value = value ?? "";
+    }
     for (const input of headerControls) {
       const { name, value } = input;
       const saved = current?.[name]?.[value] ?? DEFAULT_HEADER[value];
@@ -7728,7 +7787,8 @@ function openPreferences() {
       );
     }
     if (node.open && body.isConnected && current) {
-      applyTheme({ ...current, ...draft });
+      appearanceDraft = draft;
+      applyTheme(current);
       applyInstallationName(draft.installationName ?? current.installationName);
       if (draft.desktopHeader || draft.mobileHeader || draft.resourceMounts) {
         renderHeader({
@@ -7770,7 +7830,11 @@ function openPreferences() {
     }
   }
   body.oninput = ({ target }) => {
-    if (target.name === "resourceMounts") {
+    if (target.dataset.fontRole) {
+      (draft[target.name] ??= {})[target.dataset.fontRole] = target.value
+        ? Number(target.value)
+        : null;
+    } else if (target.name === "resourceMounts") {
       const selected = new Set(
         draft.resourceMounts ?? state.preferences.resourceMounts,
       );
@@ -7813,6 +7877,7 @@ function openPreferences() {
     "close",
     () => {
       node.removeEventListener("cancel", preventPendingCancel);
+      appearanceDraft = undefined;
       applyTheme(state?.preferences);
       applyInstallationName(state?.preferences?.installationName);
       renderHeader(state?.preferences);
