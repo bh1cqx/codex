@@ -147,7 +147,7 @@ async function check(browser, touch) {
     );
     assert.equal(
       await target("Nested agent").getAttribute("href"),
-      `${origin}/?thread=${child}&linked=1`,
+      `${origin}/?thread=${encodeURIComponent(native(child))}`,
     );
     const copies = await target("Nested agent").evaluate(async (node) => {
       const { selectionMarkdown, messageText } = await import(
@@ -287,6 +287,22 @@ async function check(browser, touch) {
     assert.equal(openedTab.url(), `${https}/?thread=${child}`);
     assert.equal(page.url(), `${https}/?thread=${source}&view=session`);
     await openedTab.close();
+    await page.goto(`${origin}/?thread=${side}&linked=1#token=test`);
+    await page.getByText("Saved side response", { exact: true }).waitFor();
+    assert.equal(page.url(), `${origin}/?thread=${owner}&side=${side}`);
+    for (const invalid of [
+      native(child.toUpperCase()),
+      `https://example.org/${child}`,
+      `//example.org/${child}`,
+    ]) {
+      await page.goto(
+        `${origin}/?thread=${encodeURIComponent(invalid)}#token=test`,
+      );
+      await page
+        .getByText("Invalid conversation link.", { exact: true })
+        .waitFor();
+      assert(!reads.includes(invalid) && !visits.includes(invalid));
+    }
   } finally {
     await ctx.close();
   }
