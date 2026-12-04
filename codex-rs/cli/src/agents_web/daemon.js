@@ -3172,7 +3172,7 @@ export function createAgentClient({
     return request("web/tmux/open", { threadId, sessionId });
   }
 
-  async function runSessionBatch(ids, action, tmuxSessionId) {
+  async function runSessionBatch(ids, action, tmuxSessionId, receipts) {
     if (singleThreadId) throw new Error(fixedWindow);
     if (sessionBatch) throw new Error("Another bulk action is in progress.");
     if (state.connection !== "connected" || !socket || catalogPeer !== socket)
@@ -3183,7 +3183,13 @@ export function createAgentClient({
       ids.some((id) => typeof id !== "string" || !id.trim())
     )
       throw new Error("Select sessions from the catalog first.");
-    if (!["pin", "unpin", "archive", "tmux"].includes(action))
+    const mark =
+      action === "mark-read"
+        ? "read"
+        : action === "mark-unread"
+          ? "unread"
+          : null;
+    if (!mark && !["pin", "unpin", "archive", "tmux"].includes(action))
       throw new Error("Unknown bulk session action.");
     const pin = action === "pin" || action === "unpin";
     if (pin && !pinnedSectionId)
@@ -3228,7 +3234,7 @@ export function createAgentClient({
       targets,
       archived: new Set(),
       deferredPinNotes: new Set(),
-      deferRefresh: action !== "tmux",
+      deferRefresh: pin || action === "archive",
       refreshRequested: false,
     };
     const current = () =>
@@ -3255,6 +3261,7 @@ export function createAgentClient({
           result.failed.push({
             id,
             message: "This session is no longer available in the catalog.",
+            ...(mark && { retryable: false }),
           });
           continue;
         }
@@ -3263,7 +3270,22 @@ export function createAgentClient({
           continue;
         }
         try {
-          if (pin) {
+          if (mark) {
+            const seen = receipts?.get(id);
+            if (!seen || !row.readState) {
+              result.failed.push({
+                id,
+                message: "Read state is unavailable for this session.",
+                retryable: false,
+              });
+              continue;
+            }
+            if (Boolean(seen.firstUnread) !== (mark === "read")) {
+              result.skipped.push(id);
+              continue;
+            }
+            await markCatalogRead(id, mark, seen.revision);
+          } else if (pin) {
             batch.deferredPinNotes.add(id);
             await setPinned(action === "pin", id);
           } else if (action === "archive") {
@@ -3302,6 +3324,9 @@ export function createAgentClient({
             result.failed.push({
               id,
               message: error.message || "The session action failed.",
+              ...(mark &&
+                catalogTarget(id)?.readState?.revision !==
+                  receipts?.get(id)?.revision && { retryable: false }),
             });
         }
       }

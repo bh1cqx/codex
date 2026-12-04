@@ -4235,6 +4235,78 @@ function catalogBatchStore() {
   return store;
 }
 
+test("batch read marks keep the menu revisions when another session changes during the batch", async (t) => {
+  const ids = Array.from(
+    { length: 5 },
+    (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  );
+  const [first, changed, alreadyRead, unavailable, outside] = ids;
+  const unread = { firstUnread: { type: "threadStart" }, revision: "original" };
+  const read = { firstUnread: null, revision: "original" };
+  const receipts = {
+    [first]: unread,
+    [changed]: unread,
+    [alreadyRead]: read,
+    [outside]: unread,
+  };
+  const writes = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list")
+      p.respond(q, { ...page(ids.map((id) => row(id))), readStates: receipts });
+    else if (q.method === "web/catalog/readState/update") writes.push(q);
+    else return false;
+    return true;
+  });
+  await until(() => client.state.threads.length === ids.length);
+  const selected = [first, changed, alreadyRead, unavailable];
+  const observed = new Map(selected.map((id) => [id, receipts[id]]));
+  const marking = client.runSessionBatch(
+    selected,
+    "mark-read",
+    undefined,
+    observed,
+  );
+  await until(() => writes.length === 1);
+  const newer = { ...unread, revision: "new-result" };
+  peer.notify("thread/readState/changed", {
+    threadId: changed,
+    readState: newer,
+  });
+  peer.respond(writes[0], { readState: { ...read, revision: "cleared" } });
+  const result = await marking;
+  assert.deepEqual(result.succeeded, [first]);
+  assert.deepEqual(result.skipped, [alreadyRead]);
+  assert.deepEqual(
+    result.failed.map(({ id, retryable }) => [id, retryable]),
+    [
+      [changed, false],
+      [unavailable, false],
+    ],
+  );
+  assert.deepEqual(
+    writes.map((q) => q.params),
+    [
+      {
+        threadId: first,
+        operation: { type: "read" },
+        expectedRevision: "original",
+      },
+    ],
+  );
+  assert.deepEqual(
+    client.state.threads.find((r) => r.id === changed).readState,
+    newer,
+  );
+  assert.deepEqual(
+    client.state.threads.find((r) => r.id === outside).readState,
+    unread,
+  );
+  assert.equal(
+    peer.messages.some((q) => q.method === "thread/resume"),
+    false,
+  );
+});
+
 test("batch pins preserve captured order, skip desired states and coalesce catalog reads", async (t) => {
   const store = catalogBatchStore();
   const { client, peer } = await fixture(t, store.handle, {

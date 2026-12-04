@@ -1587,6 +1587,15 @@ const copyLinkAction = {
   label: "Copy session link",
   icon: "copy-id",
 };
+function catalogReadAction(receipt) {
+  const unread = Boolean(receipt.firstUnread);
+  return {
+    key: unread ? "mark-read" : "mark-unread",
+    label: unread ? "Mark as read" : "Mark as unread",
+    icon: unread ? "receipt-read" : "receipt-unread",
+    revision: receipt.revision,
+  };
+}
 function actionsFor(id) {
   const thread = sessionById(id);
   if (!thread) return [];
@@ -1602,20 +1611,7 @@ function actionsFor(id) {
           },
         ]
       : []),
-    ...(thread.readState
-      ? [
-          {
-            key: thread.readState.firstUnread ? "mark-read" : "mark-unread",
-            label: thread.readState.firstUnread
-              ? "Mark as read"
-              : "Mark as unread",
-            icon: thread.readState.firstUnread
-              ? "receipt-read"
-              : "receipt-unread",
-            revision: thread.readState.revision,
-          },
-        ]
-      : []),
+    ...(thread.readState ? [catalogReadAction(thread.readState)] : []),
     { key: "pin", label: thread.isPinned ? "Unpin" : "Pin", icon: "pin" },
     ...(thread.isPinned && neighboringPin(id, -1)
       ? [{ key: "pin-up", label: "Move up in Pinned", icon: "arrow-up" }]
@@ -1746,21 +1742,30 @@ function archiveSelection(ids) {
   cancel.focus();
 }
 let batchPending = false;
-async function runBatch(ids, action, names, destination, destinationName) {
+async function runBatch(ids, action, names, options = {}) {
+  const { destination, destinationName, receipts } = options;
   if (batchPending) return;
   const account = state.catalogAccount;
   batchPending = true;
   try {
-    const result = await client.runSessionBatch(ids, action, destination);
+    const result = await client.runSessionBatch(
+      ids,
+      action,
+      destination,
+      receipts,
+    );
     if (account !== state.catalogAccount) return;
     const done = result.succeeded.length;
-    const verb = {
-      pin: "Pinned",
-      unpin: "Unpinned",
-      archive: "Archived",
-      tmux: "Opened",
+    const count = `${done} session${done === 1 ? "" : "s"}`;
+    const outcome = {
+      "mark-read": `Marked ${count} as read`,
+      "mark-unread": `Marked ${count} as unread`,
+      "pin": `Pinned ${count}`,
+      "unpin": `Unpinned ${count}`,
+      "archive": `Archived ${count}`,
+      "tmux": `Opened ${count} in tmux ${destinationName}`,
     }[action];
-    const summary = `${verb} ${done} session${done === 1 ? "" : "s"}${action === "tmux" ? ` in tmux ${destinationName}` : ""}${result.skipped.length ? ` · ${result.skipped.length} skipped` : ""}${result.failed.length ? ` · ${result.failed.length} failed` : ""}`;
+    const summary = `${outcome}${result.skipped.length ? ` · ${result.skipped.length} skipped` : ""}${result.failed.length ? ` · ${result.failed.length} failed` : ""}`;
     if (!result.failed.length) {
       rowFeedback(summary);
       return;
@@ -1772,15 +1777,12 @@ async function runBatch(ids, action, names, destination, destinationName) {
       list.append(el("li", "", `${names.get(id) ?? id} — ${message}`));
     body.append(list);
     const close = () => $("dialog").close();
+    const retryIds = result.failed
+      .filter((f) => f.retryable !== false)
+      .map((f) => f.id);
     const retry = button("Retry failed", "primary", () => {
       close();
-      void runBatch(
-        result.failed.map((f) => f.id),
-        action,
-        names,
-        destination,
-        destinationName,
-      );
+      void runBatch(retryIds, action, names, options);
     });
     function showFailures() {
       if (account !== state.catalogAccount) return;
@@ -1793,7 +1795,10 @@ async function runBatch(ids, action, names, destination, destinationName) {
       dialog(
         "Some sessions could not be updated",
         body,
-        [button("Close", "secondary", close), retry],
+        [
+          button("Close", "secondary", close),
+          ...(retryIds.length ? [retry] : []),
+        ],
         account,
       );
     }
@@ -1854,13 +1859,26 @@ const rowMenu = installRowMenu($("session-list"), {
   icon,
   colorOptions,
   selection: sessionSelection,
-  actionsFor(id) {
+  captureSelection() {
+    if (sessionSelection.count < 2) return null;
+    const ids = new Set(sessionSelection.selectedIds);
+    return new Map(
+      state.threads
+        .filter((thread) => ids.has(thread.id))
+        .map((thread) => [thread.id, thread.readState]),
+    );
+  },
+  actionsFor(id, receipts) {
     if (batchPending) return [];
     if (sessionSelection.count < 2) return actionsFor(id);
     if (state.connection !== "connected") return [];
     const selected = new Set(sessionSelection.selectedIds);
     const threads = state.threads.filter((thread) => selected.has(thread.id));
+    const observed = threads.map((t) => receipts?.get(t.id)).filter(Boolean);
+    const unread = observed.find((r) => r.firstUnread);
+    const read = observed.find((r) => !r.firstUnread);
     return [
+      ...[unread, read].filter(Boolean).map(catalogReadAction),
       ...(threads.some((t) => !t.isPinned)
         ? [{ key: "pin", label: "Pin", icon: "pin" }]
         : []),
@@ -1870,9 +1888,11 @@ const rowMenu = installRowMenu($("session-list"), {
       { key: "archive", label: "Archive", icon: "archive-box" },
     ];
   },
-  run(id, key, revision) {
+  run(id, key, revision, receipts) {
     const ids = sessionSelection.selectedIds;
     if (!ids.includes(id)) return;
+    if (receipts && (key === "mark-read" || key === "mark-unread"))
+      return runBatch(ids, key, batchNames(ids), { receipts });
     if (ids.length < 2) return runRowAction(id, key, revision);
     if (key === "archive") archiveSelection(ids);
     else void runBatch(ids, key, batchNames(ids));
@@ -1883,7 +1903,10 @@ const rowMenu = installRowMenu($("session-list"), {
     const ids = sessionSelection.selectedIds;
     if (!ids.includes(threadId)) return;
     if (ids.length > 1)
-      return runBatch(ids, "tmux", batchNames(ids), sessionId, name);
+      return runBatch(ids, "tmux", batchNames(ids), {
+        destination: sessionId,
+        destinationName: name,
+      });
     try {
       const { reused } = await client.openInTmux(threadId, sessionId);
       rowFeedback(

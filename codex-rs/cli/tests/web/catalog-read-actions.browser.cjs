@@ -2,12 +2,14 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
-const [report, draft, agent] = [1, 2, 3].map(
+const ids = [1, 2, 3, 4, 5, 6].map(
   (n) => `00000000-0000-4000-8000-00000000000${n}`,
 );
-const rows = [report, draft, agent].map((id, i) => ({
+const [report, draft, agent, guide, notes, outside] = ids;
+const rows = ids.map((id, i) => ({
   id,
-  name: ["Report", "Draft", "Worker"][i],
+  name: ["Report", "Draft", "Worker", "Guide", "Notes", "Other sample"][i],
+  updatedAt: 1800000000 - i,
   cwd: "/workspace",
   source: "cli",
   status: { type: "idle" },
@@ -22,6 +24,7 @@ async function verify(browser, mobile) {
   });
   try {
     const p = await ctx.newPage();
+    p.setDefaultTimeout(6500);
     const writes = [],
       resumes = [];
     const receipts = {
@@ -30,10 +33,15 @@ async function verify(browser, mobile) {
         revision: "one",
       },
       [draft]: { firstUnread: null, revision: "two" },
+      [guide]: { firstUnread: { type: "threadStart" }, revision: "guide-1" },
+      [notes]: { firstUnread: { type: "threadStart" }, revision: "notes-1" },
+      [outside]: { firstUnread: null, revision: "other-1" },
     };
     let peer,
       rev = 0,
-      conflict = false;
+      conflict = false,
+      failNotes = false,
+      pinnedId;
     const receipt = (threadId, value) => {
       receipts[threadId] = value;
       peer.send(
@@ -51,7 +59,11 @@ async function verify(browser, mobile) {
         const reply = (result) => peer.send(JSON.stringify({ id, result }));
         if (method === "thread/list")
           reply({
-            data: params.sourceKinds?.length || params.sectionId ? [] : rows,
+            data: params.sourceKinds?.length
+              ? []
+              : params.sectionId
+                ? rows.filter((row) => row.id === pinnedId)
+                : rows,
             nextCursor: null,
             readStates: receipts,
           });
@@ -85,6 +97,16 @@ async function verify(browser, mobile) {
         ) {
           writes.push({ method, ...params });
           const tid = params.threadId;
+          if (failNotes && tid === notes) {
+            failNotes = false;
+            peer.send(
+              JSON.stringify({
+                id,
+                error: { code: -32000, message: "Temporary sample failure" },
+              }),
+            );
+            return true;
+          }
           if (conflict) {
             conflict = false;
             receipts[tid] = { ...receipts[tid], revision: "newer" };
@@ -187,6 +209,130 @@ async function verify(browser, mobile) {
     await action(report, "Mark as read");
     await dot(report).waitFor({ state: "detached" });
     assert.equal(writes.at(-1).expectedRevision, "newer");
+    await p.getByRole("button", { name: "Dismiss notice" }).click();
+
+    const select = async (wanted) => {
+      if (mobile) {
+        await p.locator("#select-sessions").tap();
+        for (const id of wanted) await row(id).tap();
+      } else {
+        await row(wanted[0]).focus();
+        await p.keyboard.press("Escape");
+        for (let i = 1; i < wanted.length; i++)
+          await p.keyboard.press("Shift+ArrowDown");
+      }
+      assert.deepEqual(await selected(), wanted.toSorted());
+    };
+    const selected = () =>
+      p
+        .locator(".session-row[data-selected]")
+        .evaluateAll((elements) =>
+          elements.map((e) => e.dataset.threadId).sort(),
+        );
+    const more = (id) => p.locator(`#session-entry-${id} .row-more`);
+    const groupedMenu = async (id) => {
+      if (mobile) await more(id).tap();
+      else await row(id).press("Shift+F10");
+      await menu.waitFor();
+    };
+    const choice = (name) => menu.getByRole("menuitem", { name, exact: true });
+    const activate = async (element) =>
+      mobile ? element.tap() : element.press("Enter");
+    const read = choice("Mark as read"),
+      unread = choice("Mark as unread");
+    const group = [report, draft, agent, guide, notes];
+    const search = p.locator("#query");
+    await search.fill("/workspace");
+    receipt(report, {
+      firstUnread: { type: "threadStart" },
+      revision: "report-1",
+    });
+    await dot(report).waitFor();
+    await select(group);
+    await groupedMenu(notes);
+    assert(
+      (await read.isVisible()) && (await unread.isVisible()),
+      "mixed read receipts should expose both actions",
+    );
+    // Pinning another row rebuilds the open menu after a newer result arrives.
+    receipt(report, {
+      firstUnread: { type: "turn", turnId: "later" },
+      revision: "report-2",
+    });
+    pinnedId = report;
+    const sectionId = await p
+      .locator('meta[name="codex-pinned-section"]')
+      .getAttribute("content");
+    peer.send(
+      JSON.stringify({
+        method: "thread/section/changed",
+        params: { threadId: report, sectionId },
+      }),
+    );
+    await choice("Unpin").waitFor();
+    const start = writes.length;
+    failNotes = true;
+    await activate(read);
+    const dialog = p.locator("#dialog[open]"),
+      issues = dialog.locator(".batch-sessions");
+    await issues.getByText(/Report.*Read state changed/).waitFor();
+    await issues.getByText(/Worker.*unavailable/i).waitFor();
+    await issues.getByText(/Notes.*Temporary sample failure/).waitFor();
+    await dialog.getByText(/1 skipped.*3 failed/).waitFor();
+    const requests = () =>
+      writes
+        .slice(start)
+        .map(({ method, threadId, expectedRevision, operation }) => [
+          method,
+          threadId,
+          expectedRevision,
+          operation.type,
+        ]);
+    const expected = (id, revision, type = "read") => [
+      "web/catalog/readState/update",
+      id,
+      revision,
+      type,
+    ];
+    assert.deepEqual(requests(), [
+      expected(guide, "guide-1"),
+      expected(notes, "notes-1"),
+    ]);
+    await activate(
+      dialog.getByRole("button", { name: "Retry failed", exact: true }),
+    );
+    await dot(notes).waitFor({ state: "detached" });
+    assert.deepEqual(requests(), [
+      expected(guide, "guide-1"),
+      expected(notes, "notes-1"),
+      expected(notes, "notes-1"),
+    ]);
+    assert(await dot(report).isVisible());
+    assert.deepEqual(await selected(), group.toSorted());
+    assert.equal(await search.inputValue(), "/workspace");
+    const clear = p.locator("#clear-session-selection");
+    await activate(clear);
+    await select([guide, notes]);
+    await groupedMenu(notes);
+    assert(!(await read.count()) && (await unread.isVisible()));
+    const guideRevision = receipts[guide].revision,
+      notesRevision = receipts[notes].revision;
+    await activate(unread);
+    await dot(guide).waitFor();
+    await dot(notes).waitFor();
+    assert.deepEqual(requests().slice(3), [
+      expected(guide, guideRevision, "unread"),
+      expected(notes, notesRevision, "unread"),
+    ]);
+    const trigger = mobile ? more(notes) : row(notes);
+    assert(await trigger.evaluate((el) => el === document.activeElement));
+    await groupedMenu(notes);
+    assert((await read.isVisible()) && !(await unread.count()));
+    await p.keyboard.press("Escape");
+    await activate(clear);
+    await search.fill("");
+    assert.deepEqual(resumes, []);
+    assert.equal(new URL(p.url()).searchParams.get("thread"), null);
     if (!mobile) {
       await row(draft).click();
       await p.locator("#messages").getByText("Saved result").waitFor();
