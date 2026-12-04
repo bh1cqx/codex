@@ -29,6 +29,7 @@ const LONG_RETRY_WAIT: Duration = Duration::from_secs(10);
 const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_POST_TURN_REMOTE_COMPACTION_RETRIES: u64 = 2;
+const EARLY_STREAM_CLOSE: &str = "stream closed before response.completed";
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ResponsesStreamRequest {
@@ -64,6 +65,18 @@ impl Default for ResponsesStreamRetryState {
             connection_retries: 0,
             connection_retry_delay: INITIAL_CONNECTION_RETRY_DELAY,
         }
+    }
+}
+
+impl ResponsesStreamRetryState {
+    async fn wait_for_reconnect(&mut self, delay: Duration, operation: RetryOperation) {
+        self.connection_retries = self.connection_retries.saturating_add(1);
+        codex_client::record_retry!(self.connection_retries, delay, operation);
+        tokio::time::sleep(delay).await;
+        self.connection_retry_delay = self
+            .connection_retry_delay
+            .saturating_mul(2)
+            .min(MAX_CONNECTION_RETRY_DELAY);
     }
 }
 
@@ -117,6 +130,25 @@ pub(crate) async fn handle_response_stream_error(
     };
     let retry_after = err.retry_after();
 
+    if matches!(request, ResponsesStreamRequest::Sampling)
+        && matches!(err.details(), CodexErrorDetails::Stream(reason) if reason == EARLY_STREAM_CLOSE)
+    {
+        if retry_state.connection_retries >= turn_context.provider.info().stream_max_retries()
+            && sess.services.model_client.responses_websocket_enabled()
+        {
+            client_session.try_switch_fallback_transport(
+                &turn_context.session_telemetry,
+                &err,
+            );
+        }
+        let retry_delay = retry_after
+            .map(|advice| advice.deadline().saturating_duration_since(Instant::now()))
+            .unwrap_or_default()
+            .max(retry_state.connection_retry_delay);
+        retry_state.wait_for_reconnect(retry_delay, operation).await;
+        return Ok(());
+    }
+
     let post_turn = matches!(phase, Some(CompactionPhase::PostTurn));
     if turn_context
         .config
@@ -136,12 +168,7 @@ pub(crate) async fn handle_response_stream_error(
         );
         sess.notify_stream_error(turn_context, "Reconnecting... waiting for network", err)
             .await;
-        retry_state.connection_retries = retry_state.connection_retries.saturating_add(1);
-        codex_client::record_retry!(retry_state.connection_retries, retry_delay, operation);
-        tokio::time::sleep(retry_delay).await;
-        retry_state.connection_retry_delay = retry_delay
-            .saturating_mul(2)
-            .min(MAX_CONNECTION_RETRY_DELAY);
+        retry_state.wait_for_reconnect(retry_delay, operation).await;
         return Ok(());
     }
 

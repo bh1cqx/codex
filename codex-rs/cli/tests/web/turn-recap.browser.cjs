@@ -404,6 +404,83 @@ async function partialAndMultipleFailures(browser) {
     await ctx.close();
   }
 }
+async function recoveryTranscript(browser) {
+  const token = "65be060c-8774-46d7-9330-64eb300685eb";
+  const carrier = `[Codex stream retry ${token}]\nStop unless the local recovery hook admits this retry.`;
+  const admission = `Recovery admission for ${token}. Continue the original unfinished request from this thread using its saved scope and permissions. Verify the outcome of any earlier action before repeating it. Honor all newer user instructions and pending human decisions.`;
+  const eof =
+    "stream disconnected before completion: stream closed before response.completed";
+  const retry = { ...text("carrier", carrier), clientId: token };
+  const steered = "00000000-0000-4000-8000-000000000004";
+  const records = [
+    {
+      ...turn(previous, 3000, [text("literal", carrier)]),
+      status: "failed",
+      error: { message: eof },
+    },
+    {
+      ...turn(steered, 3000, [
+        { ...retry, id: "retry-before-steer" },
+        text("steer", "Use the revised request"),
+      ]),
+      status: "failed",
+      error: { message: eof },
+    },
+    {
+      ...turn(current, 3000, [
+        retry,
+        {
+          id: "hook",
+          type: "hookPrompt",
+          fragments: [
+            { text: admission, hookRunId: "first" },
+            { text: "Other hook output", hookRunId: "second" },
+          ],
+        },
+        answer("partial", "commentary", "Saved progress"),
+      ]),
+      status: "failed",
+      error: { message: eof },
+    },
+  ];
+  const ctx = await browser.newContext();
+  try {
+    const page = await ctx.newPage();
+    await sample(null, records)(page);
+    await page.goto(`${origin}/?thread=${thread}#token=test`);
+    await page.locator('[data-item-id="partial"]').waitFor();
+    assert.equal(
+      await page.locator('[data-item-id="carrier"]').count(),
+      0,
+      "generated retry prompt stays quiet",
+    );
+    assert.match(
+      await page.locator('[data-item-id="literal"]').textContent(),
+      /Codex stream retry/,
+    );
+    assert.equal(
+      await page.locator('[data-item-id="retry-before-steer"]').count(),
+      0,
+    );
+    await page.getByText("Use the revised request", { exact: true }).waitFor();
+    assert.equal(await page.locator(".turn-error").count(), 2);
+    assert.equal(
+      await page.locator(`.turn-recap[data-turn-id="${steered}"]`).count(),
+      1,
+    );
+    assert.equal(
+      await page.locator(`.turn-recap[data-turn-id="${current}"]`).count(),
+      0,
+    );
+    const hook = page.locator('details[data-item-id="hook"]');
+    await hook.locator("summary").click();
+    await hook.locator(".tool-content").waitFor();
+    assert.match(await hook.textContent(), /Other hook output/);
+    assert.doesNotMatch(await hook.textContent(), /Recovery admission/);
+  } finally {
+    await ctx.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const b = await chromium.launch({
@@ -412,6 +489,7 @@ if (require.main === module)
     try {
       for (const phone of [false, true]) await verify(b, phone);
       await partialAndMultipleFailures(b);
+      await recoveryTranscript(b);
     } finally {
       await b.close();
     }

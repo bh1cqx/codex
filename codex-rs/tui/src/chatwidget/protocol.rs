@@ -319,7 +319,9 @@ impl ChatWidget {
                             Some(notification.turn_id),
                             notification.error.misalignment,
                         );
-                    } else {
+                    } else if !self
+                        .quiet_stream_retry_error(&notification.turn_id, &notification.error)
+                    {
                         self.handle_non_retry_error(
                             notification.error.message,
                             notification.error.codex_error_info,
@@ -533,6 +535,9 @@ impl ChatWidget {
         // this TUI already rendered locally. Once that turn ends, another
         // client can submit the same text and it still needs its own user cell.
         self.last_rendered_user_message_display = None;
+        if let Some(carrier) = crate::stream_retry::latest_input_is_carrier(&notification.turn) {
+            self.observe_stream_retry_input(&notification.turn.id, carrier);
+        }
         let mut question_drafts = None;
         let live_turn =
             replay_kind.is_none() && self.last_turn_id() == Some(notification.turn.id.as_str());
@@ -613,7 +618,8 @@ impl ChatWidget {
                 let error = notification
                     .turn
                     .error
-                    .or_else(|| recourse.as_mut()?.deferred_error.take());
+                    .or_else(|| recourse.as_mut()?.deferred_error.take())
+                    .filter(|error| !self.quiet_stream_retry_error(&notification.turn.id, error));
                 if let Some(error) = error {
                     if replay_kind.is_none()
                         && error.codex_error_info
@@ -673,7 +679,11 @@ impl ChatWidget {
                 content, client_id, ..
             } if replay_kind.is_none() => {
                 self.hold_cloud_steer_retry(&notification.turn_id, client_id.as_deref());
-                self.note_realtime_user_item_started(&notification.turn_id, &content);
+                let carrier = crate::stream_retry::is_carrier_input(client_id.as_deref(), &content);
+                self.observe_stream_retry_input(&notification.turn_id, carrier);
+                if !carrier {
+                    self.note_realtime_user_item_started(&notification.turn_id, &content);
+                }
             }
             ThreadItemPayload::UserMessage { content, .. }
                 if realtime::realtime_delegation_input(&content).is_some() =>

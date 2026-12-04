@@ -436,7 +436,8 @@ impl ChatWidget {
             }
             // Defer terminal transcript rows until their page loads. Active
             // turns must restore their lifecycle even before any items are available.
-            if matches!(turn.status, TurnStatus::Completed | TurnStatus::Interrupted)
+            if (matches!(turn.status, TurnStatus::Completed | TurnStatus::Interrupted)
+                || crate::stream_retry::turn_has_eof(&turn))
                 && turn.items_view == codex_app_server_protocol::TurnItemsView::NotLoaded
                 && turn.items.is_empty()
                 && !was_active

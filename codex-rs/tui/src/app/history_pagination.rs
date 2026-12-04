@@ -267,11 +267,16 @@ impl App {
         }
         let mut cells = Vec::new();
         let mut split_images = Vec::new();
+        let admissions = crate::stream_retry::Admissions::from_turns(turns);
         let project = |items: &[(String, ThreadItemPayload)], config: &Config| {
             thread_items_to_transcript_cells(
                 Some(thread_id),
                 cwd,
-                items.iter().map(|(_, item)| item.clone()),
+                items.iter().map(|(turn, item)| {
+                    let mut item = item.clone();
+                    admissions.remove_from(turn, &mut item);
+                    item
+                }),
                 visibility,
                 Some(config),
             )
@@ -321,6 +326,14 @@ impl App {
                 && turn.status != TurnStatus::InProgress
             {
                 cells[start..].sort_by_key(|cell| generated_image(cell.as_ref()).is_some());
+            }
+            if crate::stream_retry::turn_has_eof(turn)
+                && crate::stream_retry::latest_input_is_carrier(turn) != Some(true)
+                && let Some(error) = &turn.error
+            {
+                cells.push(Arc::new(history_cell::new_error_event(
+                    error.message.clone(),
+                )));
             }
             if turn.status == TurnStatus::Interrupted
                 && !self.threads.side_threads.contains_key(&thread_id)

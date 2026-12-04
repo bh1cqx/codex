@@ -25,7 +25,8 @@ pub(super) fn group_turn_items<'a>(
     for turn in turns {
         if let Some(last) = turn.items.last() {
             end = offsets.get(&(turn.id.as_str(), last.id())).copied();
-        } else if turn.status != TurnStatus::Interrupted
+        } else if (turn.status != TurnStatus::Interrupted
+            && !crate::stream_retry::turn_has_eof(turn))
             || turn.items_view == TurnItemsView::NotLoaded
         {
             continue;
