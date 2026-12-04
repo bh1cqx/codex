@@ -1743,11 +1743,16 @@ function archiveSelection(ids) {
   cancel.focus();
 }
 let batchPending = false;
+function syncSelectionActions(count) {
+  $("selection-actions").disabled =
+    !count || (count > 1 && state.connection !== "connected");
+}
 async function runBatch(ids, action, names, options = {}) {
   const { destination, destinationName, receipts } = options;
   if (batchPending) return;
   const account = state.catalogAccount;
   batchPending = true;
+  $("selection-actions").setAttribute("aria-disabled", "true");
   try {
     const result = await client.runSessionBatch(
       ids,
@@ -1808,15 +1813,24 @@ async function runBatch(ids, action, names, options = {}) {
     rowFeedback(error.message);
   } finally {
     batchPending = false;
+    $("selection-actions").removeAttribute("aria-disabled");
     schedule();
   }
 }
 const listActions = { actionsFor, run: runRowAction, icon };
+const selectionBar = $("session-selection-bar");
+new ResizeObserver(() => {
+  $("session-list").style.setProperty(
+    "--selection-bar-height",
+    `${selectionBar.offsetHeight}px`,
+  );
+}).observe(selectionBar);
 const sessionSelection = installSessionSelection($("session-list"), {
   onChange(ids, mode) {
     const count = ids.length;
-    $("session-selection-bar").hidden = !mode && count < 2;
+    selectionBar.hidden = !mode && count < 2;
     $("session-selection-count").textContent = `${count} selected`;
+    syncSelectionActions(count);
     const toggle = $("select-sessions");
     toggle.setAttribute("aria-pressed", String(mode));
     toggle.title = mode ? "Exit selection mode" : "Select sessions";
@@ -1860,6 +1874,7 @@ const rowMenu = installRowMenu($("session-list"), {
   icon,
   colorOptions,
   selection: sessionSelection,
+  selectionTrigger: $("selection-actions"),
   captureSelection() {
     if (sessionSelection.count < 2) return null;
     const ids = new Set(sessionSelection.selectedIds);
@@ -2856,7 +2871,8 @@ function renderCatalog() {
     const ownedFocus =
       list.contains(document.activeElement) ||
       document.activeElement === moreSessions ||
-      rowMenu.focusedRowId;
+      $("row-menu").contains(document.activeElement) ||
+      selectionBar.contains(document.activeElement);
     moreSessions.removeAttribute("aria-disabled");
     rowMenu.dismiss();
     if (ownedFocus) $("catalog-title").focus({ preventScroll: true });
@@ -2883,6 +2899,7 @@ function renderCatalog() {
     ),
   );
   sessionSelection.sync();
+  syncSelectionActions(sessionSelection.count);
   syncPinReorder();
   if (focusedId) {
     const updated = $(`session-entry-${focusedId}`);
@@ -2922,6 +2939,9 @@ function renderCatalog() {
   }
   if (!moreSessions.hasAttribute("aria-disabled"))
     moreSessions.hidden = !state.hasMoreThreads;
+  $("select-all-sessions").textContent = state.hasMoreThreads
+    ? "Select loaded"
+    : "Select all";
   $("catalog-search-summary").hidden = !query;
   const searchAll = $("search-all-sessions");
   searchAll.hidden =

@@ -819,6 +819,7 @@ export function installRowMenu(
     listTmux,
     openTmux,
     selection,
+    selectionTrigger,
     captureSelection,
     colorOptions,
     menu = byId("row-menu"),
@@ -829,15 +830,23 @@ export function installRowMenu(
   },
 ) {
   let id, opener, choices, anchorPoint, triggerBox, tmuxGroup, colors;
-  let selectionAtOpen;
+  let selectionAtOpen, toolbarIds;
   const entryFor = (target) => target.closest("li");
   const rowIn = (entry) => entry?.querySelector(`button[${rowAttribute}]`);
   const currentRow = () =>
     list.querySelector(`button[${rowAttribute}="${CSS.escape(id)}"]`);
   function triggerFor(row) {
+    if (toolbarIds) return selectionTrigger;
     return opener === "more"
       ? row?.closest("li")?.querySelector(moreSelector)
       : row;
+  }
+  function setExpanded(row, expanded) {
+    const triggers = toolbarIds
+      ? [selectionTrigger]
+      : [row, row?.closest("li")?.querySelector(moreSelector)];
+    for (const trigger of triggers)
+      trigger?.setAttribute("aria-expanded", String(expanded));
   }
   function place() {
     placeContextMenu(menu, anchorPoint);
@@ -914,12 +923,13 @@ export function installRowMenu(
   function dismiss(restore = false) {
     if (!id) return;
     const row = currentRow();
-    const more = row?.closest("li")?.querySelector(moreSelector);
-    const trigger = opener === "more" ? more : row;
-    more?.setAttribute("aria-expanded", "false");
-    row?.setAttribute("aria-expanded", "false");
+    let trigger = triggerFor(row);
+    if (toolbarIds && (trigger.disabled || !trigger.getClientRects().length))
+      trigger = byId("select-sessions");
+    setExpanded(row, false);
     id = null;
     selectionAtOpen = null;
+    toolbarIds = null;
     tmuxGroup = null;
     colors?.group.remove();
     colors = null;
@@ -931,13 +941,18 @@ export function installRowMenu(
     const row = currentRow();
     const snapshot = selectionAtOpen;
     const items = actionsFor(id, snapshot);
-    if (!row || !row.getClientRects().length || !items.length) {
-      dismiss();
+    if (
+      !row?.getClientRects().length ||
+      !items.length ||
+      (toolbarIds &&
+        (selection.count !== toolbarIds.size ||
+          !selection.selectedIds.every((item) => toolbarIds.has(item))))
+    ) {
+      dismiss(Boolean(toolbarIds && menu.contains(document.activeElement)));
       return;
     }
     const more = entryFor(row).querySelector(moreSelector);
-    more.setAttribute("aria-expanded", "true");
-    row.setAttribute("aria-expanded", "true");
+    setExpanded(row, true);
     const count = selection?.count ?? 1;
     const summary = count > 1 ? `${count} selected` : "";
     menu.setAttribute(
@@ -993,14 +1008,16 @@ export function installRowMenu(
         menu.querySelector('[role="menuitem"]')
       ).focus();
   }
-  function show(entry, anchor, pointerType, x, y) {
+  function show(entry, anchor, event) {
     const row = rowIn(entry);
     if (!row) return false;
     dismiss();
     const rowId = row.getAttribute(rowAttribute);
-    selection?.targetsFor(rowId);
+    const fromToolbar = anchor === selectionTrigger;
+    if (!fromToolbar) selection?.targetsFor(rowId);
     const snapshot = captureSelection?.();
     if (!actionsFor(rowId, snapshot).length) return false;
+    toolbarIds = fromToolbar ? new Set(selection.selectedIds) : null;
     selectionAtOpen = snapshot;
     id = rowId;
     opener = anchor?.closest(moreSelector) ? "more" : "row";
@@ -1009,11 +1026,17 @@ export function installRowMenu(
     sync();
     if (menu.hidden) return false;
     triggerBox = triggerFor(row).getBoundingClientRect();
-    anchorPoint = { x: x ?? triggerBox.left, y: y ?? triggerBox.bottom };
+    anchorPoint =
+      event.type === "contextmenu" && (event.clientX || event.clientY)
+        ? { x: event.clientX, y: event.clientY }
+        : { x: triggerBox.left, y: triggerBox.bottom };
     place();
-    menu.querySelector('[role="menuitem"]').focus({ preventScroll: true });
-    const desktopInput = pointerType
-      ? pointerType === "mouse"
+    const items = menu.querySelectorAll(menuChoices);
+    items[event.key === "ArrowUp" ? items.length - 1 : 0].focus({
+      preventScroll: true,
+    });
+    const desktopInput = event.pointerType
+      ? event.pointerType === "mouse"
       : matchMedia("(hover: hover) and (pointer: fine)").matches;
     if (
       listTmux &&
@@ -1024,41 +1047,46 @@ export function installRowMenu(
       loadTmux();
     return true;
   }
+  if (selectionTrigger) {
+    const showSelection = (event) =>
+      show(
+        list.querySelector(".session-entry[data-selected]"),
+        selectionTrigger,
+        event,
+      );
+    selectionTrigger.onclick = (event) =>
+      toolbarIds ? dismiss(true) : showSelection(event);
+    selectionTrigger.onkeydown = (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      showSelection(event);
+    };
+  }
   list.addEventListener("contextmenu", (event) => {
     const entry = entryFor(event.target);
-    const atPointer = event.clientX || event.clientY;
-    if (
-      show(
-        entry,
-        event.target,
-        event.pointerType,
-        atPointer ? event.clientX : undefined,
-        atPointer ? event.clientY : undefined,
-      )
-    )
-      event.preventDefault();
+    if (show(entry, event.target, event)) event.preventDefault();
   });
   list.addEventListener("click", (event) => {
     const trigger = event.target.closest(moreSelector);
-    if (trigger) show(entryFor(trigger), trigger, event.pointerType);
+    if (trigger) show(entryFor(trigger), trigger, event);
   });
   list.addEventListener("keydown", (event) => {
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
       return;
     const entry = entryFor(event.target);
-    if (show(entry, event.target)) event.preventDefault();
+    if (show(entry, event.target, event)) event.preventDefault();
   });
   installMenuKeys(menu, dismiss);
-  document.addEventListener(
-    "pointerdown",
-    (event) => {
-      if (id && !menu.contains(event.target)) dismiss();
-    },
-    true,
-  );
-  document.addEventListener("focusin", (event) => {
-    if (id && !menu.contains(event.target)) dismiss();
-  });
+  function dismissOutside(event) {
+    if (
+      id &&
+      !menu.contains(event.target) &&
+      !(toolbarIds && selectionTrigger.contains(event.target))
+    )
+      dismiss();
+  }
+  document.addEventListener("pointerdown", dismissOutside, true);
+  document.addEventListener("focusin", dismissOutside);
   scrollRoot.addEventListener("scroll", () => {
     if (!id) return;
     // Scrolling a row into view can deliver its event after the menu opens.
@@ -1072,7 +1100,9 @@ export function installRowMenu(
     sync,
     dismiss,
     get focusedRowId() {
-      return id && menu.contains(document.activeElement) ? id : null;
+      return !toolbarIds && id && menu.contains(document.activeElement)
+        ? id
+        : null;
     },
   };
 }
