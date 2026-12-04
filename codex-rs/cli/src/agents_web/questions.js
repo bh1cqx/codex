@@ -246,7 +246,7 @@ export function questionProjection(turns) {
   return { sources, fallbacks };
 }
 
-// The question header records IDs, location and non-secret prompts. Submitted values stay out of this record.
+// A live request supplies the question IDs and secret flags its later output omits.
 export function observeQuestion(request, turns) {
   const { id: requestId, params } = request;
   if (!params.turnId || !params.itemId || !Array.isArray(params.questions))
@@ -256,7 +256,7 @@ export function observeQuestion(request, turns) {
     .map((q) => ({
       id: q.id,
       prompt: q.question,
-      secret: q.isSecret === true,
+      secret: q.isSecret !== undefined && q.isSecret !== false,
     }));
   if (!questions.length) return null;
   return {
@@ -287,14 +287,26 @@ function safeAnswers(value, questions) {
   const answers = body?.answers;
   if (!answers || typeof answers !== "object" || Array.isArray(answers))
     return null;
+  const counts = new Map();
+  for (const { id } of questions) counts.set(id, (counts.get(id) ?? 0) + 1);
   return questions.map((q) => {
     const choice = Object.hasOwn(answers, q.id) ? answers[q.id]?.answers : null;
     return !q.secret &&
+      counts.get(q.id) === 1 &&
       Array.isArray(choice) &&
       choice.every((v) => typeof v === "string")
-      ? choice
+      ? [...choice]
       : [];
   });
+}
+
+export function submitQuestion(record, result) {
+  return {
+    ...record,
+    status: "submitted",
+    submittedHere: true,
+    answers: safeAnswers(result, record.questions) ?? [],
+  };
 }
 
 export function isQuestionOutput(item) {
@@ -312,13 +324,20 @@ export function finishQuestion(record, item) {
       ? safeAnswers(item.output, record.questions)
       : null;
   if (record.status === "resolved" && !answers) return record;
-  return { ...record, status: "resolved", answers: answers || [] };
+  return {
+    ...record,
+    status: "resolved",
+    submittedHere: !answers && record.submittedHere === true,
+    answers: answers ?? record.answers ?? [],
+  };
 }
 
 export function observedRows(record) {
   return record.questions.map((q, i) => ({
     prompt: q.prompt,
     answers: record.answers?.[i] ?? [],
+    submittedHere:
+      record.submittedHere === true && Boolean(record.answers?.[i]?.length),
     outcome: record.status === "submitted" ? "Submitted here" : "Resolved",
   }));
 }
@@ -441,14 +460,17 @@ function formField(key, field, required) {
           ? BigInt(field.default).toString()
           : String(field.default);
   }
-  row.append(label);
+  row.append(element("span", "question-role", "Question"), label);
   if (field.description) {
     const hint = element("small", "question-card-note", field.description);
     hint.id = input.id + "-hint";
     input.setAttribute("aria-describedby", hint.id);
     row.append(hint);
   }
-  row.append(input);
+  row.append(
+    element("span", "question-role answer-role", "Your answer"),
+    input,
+  );
   function read() {
     if (multiple) {
       const selected = [...input.selectedOptions].map(
@@ -569,7 +591,10 @@ function feedbackField(question, index, saved) {
   const required = element("span", "question-required", "*");
   required.setAttribute("aria-hidden", "true");
   prompt.append("\u00a0", required);
-  field.append(prompt);
+  field.append(
+    prompt,
+    element("span", "question-role answer-role", "Your answer"),
+  );
   function choice(label, description) {
     const row = element("label", "question-choice");
     const radio = element("input");
@@ -634,7 +659,7 @@ export function feedbackCard(
   { index = 1, count = questions.length, availability, draft } = {},
 ) {
   const form = element("form", "request question-card feedback-request");
-  form.setAttribute("aria-label", "Feedback");
+  form.setAttribute("aria-label", "Question");
   const header = element("div", "question-card-header");
   const caption = element("h3", "question-card-caption");
   const position = element("span", "question-position");
@@ -644,7 +669,7 @@ export function feedbackCard(
   body.id = `question-${crypto.randomUUID()}`;
   collapse.setAttribute("aria-controls", body.id);
   header.append(
-    element("span", "question-card-kind", "Feedback"),
+    element("span", "question-card-kind question-role", "Question"),
     caption,
     position,
     collapse,
@@ -745,24 +770,36 @@ export function feedbackCard(
 }
 
 export function recordedQuestion(row, renderInline, unavailable) {
-  const list = element("dl", "transcript-questions");
-  const group = element("div", "transcript-question");
-  const prompt = element("dt", "question-prompt rich");
+  const group = element("dl", "transcript-questions transcript-question");
+  const prompt = element("dd", "question-prompt rich");
+  prompt.dir = "auto";
   renderInline(prompt, row.prompt);
-  group.append(prompt);
+  group.append(element("dt", "question-role", "Question"), prompt);
   const values = row.answers?.filter((a) => a.trim()) ?? [];
   if (values.length) {
-    for (const value of values)
-      group.append(element("dd", "question-answer", value));
+    const noun = values.length === 1 ? "Answer" : "Answers";
+    const label = row.submittedHere ? `Submitted ${noun.toLowerCase()}` : noun;
+    group.append(element("dt", "question-role answer-role", label));
+    for (const value of values) {
+      const answer = element("dd", "question-answer", value);
+      answer.dir = "auto";
+      group.append(answer);
+    }
   } else if (!row.outcome && !row.answers?.length && row.options?.length) {
     const dd = element("dd", "question-outcome");
     const options = element("ul");
     options.setAttribute("aria-label", "Suggested answers");
     for (const option of row.options) options.append(element("li", "", option));
     dd.append(options);
-    group.append(dd);
+    group.append(element("dt", "question-role", "Suggested answers"), dd);
+    if (unavailable)
+      group.append(
+        element("dt", "question-role", "Status"),
+        element("dd", "question-outcome", unavailable),
+      );
   } else {
     group.append(
+      element("dt", "question-role", "Status"),
       element(
         "dd",
         "question-outcome",
@@ -773,10 +810,7 @@ export function recordedQuestion(row, renderInline, unavailable) {
       ),
     );
   }
-  if (unavailable && !values.length && !row.outcome && row.options?.length)
-    group.append(element("dd", "question-card-note", unavailable));
-  list.append(group);
-  return list;
+  return group;
 }
 
 export function questionDetails(rows, renderInline) {
@@ -914,7 +948,7 @@ export function installDecisionInbox({
         title: question
           ? request.params.questions[0].question ||
             request.params.questions[0].header ||
-            "Feedback"
+            "Question"
           : external
             ? request.params.mode === "form"
               ? `Questions from ${request.params.serverName}`

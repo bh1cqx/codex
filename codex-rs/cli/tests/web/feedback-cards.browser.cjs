@@ -147,7 +147,7 @@ async function open(browser, width, state = host()) {
 }
 const card = (page, prompt) =>
   page
-    .getByRole("form", { name: "Feedback", exact: true })
+    .getByRole("form", { name: "Question", exact: true })
     .filter({ hasText: prompt });
 async function checkBounds(form, mobile) {
   const bounds = await form.evaluate((el) => {
@@ -330,7 +330,7 @@ async function check(browser, width) {
     );
     const live = p
       .locator("#requests")
-      .getByRole("form", { name: "Feedback", exact: true });
+      .getByRole("form", { name: "Question", exact: true });
     await live.waitFor();
     await live
       .getByText("Use a row for each sample.", { exact: true })

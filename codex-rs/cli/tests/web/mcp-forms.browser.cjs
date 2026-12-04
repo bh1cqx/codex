@@ -79,6 +79,13 @@ async function run(browser, mobile) {
     host.request(owner, 90, method, params);
     await a.waitFor();
     await b.waitFor();
+    for (const form of [a, b]) {
+      const revision = form.locator(".mcp-form-field").filter({
+        has: form.page().getByRole("textbox", { name: /^Revision/ }),
+      });
+      await revision.getByText("Question", { exact: true }).waitFor();
+      await revision.getByText("Your answer", { exact: true }).waitFor();
+    }
     const submit = b.getByRole("button", { name: "Submit", exact: true });
     await submit.click();
     assert.deepEqual(host.responses, []);
@@ -183,6 +190,7 @@ async function run(browser, mobile) {
       name: "External action · Sample tools",
     });
     await external.getByText("Environment: preview", { exact: true }).waitFor();
+    await external.getByText("Your decision", { exact: true }).waitFor();
     await external.getByRole("button", { name: "Cancel", exact: true }).click();
     assert.deepEqual(
       host.responses.slice(-2).map((r) => r.response.action),

@@ -801,6 +801,7 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
                 "#turn-state-label",
                 ".feedback-request .question-prompt",
                 ".feedback-request .question-card-kind",
+                ".feedback-request .answer-role",
                 ".question-choice:has(:checked) span",
                 ".question-choice:has(:checked) small",
               ],

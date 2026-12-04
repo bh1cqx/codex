@@ -3984,8 +3984,12 @@ function renderApproval(request, allowed = () => true) {
     !state.loadingThread &&
     state.thread?.id === p.threadId &&
     state.thread.canAcceptDirectInput !== false;
-  if (canReply) form.append(actions);
-  else
+  if (canReply && actions.childElementCount)
+    form.append(
+      el("span", "question-role answer-role", "Your decision"),
+      actions,
+    );
+  else if (!canReply)
     form.append(
       el(
         "p",
@@ -4121,7 +4125,10 @@ function renderUrlRequest(request, allowed) {
       ),
     );
   }
-  card.append(actions);
+  card.append(
+    el("span", "question-role answer-role", "Your decision"),
+    actions,
+  );
   return card;
 }
 function renderRequest(request, allowed = () => true, draft) {

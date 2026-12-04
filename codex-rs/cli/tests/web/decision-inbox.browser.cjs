@@ -102,7 +102,12 @@ async function check(browser, width) {
     const ask = () =>
       host.request(q, 802, "item/tool/requestUserInput", reportQuestions);
     ask();
-    const form = box.getByRole("form", { name: "Feedback", exact: true });
+    const form = box.getByRole("form", { name: "Question", exact: true });
+    await form.getByText("Question", { exact: true }).waitFor();
+    await form
+      .getByRole("group", { name: "Choose the layout?", exact: true })
+      .getByText("Your answer", { exact: true })
+      .waitFor();
     await form
       .getByRole("textbox", { name: "Your own answer" })
       .fill("Spreadsheet");
