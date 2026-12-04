@@ -329,6 +329,9 @@ async function check(browser, mobile) {
     await route(p, main, null);
     await body(p, "Parent reference only");
     assert.equal(await input(p).inputValue(), "Unsent parent draft");
+    await click(chooser(p));
+    await p.locator(`[data-side-id="${saved}"] .draft-marker`).waitFor();
+    await click(chooser(p));
     await p.goBack();
     await side(p, saved, "Saved side response");
     assert.equal(await input(p).inputValue(), "Unsent side draft");

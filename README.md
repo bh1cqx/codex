@@ -111,6 +111,8 @@ When the conversation has room, the side panel shows the current turn’s report
 
 On desktop, select **Pop out** in the conversation header to open that session in its own browser window. Messages, approvals, and diffs stay in sync with the shared daemon. The pop-out stays on that session when you switch conversations in the main window or reload it. Each window keeps its own unsent draft.
 
+The session list marks unsent replies with **Draft**. Select **Drafts** (under **More** on a phone) to find loaded sessions with unsent text or attachments in this tab. **Search sessions** also matches draft text. The side chat picker marks drafts beside their conversation names. Draft text survives reloading the tab. Image attachments stay available while the tab is open.
+
 Open **Preferences → Theme** to preview a theme. **GitHub** is the default for new installs. **Aurora** pairs violet, cyan, and rose accents with a cool ivory canvas in light mode and deep indigo in dark mode. **Codex TUI** gives the transcript a monospace face and marks replies with a thin teal line. **GitHub Dimmed** uses a softer dark background, **GitHub High Contrast** emphasizes text and borders, and **Catppuccin** pairs Latte with Mocha. **Bright** and **Classic** keep the original green palettes.
 
 Three more themes use Aurora’s message highlights. **Ember** pairs coral prompts with sky-blue replies on sandstone or dark umber. **Lagoon** pairs mango prompts with turquoise replies on seafoam or deep ocean blue. **Velvet** pairs lilac prompts with gold replies on blush or dark plum.

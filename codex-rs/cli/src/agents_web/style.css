@@ -1341,6 +1341,17 @@ kbd {
   font-weight: 600;
   letter-spacing: -0.02em;
 }
+.draft-marker {
+  display: inline-block;
+  margin-inline-end: 0.45em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--user-bg);
+  color: var(--user);
+  vertical-align: 0.1em;
+  font: 600 11px/1.35 var(--mono);
+  letter-spacing: normal;
+}
 .row-title > .session-color-swatch {
   margin-inline-end: 0.4em;
   vertical-align: baseline;
@@ -3457,7 +3468,12 @@ pre {
     padding-inline: 4px;
   }
   #filters
-    :is([data-filter="unread"], [data-filter="idle"], [data-filter="saved"]) {
+    :is(
+      [data-filter="unread"],
+      [data-filter="idle"],
+      [data-filter="saved"],
+      [data-filter="drafts"]
+    ) {
     display: none;
   }
   #more-filters {
