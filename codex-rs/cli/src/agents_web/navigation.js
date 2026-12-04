@@ -709,6 +709,7 @@ export function installCatalogColorFilter(onChange) {
 export function installHeaderActions({
   getThread,
   getAutoAnswer,
+  getGoalLabel,
   canRevert,
   sessionWindow,
   linkOnly,
@@ -734,6 +735,12 @@ export function installHeaderActions({
     trigger.disabled = !thread;
     for (const item of items) {
       const action = item.dataset.action;
+      if (action === "goal") {
+        const label = thread && getGoalLabel();
+        item.hidden = !label;
+        if (label && item.textContent !== label) item.textContent = label;
+        continue;
+      }
       if (action === "revert") {
         item.hidden = !thread || !canRevert();
         continue;

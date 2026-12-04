@@ -105,7 +105,7 @@ pub(super) async fn check_membership(
     parent: Option<&str>,
 ) -> anyhow::Result<()> {
     ensure!(
-        peer.supports_list_ids,
+        peer.account_lookup == super::catalog_membership::AccountLookup::Indexed,
         "This daemon does not support account-scoped session lookup."
     );
     let mut params = json!({"includedThreadIds":[thread],"archived":false,"useStateDbOnly":true,"currentAccountOnly":true,"limit":1,"modelProviders":[]});

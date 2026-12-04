@@ -65,20 +65,39 @@ impl LoadedSessions {
     }
 }
 
-pub(super) fn supported(initialized: &Value) -> bool {
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub(super) enum AccountLookup {
+    #[default]
+    Unavailable,
+    Paged,
+    Indexed,
+}
+
+pub(super) fn account_lookup(initialized: &Value) -> AccountLookup {
     let Some(version) = initialized["userAgent"]
         .as_str()
         .and_then(|ua| ua.split_ascii_whitespace().next())
         .and_then(|product| product.split_once('/').map(|(_, version)| version))
     else {
-        return false;
+        return AccountLookup::Unavailable;
     };
     let (version, pre) = version
         .split_once('-')
         .map_or((version, false), |(v, _)| (v, true));
     let mut parts = version.split('.').map(str::parse::<u32>);
-    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) if (major, minor, patch, !pre) >= (0, 171, 0, true))
+    let (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return AccountLookup::Unavailable;
+    };
+    let release = (major, minor, patch, !pre);
+    if release >= (0, 171, 0, true) {
+        AccountLookup::Indexed
+    } else if release >= (0, 170, 0, true) {
+        AccountLookup::Paged
+    } else {
+        AccountLookup::Unavailable
+    }
 }
 
 async fn indexed_ids(
@@ -121,7 +140,7 @@ pub(super) async fn outside_catalog(
     mut ids: Vec<ThreadId>,
 ) -> anyhow::Result<Vec<ThreadId>> {
     let mut peer = DaemonRpc::new(socket, "codex_agents_web_catalog").await?;
-    if !peer.supports_list_ids {
+    if peer.account_lookup != AccountLookup::Indexed {
         return Ok(Vec::new());
     }
     let mut excluded = Vec::new();
@@ -275,7 +294,11 @@ mod tests {
     #[test]
     fn requires_a_supported_daemon_and_a_complete_exact_id_page() {
         for ua in ["codex/0.171.0 (test)", "codex/0.172.0", "codex/1.0.0"] {
-            assert!(supported(&json!({"userAgent":ua})), "{ua}");
+            assert_eq!(
+                account_lookup(&json!({"userAgent":ua})),
+                AccountLookup::Indexed,
+                "{ua}"
+            );
         }
         for ua in [
             "",
@@ -284,7 +307,11 @@ mod tests {
             "codex/unknown",
             "codex/0.171",
         ] {
-            assert!(!supported(&json!({"userAgent":ua})), "{ua}");
+            assert_ne!(
+                account_lookup(&json!({"userAgent":ua})),
+                AccountLookup::Indexed,
+                "{ua}"
+            );
         }
         let id = ThreadId::new();
         let row = json!({"id":id,"name":"not returned"});

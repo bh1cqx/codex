@@ -900,6 +900,9 @@ export function createAgentClient({
     hookRuns: [],
     tokenUsage: null,
     goal: null,
+    get goalSaving() {
+      return goalWrite?.action ?? null;
+    },
     autoAnswer: null,
     rateLimits: null,
     accountRateLimits: [],
@@ -974,6 +977,11 @@ export function createAgentClient({
   let contextRevision = 0;
   let goalRevision = 0;
   let goalOwner = null;
+  let goalRead = null;
+  let goalWrite = null;
+  let goalRetry;
+  let goalIdentity = 0;
+  let goalManage = false;
   let goalsUnsupported = false;
   let receiptVersion = 0;
   const receiptReads = new Map();
@@ -1252,43 +1260,152 @@ export function createAgentClient({
   }
 
   function clearGoal() {
+    clearTimeout(goalRetry);
     goalRevision++;
+    goalIdentity++;
     goalOwner = null;
+    goalRead = null;
+    goalWrite = null;
+    goalManage = false;
     state.goal = null;
   }
   function setGoal(goal, owner) {
     if (
-      goal &&
-      (goal.threadId !== owner ||
+      goal !== null &&
+      (goal?.threadId !== owner ||
         typeof goal.objective !== "string" ||
         !goal.objective.trim() ||
         typeof goal.status !== "string")
     )
-      return;
-    state.goal = goal ?? null;
-    changed();
+      return false;
+    const previous = state.goal;
+    if (
+      goal?.objective !== previous?.objective ||
+      goal?.createdAt !== previous?.createdAt ||
+      goal?.status !== previous?.status
+    )
+      goalIdentity++;
+    state.goal = goal;
+    return true;
   }
-  function hydrateGoal() {
+  function hydrateGoal(refresh = false, retryDelay = 1000) {
     const owner = state.thread?.id;
     if (
       !owner ||
       state.connection !== "connected" ||
       owner !== state.selectedId ||
+      state.thread.ephemeral ||
       activeSideStorage === "temporary" ||
       goalsUnsupported ||
-      goalOwner === owner
+      goalRead ||
+      (!refresh && goalOwner === owner)
     )
       return;
+    clearTimeout(goalRetry);
     goalOwner = owner;
-    const revision = ++goalRevision;
-    request("thread/goal/get", { threadId: owner })
-      .then(({ goal }) => {
-        if (revision === goalRevision) setGoal(goal, owner);
-      })
-      .catch((error) => {
-        if (revision === goalRevision && error.code === -32601)
-          goalsUnsupported = true;
-      });
+    const read = (goalRead = {});
+    const revision = goalRevision;
+    request("thread/goal/get", { threadId: owner }, (reply) => {
+      if (goalRead !== read) return;
+      goalRead = null;
+      // A newer event wins on goal data. Only the direct read grants management.
+      const current = revision !== goalRevision || setGoal(reply?.goal, owner);
+      goalManage = current && reply?.canManage === true;
+      changed();
+    }).catch((error) => {
+      if (goalRead !== read) return;
+      goalRead = null;
+      goalManage = false;
+      if (error.code === -32601) goalsUnsupported = true;
+      else if ([-32603, -32001, -32000].includes(error.code))
+        goalRetry = setTimeout(
+          () => hydrateGoal(true, Math.min(retryDelay * 2, 60_000)),
+          retryDelay,
+        );
+      changed();
+    });
+  }
+
+  function goalScope() {
+    const threadId = goalOwner;
+    const attached = () =>
+      goalManage &&
+      state.connection === "connected" &&
+      !state.loadingThread &&
+      !state.creatingSide &&
+      !state.sessionUnavailable &&
+      state.selectedId === threadId &&
+      subscription === threadId &&
+      state.thread?.id === threadId &&
+      state.thread.canAcceptDirectInput === true &&
+      !state.thread.ephemeral &&
+      activeSideStorage !== "temporary";
+    if (!attached() || state.goalSaving) return null;
+    const goal = state.goal;
+    if (goal && !Number.isSafeInteger(goal.createdAt)) return null;
+    const actions = goal ? ["delete"] : ["create"];
+    if (goal?.status === "active") actions.unshift("pause");
+    else if (["paused", "blocked", "usageLimited"].includes(goal?.status))
+      actions.unshift("resume");
+    const identity = goalIdentity;
+    const visit = selection;
+    const peer = socket;
+    const account = catalogAccount;
+    const viewing = () =>
+      visit === selection &&
+      peer === socket &&
+      account === catalogAccount &&
+      threadId === goalOwner;
+    const valid = () => viewing() && identity === goalIdentity && attached();
+    return {
+      threadId,
+      actions,
+      valid,
+      async change(action, objective) {
+        if (!valid() || !actions.includes(action) || state.goalSaving)
+          throw new Error("The goal changed. Open its actions again.");
+        const params = { threadId, action };
+        if (action === "create") {
+          const text = typeof objective === "string" ? objective.trim() : "";
+          if (!text) throw new Error("Enter a goal objective.");
+          if ([...text].length > 4000)
+            throw new Error("Use 4,000 characters or fewer for the objective.");
+          params.objective = text;
+        } else {
+          const { objective, status, createdAt } = goal;
+          params.expected = { objective, status, createdAt };
+        }
+        const write = (goalWrite = { action });
+        changed();
+        try {
+          await request("web/goal/change", params, (reply) => {
+            if (goalWrite !== write || identity !== goalIdentity) return;
+            if (
+              (action === "delete" ? reply?.goal !== null : !reply?.goal) ||
+              !setGoal(reply.goal, threadId)
+            )
+              throw new Error("Codex did not confirm the goal change.");
+            goalRevision++;
+          });
+          return viewing();
+        } catch (error) {
+          if (visit !== selection || account !== catalogAccount) return false;
+          if (error.connectionClosed)
+            throw new Error(
+              "Connection lost. Check the goal after reconnecting.",
+            );
+          if (!viewing()) return false;
+          if (error.code === -32601) goalManage = false;
+          else hydrateGoal(true);
+          throw error;
+        } finally {
+          if (goalWrite === write) {
+            goalWrite = null;
+            changed();
+          }
+        }
+      },
+    };
   }
 
   function applyAutoAnswer(result) {
@@ -4172,8 +4289,10 @@ export function createAgentClient({
         (method === "thread/goal/updated" && p.goal?.threadId !== id)
       )
         return;
-      goalRevision++;
-      setGoal(method === "thread/goal/updated" ? p.goal : null, id);
+      if (setGoal(method === "thread/goal/updated" ? p.goal : null, id)) {
+        goalRevision++;
+        changed();
+      }
       return;
     }
     if (method === "thread/tokenUsage/updated" && state.selectedId === id) {
@@ -4948,6 +5067,7 @@ export function createAgentClient({
     acknowledgeRead,
     markCatalogRead,
     answerAsyncQuestion,
+    goalScope,
     setAutoAnswer,
     refreshAccountRateLimits,
     refreshHostResources,

@@ -629,6 +629,15 @@
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="goal"
+                  hidden
+                >
+                  Create goal…
+                </button>
+                <button
+                  type="button"
                   role="menuitemcheckbox"
                   tabindex="-1"
                   data-action="auto-answer"
@@ -790,12 +799,28 @@
         <details id="session-goal" hidden>
           <summary>
             <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
-            <strong>Goal</strong><span id="goal-status"></span
+            <strong>Goal</strong><span id="goal-status" role="status"></span
             ><span id="goal-preview" dir="auto"></span>
           </summary>
           <div id="goal-body">
             <p id="goal-objective" dir="auto"></p>
             <p id="goal-usage" hidden></p>
+          </div>
+          <div id="goal-controls" role="group" aria-label="Goal actions" hidden>
+            <button
+              type="button"
+              class="secondary"
+              id="goal-toggle"
+              hidden
+            ></button>
+            <button
+              type="button"
+              class="secondary"
+              id="goal-delete"
+              aria-haspopup="dialog"
+            >
+              Delete goal…
+            </button>
           </div>
         </details>
         <details id="child-agents" hidden>

@@ -307,7 +307,7 @@ mod tests {
         let mut peer = DaemonRpc {
             socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
             id: 0,
-            supports_list_ids: false,
+            account_lookup: Default::default(),
         };
         let mut socket = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
         let daemon = tokio::spawn(async move {

@@ -5058,10 +5058,28 @@ const goalStatuses = new Map(
     complete: "Complete",
   }),
 );
-let displayedGoal;
+let displayedGoal, displayedGoalScope;
 function renderGoal() {
   const panel = $("session-goal");
   const goal = state.goal;
+  const controls = $("goal-controls");
+  const toggle = $("goal-toggle");
+  const saving = state.goalSaving;
+  displayedGoalScope = client.goalScope();
+  if (!saving || !goal) {
+    const actions = goal && displayedGoalScope?.actions;
+    controls.hidden = !actions?.includes("delete");
+    const action = actions?.find(
+      (value) => value === "pause" || value === "resume",
+    );
+    toggle.hidden = !action;
+    if (action) {
+      toggle.dataset.action = action;
+      const label = action === "pause" ? "Pause goal" : "Resume goal";
+      if (toggle.textContent !== label) toggle.textContent = label;
+    }
+  }
+  toggle.disabled = $("goal-delete").disabled = Boolean(saving);
   if (goal === displayedGoal) return;
   const ownerChanged = goal?.threadId !== displayedGoal?.threadId;
   if (!goal || ownerChanged) panel.open = false;
@@ -5076,7 +5094,9 @@ function renderGoal() {
   }
   if (!goal) return;
   panel.dataset.status = goal.status;
-  $("goal-status").textContent = goalStatuses.get(goal.status) || "Unknown";
+  const status = goalStatuses.get(goal.status) || "Unknown";
+  if ($("goal-status").textContent !== status)
+    $("goal-status").textContent = status;
   const available = (n) => Number.isSafeInteger(n) && n >= 0;
   const parts = [];
   if (available(goal.tokensUsed) && available(goal.tokenBudget))
@@ -5851,6 +5871,7 @@ const commands = [
   ["new", "Start a session in this working directory"],
   ["resume", "Open a saved session by name or ID"],
   ["history", "Recall a previous prompt into your draft (Ctrl+R)"],
+  ["goal", "Create or manage this session’s goal"],
   ["fork", "Branch the current conversation"],
   ["rename", "Rename this session"],
   ["archive", "Archive this session"],
@@ -5897,6 +5918,7 @@ const otherSessionCommands = new Set([
 const sideCommands = new Set([
   "copy",
   "diff",
+  "goal",
   "history",
   "mention",
   "pwd",
@@ -6086,6 +6108,7 @@ function updatePicker() {
   if (command) {
     const options = commands
       .filter(([name]) => !sessionWindow || !otherSessionCommands.has(name))
+      .filter(([name]) => name !== "goal" || client.goalScope())
       .filter(
         ([name]) =>
           (!sideSelected() || sideCommands.has(name)) &&
@@ -7062,6 +7085,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       "model",
       "rename",
       "resume",
+      "goal",
       "review",
       "plan",
     ].includes(name)
@@ -7077,6 +7101,8 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       `Wait for the current turn to finish before using /${name}.`,
     );
   switch (name) {
+    case "goal":
+      return runGoalCommand(args);
     case "side":
     case "btw": {
       const menuImages = parts === undefined ? attachmentsFor(thread.id) : [];
@@ -8558,6 +8584,148 @@ function selectedAutoAnswer() {
     ? mode
     : null;
 }
+function openGoalDetails() {
+  renderGoal();
+  const panel = $("session-goal");
+  if (panel.hidden) return;
+  panel.open = true;
+  panel.querySelector("summary").focus({ preventScroll: true });
+}
+function showGoalDialog(scope, action) {
+  const creating = action === "create";
+  const modal = $("dialog");
+  const account = state.catalogAccount;
+  const body = el("div", "goal-dialog");
+  let input;
+  if (creating) {
+    const label = el("label", "", "Objective");
+    input = el("textarea", "answer-field");
+    input.id = "goal-input";
+    input.dir = "auto";
+    input.rows = 3;
+    input.required = true;
+    label.htmlFor = input.id;
+    label.append(input);
+    body.append(
+      label,
+      el(
+        "p",
+        "goal-explanation",
+        "Codex will work toward this objective between turns.",
+      ),
+    );
+  } else {
+    const quote = el("blockquote", "checkpoint-quote", state.goal.objective);
+    quote.dir = "auto";
+    body.append(
+      quote,
+      el(
+        "p",
+        "goal-explanation",
+        "Deleting ends automatic work on this goal. A turn already in progress can finish.",
+      ),
+    );
+  }
+  const error = el("p", "dialog-error");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  body.append(error);
+  const cancel = button("Cancel", "secondary", () => modal.close());
+  const title = creating ? "Create goal" : "Delete goal";
+  const submit = el("button", creating ? "primary" : "secondary danger", title);
+  submit.type = "submit";
+  let pending = false;
+  const refresh = () => {
+    if (state.selectedId !== scope.threadId || state.catalogAccount !== account)
+      return modal.close();
+    const stale = !pending && !scope.valid();
+    if (stale && error.hidden) {
+      error.textContent =
+        "The session’s goal changed or the connection closed. Reopen Goal to see its current state.";
+      error.hidden = false;
+    }
+    submit.disabled = pending || stale || (creating && !input.value.trim());
+  };
+  $("dialog-form").onsubmit = async (event) => {
+    event.preventDefault();
+    if (pending || !scope.valid() || (creating && !input.value.trim())) return;
+    pending = submit.disabled = true;
+    if (input) input.readOnly = true;
+    cancel.textContent = "Close";
+    error.hidden = true;
+    try {
+      const confirmed = await scope.change(action, input?.value.trim());
+      if (!body.isConnected || !modal.open) return;
+      modal.close();
+      if (!confirmed) return;
+      if (creating) openGoalDetails();
+      else {
+        rowFeedback("Goal deleted");
+        $("thread-actions").focus({ preventScroll: true });
+      }
+    } catch (cause) {
+      if (!body.isConnected || !modal.open) return;
+      error.textContent = cause.message;
+      error.hidden = false;
+    } finally {
+      pending = false;
+      if (body.isConnected && modal.open) {
+        cancel.textContent = "Cancel";
+        if (input) input.readOnly = false;
+        refresh();
+      }
+    }
+  };
+  dialog(creating ? title : "Delete goal?", body, [cancel, submit], account);
+  refreshDialog = refresh;
+  if (input)
+    input.oninput = () => {
+      if (scope.valid()) error.hidden = true;
+      refresh();
+    };
+  refresh();
+  (input || cancel).focus({ preventScroll: true });
+}
+async function runGoalCommand(args = "") {
+  const scope = displayedGoalScope;
+  if (!scope) throw new Error("Goal actions are unavailable for this session.");
+  if (!scope.valid())
+    throw new Error("The goal changed. Review it and try again.");
+  const command = args.toLowerCase();
+  const canCreate = scope.actions.includes("create");
+  if (!args) {
+    if (canCreate) showGoalDialog(scope, "create");
+    else openGoalDetails();
+  } else if (command === "clear" || command === "delete") {
+    if (canCreate) throw new Error("This session has no goal to delete.");
+    showGoalDialog(scope, "delete");
+  } else if (command === "pause" || command === "resume") {
+    if (!scope.actions.includes(command)) {
+      const status = goalStatuses.get(state.goal?.status);
+      throw new Error(
+        status
+          ? `Cannot ${command} a goal with status “${status}”.`
+          : `Create a goal before using /goal ${command}.`,
+      );
+    }
+    return scope.change(command);
+  } else if (canCreate && command !== "edit") {
+    return scope.change("create", args);
+  } else {
+    throw new Error("Open /goal to manage this session’s goal.");
+  }
+}
+function goalButtonAction(args) {
+  const id = state.selectedId;
+  const account = state.catalogAccount;
+  void runGoalCommand(args).catch((error) => {
+    if (state.selectedId === id && state.catalogAccount === account)
+      showError(error);
+  });
+}
+$("goal-toggle").onclick = (event) =>
+  goalButtonAction(event.currentTarget.dataset.action);
+$("goal-delete").onclick = () => goalButtonAction("delete");
 $("auto-answer-active").onclick = (event) => {
   const mode = selectedAutoAnswer();
   if (!mode?.enabled || mode.saving) return;
@@ -8567,6 +8735,8 @@ $("auto-answer-active").onclick = (event) => {
 const syncHeaderActions = installHeaderActions({
   colorOptions,
   getAutoAnswer: selectedAutoAnswer,
+  getGoalLabel: () =>
+    client.goalScope() && (state.goal ? "Manage goal" : "Create goal…"),
   canRevert: () =>
     client.canRevert() &&
     (state.hasOlderTurns || checkpointTurns().some(checkpointPrompt)),
@@ -8591,6 +8761,8 @@ const syncHeaderActions = installHeaderActions({
       });
     } else if (action === "revert") {
       showCheckpointDialog();
+    } else if (action === "goal") {
+      goalButtonAction("");
     } else if (action === "pin") {
       void runRowAction(thread.id, action);
     } else if (action === "auto-answer") {
