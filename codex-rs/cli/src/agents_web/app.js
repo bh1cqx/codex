@@ -8739,6 +8739,7 @@ document.addEventListener("visibilitychange", () => {
     document.visibilityState === "visible" &&
     state?.connection === "connected"
   ) {
+    client.refresh(true).catch(() => {});
     client.loadPreferences().catch(() => {});
     client.refreshAccountRateLimits();
     client.refreshHostResources();

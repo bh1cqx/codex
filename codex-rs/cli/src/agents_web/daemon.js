@@ -4403,10 +4403,10 @@ export function createAgentClient({
         const catalog = () => {
           if (peer !== socket) return;
           refresh().catch(reportIfConnected);
-          poll = setInterval(
-            () => refresh(true).catch(reportIfConnected),
-            4000,
-          );
+          poll = setInterval(() => {
+            if (!globalThis.document?.hidden)
+              refresh(true).catch(reportIfConnected);
+          }, 4000);
         };
         if (state.mainId && !removed) {
           const main = state.mainId;
