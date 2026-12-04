@@ -972,11 +972,12 @@ kbd {
   background: var(--surface);
 }
 @media screen and (min-width: 761px) {
-  .session-face {
+  /* Paint the first page immediately, including the results of a narrow search. */
+  :nth-child(n + 26 of .session-entry:not([hidden])) > .session-face {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 48px;
   }
-  .reading .session-face {
+  .reading :nth-child(n + 26 of .session-entry:not([hidden])) > .session-face {
     contain-intrinsic-block-size: auto 64px;
   }
 }
