@@ -109,7 +109,9 @@ async function check(browser, mobile) {
       turnId: "older-correlated-turn",
       url: "javascript:alert(1)",
     });
-    await r.waitFor();
+    await r
+      .getByText("This request has no usable HTTPS link.", { exact: true })
+      .waitFor();
     assert.equal(await r.getByRole("link").count(), 0);
     assert.equal(
       await r.getByRole("button", { name: "Mark complete" }).count(),
