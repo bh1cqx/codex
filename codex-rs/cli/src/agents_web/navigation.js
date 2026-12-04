@@ -2010,9 +2010,29 @@ export function installNavigator({
     if (!rows.length || (index < 0 && !fromQuery)) return;
     const step = ["ArrowUp", "PageUp"].includes(event.key) ? -1 : 1;
     const last = rows.length - 1;
+    if (event.key === "End" || (fromQuery && step < 0)) {
+      event.preventDefault();
+      const catalog = event.currentTarget;
+      const destination = rows[last];
+      const key = destination.matches(".group-toggle") ? "group" : "threadId";
+      destination.focus({ preventScroll: true });
+      const initialTop = catalog.scrollTop;
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (
+          catalog.scrollTop === initialTop &&
+          list.contains(active) &&
+          active.dataset[key] === destination.dataset[key]
+        ) {
+          // Skipped rows above the destination can change height as the browser lays them out.
+          catalog.scrollTo({ top: catalog.scrollHeight, behavior: "instant" });
+          active.scrollIntoView({ block: "nearest", behavior: "instant" });
+        }
+      });
+      return;
+    }
     let target = Math.min(Math.max(index + step, 0), last);
-    if (event.key === "End" || (fromQuery && step < 0)) target = last;
-    else if (paging) {
+    if (paging) {
       const catalog = event.currentTarget;
       const top = (i) => rows[i].closest("li").getBoundingClientRect().top;
       const start = top(index);
