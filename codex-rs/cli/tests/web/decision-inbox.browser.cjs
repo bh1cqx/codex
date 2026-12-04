@@ -35,6 +35,7 @@ async function check(browser, width) {
       .getByRole("button", { name: "Decision inbox", exact: true })
       .click();
     const box = p.getByRole("dialog", { name: "Decision inbox", exact: true });
+    const picker = box.getByRole("combobox", { name: "Pending decisions" });
     const pick = (id) => box.locator(`[data-inbox-thread="${id}"]`);
     await box.waitFor();
     await pick(a).waitFor();
@@ -56,6 +57,7 @@ async function check(browser, width) {
     });
     const allow = box.getByRole("button", { name: "Allow once" });
     await allow.waitFor();
+    assert(!(await picker.isVisible()), "one pending request needs no picker");
     assert.equal(
       await box.locator("pre.command").textContent(),
       "wc -l sample.csv",
@@ -165,6 +167,23 @@ async function check(browser, width) {
       })
       .waitFor();
     await form.getByRole("radio", { name: /Both regions/ }).check();
+    await picker.waitFor();
+    const bounds = await picker.boundingBox();
+    assert(bounds.x >= 0 && bounds.x + bounds.width <= width);
+    if (width < 600) assert(bounds.height >= 44);
+    const prompts = await picker.locator("option").allTextContents();
+    const period = prompts.find((label) => label.includes("Which period"));
+    const regions = prompts.find((label) => label.includes("Which regions"));
+    assert(period && regions);
+    await picker.selectOption({ label: period });
+    await form.getByRole("radio", { name: "Month", exact: true }).check();
+    await choose(async);
+    assert(
+      await form.getByRole("radio", { name: "Month", exact: true }).isChecked(),
+    );
+    await picker.selectOption({ label: regions });
+    assert(await form.getByRole("radio", { name: /Both regions/ }).isChecked());
+    assert.equal(host.responses.length, 2);
     await form
       .getByRole("button", { name: "Submit answer", exact: true })
       .click();
@@ -180,6 +199,9 @@ async function check(browser, width) {
         exact: true,
       })
       .waitFor();
+    assert(
+      await form.getByRole("radio", { name: "Month", exact: true }).isChecked(),
+    );
     host.status(q, "waitingOnUserInput");
     await choose(q);
     const protectedQuestions = {
@@ -228,6 +250,74 @@ async function check(browser, width) {
         .isDisabled(),
     );
     assert.equal(host.responses.length, 2);
+    host.status(a, "waitingOnApproval");
+    await choose(a);
+    await box
+      .getByText("Waiting for a confirmed request from this session.")
+      .waitFor();
+    const requestApproval = (id, command) =>
+      host.request(a, id, "item/commandExecution/requestApproval", {
+        kind: "humanCommand",
+        command,
+        availableDecisions: ["accept", "decline"],
+      });
+    requestApproval(804, "wc -l report.csv");
+    await allow.waitFor();
+    await allow.evaluate((button) => {
+      window.previousApproval = button;
+    });
+    requestApproval(805, "head -5 report.csv");
+    await picker.waitFor();
+    const command = "head -5 report.csv";
+    const approvalLabels = await picker.locator("option").allTextContents();
+    await picker.selectOption({
+      label: approvalLabels.find((text) => text.includes(command)),
+    });
+    assert.equal(await box.locator("pre.command").textContent(), command);
+    await picker.focus();
+    const longCommand = `wc -l reports/${"weekly-".repeat(20)}summary.csv`;
+    requestApproval(806, longCommand);
+    await picker
+      .locator("option")
+      .filter({ hasText: longCommand })
+      .waitFor({ state: "attached" });
+    assert.equal(
+      await picker.evaluate((el) => document.activeElement === el),
+      true,
+    );
+    assert.equal(await box.locator("pre.command").textContent(), command);
+    assert(
+      await picker.evaluate(
+        (el) =>
+          el.closest("#inbox-detail").scrollWidth <=
+          el.closest("#inbox-detail").clientWidth,
+      ),
+    );
+    await p.evaluate(() => window.previousApproval.click());
+    assert.equal(
+      host.responses.length,
+      2,
+      "inspecting another command sent a decision",
+    );
+    await box.getByRole("button", { name: "Deny", exact: true }).click();
+    await box
+      .getByText("This decision is no longer pending.", { exact: true })
+      .waitFor();
+    assert.equal(
+      await picker.inputValue(),
+      "",
+      "an externally changing queue must not silently select the next approval",
+    );
+    assert.deepEqual(host.responses.at(-1), {
+      threadId: a,
+      response: { decision: "decline" },
+    });
+    const remaining = second.locator("#requests pre.command");
+    await remaining.filter({ hasText: command }).waitFor({ state: "detached" });
+    assert.deepEqual(await remaining.allTextContents(), [
+      "wc -l report.csv",
+      longCommand,
+    ]);
     await choose(failed);
     await box.getByText("This session reported an error.").waitFor();
     assert.equal(await box.locator("#inbox-decisions button").count(), 0);

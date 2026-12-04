@@ -555,6 +555,24 @@
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+#inbox-picker {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#inbox-choice {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+  padding: 5px 8px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
 .inbox-empty,
 #inbox-status {
   color: var(--muted);
@@ -603,6 +621,7 @@
   }
   #open-decision-inbox,
   .inbox-entry,
+  #inbox-choice,
   #decision-inbox button {
     min-height: 44px;
   }
