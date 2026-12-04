@@ -1031,6 +1031,77 @@ kbd {
 .context-menu button[data-action="archive"] {
   color: var(--error);
 }
+.session-color-swatch {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  inline-size: 0.9em;
+  block-size: 0.9em;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--session-color) 65%, var(--ink));
+  background-color: var(--session-color);
+}
+.session-color-swatch[data-color="blue"] {
+  --session-color: light-dark(#246adb, #75aaff);
+}
+.session-color-swatch[data-color="teal"] {
+  --session-color: light-dark(#00847e, #56d6c6);
+}
+.session-color-swatch[data-color="green"] {
+  --session-color: light-dark(#51852e, #9bda74);
+}
+.session-color-swatch[data-color="amber"] {
+  --session-color: light-dark(#a87b08, #f2cb63);
+}
+.session-color-swatch[data-color="orange"] {
+  --session-color: light-dark(#c15c1b, #ffa46c);
+}
+.session-color-swatch[data-color="rose"] {
+  --session-color: light-dark(#c64473, #ff90ac);
+}
+.session-color-swatch[data-color="violet"] {
+  --session-color: light-dark(#8551c5, #c19bff);
+}
+.session-color-swatch[data-color="none"] {
+  border: 1px solid var(--muted);
+  background: linear-gradient(
+    135deg,
+    transparent 44%,
+    var(--muted) 46% 54%,
+    transparent 56%
+  );
+}
+.session-color-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 10px;
+}
+.session-color-options button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 34px;
+  padding-inline: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.session-color-options button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.session-color-options button[aria-pressed="true"]::after {
+  content: "✓" / "";
+  margin-inline-start: auto;
+  color: var(--accent);
+}
+@media (pointer: coarse) {
+  .session-color-options button {
+    min-block-size: 44px;
+  }
+}
 .context-menu [role="menuitem"] .icon {
   width: 15px;
   height: 15px;

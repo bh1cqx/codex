@@ -534,7 +534,8 @@ export function installHeaderActions({ getThread, sessionWindow, run }) {
   const items = [...menu.querySelectorAll("[data-action]")];
   const pin = menu.querySelector('[data-action="pin"]');
   for (const item of items)
-    item.hidden = sessionWindow && item.dataset.action !== "rename";
+    item.hidden =
+      sessionWindow && !["rename", "color"].includes(item.dataset.action);
   let openedFor;
   function dismiss(restoreFocus = false) {
     if (menu.hidden) return;

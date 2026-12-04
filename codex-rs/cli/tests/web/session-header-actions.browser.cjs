@@ -261,6 +261,7 @@ async function verify(browser, mobile) {
     assert.deepEqual(await panel.getByRole("menuitem").allInnerTexts(), [
       "Pin",
       "Rename",
+      "Session color",
       "Fork",
       "Archive",
     ]);
