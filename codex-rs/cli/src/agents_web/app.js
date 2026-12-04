@@ -476,6 +476,8 @@ function updateUrl(id, replace = false, side = null) {
 }
 function openThread(id, push = true, side = null) {
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
+  if (!sessionWindow && id && state?.mainId !== id)
+    catalogReturn = rememberCatalogRow(id);
   if (push) updateUrl(id, false, side);
   return client.openThread(id, side).catch(reportRouteError);
 }
@@ -7549,8 +7551,6 @@ function render() {
   renderUnconfirmedDrafts();
   if ($("dialog").open) refreshDialog?.();
   else refreshDialog = null;
-  if (!sessionWindow && detail && state.mainId !== priorMain)
-    catalogReturn = rememberCatalogRow(state.mainId);
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
   if (changedThread) detailsToggle.setAttribute("aria-expanded", "false");
