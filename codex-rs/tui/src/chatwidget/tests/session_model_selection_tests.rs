@@ -74,17 +74,10 @@ async fn check_session_selection(alternate_provider: bool) {
             if picker == "single" {
                 assert_chatwidget_snapshot!("alternate_provider_model_picker", popup);
             }
-            chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-        } else {
-            chat.handle_key_event(KeyEvent::from(KeyCode::Char('s')));
+            assert!(!popup.contains("save as default"), "{popup}");
         }
-        let mut selected = rx.try_recv().expect("session-only selection");
-        if let AppEvent::OpenReasoningPopup { model } = selected {
-            chat.open_reasoning_popup(model);
-            selected = std::iter::from_fn(|| rx.try_recv().ok())
-                .find(|event| !matches!(event, AppEvent::SettingsSelectionClosed))
-                .expect("single-effort selection");
-        }
+        chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+        let selected = rx.try_recv().expect("session-only selection");
         assert_matches!(selected, AppEvent::SelectSessionModel { model, effort: selected_effort, service_tier: None }
             if model == expected_model && selected_effort.as_ref() == Some(&effort));
         assert!(chat.bottom_pane.no_modal_or_popup_active(), "{picker}");

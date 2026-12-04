@@ -11,6 +11,19 @@ impl ChatWidget {
         self.transcript.has_replayed_cloud_text(turn_id, item_id)
     }
 
+    pub(super) fn observe_stream_retry_input(&mut self, turn_id: &str, is_carrier: bool) {
+        self.turn_lifecycle.stream_retry_turn_id = is_carrier.then(|| turn_id.to_owned());
+    }
+
+    pub(super) fn quiet_stream_retry_error(
+        &self,
+        turn_id: &str,
+        error: &codex_app_server_protocol::TurnError,
+    ) -> bool {
+        self.turn_lifecycle.stream_retry_turn_id.as_deref() == Some(turn_id)
+            && crate::stream_retry::is_stream_eof(error)
+    }
+
     /// Record replies newest-to-oldest before the loaded response window, without replay effects.
     pub(crate) fn remember_older_cloud_reply(
         &mut self,
@@ -400,6 +413,11 @@ impl ChatWidget {
                     seen.entry(turn_id.clone())
                         .or_default()
                         .insert(id, (true, 0));
+                }
+                let carrier = crate::stream_retry::is_carrier_input(client_id.as_deref(), &content);
+                self.observe_stream_retry_input(&turn_id, carrier);
+                if carrier {
+                    return;
                 }
                 let held = !from_replay && self.input_queue.recovered_answers;
                 if let Some(replies) = crate::async_question_reply::parse_input(&content) {

@@ -592,7 +592,10 @@ impl Document {
                 line_starts,
                 target,
             } => {
-                let refreshing = matches!(&self.source, DocumentSource::Diff(source) if source.pending.is_some());
+                let diff_status = match &self.source {
+                    DocumentSource::Diff(source) => source.status(),
+                    DocumentSource::File { .. } => None,
+                };
                 view.set_document_resize_preview(resize_preview);
                 view.set_keymap_bindings(keymap);
                 if view.tick_selection(cells) {
@@ -681,15 +684,15 @@ impl Document {
                     (gap_height > 0).then(|| Rect::new(body.x, content.bottom(), body.width, 1));
                 view.paint_document_scroll_indicators(content, buf, cells);
                 if let Some(delay) = view.render_composer_gap(
-                    gap.filter(|_| !refreshing),
+                    gap.filter(|_| diff_status.is_none()),
                     /*hint*/ None,
                     buf,
                     now,
                 ) {
                     frames.schedule_frame_in(delay);
                 }
-                if refreshing && let Some(gap) = gap {
-                    Line::from("Refreshing…".dim()).render(gap, buf);
+                if let (Some(status), Some(gap)) = (diff_status, gap) {
+                    status.render(gap, buf);
                 }
                 if height > 0 {
                     let footer_area =

@@ -85,7 +85,7 @@ impl ResponsesStreamRetryState {
         if self.connection_retries >= max_retries
             && session.services.model_client.responses_websocket_enabled()
         {
-            client.try_switch_fallback_transport(&turn.session_telemetry, turn.model_info());
+            client.try_switch_fallback_transport(&turn.session_telemetry, error);
         }
         let delay = error
             .retry_after()

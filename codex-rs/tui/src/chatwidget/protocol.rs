@@ -121,6 +121,11 @@ impl ChatWidget {
             }
             ServerNotification::TurnStarted(notification) => {
                 self.awaiting_cloud_turn &= replay_kind.is_some();
+                if let Some(carrier) =
+                    crate::stream_retry::latest_input_is_carrier(&notification.turn)
+                {
+                    self.observe_stream_retry_input(&notification.turn.id, carrier);
+                }
                 self.turn_lifecycle.has_turn_history = true;
                 if self
                     .bottom_pane

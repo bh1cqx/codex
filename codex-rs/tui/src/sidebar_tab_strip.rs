@@ -54,7 +54,7 @@ impl<'a, Id: Copy + Eq> TabStrip<'a, Id> {
         self.layout_targets(
             area,
             (area.width / 4).clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH),
-            /*show_close*/ true,
+            /*show_sidebar_controls*/ true,
         )
     }
 
@@ -62,10 +62,14 @@ impl<'a, Id: Copy + Eq> TabStrip<'a, Id> {
         self,
         area: Rect,
         preferred_width: u16,
-        show_close: bool,
+        show_sidebar_controls: bool,
     ) -> Vec<(TabTarget<Id>, Rect)> {
         let width = area.width.saturating_sub(1);
-        let hide = width.min(3);
+        let hide = if show_sidebar_controls {
+            width.min(3)
+        } else {
+            0
+        };
         let plus = (width - hide).min(3);
         let available = width - plus - hide;
         let height = area.height.min(1);
@@ -81,7 +85,11 @@ impl<'a, Id: Copy + Eq> TabStrip<'a, Id> {
             let count = usize::from((space + TAB_GAP) / (width + TAB_GAP)).min(self.ids.len());
             // Use spare space for the extra close cells without reducing the number of tabs.
             let room_per_tab = (space + TAB_GAP) / count as u16 - TAB_GAP;
-            let width = (width + CLOSE_WIDTH - 1).min(room_per_tab);
+            let width = if show_sidebar_controls {
+                (width + CLOSE_WIDTH - 1).min(room_per_tab)
+            } else {
+                width
+            };
             let start = self
                 .selected_index()
                 .map_or(0, |index| (index + 1).saturating_sub(count));
@@ -98,7 +106,7 @@ impl<'a, Id: Copy + Eq> TabStrip<'a, Id> {
             }
             let mut x = gutter;
             for &id in &self.ids[start..end] {
-                let close = CLOSE_WIDTH * u16::from(width > CLOSE_WIDTH);
+                let close = CLOSE_WIDTH * u16::from(show_sidebar_controls && width > CLOSE_WIDTH);
                 let label = width - close;
                 targets.push((TabTarget::Tab(id), rect(x, label)));
                 if close > 0 {

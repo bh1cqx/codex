@@ -95,7 +95,7 @@ impl SessionTabs {
             selected: self.current,
         }
         .layout_targets(
-            self.area, /*preferred_width*/ 26, /*show_close*/ false,
+            self.area, /*preferred_width*/ 26, /*show_sidebar_controls*/ false,
         )
     }
 
@@ -108,7 +108,7 @@ impl SessionTabs {
                     Some(TabAction::Select(id))
                 }
                 TabTarget::Add if self.can_pin && !self.pin_pending => Some(TabAction::TogglePin),
-                TabTarget::Add | TabTarget::Close(_) => None,
+                TabTarget::Add | TabTarget::Close(_) | TabTarget::Hide => None,
             })
     }
 
@@ -145,7 +145,7 @@ impl SessionTabs {
                     let unread = if tab.unread { "*" } else { "" };
                     format!(" {status}{unread} {}", tab.title)
                 }
-                TabTarget::Close(_) => continue,
+                TabTarget::Close(_) | TabTarget::Hide => continue,
                 TabTarget::Overflow { glyph, .. } => glyph.to_string(),
                 TabTarget::Add if self.pin_pending => " … ".to_string(),
                 TabTarget::Add if self.can_pin => {

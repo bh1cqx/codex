@@ -545,14 +545,7 @@ impl App {
                         frame.cursor_position = None;
                     }
                     let resize_hint = self.pane_resize.map(|_| side_pane::RESIZE_HINT);
-                    if let Some(diff) = self
-                        .sidebars
-                        .get_mut(&sidebar_parent)
-                        .filter(|pane| pane.is_diff())
-                        .and_then(|pane| pane.diff.as_mut())
-                    {
-                        diff.render(*sidebar, frame.buffer);
-                    } else if let Some(doc) = self
+                    if let Some(doc) = self
                         .sidebars
                         .get_mut(&sidebar_parent)
                         .and_then(|pane| pane.active_document())
@@ -684,7 +677,6 @@ impl App {
                         );
                     }
                     if let Some(pane) = self.sidebar()
-                        && !pane.is_diff()
                         && (pane.creation.is_none()
                             || matches!(
                                 pane.visible_content(),
