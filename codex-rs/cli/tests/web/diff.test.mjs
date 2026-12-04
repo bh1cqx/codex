@@ -211,6 +211,8 @@ test("resolves local exact links and source line anchors without guessing a base
   for (const href of [
     "dir/a%20b.md",
     "/repo/dir/./a b.md:12:5",
+    "dir/a%20b.md:12:5-15:2",
+    "dir/a%20b.md:12–15",
     "file:///repo/dir/a%20b.md#L1-L10",
     "file://localhost/repo/dir/a%20b.md#L12",
     "./dir/sub/../a b.md#L8C4-L10C9",
