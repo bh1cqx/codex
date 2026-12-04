@@ -419,7 +419,26 @@
             </div>
             <div id="session-selection-bar" hidden>
               <span id="session-selection-count" role="status">0 selected</span>
-              <button type="button" id="select-all-sessions">Select all</button>
+              <button
+                type="button"
+                id="select-all-sessions"
+                title="Select the loaded sessions shown by your filters and grouping"
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                id="selection-actions"
+                aria-haspopup="menu"
+                aria-controls="row-menu"
+                aria-expanded="false"
+                disabled
+              >
+                Actions
+                <svg class="icon" aria-hidden="true">
+                  <use href="#chevron" />
+                </svg>
+              </button>
               <button type="button" id="clear-session-selection">Clear</button>
             </div>
             <div class="column-labels" aria-hidden="true">

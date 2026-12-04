@@ -1,10 +1,12 @@
 const { chromium, webkit } = require("playwright");
 const assert = require("node:assert/strict");
 const { fixture, origin } = require("./row-actions.browser.cjs");
-const ids = Array.from(
-  { length: 6 },
-  (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
-);
+const sessionIds = (length) =>
+  Array.from(
+    { length },
+    (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  );
+const ids = sessionIds(6);
 const names = [
   "North report",
   "South report",
@@ -14,14 +16,14 @@ const names = [
   "Daily notes",
 ];
 const [a, b, c, d, e, f] = ids;
-function host() {
+function host(catalogIds = ids) {
   const pins = new Set([a]),
     archived = new Set(),
     peers = new Set(),
     requests = [];
-  const records = ids.map((id, i) => ({
+  const records = catalogIds.map((id, i) => ({
     id,
-    name: names[i],
+    name: names[i] ?? `Sample ${i + 1}`,
     cwd: "/workspace/reports",
     model: "gpt-5.4",
     source: "cli",
@@ -63,7 +65,7 @@ function host() {
       notify("thread/archived", { threadId: id });
     },
     async setup(ctx) {
-      await fixture(ids, ({ id, method, params, peer }) => {
+      await fixture(catalogIds, ({ id, method, params, peer }) => {
         if (!peers.has(peer)) {
           peers.add(peer);
           peer.onClose(() => peers.delete(peer));
@@ -174,6 +176,140 @@ async function expectSelection(p, ids) {
     },
     [...ids].sort(),
   );
+}
+async function toolbar(browser, mobile) {
+  const width = mobile ? 320 : 1320;
+  const ctx = await browser.newContext({
+    viewport: { width, height: 760 },
+    hasTouch: mobile,
+    isMobile: mobile,
+  });
+  try {
+    const api = host(sessionIds(30));
+    await api.setup(ctx);
+    const p = await ctx.newPage();
+    p.setDefaultTimeout(6000);
+    await p.goto(origin + "/#token=test");
+    await row(p, f).waitFor();
+    const use = (loc) => (mobile ? loc.tap() : loc.press("Enter"));
+    const actions = p.locator("#session-selection-bar").getByRole("button", {
+      name: "Actions",
+      exact: true,
+    });
+    const focused = (loc) =>
+      loc.evaluate((el) => el === document.activeElement);
+    await use(p.locator('#filters [data-filter="working"]'));
+    await use(p.locator("#select-sessions"));
+    assert(await actions.isDisabled());
+    await use(p.locator("#select-all-sessions"));
+    await expectSelection(p, [b, d]);
+    if (!mobile) {
+      await p.keyboard.press("Tab");
+      assert(await focused(actions));
+    }
+    await use(actions);
+    const pin = item(p, "Pin");
+    await pin.waitFor();
+    assert.equal(await actions.getAttribute("aria-expanded"), "true");
+    assert(await focused(pin));
+    assert.equal(await item(p, "Rename").count(), 0);
+    assert.equal(await p.locator('.row-more[aria-expanded="true"]').count(), 0);
+    const trigger = await actions.boundingBox(),
+      box = await menu(p).boundingBox();
+    assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= width);
+    assert(
+      box.y <= trigger.y + trigger.height + 1 && box.y + box.height <= 760,
+    );
+    if (mobile) {
+      assert(trigger.height >= 44);
+      assert.equal(
+        await menu(p).getByRole("group", { name: "Open in tmux" }).count(),
+        0,
+      );
+    }
+    await p.keyboard.press("Escape");
+    await menu(p).waitFor({ state: "hidden" });
+    assert.equal(await actions.getAttribute("aria-expanded"), "false");
+    assert(await focused(actions));
+    if (mobile) await actions.tap();
+    else await p.keyboard.press("ArrowDown");
+    await use(pin);
+    await p.locator("#row-feedback").getByText("Pinned 2 sessions").waitFor();
+    assert.deepEqual(
+      api.requests
+        .filter((r) => r.method === "thread/section/move")
+        .map((r) => r.params.threadId),
+      [b, d],
+    );
+    await expectSelection(p, [b, d]);
+    await use(actions);
+    await item(p, "Unpin").waitFor();
+    api.remove(b);
+    await expectSelection(p, [d]);
+    await menu(p).waitFor({ state: "hidden" });
+    assert(await focused(actions));
+    await use(actions);
+    await item(p, "Rename").waitFor();
+    await use(item(p, "Unpin"));
+    await row(p, d)
+      .locator("xpath=ancestor::li[1]")
+      .locator('.row-pin[aria-pressed="false"]')
+      .waitFor();
+    assert.deepEqual([...api.pins].sort(), [a, b]);
+    await use(p.locator('#filters [data-filter="all"]'));
+    await row(p, f).waitFor();
+    await use(p.locator("#select-all-sessions"));
+    const rows = p.locator("#session-list .session-row");
+    await p.waitForFunction(() => {
+      const bar = document.querySelector("#session-selection-bar");
+      const row = document.querySelector("#session-list .session-row");
+      return (
+        parseFloat(getComputedStyle(row).scrollMarginBlockStart) ===
+        bar.offsetHeight
+      );
+    });
+    await rows.nth(12).evaluate((row) => {
+      const catalog = row.closest("#catalog");
+      catalog.scrollTop +=
+        row.getBoundingClientRect().top -
+        catalog.getBoundingClientRect().top -
+        2;
+    });
+    const catalog = p.locator("#catalog");
+    const scroll = () => catalog.evaluate((el) => el.scrollTop);
+    assert((await scroll()) > 500);
+    assert((await actions.boundingBox()).y >= (await catalog.boundingBox()).y);
+    await rows.nth(13).focus();
+    await p.keyboard.press("ArrowUp");
+    assert(await focused(rows.nth(12)));
+    await p.waitForFunction(
+      () =>
+        document.activeElement.getBoundingClientRect().top >=
+        document.querySelector("#session-selection-bar").getBoundingClientRect()
+          .bottom -
+          1,
+    );
+    const scrolled = await scroll();
+    const sticky = await actions.boundingBox();
+    const x = sticky.x + sticky.width / 2,
+      y = sticky.y + sticky.height / 2;
+    if (mobile) await p.touchscreen.tap(x, y);
+    else await p.mouse.click(x, y);
+    await menu(p).waitFor();
+    assert.equal(await scroll(), scrolled);
+    await p.keyboard.press("Escape");
+    assert(await focused(actions));
+    assert.equal(await scroll(), scrolled);
+    if (!mobile) {
+      await rows.nth(12).focus();
+      await actions.press("Enter");
+      await menu(p).waitFor();
+      assert.equal(await scroll(), scrolled);
+    }
+    assert(!api.requests.some((r) => r.method === "thread/resume"));
+  } finally {
+    await ctx.close();
+  }
 }
 async function review(browser, mobile, capture = async () => {}) {
   const ctx = await browser.newContext({
@@ -384,8 +520,10 @@ if (require.main === module)
     const engine = process.argv.includes("--webkit") ? webkit : chromium,
       b = await engine.launch();
     try {
-      await review(b, false);
-      await review(b, true);
+      for (const mobile of [false, true]) {
+        await review(b, mobile);
+        await toolbar(b, mobile);
+      }
     } finally {
       await b.close();
     }
