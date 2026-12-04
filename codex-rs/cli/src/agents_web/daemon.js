@@ -17,19 +17,30 @@ export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 export const activityOrder = Symbol("activity order");
 export const reasoningPreview = Symbol("latest reasoning part");
 export const itemLifecycle = Symbol("observed item lifecycle");
-export const MIN_VIEWER_FONT_SIZE = 11;
-export const MAX_VIEWER_FONT_SIZE = 24;
+export const MIN_FONT_SIZE = 11;
+export const MAX_FONT_SIZE = 24;
+export const FONT_ROLES = ["prompt", "reply", "other"];
 export const DEFAULT_VIEWER = Object.freeze({
   desktopViewerWrap: false,
   mobileViewerWrap: true,
   desktopViewerFontSize: 14,
   mobileViewerFontSize: 12,
 });
-function viewerFontSize(size) {
+function validFontSize(size) {
   return (
-    Number.isInteger(size) &&
-    size >= MIN_VIEWER_FONT_SIZE &&
-    size <= MAX_VIEWER_FONT_SIZE
+    Number.isInteger(size) && size >= MIN_FONT_SIZE && size <= MAX_FONT_SIZE
+  );
+}
+function validFontSizes(sizes, allowReset = false) {
+  return (
+    sizes !== null &&
+    typeof sizes === "object" &&
+    !Array.isArray(sizes) &&
+    Object.entries(sizes).every(
+      ([role, size]) =>
+        FONT_ROLES.includes(role) &&
+        (validFontSize(size) || (allowReset && size === null)),
+    )
   );
 }
 export const DEFAULT_HEADER = Object.freeze({
@@ -1536,8 +1547,12 @@ export function createAgentClient({
       typeof diffWrap !== "boolean" ||
       typeof desktopViewerWrap !== "boolean" ||
       typeof mobileViewerWrap !== "boolean" ||
-      !viewerFontSize(desktopViewerFontSize) ||
-      !viewerFontSize(mobileViewerFontSize) ||
+      !validFontSize(desktopViewerFontSize) ||
+      !validFontSize(mobileViewerFontSize) ||
+      (Object.hasOwn(preferences, "desktopFontSizes") &&
+        !validFontSizes(preferences.desktopFontSizes)) ||
+      (Object.hasOwn(preferences, "mobileFontSizes") &&
+        !validFontSizes(preferences.mobileFontSizes)) ||
       !mountList(resourceMounts) ||
       (Object.hasOwn(preferences, "sessionColorStyle") &&
         !sessionColorStyles.has(preferences.sessionColorStyle)) ||
@@ -4427,6 +4442,13 @@ export function createAgentClient({
     loadPreferences,
     async updatePreferences(patch) {
       for (const [key, value] of Object.entries(patch)) {
+        if (
+          (key === "desktopFontSizes" || key === "mobileFontSizes") &&
+          !validFontSizes(value, true)
+        )
+          throw new Error(
+            `Text sizes must be whole numbers between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE} pixels.`,
+          );
         if (key === "sessionColorStyle" && !sessionColorStyles.has(value))
           throw new Error("Choose a marker or background for session colors.");
         if (key === "sessionColors" && !validSessionColors(value, true))
@@ -4438,10 +4460,10 @@ export function createAgentClient({
           throw new Error("Choose whether viewer lines should wrap.");
         if (
           (key === "desktopViewerFontSize" || key === "mobileViewerFontSize") &&
-          !viewerFontSize(value)
+          !validFontSize(value)
         )
           throw new Error(
-            `Viewer font size must be a whole number between ${MIN_VIEWER_FONT_SIZE} and ${MAX_VIEWER_FONT_SIZE} pixels.`,
+            `Viewer font size must be a whole number between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE} pixels.`,
           );
       }
       if (Object.hasOwn(patch, "installationName"))

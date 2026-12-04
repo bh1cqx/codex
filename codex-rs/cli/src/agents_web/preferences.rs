@@ -167,16 +167,34 @@ impl From<SessionListWidth> for u16 {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "u8")]
-struct ViewerFontSize(u8);
+struct FontSize(u8);
 
-impl TryFrom<u8> for ViewerFontSize {
+impl TryFrom<u8> for FontSize {
     type Error = &'static str;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         if (11..=24).contains(&value) {
             Ok(Self(value))
         } else {
-            Err("Viewer font size must be between 11 and 24 pixels.")
+            Err("Font size must be between 11 and 24 pixels.")
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum FontCategory {
+    Prompt,
+    Reply,
+    Other,
+}
+
+fn apply_overrides<K: Ord, V>(saved: &mut BTreeMap<K, V>, patch: BTreeMap<K, Option<V>>) {
+    for (key, value) in patch {
+        if let Some(value) = value {
+            saved.insert(key, value);
+        } else {
+            saved.remove(&key);
         }
     }
 }
@@ -403,13 +421,17 @@ pub(super) struct Preferences {
         deserialize_with = "present_value",
         skip_serializing_if = "Option::is_none"
     )]
-    desktop_viewer_font_size: Option<ViewerFontSize>,
+    desktop_viewer_font_size: Option<FontSize>,
     #[serde(
         default,
         deserialize_with = "present_value",
         skip_serializing_if = "Option::is_none"
     )]
-    mobile_viewer_font_size: Option<ViewerFontSize>,
+    mobile_viewer_font_size: Option<FontSize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    desktop_font_sizes: BTreeMap<FontCategory, FontSize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    mobile_font_sizes: BTreeMap<FontCategory, FontSize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_list_width: Option<SessionListWidth>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -436,8 +458,12 @@ pub(super) struct Patch {
     diff_wrap: Option<bool>,
     desktop_viewer_wrap: Option<bool>,
     mobile_viewer_wrap: Option<bool>,
-    desktop_viewer_font_size: Option<ViewerFontSize>,
-    mobile_viewer_font_size: Option<ViewerFontSize>,
+    desktop_viewer_font_size: Option<FontSize>,
+    mobile_viewer_font_size: Option<FontSize>,
+    #[serde(default)]
+    desktop_font_sizes: BTreeMap<FontCategory, Option<FontSize>>,
+    #[serde(default)]
+    mobile_font_sizes: BTreeMap<FontCategory, Option<FontSize>>,
     #[serde(default, deserialize_with = "width_patch")]
     session_list_width: Option<Option<SessionListWidth>>,
     #[serde(default)]
@@ -533,7 +559,8 @@ impl Operation {
                         "sessionListWidth" => value.is_null() || value.is_u64(),
                         "diffWrap" | "desktopViewerWrap" | "mobileViewerWrap" => value.is_boolean(),
                         "desktopViewerFontSize" | "mobileViewerFontSize" => value.is_u64(),
-                        "desktopHeader" | "mobileHeader" => value.is_object(),
+                        "desktopHeader" | "mobileHeader" | "desktopFontSizes"
+                        | "mobileFontSizes" => value.is_object(),
                         "sessionColors" => value.as_object().is_some_and(|map| {
                             !map.is_empty() && map.len() <= MAX_BYTES as usize / 36
                         }),
@@ -620,13 +647,9 @@ impl Store {
                 if let Some(mounts) = patch.resource_mounts {
                     updated.resource_mounts = mounts;
                 }
-                for (id, color) in patch.session_colors {
-                    if let Some(color) = color {
-                        updated.session_colors.insert(id, color);
-                    } else {
-                        updated.session_colors.remove(&id);
-                    }
-                }
+                apply_overrides(&mut updated.session_colors, patch.session_colors);
+                apply_overrides(&mut updated.desktop_font_sizes, patch.desktop_font_sizes);
+                apply_overrides(&mut updated.mobile_font_sizes, patch.mobile_font_sizes);
                 apply_header(&mut updated.desktop_header, patch.desktop_header);
                 apply_header(&mut updated.mobile_header, patch.mobile_header);
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
@@ -1351,15 +1374,15 @@ mod tests {
         let together = store.execute(update(json!({"diffWrap":true})))?;
         assert_eq!(together.diff_wrap, Some(true));
         assert_eq!(together.mobile_viewer_wrap, None);
-        assert_eq!(together.desktop_viewer_font_size, Some(ViewerFontSize(24)));
+        assert_eq!(together.desktop_viewer_font_size, Some(FontSize(24)));
         let split = store.execute(update(
             json!({"diffWrap":false,"desktopViewerWrap":true,"mobileViewerFontSize":11}),
         ))?;
         assert_eq!(split.diff_wrap, Some(false));
         assert_eq!(split.desktop_viewer_wrap, Some(true));
         assert_eq!(split.mobile_viewer_wrap, None);
-        assert_eq!(split.desktop_viewer_font_size, Some(ViewerFontSize(24)));
-        assert_eq!(split.mobile_viewer_font_size, Some(ViewerFontSize(11)));
+        assert_eq!(split.desktop_viewer_font_size, Some(FontSize(24)));
+        assert_eq!(split.mobile_viewer_font_size, Some(FontSize(11)));
         Ok(())
     }
 
@@ -1400,6 +1423,74 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn font_sizes_merge_and_reset_by_device_and_category() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let old = br#"{"palette":"nord","colorScheme":"light","desktopViewerFontSize":12,"mobileViewerWrap":false}"#;
+        fs::write(&store.path, old)?;
+        let baseline = store.execute(Operation::Get)?;
+        let original = serde_json::to_value(&baseline)?;
+        assert!(original.get("desktopFontSizes").is_none());
+        assert!(original.get("mobileFontSizes").is_none());
+        assert_eq!(fs::read(&store.path)?, old);
+
+        let saved = store.execute(update(json!({
+            "desktopFontSizes": {"prompt": 24, "reply": 19},
+            "mobileFontSizes": {"prompt": 11, "reply": 14}
+        })))?;
+        let reopened = Store::new(home.path());
+        assert_eq!(reopened.execute(Operation::Get)?, saved);
+        let partial = reopened.execute(update(json!({
+            "desktopFontSizes": {"reply": 21, "other": 12},
+            "mobileFontSizes": {"reply": null}
+        })))?;
+        let mut expected = original.clone();
+        expected["desktopFontSizes"] = json!({"prompt":24,"reply":21,"other":12});
+        expected["mobileFontSizes"] = json!({"prompt":11});
+        assert_eq!(serde_json::to_value(&partial)?, expected);
+        assert_eq!(store.execute(Operation::Get)?, partial);
+
+        let reset = store.execute(update(json!({
+            "desktopFontSizes": {"prompt": null, "reply": null, "other": null}
+        })))?;
+        assert!(reset.desktop_font_sizes.is_empty());
+        assert_eq!(reset.mobile_font_sizes, partial.mobile_font_sizes);
+        assert_eq!(
+            reopened.execute(update(json!({"mobileFontSizes":{"prompt":null}})))?,
+            baseline
+        );
+        let disk: Value = serde_json::from_slice(&fs::read(&store.path)?)?;
+        assert_eq!(disk, original);
+        assert_eq!(Store::new(home.path()).execute(Operation::Get)?, baseline);
+        Ok(())
+    }
+
+    #[test]
+    fn font_sizes_reject_invalid_maps_and_stored_nulls() {
+        for device in ["desktopFontSizes", "mobileFontSizes"] {
+            for invalid in [
+                Value::Null,
+                json!([]),
+                json!(14),
+                json!({"unexpected":15}),
+                json!({"prompt":true}),
+                json!({"reply":"15"}),
+                json!({"other":12.5}),
+                json!({"other":10}),
+                json!({"prompt":25}),
+                json!({"reply":{"size":14}}),
+            ] {
+                let patch = json!({device:invalid, "palette":"aurora"});
+                assert!(Operation::parse("web/preferences/update", Some(&patch)).is_none());
+                let stored = json!({device:invalid, "palette":"aurora", "colorScheme":"system"});
+                assert!(serde_json::from_value::<Preferences>(stored).is_err());
+            }
+            let stored = json!({device:{"prompt":null}, "palette":"nord", "colorScheme":"light"});
+            assert!(serde_json::from_value::<Preferences>(stored).is_err());
+        }
     }
 
     #[test]
@@ -1530,12 +1621,12 @@ mod tests {
         std::thread::scope(|s| -> anyhow::Result<()> {
             let dark = s.spawn(|| {
                 both_ready.wait();
-                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopViewerWrap":true,"desktopViewerFontSize":15,"desktopActivityGroups":"collapsed","desktopHeader":{"directory":false},"sessionColors":{(first_id.clone()):"amber"}})))
+                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopViewerWrap":true,"desktopViewerFontSize":15,"desktopFontSizes":{"prompt":24},"desktopActivityGroups":"collapsed","desktopHeader":{"directory":false},"sessionColors":{(first_id.clone()):"amber"}})))
             });
             let classic = s.spawn(|| {
                 both_ready.wait();
                 second.execute(update(
-                    json!({"palette":"classic","mobileViewerWrap":false,"mobileViewerFontSize":11,"mobileActivityGroups":"expanded","desktopHeader":{"effort":false},"mobileHeader":{"status":false},"sessionColors":{(second_id.clone()):"green"}}),
+                    json!({"palette":"classic","mobileViewerWrap":false,"mobileViewerFontSize":11,"desktopFontSizes":{"reply":18},"mobileFontSizes":{"prompt":11},"mobileActivityGroups":"expanded","desktopHeader":{"effort":false},"mobileHeader":{"status":false},"sessionColors":{(second_id.clone()):"green"}}),
                 ))
             });
             dark.join().unwrap()?;
@@ -1563,8 +1654,14 @@ mod tests {
                 diff_wrap: None,
                 desktop_viewer_wrap: Some(true),
                 mobile_viewer_wrap: Some(false),
-                desktop_viewer_font_size: Some(ViewerFontSize(15)),
-                mobile_viewer_font_size: Some(ViewerFontSize(11)),
+                desktop_viewer_font_size: Some(FontSize(15)),
+                mobile_viewer_font_size: Some(FontSize(11)),
+                desktop_font_sizes: [
+                    (FontCategory::Prompt, FontSize(24)),
+                    (FontCategory::Reply, FontSize(18)),
+                ]
+                .into(),
+                mobile_font_sizes: [(FontCategory::Prompt, FontSize(11))].into(),
                 session_list_width: None,
                 desktop_header: [(HeaderItem::Directory, false), (HeaderItem::Effort, false)]
                     .into(),
