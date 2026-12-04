@@ -5186,6 +5186,31 @@ const commands = [
   ["status", "Show session settings and token usage"],
   ["pwd", "Show the working directory"],
 ];
+const commandUsageKey = "codex-web-command-usage";
+const knownCommands = new Set(commands.map(([name]) => name));
+const commandHistoryLimit = 50;
+const primaryCommand = (name) => (name === "btw" ? "side" : name);
+let commandUses = [];
+try {
+  const saved = JSON.parse(sessionStorage.getItem(commandUsageKey));
+  if (Array.isArray(saved))
+    commandUses = saved
+      .slice(-commandHistoryLimit)
+      .filter((name) => knownCommands.has(name))
+      .map(primaryCommand);
+} catch {
+  // Command suggestions still work in tabs without storage.
+}
+function recordCommand(name) {
+  commandUses.push(primaryCommand(name));
+  if (commandUses.length > commandHistoryLimit) commandUses.shift();
+  try {
+    sessionStorage.setItem(commandUsageKey, JSON.stringify(commandUses));
+  } catch {
+    // Keep ranking in this tab when storage is unavailable.
+  }
+}
+
 const otherSessionCommands = new Set([
   "agents",
   "new",
@@ -5396,7 +5421,16 @@ function updatePicker() {
           !["compact", "new", "fork", "review", "plan"].includes(name),
       )
       .map(([name, detail]) => ({ name, label: `/${name}`, detail }));
-    showOptions(matching(options), "No matching commands");
+    const counts = new Map();
+    for (const name of commandUses)
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    const uses = (option) => counts.get(primaryCommand(option.name)) ?? 0;
+    // Stable sorts keep usage within the existing prefix and description match tiers.
+    options.sort((a, b) => uses(b) - uses(a));
+    const ranked = matching(options);
+    const exact = ranked.findIndex((option) => option.name === query);
+    if (exact > 0) ranked.unshift(...ranked.splice(exact, 1));
+    showOptions(ranked, "No matching commands");
     return;
   }
   showOptions([], "Loading skills…");
@@ -5481,7 +5515,7 @@ function chooseOption(completeOnly) {
       context.end + Number(existingSpace),
     );
   } else if (context.manual) {
-    runCommand(option.name, "", true).catch(showError);
+    runSlashCommand(option.name, "", true).catch(showError);
   } else {
     replaceRange(option.label, context.start, context.end);
     $("composer").requestSubmit($("send"));
@@ -6326,12 +6360,16 @@ async function planCommand(prompt) {
     revert,
   ]);
 }
+async function runSlashCommand(name, args, manual = false, parts, deliveryId) {
+  await runCommand(name, args, manual, parts, deliveryId);
+  recordCommand(name);
+}
 async function runCommand(name, args, manual = false, parts, deliveryId) {
   if (sideSelected() && !sideCommands.has(name))
     throw new Error(`Return to the main session to use /${name}.`);
   if (sessionWindow && otherSessionCommands.has(name))
     throw new Error(`Use /${name} in the main Command Center window.`);
-  if (!commands.some(([cmd]) => cmd === name))
+  if (!knownCommands.has(name))
     throw new Error(
       `Unknown web command /${name}. Type / to see available commands.`,
     );
@@ -6979,11 +7017,11 @@ $("composer").onsubmit = async (event) => {
     dismissPicker();
     if (submitsPrompt) {
       await deliverDraft(id, text, side ? images : [], (parts, key) =>
-        runCommand(name, args, false, parts, key),
+        runSlashCommand(name, args, false, parts, key),
       );
     } else {
       composerState();
-      await runCommand(name, args);
+      await runSlashCommand(name, args);
       clearSubmittedText(id, text);
     }
   } catch (error) {
