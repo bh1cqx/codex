@@ -1265,7 +1265,7 @@ export function createAgentClient({
     return new Promise((resolve, reject) => {
       if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
       const id = `web-${++serial}`;
-      pending.set(id, { resolve, reject, applyResult });
+      pending.set(id, { method, resolve, reject, applyResult });
       try {
         const message = JSON.stringify({ id, method, params });
         if (
@@ -3644,6 +3644,10 @@ export function createAgentClient({
           Object.assign(new Error(message.error.message), {
             code: message.error.code,
             data: message.error.data,
+            connectionClosed:
+              message.error.code === -32000 &&
+              message.error.message ===
+                "The temporary side conversation disconnected.",
           }),
         );
       else {
@@ -3672,10 +3676,18 @@ export function createAgentClient({
     modelCatalog = null;
     permissionCatalog = null;
     clearInterval(poll);
-    for (const waiter of pending.values())
-      waiter.reject(
-        new Error("Connection closed before Codex confirmed the request."),
+    for (const waiter of pending.values()) {
+      const error = new Error(
+        "Connection closed before Codex confirmed the request.",
       );
+      error.connectionClosed = true;
+      error.deliveryUnconfirmed = [
+        "turn/start",
+        "turn/steer",
+        "thread/queue/add",
+      ].includes(waiter.method);
+      waiter.reject(error);
+    }
     pending.clear();
     for (const id of temporaryDrafts.keys())
       finishSideDraft(
@@ -3914,7 +3926,12 @@ export function createAgentClient({
     }
   }
 
-  async function deliver(text, queue, attachments = []) {
+  async function deliver(
+    text,
+    queue,
+    attachments = [],
+    clientUserMessageId = crypto.randomUUID(),
+  ) {
     const threadId = writableThread();
     const peer = socket,
       generation = selection,
@@ -3942,7 +3959,7 @@ export function createAgentClient({
         ...skills,
         ...parts,
       ],
-      clientUserMessageId: crypto.randomUUID(),
+      clientUserMessageId,
     };
     if (queue) {
       if (!activeTurn)
@@ -3964,7 +3981,9 @@ export function createAgentClient({
         return await request("thread/queue/add", params);
       } catch (error) {
         // A rejected add remains in the composer's draft. Loss of confirmation is recovered on disconnect.
-        if (temporary && peer === socket) finishSideDraft(key, "settled");
+        if (temporary && peer === socket) {
+          finishSideDraft(key, error.connectionClosed ? "recover" : "settled");
+        }
         throw error;
       }
     }
@@ -4277,8 +4296,8 @@ export function createAgentClient({
         );
       return request("thread/compact/start", { threadId });
     },
-    send: (text, attachments) => deliver(text, false, attachments),
-    queue: (text, attachments) => deliver(text, true, attachments),
+    send: (text, attachments, id) => deliver(text, false, attachments, id),
+    queue: (text, attachments, id) => deliver(text, true, attachments, id),
     async removeQueued(
       queuedSubmissionId,
       expectedThreadId = state.selectedId,
