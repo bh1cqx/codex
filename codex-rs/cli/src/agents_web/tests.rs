@@ -1467,6 +1467,93 @@ fn url_elicitations_accept_only_the_owning_attachment_and_plain_actions() -> any
 }
 
 #[test]
+fn mcp_forms_validate_the_offered_fields_and_preserve_integer_digits() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    client_message(
+        r#"{"id":1,"method":"thread/resume","params":{"threadId":"one"}}"#,
+        &mut tab,
+        "/project",
+    )
+    .map_err(anyhow::Error::msg)?;
+    assert!(forward_daemon(
+        r#"{"id":1,"result":{"thread":{"id":"one","cwd":"/project","canAcceptDirectInput":true}}}"#,
+        &mut tab
+    ));
+    let mut params = json!({"threadId":"one","serverName":"sample","mode":"form","message":"Choose report settings.","requestedSchema":{
+        "type":"object","required":["revision","format"],"properties":{
+            "revision":{"type":"integer","minimum":9007199254740992.0},
+            "format":{"type":"string","oneOf":[{"const":"full","title":"Full report"}]},
+            "percent":{"type":"number","minimum":0.125,"maximum":99.5},
+            "enabled":{"type":"boolean"},"note":{"type":"string","maxLength":1},
+            "labels":{"type":"array","items":{"type":"string","enum":["one","two"]},"maxItems":1}
+        }
+    }});
+    let offer = |tab: &mut BrowserTab, p: &Value| {
+        forward_daemon(
+            &json!({"id":82,"method":"mcpServer/elicitation/request","params":p}).to_string(),
+            tab,
+        )
+    };
+    let send = |tab: &mut BrowserTab, result: Value| {
+        client_message(
+            &json!({"id":82,"result":result}).to_string(),
+            tab,
+            "/project",
+        )
+        .unwrap()
+    };
+    assert!(offer(&mut tab, &params));
+    let required = json!({"revision":"9007199254740993","format":"full"});
+    for (key, value) in [
+        ("revision", json!("9007199254740991")),
+        ("revision", json!("18446744073709551616")),
+        ("revision", json!("9.5")),
+        ("format", json!("Full report")),
+        ("percent", json!("101")),
+        ("percent", json!("NaN")),
+        ("enabled", json!("false")),
+        ("labels", json!(["one", "two"])),
+        ("labels", json!(["three"])),
+        ("note", json!("ab")),
+        ("other", json!(1)),
+    ] {
+        let mut content = required.clone();
+        content[key] = value;
+        assert!(send(&mut tab, json!({"action":"accept","content":content})).is_none());
+    }
+    for result in [
+        json!({"action":"accept","content":{"revision":"9007199254740993"}}),
+        json!({"action":"accept","_meta":{"extra":true},"content":required}),
+        json!({"action":"decline","content":required}),
+    ] {
+        assert!(send(&mut tab, result).is_none());
+    }
+    let Some(BrowserRequest::Forward(message)) = send(
+        &mut tab,
+        json!({"action":"accept","content":{"revision":"9007199254740993","format":"full","enabled":false,"percent":"0.25","note":"🌿","labels":["one"]}}),
+    ) else {
+        anyhow::bail!("form response was dropped")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&message)?["result"]["content"],
+        json!({"revision":9007199254740993_u64,"format":"full","enabled":false,"percent":0.25,"note":"🌿","labels":["one"]})
+    );
+    assert!(send(&mut tab, json!({"action":"cancel"})).is_none());
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
+        r#"{"method":"serverRequest/resolved","params":{"threadId":"one","requestId":82}}"#,
+        &mut tab
+    ));
+    assert!(send(&mut tab, json!({"action":"accept","content":required})).is_none());
+    params["_meta"] = json!({"codex_approval_kind":"mcp_tool_call"});
+    assert!(!offer(&mut tab, &params));
+    params["_meta"] = Value::Null;
+    params["requestedSchema"]["required"] = json!(["missing"]);
+    assert!(!offer(&mut tab, &params));
+    Ok(())
+}
+
+#[test]
 fn session_goals_read_only_the_confirmed_owner_and_redact_superseded_results() -> anyhow::Result<()>
 {
     let mut tab = BrowserTab::default();

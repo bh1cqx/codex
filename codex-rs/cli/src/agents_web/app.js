@@ -24,6 +24,7 @@ import { highlightToolText } from "./tool-syntax.js";
 import {
   asyncQuestionNarrative,
   ELICITATION_REQUEST,
+  elicitationForm,
   feedbackCard,
   isAsyncQuestionOnly,
   installDecisionInbox,
@@ -3807,8 +3808,14 @@ function renderUrlRequest(request, allowed) {
   return card;
 }
 function renderRequest(request, allowed = () => true, draft) {
-  if (request.method === ELICITATION_REQUEST)
+  if (request.method === ELICITATION_REQUEST) {
+    if (request.params.mode === "form")
+      return elicitationForm(
+        request.params,
+        (result) => allowed() && client.answer(request.id, result, request),
+      );
     return renderUrlRequest(request, allowed);
+  }
   if (request.method !== "item/tool/requestUserInput")
     return renderApproval(request, allowed);
   const questions = (request.params.questions ?? []).map((q) => ({

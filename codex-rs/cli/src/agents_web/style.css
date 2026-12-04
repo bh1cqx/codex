@@ -3189,6 +3189,17 @@ pre {
   display: grid;
   gap: 8px;
 }
+.mcp-form-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.mcp-form-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
 .feedback-field {
   min-width: 0;
   padding: 0;
