@@ -667,7 +667,9 @@ async fn relay(
                     if text.contains("thread/reverted") || text.contains("thread/deleted") || text.contains("account/updated") {
                         if let Ok(note) = serde_json::from_str::<serde_json::Value>(&text) {
                             match note["method"].as_str() {
-                                Some("account/updated") => account_generation = account_generation.wrapping_add(1),
+                                Some("account/updated") if !workspace_routing_ready(&note["params"]) => {
+                                    account_generation = account_generation.wrapping_add(1);
+                                }
                                 Some("thread/reverted" | "thread/deleted") => {
                                     if let Some(id) = note["params"]["threadId"].as_str().and_then(|s| ThreadId::from_string(s).ok()) {
                                         state.answers.forget_thread(id);
@@ -2068,6 +2070,10 @@ impl ReplyRule {
     }
 }
 
+fn workspace_routing_ready(params: &serde_json::Value) -> bool {
+    params["reason"].as_str() == Some("workspaceRoutingReady")
+}
+
 fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
     let Ok(envelope) = serde_json::from_str::<DaemonEnvelope>(text) else {
         return false;
@@ -2098,8 +2104,12 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
         }
         (Some(_), Some(_)) => return false,
         (Some("account/updated"), None) => {
-            tab.pending
-                .retain(|_, rule| !matches!(rule, ReplyRule::ElicitationUrl { .. }));
+            let same_owner = serde_json::from_str::<WithParams<serde_json::Value>>(text)
+                .is_ok_and(|note| workspace_routing_ready(&note.params));
+            if !same_owner {
+                tab.pending
+                    .retain(|_, rule| !matches!(rule, ReplyRule::ElicitationUrl { .. }));
+            }
         }
         (Some("serverRequest/resolved"), None) => {
             if let Ok(resolved) =
