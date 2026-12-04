@@ -97,7 +97,7 @@ Sessions waiting for you have a tinted row and a solid status badge. **Needs inp
 
 Choose **Needs you → Decision inbox** to review requests across the loaded sessions. Questions and approvals appear under **Decisions**. Errors have their own section. Select a session to open its current request. **Next decision** moves only when you choose it. Closing the inbox returns to the catalog or conversation you were using.
 
-A dot beside a session title means the daemon has an unread result. Viewing the end of the latest result in a focused conversation marks it read for the browser and TUI. The dot also updates when you read the session in the TUI.
+A dot beside a session title means the daemon has an unread result. Viewing the end of the latest result in a focused conversation marks it read for the browser and TUI. From the session list, choose **Mark as read** to clear the dot or **Mark as unread** to flag a conversation to revisit. These actions are available when the daemon supplies a read receipt for the session. The **Unread** filter reflects changes from other windows and the TUI.
 
 Choose **Open at first unread** from a session’s menu to resume at the first unread turn. Inside a conversation, **Turn outline** jumps between loaded turns. Use **Search this conversation** to find your prompts and Codex replies and jump to a match. Paginated sessions support searching saved messages in earlier turns. Legacy sessions can search the turns you have loaded.
 
