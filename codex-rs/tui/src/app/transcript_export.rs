@@ -204,11 +204,13 @@ fn visible_export_items(turns: Vec<Turn>) -> Vec<ThreadItemPayload> {
     let mut review_mode = false;
     let mut previous_turn = None;
 
+    let admissions = crate::stream_retry::Admissions::from_turns(&turns);
     for turn in turns {
         let hidden_nested_review_turn = previous_turn.as_ref().is_some_and(|previous| {
             crate::app_backtrack::is_hidden_nested_review_turn(previous, &turn)
         });
-        for item in turn.item_payloads().cloned() {
+        for mut item in turn.item_payloads().cloned() {
+            admissions.remove_from(&turn.id, &mut item);
             match item {
                 ThreadItemPayload::EnteredReviewMode { .. }
                 | ThreadItemPayload::ExitedReviewMode { .. } => {

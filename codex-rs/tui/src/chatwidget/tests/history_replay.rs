@@ -180,6 +180,102 @@ async fn replayed_failed_turns_preserve_overload_warnings_between_retries() {
 }
 
 #[tokio::test]
+async fn stream_retry_keeps_genuine_inputs_output_and_errors_in_live_and_replayed_chat() {
+    let id = "6240cce9-31cd-4f1c-8e04-aef801c07914";
+    let eof = "stream disconnected before completion: stream closed before response.completed";
+    let marker = format!(
+        "[Codex stream retry {id}]\nStop unless the local recovery hook admits this retry."
+    );
+    let user = |client_id: &str, text: &str| {
+        ThreadItem::untimed(AppServerThreadItemPayload::UserMessage {
+            id: format!("item-{client_id}"),
+            client_id: Some(client_id.to_owned()),
+            content: vec![AppServerUserInput::Text {
+                text: text.to_owned(),
+                text_elements: vec![],
+            }],
+        })
+    };
+    let partial = ThreadItem::untimed(AppServerThreadItemPayload::AgentMessage {
+        id: "assistant".to_owned(),
+        text: "Partial answer.".to_owned(),
+        phase: None,
+        delivery: None,
+        memory_citation: None,
+        moderation: None,
+        questions: None,
+    });
+    for live in [true, false] {
+        let (mut chat, mut events, _ops) = make_chatwidget_manual(None).await;
+        let cases = [
+            ("initial", vec![user("request", "Original prompt.")], eof),
+            ("automatic", vec![user(id, &marker), partial.clone()], eof),
+            ("unrelated", vec![user(id, &marker)], "Permission denied."),
+            ("lookalike", vec![user("human", &marker)], eof),
+            (
+                "steered",
+                vec![user(id, &marker), user("steer", "New instruction.")],
+                eof,
+            ),
+        ];
+        for (turn_id, items, message) in cases {
+            let mut turn = app_server_turn(
+                turn_id,
+                AppServerTurnStatus::Failed,
+                None,
+                Some(AppServerTurnError {
+                    message: message.to_owned(),
+                    codex_error_info: Some(CodexErrorInfo::Other),
+                    additional_details: None,
+                    misalignment: None,
+                }),
+            );
+            if live {
+                handle_turn_started(&mut chat, turn_id);
+                for item in items {
+                    chat.handle_server_notification(
+                        ServerNotification::ItemCompleted(ItemCompletedNotification::new(
+                            "thread".to_owned(),
+                            turn_id.to_owned(),
+                            item.payload,
+                            None,
+                            0,
+                        )),
+                        None,
+                    );
+                }
+                handle_error(&mut chat, message, Some(CodexErrorInfo::Other));
+                chat.handle_server_notification(
+                    ServerNotification::TurnCompleted(TurnCompletedNotification {
+                        thread_id: "thread".to_owned(),
+                        turn,
+                    }),
+                    None,
+                );
+            } else {
+                turn.items = items;
+                chat.replay_thread_turns(vec![turn], ReplayKind::ResumeInitialMessages);
+            }
+        }
+        let text = drain_insert_history_transcript(&mut events)
+            .iter()
+            .map(|lines| lines_to_single_string(lines))
+            .collect::<String>();
+        assert_eq!(text.matches("[Codex stream retry").count(), 1, "{text}");
+        assert_eq!(text.matches(eof).count(), 3, "{text}");
+        for expected in [
+            "Original prompt.",
+            "Partial answer.",
+            "New instruction.",
+            "Permission denied.",
+        ] {
+            assert_eq!(text.matches(expected).count(), 1, "{text}");
+        }
+        assert!(!chat.bottom_pane.is_task_running());
+    }
+}
+
+#[tokio::test]
 async fn restored_conversation_ultra_remains_selected_after_switching_to_plan() {
     let (mut chat, _rx, _ops) = make_chatwidget_manual(Some("gpt-5.4")).await;
     chat.set_feature_enabled(Feature::CollaborationModes, /*enabled*/ true);

@@ -233,6 +233,9 @@ fn append_transcript_preview_lines<'a>(
     inline_visualization_context: Option<&InlineVisualizationContext>,
 ) {
     for item in items {
+        if crate::stream_retry::is_carrier_item(item) {
+            continue;
+        }
         match item {
             ThreadItemPayload::UserMessage { content, .. } => {
                 let text = content

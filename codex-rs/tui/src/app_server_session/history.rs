@@ -141,13 +141,13 @@ fn prepend_older_turns(turns: &mut Vec<Turn>, mut older: Vec<Turn>) {
 }
 
 // Turn metadata can extend before the loaded item window. Inside the window an empty
-// interrupted turn is genuinely itemless and its notice is ready to replay.
-fn mark_loaded_interruptions(turns: &mut [Turn], older_cursor: Option<&str>) {
+// interruption or stream EOF is genuinely itemless and its notice is ready to replay.
+fn mark_loaded_terminal_rows(turns: &mut [Turn], older_cursor: Option<&str>) {
     let mut in_window = older_cursor.is_none();
     for turn in turns {
         in_window |= !turn.items.is_empty();
         if in_window
-            && turn.status == TurnStatus::Interrupted
+            && (turn.status == TurnStatus::Interrupted || crate::stream_retry::turn_has_eof(turn))
             && turn.items_view == TurnItemsView::NotLoaded
         {
             turn.items_view = TurnItemsView::Summary;
@@ -257,7 +257,7 @@ impl AppServerSession {
         let items = self
             .merge_thread_item_page(thread_id, page, &mut state, turns)
             .await?;
-        mark_loaded_interruptions(turns, state.next_item_cursor.as_deref());
+        mark_loaded_terminal_rows(turns, state.next_item_cursor.as_deref());
         state.loading_older = false;
         self.history_pagination.insert(thread_id, state);
         Ok(items)
@@ -484,7 +484,7 @@ impl AppServerSession {
                 prepend_older_turns(&mut thread.turns, page.data);
             }
         }
-        mark_loaded_interruptions(&mut thread.turns, state.next_item_cursor.as_deref());
+        mark_loaded_terminal_rows(&mut thread.turns, state.next_item_cursor.as_deref());
         if config.is_some() {
             self.history_pagination.insert(thread_id, state);
         }
@@ -511,10 +511,14 @@ fn rendered_history_rows(
     } else {
         HistoryRenderMode::Rich
     };
+    let admissions = crate::stream_retry::Admissions::from_turns(&thread.turns);
     thread_items_to_transcript_cells(
         Some(thread_id),
         thread.cwd.as_path(),
-        items.into_iter().map(|(_, item)| item),
+        items.into_iter().map(|(turn, mut item)| {
+            admissions.remove_from(&turn, &mut item);
+            item
+        }),
         visibility,
         Some(config),
     )

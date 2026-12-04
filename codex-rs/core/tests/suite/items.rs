@@ -612,7 +612,6 @@ async fn plan_mode_keeps_only_unfinished_ids_across_model_requests(
     let mut started = Vec::new();
     let mut deltas = Vec::new();
     let mut completed = Vec::new();
-    let mut retries = 0;
     loop {
         match wait_for_event(codex, |_| true).await {
             EventMsg::ItemStarted(ItemStartedEvent {
@@ -624,7 +623,7 @@ async fn plan_mode_keeps_only_unfinished_ids_across_model_requests(
             EventMsg::ItemCompleted(event) if matches!(event.item, TurnItem::Plan(_)) => {
                 completed.push(event);
             }
-            EventMsg::StreamError(_) => retries += 1,
+            EventMsg::StreamError(error) => panic!("unexpected retry notice: {}", error.message),
             EventMsg::TurnComplete(event) => {
                 assert!(
                     event.error.is_none(),
@@ -638,10 +637,6 @@ async fn plan_mode_keeps_only_unfinished_ids_across_model_requests(
     }
 
     assert_eq!(response_mock.requests().len(), 2);
-    assert_eq!(
-        retries,
-        usize::from(!matches!(first_request, FirstPlanRequest::ToolContinuation))
-    );
     assert_eq!(started.len(), 2);
     let (turn_id, first_plan) = &started[0];
     let (second_turn_id, second_plan) = &started[1];

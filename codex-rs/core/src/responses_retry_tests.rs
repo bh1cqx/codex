@@ -5,13 +5,99 @@ use super::log_retry;
 use crate::realtime_history::RealtimeHistoryState;
 use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
+use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
+use codex_async_utils::OrCancelExt;
 use codex_http_client::RetryAfter;
+use codex_login::CodexAuth;
 use codex_protocol::error::CodexErr;
+use codex_protocol::protocol::EventMsg;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tracing_test::internal::MockWriter;
+
+#[test_case::test_case(None; "default retry limit")]
+#[test_case::test_case(Some(0); "explicit zero retry limit")]
+#[tokio::test]
+async fn early_close_retries_quietly_until_cancelled(configured_limit: Option<u64>) {
+    let (session, turn, events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("test-key"),
+        Vec::new(),
+        |config| {
+            config.model_provider.supports_websockets = false;
+            config.model_provider.stream_max_retries = configured_limit;
+        },
+    )
+    .await;
+    let limit = turn.provider.info().stream_max_retries();
+    let step = StepContext::for_test(turn);
+    let mut client = session.services.model_client.new_session();
+    let mut state = ResponsesStreamRetryState::default();
+    let early_close = || CodexErr::Stream("stream closed before response.completed".into());
+
+    tokio::time::pause();
+    for seconds in [5, 10, 20, 40, 60, 60, 60, 60] {
+        let started = Instant::now();
+        handle_response_stream_error(
+            &mut state,
+            limit,
+            early_close(),
+            &mut client,
+            &session,
+            &step,
+            ResponsesStreamRequest::Sampling,
+        )
+        .await
+        .expect("early close should retry");
+        let expected = Duration::from_secs(seconds);
+        assert!((expected..=expected + Duration::from_millis(1)).contains(&started.elapsed()));
+    }
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(
+            event.msg,
+            EventMsg::StreamError(_) | EventMsg::Warning(_)
+        ));
+    }
+    let mut exhausted = ResponsesStreamRetryState {
+        retries: limit,
+        ..Default::default()
+    };
+    let websocket_close =
+        CodexErr::Stream("websocket closed by server before response.completed".into());
+    for (request, error) in [
+        (ResponsesStreamRequest::Sampling, websocket_close),
+        (ResponsesStreamRequest::RemoteCompactionV2, early_close()),
+    ] {
+        assert!(
+            handle_response_stream_error(
+                &mut exhausted,
+                limit,
+                error,
+                &mut client,
+                &session,
+                &step,
+                request,
+            )
+            .await
+            .is_err()
+        );
+    }
+    let retry = handle_response_stream_error(
+        &mut state,
+        limit,
+        early_close(),
+        &mut client,
+        &session,
+        &step,
+        ResponsesStreamRequest::Sampling,
+    )
+    .or_cancel(&step.turn_cancellation);
+    tokio::pin!(retry);
+    assert!(futures::poll!(&mut retry).is_pending());
+    step.turn_cancellation.cancel();
+    assert!(retry.await.is_err());
+}
 
 #[tokio::test]
 async fn sampling_retry_logs_stream_error_context() {

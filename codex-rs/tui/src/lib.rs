@@ -234,6 +234,7 @@ mod status;
 mod status_indicator_widget;
 mod statusline_metrics;
 mod statusline_provider;
+mod stream_retry;
 mod streaming;
 mod style;
 mod subscription;

@@ -61,6 +61,7 @@ use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::namespace_child_tool;
 use core_test_support::responses::sse;
+use core_test_support::responses::sse_failed;
 use core_test_support::responses::sse_response;
 use core_test_support::responses::start_mock_server;
 use core_test_support::responses::strip_metadata_from_json;
@@ -2669,13 +2670,14 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
         ]),
     )
     .await;
-    let child_events = match scenario {
-        CompletionScenario::Completed => vec![
+    let error = "This model rejected the test prompt.";
+    let child_response = match scenario {
+        CompletionScenario::Completed => sse(vec![
             ev_response_created("resp-child-1"),
             ev_assistant_message("msg-child-1", "child done"),
             ev_completed("resp-child-1"),
-        ],
-        CompletionScenario::TerminalError => vec![ev_response_created("resp-child-1")],
+        ]),
+        CompletionScenario::TerminalError => sse_failed("resp-child-1", "invalid_prompt", error),
     };
     let child_request = mount_response_once_match(
         &server,
@@ -2692,7 +2694,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
                         metadata.get("parent_turn_id").is_some_and(Value::is_string)
                     })
         },
-        sse_response(sse(child_events)).set_delay(Duration::from_secs(1)),
+        sse_response(child_response).set_delay(Duration::from_secs(1)),
     )
     .await;
     mount_sse_once_match(
@@ -2709,7 +2711,6 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
         ]),
     )
     .await;
-    let error = "stream disconnected before completion: stream closed before response.completed";
     let (payload, expected_text) = match scenario {
         CompletionScenario::Completed => ("child done".to_string(), "child done"),
         CompletionScenario::TerminalError => (

@@ -2280,6 +2280,7 @@ impl App {
             && let ThreadBufferedEvent::Notification(notification) = &event
             && let ServerNotification::ItemCompleted(notification) = notification.as_ref()
             && let ThreadItemPayload::UserMessage { content, .. } = &notification.item.payload
+            && !crate::stream_retry::is_carrier_item(&notification.item.payload)
         {
             super::thread_title::user_message_text(content)
         } else {

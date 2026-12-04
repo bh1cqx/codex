@@ -649,7 +649,7 @@ pub(crate) fn backtrack_revert_before_turn_id(
             };
             let is_steer = user_messages_in_turn > 0;
             user_messages_in_turn = user_messages_in_turn.saturating_add(/*rhs*/ 1);
-            if review_mode {
+            if review_mode || crate::stream_retry::is_carrier_item(item) {
                 continue;
             }
 

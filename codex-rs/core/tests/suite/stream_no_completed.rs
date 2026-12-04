@@ -24,6 +24,42 @@ fn sse_incomplete() -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_stream_recovers_quietly_in_the_same_turn() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let requests = responses::mount_sse_sequence(
+        &server,
+        vec![sse_incomplete(), responses::sse_completed("recovered")],
+    )
+    .await;
+    let test = test_codex()
+        .with_config(|config| config.model_provider.stream_max_retries = Some(0))
+        .build_with_auto_env(&server)
+        .await?;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "hello".into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let mut turns_started = 0;
+    loop {
+        match wait_for_event(&test.codex, |_| true).await {
+            EventMsg::TurnStarted(_) => turns_started += 1,
+            EventMsg::StreamError(error) => panic!("unexpected retry notice: {}", error.message),
+            EventMsg::TurnComplete(turn) => {
+                assert!(turn.error.is_none());
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(turns_started, 1);
+    assert_eq!(requests.requests().len(), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retries_on_early_close() {
     skip_if_no_network!();
 
@@ -62,7 +98,6 @@ async fn retries_on_early_close() {
         query_params: None,
         http_headers: None,
         env_http_headers: None,
-        // exercise retry path: first attempt yields incomplete stream, so allow 1 retry
         request_max_retries: Some(0),
         stream_max_retries: Some(1),
         stream_idle_timeout_ms: Some(2000),
@@ -149,7 +184,10 @@ async fn connection_failure_pauses_retry_budget_until_provider_is_reachable() ->
         .await;
     let response_mock = responses::mount_sse_sequence(
         &recovered_server,
-        vec![sse_incomplete(), responses::sse_completed("resp_recovered")],
+        vec![
+            responses::sse_failed("resp-failed", "upstream_error", "retry the request"),
+            responses::sse_completed("resp_recovered"),
+        ],
     )
     .await;
 
