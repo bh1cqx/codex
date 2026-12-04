@@ -4187,13 +4187,19 @@ $("open-decision-inbox").onclick = () => {
 const scroller = $("history");
 let followingLatest = true;
 let touchingHistory = false;
+let historyInputFrame = 0;
+const MOBILE_TAIL_SLACK_PX = 16;
 // A pending scroll event for our last alignment may arrive after the viewport shrinks.
 let lastFollowedTop = 0;
+let lastFollowedHeight = 0;
+let lastViewportHeight = 0;
 
 function alignHistoryBottom() {
-  if (touchingHistory || !followingLatest || !scroller.clientHeight) return;
+  if (!followingLatest || touchingHistory || !scroller.clientHeight) return;
   scroller.scrollTop = scroller.scrollHeight;
   lastFollowedTop = scroller.scrollTop;
+  lastFollowedHeight = scroller.scrollHeight;
+  lastViewportHeight = scroller.clientHeight;
   $("jump").hidden = true;
 }
 // The composer can change the viewport height, and images and tool output can grow after render.
@@ -4208,10 +4214,62 @@ const historyResize = new ResizeObserver((entries) => {
 });
 historyResize.observe(scroller);
 historyResize.observe(scroller.firstElementChild);
+window.addEventListener("resize", alignHistoryBottom);
+window.visualViewport?.addEventListener("resize", alignHistoryBottom);
+function clearHistoryInput() {
+  cancelAnimationFrame(historyInputFrame);
+  historyInputFrame = 0;
+}
+// A nested scroller or a selection can consume the input without scrolling the transcript.
+function expectHistoryScroll(event) {
+  if (!followingLatest || !mobileActivityLayout.matches) return;
+  if (event.target.closest("input, textarea, select, [contenteditable=true]"))
+    return;
+  cancelAnimationFrame(historyInputFrame);
+  historyInputFrame = requestAnimationFrame(() => {
+    historyInputFrame = requestAnimationFrame(clearHistoryInput);
+  });
+}
+scroller.addEventListener(
+  "touchmove",
+  (event) => {
+    if (event.touches.length === 1) expectHistoryScroll(event);
+  },
+  { passive: true },
+);
+scroller.addEventListener(
+  "wheel",
+  (event) => {
+    if (event.deltaY < 0 && !event.ctrlKey) expectHistoryScroll(event);
+  },
+  { passive: true },
+);
+scroller.addEventListener("keydown", (event) => {
+  if (
+    ["ArrowUp", "PageUp", "Home", "Tab"].includes(event.key) ||
+    (event.key === " " && event.shiftKey)
+  )
+    expectHistoryScroll(event);
+});
+scroller.addEventListener("pointermove", (event) => {
+  if (event.pointerType !== "touch" && event.buttons)
+    expectHistoryScroll(event);
+});
+scroller.addEventListener(
+  "scroll",
+  (event) => {
+    if (event.target !== scroller) clearHistoryInput();
+  },
+  true,
+);
+scroller.addEventListener("pointerup", (event) => {
+  if (event.pointerType !== "touch") clearHistoryInput();
+});
 scroller.addEventListener(
   "touchstart",
   () => {
     touchingHistory = true;
+    clearHistoryInput();
   },
   { passive: true },
 );
@@ -4219,7 +4277,11 @@ function releaseHistoryTouch(event) {
   if (event.touches.length) return;
   touchingHistory = false;
   // The last touch can end before WebKit delivers its scroll event.
-  if (followingLatest && scroller.scrollTop < lastFollowedTop - 1) {
+  if (
+    followingLatest &&
+    (!mobileActivityLayout.matches || historyInputFrame) &&
+    scroller.scrollTop < lastFollowedTop - 1
+  ) {
     followingLatest = false;
     $("jump").hidden = false;
   }
@@ -4493,11 +4555,22 @@ function checkViewedResult() {
 scroller.onscroll = () => {
   if (!scroller.clientHeight) return;
   const top = scroller.scrollTop;
-  if (scroller.scrollHeight - scroller.clientHeight - top <= 1) {
+  const gap = scroller.scrollHeight - scroller.clientHeight - top;
+  if (gap <= 1) {
     followingLatest = true;
     lastFollowedTop = top;
-  } else if (top !== lastFollowedTop) {
-    followingLatest = false;
+    lastViewportHeight = scroller.clientHeight;
+    lastFollowedHeight = scroller.scrollHeight;
+  } else if (followingLatest && top !== lastFollowedTop) {
+    // Mobile browsers can clamp scrollTop between two layouts before ResizeObserver runs.
+    const layoutShift =
+      mobileActivityLayout.matches &&
+      !historyInputFrame &&
+      (gap < MOBILE_TAIL_SLACK_PX ||
+        lastViewportHeight !== scroller.clientHeight ||
+        lastFollowedHeight !== scroller.scrollHeight);
+    if (layoutShift) alignHistoryBottom();
+    else followingLatest = false;
   }
   $("jump").hidden = followingLatest;
   checkViewedResult();
@@ -4517,6 +4590,7 @@ $("jump").onclick = () => {
     .querySelector("[data-catchup-target]")
     ?.removeAttribute("data-catchup-target");
   followingLatest = true;
+  clearHistoryInput();
   alignHistoryBottom();
 };
 
@@ -5061,6 +5135,7 @@ function openFailedTool(turnId, itemId) {
     `details.tool[data-disclosure-key="${CSS.escape(key)}"]`,
   );
   if (!tool) return;
+  followingLatest = false;
   const group = tool.closest(".activity-group");
   if (group) {
     groupChoices.set(group.dataset.disclosureKey, true);
