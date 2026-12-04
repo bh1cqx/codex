@@ -57,10 +57,14 @@ async fn first_websocket_retry_notice_requires_a_long_server_delay() {
     ));
 }
 
-#[test_case::test_case(None; "default retry limit")]
-#[test_case::test_case(Some(0); "explicit zero retry limit")]
+#[test_case::test_case(None, ResponsesStreamRequest::Sampling; "default retry limit")]
+#[test_case::test_case(Some(0), ResponsesStreamRequest::Sampling; "explicit zero retry limit")]
+#[test_case::test_case(Some(0), ResponsesStreamRequest::RemoteCompactionV2 { phase: CompactionPhase::PreTurn, retry_early_close: true }; "foreground remote compaction")]
 #[tokio::test]
-async fn early_close_retries_quietly_until_cancelled(configured_limit: Option<u64>) {
+async fn early_close_retries_quietly_until_cancelled(
+    configured_limit: Option<u64>,
+    operation: ResponsesStreamRequest,
+) {
     let (session, turn, events) = make_session_and_context_with_auth_and_config_and_rx(
         CodexAuth::from_api_key("test-key"),
         Vec::new(),
@@ -85,7 +89,7 @@ async fn early_close_retries_quietly_until_cancelled(configured_limit: Option<u6
             &mut client,
             &session,
             &step,
-            ResponsesStreamRequest::Sampling,
+            operation,
         )
         .await
         .expect("early close should retry");
@@ -106,7 +110,20 @@ async fn early_close_retries_quietly_until_cancelled(configured_limit: Option<u6
         CodexErr::Stream("websocket closed by server before response.completed".into());
     for (request, error) in [
         (ResponsesStreamRequest::Sampling, websocket_close),
-        (ResponsesStreamRequest::RemoteCompactionV2(CompactionPhase::PreTurn), early_close()),
+        (
+            ResponsesStreamRequest::RemoteCompactionV2 {
+                phase: CompactionPhase::PreTurn,
+                retry_early_close: false,
+            },
+            early_close(),
+        ),
+        (
+            ResponsesStreamRequest::RemoteCompactionV2 {
+                phase: CompactionPhase::PreTurn,
+                retry_early_close: true,
+            },
+            CodexErr::Stream("remote compaction v2 stream closed before response.completed".into()),
+        ),
     ] {
         assert!(
             handle_response_stream_error(
@@ -127,7 +144,7 @@ async fn early_close_retries_quietly_until_cancelled(configured_limit: Option<u6
         &mut client,
         &session,
         &step,
-        ResponsesStreamRequest::Sampling,
+        operation,
     )
     .or_cancel(&step.turn_cancellation);
     tokio::pin!(retry);
