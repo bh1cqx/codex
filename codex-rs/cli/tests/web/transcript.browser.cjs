@@ -414,6 +414,31 @@ async function verify(browser, width, colorScheme) {
     };
     const promptStyle = await user.evaluate(messageStyle);
     const replyStyle = await answer.evaluate(messageStyle);
+    const textMetrics = await page.evaluate(() => {
+      const root = document.documentElement;
+      const palette = root.dataset.palette;
+      const measure = (selector) => {
+        const style = getComputedStyle(document.querySelector(selector));
+        return [parseFloat(style.fontSize), parseFloat(style.lineHeight)];
+      };
+      const pair = () => [
+        measure('[data-item-id="u"] p.plain'),
+        measure('[data-item-id="a"] .rich p'),
+      ];
+      const normal = pair();
+      root.dataset.palette = "codex";
+      const mono = pair();
+      root.dataset.palette = palette;
+      return { normal, mono };
+    });
+    assert.deepEqual(textMetrics.normal, [
+      [14, 21],
+      [15, 23.25],
+    ]);
+    assert.deepEqual(textMetrics.mono, [
+      [13, 19.5],
+      [14, 21],
+    ]);
     assert.equal(
       replyStyle.background[3],
       255,
