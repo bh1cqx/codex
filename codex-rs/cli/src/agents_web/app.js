@@ -1852,8 +1852,14 @@ window.addEventListener("popstate", () => {
   syncDiffRoute();
 });
 $("back").onclick = () => openThread(null);
-$("refresh").onclick = (event) =>
+$("refresh").onclick = $("retry-catalog").onclick = (event) => {
+  if (event.currentTarget === $("retry-catalog")) {
+    $("refresh").focus({ preventScroll: true });
+    if ($("notice").querySelector("span").textContent === state.error)
+      $("notice").hidden = true;
+  }
   busy(event.currentTarget, () => client.refresh());
+};
 $("more-sessions").onclick = (event) =>
   busy(event.currentTarget, () => client.loadMoreThreads());
 $("older").onclick = (event) =>
@@ -2511,6 +2517,7 @@ function renderCatalog() {
     catalogDirectory,
     catalogColor,
     state.connection,
+    state.catalogStatus,
     state.mainId,
     state.selectedId,
     selectedStatus,
@@ -2727,12 +2734,20 @@ function renderCatalog() {
     $("catalog-match-count").textContent = countText;
   const empty = $("list-empty");
   empty.hidden = visible.length > 0;
+  $("retry-catalog").hidden =
+    empty.hidden ||
+    state.connection !== "connected" ||
+    state.catalogStatus !== "error";
   if (!empty.hidden) {
     if (state.connection !== "connected")
       empty.textContent =
         state.connection === "connecting"
           ? "Connecting to the daemon…"
           : "Waiting for the daemon. If the web server restarted, reopen the private URL printed by the CLI.";
+    else if (state.catalogStatus === "error")
+      empty.textContent = "Could not load sessions.";
+    else if (state.catalogStatus === "loading")
+      empty.textContent = "Loading sessions…";
     else if (catalogColor)
       empty.textContent = state.hasMoreThreads
         ? "No loaded sessions match this color filter."
