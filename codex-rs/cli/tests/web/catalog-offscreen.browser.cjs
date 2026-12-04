@@ -97,6 +97,31 @@ async function check(browser, touch) {
     await activate(last.locator(".row-more"));
     await page.locator("#row-menu").waitFor();
     await page.keyboard.press("Escape");
+    // scrollIntoView queues a scroll event even though the row has already moved.
+    const menuAfterScroll = await last.evaluate(async (entry) => {
+      const catalog = document.getElementById("catalog");
+      const menu = document.getElementById("row-menu");
+      const row = entry.querySelector(".session-row");
+      const nextScroll = () =>
+        new Promise((done) =>
+          catalog.addEventListener("scroll", done, { once: true }),
+        );
+      const top = nextScroll();
+      catalog.scrollTop = 0;
+      await top;
+      const arrival = nextScroll();
+      row.scrollIntoView({ block: "center" });
+      row.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      );
+      await arrival;
+      const stayed = !menu.hidden;
+      const departure = nextScroll();
+      catalog.scrollTop -= 80;
+      await departure;
+      return { stayed, dismissed: menu.hidden };
+    });
+    assert.deepEqual(menuAfterScroll, { stayed: true, dismissed: true });
     await page.locator("#query").fill(rows.at(-1).name);
     await page.waitForFunction(
       () =>
