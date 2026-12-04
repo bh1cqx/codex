@@ -139,8 +139,7 @@ const fileWindow = view === "file";
 const sessionWindow = view === "session" || diffWindow || fileWindow;
 const launchThread = launchParams.get("thread");
 const launchSide = launchParams.get("side");
-let launchLink =
-  !sessionWindow && launchParams.get("linked") === "1" && launchThread;
+let launchLink = !sessionWindow && linkedThreadParam(launchParams);
 let draftHandoffFocus =
   sessionWindow && !diffWindow && location.hash === "#message";
 const singleThreadId =
@@ -202,13 +201,6 @@ const client = createAgentClient({
   },
   onChange(next) {
     state = next;
-    if (launchLink && next.connection === "connected") {
-      const id = launchLink;
-      launchLink = null;
-      const params = new URLSearchParams(location.search);
-      if (params.get("linked") === "1" && params.get("thread") === id)
-        void followThreadLink(id, true);
-    }
     if (!diffWindow && selected !== next.selectedId) {
       selected = next.selectedId;
       messageBox.value = readDraft(selected);
@@ -518,6 +510,15 @@ function sessionUrl(thread, side) {
   if (side) url.searchParams.set("side", side);
   return url;
 }
+function linkedThreadParam(params) {
+  const thread = params.get("thread");
+  if (
+    params.get("linked") === "1" ||
+    /^(?:[a-z][a-z\d+.-]*:|[/\\]{2})/i.test(thread)
+  )
+    return threadLinkId(thread) ?? thread;
+  return null;
+}
 async function followThreadLink(id, replace = false) {
   const from = location.href;
   try {
@@ -532,9 +533,8 @@ async function followThreadLink(id, replace = false) {
 
 function threadAnchor(id) {
   const anchor = el("a");
-  const url = sessionUrl(id);
   // The destination may be a saved side conversation whose owner is known only after a read.
-  url.searchParams.set("linked", "1");
+  const url = sessionUrl(`codex://threads/${id}`);
   anchor.href = url.href;
   if (sessionWindow) {
     anchor.target = "_blank";
@@ -1959,9 +1959,10 @@ window.addEventListener("popstate", () => {
   $("dialog").close();
   const params = new URLSearchParams(location.search);
   const id = params.get("thread");
-  if (!sessionWindow && params.get("linked") === "1" && id) {
-    if (state?.connection === "connected") void followThreadLink(id, true);
-    else launchLink = id;
+  const linked = !sessionWindow && linkedThreadParam(params);
+  if (linked) {
+    launchLink = linked;
+    schedule();
   } else if (
     sessionWindow &&
     (id?.toLowerCase() !== singleThreadId || params.get("view") !== view)
@@ -8436,6 +8437,12 @@ function render() {
     syncDiffRoute();
     syncFileRoute();
   } else diffPanel.sync();
+  if (launchLink && online) {
+    const target = launchLink;
+    launchLink = null;
+    if (linkedThreadParam(new URLSearchParams(location.search)) === target)
+      void followThreadLink(target, true);
+  }
   renderGoal();
   if (!detail) {
     setTabTitle("Agents");
