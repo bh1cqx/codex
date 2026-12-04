@@ -22,6 +22,7 @@ import { inlineImagePreview, installFilePreview } from "./file-preview.js";
 import { inlineImage, TabAttachmentDrafts } from "./attachment-drafts.js";
 import {
   followupLabels,
+  inlineMarkdownTokens,
   prepareAssistantDirectives,
 } from "./file-citations.js";
 import { fencedMarkdown, messageText } from "./copy-markdown.js";
@@ -2959,10 +2960,8 @@ function followupSuggestion(suggestion, documentPath) {
 }
 
 function inlineText(parent, text, documentPath, links = true, citations) {
-  const tokens =
-    /\\([\\`*_{}\[\]()#+.!:|<>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|(!?)\[((?:\\.|[^\]\\\n])*)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
   let offset = 0;
-  for (const match of text.matchAll(tokens)) {
+  for (const match of text.matchAll(inlineMarkdownTokens)) {
     parent.append(text.slice(offset, match.index));
     if (match[1]) parent.append(match[1]);
     else if (match[2]) {
@@ -4185,7 +4184,7 @@ function highlightSearchHit(article, { title, range, occurrence = 0 }) {
   while ((node = walker.nextNode())) {
     if (
       node.parentElement.closest(
-        ".byline, button, input, textarea, [aria-hidden=true]",
+        ".byline, button:not(.followup-suggestion), input, textarea, [aria-hidden=true]",
       )
     )
       continue;

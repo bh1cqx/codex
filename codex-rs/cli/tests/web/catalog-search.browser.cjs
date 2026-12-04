@@ -4,6 +4,7 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const lateReply =
   "The first pass is complete.\n\n" +
+  `:codex-followup[**Read** receipt]{prompt="${"bury these details ".repeat(24)}"}. ` +
   "The background job is still running. ".repeat(3) +
   "Inspect the Cedar [v2] queue before retrying.";
 const threads = Array.from({ length: 60 }, (_, i) => ({
@@ -101,6 +102,15 @@ async function verify(browser, width) {
     await catalog(searches)(page);
     await page.goto(origin + "/#token=test");
     await row(1).locator(".snippet-line.agent").waitFor();
+    const preview = await row(1)
+      .locator(".snippet-line.agent")
+      .getAttribute("title");
+    assert(preview.includes("Read receipt") && preview.includes("Cedar [v2]"));
+    assert(!preview.includes("prompt="));
+    await query.fill("bury these details");
+    await row(1).waitFor({ state: "hidden" });
+    await query.fill("");
+    await row(1).waitFor();
     assert.equal(await page.locator(".session-row").count(), 25);
     await page.locator("#grouping").selectOption("project");
     await query.fill("cedar [v2]");
