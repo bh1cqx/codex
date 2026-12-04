@@ -13,7 +13,6 @@ import {
   MAX_VIEWER_FONT_SIZE,
   MAX_WEB_FRAME_BYTES,
   reasoningPreview,
-  SESSION_COLORS,
 } from "./daemon.js";
 import { resolveLocalLink, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
@@ -1349,86 +1348,31 @@ function actionsFor(id) {
       ? [{ key: "pin-down", label: "Move down in Pinned", icon: "arrow-down" }]
       : []),
     { key: "rename", label: "Rename", icon: "edit-name" },
-    sessionColorAction,
     copy,
     { key: "archive", label: "Archive", icon: "archive-box" },
   ];
 }
 const pendingPins = new Set();
-const sessionColorAction = {
-  key: "color",
-  label: "Session color",
-  icon: "color-tag",
-};
-function chooseSessionColor(ids) {
-  const node = $("dialog");
-  const body = el("div", "session-color-picker");
-  const caption = el("p", "session-color-target");
-  const group = el("div", "session-color-options");
-  const close = () => node.close();
-  const account = state.catalogAccount;
-  let pending = false;
-  group.setAttribute("role", "group");
-  group.setAttribute("aria-label", "Session color choices");
-  body.append(caption, group);
-  const available = () =>
-    state.connection === "connected" &&
-    state.catalogAccount === account &&
-    ids.every((id) => sessionById(id));
-  for (const color of [null, ...SESSION_COLORS]) {
-    const label = color ? color[0].toUpperCase() + color.slice(1) : "None";
-    const choice = button("", "", async () => {
-      if (pending || !available()) return;
-      if (choice.getAttribute("aria-pressed") === "true") return close();
-      pending = true;
-      sync();
-      try {
-        await client.updatePreferences({
-          sessionColors: Object.fromEntries(ids.map((id) => [id, color])),
-        });
-        if (node.open && node.contains(body)) close();
-      } catch (error) {
-        if (node.open && node.contains(body)) showError(error);
-      } finally {
-        pending = false;
-        if (node.open && node.contains(body)) {
-          sync();
-          choice.focus({ preventScroll: true });
-        }
-      }
+const colorOptions = {
+  current(ids) {
+    const colors = state?.preferences?.sessionColors ?? {};
+    const first = colors[ids[0]] ?? "none";
+    return ids.every((id) => (colors[id] ?? "none") === first)
+      ? first
+      : "mixed";
+  },
+  apply(ids, color) {
+    if (
+      state?.connection !== "connected" ||
+      !ids.length ||
+      !ids.every((id) => sessionById(id))
+    )
+      throw new Error("The selected sessions are no longer available.");
+    return client.updatePreferences({
+      sessionColors: Object.fromEntries(ids.map((id) => [id, color])),
     });
-    const swatch = el("span", "session-color-swatch");
-    choice.dataset.color = swatch.dataset.color = color ?? "none";
-    swatch.setAttribute("aria-hidden", "true");
-    choice.append(swatch, label);
-    group.append(choice);
-  }
-  function sync() {
-    if (!available()) return close();
-    const colors = new Set(
-      ids.map((id) => state.preferences?.sessionColors?.[id] ?? "none"),
-    );
-    const target =
-      ids.length === 1
-        ? threadTitle(sessionById(ids[0]))
-        : `${ids.length} selected sessions`;
-    caption.textContent = colors.size > 1 ? `${target} · Mixed colors` : target;
-    for (const choice of group.children) {
-      choice.setAttribute(
-        "aria-pressed",
-        String(colors.size === 1 && colors.has(choice.dataset.color)),
-      );
-      choice.disabled = pending;
-    }
-  }
-  $("dialog-form").onsubmit = (event) => event.preventDefault();
-  dialog("Session color", body, [button("Cancel", "secondary", close)]);
-  refreshDialog = sync;
-  sync();
-  (
-    group.querySelector('[aria-pressed="true"]') || group.firstElementChild
-  ).focus();
-}
+  },
+};
 let feedbackTimer;
 function rowFeedback(text) {
   const notice = $("row-feedback");
@@ -1443,7 +1387,6 @@ function rowFeedback(text) {
 async function runRowAction(id, key) {
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
-  if (key === "color") return chooseSessionColor([id]);
   if (key === "first-unread") return openFirstUnread(id, thread.readState);
   try {
     if (key === "pin") {
@@ -1607,6 +1550,7 @@ const syncSessionDivider = sessionWindow
     });
 const rowMenu = installRowMenu($("session-list"), {
   icon,
+  colorOptions,
   selection: sessionSelection,
   actionsFor(id) {
     if (batchPending) return [];
@@ -1621,7 +1565,6 @@ const rowMenu = installRowMenu($("session-list"), {
       ...(threads.some((t) => t.isPinned)
         ? [{ key: "unpin", label: "Unpin", icon: "pin" }]
         : []),
-      sessionColorAction,
       { key: "archive", label: "Archive", icon: "archive-box" },
     ];
   },
@@ -1629,8 +1572,7 @@ const rowMenu = installRowMenu($("session-list"), {
     const ids = sessionSelection.selectedIds;
     if (!ids.includes(id)) return;
     if (ids.length < 2) return runRowAction(id, key);
-    if (key === "color") chooseSessionColor(ids);
-    else if (key === "archive") archiveSelection(ids);
+    if (key === "archive") archiveSelection(ids);
     else void runBatch(ids, key, batchNames(ids));
   },
   connected: () => state.connection === "connected",
@@ -6608,6 +6550,7 @@ async function forkSelectedSession() {
   if (id === state.selectedId) updateUrl(id);
 }
 const syncHeaderActions = installHeaderActions({
+  colorOptions,
   getThread: () =>
     !sideSelected() &&
     state?.connection === "connected" &&
@@ -6621,7 +6564,7 @@ const syncHeaderActions = installHeaderActions({
       busy(item, () => {
         if (state.selectedId === thread.id) return forkSelectedSession();
       });
-    } else if (action === "pin" || action === "color") {
+    } else if (action === "pin") {
       void runRowAction(thread.id, action);
     } else {
       editDialog(action, thread);
