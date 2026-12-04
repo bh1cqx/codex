@@ -144,6 +144,35 @@ async function verify(browser, phone) {
     await focusOn(filter);
 
     await page.locator('[data-filter="all"]').click();
+    threads[4].cwd = "/workspace/revenue";
+    await page.locator("#refresh").click();
+    const group = (name) =>
+      page.locator(`.group-toggle[data-group="directory//workspace/${name}"]`);
+    await group("revenue").waitFor();
+    await group("revenue").focus();
+    for (const thread of threads)
+      if (thread.cwd === "/workspace/notes") thread.cwd = "/workspace/yearly";
+    await page.locator("#refresh").evaluate((button) => button.click());
+    await group("yearly").waitFor();
+    await focusOn(group("revenue"));
+    threads[4].cwd = "/workspace/yearly";
+    await page.locator("#refresh").evaluate((button) => button.click());
+    await group("revenue").waitFor({ state: "hidden" });
+    await focusOn(row(4));
+
+    // A former group member can move into another, already collapsed group.
+    threads[4].cwd = "/workspace/revenue";
+    await page.locator("#refresh").click();
+    await group("revenue").waitFor();
+    await group("yearly").click();
+    await row(2).waitFor({ state: "hidden" });
+    await group("revenue").focus();
+    threads[4].cwd = "/workspace/yearly";
+    await page.locator("#refresh").evaluate((button) => button.click());
+    await group("revenue").waitFor({ state: "hidden" });
+    await focusOn(group("yearly"));
+    await group("yearly").click();
+
     await row(3).focus();
     threads[4].updatedAt += 3600;
     threads[3].archived = true;
