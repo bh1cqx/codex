@@ -72,6 +72,9 @@ const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 #[path = "agents_web/async_replies.rs"]
 mod async_replies;
 
+#[path = "agents_web/catalog_membership.rs"]
+mod catalog_membership;
+
 #[path = "agents_web/context.rs"]
 mod context;
 
@@ -419,6 +422,7 @@ async fn relay(
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
     let mut worktree_jobs = tokio::task::JoinSet::new();
     let mut catalog_marks = tokio::task::JoinSet::new();
+    let mut catalog_lookups = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
     let mut outgoing_answers = HashMap::new();
@@ -532,6 +536,16 @@ async fn relay(
                             (request, generation, result, reservation)
                         });
                     }
+                    Ok(Some(BrowserRequest::CatalogMembership(id, ids))) => {
+                        if !catalog_lookups.is_empty() {
+                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"Session lookup is already running."}}).to_string())).await?;
+                        } else {
+                            let service = Arc::clone(&state);
+                            catalog_lookups.spawn(async move {
+                                (id, account_generation, catalog_membership::outside_catalog(&service.socket, ids).await)
+                            });
+                        }
+                    }
                     Ok(Some(BrowserRequest::CatalogMark(mark))) => {
                         if catalog_marks.len() >= 4 {
                             browser.send(BrowserMessage::text(json!({"id":mark.id,"error":{"code":-32000,"message":"Read-state updates are busy. Try again."}}).to_string())).await?;
@@ -595,6 +609,11 @@ async fn relay(
                     PermissionRoute::Browser(message)=>browser.send(BrowserMessage::text(message.to_string())).await?,
                     PermissionRoute::Daemon(request)=>daemon.send(DaemonMessage::text(request)).await?,
                 }
+            }
+            Some(done) = catalog_lookups.join_next(), if !catalog_lookups.is_empty() => {
+                let (id, account, result) = done?;
+                let excluded = if account == account_generation { result.unwrap_or_default() } else { Vec::new() };
+                browser.send(BrowserMessage::text(json!({"id":id,"result":{"excludedThreadIds":excluded}}).to_string())).await?;
             }
             Some(done) = catalog_marks.join_next(), if !catalog_marks.is_empty() => {
                 let (mark, account, receipt) = done?;
@@ -744,6 +763,7 @@ enum BrowserRequest {
     Worktree(RequestId, ThreadScope, WorktreeRead),
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
+    CatalogMembership(RequestId, Vec<ThreadId>),
 }
 
 struct CatalogMark {
@@ -1051,14 +1071,17 @@ impl std::error::Error for DaemonError {}
 struct DaemonRpc {
     socket: WebSocketStream<UnixStream>,
     id: u32,
+    supports_list_ids: bool,
 }
 impl DaemonRpc {
     async fn new(path: &Path, client_name: &str) -> anyhow::Result<Self> {
         let mut peer = Self {
             socket: connect_daemon(path).await?,
             id: 0,
+            supports_list_ids: false,
         };
-        peer.call("initialize",json!({"clientInfo":{"name":client_name,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":true}})).await?;
+        let initialized = peer.call("initialize",json!({"clientInfo":{"name":client_name,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":true}})).await?;
+        peer.supports_list_ids = catalog_membership::supported(&initialized);
         peer.socket
             .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
             .await?;
@@ -1412,6 +1435,19 @@ fn client_message(
                 "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
             }));
         }
+        JSONRPCMessage::Request(req) if req.method == "web/catalog/loadedMembership" => {
+            let ids = tab
+                .catalog_membership
+                .request(req.params.as_ref())
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Expected up to 100 observed loaded session IDs.",
+                    )
+                })?;
+            return Ok(Some(BrowserRequest::CatalogMembership(req.id.clone(), ids)));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/readState/update" => {
             let mark = CatalogMark::parse(req).ok_or_else(|| {
                 rpc_error(Some(&req.id), -32602, "Invalid catalog read-state update.")
@@ -1685,6 +1721,7 @@ struct WithParams<T> {
 #[derive(Default)]
 struct BrowserTab {
     selection_generation: u64,
+    catalog_membership: catalog_membership::LoadedSessions,
     interactive_attachment: bool,
     pending: HashMap<RequestId, ReplyRule>,
     goal_reads: HashMap<RequestId, (String, u64)>,
@@ -1822,6 +1859,7 @@ impl BrowserTab {
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
+            "thread/loaded/list" => self.catalog_membership.listing(req),
             "thread/goal/get" => {
                 let owner = thread_id
                     .and_then(|id| self.readable_thread(id))
@@ -2133,6 +2171,7 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
     let Ok(envelope) = serde_json::from_str::<DaemonEnvelope>(text) else {
         return false;
     };
+    tab.catalog_membership.observe(&envelope, text);
     tab.observe_directory(&envelope, text);
     match (envelope.method, envelope.id) {
         (Some("thread/goal/updated"), None) => {
@@ -2177,6 +2216,7 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
             let same_owner = serde_json::from_str::<WithParams<serde_json::Value>>(text)
                 .is_ok_and(|note| workspace_routing_ready(&note.params));
             if !same_owner {
+                tab.catalog_membership = Default::default();
                 // A start or fork still awaiting its thread ID belongs to the previous account.
                 if tab.resume_selection.is_none() {
                     tab.opening = None;

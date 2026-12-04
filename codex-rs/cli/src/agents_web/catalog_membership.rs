@@ -1,0 +1,305 @@
+use super::DaemonEnvelope;
+use super::DaemonRpc;
+use anyhow::Context;
+use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ThreadLoadedListResponse;
+use codex_app_server_protocol::rpc::JSONRPCRequest;
+use codex_protocol::ThreadId;
+use serde::Deserialize;
+use serde_json::Value;
+use serde_json::json;
+use std::collections::HashSet;
+use std::path::Path;
+
+const LIMIT: usize = 100;
+
+#[derive(Default)]
+pub(super) struct LoadedSessions {
+    listing: Option<RequestId>,
+    ids: HashSet<ThreadId>,
+}
+
+impl LoadedSessions {
+    pub(super) fn listing(&mut self, req: &JSONRPCRequest) {
+        if req.params.as_ref().is_none_or(|p| p["cursor"].is_null()) {
+            self.ids.clear();
+        }
+        self.listing = Some(req.id.clone());
+    }
+
+    pub(super) fn observe(&mut self, envelope: &DaemonEnvelope<'_>, text: &str) {
+        if self.listing.is_none() || envelope.method.is_some() || self.listing != envelope.id {
+            return;
+        }
+        self.listing = None;
+        #[derive(Deserialize)]
+        struct Reply {
+            result: ThreadLoadedListResponse,
+        }
+        if let Ok(reply) = serde_json::from_str::<Reply>(text) {
+            self.ids.extend(
+                reply
+                    .result
+                    .data
+                    .iter()
+                    .filter_map(|id| ThreadId::from_string(id).ok()),
+            );
+        }
+    }
+
+    pub(super) fn request(&self, params: Option<&Value>) -> Option<Vec<ThreadId>> {
+        let params = params?.as_object()?;
+        let values = params.get("threadIds")?.as_array()?;
+        if params.len() != 1 || !(1..=LIMIT).contains(&values.len()) {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        values
+            .iter()
+            .map(|value| {
+                let text = value.as_str()?;
+                let id = ThreadId::from_string(text).ok()?;
+                (id.to_string() == text && self.ids.contains(&id) && seen.insert(id)).then_some(id)
+            })
+            .collect()
+    }
+}
+
+pub(super) fn supported(initialized: &Value) -> bool {
+    let Some(version) = initialized["userAgent"]
+        .as_str()
+        .and_then(|ua| ua.split_ascii_whitespace().next())
+        .and_then(|product| product.split_once('/').map(|(_, version)| version))
+    else {
+        return false;
+    };
+    let (version, pre) = version
+        .split_once('-')
+        .map_or((version, false), |(v, _)| (v, true));
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) if (major, minor, patch, !pre) >= (0, 171, 0, true))
+}
+
+async fn indexed_ids(
+    peer: &mut DaemonRpc,
+    ids: &[ThreadId],
+    sources: &[&str],
+    current: bool,
+) -> anyhow::Result<HashSet<ThreadId>> {
+    let params = json!({
+        "includedThreadIds": ids,
+        "sourceKinds": sources,
+        "modelProviders": [],
+        "currentAccountOnly": current,
+        "useStateDbOnly": true,
+        "limit": ids.len(),
+    });
+    let page = peer.call("thread/list", params).await?;
+    listed_ids(&page, ids)
+}
+
+fn listed_ids(page: &Value, ids: &[ThreadId]) -> anyhow::Result<HashSet<ThreadId>> {
+    let rows = page["data"].as_array().context("Invalid session list")?;
+    anyhow::ensure!(
+        rows.len() <= ids.len() && page.get("nextCursor").is_some_and(Value::is_null),
+        "Incomplete session list"
+    );
+    let mut matches = HashSet::new();
+    for row in rows {
+        let id = ThreadId::from_string(row["id"].as_str().context("Missing session ID")?)?;
+        anyhow::ensure!(
+            ids.contains(&id) && matches.insert(id),
+            "Unexpected session ID"
+        );
+    }
+    Ok(matches)
+}
+
+pub(super) async fn outside_catalog(
+    socket: &Path,
+    mut ids: Vec<ThreadId>,
+) -> anyhow::Result<Vec<ThreadId>> {
+    let mut peer = DaemonRpc::new(socket, "codex_agents_web_catalog").await?;
+    if !peer.supports_list_ids {
+        return Ok(Vec::new());
+    }
+    let mut excluded = Vec::new();
+    // The empty source filter includes native interactive sources with no named filter variant.
+    for sources in [
+        &["cli", "vscode", "exec", "appServer", "subAgent", "unknown"][..],
+        &[],
+    ] {
+        if ids.is_empty() {
+            break;
+        }
+        let Ok(indexed) = indexed_ids(&mut peer, &ids, sources, false).await else {
+            break;
+        };
+        if !indexed.is_empty() {
+            let matched: Vec<_> = ids
+                .iter()
+                .copied()
+                .filter(|id| indexed.contains(id))
+                .collect();
+            // An indexed session needs a confirmed account match before its metadata is read.
+            let current = indexed_ids(&mut peer, &matched, sources, true)
+                .await
+                .unwrap_or_default();
+            excluded.extend(matched.into_iter().filter(|id| !current.contains(id)));
+            ids.retain(|id| !indexed.contains(id));
+        }
+    }
+    Ok(excluded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents_web::BrowserRequest;
+    use crate::agents_web::BrowserTab;
+    use crate::agents_web::client_message;
+    use crate::agents_web::forward_daemon;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn indexed_sessions_wait_for_a_complete_account_check() -> anyhow::Result<()> {
+        use futures::SinkExt;
+        use futures::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let current = ThreadId::new();
+        let foreign = ThreadId::new();
+        let live = ThreadId::new();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("catalog.sock");
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let daemon = tokio::spawn(async move {
+            for scoped in [
+                json!({"error":{"code":-32000,"message":"Unavailable"}}),
+                json!({"result":{"data":[{"id":current}],"nextCursor":"more"}}),
+                json!({"result":{"data":[{"id":current}],"nextCursor":null}}),
+            ] {
+                let (stream, _) = listener.accept().await?;
+                let mut peer = tokio_tungstenite::accept_async(stream).await?;
+                for mut reply in [
+                    json!({"result":{"userAgent":"codex/0.174.0"}}),
+                    Value::Null,
+                    json!({"result":{"data":[{"id":current},{"id":foreign}],"nextCursor":null}}),
+                    scoped,
+                    json!({"result":{"data":[],"nextCursor":null}}),
+                ] {
+                    let frame = peer.next().await.context("Expected a catalog request")??;
+                    let request: Value = serde_json::from_str(frame.to_text()?)?;
+                    if reply.is_null() {
+                        assert_eq!(request["method"], "initialized");
+                        continue;
+                    }
+                    reply["id"] = request["id"].clone();
+                    peer.send(Message::text(reply.to_string())).await?;
+                }
+            }
+            anyhow::Ok(())
+        });
+        for expected in [
+            vec![current, foreign],
+            vec![current, foreign],
+            vec![foreign],
+        ] {
+            assert_eq!(
+                outside_catalog(&path, vec![current, foreign, live]).await?,
+                expected
+            );
+        }
+        daemon.await??;
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_only_observed_loaded_ids_from_the_current_snapshot() {
+        let first = ThreadId::new();
+        let second = ThreadId::new();
+        let mut tab = BrowserTab::default();
+        let query = |tab: &mut BrowserTab, ids: Value| {
+            matches!(client_message(&json!({"id":9,"method":"web/catalog/loadedMembership","params":{"threadIds":ids}}).to_string(),tab,"/sample"), Ok(Some(BrowserRequest::CatalogMembership(_, _))))
+        };
+        let list = |tab: &mut BrowserTab, id: i32, cursor: Option<&str>| {
+            assert!(
+                client_message(
+                    &json!({"id":id,"method":"thread/loaded/list","params":{"cursor":cursor}})
+                        .to_string(),
+                    tab,
+                    "/sample"
+                )
+                .is_ok()
+            );
+        };
+        let result = |tab: &mut BrowserTab, id: i32, thread: ThreadId| {
+            forward_daemon(
+                &json!({"id":id,"result":{"data":[thread]}}).to_string(),
+                tab,
+            );
+        };
+        assert!(!query(&mut tab, json!([first])));
+        list(&mut tab, 1, None);
+        result(&mut tab, 99, first);
+        assert!(!query(&mut tab, json!([first])));
+        result(&mut tab, 1, first);
+        list(&mut tab, 2, Some("more"));
+        result(&mut tab, 2, second);
+        assert!(query(&mut tab, json!([first, second])));
+        for bad in [
+            json!([]),
+            json!(["invalid"]),
+            json!([first, first]),
+            json!([ThreadId::new()]),
+            json!(vec![first; 101]),
+        ] {
+            assert!(!query(&mut tab, bad));
+        }
+        list(&mut tab, 3, None);
+        assert!(!query(&mut tab, json!([first])));
+        result(&mut tab, 3, second);
+        forward_daemon(
+            r#"{"method":"account/updated","params":{"reason":"workspaceRoutingReady"}}"#,
+            &mut tab,
+        );
+        assert!(query(&mut tab, json!([second])));
+        list(&mut tab, 4, Some("more"));
+        forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+        result(&mut tab, 4, first);
+        assert!(!query(&mut tab, json!([second])));
+        assert!(!query(&mut tab, json!([first])));
+    }
+
+    #[test]
+    fn requires_a_supported_daemon_and_a_complete_exact_id_page() {
+        for ua in ["codex/0.171.0 (test)", "codex/0.172.0", "codex/1.0.0"] {
+            assert!(supported(&json!({"userAgent":ua})), "{ua}");
+        }
+        for ua in [
+            "",
+            "codex/0.170.9",
+            "codex/0.171.0-alpha.3",
+            "codex/unknown",
+            "codex/0.171",
+        ] {
+            assert!(!supported(&json!({"userAgent":ua})), "{ua}");
+        }
+        let id = ThreadId::new();
+        let row = json!({"id":id,"name":"not returned"});
+        assert_eq!(
+            listed_ids(&json!({"data":[row],"nextCursor":null}), &[id]).unwrap(),
+            HashSet::from([id])
+        );
+        for bad in [
+            json!({}),
+            json!({"data":[]}),
+            json!({"data":[],"nextCursor":"more"}),
+            json!({"data":[row,row],"nextCursor":null}),
+            json!({"data":[{"id":ThreadId::new()}],"nextCursor":null}),
+        ] {
+            assert!(listed_ids(&bad, &[id]).is_err());
+        }
+    }
+}

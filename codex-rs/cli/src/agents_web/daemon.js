@@ -114,6 +114,15 @@ const METADATA_READ_CONCURRENCY = 8;
 const THREAD_LIST_ID_LIMIT = 100;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
+function daemonVersionAtLeast(version, minor) {
+  return Boolean(
+    version &&
+      (+version[1] > 0 ||
+        +version[2] > minor ||
+        (+version[2] === minor && (+version[3] > 0 || !version[4]))),
+  );
+}
+
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export const SESSION_COLORS = Object.freeze([
   "blue",
@@ -914,6 +923,7 @@ export function createAgentClient({
   let visible = THREAD_PAGE;
   let listing, catalogPeer, sessionBatch;
   let acceptsListIds = true;
+  let verifyLoadedMembership = false;
   let catalogAccount = 0;
   let pinOrder = [];
   let pinRevision = 0;
@@ -2087,7 +2097,7 @@ export function createAgentClient({
       acceptsListIds = false;
       return [];
     }
-    if (members) for (const row of page.data) members.add(row.id);
+    for (const row of page.data) members.add(row.id);
     if (!page.readStates) return [];
     return page.data
       .filter(
@@ -2179,8 +2189,9 @@ export function createAgentClient({
           if (stored.has(id) && fresh.has(id))
             candidates.set(id, stored.get(id));
         const missing = loaded.filter((id) => !fresh.has(id));
-        const members = batch.account > 0 ? new Set(stored.keys()) : null;
-        if (members || missing.length > METADATA_READ_CONCURRENCY) {
+        const ownerChanged = batch.account > 0;
+        const listed = new Set(stored.keys());
+        if (ownerChanged || missing.length > METADATA_READ_CONCURRENCY) {
           for (
             let offset = 0;
             acceptsListIds && offset < missing.length;
@@ -2188,17 +2199,17 @@ export function createAgentClient({
           ) {
             if (socket !== peer || batch.account !== catalogAccount) return;
             const ids = missing.slice(offset, offset + THREAD_LIST_ID_LIMIT);
-            const rows = await listLoadedMetadata(ids, peer, members);
+            const rows = await listLoadedMetadata(ids, peer, listed);
             if (socket !== peer || batch.account !== catalogAccount) return;
             // Custom interactive sources are not expressible in the named source filter.
-            if (members && acceptsListIds) {
-              const unmatched = ids.filter((id) => !members.has(id));
+            if (ownerChanged && acceptsListIds) {
+              const unmatched = ids.filter((id) => !listed.has(id));
               if (unmatched.length)
                 rows.push(
                   ...(await listLoadedMetadata(
                     unmatched,
                     peer,
-                    members,
+                    listed,
                     SOURCES[0],
                   )),
                 );
@@ -2209,9 +2220,29 @@ export function createAgentClient({
             }
           }
         }
-        // Loaded IDs span accounts. After an owner change, only enrich rows in the new catalog.
+        // A first connection can also inherit loaded sessions from a different owner.
+        const excluded = new Set();
+        if (!ownerChanged && verifyLoadedMembership && acceptsListIds) {
+          const unknown = missing.filter((id) => !listed.has(id));
+          for (
+            let offset = 0;
+            offset < unknown.length;
+            offset += THREAD_LIST_ID_LIMIT
+          ) {
+            if (socket !== peer || batch.account !== catalogAccount) return;
+            const ids = unknown.slice(offset, offset + THREAD_LIST_ID_LIMIT);
+            const reply = await request("web/catalog/loadedMembership", {
+              threadIds: ids,
+            }).catch(() => null);
+            if (Array.isArray(reply?.excludedThreadIds))
+              for (const id of reply.excludedThreadIds) excluded.add(id);
+          }
+        }
         const unresolved = missing.filter(
-          (id) => !fresh.has(id) && (!members || members.has(id)),
+          (id) =>
+            !fresh.has(id) &&
+            !excluded.has(id) &&
+            (!ownerChanged || listed.has(id)),
         );
         for (
           let offset = 0;
@@ -3987,6 +4018,7 @@ export function createAgentClient({
     resourceJob = null;
     resourcesUnsupported = false;
     acceptsListIds = true;
+    verifyLoadedMembership = false;
     state.hostResources = null;
     quotas.clear();
     skillCatalogs.clear();
@@ -4068,16 +4100,12 @@ export function createAgentClient({
           capabilities: { experimentalApi: true, requiredHumanApproval: true },
         });
         if (peer !== socket) return;
-        // Earlier daemons silently ignore modelProvider and return their default catalog.
+        // Earlier daemons silently ignore these request filters.
         const version = /^[^/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(
           initialized?.userAgent ?? "",
         );
-        scopedModels = Boolean(
-          version &&
-            (+version[1] > 0 ||
-              +version[2] > 169 ||
-              (+version[2] === 169 && (+version[3] > 0 || !version[4]))),
-        );
+        scopedModels = daemonVersionAtLeast(version, 169);
+        verifyLoadedMembership = daemonVersionAtLeast(version, 171);
         if (singleThreadId)
           archivedRoot =
             typeof initialized?.codexHome === "string"

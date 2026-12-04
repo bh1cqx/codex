@@ -3013,6 +3013,65 @@ test("follows all loaded cursors and backs off when a legacy preview has no read
   assert.equal(previews, 2);
 });
 
+test("a cold catalog checks just unmatched loaded IDs and never opens excluded rows", async (t) => {
+  const saved = row("saved"),
+    foreign = row("foreign"),
+    local = row("local");
+  let loaded = [saved.id];
+  const lookups = [],
+    reads = [],
+    previews = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.171.0" });
+    else if (q.method === "thread/list")
+      p.respond(q, page(q.params.sourceKinds.length ? [] : [saved]));
+    else if (q.method === "thread/loaded/list") p.respond(q, page(loaded));
+    else if (q.method === "web/catalog/loadedMembership") {
+      lookups.push(q.params.threadIds);
+      p.respond(q, { excludedThreadIds: [foreign.id] });
+    } else if (q.method === "thread/read") {
+      reads.push(q.params.threadId);
+      p.respond(q, { thread: row(q.params.threadId) });
+    } else if (q.method === "thread/turns/list") {
+      previews.push(q.params.threadId);
+      p.respond(q, page());
+    } else return;
+    return true;
+  });
+  await until(() => client.state.threads.length === 1);
+  assert.deepEqual(lookups, []);
+  loaded = [saved.id, foreign.id, local.id];
+  await client.refresh(true);
+  assert.deepEqual(lookups, [[foreign.id, local.id]]);
+  assert.deepEqual(reads, [local.id]);
+  assert.deepEqual(client.state.threads.map((r) => r.id).sort(), [
+    local.id,
+    saved.id,
+  ]);
+  assert(!previews.includes(foreign.id));
+});
+
+for (const version of ["0.170.0", "0.174.0"]) {
+  test(`an unindexed local session remains usable with daemon ${version}`, async (t) => {
+    let checks = 0;
+    const { client } = await fixture(t, (p, q) => {
+      if (q.method === "initialize")
+        p.respond(q, { userAgent: `codex/${version}` });
+      else if (q.method === "thread/loaded/list") p.respond(q, page(["local"]));
+      else if (q.method === "web/catalog/loadedMembership") {
+        checks++;
+        p.receive({
+          id: q.id,
+          error: { code: -32601, message: "unavailable" },
+        });
+      } else return;
+      return true;
+    });
+    await until(() => client.state.threads.some((row) => row.id === "local"));
+    assert.equal(checks, version === "0.174.0" ? 1 : 0);
+  });
+}
+
 test("busy catalogs read older loaded sessions in bounded lists and keep live metadata", async (t) => {
   const rows = Array.from({ length: 135 }, (_, index) =>
     row(`row-${index}`, 135 - index),
