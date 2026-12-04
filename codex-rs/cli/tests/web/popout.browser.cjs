@@ -136,6 +136,7 @@ async function verify(b) {
       .waitFor();
     assert.deepEqual(await actions.getByRole("menuitem").allInnerTexts(), [
       "Rename",
+      "Session color",
     ]);
     assert.equal(await child.locator("dialog[open]").count(), 0);
     await child.keyboard.press("Escape");
