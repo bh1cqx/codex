@@ -119,9 +119,52 @@ async function run(browser, mobile) {
       "second.png",
     ]);
     assert.equal(await field.inputValue(), "Caption edited");
+    const remove = (name) =>
+      list.getByRole("button", { name: `Remove ${name}`, exact: true });
+    const undo = p.getByRole("button", {
+      name: "Undo removal of first.png",
+      exact: true,
+    });
+    await remove("first.png").click();
+    await undo.waitFor({ timeout: 2500 });
+    await p.locator("#back").click();
+    await row(p, ids[1]).click();
+    assert(!(await undo.isVisible()));
+    await p.locator("#back").click();
+    await row(p, ids[0]).click();
+    await undo.waitFor();
+    await p.waitForFunction(
+      () => !document.getElementById("undo-attachment").disabled,
+    );
+    if (mobile) await undo.tap();
+    else await field.press("Control+z");
+    await list.locator("img").nth(1).waitFor();
+    assert.deepEqual(
+      await list
+        .locator("img")
+        .evaluateAll((images) => images.map((i) => i.src)),
+      [imageUrl(png), imageUrl(second)],
+    );
+    await remove("first.png").click();
+    await field.press("End");
+    await field.pressSequentially("!");
+    await field.press("Control+z");
+    assert.equal(await field.inputValue(), "Caption edited");
+    assert.equal(await list.locator("img").count(), 1);
+    await undo.click();
+    await uploads.setInputFiles(file("third.png"));
+    await remove("third.png").waitFor();
+    await list.locator("img").nth(2).waitFor();
+    await remove("third.png").click();
+    await p
+      .getByRole("button", { name: "Undo removal of third.png" })
+      .waitFor();
     assert.equal(sent.length, 0);
     await p.locator("#send").click();
     await count(p, 0);
+    assert(
+      !(await p.getByRole("button", { name: /^Undo removal/ }).isVisible()),
+    );
     assert.equal(sent.length, 1);
     assert.equal(sent[0].threadId, ids[0]);
     assert.deepEqual(
@@ -197,6 +240,21 @@ async function run(browser, mobile) {
       sent[1].input.find((part) => part.type === "image").url,
       imageUrl(png),
     );
+    await p.evaluate(() => {
+      const read = FileReader.prototype.readAsDataURL;
+      FileReader.prototype.readAsDataURL = function (blob) {
+        window.finishImageRead = () => read.call(this, blob);
+      };
+    });
+    await uploads.setInputFiles(file("still-reading.png"));
+    await p.waitForFunction(() => typeof window.finishImageRead === "function");
+    await remove("still-reading.png").click();
+    await p.evaluate(() => window.finishImageRead());
+    await p
+      .getByRole("button", { name: "Undo removal of still-reading.png" })
+      .click();
+    await list.locator("img").waitFor();
+    assert.equal(await list.locator("img").getAttribute("src"), imageUrl(png));
   } finally {
     await ctx.close();
   }

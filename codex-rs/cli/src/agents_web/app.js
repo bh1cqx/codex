@@ -6943,6 +6943,48 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
 }
 
 const attachmentDrafts = new TabAttachmentDrafts(schedule);
+let removedAttachment;
+const undoAttachment = $("undo-attachment");
+function canUndoAttachment() {
+  return (
+    removedAttachment &&
+    removedAttachment.threadId === selected &&
+    removedAttachment.account === state.catalogAccount
+  );
+}
+function restoreRemovedAttachment() {
+  if (!canUndoAttachment() || undoAttachment.disabled) return;
+  const { image, index } = removedAttachment;
+  const images = attachmentsFor(selected).slice();
+  if (
+    images.reduce((total, file) => total + file.size, image.size) >=
+    MAX_WEB_FRAME_BYTES
+  ) {
+    showError("Remove another attachment to stay within the 16 MiB limit.");
+    return;
+  }
+  removedAttachment = null;
+  images.splice(index, 0, image);
+  setAttachments(selected, images);
+  messageBox.focus({ preventScroll: true });
+}
+undoAttachment.onclick = restoreRemovedAttachment;
+$("composer").addEventListener("keydown", (event) => {
+  if (
+    (event.target === messageBox || event.target === undoAttachment) &&
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !event.isComposing &&
+    event.key.toLowerCase() === "z" &&
+    canUndoAttachment() &&
+    removedAttachment.keyboard &&
+    !undoAttachment.disabled
+  ) {
+    event.preventDefault();
+    restoreRemovedAttachment();
+  }
+});
 function attachmentsFor(id) {
   return attachmentDrafts.get(id);
 }
@@ -7031,6 +7073,7 @@ function addImages(files, replacementId) {
   )
     return;
   const id = thread.id;
+  if (canUndoAttachment()) removedAttachment.keyboard = false;
   const old = attachmentsFor(id);
   const replacement =
     replacementId &&
@@ -7056,15 +7099,19 @@ function addImages(files, replacementId) {
   batch.forEach(async (entry, index) => {
     try {
       const url = await imageUrl(files[index]);
+      const part = replacement && { ...replacement.missingInput, url };
+      const loaded = { ...entry, url, part };
+      if (removedAttachment?.image === entry) removedAttachment.image = loaded;
       setAttachments(
         id,
-        attachmentsFor(id).map((image) => {
-          if (image !== entry) return image;
-          const part = replacement && { ...replacement.missingInput, url };
-          return { ...entry, url, part };
-        }),
+        attachmentsFor(id).map((image) => (image === entry ? loaded : image)),
       );
     } catch (error) {
+      if (removedAttachment?.image === entry) {
+        if (replacement) removedAttachment.image = replacement;
+        else removedAttachment = null;
+        if (selected === id) composerState();
+      }
       if (attachmentsFor(id).includes(entry)) {
         setAttachments(
           id,
@@ -7120,11 +7167,21 @@ function renderAttachments(images) {
           row.append(notice);
         }
         const remove = button("×", "remove-image", () => {
+          const images = attachmentsFor(selected);
+          const index = images.indexOf(image);
+          if (index < 0) return;
+          removedAttachment = {
+            threadId: selected,
+            account: state.catalogAccount,
+            image,
+            index,
+            keyboard: true,
+          };
           setAttachments(
             selected,
-            attachmentsFor(selected).filter((entry) => entry.id !== image.id),
+            images.filter((entry) => entry !== image),
           );
-          (list.querySelector("button") || $("attach-image")).focus();
+          undoAttachment.focus({ preventScroll: true });
         });
         remove.setAttribute("aria-label", `Remove ${image.name}`);
         row.append(remove);
@@ -7287,6 +7344,18 @@ function composerState() {
     sessionWindow || !(readOnly && state.thread?.parentThreadId);
   const images = attachmentsFor(state.selectedId);
   renderAttachments(images);
+  undoAttachment.hidden = !canUndoAttachment();
+  if (!undoAttachment.hidden) {
+    const label = `Undo removal of ${removedAttachment.image.name}`;
+    if (undoAttachment.textContent !== label) {
+      undoAttachment.textContent = label;
+      undoAttachment.title = label;
+    }
+    undoAttachment.disabled =
+      messageBox.disabled ||
+      messageBox.readOnly ||
+      sending.get(selected) === "command";
+  }
   for (const action of $("attachments").querySelectorAll("button"))
     action.disabled =
       messageBox.readOnly ||
@@ -7334,6 +7403,7 @@ function composerState() {
   if (statusHint.textContent !== hint) statusHint.textContent = hint;
 }
 $("message").oninput = () => {
+  if (canUndoAttachment()) removedAttachment.keyboard = false;
   manualCommands = false;
   dismissedPicker = "";
   writeDraft(selected, $("message").value);
@@ -7387,6 +7457,7 @@ $("message").onkeydown = (event) => {
   }
 };
 async function deliverDraft(id, text, images, dispatch) {
+  if (removedAttachment?.threadId === id) removedAttachment = null;
   const temporary = sideSelected() && state.sideStorage === "temporary";
   const key = crypto.randomUUID();
   const stored = recordDraftDelivery({
