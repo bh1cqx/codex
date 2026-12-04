@@ -71,11 +71,23 @@ async fn diff_result_matches_the_server_session_thread_and_cwd() -> Result<()> {
     session.cwd = cwd.clone();
     let thread_id = Some(session.thread_id);
     app.configure_test_session(session);
+    app.chat_widget
+        .dispatch_command(crate::slash_command::SlashCommand::Diff);
+    let (owner, requested_cwd) = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            AppEvent::OpenDiff { thread_id, cwd } => Some((thread_id, cwd)),
+            _ => None,
+        })
+        .expect("/diff uses the session workspace");
+    assert_eq!((owner, &requested_cwd), (thread_id, &cwd));
+    let request = uuid::Uuid::new_v4();
+    app.sidebar_mut().pending_inline_diff = Some(request);
     for (thread_id, cwd) in [
         (thread_id, app.config.cwd.clone().into()),
         (Some(ThreadId::new()), cwd.clone()),
     ] {
         let stale = AppEvent::DiffResult {
+            request,
             thread_id,
             cwd,
             text: "old diff".into(),
@@ -85,6 +97,7 @@ async fn diff_result_matches_the_server_session_thread_and_cwd() -> Result<()> {
     }
 
     let current = AppEvent::DiffResult {
+        request,
         thread_id,
         cwd,
         text: "current diff".into(),
@@ -9391,6 +9404,7 @@ async fn change_directory_scenario() -> Result<()> {
     let plugins = plugin_mentions(current.clone(), plugin_refresh);
     let superseded_plugins = plugin_mentions(trusted.clone(), uuid::Uuid::new_v4());
     let diff = AppEvent::DiffResult {
+        request: uuid::Uuid::new_v4(),
         thread_id: Some(original),
         cwd: current.clone().abs().into(),
         text: "stale diff".to_string(),

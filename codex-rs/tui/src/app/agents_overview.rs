@@ -100,6 +100,7 @@ impl OverviewThreads {
 
 #[derive(Default)]
 pub(super) struct AgentsOverviewState {
+    pub(super) tabs: super::session_tabs::SessionTabs,
     pub(super) workspace: super::conversation_workspace::Workspace,
     /// Identifies the query that populated the cached search results.
     pub(super) search_id: Uuid,
@@ -588,6 +589,9 @@ impl App {
     }
 
     pub(super) fn repaint_agents_overview(&mut self) {
+        if self.session_tabs_available() {
+            self.chat_widget.request_redraw();
+        }
         let Some(selected) = self.overview_selected_index() else {
             return;
         };

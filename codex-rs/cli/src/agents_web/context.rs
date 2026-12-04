@@ -33,7 +33,10 @@ pub(super) fn saved_usage(
             continue;
         };
         match line.item {
-            RolloutItem::EventMsg(EventMsg::TokenCount(count)) if usage.is_none() => {
+            RolloutItem::EventMsg {
+                event: EventMsg::TokenCount(count),
+                ..
+            } if usage.is_none() => {
                 if let Some(info) = count.info {
                     usage = Some(ThreadTokenUsage::from(info));
                     if expected_model.is_none() {
@@ -48,9 +51,10 @@ pub(super) fn saved_usage(
                 }
                 break;
             }
-            RolloutItem::EventMsg(EventMsg::ThreadSettingsApplied(event))
-                if usage.is_some() && event.thread_id.is_none_or(|owner| owner == id) =>
-            {
+            RolloutItem::EventMsg {
+                event: EventMsg::ThreadSettingsApplied(event),
+                ..
+            } if usage.is_some() && event.thread_id.is_none_or(|owner| owner == id) => {
                 if expected_model.is_some_and(|model| event.thread_settings.model != model) {
                     return None;
                 }

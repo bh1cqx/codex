@@ -23,6 +23,7 @@ pub(super) struct TurnLifecycleState {
     pub(super) elapsed_at_idle: Option<(String, std::time::Duration)>,
     pub(super) last_turn_id: Option<String>,
     pub(super) steer_hint: SteerHint,
+    pub(super) stream_retry_turn_id: Option<String>,
     /// A live or restored turn makes the parent available for side-chat creation.
     pub(super) has_turn_history: bool,
     /// Cloud confirmed admission to a turn whose live start we have yet to process.
@@ -43,6 +44,7 @@ impl TurnLifecycleState {
             elapsed_at_idle: None,
             last_turn_id: None,
             steer_hint: SteerHint::Hidden,
+            stream_retry_turn_id: None,
             has_turn_history: false,
             admitted_turn_id: None,
             budget_limited_turn_ids: HashSet::new(),
@@ -84,6 +86,7 @@ impl TurnLifecycleState {
         self.finish();
         self.last_turn_id = None;
         self.elapsed_at_idle = None;
+        self.stream_retry_turn_id = None;
         self.has_turn_history = false;
         self.admitted_turn_id = None;
         self.budget_limited_turn_ids.clear();

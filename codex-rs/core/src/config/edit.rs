@@ -832,8 +832,23 @@ fn apply_blocking_to_resolved_file(
     resolved_config_file: &Path,
     edits: &[ConfigEdit],
 ) -> anyhow::Result<bool> {
-    if edits.is_empty() {
+    let Some(edit) = prepare_file_edits(resolved_config_file, edits)? else {
         return Ok(false);
+    };
+    edit.write()?;
+    Ok(true)
+}
+
+struct PreparedConfigEdit {
+    path: PathBuf,
+    original: Option<String>,
+    updated: String,
+}
+
+impl PreparedConfigEdit {
+    fn write(&self) -> anyhow::Result<()> {
+        write_atomically(&self.path, &self.updated)
+            .with_context(|| format!("failed to persist config at {}", self.path.display()))
     }
 
     fn write_if_unchanged(&self) -> anyhow::Result<()> {
@@ -898,17 +913,14 @@ fn prepare_file_edits(
     }
 
     if !mutated {
-        return Ok(false);
+        return Ok(None);
     }
-
-    write_atomically(&write_paths.write_path, &document.doc.to_string()).with_context(|| {
-        format!(
-            "failed to persist config at {}",
-            write_paths.write_path.display()
-        )
-    })?;
-
-    Ok(true)
+    let updated = document.doc.to_string();
+    Ok((updated != serialized).then_some(PreparedConfigEdit {
+        path: write_paths.write_path,
+        original,
+        updated,
+    }))
 }
 
 /// Fluent builder to batch config edits and apply them atomically.

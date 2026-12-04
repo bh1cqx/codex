@@ -1629,11 +1629,16 @@ impl App {
                     Box::pin(self.open_diff(tui, app_server, thread_id, cwd)).await?;
                 }
             }
-            AppEvent::SidebarDiffLoaded { request, text } => {
-                self.finish_sidebar_diff(tui, app_server.backend_id(), request, text).await;
+            AppEvent::SidebarDiffLoaded { request, result } => {
+                self.finish_sidebar_diff(tui, app_server.backend_id(), request, result).await;
             }
-            AppEvent::DiffResult { thread_id, cwd, text } => {
-                if thread_id != self.chat_widget.thread_id() || &cwd != self.chat_widget.session_cwd() {
+            AppEvent::DiffResult { request, thread_id, cwd, text } => {
+                if self.sidebar().and_then(|pane| pane.pending_inline_diff) != Some(request)
+                    || thread_id != self.chat_widget.thread_id() || &cwd != self.chat_widget.session_cwd() {
+                    return Ok(AppRunControl::Continue);
+                }
+                self.sidebar_mut().pending_inline_diff = None;
+                if self.overlay.is_some() || self.chat_widget.has_active_view() {
                     return Ok(AppRunControl::Continue);
                 }
                 // Enter alternate screen using TUI helper and build pager lines

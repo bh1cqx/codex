@@ -1092,11 +1092,12 @@ pub(crate) enum AppEvent {
     /// Result for a specific, possibly backgrounded Diff tab.
     SidebarDiffLoaded {
         request: Uuid,
-        text: String,
+        result: Result<String, String>,
     },
 
     /// Result for the standalone `/diff` pager.
     DiffResult {
+        request: Uuid,
         thread_id: Option<ThreadId>,
         cwd: PathUri,
         text: String,

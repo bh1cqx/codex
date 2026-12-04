@@ -787,7 +787,7 @@ impl AppServerSession {
             // Keep incomplete history ineligible even where an older item cursor would suffice.
             state.next_item_cursor = None;
         }
-        mark_loaded_interruptions(&mut thread.turns, state.next_item_cursor.as_deref());
+        mark_loaded_terminal_rows(&mut thread.turns, state.next_item_cursor.as_deref());
         if config.is_some() {
             self.history_pagination.insert(thread_id, state);
         }

@@ -336,6 +336,14 @@ struct AgentsCommand {
     #[clap(flatten)]
     cloud: codex_utils_cli::CloudOptions,
 
+    /// Serve the command center in a browser using the shared local daemon.
+    #[arg(long, conflicts_with = "no_daemon")]
+    web: bool,
+
+    /// Listen on this loopback port (default 8765, or 0 to select a free port).
+    #[arg(long, requires = "web", value_name = "PORT")]
+    port: Option<u16>,
+
     /// Run the agents overview with an embedded app server.
     #[arg(long)]
     no_daemon: bool,
@@ -1163,6 +1171,10 @@ async fn dispatch_cli(
             anyhow::ensure!(
                 !interactive.no_daemon,
                 "`agents --web` requires the shared daemon. Omit --no-daemon."
+            );
+            anyhow::ensure!(
+                !interactive.cloud.enabled && interactive.cloud.environment.is_none(),
+                "`agents --web` requires a local daemon socket. Omit --cloud and --env."
             );
             anyhow::ensure!(
                 interactive.prompt.is_none() && interactive.images.is_empty(),
