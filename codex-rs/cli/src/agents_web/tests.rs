@@ -693,6 +693,20 @@ fn composer_commands_only_allow_catalog_reads_compaction_and_model_settings() ->
         ("skills/config/write", json!({"path":"/tmp/skill"}), false),
         ("model/list", json!({"limit":50,"cursor":null}), true),
         (
+            "model/list",
+            json!({"limit":50,"cursor":"next","modelProvider":"sample"}),
+            true,
+        ),
+        ("model/list", json!({"modelProvider":null}), true),
+        ("model/list", json!({"modelProvider":{}}), false),
+        ("model/list", json!({"modelProvider":"  "}), false),
+        ("model/list", json!({"modelProvider":"a\nb"}), false),
+        (
+            "model/list",
+            json!({"modelProvider":"sample","baseUrl":"https://example.org"}),
+            false,
+        ),
+        (
             "thread/settings/update",
             json!({"threadId":"t","model":"m","effort":"high"}),
             true,
