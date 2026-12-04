@@ -1,6 +1,7 @@
 import {
   asyncAnswerText,
   ELICITATION_REQUEST,
+  supportedElicitation,
   catalogQuestionScan,
   questionProjection,
   finishQuestion,
@@ -3871,15 +3872,7 @@ export function createAgentClient({
       if (
         QUESTIONS.has(message.method) &&
         (message.method !== ELICITATION_REQUEST ||
-          (message.params?.mode === "url" &&
-            typeof message.params.message === "string" &&
-            typeof message.params.url === "string" &&
-            typeof message.params.serverName === "string" &&
-            message.params.serverName.trim() &&
-            typeof message.params.elicitationId === "string" &&
-            message.params.elicitationId.trim() &&
-            (message.params.serverName !== "codex_apps" ||
-              message.params.environmentId != null))) &&
+          supportedElicitation(message.params)) &&
         !state.sessionUnavailable &&
         message.params.threadId === state.selectedId &&
         (state.selectedId === state.mainId ||

@@ -330,6 +330,239 @@ function element(tag, className, text) {
   return node;
 }
 
+export function supportedElicitation(p) {
+  if (
+    !p ||
+    typeof p.serverName !== "string" ||
+    !p.serverName.trim() ||
+    typeof p.message !== "string" ||
+    (p.serverName === "codex_apps" && p.environmentId == null)
+  )
+    return false;
+  if (p.mode === "url")
+    return (
+      typeof p.url === "string" &&
+      typeof p.elicitationId === "string" &&
+      Boolean(p.elicitationId.trim())
+    );
+  const schema = p.requestedSchema;
+  return (
+    p.mode === "form" &&
+    !Object.hasOwn(p._meta ?? {}, "codex_approval_kind") &&
+    schema?.type === "object" &&
+    schema.properties &&
+    typeof schema.properties === "object" &&
+    !Array.isArray(schema.properties) &&
+    Object.keys(schema.properties).length > 0 &&
+    Array.isArray(schema.required ?? []) &&
+    (schema.required ?? []).every((key) =>
+      Object.hasOwn(schema.properties, key),
+    )
+  );
+}
+
+function numberFieldError(raw, field) {
+  if (!raw) return "";
+  const integer = field.type === "integer";
+  const syntax = integer
+    ? /^[+-]?\d+$/
+    : /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+  if (!syntax.test(raw) || !Number.isFinite(Number(raw)))
+    return integer ? "Enter a whole number." : "Enter a finite number.";
+  const whole = /^[+-]?\d+$/.test(raw) ? BigInt(raw) : null;
+  if (integer && (whole < -(1n << 63n) || whole >= 1n << 64n))
+    return "Enter a whole number within the 64-bit range.";
+  if (
+    field.minimum != null &&
+    (whole != null
+      ? whole < BigInt(Math.ceil(field.minimum))
+      : Number(raw) < field.minimum)
+  )
+    return `Enter a value of at least ${field.minimum}.`;
+  if (
+    field.maximum != null &&
+    (whole != null
+      ? whole > BigInt(Math.floor(field.maximum))
+      : Number(raw) > field.maximum)
+  )
+    return `Enter a value of at most ${field.maximum}.`;
+  return "";
+}
+
+function formField(key, field, required) {
+  const row = element("div", "mcp-form-field");
+  const label = element("label", "question-prompt", field.title || key);
+  const multiple = field.type === "array";
+  const choices = multiple ? field.items : field;
+  const options =
+    field.type === "boolean"
+      ? [
+          { value: true, title: "Yes" },
+          { value: false, title: "No" },
+        ]
+      : (choices.enum?.map((value, i) => ({
+          value,
+          title: choices.enumNames?.[i] ?? value,
+        })) ??
+        (choices.oneOf ?? choices.anyOf)?.map((o) => ({
+          value: o.const,
+          title: o.title,
+        })));
+  const input = element(options ? "select" : "input", "answer-field");
+  input.id = `mcp-field-${crypto.randomUUID()}`;
+  label.htmlFor = input.id;
+  if (required) {
+    const mark = element("span", "question-required", " *");
+    mark.setAttribute("aria-hidden", "true");
+    label.append(mark);
+    input.setAttribute("aria-required", "true");
+  }
+  input.required = required && !multiple;
+  if (options) {
+    input.multiple = multiple;
+    if (!multiple) input.add(new Option("Choose…", ""));
+    for (const [i, { value, title }] of options.entries()) {
+      const selected = multiple
+        ? field.default?.includes(value)
+        : field.default === value;
+      input.add(new Option(title, String(i), false, Boolean(selected)));
+    }
+  } else {
+    input.type =
+      { email: "email", date: "date", uri: "url" }[field.format] ?? "text";
+    if (field.format === "date") input.max = "9999-12-31";
+    if (field.type === "integer" || field.type === "number")
+      input.inputMode = field.type === "integer" ? "numeric" : "decimal";
+    if (field.format === "date-time")
+      input.placeholder = "2026-01-31T14:30:00Z";
+    if (field.default != null)
+      input.value =
+        field.type === "integer" && Number.isInteger(field.default)
+          ? BigInt(field.default).toString()
+          : String(field.default);
+  }
+  row.append(label);
+  if (field.description) {
+    const hint = element("small", "question-card-note", field.description);
+    hint.id = input.id + "-hint";
+    input.setAttribute("aria-describedby", hint.id);
+    row.append(hint);
+  }
+  row.append(input);
+  function read() {
+    if (multiple) {
+      const selected = [...input.selectedOptions].map(
+        (o) => options[Number(o.value)].value,
+      );
+      const present = selected.length > 0 || required;
+      const tooFew =
+        present && field.minItems != null && selected.length < field.minItems;
+      const tooMany =
+        field.maxItems != null && selected.length > field.maxItems;
+      input.setCustomValidity(
+        tooFew
+          ? `Choose at least ${field.minItems}.`
+          : tooMany
+            ? `Choose at most ${field.maxItems}.`
+            : "",
+      );
+      return present ? selected : undefined;
+    }
+    const raw = input.value;
+    if (options) return raw === "" ? undefined : options[Number(raw)].value;
+    let error = "";
+    if (field.type !== "string") error = numberFieldError(raw, field);
+    else if (raw) {
+      const length =
+        field.minLength != null || field.maxLength != null
+          ? Array.from(raw).length
+          : 0;
+      if (field.minLength != null && length < field.minLength)
+        error = `Enter at least ${field.minLength} characters.`;
+      else if (field.maxLength != null && length > field.maxLength)
+        error = `Enter at most ${field.maxLength} characters.`;
+      else if (
+        field.format === "date-time" &&
+        (!/^\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d(?:\.\d+)?(?:[Zz]|[+-]\d\d:\d\d)$/.test(
+          raw,
+        ) ||
+          !Number.isFinite(Date.parse(raw)) ||
+          new Date(raw.slice(0, 10) + "T00:00:00Z").getUTCDate() !==
+            Number(raw.slice(8, 10)) ||
+          Number(raw.slice(11, 13)) > 23)
+      )
+        error = "Include a valid date, time, and time zone.";
+    }
+    input.setCustomValidity(error);
+    return raw === "" ? undefined : raw;
+  }
+  input.oninput = () => input.setCustomValidity("");
+  return { key, row, read };
+}
+
+export function elicitationForm(p, send) {
+  const form = element("form", "request question-card mcp-form");
+  const title = `Questions from ${p.serverName}`;
+  form.setAttribute("aria-label", title);
+  form.autocomplete = "off";
+  form.noValidate = true;
+  form.append(
+    element("h3", "question-card-caption", title),
+    element("p", "plain", p.message),
+  );
+  if (p.environmentId)
+    form.append(
+      element("p", "question-card-note", `Environment: ${p.environmentId}`),
+    );
+  const required = new Set(p.requestedSchema.required);
+  const fields = Object.entries(p.requestedSchema.properties).map(
+    ([key, field]) => formField(key, field, required.has(key)),
+  );
+  const actions = element("div", "actions question-card-actions");
+  const error = element("p", "question-card-error");
+  error.setAttribute("role", "alert");
+  let sending = false;
+  async function reply(action, content) {
+    if (sending) return;
+    sending = true;
+    for (const b of actions.children) b.disabled = true;
+    try {
+      await send({ action, content, _meta: null });
+    } catch (e) {
+      error.textContent = e.message || "Could not send the response.";
+    } finally {
+      sending = false;
+      for (const b of actions.children) b.disabled = false;
+    }
+  }
+  for (const [text, action] of [
+    ["Submit", "accept"],
+    ["Decline", "decline"],
+    ["Cancel", "cancel"],
+  ]) {
+    const button = element(
+      "button",
+      action === "accept" ? "primary" : "secondary",
+      text,
+    );
+    button.type = action === "accept" ? "submit" : "button";
+    if (action !== "accept") button.onclick = () => reply(action, null);
+    actions.append(button);
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const entries = fields
+      .map((f) => [f.key, f.read()])
+      .filter(([, value]) => value !== undefined);
+    if (form.reportValidity())
+      void reply("accept", Object.fromEntries(entries));
+  };
+  const body = element("div", "mcp-form-fields");
+  for (const field of fields) body.append(field.row);
+  form.append(body, error, actions);
+  return form;
+}
+
 function feedbackField(question, index, saved) {
   const field = element("fieldset", "feedback-field");
   const prompt = element("legend", "question-prompt", question.prompt);
@@ -683,7 +916,9 @@ export function installDecisionInbox({
             request.params.questions[0].header ||
             "Feedback"
           : external
-            ? `External action · ${request.params.serverName}`
+            ? request.params.mode === "form"
+              ? `Questions from ${request.params.serverName}`
+              : `External action · ${request.params.serverName}`
             : approvalTitle(request),
         kind: question || external ? "input" : "approval",
         turnId: request.params.turnId,
