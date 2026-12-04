@@ -155,6 +155,8 @@ Select lines within a patch and choose **Ask Codex about this** to append the ex
 
 Right-click a session row, press Shift+F10 on a focused row, or use its **•••** button for quick actions. On touchscreens, a short swipe reveals buttons. Swipe right to copy the session ID, or farther to pin or unpin. Swipe left to rename, or farther to open the archive confirmation. The row shows what releasing will do. Drag back toward the starting point to cancel.
 
+Choose **Session color** from a row’s menu or the conversation’s **•••** menu. A colored square appears beside the session title in both views. Choose **None** to clear it. To color several sessions at once, select the rows first. Colors are saved on the host and shared across browsers.
+
 To select several sessions, **⌘-click** on macOS or **Ctrl-click** on Windows and Linux. **Shift-click** selects a range in the current list order. Hold ⌘ or Ctrl with Shift to add another range. On a phone, tap **Select sessions** and then the rows. Right-click a selected row or tap its **•••** to pin, unpin, or archive the group. On desktop, choose **Open in tmux** to open them in one existing tmux session. The archive confirmation lists the selected sessions and includes any sessions they spawned. **Retry failed** repeats only unsuccessful actions.
 
 On desktop, **Open in tmux** lists the existing tmux sessions on the host running the web server. Choose a destination to focus the window and pane showing that Codex thread. If the thread is not open there, `ccx` resumes it in a new window in the chosen tmux session, using the same daemon as the browser.
