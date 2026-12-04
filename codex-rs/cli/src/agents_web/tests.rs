@@ -974,6 +974,31 @@ fn restores_only_the_attached_threads_latest_recorded_usage() -> anyhow::Result<
 }
 
 #[cfg(unix)]
+async fn tab(
+    addr: SocketAddr,
+) -> anyhow::Result<WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
+    let host = addr.to_string();
+    Ok(connect_async(request(
+        addr,
+        &host,
+        &format!("http://{host}"),
+        &format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}"),
+    )?)
+    .await?
+    .0)
+}
+
+#[cfg(unix)]
+async fn next(
+    peer: &mut WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) -> anyhow::Result<Value> {
+    let response = tokio::time::timeout(Duration::from_secs(3), peer.next())
+        .await?
+        .context("closed tab")??;
+    Ok(serde_json::from_str(&response.into_text()?)?)
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_service()
 -> anyhow::Result<()> {
@@ -990,28 +1015,6 @@ async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_serv
         std::future::pending::<()>().await;
         anyhow::Ok(())
     });
-    async fn tab(
-        addr: SocketAddr,
-    ) -> anyhow::Result<WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>
-    {
-        let host = addr.to_string();
-        Ok(connect_async(request(
-            addr,
-            &host,
-            &format!("http://{host}"),
-            &format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}"),
-        )?)
-        .await?
-        .0)
-    }
-    async fn next(
-        peer: &mut WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    ) -> anyhow::Result<Value> {
-        let response = tokio::time::timeout(Duration::from_secs(3), peer.next())
-            .await?
-            .context("closed tab")??;
-        Ok(serde_json::from_str(&response.into_text()?)?)
-    }
     let addr = start_web(&path).await?;
     let mut one = tab(addr).await?;
     let mut two = tab(addr).await?;
@@ -1647,16 +1650,16 @@ fn session_goals_read_only_the_confirmed_owner_and_redact_superseded_results() -
         response(&mut tab, 2, sample("one"))?["result"]["goal"],
         sample("one")
     );
-    for id in [3, 4] {
-        assert!(get(&mut tab, id, "one")?.is_some());
-        if id == 4 {
-            attach(&mut tab, "two")?;
-        }
-        assert_eq!(
-            response(&mut tab, id, sample(if id == 3 { "two" } else { "one" }))?["result"]["goal"],
-            Value::Null
-        );
-    }
+    get(&mut tab, 3, "one")?;
+    let foreign = response(&mut tab, 3, sample("two"))?;
+    assert!(foreign.get("result").is_none());
+    assert_eq!(foreign["error"]["code"], -32603);
+    get(&mut tab, 4, "one")?;
+    attach(&mut tab, "two")?;
+    assert_eq!(
+        response(&mut tab, 4, sample("one"))?["result"],
+        json!({"goal":null})
+    );
     assert!(get(&mut tab, 5, "two")?.is_some());
     assert!(forward_daemon(
         r#"{"method":"account/updated","params":{}}"#,
@@ -1672,5 +1675,157 @@ fn session_goals_read_only_the_confirmed_owner_and_redact_superseded_results() -
         tab.goal_response(r#"{"id":6,"error":{"code":-32601,"message":"private text"}}"#)
             .is_some_and(|r| r.contains("-32601") && !r.contains("private text"))
     );
+    get(&mut tab, 7, "two")?;
+    assert_eq!(
+        response(&mut tab, 7, Value::Null)?["result"],
+        json!({"goal":null,"canManage":false})
+    );
+    get(&mut tab, 8, "two")?;
+    let malformed = tab
+        .goal_response(r#"{"id":8,"result":{}}"#)
+        .context("reply")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&malformed)?["error"]["code"],
+        -32603
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_goal_creation_preserves_the_first_objective() -> anyhow::Result<()> {
+    check_two_goal_creators("fixture/0.174.0", false).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn goal_changes_on_older_daemons_find_the_session_in_account_scoped_pages()
+-> anyhow::Result<()> {
+    check_two_goal_creators("fixture/0.170.0", true).await
+}
+
+#[cfg(unix)]
+async fn check_two_goal_creators(agent: &'static str, paged: bool) -> anyhow::Result<()> {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("goals.sock");
+    let native = tokio::net::UnixListener::bind(&socket)?;
+    let thread = ThreadId::new();
+    let submitted = Arc::new(tokio::sync::Notify::new());
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let writes = Arc::new(AtomicUsize::new(0));
+    let serve = {
+        let submitted = Arc::clone(&submitted);
+        let finish = Arc::clone(&finish);
+        let writes = Arc::clone(&writes);
+        tokio::spawn(async move {
+            while let Ok((client, _)) = native.accept().await {
+                let submitted = Arc::clone(&submitted);
+                let finish = Arc::clone(&finish);
+                let writes = Arc::clone(&writes);
+                tokio::spawn(async move {
+                    let mut peer = tokio_tungstenite::accept_async(client).await?;
+                    let goal = json!({"threadId":thread,"objective":"First goal","status":"active","tokenBudget":null,"createdAt":2,"updatedAt":2,"tokensUsed":0,"timeUsedSeconds":0});
+                    while let Some(Ok(DaemonMessage::Text(text))) = peer.next().await {
+                        let request: Value = serde_json::from_str(&text)?;
+                        let p = &request["params"];
+                        let result = match request["method"].as_str() {
+                            Some("initialize") => json!({"userAgent":agent}),
+                            Some("initialized") => continue,
+                            Some("thread/resume") => {
+                                json!({"thread":{"id":thread,"cwd":"/fixture","canAcceptDirectInput":true,"ephemeral":false}})
+                            }
+                            Some("thread/list") if paged => {
+                                assert_eq!(p["currentAccountOnly"], true);
+                                assert!(p.get("includedThreadIds").is_none());
+                                assert_eq!(p["cwd"], "/fixture");
+                                if p["cursor"].is_null() {
+                                    json!({"data":[{"id":ThreadId::new()}],"nextCursor":"more"})
+                                } else {
+                                    assert_eq!(p["cursor"], "more");
+                                    json!({"data":[{"id":thread}],"nextCursor":null})
+                                }
+                            }
+                            Some("thread/list") => {
+                                assert_eq!(p["currentAccountOnly"], true);
+                                assert_eq!(p["includedThreadIds"], json!([thread]));
+                                json!({"data":[{"id":thread}],"nextCursor":null})
+                            }
+                            Some("thread/goal/get") => {
+                                json!({"goal":if writes.load(Ordering::SeqCst)==0{Value::Null}else{goal.clone()}})
+                            }
+                            Some("thread/goal/set") => {
+                                assert_eq!(
+                                    p,
+                                    &json!({"threadId":thread,"status":"active","origin":"user","objective":"First goal"})
+                                );
+                                submitted.notify_one();
+                                finish.notified().await;
+                                writes.fetch_add(1, Ordering::SeqCst);
+                                json!({"goal":goal})
+                            }
+                            _ => anyhow::bail!("unexpected request"),
+                        };
+                        peer.send(DaemonMessage::text(
+                            json!({"id":request["id"],"result":result}).to_string(),
+                        ))
+                        .await?;
+                    }
+                    anyhow::Ok(())
+                });
+            }
+        })
+    };
+    let addr = start_web(&socket).await?;
+    let mut one = tab(addr).await?;
+    let mut two = tab(addr).await?;
+    let req = |id: i32, method: &str, params: Value| {
+        DaemonMessage::text(json!({"id":id,"method":method,"params":params}).to_string())
+    };
+    for client in [&mut one, &mut two] {
+        client.send(req(0, "initialize", json!({}))).await?;
+        assert_eq!(next(client).await?["id"], 0);
+        client
+            .send(req(1, "thread/resume", json!({"threadId":thread})))
+            .await?;
+        assert_eq!(
+            next(client).await?["result"]["thread"]["id"],
+            thread.to_string()
+        );
+        client
+            .send(req(2, "thread/goal/get", json!({"threadId":thread})))
+            .await?;
+        assert_eq!(
+            next(client).await?["result"],
+            json!({"goal":null,"canManage":true})
+        );
+    }
+    let create = |id, objective| {
+        req(
+            id,
+            "web/goal/change",
+            json!({"threadId":thread,"action":"create","objective":objective}),
+        )
+    };
+    one.send(create(3, "First goal")).await?;
+    tokio::time::timeout(Duration::from_secs(3), submitted.notified()).await?;
+    two.send(create(4, "Second goal")).await?;
+    assert_eq!(
+        next(&mut two).await?["error"]["message"],
+        "A goal change is already in progress."
+    );
+    finish.notify_one();
+    assert_eq!(
+        next(&mut one).await?["result"]["goal"]["objective"],
+        "First goal"
+    );
+    two.send(create(5, "Second goal")).await?;
+    assert_eq!(
+        next(&mut two).await?["error"]["message"],
+        goal_actions::CHANGED
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+    serve.abort();
     Ok(())
 }

@@ -20,8 +20,8 @@ use codex_app_server_protocol::CommandExecutionApprovalKind;
 use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
+use codex_app_server_protocol::ThreadGoal;
 use codex_app_server_protocol::ThreadGoalClearedNotification;
-use codex_app_server_protocol::ThreadGoalGetResponse;
 use codex_app_server_protocol::ThreadGoalUpdatedNotification;
 use codex_app_server_protocol::ThreadReadState;
 use codex_app_server_protocol::ThreadReadStateChangedNotification;
@@ -90,6 +90,9 @@ mod context;
 #[path = "agents_web/elicitation.rs"]
 mod elicitation;
 
+#[path = "agents_web/goal_actions.rs"]
+mod goal_actions;
+
 #[path = "agents_web/local_files.rs"]
 mod local_files;
 
@@ -144,6 +147,7 @@ struct WebState {
     downloads: local_files::Downloads,
     side_locks: ThreadLocks,
     revert_locks: ThreadLocks,
+    goal_locks: ThreadLocks,
     answers: async_replies::Claims,
     auto_answers: answer_choices::Store,
     worktree_slots: Arc<tokio::sync::Semaphore>,
@@ -193,6 +197,7 @@ impl WebState {
             downloads: local_files::Downloads::default(),
             side_locks: ThreadLocks::default(),
             revert_locks: ThreadLocks::default(),
+            goal_locks: ThreadLocks::default(),
             answers: async_replies::Claims::default(),
             auto_answers: answer_choices::Store::new(codex_home),
             worktree_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -466,6 +471,8 @@ async fn relay(
     let mut catalog_marks = tokio::task::JoinSet::new();
     let mut revert_checks = tokio::task::JoinSet::new();
     let mut reverting = None;
+    let mut goal_checks = tokio::task::JoinSet::new();
+    let mut goal_change = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
@@ -625,6 +632,19 @@ async fn relay(
                             });
                         }
                     }
+                    Ok(Some(BrowserRequest::Goal(id, change))) => {
+                        let guard = state.goal_locks.for_thread(change.thread).try_lock_owned();
+                        if let Ok(guard) = guard && goal_checks.is_empty() && goal_change.is_none() {
+                            let socket = state.socket.clone();
+                            let generation = tab.selection_generation;
+                            goal_checks.spawn(async move {
+                                let peer = change.prepare(&socket).await;
+                                (id, change, generation, peer, guard)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A goal change is already in progress."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::Revert(id, request))) => {
                         let guard = state.revert_locks.for_thread(request.thread).try_lock_owned();
                         if let Ok(guard) = guard && revert_checks.is_empty() && reverting.is_none() {
@@ -752,6 +772,30 @@ async fn relay(
                 let (id, account, result) = done?;
                 let excluded = if account == account_generation { result.unwrap_or_default() } else { Vec::new() };
                 browser.send(BrowserMessage::text(json!({"id":id,"result":{"excludedThreadIds":excluded}}).to_string())).await?;
+            }
+            Some(done) = goal_checks.join_next(), if !goal_checks.is_empty() => {
+                let (id, change, generation, peer, guard) = done?;
+                let owner = change.thread.to_string();
+                match peer {
+                    Ok(peer) if generation == tab.selection_generation && goal_actions::writable(&tab, &owner) => {
+                        goal_change = Some(tokio::spawn(async move {
+                            let _guard = guard;
+                            (id, owner, generation, change.apply(peer).await)
+                        }));
+                    }
+                    Ok(_) => browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, goal_actions::SELECT))).await?,
+                    Err(error) => browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, &error.to_string()))).await?,
+                }
+            }
+            done = async { goal_change.as_mut().expect("pending goal change").await }, if goal_change.is_some() => {
+                goal_change = None;
+                let (id, owner, generation, result) = done?;
+                let message = match result {
+                    Ok(value) if generation == tab.selection_generation && goal_actions::writable(&tab, &owner) => json!({"id":id,"result":value}).to_string(),
+                    Ok(_) => rpc_error(Some(&id), -32000, goal_actions::SELECT),
+                    Err(error) => rpc_error(Some(&id), -32000, &error.to_string()),
+                };
+                browser.send(BrowserMessage::text(message)).await?;
             }
             Some(done) = revert_checks.join_next(), if !revert_checks.is_empty() => {
                 let (id, request, scope, activity, peer, guard) = done?;
@@ -911,6 +955,7 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 }
 
 enum BrowserRequest {
+    Goal(RequestId, goal_actions::Change),
     Revert(RequestId, session_revert::Request),
     FilePreview(RequestId, local_files::watch::Request),
     AsyncAnswer(async_replies::Submission),
@@ -1234,7 +1279,7 @@ impl std::error::Error for DaemonError {}
 struct DaemonRpc {
     socket: WebSocketStream<UnixStream>,
     id: u32,
-    supports_list_ids: bool,
+    account_lookup: catalog_membership::AccountLookup,
 }
 impl DaemonRpc {
     async fn new(path: &Path, client_name: &str) -> anyhow::Result<Self> {
@@ -1248,10 +1293,10 @@ impl DaemonRpc {
         let mut peer = Self {
             socket: connect_daemon(path).await?,
             id: 0,
-            supports_list_ids: false,
+            account_lookup: Default::default(),
         };
         let initialized = peer.call("initialize",json!({"clientInfo":{"name":client_name,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":required_human_approval}})).await?;
-        peer.supports_list_ids = catalog_membership::supported(&initialized);
+        peer.account_lookup = catalog_membership::account_lookup(&initialized);
         peer.socket
             .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
             .await?;
@@ -1397,17 +1442,23 @@ impl ContextRead {
     }
 }
 
+fn rpc_error(id: Option<&RequestId>, code: i64, message: &str) -> String {
+    json!({"id":id,"error":{"code":code,"message":message}}).to_string()
+}
+
 fn client_message(
     text: &str,
     tab: &mut BrowserTab,
     cwd: &str,
 ) -> Result<Option<BrowserRequest>, String> {
-    let rpc_error = |id: Option<&RequestId>, code, message| {
-        json!({"id":id,"error":{"code":code,"message":message}}).to_string()
-    };
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req) if req.method == "web/goal/change" => {
+            let change = goal_actions::Change::parse(req, tab)
+                .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
+            return Ok(Some(BrowserRequest::Goal(req.id.clone(), change)));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/thread/revert" => {
             let request = session_revert::Request::parse(req, tab)
                 .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
@@ -1444,7 +1495,7 @@ fn client_message(
                 ));
             }
             op.parent = tab.thread.as_ref().and_then(|t| t.attached_to.clone());
-            op.just_created = tab.auto_answer_new;
+            op.just_created = tab.started_here;
             return Ok(Some(BrowserRequest::AutoAnswer(req.id.clone(), op)));
         }
         JSONRPCMessage::Request(req)
@@ -1940,7 +1991,8 @@ struct BrowserTab {
     catalog_membership: catalog_membership::LoadedSessions,
     interactive_attachment: bool,
     account_attached: bool,
-    auto_answer_new: bool,
+    account_lookup: catalog_membership::AccountLookup,
+    started_here: bool,
     pending: HashMap<RequestId, ReplyRule>,
     goal_reads: HashMap<RequestId, (String, u64)>,
     goal_owner: Option<String>,
@@ -2011,27 +2063,20 @@ impl BrowserTab {
         if !current {
             return Some(json!({"id":id,"result":{"goal":null}}).to_string());
         }
-        #[derive(Deserialize)]
-        struct Reply {
-            result: Option<ThreadGoalGetResponse>,
-            error: Option<serde_json::Value>,
+        let reply = serde_json::from_str::<serde_json::Value>(text).ok()?;
+        if let Some(code) = reply["error"]["code"].as_i64() {
+            return Some(rpc_error(Some(&id), code, "Session goal unavailable."));
         }
-        let reply = serde_json::from_str::<Reply>(text).ok();
-        if let Some(code) = reply
-            .as_ref()
-            .and_then(|r| r.error.as_ref())
-            .and_then(|e| e["code"].as_i64())
-        {
-            return Some(
-                json!({"id":id,"error":{"code":code,"message":"Session goal unavailable."}})
-                    .to_string(),
-            );
+        let goal = reply["result"]
+            .get("goal")
+            .and_then(|value| serde_json::from_value::<Option<ThreadGoal>>(value.clone()).ok());
+        match goal {
+            Some(goal) if goal.as_ref().is_none_or(|g| g.thread_id == owner) => {
+                let can_manage = goal_actions::writable(self, &owner);
+                Some(json!({"id":id,"result":{"goal":goal,"canManage":can_manage}}).to_string())
+            }
+            _ => Some(rpc_error(Some(&id), -32603, "Session goal unavailable.")),
         }
-        let goal = reply
-            .and_then(|r| r.result)
-            .and_then(|r| r.goal)
-            .filter(|g| g.thread_id == owner);
-        Some(json!({"id":id,"result":{"goal":goal}}).to_string())
     }
     fn readable_thread(&self, id: &str) -> Option<&ThreadDirectory> {
         self.thread.as_ref().filter(|t| {
@@ -2071,7 +2116,7 @@ impl BrowserTab {
     fn invalidate_selection(&mut self) {
         self.selection_generation += 1;
         self.account_attached = false;
-        self.auto_answer_new = false;
+        self.started_here = false;
         self.goal_owner = None;
         self.pending
             .retain(|_, rule| !matches!(rule, ReplyRule::Elicitation { .. }));
@@ -2115,7 +2160,7 @@ impl BrowserTab {
                 self.context_lifetime = None;
                 self.opening = Some(req.id.clone());
                 self.reading = None;
-                self.auto_answer_new = req.method == "thread/start";
+                self.started_here = req.method == "thread/start";
                 self.resume_selection = (req.method == "thread/resume")
                     .then(|| thread_id.map(str::to_owned))
                     .flatten();
@@ -2228,6 +2273,7 @@ impl BrowserTab {
         {
             self.initializing = None;
             if let Ok(reply) = serde_json::from_str::<serde_json::Value>(text) {
+                self.account_lookup = catalog_membership::account_lookup(&reply["result"]);
                 self.home = reply["result"]["codexHome"]
                     .as_str()
                     .map(PathBuf::from)

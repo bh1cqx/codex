@@ -6575,6 +6575,202 @@ test("daemons without thread goals leave ordinary attachments available without 
   assert.equal(reads.length, 1);
 });
 
+test("a transient goal read retries in the same session and cannot grant another session access", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const reads = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, { canAcceptDirectInput: true }),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "thread/goal/get") reads.push(q);
+    else return false;
+    return true;
+  });
+  const fail = async (code) => {
+    peer.receive({
+      id: reads.at(-1).id,
+      error: { code, message: "Session goal unavailable." },
+    });
+    await setImmediate();
+    assert.equal(client.goalScope(), null);
+  };
+  await client.openThread("one");
+  await fail(-32001);
+  t.mock.timers.tick(1000);
+  assert.equal(reads.length, 2);
+  peer.respond(reads.at(-1), { goal: null, canManage: true });
+  assert.deepEqual(client.goalScope().actions, ["create"]);
+  await client.openThread("two");
+  await fail(-32603);
+  await client.openThread("disabled");
+  await fail(-32600);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(
+    reads.map((q) => q.params.threadId),
+    ["one", "one", "two", "disabled"],
+  );
+  assert.ok(!peer.messages.some((q) => q.method === "web/goal/change"));
+});
+
+test("explicit goal controls track the native lifecycle without sending a turn", async (t) => {
+  const changes = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/start")
+      p.respond(q, { thread: row("fresh", 1, { canAcceptDirectInput: true }) });
+    else if (q.method === "thread/goal/get")
+      p.respond(q, { goal: null, canManage: true });
+    else if (q.method === "web/goal/change") changes.push(q);
+    else return false;
+    return true;
+  });
+  await client.createSession();
+  const create = client.goalScope();
+  assert.deepEqual(create.actions, ["create"]);
+  await assert.rejects(create.change("create", "   "), /objective/);
+  await assert.rejects(create.change("create", "🌲".repeat(4001)), /4,000/);
+  assert.deepEqual(changes, []);
+  const objective = "🌲".repeat(4000);
+  const active = {
+    threadId: "fresh",
+    objective,
+    status: "active",
+    createdAt: 1,
+  };
+  const expected = { objective, status: "active", createdAt: 1 };
+  const started = create.change("create", ` ${objective} `);
+  assert.equal(client.state.goalSaving, "create");
+  await assert.rejects(create.change("create", "duplicate"));
+  assert.deepEqual(changes.at(-1).params, {
+    threadId: "fresh",
+    action: "create",
+    objective,
+  });
+  peer.respond(changes.at(-1), { goal: active });
+  assert.equal(await started, true);
+  assert.equal(create.valid(), false);
+  const pause = client.goalScope();
+  assert.deepEqual(pause.actions, ["pause", "delete"]);
+  const event = (goal) =>
+    peer.notify("thread/goal/updated", { threadId: "fresh", goal });
+  event({ ...active, tokensUsed: 730, updatedAt: 2 });
+  assert.equal(pause.valid(), true);
+  const paused = pause.change("pause");
+  assert.deepEqual(changes.at(-1).params, {
+    threadId: "fresh",
+    action: "pause",
+    expected,
+  });
+  peer.respond(changes.at(-1), { goal: { ...active, status: "paused" } });
+  await paused;
+  for (const status of ["paused", "blocked", "usageLimited"]) {
+    event({ ...active, status });
+    assert.deepEqual(client.goalScope().actions, ["resume", "delete"]);
+  }
+  const resumed = client.goalScope().change("resume");
+  assert.deepEqual(changes.at(-1).params.expected, {
+    ...expected,
+    status: "usageLimited",
+  });
+  event({ ...active, status: "complete" });
+  peer.respond(changes.at(-1), { goal: active });
+  await resumed;
+  assert.equal(client.state.goal.status, "complete");
+  assert.deepEqual(client.goalScope().actions, ["delete"]);
+  event({ ...active, status: "budgetLimited" });
+  const remove = client.goalScope();
+  assert.deepEqual(remove.actions, ["delete"]);
+  const deleted = remove.change("delete");
+  peer.respond(changes.at(-1), { goal: null });
+  await deleted;
+  assert.deepEqual(client.goalScope().actions, ["create"]);
+  assert.deepEqual(
+    changes.map((q) => q.params.action),
+    ["create", "pause", "resume", "delete"],
+  );
+  assert.ok(!peer.messages.some((q) => q.method === "turn/start"));
+});
+
+test("goal permissions and pending changes follow the session visit", async (t) => {
+  const reads = [],
+    changes = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, {
+          canAcceptDirectInput: q.params.threadId !== "observer",
+        }),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "thread/goal/get") reads.push(q);
+    else if (q.method === "web/goal/change") changes.push(q);
+    else if (q.method === "thread/start")
+      p.receive({
+        id: q.id,
+        error: { code: -32000, message: "Cannot open another session." },
+      });
+    else return false;
+    return true;
+  });
+  const goal = {
+    threadId: "one",
+    objective: "Ship",
+    status: "active",
+    createdAt: 1,
+  };
+  await client.openThread("one");
+  peer.notify("thread/goal/updated", { threadId: "one", goal });
+  assert.equal(client.goalScope(), null);
+  peer.respond(reads.at(-1), { goal: null, canManage: true });
+  assert.equal(client.state.goal.objective, "Ship");
+  const original = client.goalScope();
+  const first = original.change("delete");
+  assert.equal(changes.length, 1);
+  await client.openThread("observer");
+  peer.respond(reads.at(-1), {
+    goal: { ...goal, threadId: "observer" },
+    canManage: true,
+  });
+  assert.equal(client.goalScope(), null);
+  peer.respond(changes[0], { goal: null });
+  assert.equal(await first, false);
+  assert.equal(client.state.goal.threadId, "observer");
+  await client.openThread("one");
+  peer.respond(reads.at(-1), { goal });
+  assert.equal(client.goalScope(), null);
+  await client.openThread("one");
+  peer.respond(reads.at(-1), { goal, canManage: true });
+  assert.equal(original.valid(), false);
+  const stale = client.goalScope();
+  peer.notify("thread/goal/cleared", { threadId: "one" });
+  peer.notify("thread/goal/updated", { threadId: "one", goal });
+  await assert.rejects(stale.change("delete"), /goal changed/);
+  const failed = client.goalScope().change("pause");
+  peer.receive({
+    id: changes.at(-1).id,
+    error: { code: -32000, message: "Goal changed elsewhere." },
+  });
+  await assert.rejects(failed, /changed elsewhere/);
+  peer.respond(reads.at(-1), {
+    goal: { ...goal, status: "blocked" },
+    canManage: true,
+  });
+  assert.deepEqual(client.goalScope().actions, ["resume", "delete"]);
+  const resumed = client.goalScope().change("resume");
+  await assert.rejects(client.createSession(), /Cannot open/);
+  peer.respond(changes.at(-1), { goal });
+  assert.equal(await resumed, false);
+  assert.equal(client.state.goalSaving, null);
+  assert.deepEqual(client.goalScope().actions, ["pause", "delete"]);
+  const lost = client.goalScope().change("pause");
+  peer.close();
+  await assert.rejects(lost, /after reconnecting/);
+  assert.equal(client.goalScope(), null);
+  assert.equal(client.state.goalSaving, null);
+  assert.equal(changes.length, 4);
+});
+
 test("a side conversation uses only its own materialized goal", async (t) => {
   for (const storage of ["attached", "temporary"]) {
     const reads = [];
@@ -6584,7 +6780,13 @@ test("a side conversation uses only its own materialized goal", async (t) => {
       const owner = q.params.threadId;
       reads.push(owner);
       p.respond(q, {
-        goal: { threadId: owner, status: "active", objective: owner },
+        goal: {
+          threadId: owner,
+          status: "active",
+          objective: owner,
+          createdAt: 1,
+        },
+        canManage: true,
       });
       return true;
     });
@@ -6599,6 +6801,10 @@ test("a side conversation uses only its own materialized goal", async (t) => {
     const expected =
       storage === "attached" ? [sideParent, sideChild] : [sideParent];
     assert.deepEqual(reads, expected);
+    assert.equal(
+      client.goalScope()?.threadId,
+      storage === "attached" ? sideChild : undefined,
+    );
     peer.notify("thread/goal/updated", {
       threadId: sideParent,
       goal: {
