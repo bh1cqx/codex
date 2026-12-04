@@ -3677,6 +3677,8 @@ pre {
   white-space: nowrap;
 }
 .group-count {
+  flex: none;
+  white-space: nowrap;
   margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
 }
@@ -4833,6 +4835,11 @@ dialog h2 {
 }
 .directory-choice:is(:hover, :focus-visible) {
   background: var(--subtle);
+}
+.directory-choice[aria-current="true"] {
+  color: var(--accent);
+  background: var(--selected);
+  box-shadow: inset 2px 0 currentColor;
 }
 .directory-choice .icon {
   grid-row: 1 / span 2;

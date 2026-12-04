@@ -2276,20 +2276,25 @@ function catalogEntries(visible, grouping, collapsed) {
         },
       }));
       if (!showHeadings) return entries;
+      const directory = key.startsWith("directory/");
+      const name = directory
+        ? (catalogDirectories().get(label) ?? label)
+        : label;
       const heading = {
         key: `group/${key}`,
-        version: label,
+        version: [label, name],
         build() {
           const item = el("li", "group-row");
           const h2 = el("h2");
           const toggle = el("button", "group-toggle");
           toggle.type = "button";
           toggle.dataset.group = key;
+          if (directory) toggle.title = label;
           const chevron = icon("chevron");
           chevron.classList.add("group-chevron");
           toggle.append(
             chevron,
-            el("span", "group-label", label),
+            el("span", "group-label", name),
             el("span", "group-count"),
           );
           if (swatch) {
@@ -2422,8 +2427,11 @@ function renderCatalog() {
   );
   const clearDirectory = $("clear-directory");
   clearDirectory.hidden = !catalogDirectory;
-  clearDirectory.querySelector("span").textContent = catalogDirectory;
+  clearDirectory.querySelector("span").textContent = catalogDirectory
+    ? (catalogDirectories().get(catalogDirectory) ?? catalogDirectory)
+    : "";
   clearDirectory.title = `Show all directories · ${catalogDirectory}`;
+  clearDirectory.setAttribute("aria-label", clearDirectory.title);
   refreshScopedSessions();
   catalogThreads = threads;
   catalogOptions = options;
@@ -6994,7 +7002,9 @@ function openPreferences() {
   refreshDialog = sync;
 }
 $("preferences").onclick = openPreferences;
-function recentDirectories(field, choose, showEmpty = false) {
+let directoryThreads, directoryNames;
+function catalogDirectories() {
+  if (state.threads === directoryThreads) return directoryNames;
   const directories = new Map();
   for (const { cwd, updatedAt } of state.threads) {
     if (cwd)
@@ -7003,6 +7013,31 @@ function recentDirectories(field, choose, showEmpty = false) {
   const paths = [...directories.keys()].sort(
     (a, b) => directories.get(b) - directories.get(a) || a.localeCompare(b),
   );
+  // Use just enough of the path to distinguish checkouts with the same name.
+  const counts = new Map();
+  const suffixes = new Map();
+  for (const path of paths) {
+    const separator = /^(?:[a-z]:\\|\\\\)/i.test(path) ? "\\" : "/";
+    const candidates = [];
+    let suffix = "";
+    for (const part of path.split(separator).filter(Boolean).reverse()) {
+      suffix = suffix ? `${part}${separator}${suffix}` : part;
+      candidates.push(suffix);
+      counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
+    }
+    suffixes.set(path, candidates);
+  }
+  directoryThreads = state.threads;
+  directoryNames = new Map(
+    [...suffixes].map(([path, suffixes]) => [
+      path,
+      suffixes.find((suffix) => counts.get(suffix) === 1) ?? path,
+    ]),
+  );
+  return directoryNames;
+}
+function recentDirectories(field, choose, forFilter = false) {
+  const directories = catalogDirectories();
   const section = el("section", "recent-directories");
   section.append(el("h3", "", "Recent directories"));
   const list = el("div", "directory-choices");
@@ -7011,20 +7046,43 @@ function recentDirectories(field, choose, showEmpty = false) {
   const sync = () => {
     const query = field.value.toLowerCase();
     list.replaceChildren();
-    for (const path of paths) {
+    for (const [path, name] of directories) {
       if (!path.toLowerCase().includes(query)) continue;
-      const name = path.split(/[/\\]/).filter(Boolean).at(-1) || path;
       const pick = button("", "directory-choice", () => choose(path));
       pick.setAttribute("aria-label", path);
+      if (path === (forFilter ? catalogDirectory : field.value))
+        pick.setAttribute("aria-current", "true");
       pick.title = path;
       pick.append(icon("folder"), el("strong", "", name));
       if (name !== path) pick.append(el("small", "", path));
       list.append(pick);
     }
     empty.hidden = Boolean(list.childElementCount);
-    section.hidden = !showEmpty && !list.childElementCount;
+    section.hidden = !forFilter && !list.childElementCount;
   };
   field.addEventListener("input", sync);
+  field.addEventListener("keydown", (event) => {
+    if (
+      event.key === "ArrowDown" &&
+      !event.isComposing &&
+      list.firstElementChild
+    ) {
+      event.preventDefault();
+      list.firstElementChild.focus();
+    }
+  });
+  list.onkeydown = (event) => {
+    const next =
+      event.key === "ArrowUp"
+        ? (event.target.previousElementSibling ?? field)
+        : event.key === "ArrowDown"
+          ? event.target.nextElementSibling
+          : null;
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    }
+  };
   sync();
   return section;
 }

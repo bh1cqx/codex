@@ -260,15 +260,15 @@ async function verify(browser, touch) {
     await page.locator('#filters [data-filter="all"]').click();
     await group.selectOption("directory");
     await assertGroups(page, {
-      "Pinned": 1,
-      "/work/atlas": 2,
-      "/work/boreal": 2,
+      Pinned: 1,
+      atlas: 2,
+      boreal: 2,
     });
     await group.selectOption("project");
     await assertGroups(page, {
-      "Pinned": 1,
-      "/work/atlas": 2,
-      "/work/boreal": 2,
+      Pinned: 1,
+      atlas: 2,
+      boreal: 2,
     });
     const colors = {
       [threads[0].id]: "violet",

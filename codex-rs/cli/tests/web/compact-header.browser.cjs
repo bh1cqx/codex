@@ -303,7 +303,7 @@ async function verify(browser, width, fixed = false) {
     }
     await act(page.getByRole("button", { name: "Sessions", exact: true }));
     await page
-      .getByRole("heading", { name: "Agent sessions", exact: true })
+      .getByRole("heading", { name: "Sessions", exact: true })
       .waitFor();
     assert(
       await page
