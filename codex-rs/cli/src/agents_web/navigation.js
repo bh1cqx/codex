@@ -1621,6 +1621,7 @@ export function installNavigator({
     }
   };
   dialog.addEventListener("close", () => {
+    if (dialog.open) return;
     generation++;
     clearTimeout(timer);
     sessionSearch = null;
