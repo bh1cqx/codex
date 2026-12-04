@@ -1667,15 +1667,22 @@ function archiveSelection(ids) {
     close();
     void runBatch(ids, "archive", names);
   };
-  dialog(`Archive ${ids.length} sessions?`, body, [cancel, submit]);
+  dialog(
+    `Archive ${ids.length} sessions?`,
+    body,
+    [cancel, submit],
+    state.catalogAccount,
+  );
   cancel.focus();
 }
 let batchPending = false;
 async function runBatch(ids, action, names, destination, destinationName) {
   if (batchPending) return;
+  const account = state.catalogAccount;
   batchPending = true;
   try {
     const result = await client.runSessionBatch(ids, action, destination);
+    if (account !== state.catalogAccount) return;
     const done = result.succeeded.length;
     const verb = {
       pin: "Pinned",
@@ -1706,16 +1713,19 @@ async function runBatch(ids, action, names, destination, destinationName) {
       );
     });
     function showFailures() {
+      if (account !== state.catalogAccount) return;
       const open = document.querySelector("dialog[open]");
       if (open) {
         open.addEventListener("close", showFailures, { once: true });
         return;
       }
       $("dialog-form").onsubmit = (event) => event.preventDefault();
-      dialog("Some sessions could not be updated", body, [
-        button("Close", "secondary", close),
-        retry,
-      ]);
+      dialog(
+        "Some sessions could not be updated",
+        body,
+        [button("Close", "secondary", close), retry],
+        account,
+      );
     }
     showFailures();
   } catch (error) {
@@ -2541,6 +2551,8 @@ function renderCatalog() {
     $("query").value = "";
     collapsedCatalogGroups.clear();
     collapsedSearchGroups.clear();
+    sessionSelection.clear();
+    decisionInbox.close(false);
   }
   const threads = state.threads;
   const query = $("query").value.trim();
@@ -6467,7 +6479,8 @@ async function modelCommand(args) {
   };
   model.focus();
 }
-let refreshDialog = null;
+let refreshDialog = null,
+  dialogAccount = null;
 function reviewDialog() {
   const threadId = state.selectedId,
     body = el("div", "model-choices"),
@@ -7233,7 +7246,8 @@ $("parent-session").onclick = () => {
 $("stop").onclick = (event) =>
   busy(event.currentTarget, () => client.interrupt());
 
-function dialog(title, body, buttons) {
+function dialog(title, body, buttons, account = null) {
+  dialogAccount = account;
   const node = $("dialog");
   refreshDialog = null;
   $("dialog-title").textContent = title;
@@ -7599,7 +7613,7 @@ $("filter-directory").onclick = () => {
     const matches = choices.querySelectorAll(".directory-choice");
     if (matches.length === 1) matches[0].click();
   };
-  dialog("Filter by working directory", body, [cancel]);
+  dialog("Filter by working directory", body, [cancel], state.catalogAccount);
 };
 function editDialog(mode, target = state?.thread) {
   const sideArchive = mode === "archive-side";
@@ -7731,7 +7745,7 @@ function editDialog(mode, target = state?.thread) {
       submit.disabled = false;
     }
   };
-  dialog(title, body, [cancel, submit]);
+  dialog(title, body, [cancel, submit], state.catalogAccount);
   if (sideArchive) {
     cancel.focus({ preventScroll: true });
     refreshDialog = () => {
@@ -8059,7 +8073,13 @@ function render() {
   const detail = Boolean(id);
   renderSideNavigation();
   renderUnconfirmedDrafts();
-  if ($("dialog").open) refreshDialog?.();
+  if (
+    $("dialog").open &&
+    dialogAccount !== null &&
+    dialogAccount !== state.catalogAccount
+  )
+    $("dialog").close();
+  else if ($("dialog").open) refreshDialog?.();
   else refreshDialog = null;
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;

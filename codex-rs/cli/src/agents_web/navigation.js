@@ -1133,12 +1133,14 @@ export function installNavigator({
   const seenSearchCursors = new Set();
   const current = (n) =>
     generation === n &&
+    sourceAccount === client.state.catalogAccount &&
     dialog.open &&
     client.state.selectedId === sourceThreadId;
   let archiveCursor = null;
   let scope = "";
   let restoring = false;
   let mode,
+    sourceAccount,
     sourceThreadId,
     selected,
     matches,
@@ -1162,7 +1164,8 @@ export function installNavigator({
 
   async function choose(index) {
     const item = matches[index];
-    if (!item || restoring) return;
+    if (!item || restoring || sourceAccount !== client.state.catalogAccount)
+      return;
     if (mode === "messages" || mode === "outline") {
       const n = generation,
         token = ++lookup;
@@ -1190,12 +1193,12 @@ export function installNavigator({
       restoring = true;
       try {
         await client.restoreSession(item.id);
-        if (generation === whenSelected && dialog.open) {
+        if (current(whenSelected)) {
           dialog.close();
           openThread(item.id);
         }
       } catch (error) {
-        if (generation === whenSelected) {
+        if (current(whenSelected)) {
           empty.textContent = error.message;
           empty.hidden = false;
         }
@@ -1673,6 +1676,7 @@ export function installNavigator({
     )
       return;
     mode = next;
+    sourceAccount = client.state.catalogAccount;
     setSearchSort(false);
     byId("navigator-author").hidden = mode !== "messages";
     author.value = "all";
@@ -1866,8 +1870,16 @@ export function installNavigator({
     refreshScopedSessions() {
       rememberVisit();
       if (!dialog.open) return;
-      if (sessionSearch && !activeSessionSearch(sessionSearch)) dialog.close();
-      else if (scope) update();
+      if (
+        sourceAccount !== client.state.catalogAccount ||
+        (sessionSearch && !activeSessionSearch(sessionSearch))
+      )
+        dialog.close();
+      else if (
+        scope ||
+        (mode === "sessions" && !input.value.trim() && !matches.length)
+      )
+        update();
     },
   };
 }
