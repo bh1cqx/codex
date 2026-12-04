@@ -1972,8 +1972,8 @@ const collapsedSearchGroups = new Set();
 let previousCatalogQuery = "";
 function catalogEntries(visible, grouping, collapsed) {
   const groups = new Map();
-  for (const { thread, row, group } of visible) {
-    let label, key;
+  for (const { thread, row, group, color } of visible) {
+    let label, key, swatch;
     if (thread.isPinned) {
       key = "pinned";
       label = "Pinned";
@@ -1983,6 +1983,10 @@ function catalogEntries(visible, grouping, collapsed) {
     } else if (grouping === "status") {
       key = group;
       label = groupNames[key];
+    } else if (grouping === "color") {
+      key = `color/${color ?? "none"}`;
+      label = color ? color[0].toUpperCase() + color.slice(1) : "No color";
+      swatch = color;
     } else if (grouping === "model") {
       label = thread.model || "Unknown model";
       key = `model/${label}`;
@@ -1993,18 +1997,19 @@ function catalogEntries(visible, grouping, collapsed) {
           ? `project/${thread.projectId}`
           : `directory/${label}`;
     }
-    if (!groups.has(key)) groups.set(key, { label, rows: [] });
+    if (!groups.has(key)) groups.set(key, { label, swatch, rows: [] });
     groups.get(key).rows.push(row);
   }
   const showHeadings = grouping !== "recent" || groups.has("pinned");
   const order = Object.keys(groupNames);
   return [...groups]
     .sort(([a, left], [b, right]) => {
-      if (a === "pinned" || b === "pinned") return a === "pinned" ? -1 : 1;
+      if (a === "pinned" || b === "color/none") return -1;
+      if (b === "pinned" || a === "color/none") return 1;
       if (grouping === "status") return order.indexOf(a) - order.indexOf(b);
       return left.label.localeCompare(right.label);
     })
-    .flatMap(([key, { label, rows }]) => {
+    .flatMap(([key, { label, rows, swatch }]) => {
       const expanded = !showHeadings || !collapsed.has(key);
       const entries = rows.map((row) => ({
         ...row,
@@ -2029,6 +2034,12 @@ function catalogEntries(visible, grouping, collapsed) {
             el("span", "group-label", label),
             el("span", "group-count"),
           );
+          if (swatch) {
+            const marker = el("span", "session-color-swatch");
+            marker.dataset.color = swatch;
+            marker.setAttribute("aria-hidden", "true");
+            chevron.after(marker);
+          }
           h2.append(toggle);
           item.append(h2);
           return item;
@@ -2146,6 +2157,7 @@ function renderCatalog() {
     visible.push({
       thread,
       group,
+      color,
       row: {
         key: thread.id,
         version: JSON.stringify([
