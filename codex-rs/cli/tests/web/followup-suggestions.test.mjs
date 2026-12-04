@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  assistantPreviewText,
   followupLabels,
   prepareAssistantDirectives,
 } from "../../src/agents_web/file-citations.js";
@@ -85,4 +86,32 @@ test("streaming defers unfinished metadata and displays it literally if the item
   }
   const source = Array(512).fill(suggestion).join(" ");
   assert.equal(prepareAssistantDirectives(source).links.size, 512);
+});
+
+test("assistant previews project formatted labels before applying their display limit", () => {
+  const rich = directive(
+    "**Read** the `Q3` [report](./report.md)",
+    "details ".repeat(500),
+  );
+  const literal = directive("Keep", "code example");
+  const source = `Try ${rich}. Then \`${literal}\`. Done.`;
+  const visible = `Try Read the Q3 report. Then \`${literal}\`. Done.`;
+  assert.equal(assistantPreviewText(source), visible);
+  for (const limit of [0, 2, 5, 11, 20, 35, 240])
+    assert.equal(
+      assistantPreviewText(source, false, limit),
+      visible.slice(0, limit),
+    );
+  assert.equal(
+    assistantPreviewText(`Try ${rich.slice(0, -3)}`, true, 240),
+    "Try ",
+  );
+  assert.equal(
+    assistantPreviewText(`Try ${rich.slice(0, -3)}`, false, 10),
+    "Try :codex",
+  );
+  const leading = "x".repeat(239);
+  assert.equal(assistantPreviewText(leading + rich, false, 240), leading + "R");
+  const fence = `\`\`\`md\n${rich}\n\`\`\``;
+  assert.equal(assistantPreviewText(fence, false, 240), fence.slice(0, 240));
 });

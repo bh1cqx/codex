@@ -333,14 +333,63 @@ export function prepareFileCitations(text, cwd) {
   return prepareAssistantDirectives(text, cwd, false, false);
 }
 
-export function followupLabels(text, streaming = false) {
-  if (!text?.includes(":codex-followup[")) return text;
+export const inlineMarkdownTokens =
+  /\\([\\`*_{}\[\]()#+.!:|<>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|(!?)\[((?:\\.|[^\]\\\n])*)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
+
+// Use the same inline tokens as the transcript when a label goes into a plain-text preview.
+function plainLabel(label) {
+  return label.replace(
+    inlineMarkdownTokens,
+    (
+      literal,
+      escaped,
+      ticks,
+      code,
+      bold,
+      strong,
+      italic,
+      emphasis,
+      image,
+      linkText,
+      destination,
+      url,
+    ) => {
+      if (escaped || ticks) return escaped || code;
+      if (bold || italic) return plainLabel(strong || emphasis);
+      if (url) return url;
+      if (!image && !linkText) return literal;
+      return plainLabel(linkText) || destination.replace(/^<|>$/g, "");
+    },
+  );
+}
+
+const followupMarker = ":codex-followup[";
+
+export function assistantPreviewText(
+  text,
+  streaming = false,
+  limit = Infinity,
+) {
+  // Only parse a long reply when a suggestion starts inside the visible prefix.
+  if (
+    !text.slice(0, limit + followupMarker.length - 1).includes(followupMarker)
+  )
+    return text.slice(0, limit);
+  return followupLabels(text, streaming, plainLabel).slice(0, limit);
+}
+
+export function followupLabels(
+  text,
+  streaming = false,
+  labelText = (label) => label,
+) {
+  if (!text?.includes(followupMarker)) return text;
   const parsed = prepareAssistantDirectives(text, undefined, streaming);
   let copied = "",
     last = 0;
   for (const item of parsed?.links.values() ?? []) {
     if (!item.followup) continue;
-    copied += text.slice(last, item.start) + item.label;
+    copied += text.slice(last, item.start) + labelText(item.label);
     last = item.end;
   }
   return parsed?.pending || last
