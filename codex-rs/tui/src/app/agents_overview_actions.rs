@@ -195,13 +195,10 @@ impl App {
             }
         }
         self.cancel_agents_overview_refresh(backend_id);
-        if backend_id == app_server.backend_id()
-            && self
-                .chat_widget
-                .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
-                .is_some()
-        {
-            self.refresh_agents_overview_threads(app_server);
+        if backend_id == app_server.backend_id() {
+            if self.overview_selected_index().is_some() {
+                self.refresh_agents_overview_threads(app_server);
+            }
         } else if let Some(handle) = self.backend_registry.request_handle(backend_id) {
             self.agents_overview.pin_refresh_requested = true;
             self.start_agents_overview_refresh_for_backend(backend_id, handle);

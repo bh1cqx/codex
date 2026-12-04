@@ -1609,7 +1609,7 @@ fn late_command_completion_keeps_tool_groups_independent() {
         ▾ Running check
           Running check
 
-    • Checking the result.
+    · Checking the result.
         ▸ Ran check
     ");
 
