@@ -768,6 +768,19 @@ test("manual catalog marks keep the observed revision and do not disturb the att
   push(initial);
   await client.openThread(target);
   await until(() => client.state.thread?.readState?.revision === "original");
+  const visibleConflict = client.markCatalogRead(target, "unread", "original");
+  const newerResult = unread("visible-conflict");
+  peer.receive({
+    id: write.id,
+    error: {
+      code: -32600,
+      message: "changed",
+      data: { reason: "readStateConflict", readState: newerResult },
+    },
+  });
+  await assert.rejects(visibleConflict, /Reopen the session menu/);
+  assert.equal(await client.acknowledgeRead(target, "visible-conflict"), null);
+  push(initial);
   const foreground = client.markCatalogRead(target, "unread", "original");
   push(manual);
   assert.equal(await client.acknowledgeRead(target, "mark"), null);
