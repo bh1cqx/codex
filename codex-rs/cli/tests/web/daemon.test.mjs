@@ -3,6 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import {
   activityOrder,
+  checkpointPrompt,
   createAgentClient,
   earlyStreamClose,
   isStreamRetry,
@@ -101,6 +102,114 @@ async function fixture(t, handler = () => {}, options = {}) {
   await until(() => client.state.connection === "connected");
   return { client, peer: peers[0], peers };
 }
+
+test("checkpoint confirmations belong to one idle session visit and tail", async (t) => {
+  let history = [turn("one", [user("start", "First"), user("steer", "Later")])];
+  const reverts = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, { canAcceptDirectInput: true }),
+        initialTurnsPage: page(history.toReversed()),
+      });
+    } else if (q.method === "web/thread/revert") reverts.push(q);
+    else return false;
+    return true;
+  });
+  await client.openThread("a");
+  assert.equal(checkpointPrompt(history[0]).id, "start");
+  assert.equal(
+    checkpointPrompt(turn("one", history[0].items, "inProgress")),
+    undefined,
+  );
+  const previous = client.checkpointScope();
+  await client.openThread("b");
+  await client.openThread("a");
+  await assert.rejects(previous.revert("one"), /Choose a checkpoint/);
+  const stale = client.checkpointScope();
+  const update = (method, value) =>
+    peer.notify(method, { threadId: "a", turn: value });
+  update("turn/started", turn("two", [], "inProgress"));
+  assert.equal(client.checkpointScope(), null);
+  const finished = turn("two", [user("second", "Next")], "failed");
+  update("turn/completed", finished);
+  await assert.rejects(stale.revert("one"), /Choose a checkpoint/);
+  const scope = client.checkpointScope();
+  await assert.rejects(scope.revert("steer"), /Choose a checkpoint/);
+  assert.equal(reverts.length, 0);
+  const submitted = scope.revert("one");
+  await assert.rejects(scope.revert("one"), /Choose a checkpoint/);
+  const [q] = reverts;
+  assert.deepEqual(q.params, {
+    threadId: "a",
+    beforeTurnId: "one",
+    expectedLatestTurnId: "two",
+  });
+  history = [];
+  peer.notify("thread/reverted", { threadId: "a" });
+  await until(() => !client.state.loadingThread && !client.state.turns.length);
+  const resumes = peer.messages.filter(
+    (q) => q.method === "thread/resume",
+  ).length;
+  peer.respond(q, { threadId: "a", beforeTurnId: "one" });
+  assert.equal(await submitted, true);
+  assert.equal(client.checkpointScope(), null);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "thread/resume").length,
+    resumes,
+  );
+});
+
+test("an acknowledged checkpoint reloads history even without a notification", async (t) => {
+  let history = [
+    turn("kept", [user("p1", "A")]),
+    turn("drop", [user("p2", "B")]),
+  ];
+  const writes = [],
+    resumes = [];
+  let hold = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      resumes.push(q);
+      if (!hold)
+        p.respond(q, {
+          thread: row(q.params.threadId, 1, { canAcceptDirectInput: true }),
+          initialTurnsPage: page(history.toReversed()),
+        });
+    } else if (q.method === "web/thread/revert") writes.push(q);
+    else return false;
+    return true;
+  });
+  await client.openThread("a");
+  const wrong = client.checkpointScope().revert("drop");
+  peer.respond(writes[0], { threadId: "b", beforeTurnId: "drop" });
+  await assert.rejects(wrong, /not confirmed/);
+  const submitted = client.checkpointScope().revert("drop");
+  history = history.slice(0, 1);
+  hold = true;
+  peer.respond(writes[1], { threadId: "a", beforeTurnId: "drop" });
+  assert.equal(await submitted, true);
+  await until(() => resumes.length === 2);
+  assert.equal(client.state.turns[0].id, "kept");
+  assert.equal(client.state.loadingThread, true);
+  await assert.rejects(client.send("Wait"), /Wait for the session/);
+  peer.notify("thread/reverted", { threadId: "a" });
+  await setImmediate();
+  assert.equal(resumes.length, 2);
+  hold = false;
+  peer.respond(resumes[1], {
+    thread: row("a", 1, { canAcceptDirectInput: true }),
+    initialTurnsPage: page(history.toReversed()),
+  });
+  await until(
+    () => client.state.turns.length === 1 && !client.state.loadingThread,
+  );
+  assert.equal(client.state.turns[0].id, "kept");
+  const pending = client.checkpointScope().revert("kept");
+  peer.close();
+  await assert.rejects(pending, /Check the session history after reconnecting/);
+  assert.equal(writes.length, 3);
+});
 
 test("pre-tool checks retain reported owners and coalesce live and replayed events", async (t) => {
   const a = "session-a",
