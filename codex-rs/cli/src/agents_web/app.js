@@ -2108,7 +2108,9 @@ function sessionRow(
   const labels = el("span", "row-labels");
   const title = el("span", "row-title");
   title.title = threadTitle(thread);
-  const titleMatches = markCatalogMatch(title, title.title, match, true);
+  const titleText = el("bdi");
+  const titleMatches = markCatalogMatch(titleText, title.title, match, true);
+  title.append(titleText);
   if (hasDraft(thread.id)) title.prepend(draftMarker());
   if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
   if (thread.readState?.firstUnread) {
@@ -2133,8 +2135,9 @@ function sessionRow(
   const snippet = el("span", "snippet");
   if (draftMatch) {
     const line = el("span", "snippet-line user");
-    line.append(el("b", "", "Draft"));
-    markCatalogMatch(line, draftMatch, match);
+    const preview = el("bdi");
+    markCatalogMatch(preview, draftMatch, match);
+    line.append(el("b", "", "Draft"), preview);
     snippet.append(line);
   }
   if (operation) {
@@ -2152,13 +2155,14 @@ function sessionRow(
       "span",
       `snippet-line ${label === "You" ? "user" : "agent"}`,
     );
-    line.append(el("b", "", label));
+    const preview = el("bdi");
     if (match?.test(text)) {
-      markCatalogMatch(line, text, match, true);
+      markCatalogMatch(preview, text, match, true);
     } else {
       const firstParagraph = text.trim().split(/\n\s*\n/, 1)[0];
-      line.append(firstParagraph.replace(/(\*\*|`)(.*?)\1/g, "$2"));
+      preview.textContent = firstParagraph.replace(/(\*\*|`)(.*?)\1/g, "$2");
     }
+    line.append(el("b", "", label), preview);
     line.title = text;
     snippet.append(line);
   }
@@ -2759,7 +2763,11 @@ function inlineText(parent, text, documentPath, links = true) {
   for (const match of text.matchAll(tokens)) {
     parent.append(text.slice(offset, match.index));
     if (match[1]) parent.append(match[1]);
-    else if (match[2]) parent.append(el("code", "", match[3]));
+    else if (match[2]) {
+      const code = el("code", "", match[3]);
+      code.dir = "auto";
+      parent.append(code);
+    }
     else if (match[4] || match[6]) {
       const span = el(match[4] === "~~" ? "del" : match[4] ? "strong" : "em");
       inlineText(span, match[5] || match[7], documentPath, links);
@@ -2776,6 +2784,7 @@ function inlineText(parent, text, documentPath, links = true) {
       const local =
         links && resolveLocalLink(target, state?.thread?.cwd, { documentPath });
       const link = local ? fileAnchor(local) : el(web ? "a" : "span");
+      link.dir = "auto";
       link.title = target;
       if (web || local) link.dataset.markdownHref = target;
       if (web) {
@@ -2876,6 +2885,7 @@ function markdown(text, documentPath) {
       const headers = table.createTHead().insertRow();
       for (const [index, heading] of headings.entries()) {
         const th = el("th");
+        th.dir = "auto";
         th.scope = "col";
         const left = divider[index].startsWith(":");
         const right = divider[index].endsWith(":");
@@ -2891,9 +2901,11 @@ function markdown(text, documentPath) {
       while ((cells = tableCells(lines[i + 1]))) {
         i++;
         const row = rows.insertRow();
-        headings.forEach((_, index) =>
-          inlineText(row.insertCell(), cells[index] || "", documentPath),
-        );
+        headings.forEach((_, index) => {
+          const cell = row.insertCell();
+          cell.dir = "auto";
+          inlineText(cell, cells[index] || "", documentPath);
+        });
       }
       wrap.append(table);
       body.append(wrap);
@@ -2919,6 +2931,7 @@ function markdown(text, documentPath) {
         lists.push({ indent, node });
       }
       const entry = el("li");
+      entry.dir = "auto";
       const check = /^\[([ xX])\]\s+(.+)$/.exec(li[3]);
       if (check) {
         entry.className = "task-line";
@@ -2938,6 +2951,7 @@ function markdown(text, documentPath) {
     if (line.startsWith(">")) {
       if (!quote) {
         quote = el("blockquote");
+        quote.dir = "auto";
         body.append(quote);
       } else quote.append("\n");
       inlineText(quote, line.replace(/^> ?/, ""), documentPath);
@@ -2952,6 +2966,7 @@ function markdown(text, documentPath) {
     const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(line);
     if (heading) {
       const node = el(`h${Math.min(6, heading[1].length + 2)}`);
+      node.dir = "auto";
       node.dataset.markdownLevel = String(heading[1].length);
       inlineText(node, heading[2], documentPath);
       body.append(node);
@@ -2964,6 +2979,7 @@ function markdown(text, documentPath) {
     } else {
       if (!paragraph) {
         paragraph = el("p");
+        paragraph.dir = "auto";
         body.append(paragraph);
       } else paragraph.append("\n");
       inlineText(paragraph, line, documentPath);
@@ -2975,7 +2991,9 @@ function userContent(inputs = []) {
   const body = el("div", "rich user-content");
   for (const part of inputs) {
     if (part.type === "text") {
-      body.append(el("p", "plain", part.text));
+      const paragraph = el("p", "plain", part.text);
+      paragraph.dir = "auto";
+      body.append(paragraph);
       continue;
     }
     if (part.type === "skill" || part.type === "mention") {
