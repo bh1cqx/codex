@@ -6198,15 +6198,47 @@ function renderTurnStatus() {
     turnClock = undefined;
   }
 }
+function canCompose() {
+  return (
+    state.connection === "connected" &&
+    Boolean(state.thread) &&
+    !state.creatingSide &&
+    !state.loadingThread &&
+    state.thread.canAcceptDirectInput !== false
+  );
+}
+function renderDraftActions(
+  writable = canCompose(),
+  images = attachmentsFor(state.selectedId),
+) {
+  const text = messageBox.value;
+  const disabled =
+    !writable ||
+    (!images.length && !text.trim()) ||
+    images.some((image) => !attachmentInput(image)) ||
+    sending.has(state.selectedId);
+  $("send").toggleAttribute("disabled", disabled);
+  $("queue-message").toggleAttribute(
+    "disabled",
+    disabled || !state.activeTurnId,
+  );
+  updatePicker();
+  const sideCommand = !sideSelected() && /^\/(?:side|btw)(?:\s|$)/i.test(text);
+  const [action, glyph] = sideCommand
+    ? ["Side chat", "side-chat-icon"]
+    : state.activeTurnId
+      ? ["Steer", "steer-icon"]
+      : ["Send", "arrow-up"];
+  if ($("send-label").textContent !== action) {
+    $("send-label").textContent = action;
+    $("send").title = action;
+    $("send").querySelector("use").setAttribute("href", `#${glyph}`);
+  }
+}
 function composerState() {
   const readOnly = state.thread?.canAcceptDirectInput === false;
   const online = state.connection === "connected";
-  const writable =
-    online &&
-    state.thread &&
-    !state.creatingSide &&
-    !state.loadingThread &&
-    !readOnly;
+  const writable = canCompose();
   $("message").disabled =
     readOnly || !state.selectedId || (sideSelected() && !state.thread);
   messageBox.placeholder = sideSelected()
@@ -6223,11 +6255,7 @@ function composerState() {
   for (const remove of $("attachments").querySelectorAll("button"))
     remove.disabled = sending.has(state.selectedId);
   $("attach-image").disabled = !writable;
-  $("send").disabled =
-    !writable ||
-    (!messageBox.value.trim() && !images.length) ||
-    images.some((image) => !attachmentInput(image)) ||
-    sending.has(state.selectedId);
+  renderDraftActions(writable, images);
   $("command-trigger").disabled = $("skill-trigger").disabled = !writable;
   $("file-trigger").hidden = !writable || !state.thread.cwd;
   const modelTrigger = $("model-trigger");
@@ -6242,25 +6270,11 @@ function composerState() {
     modelTrigger.title = `Choose model and reasoning effort · ${modelChoice}`;
   }
   $("queue-message").hidden = !state.activeTurnId || readOnly;
-  $("queue-message").disabled = $("send").disabled || !state.activeTurnId;
-  updatePicker();
-  const sideCommand =
-    !sideSelected() && /^\/(?:side|btw)(?:\s|$)/i.test(messageBox.value);
-  const [action, glyph] = sideCommand
-    ? ["Side chat", "side-chat-icon"]
-    : state.activeTurnId
-      ? ["Steer", "steer-icon"]
-      : ["Send", "arrow-up"];
-  if ($("send-label").textContent !== action) {
-    $("send-label").textContent = action;
-    $("send").title = action;
-    $("send").querySelector("use").setAttribute("href", `#${glyph}`);
-  }
   $("stop").hidden = !state.activeTurnId || readOnly;
   $("stop").disabled =
     !writable || !state.activeTurnId || pendingButtons.has($("stop"));
   renderTurnStatus();
-  $("composer-status").textContent = readOnly
+  let hint = readOnly
     ? "Read-only session"
     : !online
       ? "Reconnecting…"
@@ -6270,15 +6284,15 @@ function composerState() {
           ? "Shift + Enter for a new line"
           : "";
   if (!readOnly && online && state.thread?.collaborationMode?.mode === "plan")
-    $("composer-status").textContent = $("composer-status").textContent
-      ? "Plan mode · " + $("composer-status").textContent
-      : "Plan mode";
+    hint = hint ? "Plan mode · " + hint : "Plan mode";
+  const statusHint = $("composer-status");
+  if (statusHint.textContent !== hint) statusHint.textContent = hint;
 }
 $("message").oninput = () => {
   manualCommands = false;
   dismissedPicker = "";
   writeDraft(selected, $("message").value);
-  if (state) composerState();
+  if (state) renderDraftActions();
 };
 $("message").onkeydown = (event) => {
   if (event.isComposing || event.keyCode === 229) return;
