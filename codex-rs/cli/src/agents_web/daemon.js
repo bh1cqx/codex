@@ -110,6 +110,28 @@ const THREAD_PAGE = 25;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+export const SESSION_COLORS = Object.freeze([
+  "blue",
+  "teal",
+  "green",
+  "amber",
+  "orange",
+  "rose",
+  "violet",
+]);
+function validSessionColors(colors, allowClear = false) {
+  return (
+    colors !== null &&
+    typeof colors === "object" &&
+    !Array.isArray(colors) &&
+    Object.entries(colors).every(
+      ([id, color]) =>
+        id === id.toLowerCase() &&
+        uuid.test(id) &&
+        (SESSION_COLORS.includes(color) || (allowClear && color === null)),
+    )
+  );
+}
 const PALETTES = new Set([
   "github",
   "aurora",
@@ -1197,7 +1219,9 @@ export function createAgentClient({
       typeof mobileViewerWrap !== "boolean" ||
       !viewerFontSize(desktopViewerFontSize) ||
       !viewerFontSize(mobileViewerFontSize) ||
-      !mountList(resourceMounts)
+      !mountList(resourceMounts) ||
+      (Object.hasOwn(preferences, "sessionColors") &&
+        !validSessionColors(preferences.sessionColors))
     )
       throw new Error("The host returned invalid appearance preferences.");
     state.preferences = {
@@ -3828,6 +3852,8 @@ export function createAgentClient({
     loadPreferences,
     async updatePreferences(patch) {
       for (const [key, value] of Object.entries(patch)) {
+        if (key === "sessionColors" && !validSessionColors(value, true))
+          throw new Error("Choose a valid session and color.");
         if (
           (key === "desktopViewerWrap" || key === "mobileViewerWrap") &&
           typeof value !== "boolean"

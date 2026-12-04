@@ -1231,6 +1231,14 @@ kbd {
   font-weight: 600;
   letter-spacing: -0.02em;
 }
+.row-title > .session-color-swatch {
+  margin-inline-end: 0.4em;
+  vertical-align: baseline;
+}
+.conversation-title-row > .session-color-swatch {
+  flex: none;
+  margin-inline-end: 0.2em;
+}
 .row-project {
   direction: rtl;
   text-align: left;

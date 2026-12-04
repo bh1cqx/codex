@@ -1810,7 +1810,20 @@ function markCatalogMatch(parent, text, match, excerpt = false) {
   );
   return true;
 }
-function sessionRow(thread, elapsed, displayStatus, operation, match) {
+function showSessionColor(marker, color) {
+  marker.hidden = !color;
+  if (marker.dataset.color === color) return;
+  if (color) {
+    marker.dataset.color = color;
+    marker.title = `Session color: ${color}`;
+    marker.setAttribute("aria-label", marker.title);
+  } else {
+    delete marker.dataset.color;
+    marker.removeAttribute("title");
+    marker.removeAttribute("aria-label");
+  }
+}
+function sessionRow(thread, elapsed, displayStatus, operation, match, color) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
@@ -1836,6 +1849,12 @@ function sessionRow(thread, elapsed, displayStatus, operation, match) {
     dot.title = "Unread";
     dot.append(el("span", "sr-only", "Unread. "));
     title.prepend(dot);
+  }
+  if (color) {
+    const marker = el("span", "session-color-swatch");
+    marker.setAttribute("role", "img");
+    showSessionColor(marker, color);
+    title.prepend(marker);
   }
   const project = el("span", "row-project");
   project.title = thread.cwd || thread.id;
@@ -2007,7 +2026,7 @@ function catalogEntries(visible, grouping, collapsed) {
       return [heading, ...entries];
     });
 }
-let catalogThreads, catalogOptions;
+let catalogThreads, catalogOptions, catalogColors;
 $("session-list").addEventListener("click", (event) => {
   const toggle = event.target.closest(".group-toggle");
   if (!toggle) return;
@@ -2029,6 +2048,7 @@ function renderCatalog() {
     previousCatalogQuery = query;
   }
   const grouping = $("grouping").value;
+  const colors = state.preferences?.sessionColors;
   const selectedStatus = state.thread ? status(state.thread)[0] : null;
   const active =
     state.activeTurnId &&
@@ -2049,11 +2069,17 @@ function renderCatalog() {
     selectedOperation,
     state.hasMoreThreads,
   ]);
-  if (catalogThreads === threads && catalogOptions === options) return;
+  if (
+    catalogThreads === threads &&
+    catalogOptions === options &&
+    catalogColors === colors
+  )
+    return;
   $("open-decision-inbox").hidden = filter !== "attention";
   refreshScopedSessions();
   catalogThreads = threads;
   catalogOptions = options;
+  catalogColors = colors;
   const match = query
     ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")
     : null;
@@ -2092,6 +2118,7 @@ function renderCatalog() {
     )
       continue;
     const elapsed = shortTime(thread.updatedAt);
+    const color = colors?.[thread.id];
     visible.push({
       thread,
       group,
@@ -2099,6 +2126,7 @@ function renderCatalog() {
         key: thread.id,
         version: JSON.stringify([
           query,
+          color,
           thread.isPinned,
           unread,
           thread.name,
@@ -2115,7 +2143,7 @@ function renderCatalog() {
           thread.id === state.mainId,
         ]),
         build: () =>
-          sessionRow(thread, elapsed, displayStatus, operation, match),
+          sessionRow(thread, elapsed, displayStatus, operation, match, color),
       },
     });
   }
@@ -6712,6 +6740,10 @@ function render() {
       : "Opening session…";
   setTabTitle(title);
   $("conversation-title").textContent = title;
+  showSessionColor(
+    $("conversation-color"),
+    state.preferences?.sessionColors?.[id],
+  );
   $("conversation-title").title = title;
   if ($("session-full-title").textContent !== title)
     $("session-full-title").textContent = title;
