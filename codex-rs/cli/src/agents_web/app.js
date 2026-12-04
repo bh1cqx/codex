@@ -19,6 +19,7 @@ import { resolveLocalLink, resolveDiffFile, sessionDiff } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
 import { inlineImagePreview, installFilePreview } from "./file-preview.js";
 import { inlineImage, TabAttachmentDrafts } from "./attachment-drafts.js";
+import { prepareFileCitations } from "./file-citations.js";
 import { fencedMarkdown } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
 import {
@@ -2848,9 +2849,9 @@ function renderCatalog() {
   }
 }
 
-function inlineText(parent, text, documentPath, links = true) {
+function inlineText(parent, text, documentPath, links = true, citations) {
   const tokens =
-    /\\([\\`*_{}\[\]()#+.!|>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|(!?)\[([^\]\n]*)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
+    /\\([\\`*_{}\[\]()#+.!:|<>~-])|(`+)(.*?)\2(?!`)|(\*\*|__|~~)(?=\S)(.+?)\4|(?<!\w)([*_])(?=\S)(\S(?:.*?\S)?)\6(?!\w)|(!?)\[((?:\\.|[^\]\\\n])*)\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/[^>\s]+)>/g;
   let offset = 0;
   for (const match of text.matchAll(tokens)) {
     parent.append(text.slice(offset, match.index));
@@ -2861,14 +2862,17 @@ function inlineText(parent, text, documentPath, links = true) {
       parent.append(code);
     } else if (match[4] || match[6]) {
       const span = el(match[4] === "~~" ? "del" : match[4] ? "strong" : "em");
-      inlineText(span, match[5] || match[7], documentPath, links);
+      inlineText(span, match[5] || match[7], documentPath, links, citations);
       parent.append(span);
     } else if (!match[8] && match[9] === "") {
       parent.append(match[0]);
     } else {
-      const image = match[8] === "!";
-      const label = match[9];
-      const target = (match[10] || match[11]).replace(/^<|>$/g, "");
+      const authored = (match[10] || match[11]).replace(/^<|>$/g, "");
+      const citation = citations?.get(authored);
+      const image = match[8] === "!" && !citation;
+      if (match[8] && citation) parent.append("!");
+      const label = citation?.label ?? match[9];
+      const target = citation ? citation.href : authored;
       let url;
       try {
         url = new URL(target);
@@ -2884,7 +2888,7 @@ function inlineText(parent, text, documentPath, links = true) {
         links && resolveLocalLink(target, state?.thread?.cwd, { documentPath });
       const link = local ? fileAnchor(local) : el(web ? "a" : "span");
       link.dir = "auto";
-      link.title = target;
+      link.title = citation ? local?.path || label : target;
       if (web || local) link.dataset.markdownHref = target;
       if (web) {
         link.href = url.href;
@@ -2892,7 +2896,8 @@ function inlineText(parent, text, documentPath, links = true) {
         link.rel = "noopener noreferrer";
       }
       if (image) link.dataset.imageAlt = label;
-      if (label) inlineText(link, label, documentPath, false);
+      if (citation) link.textContent = label;
+      else if (label) inlineText(link, label, documentPath, false);
       else
         link.textContent = image ? target.split("/").at(-1) || "Image" : target;
       if (image && local) {
@@ -2953,7 +2958,9 @@ function tableCells(line) {
   if (!cells.at(-1)) cells.pop();
   return cells.map((cell) => cell.trim());
 }
-function markdown(text, documentPath) {
+function markdown(text, documentPath, citations) {
+  const inline = (parent, part) =>
+    inlineText(parent, part, documentPath, true, citations);
   const body = el("div", "rich");
   const lines = String(text || "").split(/\r?\n/);
   let paragraph, quote;
@@ -2995,7 +3002,7 @@ function markdown(text, documentPath) {
         if (left || right)
           th.dataset.markdownAlign =
             left && right ? "center" : left ? "left" : "right";
-        inlineText(th, heading, documentPath);
+        inline(th, heading);
         headers.append(th);
       }
       const rows = table.createTBody();
@@ -3007,7 +3014,7 @@ function markdown(text, documentPath) {
         headings.forEach((_, index) => {
           const cell = row.insertCell();
           cell.dir = "auto";
-          inlineText(cell, cells[index] || "", documentPath);
+          inline(cell, cells[index] || "");
         });
       }
       wrap.append(table);
@@ -3036,16 +3043,17 @@ function markdown(text, documentPath) {
       const entry = el("li");
       entry.dir = "auto";
       const check = /^\[([ xX])\]\s+(.+)$/.exec(li[3]);
+      let box;
       if (check) {
         entry.className = "task-line";
-        const box = el("input");
+        box = el("input");
         box.type = "checkbox";
         box.disabled = true;
         box.checked = check[1] !== " ";
-        box.setAttribute("aria-label", check[2]);
         entry.append(box);
       }
-      inlineText(entry, check ? check[2] : li[3], documentPath);
+      inline(entry, check ? check[2] : li[3]);
+      if (box) box.setAttribute("aria-label", entry.textContent);
       lists.at(-1).node.append(entry);
       paragraph = quote = null;
       continue;
@@ -3057,7 +3065,7 @@ function markdown(text, documentPath) {
         quote.dir = "auto";
         body.append(quote);
       } else quote.append("\n");
-      inlineText(quote, line.replace(/^> ?/, ""), documentPath);
+      inline(quote, line.replace(/^> ?/, ""));
       paragraph = null;
       continue;
     }
@@ -3071,7 +3079,7 @@ function markdown(text, documentPath) {
       const node = el(`h${Math.min(6, heading[1].length + 2)}`);
       node.dir = "auto";
       node.dataset.markdownLevel = String(heading[1].length);
-      inlineText(node, heading[2], documentPath);
+      inline(node, heading[2]);
       body.append(node);
       paragraph = null;
     } else if (
@@ -3085,10 +3093,14 @@ function markdown(text, documentPath) {
         paragraph.dir = "auto";
         body.append(paragraph);
       } else paragraph.append("\n");
-      inlineText(paragraph, line, documentPath);
+      inline(paragraph, line);
     }
   }
   return body;
+}
+function assistantMarkdown(text) {
+  const prepared = prepareFileCitations(text, state?.thread?.cwd);
+  return markdown(prepared?.text ?? text, undefined, prepared?.links);
 }
 function userContent(inputs = []) {
   const body = el("div", "rich user-content");
@@ -3394,7 +3406,7 @@ function patchReply(node, old, item) {
     return false;
   const body = node.lastElementChild;
   if (!body?.classList.contains("rich")) return false;
-  updateMarkdownChildren(body, markdown(item.text));
+  updateMarkdownChildren(body, assistantMarkdown(item.text));
   return true;
 }
 
@@ -3431,7 +3443,7 @@ function renderItem(item, turn, questions) {
     article.append(byline);
     if (questions) {
       if (!user && !isAsyncQuestionOnly(item))
-        article.append(markdown(asyncQuestionNarrative(item)));
+        article.append(assistantMarkdown(asyncQuestionNarrative(item)));
       if (questions.length)
         article.append(
           user
@@ -3443,7 +3455,9 @@ function renderItem(item, turn, questions) {
           userContent(item.content.filter((part) => part.type !== "text")),
         );
     } else
-      article.append(user ? userContent(item.content) : markdown(item.text));
+      article.append(
+        user ? userContent(item.content) : assistantMarkdown(item.text),
+      );
     return article;
   }
   const command =
@@ -3484,7 +3498,7 @@ function renderPlan(plan) {
   const box = el("article", "message agent");
   box.dataset.itemType = "plan";
   box.append(el("b", "speaker", "Plan"));
-  if (plan.explanation) box.append(markdown(plan.explanation));
+  if (plan.explanation) box.append(assistantMarkdown(plan.explanation));
   box.append(planSteps(plan.steps));
   return box;
 }
