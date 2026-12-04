@@ -1248,7 +1248,7 @@ export function createAgentClient({
     changed();
   }
 
-  let creating = Promise.resolve();
+  let creating = null;
   let queueRevision = 0;
   let queueMove = null;
   async function refreshQueue(threadId) {
@@ -2821,17 +2821,19 @@ export function createAgentClient({
     if (singleThreadId) throw new Error(fixedWindow);
     if (state.connection !== "connected")
       throw new Error("Wait for Codex to connect.");
-    const peer = socket;
+    const peer = socket,
+      account = catalogAccount;
     const generation = ++selection;
     const previous = state.selectedId;
+    const current = () =>
+      socket === peer && selection === generation && catalogAccount === account;
     state.loadingThread = true;
     state.error = null;
     changed();
-    const job = creating
+    const job = (creating?.job ?? Promise.resolve())
       .catch(() => {})
       .then(async () => {
-        if (peer !== socket || selection !== generation)
-          throw new Error("Session selection changed.");
+        if (!current()) return null;
         const oldSubscription = subscription;
         let id,
           adopted = false;
@@ -2848,7 +2850,7 @@ export function createAgentClient({
           (result) => {
             const thread = sessionMetadata(result);
             id = thread.id;
-            if (selection !== generation || peer !== socket) return;
+            if (!current()) return;
             adopted = true;
             clearThread();
             setMain(id);
@@ -2875,14 +2877,19 @@ export function createAgentClient({
           },
         );
         const release = adopted ? oldSubscription : id;
-        if (peer === socket && release && release !== subscription)
+        if (
+          peer === socket &&
+          release &&
+          release !== subscription &&
+          release !== state.selectedId
+        )
           await request("thread/unsubscribe", { threadId: release });
-        if (adopted && forkFrom && peer === socket && state.selectedId === id) {
+        if (adopted && forkFrom && current() && state.selectedId === id) {
           const page = await request("thread/turns/list", {
             threadId: id,
             ...HISTORY,
           });
-          if (peer === socket && selection === generation) {
+          if (current()) {
             const snapshot = page.data.toReversed().map(safeTurn);
             for (const live of state.turns) {
               const i = snapshot.findIndex((turn) => turn.id === live.id);
@@ -2895,19 +2902,20 @@ export function createAgentClient({
             changed();
           }
         }
-        return id;
+        return adopted && current() ? id : null;
+      })
+      .catch((error) => {
+        if (account !== catalogAccount) return null;
+        throw error;
       })
       .finally(() => {
-        if (
-          peer === socket &&
-          selection === generation &&
-          state.selectedId === previous
-        ) {
+        if (creating?.job === job) creating = null;
+        if (current() && state.selectedId === previous) {
           state.loadingThread = false;
           changed();
         }
       });
-    creating = job;
+    creating = { generation, job };
     return job;
   }
 
@@ -3549,6 +3557,8 @@ export function createAgentClient({
       );
       state.historyTurn = null;
       catalogAccount++;
+      if (creating?.generation === selection) state.loadingThread = false;
+      creating = null;
       listing = null;
       receiptReads.clear();
       visible = THREAD_PAGE;
@@ -4014,7 +4024,7 @@ export function createAgentClient({
     state.sideChats = [];
     state.sideStorage = null;
     state.sideLoading = state.creatingSide = false;
-    creating = Promise.resolve();
+    creating = null;
     listing = null;
     subscription = null;
     state.historyTurn = null;

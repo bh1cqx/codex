@@ -352,6 +352,40 @@ fn account_header_can_read_quotas_without_enabling_billing_actions() -> anyhow::
 }
 
 #[test]
+fn opening_a_new_thread_tracks_only_the_requesting_account() -> anyhow::Result<()> {
+    for method in ["thread/start", "thread/fork"] {
+        for same_owner in [false, true] {
+            let mut tab = BrowserTab::default();
+            let params = if method == "thread/fork" {
+                json!({"threadId":"source", "excludeTurns":true})
+            } else {
+                json!({})
+            };
+            let request = json!({"id":9, "method":method, "params":params}).to_string();
+            assert!(matches!(
+                client_message(&request, &mut tab, "/fixture"),
+                Ok(Some(BrowserRequest::Forward(_)))
+            ));
+            let reason = if same_owner {
+                json!({"reason":"workspaceRoutingReady"})
+            } else {
+                json!({})
+            };
+            assert!(forward_daemon(
+                &json!({"method":"account/updated", "params":reason}).to_string(),
+                &mut tab
+            ));
+            assert!(forward_daemon(
+                r#"{"id":9,"result":{"thread":{"id":"created","cwd":"/fixture","canAcceptDirectInput":true}}}"#,
+                &mut tab
+            ));
+            assert_eq!(tab.permission_thread("created").is_some(), same_owner);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Result<()> {
     let mut tab = BrowserTab::default();
     tab.thread = Some(serde_json::from_value(
