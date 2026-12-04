@@ -1103,8 +1103,13 @@ export function createAgentClient({
         [revision, receipt.revision].includes(row().readState?.revision)
       )
         holdUnread = type === "unread";
-      if (row().readState?.revision === revision)
+      if (row().readState?.revision === revision) {
+        if (conflict && visit === selection && state.thread?.id === id)
+          state.readConflictRevision = frozenReceipt
+            ? state.thread.readState?.revision
+            : receipt.revision;
         updateReceipt(id, receipt, !frozenReceipt);
+      }
       if (conflict)
         throw new Error("Read state changed. Reopen the session menu.");
     } finally {
