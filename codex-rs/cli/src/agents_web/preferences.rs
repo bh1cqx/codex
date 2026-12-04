@@ -707,7 +707,7 @@ fn read(path: &Path) -> anyhow::Result<Preferences> {
     Ok(prefs)
 }
 
-fn lock_for_update(path: &Path) -> io::Result<File> {
+pub(super) fn lock_for_update(path: &Path) -> io::Result<File> {
     fs::create_dir_all(
         path.parent()
             .ok_or_else(|| io::Error::other("Missing Codex home"))?,
@@ -719,7 +719,7 @@ fn lock_for_update(path: &Path) -> io::Result<File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let file = opts.open(path.with_extension("lock"))?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other("Invalid preferences lock file"));
+        return Err(io::Error::other("Invalid settings lock file"));
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
