@@ -2035,7 +2035,7 @@ moreSessions.onclick = async () => {
   moreSessions.setAttribute("aria-disabled", "true");
   moreSessions.focus({ preventScroll: true });
   try {
-    await client.loadMoreThreads();
+    await client.loadMoreCatalogThreads();
     if (
       document.activeElement !== moreSessions ||
       state.catalogAccount !== account
@@ -2050,18 +2050,22 @@ moreSessions.onclick = async () => {
     const next = entries.find(
       ({ dataset }) => dataset.threadId && !known.has(dataset.threadId),
     );
-    const target = next ?? (state.hasMoreThreads ? null : entries.at(-1));
+    const target =
+      next ?? (client.hasMoreCatalogThreads ? null : entries.at(-1));
     target?.focus();
   } catch (error) {
     if (state.catalogAccount === account) showError(error);
   } finally {
     if (state.catalogAccount === account) {
-      if (!state.hasMoreThreads && document.activeElement === moreSessions) {
+      if (
+        !client.hasMoreCatalogThreads &&
+        document.activeElement === moreSessions
+      ) {
         const reset = $("reset-catalog-filters");
         (reset.hidden ? activeCatalogFilter() : reset)?.focus();
       }
       moreSessions.removeAttribute("aria-disabled");
-      moreSessions.hidden = !state.hasMoreThreads;
+      moreSessions.hidden = !client.hasMoreCatalogThreads;
     }
   }
 };
@@ -2699,6 +2703,8 @@ function renderCatalog() {
     sessionSelection.clear();
     decisionInbox.close(false);
   }
+  client.setCatalogColorFilter(catalogColor);
+  const colorStatus = client.catalogColorStatus;
   const threads = state.threads;
   const query = $("query").value.trim();
   if (query !== previousCatalogQuery) {
@@ -2729,7 +2735,8 @@ function renderCatalog() {
     state.selectedId,
     selectedStatus,
     selectedOperation,
-    state.hasMoreThreads,
+    client.hasMoreCatalogThreads,
+    colorStatus,
     state.catalogAccount,
   ]);
   if (
@@ -2938,10 +2945,13 @@ function renderCatalog() {
     target?.focus({ preventScroll: true });
   }
   if (!moreSessions.hasAttribute("aria-disabled"))
-    moreSessions.hidden = !state.hasMoreThreads;
-  $("select-all-sessions").textContent = state.hasMoreThreads
-    ? "Select loaded"
-    : "Select all";
+    moreSessions.hidden = !client.hasMoreCatalogThreads;
+  $("select-all-sessions").textContent =
+    client.hasMoreCatalogThreads ||
+    colorStatus === "loading" ||
+    colorStatus === "retry"
+      ? "Select loaded"
+      : "Select all";
   $("catalog-search-summary").hidden = !query;
   const searchAll = $("search-all-sessions");
   searchAll.hidden =
@@ -2960,7 +2970,7 @@ function renderCatalog() {
   $("retry-catalog").hidden =
     empty.hidden ||
     state.connection !== "connected" ||
-    state.catalogStatus !== "error";
+    (state.catalogStatus !== "error" && colorStatus !== "retry");
   if (!empty.hidden) {
     if (state.connection !== "connected")
       empty.textContent =
@@ -2969,10 +2979,12 @@ function renderCatalog() {
           : "Waiting for the daemon. If the web server restarted, reopen the private URL printed by the CLI.";
     else if (state.catalogStatus === "error")
       empty.textContent = "Could not load sessions.";
-    else if (state.catalogStatus === "loading")
+    else if (colorStatus === "retry")
+      empty.textContent = "Could not check older sessions for this color.";
+    else if (state.catalogStatus === "loading" || colorStatus === "loading")
       empty.textContent = "Loading sessions…";
     else if (catalogColor)
-      empty.textContent = state.hasMoreThreads
+      empty.textContent = client.hasMoreCatalogThreads
         ? "No loaded sessions match this color filter."
         : "No sessions match this color filter.";
     else if (catalogDirectory)

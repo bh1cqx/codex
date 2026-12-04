@@ -3407,6 +3407,342 @@ test("a daemon that ignores the loaded ID filter falls back to targeted metadata
   );
 });
 
+test("color pages look up only assigned IDs and preserve account and source filters", async (t) => {
+  const ids = Array.from(
+    { length: 130 },
+    (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+  );
+  const preferences = {
+    palette: "github",
+    colorScheme: "dark",
+    sessionColors: Object.fromEntries(ids.map((id) => [id, "blue"])),
+  };
+  const recent = [row("recent")];
+  const calls = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "web/preferences/get") p.respond(q, preferences);
+    else if (q.method === "thread/list") {
+      const {
+        includedThreadIds: wanted,
+        sourceKinds,
+        currentAccountOnly,
+        limit,
+      } = q.params;
+      if (!wanted) p.respond(q, page(sourceKinds.length ? [] : recent));
+      else {
+        assert(
+          currentAccountOnly && q.params.useStateDbOnly && !q.params.archived,
+        );
+        assert.equal(wanted.length, limit);
+        assert(wanted.length <= 100);
+        calls.push(wanted);
+        // The first ID is foreign/archived, the second uses a custom interactive source.
+        const owned = wanted.filter((id) =>
+          sourceKinds.length ? !ids.slice(0, 2).includes(id) : id === ids[1],
+        );
+        p.respond(
+          q,
+          page(
+            owned.map((id) =>
+              row(id, 1, {
+                status: { type: "notLoaded" },
+                ephemeral: id === ids[2],
+              }),
+            ),
+          ),
+        );
+      }
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  assert.equal(calls.length, 0);
+  client.setCatalogColorFilter("blue");
+  await client.refresh(true);
+  assert.equal(client.state.threads.length, 24); // 23 saved plus the ordinary catalog row.
+  assert(client.hasMoreCatalogThreads);
+  assert(!client.state.hasMoreThreads);
+  assert.deepEqual(
+    calls.map((ids) => ids.length),
+    [25, 2],
+  );
+  const receipt = { revision: "changed", firstUnread: { type: "threadStart" } };
+  peer.notify("thread/name/updated", {
+    threadId: ids[1],
+    threadName: "Live name",
+  });
+  peer.notify("thread/readState/changed", {
+    threadId: ids[1],
+    readState: receipt,
+  });
+  await client.loadMoreCatalogThreads();
+  assert.deepEqual(calls.at(-1), ids.slice(25, 50));
+  await client.refresh(true);
+  assert.equal(calls.length, 3);
+  const cached = client.state.threads.find((row) => row.id === ids[1]);
+  assert.equal(cached.name, "Live name");
+  assert.deepEqual(cached.readState, receipt);
+  while (client.hasMoreCatalogThreads) await client.loadMoreCatalogThreads();
+  assert.deepEqual(calls.slice(2).flat(), ids.slice(25));
+  const beforeRefresh = calls.length;
+  await client.refresh();
+  assert.deepEqual(
+    calls.slice(beforeRefresh).map((ids) => ids.length),
+    [100, 2, 30],
+  );
+  assert.deepEqual(
+    new Set(client.state.threads.map((r) => r.id)),
+    new Set(["recent", ...ids.filter((id) => id !== ids[0] && id !== ids[2])]),
+  );
+  client.setCatalogColorFilter("");
+  await client.refresh(true);
+  assert.deepEqual(
+    client.state.threads.map((r) => r.id),
+    ["recent"],
+  );
+});
+
+test("a truncated color lookup falls back to normal catalog pagination", async (t) => {
+  const blue = "00000000-0000-4000-8000-000000000001";
+  const recent = Array.from({ length: 25 }, (_, i) => row(`recent-${i}`));
+  let lookups = 0;
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "web/preferences/get")
+      p.respond(q, {
+        palette: "github",
+        colorScheme: "dark",
+        sessionColors: { [blue]: "blue" },
+      });
+    else if (q.method === "thread/list") {
+      if (q.params.includedThreadIds) {
+        lookups++;
+        p.respond(
+          q,
+          page([row(blue, 1, { name: "Incomplete reply" })], "unfinished"),
+        );
+      } else if (q.params.sourceKinds.length) p.respond(q, page());
+      else {
+        const rows = [...recent, row(blue, 0, { name: "From catalog" })];
+        p.respond(
+          q,
+          page(
+            rows.slice(0, q.params.limit),
+            q.params.limit < rows.length ? "25" : null,
+          ),
+        );
+      }
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogColorFilter("blue");
+  await client.refresh(true);
+  assert(!client.state.threads.some((row) => row.id === blue));
+  assert(client.hasMoreCatalogThreads);
+  await client.loadMoreCatalogThreads();
+  assert.equal(lookups, 1);
+  assert.equal(
+    client.state.threads.find((row) => row.id === blue).name,
+    "From catalog",
+  );
+});
+
+test("in-flight color lookups cannot restore rows after the filter or account changes", async (t) => {
+  const blue = "00000000-0000-4000-8000-000000000001";
+  const rose = "00000000-0000-4000-8000-000000000002";
+  const colors = { [blue]: "blue", [rose]: "rose" };
+  let held;
+  let owner = 1;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "web/preferences/get")
+      p.respond(q, {
+        palette: "github",
+        colorScheme: "dark",
+        sessionColors: colors,
+      });
+    else if (q.method === "thread/list") {
+      const ids = q.params.includedThreadIds;
+      if (ids) {
+        assert.equal(owner, 1);
+        held = () => p.respond(q, page(ids.map((id) => row(id))));
+      } else
+        p.respond(
+          q,
+          page(q.params.sourceKinds.length ? [] : [row(`owner-${owner}`)]),
+        );
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogColorFilter("blue");
+  await until(() => held);
+  const blueReply = held;
+  held = null;
+  client.setCatalogColorFilter("rose");
+  blueReply();
+  await until(() => held);
+  assert(!client.state.threads.some((row) => row.id === blue));
+  owner = 2;
+  peer.notify("account/updated", { reason: "accountSwitched" });
+  held();
+  await until(() => client.state.threads.some((row) => row.id === "owner-2"));
+  assert.deepEqual(
+    client.state.threads.map((row) => row.id),
+    ["owner-2"],
+  );
+});
+
+test("incomplete color and loaded ID replies leave account membership checks active", async (t) => {
+  const colored = "00000000-0000-4000-8000-000000000001",
+    foreign = "00000000-0000-4000-8000-000000000002",
+    local = "00000000-0000-4000-8000-000000000003";
+  const owned = Array.from({ length: 8 }, (_, i) => `owned-${i}`);
+  let loaded = [],
+    indexed = 0,
+    checks = 0;
+  const reads = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "web/preferences/get")
+      p.respond(q, {
+        palette: "github",
+        colorScheme: "dark",
+        sessionColors: { [colored]: "blue" },
+      });
+    else if (q.method === "thread/loaded/list") p.respond(q, page(loaded));
+    else if (q.method === "thread/list") {
+      const ids = q.params.includedThreadIds;
+      if (ids?.includes(colored))
+        p.respond(q, page([row(colored)], "unfinished"));
+      else if (ids) {
+        indexed++;
+        p.receive({
+          id: q.id,
+          error: { code: -32602, message: "ID filter unavailable" },
+        });
+      } else p.respond(q, page());
+    } else if (q.method === "web/catalog/loadedMembership") {
+      checks++;
+      assert(q.params.threadIds.includes(foreign));
+      p.respond(q, { excludedThreadIds: [foreign] });
+    } else if (q.method === "thread/read") {
+      reads.push(q.params.threadId);
+      p.respond(q, { thread: row(q.params.threadId) });
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogColorFilter("blue");
+  await client.refresh(true);
+  loaded = [foreign, local];
+  client.setCatalogColorFilter("");
+  await client.refresh(true);
+  assert.deepEqual(reads, [local]);
+  assert.deepEqual(
+    client.state.threads.map((r) => r.id),
+    [local],
+  );
+  loaded.push(...owned);
+  await client.refresh(true);
+  assert.equal(indexed, 1);
+  await client.refresh(true);
+  assert.equal(indexed, 1);
+  assert.equal(checks, 3);
+  assert(!reads.includes(foreign));
+  assert.deepEqual(
+    new Set(client.state.threads.map((r) => r.id)),
+    new Set([local, ...owned]),
+  );
+});
+
+test("a session restored during a color lookup is checked again on the next poll", async (t) => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  let release,
+    restored = false,
+    checks = 0;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "web/preferences/get")
+      p.respond(q, {
+        palette: "github",
+        colorScheme: "dark",
+        sessionColors: { [id]: "blue" },
+      });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      checks++;
+      if (restored) p.respond(q, page([row(id)]));
+      else if (q.params.sourceKinds.length) p.respond(q, page());
+      else release = () => p.respond(q, page());
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogColorFilter("blue");
+  const original = client.refresh(true);
+  await until(() => release);
+  restored = true;
+  peer.notify("thread/unarchived", { threadId: id });
+  release();
+  await original;
+  await client.refresh(true);
+  assert.deepEqual(
+    client.state.threads.map((row) => row.id),
+    [id],
+  );
+  assert.equal(checks, 3);
+});
+
+test("a temporary color lookup error retains verified rows and retries once per refresh", async (t) => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  let checks = 0,
+    name = "Saved",
+    failed = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "web/preferences/get")
+      p.respond(q, {
+        palette: "github",
+        colorScheme: "dark",
+        sessionColors: { [id]: "amber" },
+      });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      checks++;
+      if (failed)
+        p.receive({
+          id: q.id,
+          error: { code: -32000, message: "Temporary storage error" },
+        });
+      else p.respond(q, page([row(id, 1, { name })]));
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogColorFilter("amber");
+  await client.refresh(true);
+  assert.equal(client.state.threads[0].name, "Saved");
+  peer.notify("thread/name/updated", { threadId: id, threadName: "Renamed" });
+  failed = true;
+  await client.refresh();
+  assert.equal(client.state.threads[0]?.name, "Renamed");
+  await setImmediate();
+  assert.equal(checks, 2);
+  failed = false;
+  name = "Current";
+  await client.refresh(true);
+  assert.equal(checks, 3);
+  assert.equal(client.state.threads[0].name, "Current");
+  failed = true;
+  await client.refresh();
+  failed = false;
+  name = "Refreshed";
+  await client.refresh();
+  assert.equal(checks, 5);
+  assert.equal(client.state.threads[0].name, "Refreshed");
+});
+
 test("loaded metadata retries incomplete snapshots without dropping read receipts", async (t) => {
   const rows = Array.from({ length: 10 }, (_, index) => row(`live-${index}`));
   const receipt = { revision: "saved", firstUnread: { type: "threadStart" } };
