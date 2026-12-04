@@ -857,8 +857,10 @@ export function installRowMenu(
       ? "copy"
       : "archive";
     menu.replaceChildren(
-      ...items.flatMap(({ key, label, icon: symbol }) => {
-        const item = menuItem(key, label, symbol, (target) => run(target, key));
+      ...items.flatMap(({ key, label, icon: symbol, revision }) => {
+        const item = menuItem(key, label, symbol, (target) =>
+          run(target, key, revision),
+        );
         return key === beforeColors && colors ? [colors.group, item] : [item];
       }),
       ...(tmuxGroup ? [tmuxGroup] : []),

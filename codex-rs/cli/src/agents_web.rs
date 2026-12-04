@@ -21,6 +21,8 @@ use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
 use codex_app_server_protocol::ThreadReadState;
 use codex_app_server_protocol::ThreadReadStateChangedNotification;
+use codex_app_server_protocol::ThreadReadStateOperation;
+use codex_app_server_protocol::ThreadReadStateUpdateParams;
 use codex_app_server_protocol::rpc::JSONRPCMessage;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
 use codex_protocol::ThreadId;
@@ -401,6 +403,7 @@ async fn relay(
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
     let mut worktree_jobs = tokio::task::JoinSet::new();
+    let mut catalog_marks = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
     let mut outgoing_answers = HashMap::new();
@@ -514,6 +517,17 @@ async fn relay(
                             (request, generation, result, reservation)
                         });
                     }
+                    Ok(Some(BrowserRequest::CatalogMark(mark))) => {
+                        if catalog_marks.len() >= 4 {
+                            browser.send(BrowserMessage::text(json!({"id":mark.id,"error":{"code":-32000,"message":"Read-state updates are busy. Try again."}}).to_string())).await?;
+                        } else {
+                            let service = Arc::clone(&state);
+                            catalog_marks.spawn(async move {
+                                let receipt = mark.current(&service.socket).await;
+                                (mark, account_generation, receipt)
+                            });
+                        }
+                    }
                     Ok(Some(BrowserRequest::Forward(message))) => {
                         if let Some(temp)=temporary.as_mut() && temp.outgoing(&message,&mut tab,&mut browser).await? {continue}
                         daemon.send(DaemonMessage::text(message)).await?;
@@ -565,6 +579,17 @@ async fn relay(
                 match reply?.route(&tab) {
                     PermissionRoute::Browser(message)=>browser.send(BrowserMessage::text(message.to_string())).await?,
                     PermissionRoute::Daemon(request)=>daemon.send(DaemonMessage::text(request)).await?,
+                }
+            }
+            Some(done) = catalog_marks.join_next(), if !catalog_marks.is_empty() => {
+                let (mark, account, receipt) = done?;
+                let receipt = receipt.and_then(|receipt| {
+                    anyhow::ensure!(account == account_generation, "The account changed. Reopen the session menu.");
+                    Ok(receipt)
+                });
+                match mark.update(receipt) {
+                    Ok(message) => daemon.send(DaemonMessage::text(message)).await?,
+                    Err(reply) => browser.send(BrowserMessage::text(reply)).await?,
                 }
             }
             Some(reply) = tmux_jobs.join_next(), if !tmux_jobs.is_empty() => {
@@ -699,6 +724,72 @@ enum BrowserRequest {
     HostResources(RequestId, Option<u64>),
     Worktree(RequestId, ThreadScope, WorktreeRead),
     ThreadContext(ContextRead),
+    CatalogMark(CatalogMark),
+}
+
+struct CatalogMark {
+    id: RequestId,
+    params: ThreadReadStateUpdateParams,
+}
+
+impl CatalogMark {
+    fn parse(req: &JSONRPCRequest) -> Option<Self> {
+        let value = req.params.as_ref()?;
+        if value.as_object()?.len() != 3 || value.get("operation")?.as_object()?.len() != 1 {
+            return None;
+        }
+        let params: ThreadReadStateUpdateParams = serde_json::from_value(value.clone()).ok()?;
+        if params.expected_revision.is_empty()
+            || ThreadId::from_string(&params.thread_id).ok()?.to_string() != params.thread_id
+        {
+            return None;
+        }
+        Some(Self {
+            id: req.id.clone(),
+            params,
+        })
+    }
+
+    async fn current(&self, socket: &Path) -> anyhow::Result<ThreadReadState> {
+        let mut peer = DaemonRpc::new(socket, "codex_agents_web_read_state").await?;
+        let id = &self.params.thread_id;
+        let page = peer.call("thread/list", json!({"includedThreadIds":[id],"currentAccountOnly":true,
+            "archived":false,"useStateDbOnly":true,"modelProviders":[],"sourceKinds":["cli","vscode","exec","appServer"],"limit":1})).await?;
+        self.receipt_from_page(&page)
+            .context("Read state is unavailable for this session. Refresh the list.")
+    }
+
+    fn receipt_from_page(&self, page: &serde_json::Value) -> Option<ThreadReadState> {
+        let id = &self.params.thread_id;
+        let [row] = page.get("data")?.as_array()?.as_slice() else {
+            return None;
+        };
+        if row["id"].as_str()? != id
+            || row["ephemeral"] != false
+            || !row["attachedToThreadId"].is_null()
+        {
+            return None;
+        }
+        let receipt: ThreadReadState =
+            serde_json::from_value(page.get("readStates")?.get(id)?.clone()).ok()?;
+        (!receipt.revision.is_empty()).then_some(receipt)
+    }
+
+    fn update(&self, receipt: anyhow::Result<ThreadReadState>) -> Result<String, String> {
+        let receipt = receipt.map_err(|e| {
+            json!({"id":self.id,"error":{"code":-32000,"message":e.to_string()}}).to_string()
+        })?;
+        if self.params.expected_revision != receipt.revision
+            || receipt.first_unread.is_some()
+                != matches!(self.params.operation, ThreadReadStateOperation::Read)
+        {
+            return Err(json!({"id":self.id,"error":{"code":-32600,"message":"Read state changed. Reopen the session menu.","data":{"reason":"readStateConflict","readState":receipt}}}).to_string());
+        }
+        Ok(
+            json!({"id":self.id,"method":"thread/readState/update","params":self.params})
+                .to_string(),
+        )
+    }
 }
 
 enum WorktreeRead {
@@ -1301,6 +1392,12 @@ fn client_message(
                 "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
                 "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
             }));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/catalog/readState/update" => {
+            let mark = CatalogMark::parse(req).ok_or_else(|| {
+                rpc_error(Some(&req.id), -32602, "Invalid catalog read-state update.")
+            })?;
+            return Ok(Some(BrowserRequest::CatalogMark(mark)));
         }
         JSONRPCMessage::Request(req) if req.method == "thread/readState/update" => {
             let params = req.params.as_ref().and_then(|value| value.as_object());

@@ -678,6 +678,111 @@ test("catalog receipts follow the daemon while old list and selected metadata re
   assert.ok(!peer.messages.some((m) => m.method === "thread/readState/update"));
 });
 
+test("manual catalog marks keep the observed revision and do not disturb the attached session", async (t) => {
+  const target = "00000000-0000-4000-8000-000000000001",
+    other = "00000000-0000-4000-8000-000000000002";
+  const initial = { revision: "original", firstUnread: null },
+    manual = { revision: "mark", firstUnread: { type: "threadStart" } };
+  const receipts = { [target]: initial, [other]: initial };
+  let write;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list")
+      p.respond(q, {
+        ...page([row(target), row(other)]),
+        readStates: receipts,
+      });
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        initialTurnsPage: page([turn("result")]),
+      });
+    else if (q.method === "thread/read")
+      p.respond(q, {
+        thread: row(q.params.threadId),
+        readState: receipts[q.params.threadId],
+      });
+    else if (
+      q.method === "web/catalog/readState/update" ||
+      q.method === "thread/readState/update"
+    )
+      write = q;
+    else return;
+    return true;
+  });
+  const current = () =>
+    client.state.threads.find((t) => t.id === target)?.readState;
+  const push = (r) => {
+    receipts[target] = r;
+    peer.notify("thread/readState/changed", { threadId: target, readState: r });
+  };
+  await until(() => current());
+  await client.openThread(other);
+  const first = client.markCatalogRead(target, "unread", "original");
+  assert.equal(write.method, "web/catalog/readState/update");
+  assert.deepEqual(write.params, {
+    threadId: target,
+    operation: { type: "unread" },
+    expectedRevision: "original",
+  });
+  await assert.rejects(
+    client.markCatalogRead(target, "unread", "original"),
+    /pending/,
+  );
+  push(manual);
+  const newer = unread("newer");
+  push(newer);
+  peer.respond(write, { readState: manual });
+  await first;
+  assert.deepEqual(current(), newer);
+  assert.equal(client.state.selectedId, other);
+  assert(
+    !peer.messages.some(
+      (q) => q.method === "thread/resume" && q.params.threadId === target,
+    ),
+  );
+  await assert.rejects(
+    client.markCatalogRead(target, "read", "mark"),
+    /changed/,
+  );
+  const conflict = client.markCatalogRead(target, "read", "newer");
+  const latest = unread("latest");
+  peer.receive({
+    id: write.id,
+    error: {
+      code: -32600,
+      message: "changed",
+      data: { reason: "readStateConflict", readState: latest },
+    },
+  });
+  await assert.rejects(conflict, /Reopen the session menu/);
+  assert.deepEqual(current(), latest);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "web/catalog/readState/update")
+      .length,
+    2,
+  );
+  const stale = client.markCatalogRead(target, "read", "latest");
+  peer.notify("account/updated", {});
+  peer.respond(write, { readState: initial });
+  await assert.rejects(stale, /catalog changed/);
+  push(initial);
+  await client.openThread(target);
+  await until(() => client.state.thread?.readState?.revision === "original");
+  const foreground = client.markCatalogRead(target, "unread", "original");
+  push(manual);
+  assert.equal(await client.acknowledgeRead(target, "mark"), null);
+  peer.respond(write, { readState: manual });
+  await foreground;
+  assert.equal(await client.acknowledgeRead(target, "mark"), null);
+  await client.openThread(other);
+  await client.openThread(target);
+  await until(() => client.state.thread?.readState?.revision === "mark");
+  const seen = client.acknowledgeRead(target, "mark");
+  assert.equal(write.method, "thread/readState/update");
+  peer.respond(write, { readState: initial });
+  await seen;
+});
+
 test("acknowledges the visible revision once and keeps a later push across a late success", async (t) => {
   let request;
   const second = unread("v2");

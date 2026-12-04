@@ -1349,6 +1349,20 @@ function actionsFor(id) {
           },
         ]
       : []),
+    ...(thread.readState
+      ? [
+          {
+            key: thread.readState.firstUnread ? "mark-read" : "mark-unread",
+            label: thread.readState.firstUnread
+              ? "Mark as read"
+              : "Mark as unread",
+            icon: thread.readState.firstUnread
+              ? "receipt-read"
+              : "receipt-unread",
+            revision: thread.readState.revision,
+          },
+        ]
+      : []),
     { key: "pin", label: thread.isPinned ? "Unpin" : "Pin", icon: "pin" },
     ...(thread.isPinned && neighboringPin(id, -1)
       ? [{ key: "pin-up", label: "Move up in Pinned", icon: "arrow-up" }]
@@ -1393,7 +1407,17 @@ function rowFeedback(text) {
     notice.hidden = true;
   }, 2200);
 }
-async function runRowAction(id, key) {
+async function runRowAction(id, key, revision) {
+  if (key === "mark-read" || key === "mark-unread") {
+    const type = key === "mark-read" ? "read" : "unread";
+    try {
+      await client.markCatalogRead(id, type, revision);
+      rowFeedback(`Session marked as ${type}`);
+    } catch (error) {
+      showError(error);
+    }
+    return;
+  }
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
   if (key === "first-unread") return openFirstUnread(id, thread.readState);
@@ -1577,10 +1601,10 @@ const rowMenu = installRowMenu($("session-list"), {
       { key: "archive", label: "Archive", icon: "archive-box" },
     ];
   },
-  run(id, key) {
+  run(id, key, revision) {
     const ids = sessionSelection.selectedIds;
     if (!ids.includes(id)) return;
-    if (ids.length < 2) return runRowAction(id, key);
+    if (ids.length < 2) return runRowAction(id, key, revision);
     if (key === "archive") archiveSelection(ids);
     else void runBatch(ids, key, batchNames(ids));
   },
