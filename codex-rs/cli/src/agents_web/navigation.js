@@ -814,6 +814,7 @@ export function installRowMenu(
     listTmux,
     openTmux,
     selection,
+    captureSelection,
     colorOptions,
     menu = byId("row-menu"),
     rowAttribute = "data-thread-id",
@@ -823,6 +824,7 @@ export function installRowMenu(
   },
 ) {
   let id, opener, choices, anchorPoint, triggerBox, tmuxGroup, colors;
+  let selectionAtOpen;
   const entryFor = (target) => target.closest("li");
   const rowIn = (entry) => entry?.querySelector(`button[${rowAttribute}]`);
   const currentRow = () =>
@@ -912,6 +914,7 @@ export function installRowMenu(
     more?.setAttribute("aria-expanded", "false");
     row?.setAttribute("aria-expanded", "false");
     id = null;
+    selectionAtOpen = null;
     tmuxGroup = null;
     colors?.group.remove();
     colors = null;
@@ -921,7 +924,8 @@ export function installRowMenu(
   function sync() {
     if (!id) return;
     const row = currentRow();
-    const items = actionsFor(id);
+    const snapshot = selectionAtOpen;
+    const items = actionsFor(id, snapshot);
     if (!row || !row.getClientRects().length || !items.length) {
       dismiss();
       return;
@@ -965,7 +969,7 @@ export function installRowMenu(
     menu.replaceChildren(
       ...items.flatMap(({ key, label, icon: symbol, revision }) => {
         const item = menuItem(key, label, symbol, (target) =>
-          run(target, key, revision),
+          run(target, key, revision, snapshot),
         );
         return key === beforeColors && colors ? [colors.group, item] : [item];
       }),
@@ -990,7 +994,9 @@ export function installRowMenu(
     dismiss();
     const rowId = row.getAttribute(rowAttribute);
     selection?.targetsFor(rowId);
-    if (!actionsFor(rowId).length) return false;
+    const snapshot = captureSelection?.();
+    if (!actionsFor(rowId, snapshot).length) return false;
+    selectionAtOpen = snapshot;
     id = rowId;
     opener = anchor?.closest(moreSelector) ? "more" : "row";
     choices = null;
