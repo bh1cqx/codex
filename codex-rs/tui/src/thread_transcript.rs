@@ -99,18 +99,25 @@ pub(crate) fn thread_to_transcript_cells(
 ) -> TranscriptCells {
     let cwd = thread.cwd;
     let thread_id = ThreadId::from_string(&thread.id).ok();
+    let admissions = crate::stream_retry::Admissions::from_turns(&thread.turns);
     let mut cells = thread
         .turns
         .into_iter()
         .flat_map(|turn| {
+            let carrier = crate::stream_retry::latest_input_is_carrier(&turn) == Some(true);
             let mut cells = thread_items_to_transcript_cells(
                 thread_id,
                 cwd.as_path(),
-                turn.items.into_iter().map(|entry| entry.payload),
+                turn.items.into_iter().map(|mut entry| {
+                    admissions.remove_from(&turn.id, &mut entry.payload);
+                    entry.payload
+                }),
                 raw_reasoning_visibility,
                 config,
             );
-            if let Some(error) = turn.error {
+            if let Some(error) = turn.error
+                && !(carrier && crate::stream_retry::is_stream_eof(&error))
+            {
                 cells.push(Arc::new(crate::history_cell::new_error_event(
                     error.message,
                 )));
@@ -237,6 +244,9 @@ fn item_to_cells(
             client_id,
             content,
         } => {
+            if crate::stream_retry::is_carrier_input(client_id.as_deref(), &content) {
+                return cells;
+            }
             if content.iter().any(|input| {
                 matches!(
                     input,

@@ -251,6 +251,102 @@ async fn resume_places_interruption_before_searches_split_across_pages() {
 }
 
 #[tokio::test]
+async fn stream_retry_defers_unloaded_errors_and_projects_the_original_error_once() {
+    let (mut app, mut events, _) = crate::app::tests::make_test_app_with_channels().await;
+    let id = "6240cce9-31cd-4f1c-8e04-aef801c07914";
+    let eof = "stream disconnected before completion: stream closed before response.completed";
+    let mut original = turn("original", TurnStatus::Failed, &[]);
+    original.error = Some(codex_app_server_protocol::TurnError {
+        message: eof.to_owned(),
+        codex_error_info: None,
+        additional_details: None,
+        misalignment: None,
+    });
+    original.items_view = TurnItemsView::NotLoaded;
+    let mut retry = original.clone();
+    retry.id = "recovery".to_string();
+    app.chat_widget.replay_thread_turns(
+        vec![original.clone(), retry.clone()],
+        ReplayKind::ResumeInitialMessages,
+    );
+    let mut rows = vec![];
+    while let Ok(event) = events.try_recv() {
+        if let AppEvent::InsertHistoryCell(cell) = event {
+            rows.extend(
+                cell.transcript_lines(160)
+                    .into_iter()
+                    .map(|line| line.to_string()),
+            );
+        }
+    }
+    assert!(rows.iter().all(|line| !line.contains(eof)));
+    let user = |text: String| {
+        ThreadItem::untimed(ThreadItemPayload::UserMessage {
+            id: "message".to_owned(),
+            client_id: Some(id.to_owned()),
+            content: vec![UserInput::Text {
+                text,
+                text_elements: vec![],
+            }],
+        })
+    };
+    original.items = vec![user("User instruction.".to_owned())];
+    retry.items = vec![user(format!(
+        "[Codex stream retry {id}]\nStop unless the local recovery hook admits this retry."
+    ))];
+    let admission = format!(
+        "Recovery admission for {id}. Continue the original unfinished request from this thread using its saved scope and permissions. Verify the outcome of any earlier action before repeating it. Honor all newer user instructions and pending human decisions."
+    );
+    let hook = |text: &str| codex_app_server_protocol::HookPromptFragment {
+        text: text.to_owned(),
+        hook_run_id: "hook".to_owned(),
+    };
+    original
+        .items
+        .push(ThreadItem::untimed(ThreadItemPayload::HookPrompt {
+            id: "other-hook".to_owned(),
+            fragments: vec![hook(&admission)],
+        }));
+    retry
+        .items
+        .push(ThreadItem::untimed(ThreadItemPayload::HookPrompt {
+            id: "recovery-hook".to_owned(),
+            fragments: vec![hook(&admission), hook("Unrelated hook output.")],
+        }));
+    for turn in [&mut original, &mut retry] {
+        turn.items_view = TurnItemsView::Summary;
+    }
+    let turns = [original, retry];
+    let page = turns
+        .iter()
+        .flat_map(|t| t.item_payloads().map(|item| (t.id.clone(), item.clone())))
+        .collect();
+    let cwd = app.config.cwd.clone();
+    let (cells, _) = app.project_older_history_cells(
+        page,
+        &turns,
+        &HashSet::new(),
+        ThreadId::new(),
+        &cwd,
+        RawReasoningVisibility::Hidden,
+        false,
+    );
+    for cell in cells {
+        rows.extend(
+            cell.transcript_lines(160)
+                .into_iter()
+                .map(|line| line.to_string()),
+        );
+    }
+    let text = rows.join("\n");
+    assert_eq!(text.matches(eof).count(), 1);
+    assert!(text.contains("User instruction."));
+    assert!(!text.contains("Codex stream retry"));
+    assert_eq!(text.matches("Recovery admission for").count(), 1);
+    assert!(text.contains("Unrelated hook output."));
+}
+
+#[tokio::test]
 async fn generated_image_from_an_older_page_follows_its_answer() {
     let (mut app, _, _) = crate::app::tests::make_test_app_with_channels().await;
     app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;

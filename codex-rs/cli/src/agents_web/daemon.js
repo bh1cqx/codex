@@ -350,7 +350,40 @@ function carryStatusOrder(status, previous) {
     : status;
 }
 
+export const earlyStreamClose =
+  "stream disconnected before completion: stream closed before response.completed";
+
+export function isStreamRetry(item) {
+  const id =
+    item.type === "userMessage" ? item.clientId : item.clientUserMessageId;
+  if (
+    typeof id !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      id,
+    )
+  )
+    return false;
+  const parts = item.type === "userMessage" ? item.content : item.input;
+  return (
+    parts?.length === 1 &&
+    parts[0].type === "text" &&
+    !parts[0].text_elements?.length &&
+    !parts[0].textElements?.length &&
+    parts[0].text ===
+      `[Codex stream retry ${id}]\nStop unless the local recovery hook admits this retry.`
+  );
+}
+
+export function isStreamRetryError(turn, message) {
+  if (message !== earlyStreamClose) return false;
+  const latestUserInput = turn?.items?.findLast(
+    (item) => item.type === "userMessage",
+  );
+  return Boolean(latestUserInput && isStreamRetry(latestUserInput));
+}
+
 function userPreview(item) {
+  if (isStreamRetry(item)) return "Retrying response";
   return item.content
     .filter((part) => part.type === "text")
     .map((part) => part.text)
@@ -3466,6 +3499,13 @@ export function createAgentClient({
         items: replaceById(turn.items, item),
       });
     } else if (method === "error" && !p.willRetry) {
+      if (
+        isStreamRetryError(
+          state.turns.find((turn) => turn.id === p.turnId),
+          p.error.message,
+        )
+      )
+        return;
       state.error = p.error.message;
     } else {
       return;
