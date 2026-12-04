@@ -818,6 +818,7 @@ export function createAgentClient({
   initialSideId = null,
   monitorHost = true,
   onSideDraft = () => {},
+  onQueueSnapshot = () => {},
   onSideArchived = () => {},
   scheduleHistory = (read) => setTimeout(read, 0),
 }) {
@@ -1187,23 +1188,37 @@ export function createAgentClient({
   let creating = Promise.resolve();
   let queueRevision = 0;
   async function refreshQueue(threadId) {
+    if (threadId !== state.selectedId) return;
     const revision = ++queueRevision;
     const peer = socket;
+    const current = () =>
+      revision === queueRevision &&
+      peer === socket &&
+      threadId === state.selectedId;
+    const rows = [];
+    const cursors = new Set();
+    let cursor;
     try {
-      const { data } = await request("thread/queue/list", {
-        threadId,
-        limit: 50,
-      });
-      if (
-        revision === queueRevision &&
-        peer === socket &&
-        threadId === state.selectedId
-      ) {
-        state.queued = data;
-        changed();
-      }
+      do {
+        const page = await request("thread/queue/list", {
+          threadId,
+          limit: 50,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (!current()) return;
+        if (!Array.isArray(page?.data))
+          throw new Error("The daemon returned an invalid queue.");
+        rows.push(...page.data);
+        cursor = page.nextCursor;
+        if (cursor && cursors.has(cursor))
+          throw new Error("The daemon returned a repeated queue cursor.");
+        cursors.add(cursor);
+      } while (cursor);
+      state.queued = rows;
+      onQueueSnapshot(threadId, rows);
+      changed();
     } catch {
-      // Older daemons can still serve transcripts without a submission queue.
+      if (current()) onQueueSnapshot(threadId, null);
     }
   }
   let olderCursor, olderRequest;
@@ -4000,6 +4015,7 @@ export function createAgentClient({
   return {
     state,
     refresh,
+    refreshQueue,
     acknowledgeRead,
     markCatalogRead,
     answerAsyncQuestion,
@@ -4303,6 +4319,7 @@ export function createAgentClient({
     async removeQueued(
       queuedSubmissionId,
       expectedThreadId = state.selectedId,
+      beforeRemove,
     ) {
       const threadId = writableThread();
       if (threadId !== expectedThreadId || threadId !== state.selectedId)
@@ -4321,14 +4338,19 @@ export function createAgentClient({
         throw new Error("The queued message has no restorable input.");
       const peer = socket;
       const generation = selection;
+      beforeRemove?.(input, temporaryDrafts.has(queuedSubmissionId));
       const result = await request("thread/queue/delete", {
         threadId,
         queuedSubmissionId,
       });
-      if (typeof result?.deleted !== "boolean")
-        throw new Error(
+      if (typeof result?.deleted !== "boolean") {
+        void refreshQueue(threadId);
+        const error = new Error(
           "Codex did not confirm whether the queued message was removed.",
         );
+        error.deliveryUnconfirmed = true;
+        throw error;
+      }
       if (
         result.deleted &&
         temporaryDrafts.get(queuedSubmissionId)?.sideId === threadId

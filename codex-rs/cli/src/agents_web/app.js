@@ -142,6 +142,25 @@ const client = createAgentClient({
   monitorHost: !diffWindow && !fileWindow,
   initialSideId: launchSide,
   onSideDraft: recordDraftDelivery,
+  onQueueSnapshot(threadId, rows) {
+    for (const draft of draftDeliveries.values()) {
+      if (
+        draft.sideId !== threadId ||
+        (draft.status !== "checking" && draft.status !== "queueUnavailable")
+      )
+        continue;
+      if (!rows) {
+        if (draft.status !== "queueUnavailable")
+          recordDraftDelivery({ id: draft.id, status: "queueUnavailable" });
+        continue;
+      }
+      const queued = rows.some((row) => row.id === draft.queuedSubmissionId);
+      recordDraftDelivery({
+        id: draft.id,
+        status: queued ? "settled" : "recover",
+      });
+    }
+  },
   onSideArchived(parentId, sideId) {
     const url = new URL(location.href);
     if (
@@ -327,7 +346,13 @@ try {
           Array.isArray(draft.attachmentNames) &&
           draft.attachmentNames.every((name) => typeof name === "string")))
     )
-      draftDeliveries.set(draft.id, { ...draft, status: "recover" });
+      draftDeliveries.set(draft.id, {
+        ...draft,
+        status:
+          draft.queuedSubmissionId && draft.target !== "temporary"
+            ? "checking"
+            : "recover",
+      });
 } catch {
   // Current-tab drafts still work if browser storage is unavailable.
 }
@@ -341,23 +366,44 @@ function recordDraftDelivery(change) {
       ...draftDeliveries.get(change.id),
       ...change,
     });
-  let stored = true;
   try {
-    if (draftDeliveries.size)
-      sessionStorage.setItem(
-        draftDeliveryKey,
-        JSON.stringify(
-          [...draftDeliveries.values()].map((draft) =>
-            draft.target ? { ...draft, images: [] } : draft,
-          ),
-        ),
+    if (draftDeliveries.size) {
+      const drafts = [...draftDeliveries.values()].map((draft) =>
+        draft.target && !draft.queuedSubmissionId
+          ? { ...draft, images: [] }
+          : draft,
       );
-    else sessionStorage.removeItem(draftDeliveryKey);
+      try {
+        sessionStorage.setItem(draftDeliveryKey, JSON.stringify(drafts));
+      } catch {
+        // Large queued images may only fit in memory. Keep the text and attachment names across reload.
+        sessionStorage.setItem(
+          draftDeliveryKey,
+          JSON.stringify(
+            drafts.map((draft) =>
+              draft.queuedSubmissionId
+                ? {
+                    ...draft,
+                    attachmentNames: [
+                      ...draft.attachmentNames,
+                      ...draft.images
+                        .filter((image) => image.url)
+                        .map((image) => image.name),
+                    ],
+                    images: draft.images.filter((image) => !image.url),
+                  }
+                : draft,
+            ),
+          ),
+        );
+      }
+    } else sessionStorage.removeItem(draftDeliveryKey);
   } catch {
-    stored = false;
+    schedule();
+    return false;
   }
   schedule();
-  return stored;
+  return true;
 }
 let filter = "all";
 let selected;
@@ -671,7 +717,11 @@ function renderSideNavigation() {
 }
 async function useRecoveredDraft(draft) {
   const parent = draft.mainId;
-  if (state.mainId !== parent || !draftDeliveries.has(draft.id)) return;
+  if (
+    state.mainId !== parent ||
+    draftDeliveries.get(draft.id)?.status !== "recover"
+  )
+    return;
   if (draft.target === "composer") {
     if (
       state.selectedId !== draft.sideId ||
@@ -716,7 +766,7 @@ async function useRecoveredDraft(draft) {
 function renderUnconfirmedDrafts() {
   const drafts = [...draftDeliveries.values()].filter(
     (draft) =>
-      draft.status === "recover" &&
+      (draft.status === "recover" || draft.status === "queueUnavailable") &&
       draft.mainId === state.mainId &&
       (draft.target !== "composer" || draft.sideId === state.selectedId),
   );
@@ -724,7 +774,9 @@ function renderUnconfirmedDrafts() {
   panel.hidden = !drafts.length;
   if (!drafts.length) return;
   const onlySide = drafts.every((draft) => draft.target !== "composer");
-  panel.firstElementChild.textContent = `Unconfirmed ${onlySide ? "side " : ""}${drafts.length === 1 ? "draft" : "drafts"} (${drafts.length})`;
+  const label = `Unconfirmed ${onlySide ? "side " : ""}${drafts.length === 1 ? "draft" : "drafts"} (${drafts.length})`;
+  if (panel.firstElementChild.textContent !== label)
+    panel.firstElementChild.textContent = label;
   reconcile(
     $("side-draft-list"),
     drafts.map((draft) => ({
@@ -740,7 +792,9 @@ function renderUnconfirmedDrafts() {
         const row = el("li");
         row.dataset.sideId = draft.sideId;
         if (draft.text) row.append(el("pre", "plain", draft.text));
-        const missing = draft.attachmentNames?.slice(draft.images.length);
+        const missing = draft.queuedSubmissionId
+          ? draft.attachmentNames
+          : draft.attachmentNames?.slice(draft.images.length);
         if (missing?.length)
           row.append(el("span", "file-path", `Reattach ${missing.join(", ")}`));
         if (draft.images.length)
@@ -761,18 +815,32 @@ function renderUnconfirmedDrafts() {
                 .catch(showError),
             ),
           );
-        const restore = button(
-          draft.target === "composer" ? "Add to draft" : "Use in side chat",
-          "secondary",
-          (event) => busy(event.currentTarget, () => useRecoveredDraft(draft)),
-        );
-        restore.disabled =
-          state.connection !== "connected" ||
-          state.creatingSide ||
-          (!draft.text && !draft.images.length) ||
-          (draft.target === "composer" &&
-            (state.thread?.id !== draft.sideId ||
-              state.thread.canAcceptDirectInput === false));
+        const restore =
+          draft.status === "queueUnavailable"
+            ? button("Retry queue check", "secondary", (event) =>
+                busy(event.currentTarget, () =>
+                  client.refreshQueue(draft.sideId),
+                ),
+              )
+            : button(
+                draft.target === "composer"
+                  ? "Add to draft"
+                  : "Use in side chat",
+                "secondary",
+                (event) =>
+                  busy(event.currentTarget, () => useRecoveredDraft(draft)),
+              );
+        if (draft.status === "queueUnavailable") {
+          row.append(el("span", "file-path", "Could not check the queue."));
+          restore.disabled = state.connection !== "connected";
+        } else
+          restore.disabled =
+            state.connection !== "connected" ||
+            state.creatingSide ||
+            (!draft.text && !draft.images.length) ||
+            (draft.target === "composer" &&
+              (state.thread?.id !== draft.sideId ||
+                state.thread.canAcceptDirectInput === false));
         actions.append(
           restore,
           button("Dismiss", "secondary", () =>
@@ -6951,6 +7019,54 @@ const syncHeaderActions = installHeaderActions({
   },
 });
 
+async function moveQueuedToDraft(threadId, queuedSubmissionId) {
+  let snapshot;
+  try {
+    const removed = await client.removeQueued(
+      queuedSubmissionId,
+      threadId,
+      (input, hasTemporaryBackup) => {
+        const text = input
+          .filter((part) => part.type === "text" && part.text)
+          .map((part) => part.text)
+          .join("\n\n");
+        const images = input
+          .filter((part) => part.type !== "text")
+          .map(restoredAttachment);
+        snapshot = { text, images };
+        // The temporary side queue already holds a recoverable copy until deletion is confirmed.
+        if (hasTemporaryBackup) return;
+        snapshot = {
+          id: crypto.randomUUID(),
+          mainId: state.mainId,
+          sideId: threadId,
+          target:
+            sideSelected() && state.sideStorage === "temporary"
+              ? "temporary"
+              : "composer",
+          queuedSubmissionId,
+          text,
+          images,
+          attachmentNames: [],
+          status: "removing",
+        };
+        recordDraftDelivery(snapshot);
+      },
+    );
+    if (removed) appendToDraft(threadId, snapshot.text, snapshot.images);
+    if (snapshot?.id)
+      recordDraftDelivery({ id: snapshot.id, status: "settled" });
+  } catch (error) {
+    if (snapshot?.id) {
+      let status = "settled";
+      if (error.connectionClosed || error.deliveryUnconfirmed)
+        status = snapshot.target === "temporary" ? "recover" : "checking";
+      recordDraftDelivery({ id: snapshot.id, status });
+    }
+    throw error;
+  }
+}
+
 function renderQueue() {
   const threadId = state.selectedId;
   const queued = state.queued.filter((item) => !isStreamRetry(item));
@@ -6975,18 +7091,9 @@ function renderQueue() {
           const label = el("span", "", preview);
           label.title = preview;
           const remove = button("Remove", "secondary", (event) =>
-            busy(event.currentTarget, async () => {
-              const removed = await client.removeQueued(item.id, threadId);
-              if (!removed) return;
-              const text = removed.input
-                .filter((part) => part.type === "text" && part.text)
-                .map((part) => part.text)
-                .join("\n\n");
-              const attachments = removed.input
-                .filter((part) => part.type !== "text")
-                .map(restoredAttachment);
-              appendToDraft(removed.threadId, text, attachments);
-            }),
+            busy(event.currentTarget, () =>
+              moveQueuedToDraft(threadId, item.id),
+            ),
           );
           remove.title = "Move this queued message back to the composer";
           remove.setAttribute(

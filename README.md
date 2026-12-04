@@ -73,6 +73,8 @@ Select a session to see its history, follow the live reply, or send a message. A
 
 You can write your next reply while the daemon confirms a submission, including a prompt sent with `/plan`, `/review`, `/side`, or `/btw`. A rejected message returns to its original draft. If the connection drops before confirmation, check the conversation or queue, then open **Unconfirmed drafts** to restore or dismiss the message. After a reload, the recovery entry names any images to reattach. If the browser cannot save a recovery copy, the original prompt stays in the editor and shows **Sending…** until the request finishes.
 
+If the connection drops while removing a queued message, the browser checks that session’s queue when you reopen it or reconnect. A message still in the queue stays there. If it has disappeared, **Add to draft** lets you recover the captured message for editing. If the queue is unavailable, you can copy the text or retry the check.
+
 Opening a session loads its latest turn first. You can reply or steer as soon as the daemon confirms the attachment while earlier turns fill in above it. Bookmark the conversation URL to open it directly.
 
 Drag a filled pin up or down to reorder **Pinned**. Release at the line above or below another pinned session. You can also focus the pin and press **Alt+Up** or **Alt+Down**, or choose **Move up in Pinned** or **Move down in Pinned** from the row’s **•••** menu. A click or tap on the pin still unpins it. The shared daemon saves the order.

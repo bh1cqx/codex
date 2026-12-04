@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const first = "00000000-0000-4000-8000-000000000001";
@@ -33,6 +33,7 @@ function queueHost() {
       [second, []],
     ]),
     peers = new Set(),
+    unavailableQueues = new Set(),
     deletions = [],
     added = [],
     turns = [];
@@ -50,6 +51,7 @@ function queueHost() {
     deletions,
     added,
     turns,
+    unavailableQueues,
     changed,
     handle({ peer, id, method, params }) {
       if (!peers.has(peer)) {
@@ -82,13 +84,33 @@ function queueHost() {
             },
           ],
         });
-      else if (method === "thread/queue/list")
-        result({ data: rows.get(tid), nextCursor: null });
-      else if (method === "thread/queue/delete") {
+      else if (method === "thread/queue/list") {
+        if (unavailableQueues.has(tid)) {
+          peer.send(
+            JSON.stringify({
+              id,
+              error: { code: -32000, message: "Queue unavailable" },
+            }),
+          );
+          return true;
+        }
+        const offset = Number(params.cursor ?? 0);
+        const items = rows.get(tid);
+        result({
+          data: items.slice(offset, offset + params.limit),
+          nextCursor:
+            items.length > offset + params.limit
+              ? String(offset + params.limit)
+              : null,
+        });
+      } else if (method === "thread/queue/delete") {
         // A second client may change the queue before this request returns.
         deletions.push({
           threadId: tid,
           id: params.queuedSubmissionId,
+          disconnect() {
+            peer.close({ code: 1001 });
+          },
           respond(outcome) {
             if (outcome === true) {
               rows.set(
@@ -276,14 +298,147 @@ async function run(browser, mobile) {
         () => document.documentElement.scrollWidth <= innerWidth + 1,
       ),
     );
+    const recovery = p.locator("#side-draft-recovery");
+    const contents = [
+      text("Restore after reconnect"),
+      { type: "image", url: png },
+      mention,
+    ];
+    h.rows.set(second, [item("accepted", contents)]);
+    h.changed(second);
+    await composer(p).fill("Keep my newer draft");
+    const lost = await removeAndHold(5);
+    await selectThread(p, first, mobile);
+    h.rows.set(second, []);
+    lost.disconnect();
+    await p.waitForFunction(
+      () =>
+        document.querySelector("#connection").dataset.state === "disconnected",
+    );
+    await p.waitForFunction(
+      () => document.querySelector("#connection").dataset.state === "connected",
+    );
+    await value(p, restored);
+    assert(!(await recovery.isVisible()));
+    await selectThread(p, second, mobile);
+    await recovery.waitFor();
+    await recovery.locator("summary").click();
+    assert.match(await recovery.innerText(), /Restore after reconnect/);
+    await click(recovery.getByRole("button", { name: "Add to draft" }));
+    await value(p, "Keep my newer draft\n\nRestore after reconnect");
+    assert.equal(await p.locator("#attachments li").count(), 2);
+
+    h.rows.set(second, [item("retained", contents)]);
+    h.changed(second);
+    await removeAndHold(6);
+    h.rows.set(second, [
+      ...Array.from({ length: 50 }, (_, i) =>
+        item(`prior-${i}`, [text(`Other ${i}`)]),
+      ),
+      item("retained", contents),
+    ]);
+    await p.reload();
+    await p
+      .locator("#queued-list")
+      .getByText("Restore after reconnect", { exact: false })
+      .waitFor({ state: "attached" });
+    assert(
+      !(await recovery.isVisible()),
+      "A queued message on a later page must stay queued",
+    );
+    h.rows.set(second, [item("reloaded", contents)]);
+    h.changed(second);
+    await removeAndHold(7);
+    h.rows.set(second, []);
+    await p.reload();
+    await recovery.waitFor();
+    await recovery.locator("summary").click();
+    await click(recovery.getByRole("button", { name: "Add to draft" }));
+    await value(
+      p,
+      "Keep my newer draft\n\nRestore after reconnect\n\nRestore after reconnect",
+    );
+    assert.equal(await p.locator("#attachments li").count(), 2);
+    h.rows.set(second, [item("large", contents)]);
+    h.changed(second);
+    await p.evaluate(() => {
+      const store = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (
+          key === "codex-pending-side-drafts" &&
+          value.includes("data:image/")
+        )
+          throw new DOMException("Storage full", "QuotaExceededError");
+        return store.call(this, key, value);
+      };
+    });
+    await removeAndHold(8);
+    h.rows.set(second, []);
+    await p.reload();
+    await recovery.waitFor();
+    await recovery.locator("summary").click();
+    assert.match(await recovery.innerText(), /Reattach Image/);
+    await click(recovery.getByRole("button", { name: "Add to draft" }));
+    assert.deepEqual(
+      await p.locator("#attachments .attachment-name").allTextContents(),
+      [mention.name],
+    );
+    h.rows.set(second, [item("still-queued", contents)]);
+    h.changed(second);
+    const unavailable = await removeAndHold(9);
+    h.unavailableQueues.add(second);
+    unavailable.disconnect();
+    await recovery
+      .getByText("Could not check the queue.")
+      .waitFor({ timeout: 5500 });
+    assert(
+      await recovery.getByRole("button", { name: "Copy text" }).isVisible(),
+    );
+    assert.equal(
+      await recovery.getByRole("button", { name: "Add to draft" }).count(),
+      0,
+    );
+    h.unavailableQueues.delete(second);
+    await click(recovery.getByRole("button", { name: "Retry queue check" }));
+    await recovery.waitFor({ state: "hidden" });
+    await showQueue(p);
+    assert.equal(await remove().count(), 1);
+
+    await p.evaluate(() => {
+      for (const method of ["getItem", "setItem", "removeItem"])
+        Storage.prototype[method] = () => {
+          throw new DOMException("Storage disabled", "SecurityError");
+        };
+    });
+    await composer(p).fill("Earlier draft");
+    const confirmed = await removeAndHold(10);
+    confirmed.respond(true);
+    await value(p, "Earlier draft\n\nRestore after reconnect");
+    h.rows.set(second, [item("memory", [text("Recovered in this tab")])]);
+    h.changed(second);
+    const inMemory = await removeAndHold(11);
+    h.rows.set(second, []);
+    inMemory.disconnect();
+    await recovery.waitFor();
+    if (!(await recovery.evaluate((node) => node.open)))
+      await recovery.locator("summary").click();
+    await click(recovery.getByRole("button", { name: "Add to draft" }));
+    await value(
+      p,
+      "Earlier draft\n\nRestore after reconnect\n\nRecovered in this tab",
+    );
+    assert.deepEqual(h.turns, []);
+    assert.equal(h.added.length, 2);
   } finally {
     await ctx.close();
   }
 }
 (async () => {
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-  });
+  const browser = process.argv.includes("--webkit")
+    ? await webkit.launch()
+    : await chromium.launch({
+        executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+      });
   try {
     for (const mobile of [false, true]) await run(browser, mobile);
   } finally {
