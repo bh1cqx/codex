@@ -971,6 +971,15 @@ kbd {
   position: relative;
   background: var(--surface);
 }
+@media screen and (min-width: 761px) {
+  .session-face {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 48px;
+  }
+  .reading .session-face {
+    contain-intrinsic-block-size: auto 64px;
+  }
+}
 .session-face:has(> .session-row > .pill[data-status="working"]) {
   background-color: color-mix(in srgb, var(--working-badge) 8%, var(--surface));
 }
