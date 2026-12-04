@@ -1220,6 +1220,7 @@ export function installNavigator({
       const name = document.createElement("span");
       name.className = "option-name";
       const title = document.createElement("strong");
+      title.dir = "auto";
       if (row.range) {
         const { start, end } = row.range;
         const mark = document.createElement("mark");
@@ -1229,6 +1230,7 @@ export function installNavigator({
       name.append(title);
       if (row.detail) {
         const detail = document.createElement("small");
+        detail.dir = "auto";
         detail.textContent = row.detail;
         name.append(detail);
       }
