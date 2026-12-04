@@ -2175,8 +2175,59 @@ const groupNames = {
 };
 const collapsedCatalogGroups = new Set();
 const collapsedSearchGroups = new Set();
-let previousCatalogQuery = "";
+let previousCatalogQuery = null;
 let catalogMatch = null;
+const catalogViewKey = "codex-web-catalog-view";
+function rememberCatalogView() {
+  if (sessionWindow) return;
+  try {
+    sessionStorage.setItem(
+      catalogViewKey,
+      JSON.stringify({
+        grouping: $("grouping").value,
+        filter,
+        directory: catalogDirectory,
+        query: $("query").value,
+        collapsed: [...collapsedCatalogGroups],
+        collapsedSearch: [...collapsedSearchGroups],
+      }),
+    );
+  } catch {
+    // The view still works when tab storage is unavailable.
+  }
+}
+function restoreCatalogView() {
+  if (sessionWindow) return;
+  try {
+    const type = performance.getEntriesByType("navigation")[0]?.type;
+    if (type !== "reload" && type !== "back_forward") {
+      sessionStorage.removeItem(catalogViewKey);
+      return;
+    }
+    const view = JSON.parse(sessionStorage.getItem(catalogViewKey));
+    if (!view) return;
+    if ([...$("grouping").options].some((o) => o.value === view.grouping))
+      $("grouping").value = view.grouping;
+    if (
+      [...$("filters").querySelectorAll("button")].some(
+        (b) => b.dataset.filter === view.filter,
+      )
+    )
+      filter = view.filter;
+    catalogDirectory = typeof view.directory === "string" ? view.directory : "";
+    if (typeof view.query === "string") $("query").value = view.query;
+    for (const [keys, set] of [
+      [view.collapsed, collapsedCatalogGroups],
+      [view.collapsedSearch, collapsedSearchGroups],
+    ]) {
+      if (Array.isArray(keys))
+        for (const key of keys) if (typeof key === "string") set.add(key);
+    }
+  } catch {
+    // A stale view cannot prevent opening the session list.
+  }
+}
+restoreCatalogView();
 function catalogEntries(visible, grouping, collapsed) {
   const groups = new Map();
   for (const { thread, row, group, color } of visible) {
@@ -2318,12 +2369,17 @@ $("session-list").addEventListener("click", (event) => {
 });
 function renderCatalog() {
   if (!state) return;
-  if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount)
+  if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
     catalogDirectory = "";
+    filter = "all";
+    $("query").value = "";
+    collapsedCatalogGroups.clear();
+    collapsedSearchGroups.clear();
+  }
   const threads = state.threads;
   const query = $("query").value.trim();
   if (query !== previousCatalogQuery) {
-    collapsedSearchGroups.clear();
+    if (previousCatalogQuery !== null) collapsedSearchGroups.clear();
     previousCatalogQuery = query;
     catalogMatch = query
       ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")
@@ -7502,8 +7558,10 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
   $("refresh").disabled = true;
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) attemptedRead = null;
-  else checkViewedResult();
+  if (document.hidden) {
+    attemptedRead = null;
+    rememberCatalogView();
+  } else checkViewedResult();
   if (!diffWindow) renderTurnStatus();
   if (
     document.visibilityState === "visible" &&
@@ -7515,6 +7573,7 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("pagehide", (event) => {
+  rememberCatalogView();
   attachmentDrafts.flushEvicted();
   clearInterval(turnClock);
   turnClock = undefined;
