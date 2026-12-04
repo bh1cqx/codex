@@ -141,7 +141,9 @@ async function verify(browser, touch) {
     const message = page.locator('[data-item-id="answer"]');
     if (!touch) await message.hover();
     await tap(message.getByRole("button", { name: "Copy reply" }));
-    await page.waitForFunction(() => window.copied === "First inspect the report. Then Inspect items.");
+    await page.waitForFunction(
+      () => window.copied === "First inspect the report. Then Inspect items.",
+    );
     await field.fill("/copy");
     await field.press("Enter");
     await page.waitForFunction((expected) => window.copied === expected, plain);
@@ -223,6 +225,15 @@ async function verify(browser, touch) {
       turn: { id: "live", status: "interrupted", items: [] },
     });
     await broken.getByText(/prompt="unfinished/).waitFor();
+    await tap(
+      page
+        .locator('[data-item-id="broken"]')
+        .getByRole("button", { name: "Copy reply" }),
+    );
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      await broken.innerText(),
+    );
     await page.goto(`${origin}/?thread=${other}`);
     await offer.waitFor();
     await tap(offer);
