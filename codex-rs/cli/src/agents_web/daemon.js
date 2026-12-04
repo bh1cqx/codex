@@ -1,3 +1,4 @@
+import { assistantPreviewText } from "./file-citations.js";
 import {
   asyncAnswerText,
   ELICITATION_REQUEST,
@@ -1645,7 +1646,7 @@ export function createAgentClient({
               }
             }
           }
-          for (const { item } of page.data) {
+          for (const { item, completedAtMs } of page.data) {
             changedItems.delete(JSON.stringify([turn.id, item.id]));
             head ??= {
               id: item.id,
@@ -1655,7 +1656,13 @@ export function createAgentClient({
             if (latest && item.type === "userMessage")
               latestPrompt ??= userPreview(item);
             if (latest && item.type === "agentMessage")
-              lastMessage ??= item.text.slice(0, 240);
+              lastMessage ??= assistantPreviewText(
+                item.text,
+                turn.status === "inProgress" &&
+                  head.id === item.id &&
+                  (completedAtMs ?? item.completedAtMs) == null,
+                240,
+              );
             if (saved?.head?.turnId === turn.id && saved.head.id === item.id) {
               if (latest && saved.snippet.latestTurn?.id === turn.id) {
                 latestPrompt ??= saved.snippet.latestPrompt;

@@ -1,5 +1,11 @@
 import { selectionMarkdown } from "./copy-markdown.js";
-import { isStreamRetry, recency, SESSION_COLORS } from "./daemon.js";
+import { assistantPreviewText } from "./file-citations.js";
+import {
+  isStreamRetry,
+  itemLifecycle,
+  recency,
+  SESSION_COLORS,
+} from "./daemon.js";
 
 const byId = (id) => document.getElementById(id);
 
@@ -1131,6 +1137,7 @@ export function installNavigator({
     localSearch,
     lookup = 0;
   const seenSearchCursors = new Set();
+  const projectedItems = new Map();
   const current = (n) =>
     generation === n &&
     sourceAccount === client.state.catalogAccount &&
@@ -1285,6 +1292,29 @@ export function installNavigator({
     empty.hidden = !message;
   }
 
+  function previewText(item, turn) {
+    return assistantPreviewText(
+      item.text ?? "",
+      turn.status === "inProgress" &&
+        item === turn.items.at(-1) &&
+        item.completedAtMs == null &&
+        item[itemLifecycle] !== "item/completed",
+    );
+  }
+
+  function messageExcerpt(text, pos, length) {
+    const start = Math.max(0, pos - 40),
+      end = Math.min(text.length, pos + length + 100);
+    const offset = pos - start + (start ? 1 : 0);
+    return {
+      title:
+        (start ? "…" : "") +
+        text.slice(start, end) +
+        (end < text.length ? "…" : ""),
+      range: length ? { start: offset, end: offset + length } : null,
+    };
+  }
+
   function loadedMessages(term, role) {
     const query = term.toLocaleLowerCase();
     const rows = [];
@@ -1305,27 +1335,15 @@ export function installNavigator({
                 .filter((p) => p.type === "text")
                 .map((p) => p.text)
                 .join(" ")
-            : (item.text ?? "");
+            : previewText(item, turn);
         const pos = text.toLocaleLowerCase().indexOf(query);
         if (pos < 0 || !text.trim()) continue;
-        const start = Math.max(0, pos - 40),
-          end = Math.min(text.length, pos + query.length + 100);
-        const title =
-          (start ? "…" : "") +
-          text.slice(start, end) +
-          (end < text.length ? "…" : "");
         rows.push({
           id: JSON.stringify([turn.id, item.id]),
           itemId: item.id,
           turnId: turn.id,
-          title,
+          ...messageExcerpt(text, pos, query.length),
           detail: item.type === "userMessage" ? "You" : "Codex",
-          range: query
-            ? {
-                start: pos - start + (start ? 1 : 0),
-                end: pos - start + (start ? 1 : 0) + query.length,
-              }
-            : null,
         });
       }
     return rows.reverse();
@@ -1337,6 +1355,45 @@ export function installNavigator({
     more.hidden = !client.state.hasOlderTurns;
     more.textContent = "Load earlier turns";
     draw(rows, message || (rows.length ? "" : "No matches in loaded turns."));
+  }
+
+  // An indexed excerpt can start inside a hidden prompt. Use the complete local item when available.
+  function indexedPreview(hit, query) {
+    const turn =
+      client.state.historyTurn?.id === hit.turnId
+        ? client.state.historyTurn
+        : client.state.turns.find((entry) => entry.id === hit.turnId);
+    const item = turn?.items?.find((entry) => entry.id === hit.itemId);
+    if (
+      item?.type !== "agentMessage" ||
+      !item.text?.includes(":codex-followup[")
+    )
+      return null;
+    const key = JSON.stringify([hit.turnId, hit.itemId]);
+    let projected = projectedItems.get(key);
+    if (projected === null) return null;
+    if (!projected) {
+      const text = previewText(item, turn);
+      if (text === item.text) {
+        projectedItems.set(key, null);
+        return null;
+      }
+      const pattern = new RegExp(
+        query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        "giu",
+      );
+      projected = { text, matches: text.matchAll(pattern), occurrence: 0 };
+      projectedItems.set(key, projected);
+    }
+    const { value: match } = projected.matches.next();
+    return match
+      ? [
+          {
+            ...messageExcerpt(projected.text, match.index, match[0].length),
+            occurrence: projected.occurrence++,
+          },
+        ]
+      : [];
   }
 
   async function findMessages(n, query, cursor) {
@@ -1361,15 +1418,21 @@ export function installNavigator({
         const key = JSON.stringify([hit.turnId, hit.itemId]);
         const occurrence = counts.get(key) || 0;
         counts.set(key, occurrence + 1);
-        rows.push({
-          occurrence,
-          id: JSON.stringify([cursor, rows.length]),
-          itemId: hit.itemId,
-          turnId: hit.turnId,
-          turnCursor: hit.turnCursor,
-          title: hit.snippet,
-          range: hit.snippetMatchRange,
-        });
+        const previews = indexedPreview(hit, query) ?? [
+          {
+            occurrence,
+            title: hit.snippet,
+            range: hit.snippetMatchRange,
+          },
+        ];
+        for (const preview of previews)
+          rows.push({
+            ...preview,
+            id: JSON.stringify([cursor, rows.length]),
+            itemId: hit.itemId,
+            turnId: hit.turnId,
+            turnCursor: hit.turnCursor,
+          });
       }
       searchCursor = page.nextCursor;
       more.hidden = !searchCursor;
@@ -1512,6 +1575,7 @@ export function installNavigator({
       searchCursor = null;
       localSearch = false;
       seenSearchCursors.clear();
+      projectedItems.clear();
       if (!query || !client.supportsIndexedHistory()) {
         loadedResults(
           query,
@@ -1799,6 +1863,7 @@ export function installNavigator({
     if (dialog.open) return;
     generation++;
     clearTimeout(timer);
+    projectedItems.clear();
     sessionSearch = null;
   });
   document.addEventListener("keydown", (event) => {

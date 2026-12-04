@@ -78,8 +78,11 @@ async function conversation(
         ),
       ],
     }));
-    turns[1].items[1].text = "An old assistant Needle answer.";
+    turns[1].items[1].text =
+      'An old assistant Needle answer. :codex-followup[Review **details**]{prompt="A hidden Needle payload"}';
     turns[3].items[0] = user("u3", "A user Needle prompt.");
+    turns.at(-1).items[1].text =
+      'Choice. :codex-followup[Inspect **café**]{prompt="hiddenOnly Inspect café"}. Then Inspect café.';
     const thread = {
       id: first,
       name: "Archive project",
@@ -151,6 +154,25 @@ async function conversation(
             turnCursor: `at-${i}`,
           };
         };
+        if (
+          ["inspect café", "hiddenonly"].includes(
+            params.searchTerm.toLowerCase(),
+          )
+        ) {
+          const hit = {
+            turnId: "turn-17",
+            itemId: "a17",
+            turnCursor: "at-17",
+            snippet: "… hiddenOnly Inspect café",
+            snippetMatchRange: { start: 2, end: 12 },
+          };
+          const hidden = params.searchTerm.toLowerCase() === "hiddenonly";
+          send({
+            data: hidden || !params.cursor ? [hit] : [hit, hit],
+            nextCursor: hidden || params.cursor ? null : "visible-two",
+          });
+          return true;
+        }
         const v = params.searchTerm.toLowerCase() === "needle";
         send({
           data: v ? [params.cursor ? hit(3, 0) : hit(1, 1)] : [],
@@ -186,6 +208,25 @@ async function conversation(
       "First unread",
     );
     await p.locator("#find-prompt").click();
+    if (!legacy) {
+      const field = p.locator("#navigator-search"),
+        results = p.locator("#navigator-list");
+      await field.fill("hiddenOnly");
+      await p
+        .locator("#navigator-empty")
+        .filter({ hasText: "No matching messages" })
+        .waitFor();
+      await field.fill("Inspect café");
+      await results
+        .locator("mark")
+        .filter({ hasText: "Inspect café" })
+        .waitFor();
+      await p.locator("#navigator-more").click();
+      await p.waitForFunction(
+        () => document.querySelectorAll("#navigator-list mark").length === 2,
+      );
+      assert(!(await results.innerText()).includes("hiddenOnly"));
+    }
     await p.locator("#navigator-search").fill("Needle");
     if (legacy) {
       await p.getByText("Searching loaded turns.", { exact: false }).waitFor();
@@ -207,11 +248,15 @@ async function conversation(
       await p.locator("#navigator-list").getByText("A user").waitFor();
       await p.locator("#navigator-author select").selectOption("agentMessage");
     }
-    await p
+    const answer = p
       .locator("#navigator-list [role=option]")
       .filter({ hasText: "old assistant" })
-      .first()
-      .click();
+      .first();
+    if (legacy) {
+      assert((await answer.innerText()).includes("Review details"));
+      assert(!(await answer.innerText()).includes("payload"));
+    }
+    await answer.click();
     await p
       .locator(
         '[data-turn-id="turn-1"][data-item-id="a1"][data-catchup-target]',
