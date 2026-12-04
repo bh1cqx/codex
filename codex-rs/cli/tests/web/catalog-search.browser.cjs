@@ -185,6 +185,15 @@ async function verify(browser, width) {
     await query.press("Enter");
     await dialog.waitFor();
     assert.equal(await search.inputValue(), "orchid");
+    // Reopen before the browser delivers the previous dialog's close event.
+    await dialog.evaluate((node) => {
+      const closed = new Promise((resolve) =>
+        node.addEventListener("close", () => resolve(), { once: true }),
+      );
+      node.close();
+      document.getElementById("search-all-sessions").click();
+      return closed;
+    });
     await dialog.getByRole("option", { name: /Orchid compactor/ }).waitFor();
     assert(searches.includes("orchid"));
     await search.press("Escape");
