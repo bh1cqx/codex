@@ -2515,7 +2515,7 @@ kbd {
   gap: 10px;
   margin-bottom: 2px;
 }
-.byline .message-copy {
+.byline :is(.message-copy, .message-revert) {
   display: inline-grid;
   place-items: center;
   width: 28px;
@@ -2527,20 +2527,23 @@ kbd {
   color: var(--muted);
   background: transparent;
 }
-.message.user .message-copy {
+.message.user :is(.message-copy, .message-revert) {
   margin-inline: 0 auto;
 }
-.message-copy:is(:hover, :focus-visible) {
+.message.user .message-revert:has(+ .message-copy) {
+  margin-inline-end: 0;
+}
+:is(.message-copy, .message-revert):is(:hover, :focus-visible) {
   background: var(--surface);
   color: var(--accent);
 }
 @media (hover: hover) and (pointer: fine) {
-  .message:not(:hover, :focus-within) .message-copy {
+  .message:not(:hover, :focus-within) :is(.message-copy, .message-revert) {
     opacity: 0;
   }
 }
 @media (pointer: coarse) {
-  .byline .message-copy {
+  .byline :is(.message-copy, .message-revert) {
     width: 44px;
     height: 44px;
   }
@@ -5156,6 +5159,33 @@ dialog h2 {
 #dialog-body label {
   display: grid;
   gap: 5px;
+}
+.checkpoint-dialog {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.checkpoint-dialog p,
+.checkpoint-quote {
+  margin: 0;
+}
+.checkpoint-quote {
+  max-height: min(25vh, 10em);
+  overflow: auto;
+  padding: 6px 10px;
+  border-inline-start: 2px solid var(--user-rail, var(--accent));
+  background: var(--user-bg);
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+#dialog-body .checkpoint-restore {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.checkpoint-dialog select {
+  min-width: 0;
+  width: 100%;
 }
 .new-session-options {
   margin-block-start: 12px;

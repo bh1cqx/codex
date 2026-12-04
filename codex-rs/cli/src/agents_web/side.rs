@@ -8,6 +8,7 @@ use codex_context_fragments::SideConversationPolicy;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::HistoryPosition;
 use codex_rollout::ResponseItemEnvelope;
 use codex_rollout::RolloutItem;
 use serde::Serialize;
@@ -38,24 +39,6 @@ impl ParentSettings {
         {
             self.runtime_workspace_roots = Some(roots);
         }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct CreationLocks(
-    std::sync::Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-);
-
-impl CreationLocks {
-    fn parent(&self, parent: ThreadId) -> Arc<tokio::sync::Mutex<()>> {
-        let mut owners = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        owners.retain(|_, owner| owner.strong_count() != 0);
-        if let Some(owner) = owners.get(&parent).and_then(|owner| owner.upgrade()) {
-            return owner;
-        }
-        let owner = Arc::new(tokio::sync::Mutex::new(()));
-        owners.insert(parent, Arc::downgrade(&owner));
-        owner
     }
 }
 
@@ -373,52 +356,81 @@ async fn checkpoint(
     parent: ThreadId,
     child: ThreadId,
 ) -> anyhow::Result<Option<String>> {
-    let Some(path) = super::context::owned_rollout(home, path, child) else {
+    let Some(mut path) = super::context::owned_rollout(home, path, child) else {
         return Ok(None);
     };
-    let mut reader = codex_rollout::open_rollout_line_reader(&path).await?;
-    let mut identified = false;
-    let mut policy = false;
-    while let Some(line) = reader.next_line().await? {
-        let line = codex_rollout::parse_rollout_line(&line)?;
-        match line.item {
-            RolloutItem::SessionMeta(meta) => {
-                if meta.meta.id != child
-                    || !meta.meta.attached_thread
-                    || meta.meta.forked_from_id != Some(parent)
-                    || meta
-                        .meta
-                        .thread_source
-                        .as_ref()
-                        .map(|source| source.as_str())
-                        != Some(SOURCE)
-                {
-                    return Ok(None);
-                }
-                identified = true;
+    let mut prefix: Option<HistoryPosition> = None;
+    let mut visited = HashSet::new();
+    loop {
+        let mut reader = codex_rollout::open_rollout_line_reader(&path).await?;
+        let mut identified = false;
+        let mut policy = false;
+        let mut base = None;
+        let mut offset = 0;
+        while let Some(raw) = reader.next_line().await? {
+            offset += raw.len() as u64 + 1;
+            if prefix.is_some_and(|end| offset > end.end_byte_offset) {
+                break;
             }
-            RolloutItem::ResponseItem(ResponseItemEnvelope {
-                item: ResponseItem::Message { role, content, .. },
-                ..
-            }) if identified => {
-                let [ContentItem::InputText { text }] = content.as_slice() else {
-                    continue;
-                };
-                if role == "developer" {
-                    policy |= SideConversationPolicy::matches_text(text)
-                }
-                if policy && role == "user" && text.lines().next() == Some(SIDE_BOUNDARY_TITLE) {
-                    return Ok(Some(line.timestamp));
-                }
+            let line = codex_rollout::parse_rollout_line(&raw)?;
+            if prefix.is_some_and(|end| {
+                line.ordinal
+                    .is_none_or(|ordinal| ordinal >= end.end_ordinal_exclusive)
+            }) {
+                break;
             }
-            RolloutItem::EventMsg {
-                event: EventMsg::TurnStarted(_),
-                ..
-            } => break,
-            _ => {}
+            match line.item {
+                RolloutItem::SessionMeta(meta) => {
+                    if meta.meta.id != child
+                        || !meta.meta.attached_thread
+                        || meta.meta.forked_from_id != Some(parent)
+                        || meta.meta.thread_source.as_ref().map(|s| s.as_str()) != Some(SOURCE)
+                    {
+                        return Ok(None);
+                    }
+                    identified = true;
+                    base = meta.meta.history_base;
+                }
+                RolloutItem::ResponseItem(ResponseItemEnvelope {
+                    item: ResponseItem::Message { role, content, .. },
+                    ..
+                }) if identified => {
+                    let [ContentItem::InputText { text }] = content.as_slice() else {
+                        continue;
+                    };
+                    if role == "developer" {
+                        policy |= SideConversationPolicy::matches_text(text)
+                    }
+                    if policy && role == "user" && text.lines().next() == Some(SIDE_BOUNDARY_TITLE)
+                    {
+                        return Ok(Some(line.timestamp));
+                    }
+                }
+                RolloutItem::EventMsg {
+                    event: EventMsg::TurnStarted(_),
+                    ..
+                } => break,
+                _ => {}
+            }
         }
+        // A reverted chat keeps its boundary in the retained prefix of an earlier child rollout.
+        let Some(base) = base else { return Ok(None) };
+        if codex_rollout::rollout_id_from_path(&path) == Some(child)
+            || base.thread_id == parent
+            || !visited.insert(base.thread_id)
+        {
+            return Ok(None);
+        }
+        let Some(previous) = codex_rollout::find_rollout_path_by_rollout_id(home, base.thread_id)
+            .await?
+            .and_then(|p| super::context::owned_rollout(home, &p, child))
+            .filter(|p| codex_rollout::rollout_id_from_path(p) == Some(base.thread_id))
+        else {
+            return Ok(None);
+        };
+        path = previous;
+        prefix = Some(base);
     }
-    Ok(None)
 }
 
 async fn supports_attached(
@@ -664,7 +676,7 @@ pub(super) async fn run(
     settings: Option<ParentSettings>,
 ) -> anyhow::Result<ResultView> {
     let parent = request.parent();
-    let lock = service.sides.parent(parent);
+    let lock = service.side_locks.for_thread(parent);
     let _guard = match request {
         Request::Open(_) | Request::Archive { .. } => Some(lock.lock().await),
         Request::List(_) => None,

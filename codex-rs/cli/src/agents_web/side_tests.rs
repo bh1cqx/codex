@@ -110,17 +110,84 @@ fn write_side_rollout(
             .map(|item| RolloutItem::ResponseItem(item.into())),
     );
     let mut file = std::fs::File::create(path)?;
-    for item in items {
+    for (ordinal, item) in items.enumerate() {
         serde_json::to_writer(
             &mut file,
             &codex_rollout::RolloutLine {
                 timestamp: "2026-01-01T00:00:01Z".into(),
-                ordinal: None,
+                ordinal: Some(ordinal as u64),
                 item,
             },
         )?;
         writeln!(file)?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reverted_side_requires_its_boundary_inside_the_retained_child_prefix() -> anyhow::Result<()>
+{
+    let home = tempfile::tempdir()?;
+    let sessions = home.path().join(codex_rollout::SESSIONS_SUBDIR);
+    std::fs::create_dir(&sessions)?;
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let new_rollout = ThreadId::new();
+    let original = sessions.join(format!("rollout-2026-01-01T00-00-00-{child}.jsonl"));
+    let current = sessions.join(format!(
+        "rollout-2026-01-01T00-01-00-{child}_{new_rollout}.jsonl"
+    ));
+    write_side_rollout(
+        &original,
+        child,
+        parent,
+        true,
+        SideConversationPolicy::Attached.fork_items(),
+    )?;
+    let bytes = original.metadata()?.len();
+    write_side_rollout(&current, child, parent, true, Vec::new())?;
+    let header = std::fs::read_to_string(&current)?;
+    let point_at = |rollout, ordinal, offset| -> anyhow::Result<()> {
+        let mut line: Value = serde_json::from_str(&header)?;
+        line["payload"]["history_base"] = json!({
+            "thread_id":rollout,"end_ordinal_exclusive":ordinal,"end_byte_offset":offset
+        });
+        std::fs::write(&current, format!("{line}\n"))?;
+        Ok(())
+    };
+    point_at(child, 3, bytes)?;
+    assert!(
+        checkpoint(home.path(), &current, parent, child)
+            .await?
+            .is_some()
+    );
+    for (rollout, ordinal, offset) in [
+        (child, 2, bytes),
+        (child, 3, bytes - 1),
+        (new_rollout, 3, bytes),
+    ] {
+        point_at(rollout, ordinal, offset)?;
+        assert!(
+            checkpoint(home.path(), &current, parent, child)
+                .await?
+                .is_none()
+        );
+    }
+    let unrelated = ThreadId::new();
+    let other_path = sessions.join(format!("rollout-2026-01-01T00-00-00-{unrelated}.jsonl"));
+    write_side_rollout(
+        &other_path,
+        unrelated,
+        parent,
+        true,
+        SideConversationPolicy::Attached.fork_items(),
+    )?;
+    point_at(unrelated, 3, other_path.metadata()?.len())?;
+    assert!(
+        checkpoint(home.path(), &current, parent, child)
+            .await?
+            .is_none()
+    );
     Ok(())
 }
 
