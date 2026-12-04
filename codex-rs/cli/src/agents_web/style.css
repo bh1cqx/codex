@@ -1334,7 +1334,7 @@ kbd {
   #session-list
   .session-face[data-color] {
   --row-tint: 20%;
-  --muted: color-mix(in srgb, var(--ink) 80%, var(--surface));
+  --muted: var(--ink);
   --catalog-selected-muted: var(--muted);
   background-color: color-mix(
     in srgb,
