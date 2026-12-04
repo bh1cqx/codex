@@ -1099,6 +1099,75 @@ fn permission_discovery_and_write_require_the_same_live_interactive_attachment()
 }
 
 #[test]
+fn manual_read_state_requires_one_matching_eligible_row_and_the_displayed_revision()
+-> anyhow::Result<()> {
+    let id = ThreadId::new().to_string();
+    let other = ThreadId::new().to_string();
+    let read = json!({"firstUnread":null,"revision":"seen"});
+    let unread = json!({"firstUnread":{"type":"threadStart"},"revision":"changed"});
+    let row = json!({"id":id,"ephemeral":false,"attachedToThreadId":null});
+    let params = json!({"threadId":id,"expectedRevision":"seen","operation":{"type":"unread"}});
+    let parse = |params: Value| {
+        let result = client_message(
+            &json!({"id":3,"method":"web/catalog/readState/update","params":params}).to_string(),
+            &mut BrowserTab::default(),
+            "/fixture",
+        );
+        match result {
+            Ok(Some(BrowserRequest::CatalogMark(mark))) => Some(mark),
+            _ => None,
+        }
+    };
+    for bad in [
+        json!({"threadId":"invalid"}),
+        json!({"expectedRevision":""}),
+        json!({"unexpected":true}),
+        json!({"operation":{"type":"other"}}),
+        json!({"operation":{"type":"unread","extra":true}}),
+    ] {
+        let mut input = params.clone();
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        assert!(parse(input).is_none());
+    }
+    let mark = parse(params.clone()).context("valid catalog action")?;
+    for bad in [
+        json!({"data":[],"readStates":{&id:read}}),
+        json!({"data":[row,{"id":other}],"readStates":{&id:read}}),
+        json!({"data":[{"id":other,"ephemeral":false}],"readStates":{&id:read}}),
+        json!({"data":[row],"readStates":{&other:read}}),
+        json!({"data":[row],"readStates":null}),
+        json!({"data":[{"id":id,"ephemeral":true}],"readStates":{&id:read}}),
+        json!({"data":[{"id":id,"ephemeral":false,"attachedToThreadId":other}],"readStates":{&id:read}}),
+    ] {
+        assert!(mark.receipt_from_page(&bad).is_none());
+    }
+    let snapshot = |r: &Value| {
+        mark.receipt_from_page(&json!({"data":[row],"readStates":{&id:r}}))
+            .context("valid receipt")
+    };
+    let message = mark.update(snapshot(&read)).map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&message)?,
+        json!({"id":3,"method":"thread/readState/update","params":params})
+    );
+    let conflict = mark.update(snapshot(&unread)).expect_err("stale revision");
+    assert_eq!(
+        serde_json::from_str::<Value>(&conflict)?["error"]["data"],
+        json!({"reason":"readStateConflict","readState":unread})
+    );
+    let mut clear = params.clone();
+    clear["operation"] = json!({"type":"read"});
+    clear["expectedRevision"] = json!("changed");
+    let clear = parse(clear).context("valid read")?;
+    assert!(clear.update(snapshot(&unread)).is_ok());
+    assert!(mark.update(Err(anyhow::anyhow!("Unavailable"))).is_err());
+    Ok(())
+}
+
+#[test]
 fn read_receipts_require_the_selected_view_and_its_observed_revision() -> anyhow::Result<()> {
     let req = |tab: &mut BrowserTab, id: i64, method: &str, params: Value| {
         client_message(
