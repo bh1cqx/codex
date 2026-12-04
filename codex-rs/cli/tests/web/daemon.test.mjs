@@ -948,6 +948,53 @@ test("installation names round-trip as a single shared preference", async (t) =>
   assert.equal(client.state.preferences.palette, "classic");
 });
 
+test("session colors accept sparse updates and keep the previous map on invalid notifications", async (t) => {
+  const id = "12345678-aaaa-4000-8000-000000000001";
+  const base = { colorScheme: "dark", palette: "github" };
+  const colors = { [id]: "rose" };
+  const { client, peer } = await fixture(t, (p, req) => {
+    if (req.method !== "web/preferences/update") return;
+    p.respond(
+      req,
+      req.params.sessionColors[id] === null
+        ? base
+        : { ...base, sessionColors: colors },
+    );
+    return true;
+  });
+  await client.updatePreferences({ sessionColors: colors });
+  assert.deepEqual(client.state.preferences.sessionColors, colors);
+  peer.notify("web/preferences/changed", {
+    ...base,
+    sessionColors: { [id]: "teal" },
+  });
+  assert.equal(client.state.preferences.sessionColors[id], "teal");
+  for (const invalid of [
+    [],
+    null,
+    { bad: "blue" },
+    { [id]: "chartreuse" },
+    { [id]: null },
+  ]) {
+    peer.notify("web/preferences/changed", { ...base, sessionColors: invalid });
+    assert.match(client.state.preferencesError, /invalid appearance/);
+    assert.equal(client.state.preferences.sessionColors[id], "teal");
+  }
+  await assert.rejects(
+    client.updatePreferences({ sessionColors: { [id]: "chartreuse" } }),
+    /valid session and color/,
+  );
+  await client.updatePreferences({ sessionColors: { [id]: null } });
+  assert.equal(client.state.preferences.sessionColors, undefined);
+  assert.equal(client.state.preferencesError, null);
+  assert.deepEqual(
+    peer.messages
+      .filter((m) => m.method === "web/preferences/update")
+      .map((m) => m.params),
+    [{ sessionColors: colors }, { sessionColors: { [id]: null } }],
+  );
+});
+
 test("normalizes each device's sparse header settings and rejects invalid notifications atomically", async (t) => {
   const base = { colorScheme: "light", palette: "github" };
   const { client, peer } = await fixture(t, (p, q) => {
