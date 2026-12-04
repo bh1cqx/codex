@@ -964,14 +964,17 @@ export function installDecisionInbox({
     if (items !== pickerItems) {
       pickerItems = items;
       const labels = items.map((choice, i) => {
-        const params = choice.kind === "approval" ? choice.request.params : {};
+        const params = choice.request?.params;
         const detail =
-          params.command ||
-          params.networkApprovalContext?.host ||
-          params.grantRoot ||
-          params.reason;
+          choice.kind === "approval"
+            ? params.command ||
+              params.networkApprovalContext?.host ||
+              params.grantRoot ||
+              params.reason
+            : choice.request?.method === ELICITATION_REQUEST &&
+              params.environmentId;
         const title =
-          typeof detail === "string"
+          typeof detail === "string" && detail.trim()
             ? `${choice.title} · ${detail}`
             : choice.title;
         return `${i + 1}. ${title.replace(/\s+/g, " ").trim()}`;
