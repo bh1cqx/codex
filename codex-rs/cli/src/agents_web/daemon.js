@@ -3467,6 +3467,10 @@ export function createAgentClient({
       return;
     }
     if (method === "account/updated") {
+      if (p.reason === "workspaceRoutingReady") {
+        refresh(true).catch(report);
+        return;
+      }
       state.requests = state.requests.filter(
         (r) => r.method !== ELICITATION_REQUEST,
       );

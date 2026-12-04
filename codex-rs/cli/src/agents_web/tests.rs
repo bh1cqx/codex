@@ -1437,6 +1437,12 @@ fn url_elicitations_accept_only_the_owning_attachment_and_plain_actions() -> any
     assert!(!reply(&mut tab, answer("accept")));
     assert!(offer(&mut tab, &params));
     assert!(forward_daemon(
+        r#"{"method":"account/updated","params":{"reason":"workspaceRoutingReady"}}"#,
+        &mut tab
+    ));
+    assert!(reply(&mut tab, answer("cancel")));
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
         r#"{"method":"account/updated","params":{}}"#,
         &mut tab
     ));
