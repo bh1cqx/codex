@@ -89,6 +89,8 @@ To archive a saved side conversation, right-click its name in **Side chats** or 
 
 If a temporary side is busy, a queued follow-up runs there after its active turn finishes, even if you switch to the main thread. If the connection closes before delivery is confirmed, **Unconfirmed side drafts** lets you review the message and put it in a side composer to send yourself.
 
+Choose the folder beside **Search sessions** to filter the list to one exact working directory. Status counts, **Decision inbox**, and **New session** then use that directory. Select the path below the search field to show all directories. The activity buttons in the top bar cover every directory.
+
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout.
 
 Choose **By color** to group sessions by their assigned color. Pinned sessions keep their order at the top. Sessions without a color appear together at the end. Search and status filters work within this view.

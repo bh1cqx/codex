@@ -325,8 +325,29 @@
                   spellcheck="false"
                 /><kbd aria-hidden="true">/</kbd></label
               >
+              <button
+                type="button"
+                id="filter-directory"
+                aria-label="Filter by working directory"
+                title="Filter by working directory"
+                aria-haspopup="dialog"
+                aria-controls="dialog"
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#folder" />
+                </svg>
+              </button>
             </div>
           </div>
+          <button
+            type="button"
+            id="clear-directory"
+            aria-label="Show all directories"
+            hidden
+          >
+            <svg class="icon" aria-hidden="true"><use href="#folder" /></svg>
+            <span></span><span aria-hidden="true">×</span>
+          </button>
           <button
             type="button"
             id="open-decision-inbox"
