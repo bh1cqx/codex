@@ -1564,7 +1564,17 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         }
         "web/threadFileSearch" => &["threadId", "query"],
         "skills/list" => &["cwds"],
-        "model/list" => &["cursor", "limit"],
+        "model/list" => {
+            if let Some(value) = req.params.as_ref().and_then(|p| p.get("modelProvider"))
+                && !value.is_null()
+                && !value
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty() && !id.chars().any(char::is_control))
+            {
+                return false;
+            }
+            &["cursor", "limit", "modelProvider"]
+        }
         "review/start" => &["threadId", "target"],
         "account/rateLimits/read" if req.params.is_none() => return true,
         "account/rateLimits/read" | "collaborationMode/list" => &[],

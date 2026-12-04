@@ -6130,9 +6130,10 @@ function showSessionStatus() {
 $("session-runtime").onclick = showSessionStatus;
 async function modelCommand(args) {
   const thread = state.thread;
+  const currentSession = client.modelSelection();
   const models = await client.listModels();
-  if (state.selectedId !== thread.id)
-    throw new Error("The selected session changed.");
+  if (!currentSession())
+    throw new Error("The session or model provider changed.");
   if (!models.length) throw new Error("The daemon did not return any models.");
   const current =
     models.find((model) => model.model === thread.model) ||
@@ -6199,16 +6200,19 @@ async function modelCommand(args) {
   $("dialog-form").onsubmit = (event) => {
     event.preventDefault();
     busy(save, async () => {
-      if (state.selectedId !== thread.id)
-        throw new Error("The selected session changed.");
+      if (!currentSession())
+        throw new Error("The session or model provider changed.");
       await client.setModel(model.value, effort.value || undefined);
-      $("dialog").close();
+      if (body.isConnected) $("dialog").close();
     });
   };
   dialog("Model and reasoning", body, [
     button("Cancel", "secondary", () => $("dialog").close()),
     save,
   ]);
+  refreshDialog = () => {
+    if (!currentSession()) $("dialog").close();
+  };
   model.focus();
 }
 let refreshDialog = null;

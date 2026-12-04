@@ -5337,3 +5337,144 @@ test("historical search jumps validate the inclusive cursor, preserve the live s
     /session changed/,
   );
 });
+
+test("model catalogs coalesce pages by provider and ignore obsolete effort lookups", async (t) => {
+  const reads = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize")
+      p.respond(q, { userAgent: "codex_web/0.174.0 (sample; test)" });
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, { modelProvider: "persisted" }),
+        model: "shared",
+        modelProvider: q.params.threadId,
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "model/list") reads.push(q);
+    else return;
+    return true;
+  });
+  await client.openThread("first");
+  const first = client.listModels();
+  assert.equal(first, client.listModels());
+  assert.equal(client.state.thread.modelProvider, "first");
+  peer.respond(reads[0], page([{ model: "first-only" }], "second-page"));
+  await until(() => reads.length === 2);
+  await client.openThread("second");
+  const second = client.listModels();
+  await until(() => reads.length === 3);
+  assert.deepEqual(
+    reads.map(({ params }) => [params.modelProvider, params.cursor]),
+    [
+      ["first", null],
+      ["first", "second-page"],
+      ["second", null],
+    ],
+  );
+  peer.respond(
+    reads[2],
+    page([{ model: "shared", defaultReasoningEffort: "low" }]),
+  );
+  await second;
+  peer.respond(
+    reads[1],
+    page([{ model: "shared", defaultReasoningEffort: "high" }]),
+  );
+  assert.deepEqual(
+    (await first).map((m) => m.model),
+    ["first-only", "shared"],
+  );
+  await setImmediate();
+  assert.equal(client.state.thread.reasoningEffort, "low");
+  await client.openThread("first");
+  assert.equal(client.state.thread.reasoningEffort, "high");
+  assert.equal(reads.length, 3);
+  const selection = client.modelSelection();
+  peer.notify("account/updated", {});
+  assert(!selection());
+  assert.equal(client.state.thread.reasoningEffort, null);
+  await until(() => reads.length === 4);
+  const request = client.listModels();
+  peer.respond(
+    reads[3],
+    page([{ model: "shared", defaultReasoningEffort: "medium" }]),
+  );
+  await request;
+  assert.equal(client.state.thread.reasoningEffort, "medium");
+});
+
+test("an old or unidentified daemon cannot substitute its default for a known provider", async (t) => {
+  for (const ua of [
+    "codex_cli/0.168.5 (sample)",
+    "codex_cli/0.169.0-alpha.2 (sample)",
+    "unversioned",
+    null,
+  ]) {
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "initialize") p.respond(q, { userAgent: ua });
+      else if (q.method === "thread/resume")
+        p.respond(q, {
+          thread: row(q.params.threadId),
+          model: "same",
+          ...(q.params.threadId === "named" ? { modelProvider: "other" } : {}),
+          initialTurnsPage: page(),
+        });
+      else if (q.method === "model/list")
+        p.respond(q, page([{ model: "same", defaultReasoningEffort: "max" }]));
+      else return;
+      return true;
+    });
+    await client.openThread("named");
+    await assert.rejects(
+      client.listModels(),
+      /Cannot verify the other model catalog/,
+    );
+    assert(!peer.messages.some((q) => q.method === "model/list"));
+    assert.equal(client.state.thread.reasoningEffort, null);
+    await client.openThread("unnamed");
+    await client.listModels();
+    assert.equal(client.state.thread.reasoningEffort, "max");
+    assert.deepEqual(
+      peer.messages
+        .filter((q) => q.method === "model/list")
+        .map((x) => x.params),
+      [{ cursor: null, limit: 50 }],
+    );
+  }
+});
+
+test("provider errors and cycles discard partial model pages and permit a scoped retry", async (t) => {
+  let version = 0;
+  const ids = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize")
+      p.respond(q, { userAgent: "codex/0.169.0 (sample)" });
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row("one", 1, { modelProvider: "nested" }),
+        model: "named",
+        reasoningEffort: "low",
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "model/list") {
+      ids.push(q.params.modelProvider);
+      const cur = q.params.cursor;
+      if (version === 0)
+        p.receive({
+          id: q.id,
+          error: { code: -32602, message: "Provider is not configured" },
+        });
+      else if (version === 1)
+        p.respond(q, page([{ model: "partial" }], cur === "x" ? "y" : "x"));
+      else p.respond(q, page([{ model: "usable" }]));
+    } else return;
+    return true;
+  });
+  await client.openThread("one");
+  await assert.rejects(client.listModels(), /not configured/);
+  version++;
+  await assert.rejects(client.listModels(), /repeated model cursor/);
+  version++;
+  assert.deepEqual(await client.listModels(), [{ model: "usable" }]);
+  assert.deepEqual(ids, Array(5).fill("nested"));
+});
