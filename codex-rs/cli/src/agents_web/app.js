@@ -3385,6 +3385,7 @@ function renderAsyncQuestions(
   threadId,
   turnId,
   allowed = () => true,
+  draft,
 ) {
   reconcile(
     container,
@@ -3422,6 +3423,7 @@ function renderAsyncQuestions(
             {
               index: index + 1,
               count: rows.length,
+              draft,
               availability: () =>
                 !allowed() || questionAvailability(threadId, turnId),
             },
@@ -3431,7 +3433,7 @@ function renderAsyncQuestions(
     }),
   );
 }
-function renderRequest(request, allowed = () => true) {
+function renderRequest(request, allowed = () => true, draft) {
   if (request.method !== "item/tool/requestUserInput")
     return renderApproval(request, allowed);
   const questions = (request.params.questions ?? []).map((q) => ({
@@ -3460,6 +3462,7 @@ function renderRequest(request, allowed = () => true) {
         request,
       ),
     {
+      draft,
       availability: () =>
         !allowed() || questionAvailability(request.params.threadId),
     },

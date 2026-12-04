@@ -328,7 +328,7 @@ function element(tag, className, text) {
   return node;
 }
 
-function feedbackField(question, index) {
+function feedbackField(question, index, saved) {
   const field = element("fieldset", "feedback-field");
   const prompt = element("legend", "question-prompt", question.prompt);
   const required = element("span", "question-required", "*");
@@ -371,8 +371,20 @@ function feedbackField(question, index) {
       });
     field.append(input);
   }
+  const radios = other ? [...choices, other] : choices;
+  if (saved && !question.secret) {
+    if (input) input.value = saved.text;
+    if (radios[saved.choice]) radios[saved.choice].checked = true;
+  }
   return {
     field,
+    snapshot() {
+      if (!question.secret)
+        return {
+          text: input?.value ?? "",
+          choice: radios.findIndex((r) => r.checked),
+        };
+    },
     value() {
       if (!choices.length || other?.checked)
         return input.value.trim() ? input.value : "";
@@ -384,7 +396,7 @@ function feedbackField(question, index) {
 export function feedbackCard(
   questions,
   send,
-  { index = 1, count = questions.length, availability } = {},
+  { index = 1, count = questions.length, availability, draft } = {},
 ) {
   const form = element("form", "request question-card feedback-request");
   form.setAttribute("aria-label", "Feedback");
@@ -402,7 +414,9 @@ export function feedbackCard(
     position,
     collapse,
   );
-  const fields = questions.map(feedbackField);
+  const fields = questions.map((q, i) =>
+    feedbackField(q, i, draft?.fields?.[i]),
+  );
   const actions = element("div", "question-card-actions");
   const back = element("button", "secondary", "Back");
   back.type = "button";
@@ -412,8 +426,11 @@ export function feedbackCard(
   error.setAttribute("role", "alert");
   const note = element("p", "question-card-note");
   note.setAttribute("role", "status");
-  let current = 0,
+  let current = draft?.page ?? 0,
     sending = false;
+  // Secret answers must be entered again when a form is reopened.
+  const missing = fields.findIndex((field, i) => i < current && !field.value());
+  if (missing >= 0) current = missing;
   function sync() {
     const blocked = availability?.() || "";
     const last = current === fields.length - 1;
@@ -445,6 +462,7 @@ export function feedbackCard(
   }
   function go(page) {
     current = page;
+    if (draft) draft.page = current;
     error.textContent = "";
     sync();
     const field = fields[current].field;
@@ -458,6 +476,7 @@ export function feedbackCard(
   };
   back.onclick = () => go(current - 1);
   form.oninput = () => {
+    if (draft) draft.fields = fields.map((item) => item.snapshot());
     error.textContent = "";
     sync();
   };
@@ -472,6 +491,10 @@ export function feedbackCard(
     sync();
     try {
       await send(answers);
+      if (draft) {
+        delete draft.fields;
+        delete draft.page;
+      }
     } catch (e) {
       error.textContent = e.message || "Could not submit the answer.";
     } finally {
@@ -561,6 +584,8 @@ export function installDecisionInbox({
     choices = [],
     visited = new Set();
   let projectionInputs, projected, fetchCheckpoint, cardEvidence;
+  const edits = new Map();
+  let draftOwner;
   const titleFor = (row) => threadTitle(row);
   const isDecision = (kind) => kind === "input" || kind === "approval";
   const setText = (el, text) => {
@@ -578,6 +603,7 @@ export function installDecisionInbox({
     const id = selected.id;
     const mine = ++generation;
     chosen = chosenRequest = cardVersion = null;
+    body.replaceChildren();
     cardEpoch++;
     loading = false;
     failure = "";
@@ -784,6 +810,10 @@ export function installDecisionInbox({
     if (!panel.open) return;
     const s = getState();
     if (!s) return;
+    if (s.connection !== "connected" || draftOwner !== s.catalogAccount)
+      edits.clear();
+    if (draftOwner !== s.catalogAccount) cardVersion = undefined;
+    draftOwner = s.catalogAccount;
     updateList(s);
     $("back").hidden = !selected || panel.dataset.pane !== "detail";
     $("earlier").hidden = true;
@@ -864,6 +894,7 @@ export function installDecisionInbox({
           if (
             !panel.open ||
             epoch !== cardEpoch ||
+            latest.catalogAccount !== draftOwner ||
             latest.selectedId !== id ||
             latest.mainId !== id ||
             latest.thread?.id !== id ||
@@ -878,8 +909,23 @@ export function installDecisionInbox({
               (!c.request || c.request === current.request),
           );
         };
+        let draft;
+        if (current.kind === "input") {
+          const key = JSON.stringify([
+            id,
+            current.turnId,
+            current.key,
+            current.request?.params.itemId,
+            current.request?.params.questions ?? [
+              current.title,
+              current.row.options,
+            ],
+          ]);
+          draft = edits.get(key) ?? {};
+          edits.set(key, draft);
+        }
         if (current.request)
-          body.append(renderRequest(current.request, allowed));
+          body.append(renderRequest(current.request, allowed, draft));
         else {
           const host = element("div");
           body.append(host);
@@ -889,6 +935,7 @@ export function installDecisionInbox({
             id,
             current.turnId,
             allowed,
+            draft,
           );
         }
       }
@@ -946,6 +993,7 @@ export function installDecisionInbox({
       projected =
         null;
     choices = [];
+    edits.clear();
     body.replaceChildren();
     list.replaceChildren();
     panel.close();

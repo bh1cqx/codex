@@ -82,7 +82,7 @@ async function check(browser, width) {
     await box
       .getByText("Waiting for a confirmed request from this session.")
       .waitFor();
-    host.request(q, 802, "item/tool/requestUserInput", {
+    const reportQuestions = {
       questions: [
         {
           id: "format",
@@ -92,13 +92,52 @@ async function check(browser, width) {
             { label: "CSV", description: "Rows with headers" },
             { label: "JSON", description: "Objects" },
           ],
+          isOther: true,
         },
+        { id: "note", question: "What should the report cover?", options: [] },
       ],
-    });
+    };
+    const ask = () =>
+      host.request(q, 802, "item/tool/requestUserInput", reportQuestions);
+    ask();
     const form = box.getByRole("form", { name: "Feedback", exact: true });
-    await form.getByRole("radio", { name: /CSV/ }).check();
     await form
-      .getByRole("button", { name: "Submit answer", exact: true })
+      .getByRole("textbox", { name: "Your own answer" })
+      .fill("Spreadsheet");
+    await form.getByRole("radio", { name: /CSV/ }).check();
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    await form.getByRole("textbox").fill("The weekly totals");
+    if (width < 600) await box.locator("#inbox-back").click();
+    const oldCard = await pick(failed).evaluate((button) => {
+      button.click();
+      return document.querySelector("#inbox-decisions form") !== null;
+    });
+    assert.equal(
+      oldCard,
+      false,
+      "Switching owners must remove the previous owner's answers immediately",
+    );
+    await box.getByText("This session reported an error.").waitFor();
+    await choose(q);
+    await box
+      .getByText("Waiting for a confirmed request from this session.")
+      .waitFor();
+    ask();
+    await form.waitFor();
+    assert.equal(await form.locator(".question-position").textContent(), "2/2");
+    assert.equal(
+      await form.getByRole("textbox").inputValue(),
+      "The weekly totals",
+    );
+    await form.getByRole("button", { name: "Back", exact: true }).click();
+    assert(await form.getByRole("radio", { name: /CSV/ }).isChecked());
+    assert.equal(
+      await form.getByRole("textbox", { name: "Your own answer" }).inputValue(),
+      "Spreadsheet",
+    );
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    await form
+      .getByRole("button", { name: "Submit answers", exact: true })
       .click();
     await box
       .getByText("This decision is no longer pending.", { exact: true })
@@ -109,7 +148,12 @@ async function check(browser, width) {
     );
     assert.deepEqual(host.responses.at(-1), {
       threadId: q,
-      response: { answers: { format: { answers: ["CSV"] } } },
+      response: {
+        answers: {
+          format: { answers: ["CSV"] },
+          note: { answers: ["The weekly totals"] },
+        },
+      },
     });
     await box
       .getByRole("button", { name: "Next decision", exact: true })
@@ -136,6 +180,54 @@ async function check(browser, width) {
         exact: true,
       })
       .waitFor();
+    host.status(q, "waitingOnUserInput");
+    await choose(q);
+    const protectedQuestions = {
+      questions: [
+        { id: "private", question: "Enter the private answer", isSecret: true },
+        { id: "note", question: "What is the public note?" },
+      ],
+    };
+    const replay = async (questions) => {
+      await box
+        .getByText("Waiting for a confirmed request from this session.")
+        .waitFor();
+      host.request(q, 803, "item/tool/requestUserInput", questions);
+      await form.waitFor();
+    };
+    await replay(protectedQuestions);
+    await form.locator('input[type="password"]').fill("test entry");
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    await form.getByRole("textbox").fill("Keep this note");
+    await choose(failed);
+    await choose(q);
+    await replay(protectedQuestions);
+    assert.equal(await form.locator('input[type="password"]').inputValue(), "");
+    assert(
+      await form
+        .getByRole("button", { name: "Next", exact: true })
+        .isDisabled(),
+    );
+    await form.locator('input[type="password"]').fill("new entry");
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    assert.equal(
+      await form.getByRole("textbox").inputValue(),
+      "Keep this note",
+    );
+    await choose(failed);
+    await choose(q);
+    await replay({
+      questions: [
+        { id: "note", question: "Which folder should hold the report?" },
+      ],
+    });
+    assert.equal(await form.getByRole("textbox").inputValue(), "");
+    assert(
+      await form
+        .getByRole("button", { name: "Submit answer", exact: true })
+        .isDisabled(),
+    );
+    assert.equal(host.responses.length, 2);
     await choose(failed);
     await box.getByText("This session reported an error.").waitFor();
     assert.equal(await box.locator("#inbox-decisions button").count(), 0);
