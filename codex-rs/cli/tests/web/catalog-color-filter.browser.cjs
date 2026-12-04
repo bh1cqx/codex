@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
-async function verify(browser, touch) {
+async function verify(browser, touch, indexed) {
   const ctx = await browser.newContext({
     viewport: { width: touch ? 320 : 1360, height: 800 },
     isMobile: touch,
@@ -33,6 +33,7 @@ async function verify(browser, touch) {
       sessionColors: colors,
     });
     const peers = new Set();
+    let lookupUnavailable = false;
     function assign(patch) {
       Object.assign(colors, patch);
       for (const [key, value] of Object.entries(colors))
@@ -51,16 +52,30 @@ async function verify(browser, touch) {
         peer.onClose(() => peers.delete(peer));
       }
       let result;
-      if (method === "web/preferences/get") result = preferences();
+      if (method === "initialize")
+        result = { userAgent: indexed ? "codex/0.174.0" : "codex/0.170.0" };
+      else if (method === "web/preferences/get") result = preferences();
       else if (method === "web/preferences/update") {
         assign(params.sessionColors);
         result = preferences();
       } else if (method === "thread/list") {
-        const source = params.sourceKinds?.length
+        if (lookupUnavailable && params.includedThreadIds?.includes(ids[25])) {
+          peer.send(
+            JSON.stringify({
+              id,
+              error: { code: -32000, message: "Storage unavailable" },
+            }),
+          );
+          return true;
+        }
+        const catalog = params.sourceKinds?.length
           ? []
           : params.sectionId
             ? [rows[1], rows[3], rows[4]]
             : rows;
+        const source = params.includedThreadIds
+          ? catalog.filter((row) => params.includedThreadIds.includes(row.id))
+          : catalog;
         const start = Number(params.cursor ?? 0);
         const data = source.slice(start, start + params.limit);
         result = {
@@ -119,7 +134,7 @@ async function verify(browser, touch) {
     await page.keyboard.press("Escape");
     assert(await trigger.evaluate((el) => el === document.activeElement));
     await choose("Any color");
-    await expectIds([0, 1, 2, 3]);
+    await expectIds(indexed ? [0, 1, 2, 3, 25] : [0, 1, 2, 3]);
     await choose("Blue");
     await expectIds([0, 1, 2]);
     assert.equal(await count("all"), "3");
@@ -199,14 +214,44 @@ async function verify(browser, touch) {
         ),
     );
     await expectIds([0, 4]);
+    lookupUnavailable = indexed;
     await choose("Amber");
-    await expectIds([]);
-    await page
-      .getByText("No loaded sessions match this color filter.", { exact: true })
-      .waitFor();
-    await hit(page.getByRole("button", { name: "Load more sessions" }));
+    const more = page.getByRole("button", { name: "Load more sessions" });
+    if (indexed) {
+      await page
+        .getByText("Could not check older sessions for this color.", {
+          exact: true,
+        })
+        .waitFor();
+      lookupUnavailable = false;
+      await hit(page.getByRole("button", { name: "Retry loading sessions" }));
+    } else {
+      await expectIds([]);
+      await page
+        .getByText("No loaded sessions match this color filter.", {
+          exact: true,
+        })
+        .waitFor();
+      await hit(more);
+    }
     await expectIds([25]);
+    assert(!(await more.isVisible()));
+    if (indexed) {
+      await page.reload();
+      await expectIds([25]);
+      await hit(page.locator("#select-sessions"));
+      await page
+        .getByRole("button", { name: "Select all", exact: true })
+        .waitFor();
+    }
     await choose("All sessions");
+    if (indexed) {
+      await expectIds(rows.slice(0, 25).map((_, i) => i));
+      await page
+        .getByRole("button", { name: "Select loaded", exact: true })
+        .waitFor();
+      await hit(more);
+    }
     await expectIds(rows.map((_, i) => i));
     const clear = page.getByRole("button", {
       name: "Clear filters and search",
@@ -233,7 +278,9 @@ async function verify(browser, touch) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
-    for (const touch of [false, true]) await verify(browser, touch);
+    for (const touch of [false, true])
+      for (const indexed of [true, false])
+        await verify(browser, touch, indexed);
   } finally {
     await browser.close();
   }
