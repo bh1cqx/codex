@@ -56,6 +56,14 @@ async function check(browser, mobile) {
       ),
     );
 
+    const noMatch = "unmatched draft phrase";
+    await page.locator("#query").fill(noMatch);
+    await row(page, ids[0]).waitFor({ state: "detached" });
+    await page.locator("#query").press("Enter");
+    assert(
+      !(await page.locator("#navigator").evaluate((dialog) => dialog.open)),
+    );
+
     const separate = await context.newPage();
     await separate.goto(`${origin}/#token=test`);
     await row(separate, ids[0]).waitFor();
@@ -118,6 +126,7 @@ async function check(browser, mobile) {
     await page.getByText("No drafts in this tab.", { exact: true }).waitFor();
     assert(!rpc.some((request) => request?.includes(text)));
     assert(!rpc.some((request) => request?.includes("telescope")));
+    assert(!rpc.some((request) => request?.includes(noMatch)));
   } finally {
     await context.close();
   }
