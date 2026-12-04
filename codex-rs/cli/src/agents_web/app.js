@@ -1851,6 +1851,40 @@ $("more-filters").onchange = (event) => {
   filter = event.currentTarget.value;
   schedule();
 };
+if (!sessionWindow && !diffWindow && !fileWindow) {
+  const catalog = $("catalog");
+  const jump = $("catalog-filter-jump");
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const entry = entries.at(-1);
+      jump.hidden =
+        entry.isIntersecting ||
+        !entry.rootBounds ||
+        entry.boundingClientRect.bottom >= entry.rootBounds.top;
+    },
+    { root: catalog },
+  );
+  observer.observe($("catalog-controls"));
+  function backToFilters() {
+    catalog.scrollTop = 0;
+    activeCatalogFilter()?.focus({ preventScroll: true });
+  }
+  jump.onclick = backToFilters;
+  $("session-list").addEventListener("keydown", (event) => {
+    if (
+      event.key === "Home" &&
+      !event.defaultPrevented &&
+      !event.isComposing &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      backToFilters();
+    }
+  });
+}
 $("filters").onclick = (event) => {
   const target = event.target.closest("button[data-filter]");
   if (target) {
