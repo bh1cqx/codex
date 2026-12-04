@@ -104,9 +104,9 @@ const texts = (p) => panel(p).locator("pre.diff").allTextContents();
 async function fillsViewport(page) {
   await page.waitForFunction(() => {
     const d = document.getElementById("diff-panel");
+    if (!d?.open) return false;
     const r = d.getBoundingClientRect();
     return (
-      d.open &&
       (document.getElementById("diff-popout").parentElement.id ===
         "diff-options") ===
         matchMedia("(max-width: 640px)").matches &&

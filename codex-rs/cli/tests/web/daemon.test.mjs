@@ -6001,3 +6001,126 @@ test("a side conversation uses only its own materialized goal", async (t) => {
     assert.notEqual(client.state.goal?.objective, "Parent only");
   }
 });
+
+test("a file watch follows one open preview across replacement and reconnection", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const watches = [],
+    unwatches = [],
+    changes = [];
+  const { client, peer, peers } = await fixture(t, (p, request) => {
+    if (request.method === "web/filePreview/watch") {
+      watches.push(request);
+      return true;
+    }
+    if (request.method === "web/filePreview/unwatch") {
+      unwatches.push(request.params.watchId);
+      p.respond(request, {});
+      return true;
+    }
+    return false;
+  });
+  assert.equal(watches.length, 0);
+  const watch = (path) =>
+    client.watchFilePreview({ path }, () => changes.push(path));
+  const changed = (p, watchId) =>
+    p.notify("web/filePreview/changed", { watchId });
+  const stopFirst = watch("/project/first.md");
+  const stopNext = watch("/project/next.md");
+  const [first, next] = watches;
+  assert.equal(first.params.path, "/project/first.md");
+  assert.deepEqual(unwatches, [first.params.watchId]);
+  stopFirst();
+  peer.respond(first, {});
+  changed(peer, first.params.watchId);
+  await setImmediate();
+  assert.deepEqual(changes, []);
+  peer.respond(next, {});
+  await until(() => changes.length === 1);
+  changed(peer, first.params.watchId);
+  changed(peer, next.params.watchId);
+  assert.deepEqual(changes, ["/project/next.md", "/project/next.md"]);
+
+  peer.close();
+  t.mock.timers.tick(2000);
+  await until(() => peers.length === 2 && watches.length === 3);
+  const [reconnected] = watches.slice(2);
+  assert.equal(reconnected.params.path, next.params.path);
+  assert.notEqual(reconnected.params.watchId, next.params.watchId);
+  changed(peer, next.params.watchId);
+  peers[1].respond(reconnected, {});
+  await until(() => changes.length === 3);
+  changed(peers[1], next.params.watchId);
+  const ended = (watchId) =>
+    peers[1].notify("web/filePreview/watchEnded", { watchId });
+  ended(reconnected.params.watchId);
+  ended(reconnected.params.watchId);
+  t.mock.timers.tick(1000);
+  assert.equal(watches.length, 4);
+  const rebound = watches[3];
+  peers[1].respond(rebound, {});
+  await until(() => changes.length === 4);
+  ended(rebound.params.watchId);
+  stopNext();
+  t.mock.timers.tick(1000);
+  changed(peers[1], reconnected.params.watchId);
+  assert.equal(changes.length, 4);
+  assert.deepEqual(unwatches, [
+    first.params.watchId,
+    rebound.params.watchId,
+  ]);
+  peers[1].close();
+  t.mock.timers.tick(2000);
+  await until(
+    () => peers.length === 3 && client.state.connection === "connected",
+  );
+  assert.equal(watches.length, 4);
+});
+
+test("an unrelated RPC response does not acknowledge a file watch", async (t) => {
+  let registered;
+  const { client, peer } = await fixture(t, (p, req) => {
+    if (req.method !== "web/filePreview/watch") return false;
+    registered = req.params.watchId;
+    p.respond(req, page());
+    return true;
+  });
+  let changes = 0;
+  client.watchFilePreview({ path: "/project/sample.txt" }, () => changes++);
+  await setImmediate();
+  peer.notify("web/filePreview/changed", { watchId: registered });
+  assert.equal(changes, 0);
+});
+
+test("unsupported preview watches leave reads available and recheck once after disconnect", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  let reads = 0;
+  const attempts = [];
+  const { client, peer, peers } = await fixture(t, (p, req) => {
+    if (req.method === "web/filePreview/watch") {
+      attempts.push(req.params.watchId);
+      p.receive({
+        id: req.id,
+        error: { code: -32601, message: "Unknown method" },
+      });
+      return true;
+    }
+    if (req.method === "web/filePreview/unwatch") {
+      p.respond(req, {});
+      return true;
+    }
+    return false;
+  });
+  const stop = client.watchFilePreview(
+    { path: "/project/report.md" },
+    () => reads++,
+  );
+  await setImmediate();
+  assert.equal(attempts.length, 1);
+  peer.notify("web/filePreview/changed", { watchId: attempts[0] });
+  assert.equal(reads, 0);
+  peer.close();
+  t.mock.timers.tick(2000);
+  await until(() => peers.length === 2 && reads === 1);
+  assert.equal(client.state.error, null);
+  stop();
+});

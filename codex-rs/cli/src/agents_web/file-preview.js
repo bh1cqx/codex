@@ -165,6 +165,140 @@ function headingFor(root, anchor) {
   return null;
 }
 
+function samePreview(a, b) {
+  return (
+    ["kind", "name", "path", "size", "truncated", "text", "dataUrl"].every(
+      (key) => a[key] === b[key],
+    ) &&
+    (a.kind !== "directory" ||
+      (a.entries.length === b.entries.length &&
+        a.entries.every(
+          (entry, i) =>
+            entry?.name === b.entries[i]?.name &&
+            entry?.kind === b.entries[i]?.kind,
+        )))
+  );
+}
+
+// The same text can move to a different node when Markdown or syntax colors change.
+function readingPlace(pane, keepInteraction = true) {
+  const left = pane.scrollLeft,
+    top = pane.scrollTop,
+    text = pane.textContent,
+    rect = pane.getBoundingClientRect();
+  function bookmark(node, offset) {
+    if (!node || !pane.contains(node)) return null;
+    const range = document.createRange();
+    range.setStart(pane, 0);
+    range.setEnd(node, offset);
+    return {
+      index: range.toString().length,
+      atEnd: offset > 0 && offset === (node.length ?? node.childNodes.length),
+    };
+  }
+  let visible, y;
+  if (top) {
+    const x = (rect.left + rect.right) / 2,
+      scanY = rect.top + Math.min(24, rect.height / 2);
+    const position = document.caretPositionFromPoint?.(x, scanY);
+    const range = position
+      ? document.createRange()
+      : document.caretRangeFromPoint?.(x, scanY);
+    if (position) {
+      range.setStart(position.offsetNode, position.offset);
+      range.collapse(true);
+    }
+    if (range?.getBoundingClientRect().height) {
+      visible = bookmark(range.startContainer, range.startOffset);
+      y = range.getBoundingClientRect().top - rect.top;
+    }
+  }
+  const selection = keepInteraction && document.getSelection();
+  const anchor =
+    selection &&
+    !selection.isCollapsed &&
+    bookmark(selection.anchorNode, selection.anchorOffset);
+  const focus = anchor && bookmark(selection.focusNode, selection.focusOffset);
+  const active =
+    keepInteraction &&
+    pane.contains(document.activeElement) &&
+    document.activeElement;
+  const scrollable = ".rich :is(pre, table, .table-scroll)";
+  const blocks = pane.querySelectorAll(scrollable),
+    blockCount = blocks.length;
+  const scrollers = [];
+  blocks.forEach((el, index) => {
+    if (el.scrollLeft || el.scrollTop)
+      scrollers.push({
+        start: bookmark(el, 0),
+        selector: el.matches(".table-scroll") ? ".table-scroll" : el.localName,
+        index,
+        left: el.scrollLeft,
+        top: el.scrollTop,
+      });
+  });
+  return () => {
+    const next = pane.textContent;
+    function locate(point) {
+      if (!point) return;
+      let i = point.index;
+      if (!next.startsWith(text)) {
+        if (
+          next.endsWith(text) ||
+          (i < text.length && next.endsWith(text.slice(i)))
+        )
+          i += next.length - text.length;
+        else if (!next.startsWith(text.slice(0, i)) || !i) {
+          const from = Math.max(0, i - 32),
+            quote = text.slice(from, i + 32);
+          const match = next.indexOf(quote);
+          if (!quote || match < 0 || next.indexOf(quote, match + 1) >= 0)
+            return;
+          i = match + i - from;
+        }
+      }
+      const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
+      let last;
+      while (walker.nextNode()) {
+        last = walker.currentNode;
+        if (i < last.length || (i === last.length && point.atEnd))
+          return [last, i];
+        i -= last.length;
+      }
+      if (last && i === 0) return [last, last.length];
+    }
+    if (active && !active.isConnected) {
+      const href = active.closest("a[href]")?.href;
+      const link =
+        href &&
+        [...pane.querySelectorAll("a[href]")].find((a) => a.href === href);
+      (link || pane).focus({ preventScroll: true });
+    }
+    if (anchor && focus) {
+      const a = locate(anchor),
+        b = locate(focus);
+      if (a && b) selection.setBaseAndExtent(...a, ...b);
+    }
+    const nextBlocks = scrollers.length && pane.querySelectorAll(scrollable);
+    for (const { start, selector, index, left, top } of scrollers) {
+      const block =
+        locate(start)?.[0].parentElement.closest(selector) ??
+        (nextBlocks.length === blockCount ? nextBlocks[index] : null);
+      if (block?.matches(selector)) block.scroll(left, top);
+    }
+    pane.scroll(left, top);
+    const point = locate(visible);
+    if (point) {
+      const range = document.createRange();
+      range.setStart(...point);
+      range.collapse(true);
+      const here = range.getBoundingClientRect();
+      if (here.height)
+        pane.scrollTop += here.top - pane.getBoundingClientRect().top - y;
+    }
+  };
+}
+
 function byteSize(size) {
   if (!Number.isFinite(size) || size < 0) return "";
   if (size < 1024) return `${size} ${size === 1 ? "byte" : "bytes"}`;
@@ -252,6 +386,7 @@ export function inlineImagePreview(link, alt, read) {
 
 export function installFilePreview({
   read,
+  watch,
   download,
   navigate,
   hrefFor,
@@ -260,6 +395,7 @@ export function installFilePreview({
   canReviewWorktree,
   onReviewWorktree,
   renderMarkdown,
+  updateMarkdownChildren,
   reportError,
   getPreferences = () => null,
   detached = false,
@@ -270,7 +406,8 @@ export function installFilePreview({
     pane = $("content"),
     menu = $("menu");
   const display = installViewerDisplay(panel, $("wrap"), getPreferences);
-  let current, controller, source, opener, menuTarget, menuAnchor;
+  let current, controller, source, mode, refresh, resume;
+  let opener, menuTarget, menuAnchor;
 
   const goTo = $("goto"),
     lineForm = $("line-form"),
@@ -292,7 +429,7 @@ export function installFilePreview({
   $("line-cancel").onclick = () => setLineForm(false, true);
   lineForm.onsubmit = (event) => {
     event.preventDefault();
-    if (source?.data.kind !== "text") return;
+    if (source?.kind !== "text") return;
     const match = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(lineInput.value.trim());
     const line = Number(match?.[1]),
       end = Number(match?.[2] ?? line);
@@ -304,7 +441,7 @@ export function installFilePreview({
       end < line
     )
       error = "Enter a line or an ascending range.";
-    else if (!previewLineSpan(source.data.text, end))
+    else if (!previewLineSpan(source.text, end))
       error = `Line ${end} is outside this preview.`;
     if (error) {
       $("line-error").textContent = error;
@@ -315,7 +452,7 @@ export function installFilePreview({
     const target = { ...childTarget(current, current.path), line };
     if (end > line) target.endLine = end;
     setLineForm(false, true);
-    source.mode = "source";
+    mode = "source";
     if (current.line === line && current.endLine === target.endLine) render();
     else navigate(target);
   };
@@ -354,10 +491,7 @@ export function installFilePreview({
       await download(target);
     } catch (error) {
       const message = error?.message || "Download failed.";
-      if (
-        panel.open &&
-        [current?.path, source?.data.path].includes(target.path)
-      )
+      if (panel.open && [current?.path, source?.path].includes(target.path))
         problem(message);
       else reportError?.(new Error(message));
     }
@@ -387,18 +521,18 @@ export function installFilePreview({
   }
   function sourceTarget() {
     // Keep the route stable when the host expands ~ to its local home.
-    const path = source?.data.path;
+    const path = source?.path;
     return typeof path === "string" && path
       ? { ...current, path: displayPath(path) }
       : current;
   }
   function syncWorktree() {
-    const directory = source?.data.kind === "directory" && sourceTarget();
+    const directory = source?.kind === "directory" && sourceTarget();
     $("worktree").hidden = !directory || !canReviewWorktree?.(directory.path);
   }
   $("worktree").onclick = () => {
     const target = sourceTarget();
-    if (source?.data.kind === "directory" && canReviewWorktree?.(target.path))
+    if (source?.kind === "directory" && canReviewWorktree?.(target.path))
       onReviewWorktree?.(target.path);
   };
   function directory(data, target) {
@@ -439,15 +573,16 @@ export function installFilePreview({
       ? list
       : node("p", "preview-empty", "This folder is empty.");
   }
-  function render() {
+  function render(restore) {
     if (!source || !current) return;
-    const { data, mode } = source;
+    const data = source;
     const target = sourceTarget();
     syncWorktree();
     showLocation(target);
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && syntax === "markdown";
     goTo.hidden = data.kind !== "text" || !data.text;
+    if (goTo.hidden && !lineForm.hidden) setLineForm(false);
     const notes = [];
     if (data.truncated)
       notes.push(
@@ -513,11 +648,21 @@ export function installFilePreview({
       if (!data.text && !destination)
         body = node("p", "preview-empty", "This file is empty.");
     }
-    pane.replaceChildren(body);
-    pane.scroll(0, 0);
+    const previous = pane.firstElementChild;
+    if (
+      restore &&
+      updateMarkdownChildren &&
+      previous?.matches(".rich") &&
+      body.matches(".rich")
+    )
+      updateMarkdownChildren(previous, body);
+    else pane.replaceChildren(body);
     notice(notes.join(" "));
-    if (destination)
-      destination.scrollIntoView({ block: "center", inline: "nearest" });
+    if (restore) restore();
+    else {
+      pane.scroll(0, 0);
+      destination?.scrollIntoView({ block: "center", inline: "nearest" });
+    }
   }
   async function show(target, force = false) {
     const sameFile =
@@ -526,13 +671,15 @@ export function installFilePreview({
       current?.line !== target.line ||
       current?.endLine !== target.endLine ||
       current?.anchor !== target.anchor;
-    if (panel.open && sameFile && !force) {
+    if (panel.open && sameFile) {
       if (changedPosition) {
         current = { ...target };
-        if (source && target.line) source.mode = "source";
-        else if (source && target.anchor) source.mode = "rendered";
+        if (target.line) mode = "source";
+        else if (target.anchor) mode = "rendered";
+        resume = null;
         render();
       }
+      if (force) return refresh();
       return;
     }
     controller?.abort();
@@ -542,7 +689,8 @@ export function installFilePreview({
     goTo.hidden = true;
     closeMenu();
     current = { ...target };
-    source = null;
+    source = resume = null;
+    mode = target.line ? "source" : "rendered";
     syncWorktree();
     const name = target.path.replace(/\/+$/, "").split("/").at(-1) || "/";
     $("title").textContent = name;
@@ -560,36 +708,67 @@ export function installFilePreview({
       panel.showModal();
       $("close").focus({ preventScroll: true });
     }
-    try {
-      const data = await read(target, { signal: job.signal });
-      if (job.signal.aborted) return;
-      if (
-        !data ||
-        typeof data.name !== "string" ||
-        !["text", "binary", "image", "directory"].includes(data.kind) ||
-        (data.kind === "text" && typeof data.text !== "string") ||
-        (data.kind === "directory" && !Array.isArray(data.entries))
-      )
-        throw new Error("The host returned an invalid preview.");
-      source = { data, mode: current.line ? "source" : "rendered" };
-      render();
-    } catch (error) {
-      if (job.signal.aborted) return;
-      source = null;
-      notice();
-      $("modes").hidden = $("download").hidden = goTo.hidden = true;
-      pane.replaceChildren();
-      problem(error?.message || "Could not open this file.", true);
-    } finally {
-      if (!job.signal.aborted) pane.removeAttribute("aria-busy");
+    let reading = false,
+      pending = false;
+    async function reread() {
+      if (job.signal.aborted || !panel.open) return;
+      if (reading) {
+        pending = true;
+        return;
+      }
+      reading = true;
+      try {
+        const data = await read(target, { signal: job.signal });
+        if (job.signal.aborted || !panel.open) return;
+        if (
+          !data ||
+          typeof data.name !== "string" ||
+          !["text", "binary", "image", "directory"].includes(data.kind) ||
+          (data.kind === "text" && typeof data.text !== "string") ||
+          (data.kind === "directory" && !Array.isArray(data.entries))
+        )
+          throw new Error("The host returned an invalid preview.");
+        if (!source || !samePreview(source, data)) {
+          const restore = source ? readingPlace(pane) : resume;
+          source = data;
+          problem();
+          render(restore);
+          resume = null;
+        }
+      } catch (error) {
+        if (job.signal.aborted || !panel.open || pending) return;
+        if (source) resume = readingPlace(pane, false);
+        source = null;
+        notice();
+        setLineForm(false);
+        syncWorktree();
+        $("modes").hidden = $("download").hidden = goTo.hidden = true;
+        $("meta").textContent = "";
+        pane.replaceChildren();
+        problem(error?.message || "Could not open this file.", true);
+      } finally {
+        reading = false;
+        if (!job.signal.aborted && panel.open) {
+          pane.removeAttribute("aria-busy");
+          if (pending) {
+            pending = false;
+            void reread();
+          }
+        }
+      }
     }
+    refresh = reread;
+    const firstRead = refresh();
+    const stop = watch?.(target, refresh);
+    if (stop) job.signal.addEventListener("abort", stop, { once: true });
+    return firstRead;
   }
   function close() {
     controller?.abort();
     setLineForm(false);
     closeMenu();
     display.reset();
-    current = source = controller = null;
+    current = source = controller = refresh = resume = null;
     syncWorktree();
     pane.replaceChildren();
     pane.removeAttribute("aria-busy");
@@ -655,6 +834,9 @@ export function installFilePreview({
   });
   window.addEventListener("resize", () => closeMenu());
   $("close").onclick = onClose;
+  panel.addEventListener("close", () => {
+    if (!panel.open && current) close();
+  });
   panel.oncancel = (e) => {
     e.preventDefault();
     if (!menu.hidden) closeMenu(true);
@@ -666,13 +848,13 @@ export function installFilePreview({
   };
   $("source").onclick = () => {
     if (source) {
-      source.mode = "source";
+      mode = "source";
       render();
     }
   };
   $("rendered").onclick = () => {
     if (source) {
-      source.mode = "rendered";
+      mode = "rendered";
       render();
     }
   };
