@@ -1,4 +1,5 @@
 import { selectionMarkdown } from "./copy-markdown.js";
+import { isStreamRetry } from "./daemon.js";
 
 const byId = (id) => document.getElementById(id);
 
@@ -1046,6 +1047,7 @@ export function installNavigator({
       for (const item of turn.items || []) {
         if (
           !["userMessage", "agentMessage"].includes(item.type) ||
+          isStreamRetry(item) ||
           (role !== "all" && item.type !== role)
         )
           continue;
@@ -1250,7 +1252,9 @@ export function installNavigator({
       const prompts = client.state.turns
         .flatMap((turn) =>
           (turn.items ?? [])
-            .filter((item) => item.type === "userMessage")
+            .filter(
+              (item) => item.type === "userMessage" && !isStreamRetry(item),
+            )
             .map((item) => {
               const text = item.content
                 .filter((part) => part.type === "text")

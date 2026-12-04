@@ -179,23 +179,13 @@ fn prepend_older_turns(turns: &mut Vec<Turn>, mut older: Vec<Turn>) {
 }
 
 // Turn metadata can extend before the loaded item window. Inside the window an empty
-// terminal turn is genuinely itemless and its notice is ready to replay.
-fn mark_loaded_notices(turns: &mut [Turn], state: &mut ThreadHistoryPagination) {
-    let mut in_window = state.next_item_cursor.is_none();
-    if in_window && state.preloaded && !state.incomplete && state.next_turn_cursor.is_some() {
-        // An empty held page requests older metadata after the last item.
-        state.next_item_cursor = Some(String::new());
-        state.held_items = Some(ThreadItemsListResponse {
-            data: Vec::new(),
-            next_cursor: None,
-            backwards_cursor: None,
-        });
-    }
+// interruption or stream EOF is genuinely itemless and its notice is ready to replay.
+fn mark_loaded_terminal_rows(turns: &mut [Turn], older_cursor: Option<&str>) {
+    let mut in_window = older_cursor.is_none();
     for turn in turns {
         in_window |= !turn.items.is_empty();
         if in_window
-            && (turn.status == TurnStatus::Interrupted
-                || (state.preloaded && turn.status == TurnStatus::Failed))
+            && (turn.status == TurnStatus::Interrupted || crate::stream_retry::turn_has_eof(turn))
             && turn.items_view == TurnItemsView::NotLoaded
         {
             turn.items_view = TurnItemsView::Summary;
@@ -495,7 +485,7 @@ impl AppServerSession {
         let items = self
             .merge_thread_item_page(thread_id, page, &mut state, turns, usize::MAX)
             .await?;
-        mark_loaded_notices(turns, &mut state);
+        mark_loaded_terminal_rows(turns, state.next_item_cursor.as_deref());
         state.loading_older = false;
         self.history_pagination.insert(thread_id, state);
         Ok(items)
@@ -956,10 +946,19 @@ fn rendered_history_rows(
     } else {
         RawReasoningVisibility::Hidden
     };
+    let mode = if local_settings.tui.raw_output_mode {
+        HistoryRenderMode::Raw
+    } else {
+        HistoryRenderMode::Rich
+    };
+    let admissions = crate::stream_retry::Admissions::from_turns(&thread.turns);
     thread_items_to_transcript_cells(
         Some(thread_id),
-        cwd,
-        items.into_iter().map(|(_, item)| item),
+        thread.cwd.as_path(),
+        items.into_iter().map(|(turn, mut item)| {
+            admissions.remove_from(&turn, &mut item);
+            item
+        }),
         visibility,
         Some(config),
     )

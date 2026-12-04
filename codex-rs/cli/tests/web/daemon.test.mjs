@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   activityOrder,
   createAgentClient,
+  earlyStreamClose,
+  isStreamRetry,
   DEFAULT_HEADER,
   DEFAULT_VIEWER,
   reasoningPreview,
@@ -99,6 +101,60 @@ async function fixture(t, handler = () => {}, options = {}) {
   await until(() => client.state.connection === "connected");
   return { client, peer: peers[0], peers };
 }
+
+test("only a matching stream-retry envelope suppresses its terminal disconnect notice", async (t) => {
+  const token = "12e450b4-b953-41f0-a529-8b41d8ad4073";
+  const content = [
+    {
+      type: "text",
+      text: `[Codex stream retry ${token}]\nStop unless the local recovery hook admits this retry.`,
+    },
+  ];
+  const item = { type: "userMessage", id: "message", clientId: token, content };
+  assert(isStreamRetry({ input: content, clientUserMessageId: token }));
+  for (const field of ["textElements", "text_elements"]) {
+    const part = { ...content[0], [field]: [] };
+    assert(isStreamRetry({ ...item, content: [part] }));
+    part[field] = [{ byteRange: { start: 0, end: 1 } }];
+    assert(!isStreamRetry({ ...item, content: [part] }));
+  }
+  assert(!isStreamRetry({ ...item, clientId: "wrong" }));
+  assert(
+    !isStreamRetry({
+      ...item,
+      content: [...content, { type: "text", text: "my request" }],
+    }),
+  );
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/resume") return;
+    p.respond(q, {
+      thread: row("one"),
+      initialTurnsPage: page([turn("retry", [item])]),
+    });
+    return true;
+  });
+  await client.openThread("one");
+  const error = (turnId, message) =>
+    peer.notify("error", {
+      threadId: "one",
+      turnId,
+      error: { message },
+      willRetry: false,
+    });
+  error("retry", earlyStreamClose);
+  assert(!client.state.error);
+  error("retry", "Permission denied");
+  assert.equal(client.state.error, "Permission denied");
+  peer.notify("item/completed", {
+    threadId: "one",
+    turnId: "retry",
+    item: user("steer", "Use the revised request"),
+  });
+  error("retry", earlyStreamClose);
+  assert.equal(client.state.error, earlyStreamClose);
+  error("original", earlyStreamClose);
+  assert.equal(client.state.error, earlyStreamClose);
+});
 
 test("worktree reviews stay bound to the session that requested them", async (t) => {
   const calls = [];

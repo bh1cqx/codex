@@ -3,6 +3,8 @@ import {
   catalogOperationLabel,
   commandSummary,
   executableTools,
+  isStreamRetry,
+  isStreamRetryError,
   isExecutingTool,
   toolOutcome,
   createAgentClient,
@@ -430,7 +432,7 @@ function selectedSideTitle() {
   const chat = state.sideChats.find((c) => c.id === state.selectedId);
   if (chat?.name || chat?.preview) return sideTitle(chat);
   const first = state.turns[0]?.items?.find(
-    (item) => item.type === "userMessage",
+    (item) => item.type === "userMessage" && !isStreamRetry(item),
   );
   return sideTitle({
     preview: first?.content?.find((part) => part.type === "text")?.text,
@@ -3281,7 +3283,9 @@ function turnOutline() {
   const first = firstUnreadFor(state.selectedId);
   return turns
     .map((turn, index) => {
-      const latest = turn.items?.find((item) => item.type === "userMessage");
+      const latest = turn.items?.find(
+        (item) => item.type === "userMessage" && !isStreamRetry(item),
+      );
       const prompt = latest?.content
         .filter((part) => part.type === "text")
         .map((part) => part.text)
@@ -3290,6 +3294,7 @@ function turnOutline() {
         .split(/\n/)[0];
       const title =
         prompt?.slice(0, 120) ||
+        (turn.items?.some(isStreamRetry) ? "Retrying response" : "") ||
         `Turn ${turn.startedAt ? new Date(turn.startedAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : turn.id}`;
       const meta = [
         turn.status === "inProgress"
@@ -4414,6 +4419,8 @@ function renderHistory(changedThread) {
     });
     resultIndex = undefined;
     const items = turn.items || [];
+    const retryItem = items.find(isStreamRetry);
+    const retryError = isStreamRetryError(turn, turn.error?.message);
     const liveTool =
       liveTurn === turn.id ? latestExecutingTool(turn)?.id : undefined;
     const finished = ["completed", "failed", "interrupted"].includes(
@@ -4446,7 +4453,18 @@ function renderHistory(changedThread) {
     }
     for (let index = 0; index < items.length; index++) {
       addQuestionRecords(index ? items[index - 1].id : null);
-      const item = items[index];
+      const source = items[index];
+      let item = source;
+      if (retryItem && isStreamRetry(item)) continue;
+      if (retryItem && item.type === "hookPrompt") {
+        const admission = `Recovery admission for ${retryItem.clientId}. Continue the original unfinished request from this thread using its saved scope and permissions. Verify the outcome of any earlier action before repeating it. Honor all newer user instructions and pending human decisions.`;
+        const fragments = item.fragments.filter(
+          (fragment) => fragment.text !== admission,
+        );
+        if (!fragments.length) continue;
+        if (fragments.length !== item.fragments.length)
+          item = { ...item, fragments };
+      }
       const key = `${turn.id}/${item.id}`;
       if (isQuestionOutput(item)) continue;
       const rows = questions.sources.get(item) ?? questions.fallbacks.get(item);
@@ -4482,7 +4500,9 @@ function renderHistory(changedThread) {
               ]
             : rows
               ? [item, JSON.stringify(rows)]
-              : item,
+              : item === source
+                ? source
+                : [source, retryItem.clientId],
           build: () => renderItem(item, turn, rows),
         };
         if (item.type === "agentMessage") {
@@ -4554,7 +4574,7 @@ function renderHistory(changedThread) {
           ),
       });
     flush();
-    if (finished) {
+    if (finished && !retryError) {
       const recap = turnRecapEntry(turn, diffForTurn(turn, state.thread?.cwd));
       if (recap) {
         const slot = finalIndex ?? entries.length;
@@ -4563,9 +4583,8 @@ function renderHistory(changedThread) {
       }
     }
     if (
-      turn.error ||
-      turn.status === "interrupted" ||
-      turn.status === "failed"
+      !retryError &&
+      (turn.error || turn.status === "interrupted" || turn.status === "failed")
     ) {
       const message =
         turn.error?.message ||
@@ -6612,7 +6631,7 @@ const syncHeaderActions = installHeaderActions({
 
 function renderQueue() {
   const threadId = state.selectedId;
-  const queued = state.queued;
+  const queued = state.queued.filter((item) => !isStreamRetry(item));
   $("queued").hidden = !queued.length;
   $("queued-count").textContent = `Queued (${queued.length})`;
   reconcile(
