@@ -103,7 +103,7 @@ On narrow phones, the session title gets its own line. **All**, **Working**, and
 
 Sessions waiting for you have a tinted row and a solid status badge. **Needs input** marks an unanswered question, including one Codex asked while continuing its work. **Approval** marks a decision about a command, file change, or permission. The **Needs you** filter brings these sessions together.
 
-Choose **Needs you → Decision inbox** to review requests across the loaded sessions. Questions and approvals appear under **Decisions**. Errors have their own section. Select a session to open its current request. **Next decision** moves only when you choose it. Closing the inbox returns to the catalog or conversation you were using.
+Choose **Needs you → Decision inbox** to review requests across the loaded sessions. Questions and approvals appear under **Decisions**. Errors have their own section. Select a session to open its current request. If several requests are pending, use **Pending decisions** to choose a question or approval by name. **Next decision** moves only when you choose it. Closing the inbox returns to the catalog or conversation you were using.
 
 While the inbox is open, you can leave a partially answered question and return to the same request with your choices, text, and place in the form. A secret answer must be entered again when you return. Closing the inbox or disconnecting clears these temporary answers.
 
