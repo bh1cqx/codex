@@ -1421,6 +1421,20 @@
           ><span>Up</span>
         </a>
         <span id="file-preview-meta"></span>
+        <button
+          type="button"
+          id="file-preview-goto"
+          class="secondary"
+          aria-label="Go to line"
+          title="Go to line"
+          aria-keyshortcuts="Control+g Meta+g"
+          aria-controls="file-preview-line-form"
+          aria-expanded="false"
+          hidden
+        >
+          <span class="line-shortcut-glyph" aria-hidden="true">#</span>
+          <span class="line-shortcut-label">Go to line</span>
+        </button>
         <div
           id="file-preview-modes"
           role="group"
@@ -1462,6 +1476,23 @@
           ><span>Pop out</span>
         </button>
       </div>
+      <form id="file-preview-line-form" hidden>
+        <label for="file-preview-line-input">Line or range</label>
+        <input
+          id="file-preview-line-input"
+          type="text"
+          size="12"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="12 or 12–18"
+          aria-describedby="file-preview-line-error"
+        />
+        <button type="submit" class="secondary">Go</button>
+        <button id="file-preview-line-cancel" type="button" class="secondary">
+          Cancel
+        </button>
+        <span id="file-preview-line-error" role="status"></span>
+      </form>
       <p id="file-preview-notice" role="status" hidden></p>
       <div id="file-preview-problem" hidden>
         <span id="file-preview-error" role="alert"></span>
