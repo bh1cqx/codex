@@ -568,7 +568,8 @@ export function installDecisionInbox({
     );
   const panel = $("dialog"),
     list = $("list"),
-    body = $("decisions");
+    body = $("decisions"),
+    picker = $("choice");
   let selected,
     original,
     opener,
@@ -586,15 +587,34 @@ export function installDecisionInbox({
   let projectionInputs, projected, fetchCheckpoint, cardEvidence;
   const edits = new Map();
   let directory;
-  let draftOwner;
+  let draftOwner, pickerItems;
   const titleFor = (row) => threadTitle(row);
   const isDecision = (kind) => kind === "input" || kind === "approval";
   const setText = (el, text) => {
     if (el.textContent !== text) el.textContent = text;
   };
+  function selectDecision(choice) {
+    if (!choice) return;
+    chosen = choice.key;
+    chosenRequest = choice.request;
+    sync();
+  }
   function selectRow(row) {
     if (!row || !panel.open) return;
     const s = getState();
+    if (
+      selected?.id === row.id &&
+      s.mainId === row.id &&
+      s.selectedId === row.id &&
+      s.thread?.id === row.id &&
+      !s.loadingThread &&
+      !failure
+    ) {
+      panel.dataset.pane = "detail";
+      sync();
+      $("owner").focus({ preventScroll: true });
+      return;
+    }
     selected = {
       id: row.id,
       title: titleFor(row),
@@ -695,6 +715,44 @@ export function installDecisionInbox({
       }
     }
     return (projected = { items, complete: scan.complete || !s.hasOlderTurns });
+  }
+  function updatePicker(items, current) {
+    const visible = items.length > 1 || (items.length === 1 && !current);
+    $("picker").hidden = !visible;
+    if (!visible) return;
+    if (items !== pickerItems) {
+      pickerItems = items;
+      const labels = items.map((choice, i) => {
+        const params = choice.kind === "approval" ? choice.request.params : {};
+        const detail =
+          params.command ||
+          params.networkApprovalContext?.host ||
+          params.grantRoot ||
+          params.reason;
+        const title =
+          typeof detail === "string"
+            ? `${choice.title} · ${detail}`
+            : choice.title;
+        return `${i + 1}. ${title.replace(/\s+/g, " ").trim()}`;
+      });
+      if (
+        picker.length !== items.length + 1 ||
+        items.some((choice, i) => {
+          const option = picker.options[i + 1];
+          return option.value !== choice.key || option.text !== labels[i];
+        })
+      ) {
+        const placeholder = new Option("Choose a pending decision", "");
+        placeholder.disabled = true;
+        placeholder.hidden = true;
+        picker.replaceChildren(
+          placeholder,
+          ...items.map((c, i) => new Option(labels[i], c.key)),
+        );
+      }
+    }
+    const key = current?.key ?? "";
+    if (picker.value !== key) picker.value = key;
   }
   function updateList(s) {
     const candidates = s.threads
@@ -807,6 +865,10 @@ export function installDecisionInbox({
       if (isDecision(candidate.kind) && candidate.row.id !== selected?.id)
         return candidate;
     }
+    const pending = choices.find(
+      (c) => c.key !== chosen || c.request !== chosenRequest,
+    );
+    if (pending) return { choice: pending };
   }
   function sync() {
     if (!panel.open) return;
@@ -822,6 +884,7 @@ export function installDecisionInbox({
     $("next").hidden = true;
     const id = selected?.id;
     if (!id) {
+      $("picker").hidden = true;
       setText($("owner"), "Select a session");
       setText($("status"), "Choose a session to review its current request.");
       return;
@@ -851,6 +914,7 @@ export function installDecisionInbox({
             c.key === chosen && (!c.request || c.request === chosenRequest),
         )
       : null;
+    updatePicker(choices, current);
     let status = "";
     if (s.connection !== "connected")
       status = "Reconnect to review this session.";
@@ -997,6 +1061,8 @@ export function installDecisionInbox({
         null;
     choices = [];
     edits.clear();
+    pickerItems = null;
+    picker.replaceChildren();
     body.replaceChildren();
     list.replaceChildren();
     panel.close();
@@ -1014,13 +1080,13 @@ export function installDecisionInbox({
     const id = e.target.closest("[data-inbox-thread]")?.dataset.inboxThread;
     if (id) selectRow(getState().threads.find((row) => row.id === id));
   };
+  picker.onchange = () =>
+    selectDecision(choices.find((c) => c.key === picker.value));
   $("earlier").onclick = checkEarlier;
   $("next").onclick = () => {
     const n = nextChoice();
     if (n?.choice) {
-      chosen = n.choice.key;
-      chosenRequest = n.choice.request;
-      sync();
+      selectDecision(n.choice);
       $("owner").focus({ preventScroll: true });
     } else if (n?.row) selectRow(n.row);
   };
