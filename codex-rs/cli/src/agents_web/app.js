@@ -141,7 +141,7 @@ const client = createAgentClient({
   singleThreadId,
   monitorHost: !diffWindow && !fileWindow,
   initialSideId: launchSide,
-  onSideDraft: recordSideDraft,
+  onSideDraft: recordDraftDelivery,
   onSideArchived(parentId, sideId) {
     const url = new URL(location.href);
     if (
@@ -310,35 +310,54 @@ try {
 } catch {
   // Drafts still work in memory when tab storage is unavailable.
 }
-const sideDraftKey = "codex-pending-side-drafts";
-const sideDrafts = new Map();
+const draftDeliveryKey = "codex-pending-side-drafts";
+const draftDeliveries = new Map();
 try {
-  for (const draft of JSON.parse(sessionStorage.getItem(sideDraftKey) || "[]"))
+  for (const draft of JSON.parse(
+    sessionStorage.getItem(draftDeliveryKey) || "[]",
+  ))
     if (
       typeof draft?.mainId === "string" &&
       typeof draft.sideId === "string" &&
       typeof draft.id === "string" &&
       typeof draft.text === "string" &&
-      Array.isArray(draft.images)
+      Array.isArray(draft.images) &&
+      (!draft.target ||
+        (["composer", "temporary"].includes(draft.target) &&
+          Array.isArray(draft.attachmentNames) &&
+          draft.attachmentNames.every((name) => typeof name === "string")))
     )
-      sideDrafts.set(draft.id, { ...draft, status: "recover" });
+      draftDeliveries.set(draft.id, { ...draft, status: "recover" });
 } catch {
   // Current-tab drafts still work if browser storage is unavailable.
 }
-function recordSideDraft(change) {
-  if (change.status === "settled") sideDrafts.delete(change.id);
-  else sideDrafts.set(change.id, { ...sideDrafts.get(change.id), ...change });
+function recordDraftDelivery(change) {
+  if (change.status === "queued" && !change.target) {
+    // The temporary queue owns delivery until the daemon starts the queued message.
+    draftDeliveries.set(change.id, change);
+  } else if (change.status === "settled") draftDeliveries.delete(change.id);
+  else
+    draftDeliveries.set(change.id, {
+      ...draftDeliveries.get(change.id),
+      ...change,
+    });
+  let stored = true;
   try {
-    if (sideDrafts.size)
+    if (draftDeliveries.size)
       sessionStorage.setItem(
-        sideDraftKey,
-        JSON.stringify([...sideDrafts.values()]),
+        draftDeliveryKey,
+        JSON.stringify(
+          [...draftDeliveries.values()].map((draft) =>
+            draft.target ? { ...draft, images: [] } : draft,
+          ),
+        ),
       );
-    else sessionStorage.removeItem(sideDraftKey);
+    else sessionStorage.removeItem(draftDeliveryKey);
   } catch {
-    // Large images can exceed the tab's storage quota; keep the full draft in memory.
+    stored = false;
   }
   schedule();
+  return stored;
 }
 let filter = "all";
 let selected;
@@ -353,7 +372,7 @@ let previousGroupsExpanded;
 let previousFirst;
 let lastError;
 let previousMain;
-const sending = new Set();
+const sending = new Map();
 const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
 const mobileActivityLayout = matchMedia(
   "(max-width: 760px), (pointer: coarse)",
@@ -652,7 +671,18 @@ function renderSideNavigation() {
 }
 async function useRecoveredDraft(draft) {
   const parent = draft.mainId;
-  if (state.mainId !== parent || !sideDrafts.has(draft.id)) return;
+  if (state.mainId !== parent || !draftDeliveries.has(draft.id)) return;
+  if (draft.target === "composer") {
+    if (
+      state.selectedId !== draft.sideId ||
+      state.thread?.id !== draft.sideId ||
+      state.thread.canAcceptDirectInput === false
+    )
+      return;
+    appendToDraft(draft.sideId, draft.text, draft.images, MAX_WEB_FRAME_BYTES);
+    recordDraftDelivery({ id: draft.id, status: "settled" });
+    return;
+  }
   let target = state.selectedId;
   if (
     !sideSelected() ||
@@ -669,34 +699,50 @@ async function useRecoveredDraft(draft) {
     state.mainId !== parent ||
     state.thread?.id !== target ||
     state.thread.canAcceptDirectInput === false ||
-    !sideDrafts.has(draft.id)
+    !draftDeliveries.has(draft.id)
   )
     return;
-  const attachments = draft.images.map((part) =>
-    restoredAttachment(
-      typeof part === "string" ? { type: "image", url: part } : part,
-    ),
-  );
+  const attachments =
+    draft.target === "temporary"
+      ? draft.images
+      : draft.images.map((part) =>
+          restoredAttachment(
+            typeof part === "string" ? { type: "image", url: part } : part,
+          ),
+        );
   appendToDraft(target, draft.text, attachments, MAX_WEB_FRAME_BYTES);
-  recordSideDraft({ id: draft.id, status: "settled" });
+  recordDraftDelivery({ id: draft.id, status: "settled" });
 }
-function renderSideDrafts() {
-  const drafts = [...sideDrafts.values()].filter(
-    (draft) => draft.status === "recover" && draft.mainId === state.mainId,
+function renderUnconfirmedDrafts() {
+  const drafts = [...draftDeliveries.values()].filter(
+    (draft) =>
+      draft.status === "recover" &&
+      draft.mainId === state.mainId &&
+      (draft.target !== "composer" || draft.sideId === state.selectedId),
   );
   const panel = $("side-draft-recovery");
   panel.hidden = !drafts.length;
   if (!drafts.length) return;
-  panel.firstElementChild.textContent = `Unconfirmed side ${drafts.length === 1 ? "draft" : "drafts"} (${drafts.length})`;
+  const onlySide = drafts.every((draft) => draft.target !== "composer");
+  panel.firstElementChild.textContent = `Unconfirmed ${onlySide ? "side " : ""}${drafts.length === 1 ? "draft" : "drafts"} (${drafts.length})`;
   reconcile(
     $("side-draft-list"),
     drafts.map((draft) => ({
       key: draft.id,
-      version: [draft, state.connection, state.creatingSide],
+      version: [
+        draft,
+        state.connection,
+        state.creatingSide,
+        state.thread?.id,
+        state.thread?.canAcceptDirectInput,
+      ],
       build() {
         const row = el("li");
         row.dataset.sideId = draft.sideId;
         if (draft.text) row.append(el("pre", "plain", draft.text));
+        const missing = draft.attachmentNames?.slice(draft.images.length);
+        if (missing?.length)
+          row.append(el("span", "file-path", `Reattach ${missing.join(", ")}`));
         if (draft.images.length)
           row.append(
             el(
@@ -715,15 +761,22 @@ function renderSideDrafts() {
                 .catch(showError),
             ),
           );
-        const restore = button("Use in side chat", "secondary", (event) =>
-          busy(event.currentTarget, () => useRecoveredDraft(draft)),
+        const restore = button(
+          draft.target === "composer" ? "Add to draft" : "Use in side chat",
+          "secondary",
+          (event) => busy(event.currentTarget, () => useRecoveredDraft(draft)),
         );
         restore.disabled =
-          state.connection !== "connected" || state.creatingSide;
+          state.connection !== "connected" ||
+          state.creatingSide ||
+          (!draft.text && !draft.images.length) ||
+          (draft.target === "composer" &&
+            (state.thread?.id !== draft.sideId ||
+              state.thread.canAcceptDirectInput === false));
         actions.append(
           restore,
           button("Dismiss", "secondary", () =>
-            recordSideDraft({ id: draft.id, status: "settled" }),
+            recordDraftDelivery({ id: draft.id, status: "settled" }),
           ),
         );
         row.append(actions);
@@ -6271,7 +6324,7 @@ function composerState() {
   const images = attachmentsFor(state.selectedId);
   renderAttachments(images);
   for (const remove of $("attachments").querySelectorAll("button"))
-    remove.disabled = sending.has(state.selectedId);
+    remove.disabled = Boolean(sending.get(state.selectedId));
   $("attach-image").disabled = !writable;
   renderDraftActions(writable, images);
   $("command-trigger").disabled = $("skill-trigger").disabled = !writable;
@@ -6359,37 +6412,78 @@ $("message").onkeydown = (event) => {
     if (!$("send").disabled) $("composer").requestSubmit($("send"));
   }
 };
+async function deliverDraft(id, text, queue) {
+  const images = attachmentsFor(id);
+  const temporary = sideSelected() && state.sideStorage === "temporary";
+  const key = crypto.randomUUID();
+  const stored = recordDraftDelivery({
+    id: key,
+    target: temporary ? "temporary" : "composer",
+    mainId: state.mainId,
+    sideId: id,
+    text,
+    images,
+    attachmentNames: images.map((image) => image.name),
+    status: "sending",
+  });
+  if (stored) {
+    writeDraft(id, "");
+    messageBox.value = "";
+    setAttachments(id, []);
+  } else composerState();
+  try {
+    const parts = images.map(attachmentInput);
+    if (queue) await client.queue(text, parts, key);
+    else await client.send(text, parts, key);
+  } catch (error) {
+    if (error.deliveryUnconfirmed || (temporary && error.connectionClosed)) {
+      if (draftDeliveries.has(key))
+        recordDraftDelivery({ id: key, status: "recover" });
+    } else {
+      if (stored) {
+        const restored = [text, readDraft(id)].filter(Boolean).join("\n\n");
+        writeDraft(id, restored);
+        if (state.selectedId === id) messageBox.value = restored;
+        setAttachments(id, [...images, ...attachmentsFor(id)]);
+      }
+      recordDraftDelivery({ id: key, status: "settled" });
+    }
+    throw error;
+  }
+  if (!stored) {
+    clearSubmittedText(id, text);
+    setAttachments(
+      id,
+      attachmentsFor(id).filter((attachment) => !images.includes(attachment)),
+    );
+  }
+  if (!(temporary && queue))
+    recordDraftDelivery({ id: key, status: "settled" });
+}
+function clearSubmittedText(id, text) {
+  if (readDraft(id) !== text) return;
+  writeDraft(id, "");
+  if (state.selectedId === id && messageBox.value === text)
+    messageBox.value = "";
+}
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
   const queue = event.submitter === $("queue-message");
   if ($("send").disabled || (queue && $("queue-message").disabled)) return;
   const id = state.selectedId;
-  const text = $("message").value;
-  const images = attachmentsFor(id);
-  sending.add(id);
-  composerState();
+  const text = messageBox.value;
+  const command =
+    !queue && /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(text.trimEnd());
+  sending.set(id, Boolean(command));
   try {
-    const command = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(
-      text.trimEnd(),
-    );
-    if (command && !queue) {
-      dismissPicker();
-      await runCommand(command[1].toLowerCase(), (command[2] || "").trim());
-    } else {
-      const attachments = images.map(attachmentInput);
-      if (queue) await client.queue(text, attachments);
-      else await client.send(text, attachments);
-      if (images.length)
-        setAttachments(
-          id,
-          attachmentsFor(id).filter((image) => !images.includes(image)),
-        );
+    if (!command) {
+      await deliverDraft(id, text, queue);
+      return;
     }
-    if (readDraft(id) === text) {
-      writeDraft(id, "");
-      if (state.selectedId === id && $("message").value === text)
-        $("message").value = "";
-    }
+    composerState();
+    dismissPicker();
+    await runCommand(command[1].toLowerCase(), (command[2] || "").trim());
+    clearSubmittedText(id, text);
   } catch (error) {
     showError(error);
   } finally {
@@ -6964,7 +7058,7 @@ function render() {
   const changedThread = renderedThread !== id;
   const detail = Boolean(id);
   renderSideNavigation();
-  renderSideDrafts();
+  renderUnconfirmedDrafts();
   if ($("dialog").open) refreshDialog?.();
   else refreshDialog = null;
   $("workspace").classList.toggle("reading", detail);
