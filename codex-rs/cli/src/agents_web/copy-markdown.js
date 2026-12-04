@@ -49,8 +49,18 @@ function linkTarget(link) {
     : target;
 }
 
-// Follow the two boundary paths to avoid visiting unselected siblings in a long transcript.
 export function selectionMarkdown(root, range) {
+  return serialize(root, range, true);
+}
+
+export function messageText(body, format) {
+  const range = document.createRange();
+  range.selectNodeContents(body);
+  return serialize(body, range, format === "markdown");
+}
+
+// Follow the two boundary paths to avoid visiting unselected siblings in a long transcript.
+function serialize(root, range, markdown) {
   if (
     !root ||
     !range ||
@@ -110,7 +120,10 @@ export function selectionMarkdown(root, range) {
       if (!content) continue;
       const block = blocks.has(child.localName);
       if (!raw && result) {
-        if (block || previousBlock) result += "\n\n";
+        if (block || previousBlock) {
+          if (markdown || !result.endsWith("\n")) result += "\n\n";
+          else if (!result.endsWith("\n\n")) result += "\n";
+        }
         else if (spaced && !/\s$/.test(result) && !/^\s/.test(content))
           result += " ";
       }
@@ -123,7 +136,7 @@ export function selectionMarkdown(root, range) {
     for (const child of selectedChildren(block))
       if (child.localName === "pre" && visible(child)) {
         const text = flow(child, false, true);
-        if (text) return fenced(child, text);
+        if (text) return markdown ? fenced(child, text) : text;
       }
     return "";
   }
@@ -190,6 +203,10 @@ export function selectionMarkdown(root, range) {
       }
     }
     if (!rows.some((cells) => cells.some((cell) => cell.text))) return "";
+    if (!markdown)
+      return rows
+        .map((cells) => cells.map((cell) => cell.text).join("\t"))
+        .join("\n");
     if (rows.length === 1 && rows[0].length === 1) return rows[0][0].text;
     const blank = Array(last - first + 1).fill("");
     const line = (cells) => `| ${cells.join(" | ")} |`;
@@ -233,7 +250,7 @@ export function selectionMarkdown(root, range) {
     }
     if (node.nodeType !== 1 || !visible(node)) return "";
     const tag = node.localName;
-    rich ||= node.matches(".rich:not(.user-content)");
+    rich ||= markdown && node.matches(".rich:not(.user-content)");
     if (tag === "select") {
       const labels = [];
       for (const option of node.selectedOptions)
@@ -243,20 +260,22 @@ export function selectionMarkdown(root, range) {
         }
       return labels.join(" ");
     }
-    if (rich && node.matches(".code-block")) {
+    if ((rich || !markdown) && node.matches(".code-block")) {
       const code = selectedCode(node);
       if (code) return code;
     }
     if (!raw && tag === "pre") {
       const text = flow(node, false, true);
-      return text ? fenced(node, text) : "";
+      return text && markdown ? fenced(node, text) : text;
     }
     if (!raw && rich && tag === "code") {
       const text = flow(node, false, true);
       return text ? codeSpan(text) : "";
     }
-    if (!raw && rich && (tag === "ol" || tag === "ul")) return list(node, rich);
-    if (!raw && rich && tag === "table") return table(node, rich);
+    if (!raw && (rich || !markdown) && (tag === "ol" || tag === "ul"))
+      return list(node, rich);
+    if (!raw && (rich || !markdown) && tag === "table")
+      return table(node, rich);
     if (tag === "br") return "\n";
     if (tag === "hr") return rich ? "---" : "";
     const text = flow(node, rich, raw);

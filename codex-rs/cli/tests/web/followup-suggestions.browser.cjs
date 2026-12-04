@@ -126,7 +126,7 @@ async function verify(browser, touch) {
     assert.equal(
       await page
         .locator(
-          '[data-item-id="prompt"] button,[data-item-id="example"] button',
+          '[data-item-id="prompt"] .rich button,[data-item-id="example"] .rich button',
         )
         .count(),
       0,
@@ -138,6 +138,10 @@ async function verify(browser, touch) {
       return selectionMarkdown(root, range);
     });
     assert.equal(copied, plain);
+    const message = page.locator('[data-item-id="answer"]');
+    if (!touch) await message.hover();
+    await tap(message.getByRole("button", { name: "Copy reply" }));
+    await page.waitForFunction(() => window.copied === "First inspect the report. Then Inspect items.");
     await field.fill("/copy");
     await field.press("Enter");
     await page.waitForFunction((expected) => window.copied === expected, plain);

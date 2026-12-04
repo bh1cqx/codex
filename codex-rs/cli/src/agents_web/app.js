@@ -24,7 +24,7 @@ import {
   followupLabels,
   prepareAssistantDirectives,
 } from "./file-citations.js";
-import { fencedMarkdown } from "./copy-markdown.js";
+import { fencedMarkdown, messageText } from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
 import {
   asyncQuestionNarrative,
@@ -504,16 +504,23 @@ function sessionUrl(thread, side) {
   if (side) url.searchParams.set("side", side);
   return url;
 }
-async function copySessionLink(thread, side) {
-  const url = sessionUrl(thread, side).href;
+function copySessionLink(thread, side) {
+  return copyText(
+    sessionUrl(thread, side).href,
+    "Session link copied",
+    "Copy this session link",
+  );
+}
+async function copyText(text, confirmation, description, multiline = false) {
   try {
-    await navigator.clipboard.writeText(url);
-    rowFeedback("Session link copied");
+    await navigator.clipboard.writeText(text);
+    rowFeedback(confirmation);
   } catch {
-    const field = el("input", "answer-field");
+    const field = el(multiline ? "textarea" : "input", "answer-field");
     field.readOnly = true;
-    field.value = url;
-    const label = el("label", "", "Copy this session link");
+    if (multiline) field.rows = 6;
+    field.value = text;
+    const label = el("label", "", description);
     label.append(field);
     const close = button("Close", "secondary", () => $("dialog").close());
     $("dialog-form").onsubmit = (event) => {
@@ -521,6 +528,7 @@ async function copySessionLink(thread, side) {
       $("dialog").close();
     };
     dialog("Clipboard unavailable", label, [close]);
+    field.select();
   }
 }
 function popOut(targetView, path, turnId, scope = null, git = null) {
@@ -3579,6 +3587,29 @@ function renderItem(item, turn, questions, liveProse = false) {
           ? userContent(item.content)
           : assistantMarkdown(item.text, liveProse),
       );
+    const body = article.querySelector(":scope > .rich");
+    if (
+      body &&
+      (!user || item.content.some((part) => part.type === "text" && part.text))
+    ) {
+      const name = user ? "prompt" : item.type === "plan" ? "plan" : "reply";
+      const action = button("", "message-copy", () => {
+        const format = state.preferences?.copyFormat ?? "raw";
+        const text = messageText(body, format);
+        if (text)
+          void copyText(
+            text,
+            format === "markdown" ? "Markdown copied" : "Raw text copied",
+            `Copy this ${name}`,
+            true,
+          );
+      });
+      action.title = `Copy ${name}`;
+      action.setAttribute("aria-label", action.title);
+      action.append(icon("copy-id"));
+      if (user) byline.prepend(action);
+      else byline.append(action);
+    }
     return article;
   }
   const command =

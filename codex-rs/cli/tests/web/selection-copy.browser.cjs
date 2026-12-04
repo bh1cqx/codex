@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { mockPreferences, save } = require("./preferences.browser.cjs");
 
@@ -9,6 +9,9 @@ const patch = "@@ -1 +1 @@\n-old line\n+new line\n";
 const external = "https://example.org/guide?q=one#section";
 const local = `${path}#L2`;
 const paragraph = `Begin **Moss green** meets *silver* \`count\` [Guide](${external}) and [Notes](${local}).`;
+const rawReply =
+  "Result heading\n\nBegin Moss green meets silver count Guide and Notes.\n\nCross row end.";
+const markdownReply = `## Result heading\n\n${paragraph}\n\nCross **row end**.`;
 const turn = {
   id: "turn",
   status: "completed",
@@ -39,7 +42,7 @@ const turn = {
     },
   ],
 };
-function sample() {
+function sample(history = turn) {
   const store = mockPreferences();
   const sockets = new Set();
   return {
@@ -61,7 +64,7 @@ function sample() {
               status: { type: "idle" },
               canAcceptDirectInput: true,
             },
-            initialTurnsPage: { data: [turn], nextCursor: null },
+            initialTurnsPage: { data: [history], nextCursor: null },
           },
         }),
       );
@@ -192,6 +195,18 @@ async function run(browser) {
       line = answer.locator("p").first(),
       bold = line.locator("strong");
     await bold.waitFor();
+    const copyReply = answer.getByRole("button", {
+      name: "Copy reply",
+      exact: true,
+    });
+    assert.equal(
+      await copyReply.count(),
+      1,
+      "each older reply offers its own copy action",
+    );
+    await answer.hover();
+    await copyReply.click();
+    await expectClipboard(p, rawReply);
     await p.evaluate(() => {
       window.lastRightClick = null;
       document.addEventListener("contextmenu", (e) => {
@@ -210,6 +225,13 @@ async function run(browser) {
     await expectClipboard(p, "**oss g**");
     assert.deepEqual(host.store.updates, []);
     await save(p, { copyFormat: "markdown" });
+    await answer.hover();
+    await copyReply.click();
+    await expectClipboard(p, markdownReply);
+    const prompt = p.locator('[data-item-id="prompt"]');
+    await prompt.hover();
+    await prompt.getByRole("button", { name: "Copy prompt" }).click();
+    await expectClipboard(p, "Plain **prompt**.");
     await selectText(line);
     await p.keyboard.press("Control+c");
     await expectClipboard(p, paragraph);
@@ -397,6 +419,13 @@ async function touch(browser) {
     await p.goto(`${origin}/?thread=${id}#token=test`);
     const line = p.locator('[data-item-id="answer"] p').first();
     await line.waitFor();
+    const copy = p
+      .locator('[data-item-id="answer"]')
+      .getByRole("button", { name: "Copy reply" });
+    const rect = await copy.boundingBox();
+    assert(rect.width >= 24 && rect.height >= 24);
+    await copy.tap();
+    await expectClipboard(p, rawReply);
     await selectText(line);
     const wraps = await p.evaluate(
       () =>
@@ -439,13 +468,69 @@ async function touch(browser) {
     await ctx.close();
   }
 }
-(async () => {
-  const b = await chromium.launch({
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+async function wholeMessage(browser, mobile) {
+  const ctx = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1280, height: 720 },
+    isMobile: mobile,
+    hasTouch: mobile,
   });
+  const text =
+    "## Example\n\n```js\nconst value = 42;\n```\n\n| Name | Count |\n| --- | --- |\n| Tools | 2 |";
   try {
-    await run(b);
-    await touch(b);
+    await ctx.addInitScript(() =>
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (s) => {
+            window.copied = s;
+          },
+        },
+      }),
+    );
+    const page = await ctx.newPage(),
+      host = sample({
+        ...turn,
+        items: [{ id: "sample", type: "plan", text }, ...turn.items],
+      });
+    await host.setup(page);
+    await page.goto(`${origin}/?thread=${id}#token=test`);
+    const article = page.locator('[data-item-id="sample"]');
+    const copy = article.getByRole("button", { name: "Copy plan" });
+    if (!mobile) await article.hover();
+    await copy.click();
+    await page.waitForFunction(() => window.copied !== undefined);
+    assert.equal(await page.evaluate(() => window.copied), "Example\n\nconst value = 42;\n\nName\tCount\nTools\t2");
+    await save(page, { copyFormat: "markdown" });
+    if (!mobile) await article.hover();
+    await copy.click();
+    await page.waitForFunction(() => window.copied.startsWith("##"));
+    assert.equal(await page.evaluate(() => window.copied), text);
+    await page.evaluate(
+      () =>
+        (navigator.clipboard.writeText = async () => {
+          throw Error("Clipboard permission denied");
+        }),
+    );
+    await copy.click();
+    const field = page
+      .getByRole("dialog", { name: "Clipboard unavailable" })
+      .getByRole("textbox", { name: "Copy this plan" });
+    assert.equal(await field.inputValue(), text);
+    console.log(`${mobile ? "Touch" : "Desktop"} whole-message copy passed`);
+  } finally {
+    await ctx.close();
+  }
+}
+(async () => {
+  const safari = process.argv.includes("--webkit");
+  const b = await (safari ? webkit : chromium).launch(
+    safari ? {} : { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH },
+  );
+  try {
+    if (!safari) {
+      await run(b);
+      await touch(b);
+    }
+    for (const mobile of [false, true]) await wholeMessage(b, mobile);
   } finally {
     await b.close();
   }
