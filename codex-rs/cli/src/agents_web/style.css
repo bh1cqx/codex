@@ -1101,13 +1101,23 @@ kbd {
   inline-size: 24px;
   block-size: 16px;
 }
+.session-color-options [aria-checked="true"] .session-color-swatch::before,
 .session-color-options [aria-checked="true"] .session-color-swatch::after {
-  content: "✓" / "";
-  padding-inline: 2px;
+  content: "";
+  grid-area: 1 / 1;
+}
+.session-color-options [aria-checked="true"] .session-color-swatch::before {
+  inline-size: 13px;
+  block-size: 12px;
   border-radius: 3px;
-  color: var(--ink);
   background: var(--surface);
-  font: 700 11px/1.1 sans-serif;
+}
+.session-color-options [aria-checked="true"] .session-color-swatch::after {
+  inline-size: 7px;
+  block-size: 4px;
+  border: solid var(--ink);
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
 }
 .session-color-options [aria-disabled="true"] {
   cursor: progress;
