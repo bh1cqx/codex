@@ -607,6 +607,24 @@
                 </button>
                 <button
                   type="button"
+                  role="menuitemcheckbox"
+                  tabindex="-1"
+                  data-action="auto-answer"
+                  aria-checked="false"
+                  aria-labelledby="auto-answer-label"
+                  aria-describedby="auto-answer-help"
+                  hidden
+                >
+                  <span id="auto-answer-label">Auto-answer questions</span>
+                  <span id="auto-answer-value" aria-hidden="true">Off</span>
+                  <small id="auto-answer-help"
+                    >For this task (or the next if idle), Codex picks the
+                    recommended or first option and uses its judgment on open
+                    questions. You handle approvals and secrets.</small
+                  >
+                </button>
+                <button
+                  type="button"
                   role="menuitem"
                   tabindex="-1"
                   data-action="fork"
@@ -844,6 +862,9 @@
               <span id="turn-state-label" role="status"></span>
               <span id="turn-elapsed"></span>
             </div>
+            <button type="button" id="auto-answer-active" hidden>
+              <span>Auto-answer on</span> <span>Turn off</span>
+            </button>
             <details id="queued" class="queued" hidden>
               <summary id="queued-count">Queued messages</summary>
               <ul id="queued-list"></ul>

@@ -487,7 +487,7 @@ export function installSelectionCopy({
 }
 
 const menuChoices =
-  ':is([role="menuitem"],[role="menuitemradio"]):not([hidden]):not(:disabled)';
+  ':is([role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"]):not([hidden]):not(:disabled)';
 
 function sessionColorsMenu({ current, apply }, targets, dismiss, place) {
   const group = document.createElement("div");
@@ -708,6 +708,7 @@ export function installCatalogColorFilter(onChange) {
 
 export function installHeaderActions({
   getThread,
+  getAutoAnswer,
   sessionWindow,
   linkOnly,
   run,
@@ -732,6 +733,16 @@ export function installHeaderActions({
     trigger.disabled = !thread;
     for (const item of items) {
       const action = item.dataset.action;
+      if (action === "auto-answer") {
+        const mode = getAutoAnswer();
+        item.hidden = !thread || typeof mode?.enabled !== "boolean";
+        item.disabled = Boolean(mode?.saving);
+        item.setAttribute("aria-checked", String(mode?.enabled === true));
+        const value = byId("auto-answer-value");
+        const label = mode?.enabled ? "On" : "Off";
+        if (value.textContent !== label) value.textContent = label;
+        continue;
+      }
       item.hidden =
         action !== "copy-link" &&
         (linkOnly() || (sessionWindow && action !== "rename"));
@@ -772,6 +783,7 @@ export function installHeaderActions({
       menu.hidden ||
       !item ||
       item.hidden ||
+      item.disabled ||
       !thread ||
       thread.id !== openedFor
     )
