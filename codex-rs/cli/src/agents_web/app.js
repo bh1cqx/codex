@@ -5563,6 +5563,29 @@ let lastHeaderProfile,
   lastHeaderRates,
   lastHeaderDevice,
   visibleQuotas = [];
+function accountQuotas(rates) {
+  const windows = [rates?.primary, rates?.secondary];
+  return quotaFields.flatMap(({ key, name, minutes }) => {
+    // The native status line recognizes durations within five percent of the named window.
+    const value = windows.find(
+      (w) => w && Math.abs(w.windowDurationMins - minutes) <= minutes * 0.05,
+    );
+    if (!value) return [];
+    const resets =
+      value.resetsAt == null ? null : new Date(value.resetsAt * 1000);
+    return [
+      {
+        key,
+        name,
+        remaining: `${Math.round(100 - value.usedPercent)}%`,
+        reset:
+          resets && !Number.isNaN(resets.getTime())
+            ? quotaResets.format(resets)
+            : null,
+      },
+    ];
+  });
+}
 function renderHeader(preferences) {
   const phone = phoneHeader.matches;
   const profile =
@@ -5596,29 +5619,11 @@ function renderHeader(preferences) {
     !profile.permissions,
   );
 
-  visibleQuotas = [];
-  const windows = [rates?.primary, rates?.secondary];
-  for (const { key, node, minutes, name } of quotaFields) {
-    // The native status line recognizes durations within five percent of the named window.
-    const value =
-      profile[key] &&
-      windows.find(
-        (w) => w && Math.abs(w.windowDurationMins - minutes) <= minutes * 0.05,
-      );
-    node.hidden = !value;
-    if (!value) continue;
-    const remaining = `${Math.round(100 - value.usedPercent)}%`;
-    node.querySelector("strong").textContent = remaining;
-    const resets =
-      value.resetsAt == null ? null : new Date(value.resetsAt * 1000);
-    visibleQuotas.push({
-      name,
-      remaining,
-      reset:
-        resets && !Number.isNaN(resets.getTime())
-          ? quotaResets.format(resets)
-          : null,
-    });
+  visibleQuotas = accountQuotas(rates).filter(({ key }) => profile[key]);
+  for (const { key, node } of quotaFields) {
+    const quota = visibleQuotas.find((q) => q.key === key);
+    node.hidden = !quota;
+    if (quota) node.querySelector("strong").textContent = quota.remaining;
   }
   const button = $("account-usage");
   button.hidden = !visibleQuotas.length;
@@ -5933,71 +5938,176 @@ function statusFacts(thread) {
   const usage = state.tokenUsage;
   const { used, size, percent } = contextWindow(usage);
   const effort = thread.reasoningEffort;
-  return [
-    ["Session", threadTitle(thread)],
-    ["Thread ID", thread.id],
-    ["Directory", thread.cwd],
-    ["State", status(thread)[1]],
-    ["Model", thread.model || "Unavailable"],
-    ["Provider", thread.modelProvider],
-    ["Mode", thread.collaborationMode?.mode],
-    [
-      "Reasoning",
-      effort
-        ? `${effort}${thread.reasoningEffortSource === "modelDefault" ? " (model default)" : ""}`
-        : thread.model
-          ? "Model default"
-          : "Unavailable",
+  return {
+    Overview: [
+      ["Model", thread.model || "Unavailable"],
+      [
+        "Reasoning",
+        effort
+          ? `${effort}${thread.reasoningEffortSource === "modelDefault" ? " (model default)" : ""}`
+          : thread.model
+            ? "Model default"
+            : "Unavailable",
+      ],
+      ["Context remaining", percent !== null ? `${percent}%` : "Unavailable"],
+      [
+        "Tokens in context",
+        used !== null ? exactTokens.format(used) : "Unavailable",
+      ],
+      [
+        "Context window",
+        size !== null ? exactTokens.format(size) : "Unavailable",
+      ],
+      ["Total tokens", usage?.total?.totalTokens?.toLocaleString()],
+      ...accountQuotas(
+        state.connection === "connected" ? state.rateLimits : null,
+      ).map(({ name, remaining, reset }) => [
+        `Account ${name.toLowerCase()}`,
+        `${remaining} remaining${reset ? ` · Resets ${reset}` : ""}`,
+      ]),
     ],
-    ["Context remaining", percent !== null ? `${percent}%` : "Unavailable"],
-    [
-      "Tokens in context",
-      used !== null ? exactTokens.format(used) : "Unavailable",
+    Details: [
+      ["State", status(thread)[1]],
+      ["Session", threadTitle(thread)],
+      ["Thread ID", thread.id],
+      ["Directory", thread.cwd],
+      ["Provider", thread.modelProvider],
+      ["Mode", thread.collaborationMode?.mode],
+      ["Permissions", currentPermission().label],
+      [
+        "Approval",
+        thread.approvalPolicy && typeof thread.approvalPolicy === "object"
+          ? "Custom"
+          : thread.approvalPolicy,
+      ],
+      ["Approval reviewer", thread.approvalsReviewer],
+      ["Permission profile", thread.activePermissionProfile?.id],
+      ["Sandbox", thread.sandbox?.type],
     ],
-    [
-      "Context window",
-      size !== null ? exactTokens.format(size) : "Unavailable",
-    ],
-    ["Total tokens", usage?.total?.totalTokens?.toLocaleString()],
-    ["Permissions", currentPermission().label],
-    [
-      "Approval",
-      thread.approvalPolicy && typeof thread.approvalPolicy === "object"
-        ? "Custom"
-        : thread.approvalPolicy,
-    ],
-    ["Approval reviewer", thread.approvalsReviewer],
-    ["Permission profile", thread.activePermissionProfile?.id],
-    ["Sandbox", thread.sandbox?.type],
-  ];
+  };
 }
 function showSessionStatus() {
   if (!state.thread) return;
   const id = state.thread.id;
-  const facts = statusFacts(state.thread);
-  let last = JSON.stringify(facts);
-  const body = showFacts("Session status", facts);
+  const report = el("div", "status-report");
+  const tabs = el("div", "status-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Status sections");
+  const panel = el("section", "status-panel");
+  panel.id = "status-panel";
+  panel.setAttribute("role", "tabpanel");
+  const facts = el("dl", "command-facts");
   const note = el(
     "p",
     "context-note",
     "Codex estimates the percentage remaining after subtracting a 12,000-token baseline from both usage and window size.",
   );
-  note.hidden = contextWindow(state.tokenUsage).percent === null;
-  body.after(note);
-  refreshDialog = () => {
-    if (state.selectedId !== id) {
-      $("dialog").close();
-      return;
+  const feedback = el("p", "status-copy-feedback");
+  feedback.setAttribute("role", "status");
+  panel.append(facts, note);
+  report.append(tabs, panel);
+  let sections,
+    active,
+    last,
+    copying = 0;
+  async function copy(text, label) {
+    const generation = ++copying;
+    feedback.textContent = "";
+    try {
+      await navigator.clipboard.writeText(text);
+      if (generation === copying) feedback.textContent = `${label} copied`;
+    } catch {
+      if (generation === copying)
+        feedback.textContent =
+          "Could not copy. Check clipboard access in your browser.";
     }
-    if (!state.thread) return;
-    const next = statusFacts(state.thread);
-    const version = JSON.stringify(next);
-    if (last !== version) {
-      last = version;
-      body.replaceChildren(factRows(next));
-      note.hidden = contextWindow(state.tokenUsage).percent === null;
+  }
+  const copyAll = button("Copy report", "secondary", () => {
+    const text = Object.entries(sections)
+      .map(([section, rows]) =>
+        [section, ...rows.map(([label, value]) => `${label}: ${value}`)].join(
+          "\n",
+        ),
+      )
+      .join("\n\n");
+    copy(`Session status\n\n${text}`, "Report");
+  });
+  const close = button("Close", "secondary", () => $("dialog").close());
+  function paint() {
+    const rows = sections[active];
+    const version = JSON.stringify([active, rows]);
+    if (last === version) return;
+    last = version;
+    const focused =
+      facts.contains(document.activeElement) &&
+      document.activeElement.dataset.field;
+    facts.replaceChildren(
+      ...rows.flatMap(([label, value]) => {
+        const action = button("", "status-copy-field", () =>
+          copy(value, label),
+        );
+        action.dataset.field = label;
+        action.title = `Copy ${label}`;
+        action.setAttribute("aria-label", action.title);
+        action.append(icon("copy-id"));
+        const cell = el("dd", "", value);
+        cell.append(action);
+        return [el("dt", "", label), cell];
+      }),
+    );
+    if (focused)
+      (
+        facts.querySelector(`[data-field="${CSS.escape(focused)}"]`) || copyAll
+      ).focus({ preventScroll: true });
+    note.hidden =
+      active !== "Overview" || contextWindow(state.tokenUsage).percent === null;
+  }
+  function select(tab) {
+    active = tab.textContent;
+    panel.setAttribute("aria-labelledby", tab.id);
+    for (const item of tabs.children) {
+      item.setAttribute("aria-selected", String(tab === item));
+      item.tabIndex = tab === item ? 0 : -1;
     }
+    paint();
+  }
+  function refresh() {
+    if (state.thread?.id !== id || state.selectedId !== id)
+      return $("dialog").close();
+    sections = statusFacts(state.thread);
+    for (const key of Object.keys(sections))
+      sections[key] = sections[key].filter(([, v]) => v != null && v !== "");
+    if (active) paint();
+  }
+  refresh();
+  for (const key of Object.keys(sections)) {
+    const tab = button(key, "", () => select(tab));
+    tab.id = `status-tab-${key.toLowerCase()}`;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", panel.id);
+    tabs.append(tab);
+  }
+  tabs.onkeydown = (e) => {
+    const buttons = [...tabs.children],
+      index = buttons.indexOf(e.target);
+    const dest = {
+      ArrowLeft: (index + buttons.length - 1) % buttons.length,
+      ArrowRight: (index + 1) % buttons.length,
+      Home: 0,
+      End: buttons.length - 1,
+    }[e.key];
+    if (dest == null) return;
+    e.preventDefault();
+    buttons[dest].focus();
+    select(buttons[dest]);
   };
+  select(tabs.firstChild);
+  $("dialog-form").onsubmit = (e) => {
+    e.preventDefault();
+    $("dialog").close();
+  };
+  dialog("Session status", report, [feedback, copyAll, close]);
+  refreshDialog = refresh;
 }
 $("session-runtime").onclick = showSessionStatus;
 async function modelCommand(args) {
