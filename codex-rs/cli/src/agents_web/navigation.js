@@ -2006,10 +2006,24 @@ export function installNavigator({
     const list = byId("session-list");
     const sessions = ".session-entry:not([hidden]) .session-row";
     if (event.key === "Enter") {
+      if (
+        event.repeat &&
+        (fromQuery || event.target === byId("search-directory-titles"))
+      ) {
+        event.preventDefault();
+        return;
+      }
       if (!fromQuery || !event.target.value.trim()) return;
       event.preventDefault();
       const first = list.querySelector(sessions);
       if (first) first.click();
+      else if (
+        !byId("search-directory-titles").hidden &&
+        !byId("filters").querySelector(
+          '[data-filter="drafts"][aria-pressed="true"]',
+        )
+      )
+        byId("search-directory-titles").click();
       else if (!byId("search-all-sessions").disabled)
         byId("search-all-sessions").click();
       return;

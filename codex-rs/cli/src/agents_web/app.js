@@ -2122,6 +2122,38 @@ moreSessions.onclick = async () => {
 $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 $("query").oninput = renderCatalog;
+const searchDirectoryTitles = $("search-directory-titles");
+const directoryTitleStates = {
+  loading: {
+    label: "Searching titles…",
+    empty: "Searching saved session titles in this directory…",
+  },
+  more: {
+    label: "More title matches",
+    empty: "No title matches on this page meet the current filters.",
+  },
+  retry: {
+    label: "Retry title search",
+    empty: "Could not search saved session titles.",
+  },
+  done: {
+    label: "Titles searched",
+    empty:
+      "No matches with these filters. Saved title search is case-sensitive.",
+  },
+  unsupported: {
+    label: "Title search unavailable",
+    empty: "This daemon cannot search titles in a directory.",
+  },
+};
+searchDirectoryTitles.onclick = () => {
+  if (
+    searchDirectoryTitles.hidden ||
+    searchDirectoryTitles.getAttribute("aria-disabled") === "true"
+  )
+    return;
+  void client.searchDirectoryTitles($("query").value.trim());
+};
 $("filter-draft-attachments").onclick = () => {
   draftsWithAttachments = !draftsWithAttachments;
   renderCatalog();
@@ -2363,6 +2395,7 @@ function sessionRow(
   draftPreview,
   attachmentName,
   attachmentCount,
+  savedTitleMatch,
 ) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
@@ -2482,6 +2515,21 @@ function sessionRow(
     markCatalogMatch(id, thread.id, match, true);
     if (filter === "drafts") snippet.append(id);
     else snippet.replaceChildren(id);
+  }
+  if (
+    savedTitleMatch &&
+    !titleMatches &&
+    !pathMatches &&
+    !snippet.querySelector("mark")
+  ) {
+    const parts = catalogMatchParts(thread.preview, match, true);
+    const line = el("span", "snippet-line");
+    if (parts) {
+      const preview = el("bdi");
+      appendSearchMatch(preview, parts);
+      line.append(el("b", "", "Preview"), preview);
+    } else line.textContent = "Saved title matched";
+    snippet.prepend(line);
   }
   if (!snippet.childNodes.length)
     snippet.append(el("span", "snippet-line empty-snippet", "—"));
@@ -2803,14 +2851,20 @@ function renderCatalog() {
     decisionInbox.close(false);
   }
   if (filter !== "drafts") draftsWithAttachments = false;
+  const query = $("query").value.trim();
+  if (
+    client.directoryTitleSearch &&
+    client.directoryTitleSearch.query !== query
+  )
+    client.clearDirectoryTitleSearch();
   client.setCatalogFilter(
     catalogColor,
     filter === "drafts" ? catalogDraftIds() : null,
     catalogDirectory,
   );
   const filterStatus = client.catalogFilterStatus;
+  const titleSearch = client.directoryTitleSearch;
   const threads = state.threads;
-  const query = $("query").value.trim();
   if (query !== previousCatalogQuery) {
     if (previousCatalogQuery !== null) collapsedSearchGroups.clear();
     previousCatalogQuery = query;
@@ -2842,6 +2896,7 @@ function renderCatalog() {
     selectedOperation,
     client.hasMoreCatalogThreads,
     filterStatus,
+    titleSearch?.status,
     state.catalogAccount,
   ]);
   if (
@@ -2931,8 +2986,10 @@ function renderCatalog() {
     const attachmentName =
       (match && attachments?.find((name) => match.test(name))) ||
       attachments?.[0];
+    const savedTitleMatch = titleSearch?.ids.has(thread.id);
     if (
       match &&
+      !savedTitleMatch &&
       !Array.isArray(draftPreview) &&
       ![
         attachmentName,
@@ -2962,6 +3019,7 @@ function renderCatalog() {
           draft,
           ...(Array.isArray(draftPreview) ? draftPreview : [draftPreview]),
           attachmentName,
+          savedTitleMatch,
           attachments?.length,
           filter === "drafts",
           thread.name,
@@ -2989,6 +3047,7 @@ function renderCatalog() {
             draftPreview,
             attachmentName,
             attachments?.length,
+            savedTitleMatch,
           ),
       },
     });
@@ -3123,6 +3182,26 @@ function renderCatalog() {
   searchAll.hidden =
     filter === "drafts" || Boolean(catalogDirectory || catalogColor);
   searchAll.disabled = searchAll.hidden || state.connection !== "connected";
+  searchDirectoryTitles.hidden = !query || !catalogDirectory;
+  const titleState = directoryTitleStates[titleSearch?.status];
+  if (!searchDirectoryTitles.hidden) {
+    const status = titleSearch?.status;
+    const label = titleState?.label ?? "Search titles";
+    const text = searchDirectoryTitles.querySelector("span");
+    if (text.textContent !== label) text.textContent = label;
+    searchDirectoryTitles.setAttribute(
+      "aria-label",
+      titleState?.label ?? "Search titles in this directory",
+    );
+    searchDirectoryTitles.setAttribute(
+      "aria-disabled",
+      String(
+        state.connection !== "connected" ||
+          state.catalogStatus !== "ready" ||
+          ["loading", "done", "unsupported"].includes(status),
+      ),
+    );
+  }
   const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"} in this list`;
   if (query && $("catalog-match-count").textContent !== countText)
     $("catalog-match-count").textContent = countText;
@@ -3145,6 +3224,7 @@ function renderCatalog() {
           : "Waiting for the daemon. If the web server restarted, reopen the private URL printed by the CLI.";
     else if (state.catalogStatus === "error")
       empty.textContent = "Could not load sessions.";
+    else if (titleState) empty.textContent = titleState.empty;
     else if (filterStatus === "retry")
       empty.textContent = catalogDirectory
         ? "Could not check older sessions in this directory."

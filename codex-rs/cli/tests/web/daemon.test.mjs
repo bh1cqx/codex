@@ -3861,6 +3861,300 @@ test("superseded directory results and ignored directory filters cannot inject c
   );
 });
 
+test("directory title pages preserve loaded rows and carry live changes without fetching session histories", async (t) => {
+  const cwd = "/sketches";
+  const make = (i, extra) =>
+    row(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, 120 - i, {
+      cwd,
+      source: "cli",
+      name: `Ink ${i}`,
+      ...extra,
+    });
+  const records = [
+    ...Array.from({ length: 25 }, (_, i) =>
+      make(i, { name: `Study ${i}`, gitInfo: { branch: "Ink" } }),
+    ),
+    ...Array.from({ length: 31 }, (_, i) =>
+      make(25 + i, {
+        source: i < 27 ? "cli" : "exec",
+      }),
+    ),
+  ];
+  const requests = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list") return;
+    const { sourceKinds, searchTerm, cursor, limit } = q.params;
+    requests.push(q.params);
+    const data = records.filter(
+      (r) =>
+        (r.source === "exec") === Boolean(sourceKinds.length) &&
+        (!searchTerm || r.name.includes(searchTerm)),
+    );
+    const start = Number(cursor ?? 0),
+      end = start + limit;
+    p.respond(
+      q,
+      page(data.slice(start, end), end < data.length ? String(end) : null),
+    );
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogFilter("", null, cwd);
+  await client.refresh(true);
+  const before = new Set(client.state.threads.map((r) => r.id));
+  assert(!before.has(records[41].id));
+  const queryRequests = () => requests.filter((q) => q.searchTerm);
+  assert.deepEqual(queryRequests(), []);
+  const first = client.searchDirectoryTitles(" Ink ");
+  await client.searchDirectoryTitles("Ink");
+  await first;
+  assert.equal(client.directoryTitleSearch.query, "Ink");
+  assert.equal(client.directoryTitleSearch.status, "more");
+  assert.deepEqual(
+    [...client.directoryTitleSearch.ids],
+    records.slice(25, 50).map((r) => r.id),
+  );
+  const count = queryRequests().length;
+  assert.equal(count, 2);
+  assert(
+    [...before].every((id) => client.state.threads.some((r) => r.id === id)),
+  );
+  const marked = records[40];
+  const readState = { revision: "new", firstUnread: { type: "threadStart" } };
+  peer.notify("thread/readState/changed", { threadId: marked.id, readState });
+  peer.notify("thread/status/changed", {
+    threadId: marked.id,
+    status: { type: "idle" },
+  });
+  const deleted = records[42];
+  peer.notify("thread/archived", { threadId: deleted.id });
+  await client.refresh(true);
+  assert.equal(queryRequests().length, count);
+  await client.searchDirectoryTitles("Ink");
+  assert.equal(client.directoryTitleSearch.status, "done");
+  assert.equal(client.directoryTitleSearch.ids.size, 30);
+  assert(!client.directoryTitleSearch.ids.has(deleted.id));
+  assert(!client.state.threads.some((r) => r.id === deleted.id));
+  assert.deepEqual(
+    client.state.threads.find((r) => r.id === marked.id).readState,
+    readState,
+  );
+  assert(
+    queryRequests()
+      .slice(count)
+      .every((q) => q.cursor),
+  );
+  for (const q of queryRequests()) {
+    assert.equal(q.cwd, cwd);
+    assert.equal(q.searchTerm, "Ink");
+    assert.equal(q.archived, false);
+    assert.equal(q.currentAccountOnly, true);
+    assert.equal(q.useStateDbOnly, true);
+    assert(q.limit > 0 && q.limit <= 25);
+  }
+  assert(
+    !peer.messages.some(
+      (q) =>
+        q.method === "thread/turns/list" && q.params.threadId === marked.id,
+    ),
+  );
+  await client.loadMoreCatalogThreads();
+  client.clearDirectoryTitleSearch();
+  assert.equal(client.directoryTitleSearch, null);
+  assert(
+    client.state.threads.some((r) => r.id === marked.id),
+    "a search hit is now in the loaded directory page",
+  );
+  assert(
+    !client.state.threads.some((r) => r.id === records.at(-1).id),
+    "confirmed by search only",
+  );
+});
+
+test("directory title search confirms opaque matches and never broadens an unsupported or malformed lookup", async (t) => {
+  const cwd = "/work/sample";
+  const hidden = row("aaaaaaaa-0000-4000-8000-000000000001", 1, {
+    cwd,
+    source: { custom: "atlas" },
+    name: "Display",
+    preview: "Introduction",
+  });
+  const local = row("aaaaaaaa-0000-4000-8000-000000000002", 2, {
+    cwd,
+    source: "cli",
+    name: "Local",
+  });
+  let mode = "opaque";
+  const requests = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list") return;
+    const { sourceKinds, searchTerm } = q.params;
+    if (searchTerm) requests.push(q.params);
+    let data = [];
+    if (!sourceKinds.length) {
+      if (!searchTerm) data = [local];
+      else if (mode === "reject") {
+        p.receive({
+          id: q.id,
+          error: { code: -32602, message: "Unsupported" },
+        });
+        return true;
+      } else if (mode === "busy") {
+        p.receive({ id: q.id, error: { code: -32000, message: "Busy" } });
+        return true;
+      } else if (searchTerm === "Original" || mode === "ignored") {
+        data = [
+          {
+            ...hidden,
+            ...(mode === "wrong-cwd" && { cwd: cwd + "/child" }),
+            ...(mode === "wrong-source" && { source: "exec" }),
+            ...(mode === "bad-id" && { id: "bad" }),
+          },
+        ];
+      }
+    }
+    p.respond(q, page(data));
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogFilter("", null, cwd);
+  await client.refresh(true);
+  await client.searchDirectoryTitles("Original");
+  assert.equal(client.directoryTitleSearch.status, "done");
+  assert.deepEqual([...client.directoryTitleSearch.ids], [hidden.id]);
+  const control = requests.find((q) => q.searchTerm !== "Original");
+  assert.deepEqual(
+    [
+      control.cwd,
+      control.archived,
+      control.currentAccountOnly,
+      control.useStateDbOnly,
+      control.limit,
+      control.sourceKinds,
+    ],
+    [cwd, false, true, true, 1, []],
+  );
+  client.clearDirectoryTitleSearch();
+  for (const [scenario, expected] of [
+    ["ignored", "unsupported"],
+    ["wrong-cwd", "unsupported"],
+    ["wrong-source", "unsupported"],
+    ["bad-id", "retry"],
+    ["reject", "unsupported"],
+    ["busy", "retry"],
+  ]) {
+    mode = scenario;
+    await client.searchDirectoryTitles("Original");
+    assert.equal(client.directoryTitleSearch.status, expected, scenario);
+    assert.deepEqual(
+      client.state.threads.map((r) => r.id),
+      [local.id],
+    );
+    if (scenario !== "busy") client.clearDirectoryTitleSearch();
+  }
+  mode = "opaque";
+  await client.searchDirectoryTitles("Original");
+  assert.equal(client.directoryTitleSearch.status, "done");
+});
+
+test("late directory title replies cannot cross a query, directory, account or socket", async (t) => {
+  const cwd = "/design";
+  const id = "aaaaaaaa-0000-4000-8000-000000000001";
+  const saved = row(id, 1, { cwd, name: "Ink", source: "cli" });
+  let held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list" || !q.params.searchTerm) return;
+    if (q.params.sourceKinds.length) p.respond(q, page());
+    else held = q;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogFilter("", null, cwd);
+  await client.refresh(true);
+  for (const change of ["term", "folder", "account", "socket"]) {
+    const previous = client.searchDirectoryTitles("Ink");
+    const request = held;
+    if (change === "term") {
+      const next = client.searchDirectoryTitles("Other");
+      peer.respond(held, page());
+      await next;
+    } else if (change === "folder") client.setCatalogFilter("", null, "/other");
+    else if (change === "account") peer.notify("account/updated", {});
+    else client.close();
+    peer.respond(request, page([saved]));
+    await previous;
+    assert(!client.state.threads.some((r) => r.id === id), change);
+    if (change === "term") {
+      assert.equal(client.directoryTitleSearch.query, "Other");
+      client.clearDirectoryTitleSearch();
+    } else assert.equal(client.directoryTitleSearch, null);
+    if (change !== "socket") {
+      client.setCatalogFilter("", null, cwd);
+      await client.refresh(true);
+    }
+  }
+});
+
+test("directory title paging keeps confirmed hits on retry and cannot revive archived or renamed results", async (t) => {
+  const cwd = "/design";
+  const rows = Array.from({ length: 30 }, (_, i) =>
+    row(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, 100 - i, {
+      cwd,
+      name: `Ink ${i}`,
+      source: "cli",
+    }),
+  );
+  let held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list" || !q.params.searchTerm) return;
+    if (q.params.sourceKinds.length) p.respond(q, page());
+    else held = q;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogFilter("", null, cwd);
+  await client.refresh(true);
+  const first = client.searchDirectoryTitles("Ink");
+  peer.notify("thread/archived", { threadId: rows[0].id });
+  peer.notify("thread/name/updated", {
+    threadId: rows[1].id,
+    threadName: "Notebook",
+  });
+  peer.notify("thread/status/changed", {
+    threadId: rows[2].id,
+    status: { type: "active", activeFlags: [] },
+  });
+  peer.respond(held, page(rows.slice(0, 25), "next"));
+  await first;
+  assert.equal(client.directoryTitleSearch.ids.size, 23);
+  assert(
+    !client.state.threads.some((r) => [rows[0].id, rows[1].id].includes(r.id)),
+  );
+  assert.equal(
+    client.state.threads.find((r) => r.id === rows[2].id).status.type,
+    "active",
+  );
+  const more = client.searchDirectoryTitles("Ink");
+  assert.equal(held.params.cursor, "next");
+  peer.respond(held, page(rows.slice(25), "next"));
+  await more;
+  assert.equal(client.directoryTitleSearch.status, "retry");
+  assert.equal(client.directoryTitleSearch.ids.size, 23);
+  const retry = client.searchDirectoryTitles("Ink");
+  assert.equal(held.params.cursor, "next");
+  peer.respond(held, page(rows.slice(25)));
+  await retry;
+  assert.equal(client.directoryTitleSearch.ids.size, 28);
+  assert.equal(client.directoryTitleSearch.status, "done");
+  peer.notify("thread/name/updated", {
+    threadId: rows[3].id,
+    threadName: "Graphite",
+  });
+  assert(!client.directoryTitleSearch.ids.has(rows[3].id));
+  await client.refresh(true);
+  assert(!client.state.threads.some((r) => r.id === rows[3].id));
+});
+
 test("color pages look up only assigned IDs and preserve account and source filters", async (t) => {
   const ids = Array.from(
     { length: 130 },

@@ -936,7 +936,7 @@ h1 {
   background: var(--user-bg);
   color: var(--user);
 }
-#search-all-sessions {
+.catalog-search-action {
   display: inline-flex;
   align-items: center;
   gap: 0.4em;
@@ -944,13 +944,18 @@ h1 {
   color: var(--link);
   font-weight: 600;
 }
-#search-all-sessions .icon {
+.catalog-search-action .icon {
   width: 14px;
   height: 14px;
+  flex-shrink: 0;
+}
+.catalog-search-action[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
 }
 @media (pointer: coarse) {
   #filter-draft-attachments,
-  #search-all-sessions {
+  .catalog-search-action {
     min-height: 44px;
   }
 }
