@@ -147,6 +147,7 @@ async function inspect(browser, width) {
         window.preview.show({ path: folder });
     });
     const view = page.locator("#file-preview");
+    const lineLabel = view.locator(".preview-line-label");
     const content = page.locator("#file-preview-content");
     await page.locator("#opener").click();
     const md = view.getByRole("link", { name: /notes\.md/ });
@@ -204,6 +205,7 @@ async function inspect(browser, width) {
     await lineInput.press("Enter");
     const sourceLine = content.locator("[data-line-target]");
     assert.match(await sourceLine.textContent(), /<script>literal<\/script>/);
+    assert.equal(await lineLabel.innerText(), "Lines 2–3");
     assert.equal(await page.evaluate(() => window.reads.length), reads);
     assert.equal(
       await view
@@ -216,12 +218,17 @@ async function inspect(browser, width) {
     await lineInput.press("Escape");
     assert(await goTo.evaluate((el) => el === document.activeElement));
     assert(await view.isVisible());
+    await view.getByRole("button", { name: "Preview", exact: true }).click();
+    assert(await lineLabel.isHidden());
+    await view.getByRole("button", { name: "Source", exact: true }).click();
+    assert.equal(await lineLabel.innerText(), "Lines 2–3");
     await view.getByRole("button", { name: "Pop out", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.pops), [
       "/sample/notes.md",
     ]);
     await view.getByRole("link", { name: "Parent directory" }).click();
     await view.getByRole("link", { name: /main\.rs/ }).waitFor();
+    assert(await lineLabel.isHidden());
     await page.evaluate(() =>
       window.preview.show({ path: paths.code, line: 2, endLine: 3 }),
     );
@@ -242,6 +249,7 @@ async function inspect(browser, width) {
     });
     await page.evaluate(() => window.finishSlow());
     await content.getByText("Download this file", { exact: false }).waitFor();
+    assert(await lineLabel.isHidden());
     assert(await page.evaluate(() => window.lastSignal.aborted));
     assert(
       !(await view

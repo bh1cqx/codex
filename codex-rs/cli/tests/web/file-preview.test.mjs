@@ -26,10 +26,19 @@ test("source locations retain surrounding blank lines, CRLF and final newline", 
   assert.deepEqual(previewLineSpan("a\r\n\r\nlast", 1, 2), {
     start: 0,
     end: 4,
+    endLine: 2,
   });
-  assert.deepEqual(previewLineSpan("a\n\n", 2), { start: 2, end: 2 });
-  assert.deepEqual(previewLineSpan("a\n", 2), { start: 2, end: 2 });
-  assert.deepEqual(previewLineSpan("tail", 1, 5000000), { start: 0, end: 4 });
+  assert.deepEqual(previewLineSpan("a\n\n", 2), {
+    start: 2,
+    end: 2,
+    endLine: 2,
+  });
+  assert.deepEqual(previewLineSpan("a\n", 2), { start: 2, end: 2, endLine: 2 });
+  assert.deepEqual(previewLineSpan("tail", 1, 5000000), {
+    start: 0,
+    end: 4,
+    endLine: 1,
+  });
   assert.equal(previewLineSpan("a", 3), null);
   assert.equal(previewLineSpan("", 0), null);
 });
