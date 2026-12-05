@@ -122,7 +122,7 @@ const NAMED_SOURCES = ["cli", "vscode", ...SOURCES[1]];
 const PINS_CHANGED =
   "Pinned sessions changed. Refresh their order and try again.";
 const THREAD_PAGE = 25;
-const DECISION_READ_TIMEOUT_MS = 30_000;
+const CATALOG_READ_TIMEOUT_MS = 30_000;
 const CATALOG_PAGE_TTL_MS = 60_000;
 const METADATA_READ_CONCURRENCY = 8;
 const THREAD_LIST_ID_LIMIT = 100;
@@ -1025,6 +1025,17 @@ export function createAgentClient({
   const sideArchives = new Map();
 
   function updateReceipt(id, readState, selected = true) {
+    unreadCheck?.updates?.set(id, readState);
+    if (
+      readState?.firstUnread &&
+      unreadCheck?.checked.has(id) &&
+      !unreadRows.has(id) &&
+      !state.threads.some((row) => row.id === id)
+    )
+      clearUnreadSearch();
+    if (!readState?.firstUnread) unreadRows.delete(id);
+    else if (unreadRows.has(id))
+      unreadRows.set(id, { ...unreadRows.get(id), readState });
     if (listing)
       listing.patches.set(id, { ...listing.patches.get(id), readState });
     updateRow(id, { readState });
@@ -1640,7 +1651,12 @@ export function createAgentClient({
   let details = new Map();
   let previewQueue = [];
   const previewJobs = new Map();
-  let decisionCheck;
+  let decisionCheck, unreadCheck;
+  const unreadRows = new Map(),
+    unreadOnlyRows = new Set(),
+    unreadPages = new Map();
+  let unreadReceiptsUnavailable = false,
+    legacyReceiptPages = false;
   const decisionRows = new Map();
 
   const quotas = accountQuotas(request, (snapshots) => {
@@ -1846,7 +1862,11 @@ export function createAgentClient({
   }
 
   function needsPreview(row) {
-    if (catalogSearch?.extra.has(row.id)) return false;
+    if (
+      catalogSearch?.extra.has(row.id) ||
+      (unreadOnlyRows.has(row.id) && !decisionRows.has(row.id))
+    )
+      return false;
     const saved = details.get(row.id);
     return (
       saved?.version !== version(row) ||
@@ -2259,6 +2279,7 @@ export function createAgentClient({
     recentOnly = false,
   ) {
     const rows = [];
+    let missingReceipts = false;
     let cursor = null;
     const seenCursors = new Set();
     const cached = storedPages.get(sourceKinds);
@@ -2278,6 +2299,7 @@ export function createAgentClient({
       if (socket !== peer) throw new Error("Disconnected from Codex.");
       if (account !== catalogAccount)
         throw new Error("The session catalog changed. Refresh the list.");
+      if (page.data.length && !page.readStates) missingReceipts = true;
       for (const row of page.data.filter(visibleThread))
         rows.push({
           ...row,
@@ -2300,6 +2322,7 @@ export function createAgentClient({
           rows: [...rows, ...cached.tail],
           fresh: new Set(cached.head),
           more: cached.more,
+          missingReceipts: missingReceipts || cached.missingReceipts,
         };
       }
       if (!cursor && !pinned)
@@ -2319,12 +2342,14 @@ export function createAgentClient({
         until: Date.now() + CATALOG_PAGE_TTL_MS,
         tail: rows.slice(cache.head.length),
         more: Boolean(cursor),
+        missingReceipts,
       });
     }
     return {
       rows,
       more: Boolean(cursor),
       fresh: new Set(rows.map((row) => row.id)),
+      missingReceipts,
     };
   }
 
@@ -2733,6 +2758,7 @@ export function createAgentClient({
     )
       return;
     stopDecisionCheck(true);
+    clearUnreadSearch();
     const newView =
       directory !== catalogDirectory ||
       color !== catalogColor ||
@@ -2764,6 +2790,7 @@ export function createAgentClient({
     )
       return;
     if (!decisionCheck?.global) stopDecisionCheck(true);
+    clearUnreadSearch();
     filterPage = newFilterPage(ids);
     if (
       keepDirectoryPages ||
@@ -3453,15 +3480,25 @@ export function createAgentClient({
           )
             return;
         }
-        if (decisionRows.size) {
+        if (decisionRows.size || unreadRows.size) {
+          for (const id of unreadOnlyRows)
+            if (candidates.has(id)) unreadOnlyRows.delete(id);
           const current = () =>
             socket === peer &&
             batch.account === catalogAccount &&
             batch.filterPage === filterPage;
-          await refreshDecisionRows(candidates, listed, peer, current);
+          await refreshDiscoveredRows(
+            candidates,
+            listed,
+            fresh,
+            batch.patches,
+            peer,
+            current,
+          );
           if (!current()) return;
         }
         const rows = new Map();
+        unreadReceiptsUnavailable = pages.some((page) => page.missingReceipts);
         for (const row of batch.created.values()) candidates.set(row.id, row);
         for (const [id, patch] of batch.patches) {
           if (patch.isPinned === false) pinnedIds.delete(id);
@@ -3524,6 +3561,10 @@ export function createAgentClient({
           state.thread = { ...state.thread, isPinned: selected.isPinned };
         state.hasMoreThreads =
           stored.size > visible || pages.some((page) => page.more);
+        for (const id of unreadOnlyRows)
+          if (!unreadRows.has(id)) unreadOnlyRows.delete(id);
+        for (const id of unreadPages.keys())
+          if (!unreadRows.has(id)) unreadPages.delete(id);
         details = new Map([...details].filter(([id]) => rows.has(id)));
         previewQueue = state.threads.filter(needsPreview);
         changed();
@@ -3580,9 +3621,93 @@ export function createAgentClient({
       (flag) => flag === "waitingOnApproval" || flag === "waitingOnUserInput",
     );
   }
-  async function refreshDecisionRows(candidates, listed, peer, current) {
-    const cached = new Map(decisionRows);
-    const ids = [...cached.keys()].filter((id) => !candidates.has(id));
+  async function refreshDiscoveredRows(
+    candidates,
+    listed,
+    fresh,
+    patches,
+    peer,
+    current,
+  ) {
+    const cached = new Map([...unreadRows, ...decisionRows]);
+    for (const id of unreadRows.keys()) {
+      const ordinary = candidates.get(id);
+      const receipt =
+        ordinary?.readState &&
+        (patches.get(id)?.readState ?? ordinary.readState);
+      if (ordinary && fresh.has(id) && !receipt?.firstUnread)
+        unreadRows.delete(id);
+    }
+    // Older daemons ignore includedThreadIds. Recheck only each hit’s originating catalog page.
+    if (unreadPages.size && unreadRows.size) {
+      const sources = new Set(
+        [...unreadRows.keys()]
+          .filter((id) => !candidates.has(id))
+          .map((id) => unreadPages.get(id))
+          .filter(Boolean),
+      );
+      for (const scope of sources) {
+        const result = await catalogPage(
+          scope.source,
+          THREAD_PAGE,
+          scope.cursor,
+          {
+            archived: false,
+            ...(scope.directory && { cwd: scope.directory }),
+          },
+          (method, params) =>
+            request(
+              method,
+              params,
+              null,
+              AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+            ),
+        ).catch(() => null);
+        if (!current()) return;
+        const valid =
+          Array.isArray(result?.data) &&
+          result.data.length <= THREAD_PAGE &&
+          (result.nextCursor === null ||
+            (typeof result.nextCursor === "string" &&
+              result.nextCursor &&
+              result.data.length)) &&
+          new Set(result.data.map((row) => row?.id)).size ===
+            result.data.length;
+        const rows = new Map(
+          (valid ? result.data : []).map((row) => [row?.id, row]),
+        );
+        for (const [id, page] of unreadPages) {
+          if (page !== scope || candidates.has(id) || !unreadRows.has(id))
+            continue;
+          const row = rows.get(id),
+            verified = readReceipt(result?.readStates?.[id]);
+          const receipt = verified && (patches.get(id)?.readState ?? verified);
+          if (
+            row &&
+            savedDirectoryRow(row) &&
+            typeof row.status?.type === "string" &&
+            Number.isFinite(row.updatedAt) &&
+            listedSource(row, scope.source) &&
+            (!scope.directory || row.cwd === scope.directory) &&
+            receipt?.firstUnread
+          ) {
+            candidates.set(id, { ...row, readState: receipt });
+            fresh.add(id);
+            listed.add(id);
+          } else {
+            unreadRows.delete(id);
+            unreadOnlyRows.delete(id);
+            unreadPages.delete(id);
+            if (unreadCheck && (!row || !result?.readStates))
+              restartUnreadSearch(result?.readStates ? "retry" : "unavailable");
+          }
+        }
+      }
+    }
+    const ids = [...cached.keys()].filter(
+      (id) =>
+        !candidates.has(id) && (decisionRows.has(id) || unreadRows.has(id)),
+    );
     for (let i = 0; i < ids.length; i += THREAD_LIST_ID_LIMIT) {
       let batch = ids.slice(i, i + THREAD_LIST_ID_LIMIT);
       for (const source of SOURCES) {
@@ -3597,16 +3722,20 @@ export function createAgentClient({
               method,
               params,
               null,
-              AbortSignal.timeout(DECISION_READ_TIMEOUT_MS),
+              AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
             ),
         );
         if (!current()) return;
         if (!page) {
+          let decisionMiss = false,
+            unreadMiss = false;
           for (const id of batch) {
-            decisionRows.delete(id);
+            if (decisionRows.delete(id)) decisionMiss = true;
+            if (unreadRows.delete(id)) unreadMiss = true;
             decisionCheck?.checked.delete(id);
           }
-          if (decisionCheck) {
+          if (unreadMiss) restartUnreadSearch("retry");
+          if (decisionMiss && decisionCheck) {
             decisionCheck.run?.abort();
             Object.assign(decisionCheck, {
               status: "retry",
@@ -3621,32 +3750,40 @@ export function createAgentClient({
         }
         for (const row of page.data) {
           if (
-            !decisionRows.has(row.id) ||
+            (!decisionRows.has(row.id) && !unreadRows.has(row.id)) ||
             !visibleThread(row) ||
             row.archived ||
             !listedSource(row, source)
           )
             continue;
+          const verified = readReceipt(page.readStates?.[row.id]);
+          const receipt =
+            verified && (patches.get(row.id)?.readState ?? verified);
+          if (unreadRows.has(row.id) && !receipt?.firstUnread) {
+            unreadRows.delete(row.id);
+            if (!page.readStates) restartUnreadSearch("unavailable");
+          }
+          if (!decisionRows.has(row.id) && !unreadRows.has(row.id)) continue;
           listed.add(row.id);
-          candidates.set(row.id, {
-            ...row,
-            readState: readReceipt(page.readStates?.[row.id]),
-          });
+          fresh.add(row.id);
+          candidates.set(row.id, { ...row, readState: receipt });
         }
         batch = batch.filter((id) => !candidates.has(id));
       }
       for (const id of batch) {
         decisionRows.delete(id);
+        unreadRows.delete(id);
+        unreadOnlyRows.delete(id);
         decisionCheck?.checked.delete(id);
       }
     }
-    for (const [id, row] of decisionRows)
+    for (const [id, row] of [...unreadRows, ...decisionRows])
       if (!cached.has(id) && !candidates.has(id)) candidates.set(id, row);
   }
 
-  async function readDecisionPage(method, params, signal) {
+  async function readScanPage(method, params, signal) {
     signal.throwIfAborted();
-    const timeout = AbortSignal.timeout(DECISION_READ_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS);
     const result = await request(
       method,
       params,
@@ -3729,15 +3866,92 @@ export function createAgentClient({
       decisionRows.delete(id);
     }
   }
-  async function checkOlderDecisions(global = false) {
+  function newCatalogScan(global) {
+    return {
+      checked: new Set(),
+      listed: new Set(),
+      removed: new Set(),
+      global:
+        global ||
+        (!catalogColor && !catalogDirectory && catalogDraftIds === null),
+      directory: global ? "" : catalogDirectory,
+      ids:
+        !global && (catalogColor || catalogDraftIds !== null)
+          ? filteredCatalogIds(state.preferences)
+          : null,
+      offset: 0,
+      source: 0,
+      cursor: null,
+      cursors: new Set(),
+    };
+  }
+  function clearUnreadSearch() {
+    unreadCheck?.run?.abort();
+    unreadCheck = undefined;
+  }
+  function restartUnreadSearch(status) {
+    clearUnreadSearch();
+    unreadCheck = newCatalogScan(false);
+    unreadCheck.status = status;
+  }
+  function stopUnreadSearch() {
+    if (unreadCheck?.status !== "checking") return;
+    unreadCheck.status = "stopped";
+    unreadCheck.run?.abort();
+    changed();
+  }
+  function collectUnreadRows(page, rows, check) {
+    const location = {
+      source: SOURCES[check.source],
+      cursor: check.cursor,
+      directory: check.directory,
+    };
     if (
-      singleThreadId ||
-      catalogPeer !== socket ||
-      state.connection !== "connected" ||
-      state.catalogStatus !== "ready" ||
-      decisionCheck?.status === "checking"
-    )
-      return;
+      !page.readStates ||
+      typeof page.readStates !== "object" ||
+      Array.isArray(page.readStates)
+    ) {
+      check.status = "unavailable";
+      return false;
+    }
+    for (const row of rows) {
+      if (
+        Object.hasOwn(page.readStates, row.id) &&
+        !readReceipt(page.readStates[row.id])
+      )
+        throw new Error("Invalid saved read receipt.");
+    }
+    let found = false;
+    const metadata = new Map(state.threads.map((row) => [row.id, row]));
+    for (const row of rows) {
+      const id = row.id;
+      const saved = readReceipt(page.readStates[id]);
+      const receipt = saved && (check.updates.get(id) ?? saved);
+      if (!receipt) continue;
+      if (receipt.firstUnread) {
+        const existing = metadata.get(id),
+          match = { ...row, ...existing, readState: receipt };
+        unreadRows.set(id, match);
+        if (legacyReceiptPages) unreadPages.set(id, location);
+        if (!existing) unreadOnlyRows.add(id);
+        metadata.set(id, match);
+        if (!existing?.readState?.firstUnread) found = true;
+      } else {
+        unreadRows.delete(id);
+        if (metadata.get(id)?.readState?.firstUnread)
+          metadata.set(id, { ...metadata.get(id), readState: receipt });
+      }
+      check.checked.add(id);
+    }
+    if (rows.length) state.threads = orderRows([...metadata.values()]);
+    return found;
+  }
+  function findOlderUnread() {
+    if (!unreadCheck || unreadCheck.status === "done")
+      unreadCheck = newCatalogScan(false);
+    return scanCatalog(unreadCheck, true);
+  }
+  function checkOlderDecisions(global = false) {
     const unfiltered =
       global ||
       (!catalogColor && !catalogDirectory && catalogDraftIds === null);
@@ -3745,36 +3959,30 @@ export function createAgentClient({
       !decisionCheck ||
       decisionCheck.status === "done" ||
       decisionCheck.global !== unfiltered
-    ) {
-      decisionCheck = {
-        checked: new Set(),
-        listed: new Set(),
-        removed: new Set(),
-        dirty: new Set(),
-        global: unfiltered,
-        directory: global ? "" : catalogDirectory,
-        ids:
-          !global && (catalogColor || catalogDraftIds !== null)
-            ? filteredCatalogIds(state.preferences)
-            : null,
-        offset: 0,
-        source: 0,
-        cursor: null,
-        cursors: new Set(),
-      };
-    }
-    const check = decisionCheck,
-      peer = socket,
-      account = catalogAccount;
-    const run = (check.run = new AbortController());
+    )
+      decisionCheck = { ...newCatalogScan(global), dirty: new Set() };
+    return scanCatalog(decisionCheck, false);
+  }
+  async function scanCatalog(check, unread) {
+    if (
+      singleThreadId ||
+      catalogPeer !== socket ||
+      state.connection !== "connected" ||
+      state.catalogStatus !== "ready" ||
+      check.status === "checking"
+    )
+      return;
+    const peer = socket,
+      account = catalogAccount,
+      run = (check.run = new AbortController());
+    const selected = () =>
+      (unread ? unreadCheck : decisionCheck) === check && check.run === run;
     const current = () =>
-      decisionCheck === check &&
-      check.run === run &&
+      selected() &&
       !run.signal.aborted &&
       socket === peer &&
       catalogAccount === account;
-    const read = (method, params) =>
-      readDecisionPage(method, params, run.signal);
+    const read = (method, params) => readScanPage(method, params, run.signal);
     check.status = "checking";
     changed();
     try {
@@ -3785,14 +3993,16 @@ export function createAgentClient({
       ) {
         const source = SOURCES[check.source];
         const ids = check.ids?.slice(check.offset, check.offset + THREAD_PAGE);
+        if (unread) check.updates = new Map();
+        const byId = ids && !(unread && legacyReceiptPages);
         const page = await catalogPage(
           source,
-          ids?.length ?? THREAD_PAGE,
+          byId ? ids.length : THREAD_PAGE,
           check.cursor,
           {
             archived: false,
             ...(check.directory && { cwd: check.directory }),
-            ...(ids && { includedThreadIds: ids }),
+            ...(byId && { includedThreadIds: ids }),
           },
           read,
         );
@@ -3805,11 +4015,15 @@ export function createAgentClient({
           if (
             !row ||
             seen.has(row.id) ||
-            (ids && !ids.includes(row.id)) ||
+            (byId && !ids.includes(row.id)) ||
             (check.directory && row.cwd !== check.directory)
           )
             throw new Error("Unexpected saved session.");
           seen.add(row.id);
+          if (ids && !byId) {
+            check.eligibleIds ??= new Set(check.ids);
+            if (!check.eligibleIds.has(row.id)) continue;
+          }
           if (!visibleThread(row) || row.archived || check.removed.has(row.id))
             continue;
           if (
@@ -3826,14 +4040,20 @@ export function createAgentClient({
           page.data.every((row) => check.listed.has(row.id))
         )
           throw new Error("The saved session page did not advance.");
-        for (let i = 0; i < rows.length; i += 3) {
-          await Promise.all(
-            rows
-              .slice(i, i + 3)
-              .map((row) => checkDecisionRow(row, check, current, read)),
-          );
-          if (!current()) return;
-          changed();
+        let found = false;
+        if (unread) {
+          found = collectUnreadRows(page, rows, check);
+          if (check.status === "unavailable") return;
+        } else {
+          for (let i = 0; i < rows.length; i += 3) {
+            await Promise.all(
+              rows
+                .slice(i, i + 3)
+                .map((row) => checkDecisionRow(row, check, current, read)),
+            );
+            if (!current()) return;
+            changed();
+          }
         }
         if (page.nextCursor) {
           for (const id of seen) check.listed.add(id);
@@ -3843,9 +4063,20 @@ export function createAgentClient({
           check.cursor = null;
           check.listed.clear();
           check.cursors.clear();
-          if (++check.source === SOURCES.length && ids) {
+          if (++check.source === SOURCES.length && byId) {
             check.offset += ids.length;
             check.source = 0;
+          }
+        }
+        if (unread) {
+          changed();
+          if (
+            found &&
+            check.source < SOURCES.length &&
+            (!check.ids || check.offset < check.ids.length)
+          ) {
+            check.status = "more";
+            return;
           }
         }
       }
@@ -3854,7 +4085,8 @@ export function createAgentClient({
       if (current()) check.status = "retry";
     } finally {
       run.abort();
-      if (decisionCheck === check && check.run === run) {
+      if (selected()) {
+        check.updates = null;
         check.run = null;
         changed();
       }
@@ -4385,6 +4617,7 @@ export function createAgentClient({
       return Promise.reject(new Error(fixedWindow));
     if (removed) return Promise.reject(new Error(state.sessionUnavailable));
     if (decisionCheck?.run) stopDecisionCheck();
+    if (unreadCheck?.run) stopUnreadSearch();
     setMain(id);
     sideOpen = null;
     state.creatingSide = false;
@@ -5244,6 +5477,10 @@ export function createAgentClient({
       state.hookRuns = [];
       catalogAccount++;
       stopDecisionCheck(true);
+      clearUnreadSearch();
+      unreadPages.clear();
+      unreadOnlyRows.clear();
+      unreadRows.clear();
       decisionRows.clear();
       confirmedCatalogIds = null;
       catalogSearch = null;
@@ -5340,6 +5577,9 @@ export function createAgentClient({
       );
     if (method === "thread/archived" || method === "thread/deleted") {
       decisionRows.delete(id);
+      unreadRows.delete(id);
+      unreadOnlyRows.delete(id);
+      unreadCheck?.removed.add(id);
       decisionCheck?.removed.add(id);
       decisionCheck?.checked.delete(id);
       removeCatalogSearchHit(id);
@@ -5743,6 +5983,10 @@ export function createAgentClient({
   function disconnected(peer) {
     if (peer !== socket) return;
     stopDecisionCheck(true);
+    clearUnreadSearch();
+    unreadPages.clear();
+    unreadOnlyRows.clear();
+    unreadRows.clear();
     decisionRows.clear();
     for (const { threadId, id } of sendingQuestions.values())
       rememberQuestion(unconfirmed, threadId, id);
@@ -5849,6 +6093,7 @@ export function createAgentClient({
         );
         scopedModels = daemonVersionAtLeast(version, 169);
         verifyLoadedMembership = daemonVersionAtLeast(version, 171);
+        legacyReceiptPages = version && !verifyLoadedMembership;
         if (singleThreadId)
           archivedRoot =
             typeof initialized?.codexHome === "string"
@@ -6330,6 +6575,15 @@ export function createAgentClient({
     loadMoreCatalogThreads,
     checkOlderDecisions,
     stopDecisionCheck,
+    findOlderUnread,
+    stopUnreadSearch,
+    get unreadCoverage() {
+      return unreadCheck
+        ? { status: unreadCheck.status, checked: unreadCheck.checked.size }
+        : unreadReceiptsUnavailable
+          ? { status: "unavailable", checked: 0 }
+          : null;
+    },
     decisionCoverage(global = false) {
       const unfiltered =
         global ||
