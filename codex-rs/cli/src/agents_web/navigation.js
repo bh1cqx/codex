@@ -653,12 +653,13 @@ export function installStatusFilters() {
   const buttons = [...bar.querySelectorAll("button[data-filter]")];
   const options = buttons.map((button) => {
     const option = new Option("", button.dataset.filter);
+    option.title = button.title;
     more.add(option);
     return option;
   });
   const phone = matchMedia("(max-width: 480px)");
   let active = "all",
-    hasDrafts = false,
+    eligible = [],
     signature;
   function fit() {
     const width = space.getBoundingClientRect().width;
@@ -666,9 +667,6 @@ export function installStatusFilters() {
     const focused = document.activeElement;
     const focusedOverflow = focused === more && Boolean(more.value);
     const current = buttons.find((button) => button.dataset.filter === active);
-    const eligible = hasDrafts
-      ? buttons
-      : buttons.filter((button) => button.dataset.filter !== "drafts");
     for (const button of buttons) button.hidden = !eligible.includes(button);
     const style = getComputedStyle(bar);
     const available =
@@ -723,7 +721,11 @@ export function installStatusFilters() {
     if (signature === next) return;
     signature = next;
     active = filter;
-    hasDrafts = draftAvailable;
+    eligible = buttons.filter(
+      ({ dataset: { filter: key } }) =>
+        (key !== "drafts" || draftAvailable) &&
+        (key !== "failed" || counts.failed > 0 || key === active),
+    );
     for (const [index, button] of buttons.entries()) {
       const key = button.dataset.filter;
       const value = String(counts[key]);

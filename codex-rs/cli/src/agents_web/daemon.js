@@ -2078,8 +2078,7 @@ export function createAgentClient({
     const itemEvent =
       (method === "item/started" || method === "item/completed") &&
       executableTools.has(p.item?.type);
-    const statusEvent =
-      method === "thread/status/changed" && p.status?.type !== "active";
+    const statusEvent = method === "thread/status/changed";
     if (
       !turnEvent &&
       !itemEvent &&
@@ -2148,6 +2147,10 @@ export function createAgentClient({
         };
       } else if (row.currentOperation?.id === item.id)
         fields = { currentOperation: null };
+    } else if (statusEvent && p.status?.type === "active") {
+      // Other clients can start a retry without sending this connection turn/started.
+      if (row.status?.type !== "active" && row.latestTurn?.status === "failed")
+        fields = { latestTurn: null, currentOperation: null };
     } else if (row.currentOperation) fields = { currentOperation: null };
     if (!fields) return;
     const saved = details.get(row.id);
