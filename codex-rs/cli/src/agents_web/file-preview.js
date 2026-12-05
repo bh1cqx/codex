@@ -98,10 +98,10 @@ export function previewLineSpan(text, line, endLine = line) {
   let end = start;
   for (let n = line; n <= last; n++) {
     end = text.indexOf("\n", end);
-    if (end < 0) return { start, end: text.length };
+    if (end < 0) return { start, end: text.length, endLine: n };
     if (n < last) end++;
   }
-  return { start, end };
+  return { start, end, endLine: last };
 }
 
 function markLines(code, offsets, line) {
@@ -642,8 +642,14 @@ export function installFilePreview({
       highlightToolText(code, data.text, syntax, { filePreview: true });
       if (current.line) {
         const span = previewLineSpan(data.text, current.line, current.endLine);
-        if (span) destination = markLines(code, span, current.line);
-        else notes.push(`Line ${current.line} is outside this preview.`);
+        if (span) {
+          destination = markLines(code, span, current.line);
+          const label =
+            span.endLine === current.line
+              ? `Line ${current.line}`
+              : `Lines ${current.line}–${span.endLine}`;
+          $("meta").append(" ", node("span", "preview-line-label", label));
+        } else notes.push(`Line ${current.line} is outside this preview.`);
       }
       if (!data.text && !destination)
         body = node("p", "preview-empty", "This file is empty.");
