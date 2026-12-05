@@ -1,3 +1,5 @@
+import { isCompositionKey } from "./navigation.js";
+
 const pinDragThreshold = 6;
 const horizontalSwipe = (dx, dy) => Math.abs(dx) >= 1.5 * Math.abs(dy);
 
@@ -151,8 +153,9 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
   }
 
   list.addEventListener("keydown", (event) => {
+    if (isCompositionKey(event)) return;
     const groupSelect = event.target.closest?.(".group-select");
-    if (groupSelect && event.key === "Escape" && !event.isComposing) {
+    if (groupSelect && event.key === "Escape") {
       const fold = groupSelect
         .closest(".group-row")
         .querySelector(".group-toggle");
@@ -163,13 +166,7 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
       return;
     }
     const row = event.target.closest?.("button.session-row[data-thread-id]");
-    if (
-      !row ||
-      event.isComposing ||
-      event.defaultPrevented ||
-      event.altKey ||
-      !eligible(row)
-    )
+    if (!row || event.defaultPrevented || event.altKey || !eligible(row))
       return;
     if (event.key === "Escape" && (selected.size || mode)) clear();
     else if (

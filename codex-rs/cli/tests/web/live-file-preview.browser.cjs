@@ -208,6 +208,12 @@ async function verify(browser, width) {
     const input = dialog.getByLabel("Line or range", { exact: true });
     await hit(goTo);
     await input.fill("240–242");
+    await input.dispatchEvent("keydown", {
+      key: "g",
+      ctrlKey: true,
+      keyCode: 229,
+    });
+    assert.equal(await input.inputValue(), "240–242");
     await input.press("Enter");
     const mark = body.locator("[data-line-target]");
     const rangeLabel = dialog.locator(".preview-line-label");

@@ -1,5 +1,6 @@
 import { parsePatch, renderPatch, patchExcerpt } from "./diff-patch.js";
 import { worktreeDiff } from "./diff.js";
+import { isCompositionKey } from "./navigation.js";
 import { installViewerDisplay } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
@@ -259,7 +260,7 @@ export function installDiffPanel({
   $("diff-source-dismiss").onclick = () => picker.close();
   query.oninput = renderSources;
   query.onkeydown = (event) => {
-    if (event.isComposing) return;
+    if (isCompositionKey(event)) return;
     const active = $(query.getAttribute("aria-activedescendant"));
     if (event.key === "Enter") {
       event.preventDefault();
@@ -713,7 +714,7 @@ export function installDiffPanel({
       event.ctrlKey ||
       event.metaKey ||
       event.shiftKey ||
-      event.isComposing ||
+      isCompositionKey(event) ||
       event.target.closest(
         "input, textarea, select, [contenteditable=true], [role=menu]",
       )

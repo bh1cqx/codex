@@ -64,6 +64,7 @@ import {
   installRowMenu,
   installSelectionCopy,
   installSessionDivider,
+  isCompositionKey,
   sessionSearchPattern,
   pastedSessionLink,
   linkedSessionLabels,
@@ -1066,7 +1067,7 @@ document.addEventListener("keydown", (event) => {
     event.metaKey ||
     event.altKey ||
     event.shiftKey ||
-    event.isComposing ||
+    isCompositionKey(event) ||
     diffWindow ||
     !state?.thread ||
     state.creatingSide ||
@@ -2352,7 +2353,7 @@ if (!sessionWindow && !diffWindow && !fileWindow) {
     if (
       event.key === "Home" &&
       !event.defaultPrevented &&
-      !event.isComposing &&
+      !isCompositionKey(event) &&
       !event.ctrlKey &&
       !event.metaKey &&
       !event.shiftKey &&
@@ -2373,7 +2374,7 @@ $("filters").onclick = (event) => {
 document.addEventListener("keydown", (event) => {
   if (
     !sessionWindow &&
-    !event.isComposing &&
+    !isCompositionKey(event) &&
     event.key === "/" &&
     !event.ctrlKey &&
     !event.metaKey &&
@@ -8347,7 +8348,7 @@ $("composer").addEventListener("keydown", (event) => {
     (event.metaKey || event.ctrlKey) &&
     !event.altKey &&
     !event.shiftKey &&
-    !event.isComposing &&
+    !isCompositionKey(event) &&
     event.key.toLowerCase() === "z" &&
     canUndoAttachment() &&
     removedAttachment.keyboard &&
@@ -8784,7 +8785,7 @@ $("message").oninput = () => {
   if (state) renderDraftActions();
 };
 $("message").onkeydown = (event) => {
-  if (event.isComposing || event.keyCode === 229) return;
+  if (isCompositionKey(event)) return;
   if (event.key === "Enter" && event.repeat && !event.shiftKey) {
     event.preventDefault();
     return;
@@ -8825,7 +8826,6 @@ $("message").onkeydown = (event) => {
   }
   if (
     event.key === "Enter" &&
-    !event.isComposing &&
     !event.shiftKey &&
     !event.altKey &&
     (event.ctrlKey || event.metaKey || finePointer.matches)
@@ -9556,7 +9556,7 @@ function recentDirectories(field, choose, forFilter = false) {
   field.addEventListener("keydown", (event) => {
     if (
       event.key === "ArrowDown" &&
-      !event.isComposing &&
+      !isCompositionKey(event) &&
       list.firstElementChild
     ) {
       event.preventDefault();
@@ -9564,6 +9564,7 @@ function recentDirectories(field, choose, forFilter = false) {
     }
   });
   list.onkeydown = (event) => {
+    if (isCompositionKey(event)) return;
     const next =
       event.key === "ArrowUp"
         ? (event.target.previousElementSibling ?? field)
