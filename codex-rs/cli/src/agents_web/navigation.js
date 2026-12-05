@@ -631,6 +631,99 @@ function installMenuKeys(menu, dismiss) {
   });
 }
 
+export function installStatusFilters() {
+  const bar = byId("filters");
+  const space = bar.parentElement;
+  const more = byId("more-filters");
+  const buttons = [...bar.querySelectorAll("button[data-filter]")];
+  const options = buttons.map((button) => {
+    const option = new Option("", button.dataset.filter);
+    more.add(option);
+    return option;
+  });
+  const phone = matchMedia("(max-width: 480px)");
+  let active = "all",
+    hasDrafts = false,
+    signature;
+  function fit() {
+    const width = space.getBoundingClientRect().width;
+    if (!width) return;
+    const focused = document.activeElement;
+    const focusedOverflow = focused === more && Boolean(more.value);
+    const current = buttons.find((button) => button.dataset.filter === active);
+    const eligible = hasDrafts
+      ? buttons
+      : buttons.filter((button) => button.dataset.filter !== "drafts");
+    for (const button of buttons) button.hidden = !eligible.includes(button);
+    const style = getComputedStyle(bar);
+    const available =
+      width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const gap = parseFloat(style.columnGap);
+    const widths = eligible.map(
+      (button) => button.getBoundingClientRect().width + gap,
+    );
+    let used = widths.reduce((sum, item) => sum + item, -gap);
+    let shown = eligible.length;
+    const limit = phone.matches ? 3 : shown;
+    const overflow = used > available || shown > limit;
+    more.hidden = !overflow;
+    if (overflow) {
+      for (const option of options) option.hidden = false;
+      more.value = "";
+      used += more.getBoundingClientRect().width + gap;
+      const trim = () => {
+        while (shown && (used > available || shown > limit))
+          used -= widths[--shown];
+      };
+      trim();
+      if (eligible.indexOf(current) >= shown) {
+        const oldWidth = more.getBoundingClientRect().width;
+        more.value = active;
+        used += more.getBoundingClientRect().width - oldWidth;
+        trim();
+      }
+    }
+    for (const [index, button] of buttons.entries()) {
+      const visible = eligible.indexOf(button);
+      button.hidden = visible < 0 || visible >= shown;
+      options[index].hidden = !button.hidden || visible < 0;
+    }
+    if (!overflow || !current.hidden) more.value = "";
+    if (
+      focused === more &&
+      (more.hidden || (focusedOverflow && !current.hidden))
+    )
+      current.focus({ preventScroll: true });
+    else if (buttons.includes(focused) && focused.hidden)
+      (eligible.includes(focused) || current.hidden ? more : current).focus({
+        preventScroll: true,
+      });
+  }
+  const observer = new ResizeObserver(fit);
+  observer.observe(space);
+  observer.observe(buttons[0]);
+  phone.addEventListener("change", fit);
+  return (filter, draftAvailable, counts, draftHint) => {
+    const next = JSON.stringify([filter, draftAvailable, counts, draftHint]);
+    if (signature === next) return;
+    signature = next;
+    active = filter;
+    hasDrafts = draftAvailable;
+    for (const [index, button] of buttons.entries()) {
+      const key = button.dataset.filter;
+      const value = String(counts[key]);
+      const count = button.querySelector(".count");
+      if (count.textContent !== value) count.textContent = value;
+      button.setAttribute("aria-pressed", String(key === filter));
+      const option = options[index];
+      const label = `${button.firstChild.textContent.trim()} ${value}`;
+      if (option.textContent !== label) option.textContent = label;
+      if (key === "drafts") button.title = option.title = draftHint;
+    }
+    fit();
+  };
+}
+
 export function installCatalogColorFilter(onChange) {
   const trigger = byId("filter-color");
   const menu = byId("catalog-color-menu");

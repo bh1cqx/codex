@@ -1,0 +1,258 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const filters = ["all", "working", "attention", "unread", "idle", "saved"];
+const ids = Array.from(
+  { length: 24 },
+  (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+);
+
+function setup(page) {
+  const preferences = {
+    colorScheme: "system",
+    palette: "github",
+    sessionListWidth: 480,
+    sessionColors: { [ids[0]]: "blue", [ids[1]]: "rose" },
+  };
+  const threads = ids.map((id, i) => ({
+    id,
+    name: `Fixture ${i}`,
+    cwd: "/project",
+    updatedAt: 100 - i,
+    status:
+      i < 12
+        ? { type: "idle" }
+        : i < 16
+          ? { type: "active", activeFlags: [] }
+          : i < 20
+            ? { type: "active", activeFlags: ["waitingOnApproval"] }
+            : { type: "notLoaded" },
+    historyMode: "paginated",
+    canAcceptDirectInput: true,
+  }));
+  return fixture(ids, ({ id, method, params, peer }) => {
+    let result;
+    if (method === "web/preferences/get") result = preferences;
+    else if (method === "web/preferences/update")
+      result = Object.assign(preferences, params);
+    else if (method === "thread/list") {
+      const data =
+        params.archived || params.sectionId || params.sourceKinds?.length
+          ? []
+          : threads;
+      result = {
+        data,
+        nextCursor: null,
+        readStates: Object.fromEntries(
+          data.map((t, i) => [
+            t.id,
+            {
+              revision: "fixture",
+              firstUnread: i % 2 ? { type: "threadStart" } : null,
+            },
+          ]),
+        ),
+      };
+    } else return false;
+    peer.send(JSON.stringify({ id, result }));
+    return true;
+  })(page);
+}
+
+const frame = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+const button = (page, value) =>
+  page.locator(`#filters [data-filter="${value}"]`);
+const more = (page) =>
+  page.getByRole("combobox", { name: "More session filters" });
+
+async function layout(page, drafts) {
+  await frame(page);
+  const state = await page.locator("#filters").evaluate((bar) => {
+    const box = bar.getBoundingClientRect();
+    const visible = [...bar.querySelectorAll("button, select")].filter(
+      (node) => node.getClientRects().length,
+    );
+    const rects = visible.map((node) => node.getBoundingClientRect());
+    const select = bar.querySelector("select");
+    const pane = document.getElementById("catalog").getBoundingClientRect();
+    return {
+      onOneLine:
+        box.left >= pane.left - 1 &&
+        box.right <= pane.right + 1 &&
+        rects.every(
+          (r) =>
+            r.top < rects[0].bottom &&
+            r.bottom > rects[0].top &&
+            r.left >= box.left - 1 &&
+            r.right <= box.right + 1,
+        ),
+      buttons: visible
+        .filter((n) => n.matches("button"))
+        .map((n) => n.dataset.filter),
+      options: select.getClientRects().length
+        ? [...select.options]
+            .filter((o) => o.value && !o.hidden && !o.disabled)
+            .map((o) => o.value)
+        : [],
+    };
+  });
+  assert(
+    state.onOneLine,
+    "The filters must fit on one line within the catalog",
+  );
+  assert.deepEqual(
+    [...state.buttons, ...state.options].sort(),
+    [...filters, ...(drafts ? ["drafts"] : [])].sort(),
+    "Each available filter has exactly one visible, operable entry",
+  );
+  return state;
+}
+
+async function select(page, value) {
+  const tab = button(page, value);
+  if (await tab.isVisible()) await tab.press("Enter");
+  else {
+    await more(page).focus();
+    await more(page).selectOption(value);
+  }
+  await page.waitForFunction(
+    (key) =>
+      document
+        .querySelector(`#filters [data-filter="${key}"]`)
+        .getAttribute("aria-pressed") === "true",
+    value,
+  );
+}
+
+async function check(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1360, height: 830 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    await setup(page);
+    await page.goto(`${origin}/#token=test`);
+    const row = page.locator(`.session-row[data-thread-id="${ids[0]}"]`);
+    await row.waitFor();
+    const initial = await layout(page, false);
+    if (!mobile) assert.equal(initial.options.length, 0);
+    assert.equal(
+      await button(page, "all").locator(".count").textContent(),
+      "24",
+    );
+    await row.click();
+    const editor = page.locator("#message");
+    await editor.fill("Unsent fixture note");
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-filter="drafts"] .count').textContent ===
+        "1",
+    );
+    if (mobile) await page.locator("#back").tap();
+    else {
+      const splitter = page.getByRole("separator", {
+        name: "Session list width",
+      });
+      await splitter.press("End");
+      await page.waitForFunction(
+        () => document.getElementById("catalog").clientWidth > 700,
+      );
+      assert.equal((await layout(page, true)).options.length, 0);
+      await select(page, "drafts");
+      await button(page, "drafts").focus();
+      await page.setViewportSize({ width: 800, height: 830 });
+      await page.waitForFunction(
+        () =>
+          document.activeElement === document.getElementById("more-filters"),
+      );
+      assert.equal(await more(page).inputValue(), "drafts");
+      await page.setViewportSize({ width: 1360, height: 830 });
+      await page.waitForFunction(
+        () => document.activeElement?.dataset.filter === "drafts",
+      );
+      await splitter.press("Home");
+      await page.waitForFunction(
+        () => document.getElementById("catalog").clientWidth < 300,
+      );
+      assert(await splitter.evaluate((el) => el === document.activeElement));
+    }
+    const narrow = await layout(page, true);
+    assert(
+      narrow.options.length > 0,
+      "A narrow catalog offers overflow filters",
+    );
+    for (const value of [...filters, "drafts"]) {
+      await select(page, value);
+      await layout(page, true);
+    }
+
+    const color = page.getByRole("button", {
+      name: /^Filter by session color/,
+    });
+    const other = page.locator(`.session-row[data-thread-id="${ids[1]}"]`);
+    if (!mobile) {
+      await select(page, "all");
+      await other.click();
+      await editor.fill("Another color's draft");
+      await color.click();
+      await page
+        .getByRole("menuitemradio", { name: "Blue", exact: true })
+        .click();
+      await select(page, "drafts");
+    }
+    const query = page.locator("#query");
+    await query.fill("Fixture 0");
+    if (mobile) await row.tap();
+    else await row.click();
+    await editor.fill("");
+    if (mobile) await page.locator("#back").tap();
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-filter="all"]')
+          .getAttribute("aria-pressed") === "true",
+    );
+    assert.equal(await query.inputValue(), "Fixture 0");
+    assert.equal(
+      await button(page, "drafts").locator(".count").textContent(),
+      "0",
+    );
+    await layout(page, false);
+    assert(await row.isVisible());
+    if (!mobile) {
+      assert.match(await color.getAttribute("aria-label"), /Blue/);
+      await color.click();
+      await page
+        .getByRole("menuitemradio", { name: "All sessions", exact: true })
+        .click();
+      await query.fill("");
+      await select(page, "drafts");
+      await other.locator(".draft-marker").waitFor();
+      assert(await row.isHidden());
+    }
+  } finally {
+    await page.close();
+  }
+}
+
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const mobile of [false, true]) await check(browser, mobile);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -290,49 +290,55 @@
             </div>
           </div>
           <div class="catalog-tools" id="catalog-controls">
-            <div
-              id="filters"
-              class="filters"
-              role="group"
-              aria-label="Filter sessions"
-            >
-              <button type="button" data-filter="all" aria-pressed="true">
-                All <span class="count">0</span>
-              </button>
-              <button type="button" data-filter="working" aria-pressed="false">
-                Working <span class="count">0</span>
-              </button>
-              <button
-                type="button"
-                data-filter="attention"
-                aria-pressed="false"
+            <div class="filter-space">
+              <div
+                id="filters"
+                class="filters"
+                role="group"
+                aria-label="Filter sessions"
               >
-                Needs you <span class="count">0</span>
-              </button>
-              <button type="button" data-filter="unread" aria-pressed="false">
-                Unread <span class="count">0</span>
-              </button>
-              <button type="button" data-filter="idle" aria-pressed="false">
-                Ready <span class="count">0</span>
-              </button>
-              <button type="button" data-filter="saved" aria-pressed="false">
-                Inactive <span class="count">0</span>
-              </button>
-              <button
-                type="button"
-                data-filter="drafts"
-                aria-pressed="false"
-                hidden
-              >
-                Drafts <span class="count">0</span>
-              </button>
-              <select id="more-filters" aria-label="More session filters">
-                <option value="" disabled>More</option>
-                <option value="unread">Unread 0</option>
-                <option value="idle">Ready 0</option>
-                <option value="saved">Inactive 0</option>
-                <option value="drafts">Drafts 0</option>
-              </select>
+                <button type="button" data-filter="all" aria-pressed="true">
+                  All <span class="count">0</span>
+                </button>
+                <button
+                  type="button"
+                  data-filter="working"
+                  aria-pressed="false"
+                >
+                  Working <span class="count">0</span>
+                </button>
+                <button
+                  type="button"
+                  data-filter="attention"
+                  aria-pressed="false"
+                >
+                  Needs you <span class="count">0</span>
+                </button>
+                <button type="button" data-filter="unread" aria-pressed="false">
+                  Unread <span class="count">0</span>
+                </button>
+                <button type="button" data-filter="idle" aria-pressed="false">
+                  Ready <span class="count">0</span>
+                </button>
+                <button type="button" data-filter="saved" aria-pressed="false">
+                  Inactive <span class="count">0</span>
+                </button>
+                <button
+                  type="button"
+                  data-filter="drafts"
+                  aria-pressed="false"
+                  hidden
+                >
+                  Drafts <span class="count">0</span>
+                </button>
+                <select
+                  id="more-filters"
+                  aria-label="More session filters"
+                  hidden
+                >
+                  <option value="" disabled selected>More</option>
+                </select>
+              </div>
             </div>
             <div class="catalog-search">
               <label id="grouping-label" for="grouping">

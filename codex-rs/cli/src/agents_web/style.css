@@ -790,14 +790,17 @@ h1 {
   background: var(--surface);
 }
 .catalog-tools {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: space-between;
   gap: 6px 12px;
   margin-bottom: 8px;
 }
+.filter-space {
+  flex: 1;
+  min-width: 0;
+}
 .filters {
   display: flex;
-  flex-wrap: wrap;
   width: fit-content;
   max-width: 100%;
   align-items: center;
@@ -842,7 +845,22 @@ h1 {
   --filter-fill: var(--saved-bg);
 }
 #more-filters {
-  display: none;
+  flex: none;
+  min-height: 32px;
+  min-width: 44px;
+  field-sizing: content;
+  padding-inline: 2px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--subtle);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--other-font-size, 12px);
+  font-weight: 600;
+}
+#more-filters:has(option:checked:not([value=""])) {
+  background: var(--surface);
+  color: var(--accent);
 }
 .count {
   font: var(--other-font-size, 11px) var(--mono);
@@ -3925,6 +3943,7 @@ pre {
     gap: 3px;
     margin-bottom: 6px;
   }
+  #more-filters,
   .filters button {
     min-height: 44px;
   }
@@ -3991,34 +4010,6 @@ pre {
     min-height: 44px;
     padding-inline: 4px;
   }
-  #filters
-    :is(
-      [data-filter="unread"],
-      [data-filter="idle"],
-      [data-filter="saved"],
-      [data-filter="drafts"]
-    ) {
-    display: none;
-  }
-  #more-filters {
-    display: block;
-    flex: none;
-    min-height: 44px;
-    min-width: 44px;
-    field-sizing: content;
-    padding-inline: 2px;
-    border: 0;
-    border-radius: 6px;
-    background: var(--subtle);
-    color: var(--muted);
-    font: inherit;
-    font-size: var(--other-font-size, 12px);
-    font-weight: 600;
-  }
-  #more-filters:has(option:checked:not([value=""])) {
-    background: var(--surface);
-    color: var(--accent);
-  }
   #session-list .session-row {
     grid-template-columns: max-content minmax(0, 1fr) max-content;
     gap: 2px 5px;
@@ -4069,15 +4060,6 @@ pre {
   }
   #filters .count {
     padding-inline: 3px;
-  }
-  #filters:has(#more-filters option:checked:not([value=""])) button {
-    min-inline-size: 44px;
-    padding-inline: 1px;
-    gap: 1px;
-    font-size: var(--other-font-size, 12px);
-  }
-  #filters:has(#more-filters option:checked:not([value=""])) .count {
-    padding-inline: 1px;
   }
 }
 #grouping {
@@ -6014,6 +5996,7 @@ dialog h2 {
   }
 }
 @media (pointer: coarse) {
+  #more-filters,
   .filters button {
     min-height: 44px;
   }

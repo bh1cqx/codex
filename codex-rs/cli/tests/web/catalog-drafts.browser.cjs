@@ -106,10 +106,11 @@ async function check(browser, mobile) {
     const preview = row(page, ids[0]).locator(".snippet");
     await preview.getByText(history, { exact: true }).waitFor();
     assert(!(await preview.textContent()).includes(firstLine));
-    const selectDrafts = () =>
-      mobile
-        ? page.locator("#more-filters").selectOption("drafts")
-        : page.locator('[data-filter="drafts"]').click();
+    const selectDrafts = async () => {
+      const button = page.locator('[data-filter="drafts"]');
+      if (await button.isVisible()) await button.click();
+      else await page.locator("#more-filters").selectOption("drafts");
+    };
     const clear = page.getByRole("button", {
       name: "Clear filters and search",
     });
@@ -293,7 +294,10 @@ async function check(browser, mobile) {
     await draftCount(page, 0);
     await page.locator("#back").click();
     await page.locator("#query").fill("");
-    await page.getByText("No drafts in this tab.", { exact: true }).waitFor();
+    await page.locator('[data-filter="all"][aria-pressed="true"]').waitFor();
+    assert(await page.locator('[data-filter="drafts"]').isHidden());
+    await first.waitFor();
+    await row(page, ids[1]).waitFor();
     assert(!rpc.some((request) => request?.includes(firstLine)));
     assert(!rpc.some((request) => request?.includes("telescope")));
     assert(!rpc.some((request) => request?.includes(noMatch)));

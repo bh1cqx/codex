@@ -226,12 +226,16 @@ async function verify(browser, width) {
       }),
     );
     await p.locator("#clear-session-selection").click();
-    if (width < 600) await p.locator("#more-filters").selectOption("saved");
-    else await p.locator('[data-filter="saved"]').click();
+    const selectFilter = async (name) => {
+      const button = p.locator(`#filters [data-filter="${name}"]`);
+      if (await button.isVisible()) await button.click();
+      else await p.locator("#more-filters").selectOption(name);
+    };
+    await selectFilter("saved");
     await failure.waitFor();
-    await p.locator('[data-filter="attention"]').click();
+    await selectFilter("attention");
     await row.waitFor({ state: "detached" });
-    await p.locator('[data-filter="all"]').click();
+    await selectFilter("all");
     await failure.waitFor();
     current = { id: "recovered", status: "inProgress", startedAt: now + 1 };
     emit("turn/started", { turn: current });

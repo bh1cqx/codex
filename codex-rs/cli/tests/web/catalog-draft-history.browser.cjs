@@ -258,8 +258,9 @@ async function check(browser, touch, indexed) {
     assert.equal(await composer.inputValue(), text);
     await composer.fill("");
     await hit(page.locator("#back"));
-    await expectRows();
-    await filterCount("0");
+    await page.locator('[data-filter="all"][aria-pressed="true"]').waitFor();
+    await row(rows[0]).waitFor();
+    assert.equal(await row(textRow).locator(".draft-marker").count(), 0);
     const sent = JSON.stringify(rpc);
     for (const privateContent of [
       text,
