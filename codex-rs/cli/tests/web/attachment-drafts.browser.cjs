@@ -73,6 +73,7 @@ async function run(browser, mobile) {
       field = p.locator("#message"),
       uploads = p.locator("#image-files"),
       list = p.locator("#attachments");
+    p.setDefaultTimeout(5000);
     await p.goto(`${origin}/?thread=${ids[0]}#token=test`);
     await p.locator("#attach-image:enabled").waitFor();
     await field.fill("Caption");
@@ -104,11 +105,25 @@ async function run(browser, mobile) {
       mobile
         ? p.locator("#more-filters").selectOption("drafts")
         : p.locator('[data-filter="drafts"]').click();
+    const withFiles = p.getByRole("button", {
+      name: "With attachments",
+      exact: true,
+    });
+    assert(await withFiles.isHidden());
     await drafts();
     await mixed.getByText("Caption edited", { exact: true }).waitFor();
+    assert.equal(await withFiles.getAttribute("aria-pressed"), "false");
+    await (mobile ? withFiles.tap() : withFiles.click());
+    await count(p, 2);
     assert.match(await mixed.innerText(), /first\.png\s*\+\s*1/);
     await imageOnly.getByText("solo.png", { exact: true }).waitFor();
     const query = p.locator("#query");
+    await query.fill("tion edit");
+    await imageOnly.waitFor({ state: "detached" });
+    await mixed
+      .locator("mark")
+      .getByText("tion edit", { exact: true })
+      .waitFor();
     await query.fill("second");
     await row(p, ids[1]).waitFor({ state: "detached" });
     await mixed.locator("mark").getByText("second", { exact: true }).waitFor();
@@ -119,6 +134,7 @@ async function run(browser, mobile) {
     const wire = JSON.stringify(requests);
     for (const value of [
       "second",
+      "tion edit",
       "first.png",
       "solo.png",
       "Caption edited",
@@ -129,12 +145,33 @@ async function run(browser, mobile) {
     await fresh.goto(`${origin}/#token=test`);
     await row(fresh, ids[0]).waitFor();
     await count(fresh, 0);
+    assert.equal(
+      await fresh.locator('[data-filter="all"]').getAttribute("aria-pressed"),
+      "true",
+    );
     await fresh.close();
     await row(p, ids[1]).click();
+    await field.fill("Keep this note");
+    await list.getByRole("button", { name: "Remove solo.png" }).click();
+    await count(p, 1);
+    await uploads.setInputFiles(file("solo.png"));
+    await list.locator("img").waitFor();
+    await count(p, 2);
     await list.getByRole("button", { name: "Remove solo.png" }).click();
     await p.reload();
     await count(p, 1);
     assert.equal(await list.locator("li").count(), 0);
+    await p.locator("#back").click();
+    await mixed.waitFor();
+    assert.equal(await withFiles.getAttribute("aria-pressed"), "true");
+    assert.equal(await imageOnly.count(), 0);
+    await p.locator('[data-filter="all"]').click();
+    await row(p, ids[1]).waitFor();
+    await drafts();
+    await imageOnly.getByText("Keep this note", { exact: true }).waitFor();
+    assert.equal(await withFiles.getAttribute("aria-pressed"), "false");
+    await row(p, ids[1]).click();
+    await field.fill("");
     await p.locator("#back").click();
     await row(p, ids[0]).click();
     await list.locator("img").nth(1).waitFor();
@@ -258,7 +295,17 @@ async function run(browser, mobile) {
       .waitFor();
     assert.equal(await field.inputValue(), "Prioritize the caption");
     assert(await p.locator("#send").isDisabled());
+    await p.locator("#back").click();
+    await drafts();
+    await withFiles.click();
+    await row(p, ids[0]).click();
     await list.getByRole("button", { name: "Remove picked-again.png" }).click();
+    await p.locator("#back").click();
+    await p.locator("#workspace.reading").waitFor({ state: "hidden" });
+    assert(await withFiles.evaluate((el) => el === document.activeElement));
+    await p.keyboard.press("Space");
+    await mixed.getByText("Prioritize the caption", { exact: true }).waitFor();
+    await row(p, ids[0]).click();
     await p.locator("#send:enabled").waitFor();
     await p.evaluate(() => {
       Storage.prototype.setItem = function () {
