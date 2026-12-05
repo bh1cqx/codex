@@ -3407,6 +3407,281 @@ test("a daemon that ignores the loaded ID filter falls back to targeted metadata
   );
 });
 
+test("exact directory pages merge source cursors without advancing the ordinary catalog", async (t) => {
+  const cwd = "/work/old project";
+  const scoped = Array.from({ length: 66 }, (_, i) =>
+    row(`d-${i}`, 90 - i, {
+      cwd,
+      status: { type: "notLoaded" },
+      ...(i === 0 && { attachedToThreadId: "parent" }),
+    }),
+  );
+  const recent = Array.from({ length: 60 }, (_, i) =>
+    row(`recent-${i}`, 200 - i, { cwd: `${cwd}/child` }),
+  );
+  const requests = [];
+  let broken = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list") return;
+    const params = q.params;
+    requests.push(params);
+    const offset = Number(params.cursor?.slice(4) ?? 0);
+    let source = params.sourceKinds.length ? [] : recent;
+    if (params.cwd) {
+      assert.equal(params.cwd, cwd);
+      assert(
+        params.currentAccountOnly &&
+          params.useStateDbOnly &&
+          params.archived === false,
+      );
+      assert(params.limit > 0 && params.limit <= 25);
+      // One row appears in both source lists. Cold attached sessions are never visible.
+      source = scoped.filter(
+        (_, i) =>
+          i === 5 || i % 2 === Number(Boolean(params.sourceKinds.length)),
+      );
+      if (broken && params.cursor) {
+        p.respond(q, page([], params.cursor));
+        return true;
+      }
+    }
+    const end = Math.min(offset + params.limit, source.length);
+    p.respond(
+      q,
+      page(
+        source.slice(offset, end),
+        end < source.length ? `key:${end}` : null,
+      ),
+    );
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  const directoryRows = () => client.state.threads.filter((r) => r.cwd === cwd);
+  assert(!requests.some((r) => r.cwd));
+  client.setCatalogFilter("", null, cwd);
+  await client.refresh(true);
+  assert.deepEqual(
+    directoryRows().map((r) => r.id),
+    scoped.slice(1, 26).map((r) => r.id),
+  );
+  assert.equal(client.catalogFilterStatus, "more");
+  assert.equal(client.state.threads.length, 50);
+  const start = requests.length;
+  broken = true;
+  await client.loadMoreCatalogThreads();
+  assert.equal(client.catalogFilterStatus, "retry");
+  assert.equal(directoryRows().length, 25);
+  assert(
+    requests
+      .slice(start)
+      .filter((r) => r.cwd)
+      .every((r) => r.cursor),
+  );
+  broken = false;
+  await client.refresh(true);
+  assert.equal(directoryRows().length, 50);
+  const receipt = { revision: "local", firstUnread: { type: "threadStart" } };
+  peer.notify("thread/readState/changed", {
+    threadId: "d-48",
+    readState: receipt,
+  });
+  await client.loadMoreCatalogThreads();
+  assert.equal(client.catalogFilterStatus, "done");
+  assert.deepEqual(
+    directoryRows().map((r) => r.id),
+    scoped.slice(1).map((r) => r.id),
+  );
+  await client.refresh(true);
+  assert.deepEqual(
+    directoryRows().find((r) => r.id === "d-48").readState,
+    receipt,
+  );
+  assert(!requests.some((r) => !r.cwd && r.cursor));
+  client.setCatalogFilter("");
+  await client.refresh(true);
+  assert.equal(directoryRows().length, 0);
+  assert.equal(client.state.threads.length, 25);
+  assert(client.hasMoreCatalogThreads);
+});
+
+test("directory scopes intersect draft and color IDs and fall back to the directory on older daemons", async (t) => {
+  const cwd = "/archive";
+  const [target, otherDir, otherColor] = [1, 2, 3].map(
+    (n) => `00000000-0000-4000-8000-00000000000${n}`,
+  );
+  const rows = [
+    row(target, 1, { cwd }),
+    row(otherDir, 1, { cwd: `${cwd}/sub` }),
+    row(otherColor, 1, { cwd }),
+  ];
+  const older = Array.from({ length: 30 }, (_, i) =>
+    row(`ordinary-${i}`, 100 - i, { cwd }),
+  );
+  for (const version of ["0.174.0", "0.170.0"]) {
+    const requests = [];
+    const { client } = await fixture(t, (p, q) => {
+      if (q.method === "initialize")
+        p.respond(q, { userAgent: `codex/${version}` });
+      else if (q.method === "web/preferences/get")
+        p.respond(q, {
+          palette: "github",
+          colorScheme: "system",
+          sessionColors: {
+            [target]: "blue",
+            [otherDir]: "blue",
+            [otherColor]: "amber",
+          },
+        });
+      else if (q.method === "thread/list") {
+        let data =
+          q.params.cwd && !q.params.sourceKinds.length
+            ? [...older, ...rows].filter((r) => r.cwd === q.params.cwd)
+            : [];
+        if (q.params.cwd) requests.push(q.params);
+        if (q.params.includedThreadIds)
+          data = data.filter((r) => q.params.includedThreadIds.includes(r.id));
+        const start = Number(q.params.cursor ?? 0),
+          end = start + q.params.limit;
+        p.respond(
+          q,
+          page(data.slice(start, end), end < data.length ? String(end) : null),
+        );
+      } else return;
+      return true;
+    });
+    await until(
+      () => client.state.preferences && client.state.catalogStatus === "ready",
+    );
+    if (version === "0.170.0") {
+      client.setCatalogFilter("", null, cwd);
+      await client.refresh(true);
+      assert.equal(client.catalogFilterStatus, "more");
+      await client.loadMoreCatalogThreads();
+      assert.equal(client.catalogFilterStatus, "done");
+      requests.length = 0;
+    }
+    client.setCatalogFilter("blue", [target, otherDir, otherColor], cwd);
+    await client.refresh(true);
+    assert.equal(client.catalogFilterStatus, "done");
+    assert(requests.length);
+    if (version === "0.174.0") {
+      assert(
+        requests.every(
+          (q) =>
+            q.includedThreadIds?.length &&
+            !q.includedThreadIds.includes(otherColor),
+        ),
+      );
+      assert.deepEqual(
+        client.state.threads.map((r) => r.id),
+        [target],
+      );
+    } else {
+      assert(requests.every((q) => !q.includedThreadIds));
+      assert(client.state.threads.some((r) => r.id === target));
+      assert(!requests.some((q) => q.cursor));
+    }
+    assert(!client.state.threads.some((r) => r.id === otherDir));
+  }
+});
+
+test("a host with only the ID index can still find older drafts in an exact directory", async (t) => {
+  const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
+  for (const rejectDirectory of [false, true]) {
+    const calls = [];
+    const { client } = await fixture(t, (p, q) => {
+      if (q.method === "initialize")
+        p.respond(q, { userAgent: "codex/0.174.0" });
+      else if (q.method === "thread/list") {
+        const { includedThreadIds, cwd } = q.params;
+        if (!includedThreadIds) {
+          assert(!cwd, "Unrelated directory pages were fetched");
+          p.respond(q, page());
+        } else {
+          calls.push(q.params);
+          assert(q.params.currentAccountOnly && q.params.useStateDbOnly);
+          assert.equal(q.params.archived, false);
+          assert.equal(q.params.limit, includedThreadIds.length);
+          if (cwd && rejectDirectory)
+            p.receive({
+              id: q.id,
+              error: { code: -32602, message: "Unrecognized cwd" },
+            });
+          else
+            p.respond(
+              q,
+              page(
+                [
+                  row(ids[0], 1, { cwd: "/images" }),
+                  row(ids[1], 1, { cwd: "/images/private" }),
+                ].filter((r) => includedThreadIds.includes(r.id)),
+              ),
+            );
+        }
+      } else return;
+      return true;
+    });
+    await until(() => client.state.catalogStatus === "ready");
+    client.setCatalogFilter("", ids, "/images");
+    await client.refresh(true);
+    assert.equal(client.catalogFilterStatus, "done");
+    assert.deepEqual(
+      client.state.threads.map((r) => r.id),
+      [ids[0]],
+    );
+    assert.equal(calls[0].cwd, "/images");
+    assert(calls.slice(1).every((q) => !q.cwd));
+    assert.deepEqual(calls[1].includedThreadIds, ids);
+  }
+});
+
+test("superseded directory results and ignored directory filters cannot inject catalog rows", async (t) => {
+  let held,
+    owner = 1;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list") return;
+    if (q.params.cwd === "/old" && !q.params.sourceKinds.length) {
+      held = () => p.respond(q, page([row("stale", 1, { cwd: "/old" })]));
+      return true;
+    }
+    const data = q.params.sourceKinds.length
+      ? []
+      : q.params.cwd === "/ignored"
+        ? [row("unverified", 1, { cwd: "/somewhere" })]
+        : q.params.cwd
+          ? [row("match", 1, { cwd: q.params.cwd })]
+          : [row(`owned-${owner}`, 2, { cwd: "/visible" })];
+    p.respond(q, page(data));
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogFilter("", null, "/old");
+  await until(() => held);
+  const old = held;
+  held = null;
+  client.setCatalogFilter("", null, "/new");
+  old();
+  await until(() => client.state.threads.some((r) => r.id === "match"));
+  assert(!client.state.threads.some((r) => r.id === "stale"));
+  client.setCatalogFilter("", null, "/ignored");
+  await client.refresh(true);
+  assert.equal(client.catalogFilterStatus, null);
+  assert.deepEqual(
+    client.state.threads.map((r) => r.id),
+    ["owned-1"],
+  );
+  client.setCatalogFilter("", null, "/old");
+  await until(() => held);
+  owner = 2;
+  peer.notify("account/updated", { reason: "accountSwitched" });
+  held();
+  await until(() => client.state.threads.some((r) => r.id === "owned-2"));
+  assert.deepEqual(
+    client.state.threads.map((r) => r.id),
+    ["owned-2"],
+  );
+});
+
 test("color pages look up only assigned IDs and preserve account and source filters", async (t) => {
   const ids = Array.from(
     { length: 130 },
