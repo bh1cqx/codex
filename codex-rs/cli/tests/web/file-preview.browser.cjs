@@ -14,7 +14,14 @@ const folder = `${cwd}/notes`;
 const texts = new Map([
   [
     guide,
-    "# Report guide\n\nCompare [sample counts](../samples/counts%20%26%20totals.csv:2:1-3:7) with the [public guide](https://example.org/guide).",
+    "# Report guide\n\n" +
+      "Review each region before comparing the figures. The second column gives this week's total for the region.\n\n".repeat(
+        12,
+      ) +
+      "Compare [sample counts](../samples/counts%20%26%20totals.csv:2:1-3:7) with the [public guide](https://example.org/guide).\n\n" +
+      "The appendix lists the same figures in alphabetical order.\n\n".repeat(
+        20,
+      ),
   ],
   [data, "region,count\nnorth,12\nsouth,8\n"],
   [outside, "# Published report\n\nThe recorded sample has **20 rows**."],
@@ -172,6 +179,38 @@ async function verify(browser, width, capture = async () => {}) {
       dialog = page.locator("#file-preview"),
       body = dialog.locator("#file-preview-content");
     const open = (node) => (mobile ? node.tap() : node.click());
+    const menu = page.locator("#file-preview-menu");
+    const currentSize = page.viewportSize();
+    async function resizeMenu(
+      choice,
+      size = {
+        width: currentSize.width - 2,
+        height: currentSize.height - 12,
+      },
+    ) {
+      await choice.focus();
+      await page.setViewportSize(size);
+      await page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+      assert(await menu.isVisible());
+      assert(await choice.evaluate((node) => node === document.activeElement));
+      assert(
+        await menu.evaluate((el) => {
+          const rect = el.getBoundingClientRect(),
+            view = visualViewport;
+          return (
+            rect.left >= view.offsetLeft + 3 &&
+            rect.top >= view.offsetTop + 3 &&
+            rect.right <= view.offsetLeft + view.width - 3 &&
+            rect.bottom <= view.offsetTop + view.height - 3
+          );
+        }),
+      );
+    }
     const local = transcript.getByRole("link", {
       name: "report guide",
       exact: true,
@@ -209,6 +248,9 @@ async function verify(browser, width, capture = async () => {}) {
       await menuItem(page, "Open preview").waitFor();
       await menuItem(page, "Download").waitFor();
       await page.keyboard.press("Escape");
+      assert(
+        await fileLink.evaluate((link) => document.activeElement === link),
+      );
       await fileLink.click();
       await body
         .getByRole("heading", { name: "Report guide", exact: true })
@@ -243,12 +285,14 @@ async function verify(browser, width, capture = async () => {}) {
       await menuItem(page, "Open preview").waitFor();
       await menuItem(page, "Download").waitFor();
       await menuItem(page, "Copy path").waitFor();
+      await resizeMenu(menuItem(page, "Download"));
       await download(
         page,
-        () => menuItem(page, "Download").click(),
+        () => page.keyboard.press("Enter"),
         "guide.md",
         texts.get(guide),
       );
+      await page.setViewportSize(currentSize);
       await local.evaluate((el) => {
         const range = new Range();
         range.selectNodeContents(el);
@@ -300,14 +344,65 @@ async function verify(browser, width, capture = async () => {}) {
         .getAttribute("href"),
       "https://example.org/guide",
     );
-    await open(dialog.locator("#file-preview-source"));
+    if (mobile) {
+      await crosslink.evaluate((link) => {
+        const pane = document.getElementById("file-preview-content");
+        pane.scrollTop +=
+          link.getBoundingClientRect().top -
+          pane.getBoundingClientRect().top -
+          110;
+      });
+    }
+    await crosslink.press("Shift+F10");
+    const copyChoice = menuItem(page, "Copy path");
+    await resizeMenu(
+      copyChoice,
+      mobile ? { width: 700, height: 425 } : undefined,
+    );
+    await page.evaluate(() =>
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (path) => {
+            window.copiedPath = path;
+          },
+        },
+      }),
+    );
+    await page.keyboard.press("Enter");
+    assert.equal(
+      await page.evaluate(() => window.copiedPath),
+      address.searchParams.get("file"),
+    );
+    await page.setViewportSize(currentSize);
+    await crosslink.press("ContextMenu");
+    const stale = await copyChoice.elementHandle();
+    await crosslink.evaluate((link) => {
+      const original = link.href;
+      const changed = new URL(original);
+      changed.searchParams.set("line", "1");
+      link.href = changed;
+      window.copiedPath = null;
+      document.querySelector('#file-preview-menu [data-action="copy"]').click();
+      link.href = original;
+    });
+    assert.equal(await page.evaluate(() => window.copiedPath), null);
+    await crosslink.press("ContextMenu");
+    await page.evaluate(() => {
+      window.copiedPath = null;
+      document.getElementById("file-preview-source").click();
+    });
     await body
       .getByText(/\[sample counts\]/)
       .first()
       .waitFor();
+    await stale.evaluate((node) => node.click());
+    assert.equal(await page.evaluate(() => window.copiedPath), null);
+    assert(await menu.isHidden());
     await open(dialog.locator("#file-preview-rendered"));
     await heading.waitFor();
-    await open(crosslink);
+    await crosslink.press("Shift+F10");
+    await open(menuItem(page, "Open preview"));
     await body
       .getByText(/north,12/)
       .first()

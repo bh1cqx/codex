@@ -268,7 +268,7 @@ function menuViewport() {
   };
 }
 
-function placeContextMenu(menu, { x, y }) {
+export function placeContextMenu(menu, { x, y }) {
   const { left, top, right, bottom } = menuViewport();
   menu.style.setProperty("--menu-width", `${right - left}px`);
   menu.style.maxHeight = `${bottom - top}px`;

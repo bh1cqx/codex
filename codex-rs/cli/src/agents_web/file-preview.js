@@ -1,5 +1,6 @@
 import { highlightToolText } from "./tool-syntax.js";
 import { installViewerDisplay } from "./viewer-display.js";
+import { placeContextMenu } from "./navigation.js";
 
 const languages = {
   md: ["Markdown", "markdown"],
@@ -408,7 +409,7 @@ export function installFilePreview({
     menu = $("menu");
   const display = installViewerDisplay(panel, $("wrap"), getPreferences);
   let current, controller, source, mode, refresh, resume;
-  let opener, menuTarget, menuAnchor;
+  let opener, fileMenu;
 
   const goTo = $("goto"),
     lineForm = $("line-form"),
@@ -480,12 +481,40 @@ export function installFilePreview({
     $("retry").hidden = !retry;
   }
   function closeMenu(restore = false) {
-    const wasOpen = !menu.hidden;
+    if (!fileMenu) return;
+    const { anchor, observer, visibility } = fileMenu;
+    fileMenu = null;
+    observer.disconnect();
+    visibility.disconnect();
     menu.hidden = true;
-    const old = menuAnchor;
-    menuTarget = menuAnchor = null;
-    if (restore && wasOpen && old?.isConnected)
-      old.focus({ preventScroll: true });
+    if (restore && anchor.isConnected) anchor.focus({ preventScroll: true });
+  }
+  function currentMenuAnchor() {
+    if (!fileMenu) return null;
+    const { anchor, href, path, route } = fileMenu;
+    if (
+      anchor.isConnected &&
+      anchor.href === href &&
+      anchor.dataset.localPath === path &&
+      location.href === route &&
+      (anchor.closest("dialog[open]") || document.body) ===
+        menu.parentElement &&
+      anchor.getClientRects().length
+    )
+      return anchor;
+    closeMenu();
+    return null;
+  }
+  function fitMenu() {
+    const anchor = currentMenuAnchor();
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    fileMenu.rect = rect;
+    const offset = fileMenu.offset;
+    placeContextMenu(menu, {
+      x: rect.left + (offset ? Math.min(offset.x, rect.width) : 0),
+      y: rect.top + (offset ? Math.min(offset.y, rect.height) : rect.height),
+    });
   }
   async function startDownload(target) {
     try {
@@ -789,23 +818,49 @@ export function installFilePreview({
   function openMenu(event, target, anchor = event.target) {
     event.preventDefault();
     closeMenu();
-    menuTarget = { ...target };
-    menuAnchor = anchor;
     (anchor.closest("dialog[open]") || document.body).append(menu);
-    menu.hidden = false;
     const rect = anchor.getBoundingClientRect();
-    const point = event.clientX || event.clientY;
-    const left = point ? event.clientX : rect.left;
-    const top = point ? event.clientY : rect.bottom;
-    const size = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(4, Math.min(left, innerWidth - size.width - 4))}px`;
-    menu.style.top = `${Math.max(4, Math.min(top, innerHeight - size.height - 4))}px`;
+    const offset =
+      event.clientX || event.clientY
+        ? {
+            x: Math.max(0, event.clientX - rect.left),
+            y: Math.max(0, event.clientY - rect.top),
+          }
+        : null;
+    const observer = new MutationObserver(currentMenuAnchor);
+    const visibility = new IntersectionObserver((entries) => {
+      if (fileMenu?.visibility === visibility && !entries.at(-1).isIntersecting)
+        closeMenu();
+    });
+    fileMenu = {
+      anchor,
+      href: anchor.href,
+      path: anchor.dataset.localPath,
+      route: location.href,
+      target: { ...target },
+      offset,
+      observer,
+      visibility,
+    };
+    observer.observe(anchor, {
+      attributes: true,
+      attributeFilter: ["href", "data-local-path"],
+    });
+    observer.observe(
+      anchor.closest(
+        "#history, #file-preview-content, #session-work-context, dialog",
+      ) || document.body,
+      { childList: true, subtree: true },
+    );
+    visibility.observe(anchor);
+    menu.hidden = false;
+    fitMenu();
     menu.querySelector("button").focus({ preventScroll: true });
   }
   menu.onclick = async (event) => {
     const action = event.target.closest("[data-action]")?.dataset.action;
-    if (!action || !menuTarget) return;
-    const target = menuTarget;
+    if (!action || !currentMenuAnchor()) return;
+    const { target } = fileMenu;
     closeMenu(true);
     if (action === "open") navigate(target);
     else if (action === "download") await startDownload(target);
@@ -834,7 +889,26 @@ export function installFilePreview({
   document.addEventListener("pointerdown", (event) => {
     if (!menu.hidden && !menu.contains(event.target)) closeMenu();
   });
-  window.addEventListener("resize", () => closeMenu());
+  document.addEventListener("focusin", (event) => {
+    if (fileMenu && !menu.contains(event.target)) closeMenu();
+  });
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (!fileMenu || !event.target.contains(fileMenu.anchor)) return;
+      const rect = fileMenu.anchor.getBoundingClientRect();
+      if (
+        Math.abs(rect.top - fileMenu.rect.top) >= 1 ||
+        Math.abs(rect.left - fileMenu.rect.left) >= 1
+      )
+        closeMenu();
+    },
+    true,
+  );
+  window.addEventListener("popstate", currentMenuAnchor);
+  window.addEventListener("resize", fitMenu);
+  window.visualViewport?.addEventListener("resize", fitMenu);
+  window.visualViewport?.addEventListener("scroll", fitMenu);
   $("close").onclick = onClose;
   panel.addEventListener("close", () => {
     if (!panel.open && current) close();
