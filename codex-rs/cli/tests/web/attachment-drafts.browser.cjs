@@ -207,6 +207,20 @@ async function run(browser, mobile) {
     await p.waitForFunction(
       () => !document.getElementById("undo-attachment").disabled,
     );
+    await field.focus();
+    const unchanged = await field.evaluate((el) =>
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "z",
+          keyCode: 229,
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    assert(unchanged, "Attachment undo must leave an IME boundary key alone");
+    assert.equal(await list.locator("img").count(), 1);
     if (mobile) await undo.tap();
     else await field.press("Control+z");
     await list.locator("img").nth(1).waitFor();

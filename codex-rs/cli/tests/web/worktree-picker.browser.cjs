@@ -65,6 +65,19 @@ async function verify(browser, phone) {
     const callsAtOpen = lists;
     await fill("ledger");
     assert.equal(await picker.getByRole("option").count(), 2);
+    const activeSource = await query.getAttribute("aria-activedescendant");
+    for (const key of ["ArrowDown", "Enter", "Escape"]) {
+      await query.dispatchEvent("keydown", { key, keyCode: 229 });
+      assert(
+        await picker.isVisible(),
+        `Composing ${key} keeps the picker open`,
+      );
+      assert.equal(
+        await query.getAttribute("aria-activedescendant"),
+        activeSource,
+      );
+      assert.equal(reads.length, 0);
+    }
     await fill("weekly EXPoRT");
     assert.equal(await picker.getByRole("option").count(), 3);
     const box = await picker.boundingBox();

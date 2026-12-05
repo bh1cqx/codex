@@ -1,6 +1,6 @@
 import { highlightToolText } from "./tool-syntax.js";
 import { installViewerDisplay } from "./viewer-display.js";
-import { placeContextMenu } from "./navigation.js";
+import { isCompositionKey, placeContextMenu } from "./navigation.js";
 
 const languages = {
   md: ["Markdown", "markdown"],
@@ -465,7 +465,7 @@ export function installFilePreview({
       !event.shiftKey &&
       event.key.toLowerCase() === "g" &&
       !goTo.hidden &&
-      !event.isComposing
+      !isCompositionKey(event)
     ) {
       event.preventDefault();
       setLineForm(true);
