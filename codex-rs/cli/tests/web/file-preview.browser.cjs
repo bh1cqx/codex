@@ -457,6 +457,30 @@ async function verify(browser, width, capture = async () => {}) {
       ),
       [],
     );
+    url.searchParams.set("thread", id);
+    url.searchParams.set("file", guide);
+    await detached.goto(url.href);
+    await guideHeading.waitFor();
+    await detached.waitForFunction(() =>
+      window.detachedRequests.includes("thread/resume"),
+    );
+    await detached.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange")),
+    );
+    await detached.waitForFunction(
+      () =>
+        window.detachedRequests.filter(
+          (method) => method === "web/preferences/get",
+        ).length >= 2,
+    );
+    assert.deepEqual(
+      await detached.evaluate(
+        (allowed) =>
+          window.detachedRequests.filter((m) => !allowed.includes(m)),
+        [...allowed, "thread/resume"],
+      ),
+      [],
+    );
     await detached.close();
     assert.equal(
       await page.evaluate(

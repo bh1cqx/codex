@@ -165,9 +165,16 @@ document.documentElement.toggleAttribute("data-diff-window", diffWindow);
 document.documentElement.toggleAttribute("data-file-window", fileWindow);
 const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+function previewWithoutHistory(params) {
+  return (
+    fileWindow &&
+    (!singleThreadId || !params.has("diff") || params.has("worktree"))
+  );
+}
+const filePreviewOnly = previewWithoutHistory(launchParams);
 const client = createAgentClient({
   singleThreadId,
-  filePreviewOnly: fileWindow && !singleThreadId,
+  filePreviewOnly,
   monitorHost: !diffWindow && !fileWindow,
   initialSideId: launchSide,
   onSideDraft: recordDraftDelivery,
@@ -1405,15 +1412,13 @@ function addWorktreeLink(anchor) {
 function openWorktreeDiff(path, mode = "branch", file = null) {
   if (!state?.selectedId || !path) return;
   const url = worktreeDiffUrl(path, mode, file);
-  if (url.href !== location.href) writeDiffRoute(url);
+  if (url.href !== location.href && !writeDiffRoute(url)) return;
   diffPanel.show(file, null, null, { root: path, mode });
 }
 function openDiff(path = null, turnId = null, scope = null) {
   if (!state?.selectedId) return;
   const url = diffUrl(path, turnId, scope);
-  if (url.href !== location.href) {
-    writeDiffRoute(url);
-  }
+  if (url.href !== location.href && !writeDiffRoute(url)) return;
   diffPanel.show(path, turnId, scope);
 }
 
@@ -1421,6 +1426,11 @@ function writeDiffRoute(url) {
   if (diffWindow || new URLSearchParams(location.search).has("diff"))
     history.replaceState(history.state, "", url);
   else history.pushState({ fromConversation: true }, "", url);
+  if (previewWithoutHistory(url.searchParams) !== filePreviewOnly) {
+    location.reload();
+    return false;
+  }
+  return true;
 }
 
 function closeConversationDiff() {
@@ -1514,6 +1524,7 @@ $("diff-panel").addEventListener("close", schedule);
 
 function syncDiffRoute() {
   const params = new URL(location.href).searchParams;
+  if (previewWithoutHistory(params) !== filePreviewOnly) return;
   diffRouteWaiting = sideSelected() && !state.thread && params.has("diff");
   if (state?.sessionUnavailable || (sideSelected() && !state.thread))
     return diffPanel.close();
@@ -2092,6 +2103,9 @@ window.addEventListener("popstate", () => {
       params.get("view") !== view)
   ) {
     updateUrl(singleThreadId, true, sideSelected() ? state.selectedId : null);
+  } else if (previewWithoutHistory(params) !== filePreviewOnly) {
+    location.reload();
+    return;
   } else if (
     id !== state?.mainId ||
     (params.get("side") ?? id) !== state?.selectedId
