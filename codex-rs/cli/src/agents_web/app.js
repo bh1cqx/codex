@@ -429,6 +429,7 @@ function recordDraftDelivery(change) {
   return true;
 }
 let filter = "all";
+let draftsWithAttachments = false;
 let catalogDirectory = "";
 let catalogColor = "";
 let selected;
@@ -2104,6 +2105,10 @@ moreSessions.onclick = async () => {
 $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 $("query").oninput = renderCatalog;
+$("filter-draft-attachments").onclick = () => {
+  draftsWithAttachments = !draftsWithAttachments;
+  renderCatalog();
+};
 $("reset-catalog-filters").onclick = () => {
   filter = "all";
   catalogDirectory = "";
@@ -2518,6 +2523,7 @@ function rememberCatalogView() {
       JSON.stringify({
         grouping: $("grouping").value,
         filter,
+        draftsWithAttachments,
         directory: catalogDirectory,
         color: catalogColor,
         query: $("query").value,
@@ -2547,6 +2553,8 @@ function restoreCatalogView() {
       )
     )
       filter = view.filter;
+    draftsWithAttachments =
+      filter === "drafts" && view.draftsWithAttachments === true;
     catalogDirectory = typeof view.directory === "string" ? view.directory : "";
     if (view.color === "any" || SESSION_COLORS.includes(view.color))
       catalogColor = view.color;
@@ -2716,9 +2724,13 @@ function restoreCatalogRow(id) {
       )
     : entry?.querySelector(".session-row");
   if (!target && same) target = adjacentCatalogRow(list, saved.order, id);
-  if (!target) target = $("catalog-title");
+  if (!target)
+    target =
+      same && draftsWithAttachments
+        ? $("filter-draft-attachments")
+        : $("catalog-title");
   target.focus({ preventScroll: true });
-  if (same && target !== $("catalog-title")) {
+  if (same && list.contains(target)) {
     const catalog = $("catalog");
     const top = Math.min(
       Math.max(0, saved.top),
@@ -2767,6 +2779,7 @@ function renderCatalog() {
     sessionSelection.clear();
     decisionInbox.close(false);
   }
+  if (filter !== "drafts") draftsWithAttachments = false;
   client.setCatalogFilter(
     catalogColor,
     filter === "drafts" ? catalogDraftIds() : null,
@@ -2794,6 +2807,7 @@ function renderCatalog() {
     query,
     grouping,
     filter,
+    draftsWithAttachments,
     catalogDirectory,
     catalogColor,
     state.connection,
@@ -2859,7 +2873,9 @@ function renderCatalog() {
     if (!matchesCatalogScope(thread)) continue;
     counts.all++;
     const unread = Boolean(thread.readState?.firstUnread);
-    const draft = hasDraft(thread.id);
+    const draft = draftsWithAttachments
+      ? attachmentDrafts.has(thread.id)
+      : hasDraft(thread.id);
     if (group in counts) counts[group]++;
     if (unread) counts.unread++;
     if (draft) counts.drafts++;
@@ -3064,7 +3080,11 @@ function renderCatalog() {
     filterStatus === "retry"
       ? "Select loaded"
       : "Select all";
-  $("catalog-search-summary").hidden = !query;
+  const attachmentsToggle = $("filter-draft-attachments");
+  attachmentsToggle.hidden = filter !== "drafts";
+  attachmentsToggle.setAttribute("aria-pressed", String(draftsWithAttachments));
+  $("catalog-search-summary").hidden = !query && attachmentsToggle.hidden;
+  $("catalog-match-count").hidden = !query;
   const searchAll = $("search-all-sessions");
   searchAll.hidden =
     filter === "drafts" || Boolean(catalogDirectory || catalogColor);
@@ -3099,7 +3119,13 @@ function renderCatalog() {
     else if (state.catalogStatus === "loading" || filterStatus === "loading")
       empty.textContent = "Loading sessions…";
     else if (filter === "drafts") {
-      if (query || catalogColor || catalogDirectory)
+      if (draftsWithAttachments)
+        empty.textContent = partialDraftCount
+          ? "No loaded drafts with attachments match."
+          : query || catalogColor || catalogDirectory
+            ? "No drafts with attachments match these filters."
+            : "No drafts with attachments in this tab.";
+      else if (query || catalogColor || catalogDirectory)
         empty.textContent = partialDraftCount
           ? "No loaded drafts match these filters."
           : "No drafts in this tab match these filters.";
@@ -5940,8 +5966,10 @@ function hasDraft(id) {
     attachmentDrafts.has(id) || (drafts.has(id) && /\S/.test(readDraft(id)))
   );
 }
-let draftSessionIds;
+let draftSessionIds, attachmentSessionIds;
 function draftCandidateIds() {
+  if (draftsWithAttachments)
+    return new Set(attachmentSessionIds ?? attachmentDrafts.keys());
   return new Set(
     draftSessionIds ?? [...drafts.keys(), ...attachmentDrafts.keys()],
   );
@@ -5950,6 +5978,10 @@ function isCatalogDraft(id) {
   return sessionIdPattern.test(id) && id === id.toLowerCase() && hasDraft(id);
 }
 function catalogDraftIds() {
+  if (draftsWithAttachments)
+    return (attachmentSessionIds ??= [...attachmentDrafts.keys()].filter(
+      isCatalogDraft,
+    ));
   return (draftSessionIds ??= [...draftCandidateIds()].filter(isCatalogDraft));
 }
 function updateDraftCatalog(id, hadDraft, excerptChanged = false) {
@@ -7386,7 +7418,9 @@ function attachmentsFor(id) {
 }
 function setAttachments(id, attachments) {
   const hadDraft = hasDraft(id);
+  const hadAttachments = attachmentDrafts.has(id);
   attachmentDrafts.set(id, attachments);
+  if (hadAttachments !== attachmentDrafts.has(id)) attachmentSessionIds = null;
   updateDraftCatalog(id, hadDraft, filter === "drafts");
   if (state?.selectedId === id) composerState();
 }

@@ -915,6 +915,27 @@ h1 {
 #catalog-match-count {
   font-variant-numeric: tabular-nums;
 }
+#filter-draft-attachments {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  margin-block: 2px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: inherit;
+}
+#filter-draft-attachments .icon {
+  width: 1em;
+  height: 1em;
+}
+#filter-draft-attachments[aria-pressed="true"] {
+  border-color: currentColor;
+  background: var(--user-bg);
+  color: var(--user);
+}
 #search-all-sessions {
   display: inline-flex;
   align-items: center;
@@ -928,6 +949,7 @@ h1 {
   height: 14px;
 }
 @media (pointer: coarse) {
+  #filter-draft-attachments,
   #search-all-sessions {
     min-height: 44px;
   }
