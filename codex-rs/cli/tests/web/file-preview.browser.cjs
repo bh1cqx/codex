@@ -400,6 +400,14 @@ async function verify(browser, width, capture = async () => {}) {
       await heading.waitFor();
     }
     const detached = await ctx.newPage();
+    await detached.addInitScript(() => {
+      window.detachedRequests = [];
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (frame) {
+        window.detachedRequests.push(JSON.parse(frame).method);
+        return send.call(this, frame);
+      };
+    });
     const url = new URL("/", origin);
     url.searchParams.set("view", "file");
     url.searchParams.set("file", folder);
@@ -417,6 +425,38 @@ async function verify(browser, width, capture = async () => {}) {
     await guideHeading.waitFor();
     assert.equal(new URL(detached.url()).searchParams.get("file"), guide);
     assert(!new URL(detached.url()).searchParams.has("thread"));
+    const preferenceReads = () =>
+      window.detachedRequests.filter((m) => m === "web/preferences/get").length;
+    const initialReads = await detached.evaluate(preferenceReads);
+    assert(initialReads > 0);
+    await detached.bringToFront();
+    await detached.waitForFunction(
+      () => document.visibilityState === "visible",
+    );
+    await detached.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange")),
+    );
+    await detached.waitForFunction(
+      (before) =>
+        window.detachedRequests.filter((m) => m === "web/preferences/get")
+          .length > before,
+      initialReads,
+    );
+    const allowed = [
+      "initialize",
+      "initialized",
+      "web/preferences/get",
+      "web/filePreview/watch",
+      "web/filePreview/unwatch",
+    ];
+    assert.deepEqual(
+      await detached.evaluate(
+        (allowed) =>
+          window.detachedRequests.filter((m) => !allowed.includes(m)),
+        allowed,
+      ),
+      [],
+    );
     await detached.close();
     assert.equal(
       await page.evaluate(
