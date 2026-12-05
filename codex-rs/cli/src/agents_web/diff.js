@@ -74,12 +74,103 @@ export function isLocalDiffTarget(href) {
   return localTarget(href) !== null;
 }
 
+// Bare references need a complete range and an unambiguous file-shaped path.
+export function* proseFileRanges(text, cwd) {
+  if (!/\d[-–](?:L)?\d/.test(text)) return;
+  for (const { 0: token, index } of text.matchAll(/\S+/g)) {
+    if (token.length > 8192 || !/[:#]/.test(token)) continue;
+    let end = token.length;
+    while (end && /[)\]>"'.,;:!?]/.test(token[end - 1])) end--;
+    const trimmed = token.slice(0, end);
+    const suffix =
+      /(?::\d+(?::\d+)?[-–]\d+(?::\d+)?|#L\d+(?:C\d+)?-L\d+(?:C\d+)?)$/.exec(
+        trimmed,
+      );
+    if (!suffix) continue;
+    let parens = 0,
+      brackets = 0;
+    for (const char of trimmed) {
+      if (char === "(") parens++;
+      else if (char === ")") parens--;
+      else if (char === "[") brackets++;
+      else if (char === "]") brackets--;
+    }
+    let start = 0;
+    while (start < suffix.index) {
+      const c = trimmed[start];
+      if (c === "(" && parens > 0) parens--;
+      else if (c === "[" && brackets > 0) brackets--;
+      else if (!`<"'`.includes(c)) break;
+      start++;
+    }
+    const encoded = trimmed.slice(start, suffix.index);
+    if (/^[/\\]{2}/.test(encoded)) continue;
+    const label = /^[a-z]:[/\\]/i.test(encoded)
+      ? encoded
+      : encoded.replace(/\\([`*_{}\[\]()#+.!:|<>~-])/g, "$1");
+    const uri = encoded.startsWith("file://");
+    if (/\?|%(?:2f|5c)/i.test(encoded)) continue;
+    if (
+      uri &&
+      (!/^file:\/\/\/[^/\\]/.test(encoded) ||
+        suffix[0][0] !== "#" ||
+        /[\\#]/.test(encoded))
+    )
+      continue;
+    const path = decodedPath(
+      uri
+        ? encoded.slice("file://".length).replace(/^\/(?=[a-z]:\/)/i, "")
+        : label.replaceAll("\\", "/"),
+    );
+    const drive = /^[a-z]:[/\\]/i.test(path);
+    if (
+      !/[./\\]/.test(path) ||
+      path.length > 4096 ||
+      /[`*<>@"'|?=]|:\/\/|[\x00-\x1f\x7f-\x9f]|^[~!]|^[/\\]{2}|[/\\]$|\]\(/.test(
+        path,
+      ) ||
+      (/^(?:[a-z][a-z\d+.-]*:|www\.)/i.test(path) && !drive) ||
+      /[:#]L?\d+[-–]|:\d+(?::\d+)?$/.test(path.split(/[\\/]/).at(-1)) ||
+      /^(?:[0-9]+[.]){3}[0-9]+$/.test(path)
+    )
+      continue;
+    const target = resolveLocalLink(path, cwd, { literal: true });
+    const location = (suffix[0][0] === "#" ? hashLocation : colonLocation).exec(
+      suffix[0],
+    );
+    const range = lineRange(location);
+    if (!target || !range) continue;
+    yield {
+      start: index + start,
+      end: index + trimmed.length,
+      label: label + suffix[0],
+      target: { ...target, ...range },
+    };
+  }
+}
+
 function decodedPath(value) {
   try {
     return decodeURIComponent(value);
   } catch {
     return value;
   }
+}
+
+function lineRange(hint) {
+  const line = Number(hint[1]),
+    end = Number(hint[3]);
+  const coordinates = hint
+    .slice(1)
+    .filter((n) => n !== undefined)
+    .map(Number);
+  if (
+    coordinates.some((n) => !Number.isSafeInteger(n) || n < 1) ||
+    end < line ||
+    (end === line && Number(hint[4]) < Number(hint[2]))
+  )
+    return null;
+  return { line, ...(end > line && { endLine: end }) };
 }
 
 // File changes supply literal paths. Markdown destinations use URL escapes and optional line or heading fragments.
@@ -137,26 +228,11 @@ export function resolveLocalLink(
   if (!path) return null;
   if (home) path = path === "/" ? "~" : `~${path}`;
   const line = Number(lineHint?.[1]);
-  const end = Number(lineHint?.[3]);
   if (lineHint?.[3]) {
-    const points = lineHint
-      .slice(1)
-      .filter((n) => n !== undefined)
-      .map(Number);
-    if (
-      points.some((n) => !Number.isSafeInteger(n) || n < 1) ||
-      end < line ||
-      (end === line && Number(lineHint[4]) < Number(lineHint[2]))
-    )
-      return null;
+    const range = lineRange(lineHint);
+    return range && { path, ...range };
   }
-  if (Number.isSafeInteger(line) && line >= 1) {
-    return {
-      path,
-      line,
-      ...(end > line ? { endLine: end } : {}),
-    };
-  }
+  if (Number.isSafeInteger(line) && line >= 1) return { path, line };
   return fragment && !lineHint ? { path, anchor: fragment } : { path };
 }
 

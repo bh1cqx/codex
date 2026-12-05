@@ -21,7 +21,12 @@ import {
   SESSION_COLORS,
   reasoningPreview,
 } from "./daemon.js";
-import { resolveLocalLink, resolveDiffFile, sessionDiff } from "./diff.js";
+import {
+  proseFileRanges,
+  resolveLocalLink,
+  resolveDiffFile,
+  sessionDiff,
+} from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
 import { inlineImagePreview, installFilePreview } from "./file-preview.js";
 import { inlineImage, TabAttachmentDrafts } from "./attachment-drafts.js";
@@ -3516,10 +3521,49 @@ function followupSuggestion(suggestion, documentPath) {
   return node;
 }
 
-function inlineText(parent, text, documentPath, links = true, citations) {
-  let offset = 0;
+function inlineText(
+  parent,
+  text,
+  documentPath,
+  links = true,
+  citations,
+  ranges = false,
+) {
+  const spans = ranges ? proseFileRanges(text, state?.thread?.cwd) : null;
+  let span = spans?.next().value,
+    offset = 0;
+  function appendPlain(end) {
+    while (span && span.end <= end) {
+      if (span.start >= offset) {
+        parent.append(text.slice(offset, span.start));
+        const source = text.slice(span.start, span.end);
+        const link = fileAnchor(span.target, span.label);
+        link.dataset.proseRange = "";
+        if (source !== span.label) link.dataset.proseSource = source;
+        parent.append(link);
+        offset = span.end;
+      }
+      span = spans.next().value;
+    }
+    if (offset < end) parent.append(text.slice(offset, end));
+    offset = end;
+  }
   for (const match of text.matchAll(inlineMarkdownTokens)) {
-    parent.append(text.slice(offset, match.index));
+    if (match.index < offset) continue;
+    // A punctuation escape or an underscore pair can fall inside a filename.
+    while (span && span.end <= offset) span = spans.next().value;
+    while (span && span.end <= match.index) appendPlain(span.end);
+    if (
+      span &&
+      span.start >= offset &&
+      span.start <= match.index &&
+      span.end >= match.index + match[0].length &&
+      (match[1] || match[4] === "__" || match[6] === "_")
+    ) {
+      appendPlain(span.end);
+      continue;
+    }
+    appendPlain(match.index);
     if (match[1]) parent.append(match[1]);
     else if (match[2]) {
       const code = el("code", "", match[3]);
@@ -3527,7 +3571,18 @@ function inlineText(parent, text, documentPath, links = true, citations) {
       parent.append(code);
     } else if (match[4] || match[6]) {
       const span = el(match[4] === "~~" ? "del" : match[4] ? "strong" : "em");
-      inlineText(span, match[5] || match[7], documentPath, links, citations);
+      const left = text[match.index - 1],
+        right = text[match.index + match[0].length];
+      inlineText(
+        span,
+        match[5] || match[7],
+        documentPath,
+        links,
+        citations,
+        ranges &&
+          (!left || /[\s([<"']/.test(left)) &&
+          (!right || /[\s)\]>"'.,;:!?]/.test(right)),
+      );
       parent.append(span);
     } else if (!match[8] && match[9] === "") {
       parent.append(match[0]);
@@ -3585,7 +3640,7 @@ function inlineText(parent, text, documentPath, links = true, citations) {
     }
     offset = match.index + match[0].length;
   }
-  parent.append(text.slice(offset));
+  appendPlain(text.length);
 }
 function fencedCode(language, text) {
   const block = el("div", "code-block");
@@ -3633,9 +3688,9 @@ function tableCells(line) {
   if (!cells.at(-1)) cells.pop();
   return cells.map((cell) => cell.trim());
 }
-function markdown(text, documentPath, citations) {
+function markdown(text, documentPath, citations, ranges = false) {
   const inline = (parent, part) =>
-    inlineText(parent, part, documentPath, true, citations);
+    inlineText(parent, part, documentPath, true, citations, ranges);
   const body = el("div", "rich");
   const lines = String(text || "").split(/\r?\n/);
   let paragraph, quote;
@@ -3775,7 +3830,12 @@ function markdown(text, documentPath, citations) {
 }
 function assistantMarkdown(text, live = false) {
   const prepared = prepareAssistantDirectives(text, state?.thread?.cwd, live);
-  const body = markdown(prepared?.text ?? text, undefined, prepared?.links);
+  const body = markdown(
+    prepared?.text ?? text,
+    undefined,
+    prepared?.links,
+    true,
+  );
   if (prepared?.pending) body.dataset.pendingFollowup = "";
   return body;
 }
@@ -4285,7 +4345,8 @@ function planSteps(entries) {
       { completed: "Completed", inProgress: "In progress", pending: "Pending" }[
         status
       ] || status;
-    li.append(marker, el("span", "sr-only", `${spokenStatus}. `), step);
+    li.append(marker, el("span", "sr-only", `${spokenStatus}. `));
+    inlineText(li, step, undefined, true, undefined, true);
     steps.append(li);
   }
   return steps;
