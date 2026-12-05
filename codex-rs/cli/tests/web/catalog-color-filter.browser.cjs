@@ -122,6 +122,9 @@ async function verify(browser, touch, indexed) {
       page.locator(`#filters [data-filter="${status}"]`);
     const count = (status) => filter(status).locator(".count").textContent();
     const query = page.locator("#query");
+    const clear = page.getByRole("button", {
+      name: "Clear filters and search",
+    });
     await page.goto(origin + "/#token=test");
     await page.locator(".session-entry[data-pinned]").first().waitFor();
     assert.equal(await count("all"), "25");
@@ -135,6 +138,10 @@ async function verify(browser, touch, indexed) {
     assert(await trigger.evaluate((el) => el === document.activeElement));
     await choose("Any color");
     await expectIds(indexed ? [0, 1, 2, 3, 25] : [0, 1, 2, 3]);
+    assert(
+      await clear.isVisible(),
+      "A color filter can be cleared with matching sessions",
+    );
     await choose("Blue");
     await expectIds([0, 1, 2]);
     assert.equal(await count("all"), "3");
@@ -253,22 +260,27 @@ async function verify(browser, touch, indexed) {
       await hit(more);
     }
     await expectIds(rows.map((_, i) => i));
-    const clear = page.getByRole("button", {
-      name: "Clear filters and search",
-    });
     assert(!(await clear.isVisible()));
-    await choose("Blue");
+    await hit(filter("attention"));
+    await clear.waitFor();
+    await hit(clear);
     await hit(page.locator("#filter-directory"));
     await hit(page.getByRole("button", { name: "/project", exact: true }));
+    await clear.waitFor();
+    await choose("Blue");
     await hit(filter("attention"));
-    await query.fill("no such session");
-    await expectIds([]);
+    await query.fill("tests");
+    await expectIds([0]);
     await hit(clear);
     await expectIds(rows.map((_, i) => i));
     assert.equal(await query.inputValue(), "");
     assert.equal(await page.locator("#grouping").inputValue(), "color");
     assert(await filter("all").evaluate((el) => el === document.activeElement));
     assert(!(await clear.isVisible()));
+    await query.fill("no such session");
+    await expectIds([]);
+    await hit(clear);
+    await expectIds(rows.map((_, i) => i));
   } finally {
     await ctx.close();
   }
