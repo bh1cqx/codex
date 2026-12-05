@@ -63,6 +63,9 @@ export class TabAttachmentDrafts {
   has(thread) {
     return this.#threads.has(thread);
   }
+  keys() {
+    return this.#threads.keys();
+  }
   isVolatile(file) {
     return !this.#saved.has(file.id);
   }

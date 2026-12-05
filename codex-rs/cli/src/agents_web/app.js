@@ -144,9 +144,9 @@ const launchSide = launchParams.get("side");
 let launchLink = !sessionWindow && linkedThreadParam(launchParams);
 let draftHandoffFocus =
   sessionWindow && !diffWindow && location.hash === "#message";
+const sessionIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const singleThreadId =
-  sessionWindow &&
-  /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(launchThread ?? "")
+  sessionWindow && sessionIdPattern.test(launchThread ?? "")
     ? launchThread.toLowerCase()
     : null;
 document.documentElement.toggleAttribute("data-session-window", sessionWindow);
@@ -2673,11 +2673,16 @@ function restoreCatalogRow(id) {
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner;
-function matchesCatalogScope(thread) {
-  if (catalogDirectory && thread.cwd !== catalogDirectory) return false;
+function matchesCatalogColor(id) {
   if (!catalogColor) return true;
-  const assigned = state.preferences?.sessionColors?.[thread.id];
+  const assigned = state.preferences?.sessionColors?.[id];
   return catalogColor === "any" ? Boolean(assigned) : assigned === catalogColor;
+}
+function matchesCatalogScope(thread) {
+  return (
+    (!catalogDirectory || thread.cwd === catalogDirectory) &&
+    matchesCatalogColor(thread.id)
+  );
 }
 $("session-list").addEventListener("click", (event) => {
   const toggle = event.target.closest(".group-toggle");
@@ -2703,8 +2708,11 @@ function renderCatalog() {
     sessionSelection.clear();
     decisionInbox.close(false);
   }
-  client.setCatalogColorFilter(catalogColor);
-  const colorStatus = client.catalogColorStatus;
+  client.setCatalogFilter(
+    catalogColor,
+    filter === "drafts" ? catalogDraftIds() : null,
+  );
+  const filterStatus = client.catalogFilterStatus;
   const threads = state.threads;
   const query = $("query").value.trim();
   if (query !== previousCatalogQuery) {
@@ -2736,7 +2744,7 @@ function renderCatalog() {
     selectedStatus,
     selectedOperation,
     client.hasMoreCatalogThreads,
-    colorStatus,
+    filterStatus,
     state.catalogAccount,
   ]);
   if (
@@ -2773,9 +2781,14 @@ function renderCatalog() {
     drafts: 0,
   };
   const visible = [];
+  const moreToCheck = filterStatus
+    ? filterStatus !== "done"
+    : state.hasMoreThreads;
+  const uncheckedDrafts = moreToCheck ? draftCandidateIds() : null;
   const globalActivity = { working: 0, attention: 0 };
   const shortTime = catalogTimeFormatter();
   for (const thread of threads) {
+    uncheckedDrafts?.delete(thread.id);
     const displayStatus = catalogStatus(thread);
     const [key, label] = displayStatus;
     const group = statusGroup(key);
@@ -2856,15 +2869,32 @@ function renderCatalog() {
       },
     });
   }
+  const partialDraftCount =
+    uncheckedDrafts &&
+    [...uncheckedDrafts].some(
+      (id) => matchesCatalogColor(id) && isCatalogDraft(id),
+    );
+  const draftCount = `${counts.drafts}${partialDraftCount ? "+" : ""}`;
+  const draftCountHint = partialDraftCount
+    ? "More drafts may be in older sessions."
+    : "";
   for (const node of $("filters").querySelectorAll("button")) {
-    if (node.dataset.filter === "drafts")
-      node.hidden = !counts.drafts && filter !== "drafts";
+    const isDraft = node.dataset.filter === "drafts";
+    if (isDraft) {
+      node.hidden = !counts.drafts && !partialDraftCount && filter !== "drafts";
+      node.title = draftCountHint;
+    }
     node.setAttribute("aria-pressed", String(node.dataset.filter === filter));
-    node.querySelector(".count").textContent = counts[node.dataset.filter];
+    node.querySelector(".count").textContent = isDraft
+      ? draftCount
+      : counts[node.dataset.filter];
   }
   const more = $("more-filters");
   for (const option of more.options) {
-    if (option.value)
+    if (option.value === "drafts") {
+      option.textContent = `${groupNames.drafts} ${draftCount}`;
+      option.title = draftCountHint;
+    } else if (option.value)
       option.textContent = `${groupNames[option.value]} ${counts[option.value]}`;
   }
   more.value = ["unread", "idle", "saved", "drafts"].includes(filter)
@@ -2946,10 +2976,16 @@ function renderCatalog() {
   }
   if (!moreSessions.hasAttribute("aria-disabled"))
     moreSessions.hidden = !client.hasMoreCatalogThreads;
+  const moreLabel =
+    filter === "drafts" && filterStatus === "more"
+      ? "Load more drafts"
+      : "Load more sessions";
+  if (moreSessions.textContent !== moreLabel)
+    moreSessions.textContent = moreLabel;
   $("select-all-sessions").textContent =
     client.hasMoreCatalogThreads ||
-    colorStatus === "loading" ||
-    colorStatus === "retry"
+    filterStatus === "loading" ||
+    filterStatus === "retry"
       ? "Select loaded"
       : "Select all";
   $("catalog-search-summary").hidden = !query;
@@ -2968,9 +3004,9 @@ function renderCatalog() {
     state.catalogStatus !== "ready" ||
     !(query || filter !== "all" || catalogColor || catalogDirectory);
   $("retry-catalog").hidden =
-    empty.hidden ||
     state.connection !== "connected" ||
-    (state.catalogStatus !== "error" && colorStatus !== "retry");
+    (filterStatus !== "retry" &&
+      (empty.hidden || state.catalogStatus !== "error"));
   if (!empty.hidden) {
     if (state.connection !== "connected")
       empty.textContent =
@@ -2979,11 +3015,23 @@ function renderCatalog() {
           : "Waiting for the daemon. If the web server restarted, reopen the private URL printed by the CLI.";
     else if (state.catalogStatus === "error")
       empty.textContent = "Could not load sessions.";
-    else if (colorStatus === "retry")
-      empty.textContent = "Could not check older sessions for this color.";
-    else if (state.catalogStatus === "loading" || colorStatus === "loading")
+    else if (filterStatus === "retry")
+      empty.textContent =
+        filter === "drafts"
+          ? "Could not check older sessions for drafts."
+          : "Could not check older sessions for this color.";
+    else if (state.catalogStatus === "loading" || filterStatus === "loading")
       empty.textContent = "Loading sessions…";
-    else if (catalogColor)
+    else if (filter === "drafts") {
+      if (query || catalogColor || catalogDirectory)
+        empty.textContent = partialDraftCount
+          ? "No loaded drafts match these filters."
+          : "No drafts in this tab match these filters.";
+      else
+        empty.textContent = partialDraftCount
+          ? "No drafts in the loaded sessions in this tab."
+          : "No drafts in this tab.";
+    } else if (catalogColor)
       empty.textContent = client.hasMoreCatalogThreads
         ? "No loaded sessions match this color filter."
         : "No sessions match this color filter.";
@@ -2995,12 +3043,6 @@ function renderCatalog() {
       empty.textContent = state.hasMoreThreads
         ? "No unread results in the loaded sessions."
         : "No unread results.";
-    else if (!query && filter === "drafts")
-      empty.textContent = state.hasMoreThreads
-        ? "No drafts in the loaded sessions in this tab."
-        : "No drafts in this tab.";
-    else if (filter === "drafts")
-      empty.textContent = "No drafts in the loaded sessions match this search.";
     else if (query)
       empty.textContent =
         "Search all sessions to look through saved conversations.";
@@ -5822,8 +5864,21 @@ function hasDraft(id) {
     attachmentDrafts.has(id) || (drafts.has(id) && /\S/.test(readDraft(id)))
   );
 }
+let draftSessionIds;
+function draftCandidateIds() {
+  return new Set(
+    draftSessionIds ?? [...drafts.keys(), ...attachmentDrafts.keys()],
+  );
+}
+function isCatalogDraft(id) {
+  return sessionIdPattern.test(id) && id === id.toLowerCase() && hasDraft(id);
+}
+function catalogDraftIds() {
+  return (draftSessionIds ??= [...draftCandidateIds()].filter(isCatalogDraft));
+}
 function updateDraftCatalog(id, hadDraft, excerptChanged = false) {
-  if (hadDraft === hasDraft(id) && !excerptChanged) return;
+  if (hadDraft !== hasDraft(id)) draftSessionIds = null;
+  else if (!excerptChanged) return;
   catalogOptions = null;
   schedule();
 }
