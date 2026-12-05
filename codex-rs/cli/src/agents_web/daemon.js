@@ -958,7 +958,8 @@ export function createAgentClient({
   let verifyLoadedMembership = false;
   let catalogAccount = 0;
   let catalogColor = "";
-  let colorPage = newColorPage();
+  let catalogDraftIds = null;
+  let filterPage = newFilterPage();
   let pinOrder = [];
   let pinRevision = 0;
   const storedPages = new Map();
@@ -1752,8 +1753,6 @@ export function createAgentClient({
         !validSessionColors(preferences.sessionColors))
     )
       throw new Error("The host returned invalid appearance preferences.");
-    const previousColors =
-      catalogColor && assignedCatalogIds(state.preferences);
     state.preferences = {
       ...preferences,
       resourceMounts,
@@ -1771,11 +1770,7 @@ export function createAgentClient({
       desktopViewerFontSize,
       mobileViewerFontSize,
     };
-    if (
-      catalogColor &&
-      previousColors.join() !== assignedCatalogIds(preferences).join()
-    )
-      replaceColorPage();
+    if (catalogColor) updateFilterPage(false);
     state.preferencesError = null;
     changed();
   }
@@ -2334,6 +2329,7 @@ export function createAgentClient({
       page = await request("thread/list", {
         includedThreadIds: ids,
         sourceKinds,
+        archived: false,
         limit: ids.length,
         modelProviders: [],
         currentAccountOnly: true,
@@ -2380,97 +2376,163 @@ export function createAgentClient({
       }));
   }
 
-  function newColorPage() {
+  function newFilterPage(ids = []) {
     return {
+      ids,
       limit: THREAD_PAGE,
-      status: "loading",
+      status: ids.length ? "loading" : "done",
       extra: new Set(),
       checked: new Set(),
       until: 0,
     };
   }
 
-  function indexedColorFilter() {
+  function usesFilterPage() {
+    if (catalogDraftIds !== null && !filterPage.ids.length) return true;
     return (
-      catalogColor && verifyLoadedMembership && colorPage.status !== "fallback"
+      (catalogColor || catalogDraftIds !== null) &&
+      verifyLoadedMembership &&
+      filterPage.status !== "fallback"
     );
   }
 
-  function assignedCatalogIds(preferences) {
-    return Object.entries(preferences?.sessionColors ?? {})
-      .filter(([, color]) => catalogColor === "any" || color === catalogColor)
-      .map(([id]) => id);
+  function filteredCatalogIds(preferences) {
+    const colors = preferences?.sessionColors ?? {};
+    if (!catalogColor && catalogDraftIds === null) return [];
+    const ids =
+      catalogDraftIds === null
+        ? Object.keys(colors)
+        : [
+            ...new Set(
+              catalogDraftIds.filter(
+                (id) =>
+                  typeof id === "string" &&
+                  uuid.test(id) &&
+                  id === id.toLowerCase(),
+              ),
+            ),
+          ];
+    if (!catalogColor) return ids;
+    return ids.filter((id) =>
+      catalogColor === "any"
+        ? Boolean(colors[id])
+        : colors[id] === catalogColor,
+    );
   }
 
-  function setCatalogColorFilter(color) {
-    if (catalogColor === color) return;
+  function setCatalogFilter(color, draftIds = null) {
+    if (color === catalogColor && draftIds === catalogDraftIds) return;
+    const newView =
+      color !== catalogColor ||
+      (draftIds === null) !== (catalogDraftIds === null);
     catalogColor = color;
-    replaceColorPage();
+    catalogDraftIds = draftIds;
+    updateFilterPage(newView);
   }
 
-  function replaceColorPage() {
-    if (colorPage.extra.size)
+  function updateFilterPage(newView) {
+    const ids = filteredCatalogIds(state.preferences);
+    const prior = filterPage;
+    if (
+      !newView &&
+      ids.length === prior.ids.length &&
+      ids.every((id, i) => id === prior.ids[i])
+    )
+      return;
+    filterPage = newFilterPage(ids);
+    if (!newView && catalogDraftIds !== null) {
+      filterPage.limit = prior.limit;
+      filterPage.until = prior.until;
+      if (ids.length && prior.status === "fallback")
+        filterPage.status = "fallback";
+      const eligible = new Set(ids);
+      for (const id of prior.extra) {
+        if (!eligible.has(id)) continue;
+        filterPage.extra.add(id);
+        if (prior.checked.has(id)) filterPage.checked.add(id);
+      }
+    }
+    if (prior.extra.size)
       state.threads = state.threads.filter(
-        (row) => !colorPage.extra.has(row.id),
+        (row) => !prior.extra.has(row.id) || filterPage.extra.has(row.id),
       );
-    colorPage = newColorPage();
     if (state.connection === "connected") refresh(true).catch(report);
   }
 
-  async function collectColorRows(batch, candidates, fresh, peer, reuseOlder) {
-    const page = batch.colorPage;
-    const ids = assignedCatalogIds(state.preferences).filter(
-      (id) => !candidates.has(id),
-    );
+  async function lookupFilterRows(ids, peer, current) {
+    const rows = new Map();
+    for (let i = 0; i < ids.length; i += THREAD_LIST_ID_LIMIT) {
+      let chunk = ids.slice(i, i + THREAD_LIST_ID_LIMIT);
+      for (const source of [NAMED_SOURCES, SOURCES[0]]) {
+        if (!chunk.length) break;
+        const reply = await listIdPage(chunk, peer, source);
+        if (!current()) return null;
+        if (!reply) return reply;
+        for (const row of reply.data)
+          rows.set(row.id, {
+            ...row,
+            readState: readReceipt(reply.readStates?.[row.id]),
+          });
+        chunk = chunk.filter((id) => !rows.has(id));
+      }
+    }
+    return rows;
+  }
+
+  async function collectFilterRows(batch, candidates, fresh, peer, reuseOlder) {
+    const page = batch.filterPage;
+    const ids = page.ids.filter((id) => !candidates.has(id));
     const current = () =>
-      page === colorPage && peer === socket && batch.account === catalogAccount;
-    const results = new Map();
+      page === filterPage &&
+      peer === socket &&
+      batch.account === catalogAccount;
     if (!reuseOlder || page.until <= Date.now()) {
       page.checked.clear();
       page.until = Date.now() + CATALOG_PAGE_TTL_MS;
     }
-    const requested = ids.slice(0, page.limit);
-    const cachedIds = new Set(page.checked);
-    const missing = requested.filter((id) => !cachedIds.has(id));
-    // Record the snapshot before awaiting so a concurrent restore can invalidate it.
-    for (const id of missing) page.checked.add(id);
-    for (let i = 0; i < missing.length; i += THREAD_LIST_ID_LIMIT) {
-      let chunk = missing.slice(i, i + THREAD_LIST_ID_LIMIT);
-      for (const source of [NAMED_SOURCES, SOURCES[0]]) {
-        if (!chunk.length) break;
-        const reply = await listIdPage(chunk, peer, source);
-        if (!current()) return;
-        if (!reply) {
-          if (reply === null) {
-            for (const id of page.extra) {
-              const row = batch.previous.get(id);
-              if (row && !candidates.has(id) && !batch.archived.has(id))
-                candidates.set(id, row);
-            }
+    const needsDraft =
+      catalogDraftIds !== null &&
+      !page.ids.some((id) => {
+        const row = candidates.get(id);
+        return row && visibleThread(row) && !batch.archived.has(id);
+      });
+    const extra = new Set();
+    let end = 0;
+    do {
+      const requested = ids.slice(end, page.limit);
+      end += requested.length;
+      const missing = requested.filter((id) => !page.checked.has(id));
+      // Record the snapshot before awaiting so a concurrent restore can invalidate it.
+      for (const id of missing) page.checked.add(id);
+      const rows = await lookupFilterRows(missing, peer, current);
+      if (!current()) return;
+      if (!rows) {
+        if (rows === null) {
+          for (const id of page.extra) {
+            const row = batch.previous.get(id);
+            if (row && !candidates.has(id) && !batch.archived.has(id))
+              candidates.set(id, row);
           }
-          page.checked.clear();
-          page.status = reply === false ? "fallback" : "retry";
-          return;
         }
-        for (const row of reply.data)
-          results.set(row.id, {
-            ...row,
-            readState: readReceipt(reply.readStates?.[row.id]),
-          });
-        chunk = chunk.filter((id) => !results.has(id));
+        page.checked.clear();
+        page.status = rows === false ? "fallback" : "retry";
+        return;
       }
-    }
-    page.extra.clear();
-    for (const id of requested) {
-      if (!page.checked.has(id)) continue;
-      const cached = cachedIds.has(id);
-      const row = cached ? batch.previous.get(id) : results.get(id);
-      if (!row || !visibleThread(row) || batch.archived.has(id)) continue;
-      candidates.set(id, row);
-      if (!cached) fresh.add(id);
-      page.extra.add(id);
-    }
-    page.status = page.limit < ids.length ? "more" : "done";
+      const fetched = new Set(missing);
+      for (const id of requested) {
+        if (!page.checked.has(id)) continue;
+        const row = fetched.has(id) ? rows.get(id) : batch.previous.get(id);
+        if (!row || !visibleThread(row) || batch.archived.has(id)) continue;
+        candidates.set(id, row);
+        if (fetched.has(id)) fresh.add(id);
+        extra.add(id);
+      }
+      if (!needsDraft || extra.size || end === ids.length) break;
+      // This tab can keep draft IDs after their sessions have been archived.
+      page.limit = Math.max(page.limit, end + THREAD_PAGE);
+    } while (end < ids.length);
+    page.extra = extra;
+    page.status = end < ids.length ? "more" : "done";
   }
 
   async function loadedIds() {
@@ -2508,7 +2570,7 @@ export function createAgentClient({
     const reuseOlder = recentOnly && !historyChanged;
     historyChanged = false;
     const batch = {
-      colorPage,
+      filterPage,
       patches: new Map(),
       created: new Map(),
       archived: new Set(),
@@ -2626,13 +2688,18 @@ export function createAgentClient({
               fresh.add(thread.id);
             }
         }
-        if (socket !== peer || batch.account !== catalogAccount) return;
-        if (batch.colorPage === colorPage && indexedColorFilter()) {
-          await collectColorRows(batch, candidates, fresh, peer, recentOnly);
+        if (
+          socket !== peer ||
+          batch.account !== catalogAccount ||
+          batch.filterPage !== filterPage
+        )
+          return;
+        if (usesFilterPage()) {
+          await collectFilterRows(batch, candidates, fresh, peer, recentOnly);
           if (
             socket !== peer ||
             batch.account !== catalogAccount ||
-            batch.colorPage !== colorPage
+            batch.filterPage !== filterPage
           )
             return;
         }
@@ -2710,7 +2777,7 @@ export function createAgentClient({
           listing = null;
           if (
             (batch.pinRevision !== pinRevision ||
-              batch.colorPage !== colorPage) &&
+              batch.filterPage !== filterPage) &&
             socket === peer
           )
             return refresh(true);
@@ -2727,9 +2794,9 @@ export function createAgentClient({
   }
 
   async function loadMoreCatalogThreads() {
-    if (!indexedColorFilter()) return loadMoreThreads();
-    if (colorPage.status !== "more") return;
-    colorPage.limit += THREAD_PAGE;
+    if (!usesFilterPage()) return loadMoreThreads();
+    if (filterPage.status !== "more") return;
+    filterPage.limit += THREAD_PAGE;
     await listing?.promise;
     await refresh(true);
   }
@@ -3467,7 +3534,7 @@ export function createAgentClient({
     await request("thread/archive", { threadId: id });
     if (peer !== socket || account !== catalogAccount) return;
     listing?.archived.add(id);
-    colorPage.checked.delete(id);
+    filterPage.checked.delete(id);
     state.threads = state.threads.filter((row) => row.id !== id);
     historyChanged = true;
     if (state.selectedId === id) await openThread(null);
@@ -4114,7 +4181,8 @@ export function createAgentClient({
       state.hookRuns = [];
       catalogAccount++;
       catalogColor = "";
-      colorPage = newColorPage();
+      catalogDraftIds = null;
+      filterPage = newFilterPage();
       if (creating?.generation === selection) state.loadingThread = false;
       creating = null;
       listing = null;
@@ -4330,7 +4398,7 @@ export function createAgentClient({
       method === "thread/unarchived"
     ) {
       historyChanged = true;
-      if (method !== "thread/name/updated") colorPage.checked.delete(id);
+      if (method !== "thread/name/updated") filterPage.checked.delete(id);
     }
     if (
       method === "thread/status/changed" ||
@@ -4614,7 +4682,7 @@ export function createAgentClient({
     revertUnsupported = false;
     acceptsListIds = true;
     verifyLoadedMembership = false;
-    colorPage = newColorPage();
+    filterPage = newFilterPage(filterPage.ids);
     state.hostResources = null;
     quotas.clear();
     skillCatalogs.clear();
@@ -5121,7 +5189,7 @@ export function createAgentClient({
     async restoreSession(threadId) {
       if (singleThreadId) throw new Error(fixedWindow);
       await request("thread/unarchive", { threadId });
-      colorPage.checked.delete(threadId);
+      filterPage.checked.delete(threadId);
       historyChanged = true;
       refresh().catch(report);
     },
@@ -5182,13 +5250,13 @@ export function createAgentClient({
     runSessionBatch,
     loadMoreThreads,
     loadMoreCatalogThreads,
-    setCatalogColorFilter,
+    setCatalogFilter,
     get hasMoreCatalogThreads() {
-      if (indexedColorFilter()) return colorPage.status === "more";
+      if (usesFilterPage()) return filterPage.status === "more";
       return state.hasMoreThreads;
     },
-    get catalogColorStatus() {
-      return indexedColorFilter() ? colorPage.status : null;
+    get catalogFilterStatus() {
+      return usesFilterPage() ? filterPage.status : null;
     },
     openThread,
     openMain: () => openThread(state.mainId),

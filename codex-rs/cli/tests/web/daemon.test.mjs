@@ -3458,7 +3458,7 @@ test("color pages look up only assigned IDs and preserve account and source filt
   });
   await until(() => client.state.catalogStatus === "ready");
   assert.equal(calls.length, 0);
-  client.setCatalogColorFilter("blue");
+  client.setCatalogFilter("blue");
   await client.refresh(true);
   assert.equal(client.state.threads.length, 24); // 23 saved plus the ordinary catalog row.
   assert(client.hasMoreCatalogThreads);
@@ -3495,12 +3495,224 @@ test("color pages look up only assigned IDs and preserve account and source filt
     new Set(client.state.threads.map((r) => r.id)),
     new Set(["recent", ...ids.filter((id) => id !== ids[0] && id !== ids[2])]),
   );
-  client.setCatalogColorFilter("");
+  client.setCatalogFilter("");
   await client.refresh(true);
   assert.deepEqual(
     client.state.threads.map((r) => r.id),
     ["recent"],
   );
+});
+
+test("draft lookups intersect local IDs with colors and omit private or unavailable rows", async (t) => {
+  const [blue, amber, plain, foreign, child, noDraft] = Array.from(
+    { length: 6 },
+    (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  );
+  const colors = { [blue]: "blue", [amber]: "amber", [noDraft]: "blue" };
+  const prefs = {
+    palette: "github",
+    colorScheme: "dark",
+    sessionColors: colors,
+  };
+  const privateText = "a private draft title";
+  const local = [blue, amber, plain, foreign, child, blue, privateText];
+  const calls = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "web/preferences/get") p.respond(q, prefs);
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      const {
+        includedThreadIds: ids,
+        archived,
+        currentAccountOnly,
+        useStateDbOnly,
+      } = q.params;
+      assert.equal(archived, false);
+      assert(currentAccountOnly && useStateDbOnly);
+      calls.push(ids);
+      p.respond(
+        q,
+        page(
+          ids
+            .filter((id) => id !== foreign)
+            .map((id) =>
+              row(id, 1, { attachedToThreadId: id === child ? blue : null }),
+            ),
+        ),
+      );
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  assert.deepEqual(calls, []);
+  const rows = () => new Set(client.state.threads.map((r) => r.id));
+  client.setCatalogFilter("blue", local);
+  await client.refresh(true);
+  assert.deepEqual(calls.splice(0), [[blue]]);
+  assert.deepEqual(rows(), new Set([blue]));
+  client.setCatalogFilter("any", local);
+  await client.refresh(true);
+  assert.deepEqual(calls.splice(0), [[blue, amber]]);
+  assert.deepEqual(rows(), new Set([blue, amber]));
+  client.setCatalogFilter("", local);
+  await client.refresh(true);
+  assert.deepEqual(calls.splice(0), [
+    [blue, amber, plain, foreign, child],
+    [foreign],
+  ]);
+  assert.deepEqual(rows(), new Set([blue, amber, plain]));
+  const requests = peer.messages.length;
+  client.setCatalogFilter("", [...local]);
+  assert.equal(peer.messages.length, requests);
+  assert(!JSON.stringify(peer.messages).includes(privateText));
+  peer.notify("account/updated", { reason: "accountSwitched" });
+  await client.refresh(true);
+  assert.deepEqual(rows(), new Set());
+  assert.deepEqual(calls, []);
+});
+
+test("editing older drafts retains verified rows and pages while a previous lookup finishes", async (t) => {
+  const ids = Array.from(
+    { length: 131 },
+    (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+  );
+  const original = ids.slice(0, -1),
+    added = ids.at(-1);
+  const calls = [];
+  let holdBase = false,
+    releaseBase,
+    releaseAdded;
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      const wanted = q.params.includedThreadIds;
+      calls.push(wanted);
+      const reply = () => p.respond(q, page(wanted.map((id) => row(id))));
+      if (wanted.includes(added)) releaseAdded = reply;
+      else reply();
+    } else if (
+      holdBase &&
+      q.method === "thread/list" &&
+      !q.params.sourceKinds.length &&
+      !q.params.sectionId
+    ) {
+      holdBase = false;
+      releaseBase = () => p.respond(q, page());
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogFilter("", original);
+  await client.refresh(true);
+  while (client.hasMoreCatalogThreads) await client.loadMoreCatalogThreads();
+  assert.deepEqual(calls.flat(), original);
+  calls.length = 0;
+  await client.refresh();
+  assert.deepEqual(
+    calls.splice(0).map((ids) => ids.length),
+    [100, 30],
+  );
+  holdBase = true;
+  const pending = client.refresh(true);
+  await until(() => releaseBase);
+  client.setCatalogFilter("", ids.slice(1));
+  const retained = new Set(original.slice(1));
+  const rows = () => new Set(client.state.threads.map((r) => r.id));
+  assert.deepEqual(rows(), retained);
+  releaseBase();
+  await until(() => releaseAdded);
+  assert.deepEqual(rows(), retained);
+  client.setCatalogFilter("", original.slice(1));
+  releaseAdded();
+  await pending;
+  assert.deepEqual(calls, [[added]]);
+  assert.deepEqual(rows(), retained);
+  assert.equal(client.hasMoreCatalogThreads, false);
+  assert.equal(client.catalogFilterStatus, "done");
+});
+
+test("missing and attached draft IDs do not leave an empty page ahead of a saved draft", async (t) => {
+  const ids = Array.from(
+    { length: 55 },
+    (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+  );
+  const calls = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      const wanted = q.params.includedThreadIds;
+      calls.push(wanted);
+      assert(
+        wanted.length <= 100 &&
+          q.params.currentAccountOnly &&
+          q.params.archived === false,
+      );
+      p.respond(
+        q,
+        page(
+          wanted
+            .filter((id) => id === ids[0] || id === ids[25])
+            .map((id) =>
+              row(id, 1, {
+                attachedToThreadId: id === ids[0] ? ids[54] : null,
+              }),
+            ),
+        ),
+      );
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  client.setCatalogFilter("", ids);
+  await client.refresh(true);
+  assert.deepEqual(
+    client.state.threads.map((r) => r.id),
+    [ids[25]],
+  );
+  assert(client.hasMoreCatalogThreads);
+  const first = calls.length;
+  await client.refresh(true);
+  assert.equal(calls.length, first);
+  await client.loadMoreCatalogThreads();
+  assert.equal(client.hasMoreCatalogThreads, false);
+  assert.deepEqual(new Set(calls.flat()), new Set(ids));
+});
+
+test("legacy catalogs page toward older drafts only when this tab has valid candidates", async (t) => {
+  const id = "00000000-0000-4000-8000-000000000041";
+  const saved = [
+    ...Array.from({ length: 25 }, (_, i) => row(`recent-${i}`, 2)),
+    row(id),
+  ];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.170.0" });
+    else if (q.method === "thread/list")
+      p.respond(
+        q,
+        q.params.sourceKinds.length
+          ? page()
+          : page(
+              saved.slice(0, q.params.limit),
+              saved.length > q.params.limit ? "more" : null,
+            ),
+      );
+    else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  assert(client.state.hasMoreThreads);
+  client.setCatalogFilter("", ["private local value"]);
+  await client.refresh(true);
+  assert.equal(client.hasMoreCatalogThreads, false);
+  assert.equal(client.catalogFilterStatus, "done");
+  const n = peer.messages.length;
+  await client.loadMoreCatalogThreads();
+  assert.equal(peer.messages.length, n);
+  client.setCatalogFilter("", [id]);
+  assert(client.hasMoreCatalogThreads);
+  await client.loadMoreCatalogThreads();
+  assert(client.state.threads.some((row) => row.id === id));
+  assert(!peer.messages.some((q) => q.params?.includedThreadIds));
 });
 
 test("a truncated color lookup falls back to normal catalog pagination", async (t) => {
@@ -3537,7 +3749,7 @@ test("a truncated color lookup falls back to normal catalog pagination", async (
     return true;
   });
   await until(() => client.state.catalogStatus === "ready");
-  client.setCatalogColorFilter("blue");
+  client.setCatalogFilter("blue");
   await client.refresh(true);
   assert(!client.state.threads.some((row) => row.id === blue));
   assert(client.hasMoreCatalogThreads);
@@ -3577,11 +3789,11 @@ test("in-flight color lookups cannot restore rows after the filter or account ch
     return true;
   });
   await until(() => client.state.catalogStatus === "ready");
-  client.setCatalogColorFilter("blue");
+  client.setCatalogFilter("blue");
   await until(() => held);
   const blueReply = held;
   held = null;
-  client.setCatalogColorFilter("rose");
+  client.setCatalogFilter("rose");
   blueReply();
   await until(() => held);
   assert(!client.state.threads.some((row) => row.id === blue));
@@ -3635,10 +3847,10 @@ test("incomplete color and loaded ID replies leave account membership checks act
     return true;
   });
   await until(() => client.state.catalogStatus === "ready");
-  client.setCatalogColorFilter("blue");
+  client.setCatalogFilter("blue");
   await client.refresh(true);
   loaded = [foreign, local];
-  client.setCatalogColorFilter("");
+  client.setCatalogFilter("");
   await client.refresh(true);
   assert.deepEqual(reads, [local]);
   assert.deepEqual(
@@ -3680,7 +3892,7 @@ test("a session restored during a color lookup is checked again on the next poll
     return true;
   });
   await until(() => client.state.catalogStatus === "ready");
-  client.setCatalogColorFilter("blue");
+  client.setCatalogFilter("blue");
   const original = client.refresh(true);
   await until(() => release);
   restored = true;
@@ -3720,7 +3932,7 @@ test("a temporary color lookup error retains verified rows and retries once per 
     return true;
   });
   await until(() => client.state.catalogStatus === "ready");
-  client.setCatalogColorFilter("amber");
+  client.setCatalogFilter("amber");
   await client.refresh(true);
   assert.equal(client.state.threads[0].name, "Saved");
   peer.notify("thread/name/updated", { threadId: id, threadName: "Renamed" });
