@@ -7806,6 +7806,70 @@ test("historical search jumps validate the inclusive cursor, preserve the live s
   );
 });
 
+test("offline navigation uses only turns loaded by the current session and account", async (t) => {
+  for (const change of [
+    "none",
+    "routing",
+    "failed fork",
+    "account",
+    "rollback",
+  ]) {
+    await t.test(change, async (t) => {
+      let holdResume = false;
+      const { client, peer } = await fixture(t, (p, q) => {
+        if (q.method === "thread/resume") {
+          if (!holdResume)
+            p.respond(q, {
+              thread: row(q.params.threadId),
+              initialTurnsPage: page([turn("recent")]),
+            });
+        } else if (q.method === "thread/fork")
+          p.receive({ id: q.id, error: { message: "Cannot fork" } });
+        else if (
+          q.method === "thread/turns/list" &&
+          q.params.cursor === "anchor"
+        )
+          p.respond(q, page([turn("earlier")]));
+        else return;
+        return true;
+      });
+      await client.openThread("one");
+      assert.equal(await client.locateTurn("one", "earlier", "anchor"), true);
+      if (change === "failed fork")
+        await assert.rejects(client.forkSession(), /Cannot fork/);
+      if (change === "routing")
+        peer.notify("account/updated", { reason: "workspaceRoutingReady" });
+      if (change === "account") peer.notify("account/updated", {});
+      if (change === "rollback") {
+        holdResume = true;
+        peer.notify("thread/reverted", { threadId: "one" });
+      }
+      peer.close();
+      const count = peer.messages.length;
+      const retained = !["account", "rollback"].includes(change);
+      assert.equal(
+        client.historyAvailability("one"),
+        retained ? "offline" : "unavailable",
+      );
+      assert.equal(await client.locateTurn("one", "recent"), retained);
+      assert.equal(await client.locateTurn("one", "earlier"), retained);
+      assert.equal(await client.locateTurn("one", "absent", "anchor"), false);
+      assert.equal(await client.locateTurn("another", "recent"), false);
+      assert.equal(
+        await client.locateTurn("one", "recent", null, () => false),
+        false,
+      );
+      await assert.rejects(
+        client.searchMessages("one", "text", null),
+        /session changed/,
+      );
+      await client.openThread("one");
+      assert.equal(await client.locateTurn("one", "recent"), false);
+      assert.equal(peer.messages.length, count);
+    });
+  }
+});
+
 test("model catalogs coalesce pages by provider and ignore obsolete effort lookups", async (t) => {
   const reads = [];
   const { client, peer } = await fixture(t, (p, q) => {

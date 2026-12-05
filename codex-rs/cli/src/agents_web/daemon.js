@@ -989,6 +989,7 @@ export function createAgentClient({
   const storedPages = new Map();
   let historyChanged = false;
   let selection = 0;
+  let loadedHistoryAccount;
   let linkLookup = 0;
   let subscription = null;
   let removed = null;
@@ -4361,6 +4362,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    loadedHistoryAccount = null;
     clearGoal();
     state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
     state.autoAnswer = null;
@@ -4436,6 +4438,7 @@ export function createAgentClient({
     sideStorage = null,
     history = INITIAL_HISTORY,
   ) {
+    const account = catalogAccount;
     const current = () => selection === generation && socket === peer;
     const parent = state.mainId;
     function verify(thread) {
@@ -4497,6 +4500,7 @@ export function createAgentClient({
           }
           olderCursor = page.nextCursor;
           state.turns = page.data.toReversed().map(safeTurn);
+          loadedHistoryAccount = account;
           if (thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
           state.hasOlderTurns = Boolean(olderCursor);
           state.activeTurnId =
@@ -4745,6 +4749,7 @@ export function createAgentClient({
                 pinnedSectionId && thread.section?.id === pinnedSectionId,
               ),
             };
+            loadedHistoryAccount = account;
             state.threads = orderRows([
               state.thread,
               ...state.threads.filter((row) => row.id !== id),
@@ -5225,6 +5230,22 @@ export function createAgentClient({
     return job;
   }
 
+  function hasLoadedHistory(threadId) {
+    return Boolean(
+      threadId &&
+        state.selectedId === threadId &&
+        state.thread?.id === threadId &&
+        loadedHistoryAccount === catalogAccount,
+    );
+  }
+
+  function historyAvailability(threadId) {
+    const online = state.connection === "connected";
+    if (online && state.loadingThread) return "loading";
+    if (!hasLoadedHistory(threadId)) return "unavailable";
+    return online ? "online" : "offline";
+  }
+
   function sessionVisit(threadId) {
     const peer = socket,
       account = catalogAccount,
@@ -5351,6 +5372,14 @@ export function createAgentClient({
     turnCursor,
     isCurrent = () => true,
   ) {
+    if (state.connection !== "connected")
+      return Boolean(
+        turnId &&
+          hasLoadedHistory(threadId) &&
+          isCurrent() &&
+          (state.historyTurn?.id === turnId ||
+            state.turns.some((turn) => turn.id === turnId)),
+      );
     const verify = historyAccess(threadId);
     const current = () => {
       verify();
@@ -6130,7 +6159,7 @@ export function createAgentClient({
     creating = null;
     listing = null;
     subscription = null;
-    state.historyTurn = null;
+    if (!hasLoadedHistory(state.selectedId)) state.historyTurn = null;
     state.connection = "disconnected";
     state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
     state.catalogStatus = "loading";
@@ -6750,6 +6779,7 @@ export function createAgentClient({
     archiveSideConversation,
     loadOlderTurns,
     locateStart,
+    historyAvailability,
     supportsIndexedHistory,
     searchMessages,
     locateTurn,

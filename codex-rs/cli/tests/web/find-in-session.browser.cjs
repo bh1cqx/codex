@@ -306,7 +306,6 @@ async function check(browser, phone) {
           .filter({ hasText: other.name })
           .waitFor();
     }
-    // Manual search can still use the loaded answer after losing its daemon.
     await press(p.locator("#back"));
     await p.locator("#workspace:not(.reading)").waitFor();
     await press(p.locator(`.session-row[data-thread-id="${other.id}"]`));
@@ -314,21 +313,45 @@ async function check(browser, phone) {
       .locator("#messages")
       .getByText(latest.items[0].text, { exact: true })
       .waitFor();
+    await press(p.locator("#find-prompt"));
+    await search.fill(needle);
+    await options.first().waitFor();
+    assert.equal(
+      await options.first().locator("strong").textContent(),
+      older.items[0].text,
+    );
     await savedPeer.close();
     await p.waitForFunction(
       () =>
         document.getElementById("connection").dataset.state === "disconnected",
     );
     const scopedReads = occurrences().length;
-    await press(p.locator("#find-prompt"));
+    await chooser
+      .getByText("Offline · No matches in loaded messages.")
+      .waitFor();
+    assert.equal(await options.count(), 0);
+    assert(await chooser.locator("#navigator-more").isHidden());
     await search.fill("neutral");
     await options.getByText(latest.items[0].text, { exact: true }).waitFor();
     assert.equal(await options.locator("mark").textContent(), "neutral");
     await search.fill("i");
     await options.getByText(latest.items[0].text, { exact: true }).waitFor();
     assert.equal(await options.locator("mark").textContent(), "İ");
+    if (phone) await press(options.first());
+    else await search.press("Enter");
+    await chooser.waitFor({ state: "hidden" });
+    assert.equal(
+      await p.evaluate(() => document.activeElement.dataset.itemId),
+      latest.items[0].id,
+    );
+    const offlineRanges = await p.evaluate(() =>
+      Array.from(CSS.highlights?.get("conversation-find") ?? [], (r) =>
+        r.toString(),
+      ),
+    );
+    if (await p.evaluate(() => !!CSS.highlights))
+      assert.deepEqual(offlineRanges, ["İ"]);
     assert.equal(occurrences().length, scopedReads);
-    await search.press("Escape");
     assert.equal(calls.filter((q) => q.method === "turn/start").length, 0);
   } finally {
     await p.close();

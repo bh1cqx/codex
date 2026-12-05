@@ -6269,6 +6269,7 @@ let contextPlan,
   contextTurn,
   contextOwner,
   contextTurns,
+  contextHistoryTurn,
   contextCwd;
 function renderOutline() {
   reconcile(
@@ -6292,18 +6293,25 @@ $("context-outline").ontoggle = () => {
 };
 function renderSessionContext() {
   const panel = $("session-work-context");
-  if (!contextWide || !state.thread || state.loadingThread) {
+  if (
+    !contextWide ||
+    !["online", "offline"].includes(
+      client.historyAvailability(state.selectedId),
+    )
+  ) {
     panel.hidden = true;
     return;
   }
   if (
     contextTurns === state.turns &&
+    contextHistoryTurn === state.historyTurn &&
     contextCwd === state.thread.cwd &&
     contextOwner === state.selectedId &&
     !panel.hidden
   )
     return;
   contextTurns = state.turns;
+  contextHistoryTurn = state.historyTurn;
   contextCwd = state.thread.cwd;
   const plan = state.turns.at(-1)?.plan?.steps;
   if (contextPlan !== plan) {
@@ -6368,7 +6376,7 @@ function renderSessionContext() {
   if ($("context-file-turn").textContent !== label)
     $("context-file-turn").textContent = label;
   const outline = $("context-outline");
-  outline.hidden = state.turns.length < 2;
+  outline.hidden = state.turns.length + Number(Boolean(state.historyTurn)) < 2;
   if (!outline.hidden && outline.open) renderOutline();
   const hidden = !plan?.length && !files && outline.hidden;
   if (panel.hidden !== hidden) {
@@ -6411,6 +6419,9 @@ function renderHistory(changedThread) {
         : capturedUnread?.revision,
     };
   const unreadKey = unread?.turnId || unread?.type;
+  const canLoadEarlier =
+    state.hasOlderTurns &&
+    client.historyAvailability(state.selectedId) === "online";
   $("catchup-tools").hidden = !state.thread || !state.turns.length;
   $("first-unread").hidden = !unread;
   if (
@@ -6427,7 +6438,7 @@ function renderHistory(changedThread) {
     previousQuestionAvailability === availability &&
     previousGroupsExpanded === expanded &&
     previousLiveTurn === liveTurn &&
-    $("older").hidden === !state.hasOlderTurns
+    $("older").hidden === !canLoadEarlier
   )
     return;
   if (changedThread) followingLatest = openingUnread?.id !== state.selectedId;
@@ -6439,7 +6450,7 @@ function renderHistory(changedThread) {
     first !== previousFirst &&
     state.turns.some((turn) => turn.id === previousFirst);
   const oldHeight = prepended ? scroller.scrollHeight : 0;
-  $("older").hidden = !state.hasOlderTurns;
+  $("older").hidden = !canLoadEarlier;
   previousTurns = state.turns;
   previousHooks = state.hookRuns;
   previousCheckpointAccess = checkpoints;
@@ -10216,7 +10227,8 @@ function render() {
   const id = state.selectedId;
   const changedThread = renderedThread !== id;
   if (changedThread) detailsToggle.setAttribute("aria-expanded", "false");
-  $("messages").inert = state.loadingThread;
+  $("messages").inert =
+    state.loadingThread && client.historyAvailability(id) !== "offline";
   syncWorktreeOwner();
   decisionInbox.sync();
   const priorMain = previousMain;
