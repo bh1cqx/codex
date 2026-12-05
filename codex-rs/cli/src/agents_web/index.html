@@ -419,6 +419,10 @@
             <svg class="icon" aria-hidden="true"><use href="#activity" /></svg>
             Decision inbox
           </button>
+          <div id="catalog-decision-check" class="decision-check" hidden>
+            <span role="status"></span>
+            <button type="button" class="secondary">Check older sessions</button>
+          </div>
           <div class="session-index">
             <div id="catalog-search-summary" hidden>
               <button
@@ -1186,6 +1190,10 @@
         <span id="inbox-count"></span>
         <button type="button" id="inbox-close" class="secondary">Close</button>
       </header>
+      <div id="inbox-decision-check" class="decision-check" hidden>
+        <span role="status"></span>
+        <button type="button" class="secondary">Check older sessions</button>
+      </div>
       <div class="inbox-panels">
         <section
           id="inbox-list"
