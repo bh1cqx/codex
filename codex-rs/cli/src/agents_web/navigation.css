@@ -489,6 +489,32 @@
   margin-block: 0 8px;
   color: var(--accent);
 }
+.decision-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 4px 8px;
+  color: var(--muted);
+  font-size: var(--other-font-size, 12px);
+}
+.decision-check button {
+  margin-inline-start: auto;
+  color: var(--link);
+  min-height: 32px;
+}
+.decision-check > [role="status"] {
+  flex: 1 1 9em;
+  min-width: 0;
+}
+@media (pointer: coarse) {
+  .decision-check button {
+    min-height: 44px;
+  }
+}
+#inbox-decision-check {
+  border-bottom: 1px solid var(--line);
+}
 #decision-inbox {
   width: min(1040px, calc(100% - 36px));
   height: min(700px, calc(100dvh - 70px));
