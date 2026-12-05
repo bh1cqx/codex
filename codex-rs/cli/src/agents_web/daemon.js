@@ -962,6 +962,7 @@ export function createAgentClient({
   let catalogColor = "";
   let catalogDraftIds = null;
   let catalogDirectory = "";
+  let directoryTitleSearch = null;
   let filterPage = newFilterPage();
   let pinOrder = [];
   let pinRevision = 0;
@@ -1789,12 +1790,22 @@ export function createAgentClient({
   }
 
   function updateRow(id, fields) {
+    const search = directoryTitleSearch;
+    if (search) {
+      if (search.patches)
+        search.patches.set(id, { ...search.patches.get(id), ...fields });
+      for (const { rows } of search.directoryPages.values()) {
+        const row = rows.get(id);
+        if (row) rows.set(id, patchTitleResult(search, row, fields));
+      }
+    }
     state.threads = state.threads.map((row) =>
       row.id === id ? { ...row, ...fields } : row,
     );
   }
 
   function needsPreview(row) {
+    if (directoryTitleSearch?.extra.has(row.id)) return false;
     const saved = details.get(row.id);
     return (
       saved?.version !== version(row) ||
@@ -2530,6 +2541,7 @@ export function createAgentClient({
       directory &&
       directory === catalogDirectory &&
       (!verifyLoadedMembership || filterPage.useCwdOnly);
+    if (directory !== catalogDirectory) clearDirectoryTitleSearch();
     catalogDirectory = directory;
     catalogColor = color;
     catalogDraftIds = draftIds;
@@ -2570,9 +2582,13 @@ export function createAgentClient({
       }
     }
     if (prior.extra.size)
-      state.threads = state.threads.filter(
-        (row) => !prior.extra.has(row.id) || filterPage.extra.has(row.id),
-      );
+      state.threads = state.threads.filter((row) => {
+        if (!prior.extra.has(row.id) || filterPage.extra.has(row.id))
+          return true;
+        if (!directoryTitleSearch?.ids.has(row.id)) return false;
+        directoryTitleSearch.extra.add(row.id);
+        return true;
+      });
     if (state.connection === "connected") refresh(true).catch(report);
   }
 
@@ -2694,7 +2710,9 @@ export function createAgentClient({
 
   async function directorySource(page, sourceKinds, current, reuseOlder) {
     const cached = page.directoryPages.get(sourceKinds);
-    const valid = reuseOlder && cached?.until > Date.now();
+    const valid = page.query
+      ? Boolean(cached)
+      : reuseOlder && cached?.until > Date.now();
     const extend = valid && page.limit > cached.limit;
     const fresh = new Set();
     const rows = new Map(extend ? cached.rows : []);
@@ -2710,9 +2728,10 @@ export function createAgentClient({
         result = await catalogPage(sourceKinds, limit, cursor, {
           cwd: directory,
           archived: false,
+          ...(page.query && { searchTerm: page.query }),
         });
       } catch (error) {
-        if (error.code === -32602 && !cursor) return false;
+        if (error.code === -32602 && (!cursor || page.query)) return false;
         throw error;
       }
       if (!current()) return false;
@@ -2724,7 +2743,52 @@ export function createAgentClient({
       )
         throw new Error("Invalid directory session page.");
       if (result.data.some((row) => row?.cwd !== directory)) return false;
-      for (const row of result.data.filter(visibleThread)) {
+      const visible = result.data.filter(
+        (row) => visibleThread(row) && row.archived !== true,
+      );
+      if (page.query) {
+        for (const row of visible) {
+          if (
+            !savedDirectoryRow(row) ||
+            typeof row.status?.type !== "string" ||
+            !Number.isFinite(row.updatedAt)
+          )
+            throw new Error("Invalid directory search result.");
+          const source = row.source?.subAgent ? "subAgent" : row.source;
+          if (
+            sourceKinds.length
+              ? !sourceKinds.includes(source)
+              : source !== "cli" &&
+                source !== "vscode" &&
+                typeof source?.custom !== "string"
+          )
+            return false;
+        }
+        // The stored title can match even when both public display fields differ.
+        if (
+          !page.verified.has(sourceKinds) &&
+          visible.some(
+            (row) =>
+              !row.name?.includes(page.query) &&
+              !row.preview?.includes(page.query),
+          )
+        ) {
+          const control = await catalogPage(sourceKinds, 1, null, {
+            cwd: directory,
+            archived: false,
+            searchTerm: crypto.randomUUID(),
+          });
+          if (
+            !current() ||
+            !Array.isArray(control?.data) ||
+            control.data.length ||
+            control.nextCursor !== null
+          )
+            return false;
+          page.verified.add(sourceKinds);
+        }
+      }
+      for (const row of visible) {
         rows.set(row.id, {
           ...row,
           readState: readReceipt(result.readStates?.[row.id]),
@@ -2748,7 +2812,7 @@ export function createAgentClient({
       if (cursor && seen.has(cursor))
         throw new Error("Repeated directory session cursor.");
       if (cursor) seen.add(cursor);
-    } while (cursor && rows.size < page.limit);
+    } while (!page.query && cursor && rows.size < page.limit);
     return {
       rows,
       cursor,
@@ -2758,6 +2822,124 @@ export function createAgentClient({
       limit: page.limit,
       until: extend ? cached.until : Date.now() + CATALOG_PAGE_TTL_MS,
     };
+  }
+
+  function clearDirectoryTitleSearch(notify = true) {
+    if (!directoryTitleSearch) return;
+    const { extra } = directoryTitleSearch;
+    directoryTitleSearch = null;
+    if (extra.size)
+      state.threads = state.threads.filter((row) => !extra.has(row.id));
+    if (notify) changed();
+  }
+
+  function mergeDirectoryTitleRows(rows, hits) {
+    if (directoryTitleSearch) {
+      const { ids, extra } = directoryTitleSearch;
+      extra.clear();
+      for (const row of hits) {
+        if (ids.has(row.id) && !rows.has(row.id)) {
+          extra.add(row.id);
+          rows.set(row.id, row);
+        }
+      }
+    }
+    return orderRows([...rows.values()]);
+  }
+
+  async function searchDirectoryTitles(term) {
+    const query = typeof term === "string" ? term.trim() : "";
+    const peer = socket;
+    if (
+      !query ||
+      !catalogDirectory ||
+      !peer ||
+      catalogPeer !== peer ||
+      state.connection !== "connected" ||
+      state.catalogStatus !== "ready"
+    )
+      return;
+    if (directoryTitleSearch?.query !== query) {
+      clearDirectoryTitleSearch(false);
+      directoryTitleSearch = {
+        query,
+        limit: THREAD_PAGE,
+        directoryPages: new Map(),
+        verified: new Set(),
+        ids: new Set(),
+        extra: new Set(),
+        removed: new Set(),
+      };
+    }
+    const page = directoryTitleSearch;
+    if (["loading", "done", "unsupported"].includes(page.status)) return;
+    if (page.status === "more") page.limit += THREAD_PAGE;
+    page.status = "loading";
+    const patches = new Map();
+    page.patches = patches;
+    changed();
+    const current = () =>
+      socket === peer &&
+      page === directoryTitleSearch &&
+      page.patches === patches;
+    try {
+      const sources = await Promise.all(
+        SOURCES.map((s) => directorySource(page, s, current, true)),
+      );
+      if (!current()) return;
+      if (sources.some((source) => !source)) {
+        page.status = "unsupported";
+      } else {
+        const found = new Map();
+        for (const [index, source] of sources.entries()) {
+          page.directoryPages.set(SOURCES[index], source);
+          for (let [id, row] of source.rows) {
+            if (patches.has(id)) {
+              row = patchTitleResult(page, row, patches.get(id));
+              source.rows.set(id, row);
+            }
+            if (!page.removed.has(id)) found.set(id, row);
+          }
+        }
+        const previous = new Map(state.threads.map((row) => [row.id, row]));
+        const hits = [...found.values()].sort(byRecency).slice(0, page.limit);
+        const rows = new Map(previous);
+        for (const id of page.extra) rows.delete(id);
+        page.ids = new Set(hits.map((row) => row.id));
+        state.threads = mergeDirectoryTitleRows(
+          rows,
+          hits.map((row) => previous.get(row.id) ?? row),
+        );
+        page.status =
+          found.size > page.limit || sources.some((s) => s.cursor)
+            ? "more"
+            : "done";
+      }
+    } catch (error) {
+      if (!current()) return;
+      page.status = [-32601, -32602].includes(error.code)
+        ? "unsupported"
+        : "retry";
+    }
+    page.patches = null;
+    changed();
+  }
+
+  function removeDirectoryTitleHit(id) {
+    if (!directoryTitleSearch) return;
+    directoryTitleSearch.removed.add(id);
+    directoryTitleSearch.ids.delete(id);
+  }
+
+  function patchTitleResult(search, row, fields) {
+    if (
+      Object.hasOwn(fields, "name") &&
+      row.name?.includes(search.query) &&
+      !fields.name?.includes(search.query) &&
+      !row.preview?.includes(search.query)
+    )
+      removeDirectoryTitleHit(row.id);
+    return { ...row, ...fields };
   }
 
   async function collectDirectoryRows(
@@ -3036,7 +3218,7 @@ export function createAgentClient({
         catalogDirectoryIds = listed;
         catalogPeer = peer;
         state.catalogStatus = "ready";
-        state.threads = orderRows([...rows.values()]);
+        state.threads = mergeDirectoryTitleRows(rows, state.threads);
         const parent = rows.get(state.mainId);
         if (state.mainThread && parent && state.selectedId !== state.mainId)
           state.mainThread = { ...state.mainThread, ...parent };
@@ -3825,6 +4007,7 @@ export function createAgentClient({
     if (peer !== socket || account !== catalogAccount) return;
     listing?.archived.add(id);
     filterPage.checked.delete(id);
+    removeDirectoryTitleHit(id);
     state.threads = state.threads.filter((row) => row.id !== id);
     historyChanged = true;
     if (state.selectedId === id) await openThread(null);
@@ -4471,6 +4654,7 @@ export function createAgentClient({
       state.hookRuns = [];
       catalogAccount++;
       catalogDirectoryIds = null;
+      directoryTitleSearch = null;
       catalogColor = "";
       catalogDraftIds = null;
       catalogDirectory = "";
@@ -4741,6 +4925,7 @@ export function createAgentClient({
       clearQuestionDelivery(id);
     if (method === "thread/deleted" || method === "thread/archived") {
       listing?.archived.add(id);
+      removeDirectoryTitleHit(id);
       state.threads = state.threads.filter((row) => row.id !== id);
       changed();
     }
@@ -4975,6 +5160,7 @@ export function createAgentClient({
     acceptsListIds = true;
     verifyLoadedMembership = false;
     catalogDirectoryIds = null;
+    clearDirectoryTitleSearch(false);
     filterPage = newFilterPage(filterPage.ids);
     state.hostResources = null;
     quotas.clear();
@@ -5544,6 +5730,11 @@ export function createAgentClient({
     loadMoreThreads,
     loadMoreCatalogThreads,
     setCatalogFilter,
+    searchDirectoryTitles,
+    clearDirectoryTitleSearch,
+    get directoryTitleSearch() {
+      return directoryTitleSearch;
+    },
     sessionInDirectory,
     recentDirectoryRows,
     get hasMoreCatalogThreads() {
