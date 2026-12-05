@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
+const { renderedContrast } = require("./theme-contrast.browser.cjs");
 const id = "00000000-0000-4000-8000-000000000051";
 async function verify(browser, width) {
   const ctx = await browser.newContext({
@@ -191,6 +192,40 @@ async function verify(browser, width) {
     emit("thread/status/changed", { status: rec.status });
     await row.getByText("Saved", { exact: true }).waitFor();
     await failure.waitFor();
+    const mobile = width < 600;
+    emit("web/preferences/changed", {
+      palette: mobile ? "nord" : "github-contrast",
+      colorScheme: "dark",
+      sessionColorStyle: "background",
+      sessionColors: { [id]: "amber" },
+      mobileFontSizes: { other: 24 },
+    });
+    const coloredFailure = ".session-face[data-color=amber] .row-last-failure";
+    await p.locator(coloredFailure).waitFor();
+    await p.locator("#select-sessions").click();
+    if (mobile) await row.tap();
+    else await row.click();
+    assert.equal(await row.getAttribute("aria-pressed"), "true");
+    if (!mobile) await row.hover();
+    const [label] = await renderedContrast(
+      p,
+      [coloredFailure],
+      "saved failure",
+    );
+    assert(label.ratio >= (mobile ? 4.5 : 7), `Failure label: ${label.ratio}`);
+    assert(
+      await failure.evaluate((node) => {
+        const text = document.createRange();
+        text.selectNodeContents(node);
+        const box = node.getBoundingClientRect();
+        return (
+          text.getClientRects().length === 1 &&
+          box.width < node.parentElement.clientWidth &&
+          box.width >= text.getBoundingClientRect().width
+        );
+      }),
+    );
+    await p.locator("#clear-session-selection").click();
     if (width < 600) await p.locator("#more-filters").selectOption("saved");
     else await p.locator('[data-filter="saved"]').click();
     await failure.waitFor();
