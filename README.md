@@ -103,7 +103,7 @@ Paste a full session ID and choose **Find by ID** to find an older session. Your
 
 Paste a link from **Copy session link** into the list and choose **Find linked session** or **Find linked side chat**. The result shows the destination and, for a side chat, its parent session. Open the result with a click, tap, or **Enter**. The session switcher also accepts links from this installation.
 
-With a directory selected, **Search titles** finds older sessions whose saved title or preview contains the text you typed. Use the same capitalization as the saved text. Results appear in the list with your current filters. **More title matches** loads the next page. Typing searches locally. With no visible matches, **Enter** runs the available saved search. In **Drafts**, only the search button sends your query to the daemon.
+**Search titles** finds older sessions across working directories by saved title or preview. Select a directory to narrow the search. Use the same capitalization as the saved text. Results appear in the list, and **More title matches** loads the next page. Typing searches locally. With no visible matches, **Enter** opens full-text search from the default list or searches titles in the selected directory. In **Drafts**, only the search button sends your query to the daemon.
 
 Choose **Unread** to see sessions with unread results across all statuses, including pinned sessions. On a narrow phone, choose **More → Unread**. Reading a result in the browser or TUI updates the count.
 

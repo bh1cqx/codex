@@ -4307,8 +4307,8 @@ test("directory title pages preserve loaded rows and carry live changes without 
   assert(!before.has(records[41].id));
   const queryRequests = () => requests.filter((q) => q.searchTerm);
   assert.deepEqual(queryRequests(), []);
-  const first = client.searchDirectoryTitles(" Ink ");
-  await client.searchDirectoryTitles("Ink");
+  const first = client.searchCatalogTitles(" Ink ");
+  await client.searchCatalogTitles("Ink");
   await first;
   assert.equal(client.catalogSearch.query, "Ink");
   assert.equal(client.catalogSearch.status, "more");
@@ -4332,7 +4332,7 @@ test("directory title pages preserve loaded rows and carry live changes without 
   peer.notify("thread/archived", { threadId: deleted.id });
   await client.refresh(true);
   assert.equal(queryRequests().length, count);
-  await client.searchDirectoryTitles("Ink");
+  await client.searchCatalogTitles("Ink");
   assert.equal(client.catalogSearch.status, "done");
   assert.equal(client.catalogSearch.ids.size, 30);
   assert(!client.catalogSearch.ids.has(deleted.id));
@@ -4421,7 +4421,7 @@ test("directory title search confirms opaque matches and never broadens an unsup
   await until(() => client.state.catalogStatus === "ready");
   client.setCatalogFilter("", null, cwd);
   await client.refresh(true);
-  await client.searchDirectoryTitles("Original");
+  await client.searchCatalogTitles("Original");
   assert.equal(client.catalogSearch.status, "done");
   assert.deepEqual([...client.catalogSearch.ids], [hidden.id]);
   const control = requests.find((q) => q.searchTerm !== "Original");
@@ -4446,7 +4446,7 @@ test("directory title search confirms opaque matches and never broadens an unsup
     ["busy", "retry"],
   ]) {
     mode = scenario;
-    await client.searchDirectoryTitles("Original");
+    await client.searchCatalogTitles("Original");
     assert.equal(client.catalogSearch.status, expected, scenario);
     assert.deepEqual(
       client.state.threads.map((r) => r.id),
@@ -4455,7 +4455,7 @@ test("directory title search confirms opaque matches and never broadens an unsup
     if (scenario !== "busy") client.clearCatalogSearch();
   }
   mode = "opaque";
-  await client.searchDirectoryTitles("Original");
+  await client.searchCatalogTitles("Original");
   assert.equal(client.catalogSearch.status, "done");
 });
 
@@ -4474,10 +4474,10 @@ test("late directory title replies cannot cross a query, directory, account or s
   client.setCatalogFilter("", null, cwd);
   await client.refresh(true);
   for (const change of ["term", "folder", "account", "socket"]) {
-    const previous = client.searchDirectoryTitles("Ink");
+    const previous = client.searchCatalogTitles("Ink");
     const request = held;
     if (change === "term") {
-      const next = client.searchDirectoryTitles("Other");
+      const next = client.searchCatalogTitles("Other");
       peer.respond(held, page());
       await next;
     } else if (change === "folder") client.setCatalogFilter("", null, "/other");
@@ -4516,7 +4516,7 @@ test("directory title paging keeps confirmed hits on retry and cannot revive arc
   await until(() => client.state.catalogStatus === "ready");
   client.setCatalogFilter("", null, cwd);
   await client.refresh(true);
-  const first = client.searchDirectoryTitles("Ink");
+  const first = client.searchCatalogTitles("Ink");
   peer.notify("thread/archived", { threadId: rows[0].id });
   peer.notify("thread/name/updated", {
     threadId: rows[1].id,
@@ -4536,13 +4536,13 @@ test("directory title paging keeps confirmed hits on retry and cannot revive arc
     client.state.threads.find((r) => r.id === rows[2].id).status.type,
     "active",
   );
-  const more = client.searchDirectoryTitles("Ink");
+  const more = client.searchCatalogTitles("Ink");
   assert.equal(held.params.cursor, "next");
   peer.respond(held, page(rows.slice(25), "next"));
   await more;
   assert.equal(client.catalogSearch.status, "retry");
   assert.equal(client.catalogSearch.ids.size, 23);
-  const retry = client.searchDirectoryTitles("Ink");
+  const retry = client.searchCatalogTitles("Ink");
   assert.equal(held.params.cursor, "next");
   peer.respond(held, page(rows.slice(25)));
   await retry;
