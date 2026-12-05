@@ -2497,8 +2497,8 @@ export function installNavigator({
       more.textContent = "Load more archived sessions";
       draw([], "Loading archived sessions…");
       timer = setTimeout(
-        () => loadArchived(current, query, null),
-        query ? 220 : 0,
+        () => loadArchived(current, term, null),
+        term ? 220 : 0,
       );
       return;
     }
@@ -2774,7 +2774,6 @@ export function installNavigator({
     input.placeholder = archived
       ? "Search by title, directory, or session ID"
       : "Search sessions and conversations";
-    input.value = "";
     matches = [];
     update();
     input.focus();

@@ -18,6 +18,9 @@ async function verify(browser, phone) {
   let retry = false,
     delayed,
     accountReply,
+    pendingActive,
+    pendingArchive,
+    activations = 0,
     socket;
   const rows = (...ids) =>
     ids.map((id) => ({
@@ -31,6 +34,22 @@ async function verify(browser, phone) {
     }));
   try {
     await fixture([local], ({ peer, id, method, params }) => {
+      if (["thread/resume", "thread/unarchive"].includes(method)) activations++;
+      if (method === "thread/list" && params.archived) {
+        const send = () =>
+          peer.send(
+            JSON.stringify({
+              id,
+              result: {
+                data: [{ id: "archived-note", name: `Archive ${exactQuery}` }],
+                nextCursor: null,
+              },
+            }),
+          );
+        if (pendingArchive) pendingArchive(send);
+        else send();
+        return true;
+      }
       if (method !== "thread/search") return false;
       socket = peer;
       requests.push(params);
@@ -38,6 +57,10 @@ async function verify(browser, phone) {
       assert.equal(params.limit, 25);
       const send = (data, nextCursor = null) =>
         peer.send(JSON.stringify({ id, result: { data, nextCursor } }));
+      if (params.searchTerm === exactQuery && pendingActive) {
+        pendingActive(() => send(rows("obsolete active")));
+        return true;
+      }
       if (params.searchTerm === exactQuery)
         send([
           { ...rows("notebook")[0], snippet },
@@ -163,6 +186,55 @@ async function verify(browser, phone) {
       .first();
     assert.equal(await plain.textContent(), "A saved excerpt without the term");
     assert.equal(await plain.locator("mark").count(), 0);
+    await input.fill("");
+    const activeRequest = new Promise((resolve) => {
+      pendingActive = resolve;
+    });
+    const raw = `  ${exactQuery}  `,
+      edited = "  replacement  ";
+    await input.fill(raw);
+    const oldActive = await activeRequest;
+    const archive = dialog.locator("#navigator-archive");
+    const toggle = () => (phone ? archive.tap() : archive.press("Enter"));
+    await toggle();
+    assert.equal(await input.inputValue(), raw);
+    assert(await input.evaluate((el) => el === document.activeElement));
+    const archived = dialog.getByRole("option", {
+      name: /Restore and open Archive İstanbul/,
+    });
+    await archived.locator("mark").waitFor();
+    assert.equal(await archived.locator("mark").textContent(), exactQuery);
+    oldActive();
+    const settle = () =>
+      page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+    await settle();
+    assert.equal(await results.count(), 1);
+    assert(await archived.isVisible());
+    const archiveRequest = new Promise((resolve) => {
+      pendingArchive = resolve;
+    });
+    await input.fill(edited);
+    const oldArchive = await archiveRequest;
+    await toggle();
+    assert.equal(await input.inputValue(), edited);
+    assert(await input.evaluate((el) => el === document.activeElement));
+    await results.filter({ hasText: "Fixture replacement" }).waitFor();
+    oldArchive();
+    await settle();
+    assert.equal(await results.count(), 1);
+    assert.match(await results.innerText(), /Fixture replacement/);
+    assert.equal(activations, 0);
+    await input.press("Escape");
+    await page.locator("#switch-session").click();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await archive.getAttribute("aria-pressed"), "false");
+    await input.fill("replacement");
+    await results.filter({ hasText: "Fixture replacement" }).waitFor();
     await socket.close();
     await dialog.waitFor({ state: "hidden" });
   } finally {
