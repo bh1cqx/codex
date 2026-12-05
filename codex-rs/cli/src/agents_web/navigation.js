@@ -3010,14 +3010,10 @@ export function installNavigator({
     if (fromQuery && (paging || event.key === "End")) return;
     const list = byId("session-list");
     const sessions = ".session-entry:not([hidden]) .session-row";
+    const foldedGroups = '.group-toggle[aria-expanded="false"]';
     const lookup = byId("catalog-lookup");
     if (event.key === "Enter") {
-      if (
-        event.repeat &&
-        (fromQuery ||
-          event.target === lookup ||
-          event.target.closest(".linked-session-result"))
-      ) {
+      if (event.repeat) {
         event.preventDefault();
         return;
       }
@@ -3048,17 +3044,30 @@ export function installNavigator({
         else if (!drafts && !lookup.hidden) lookup.click();
         return;
       }
-      if (first) first.click();
-      else if (!byId("search-all-sessions").disabled)
+      if (first) {
+        first.click();
+        return;
+      }
+      const group = list.querySelector(foldedGroups);
+      if (group) {
+        group.click();
+        const firstId = group.getAttribute("aria-controls").split(" ", 1)[0];
+        byId(firstId)?.querySelector(".session-row")?.focus();
+      } else if (!byId("search-all-sessions").disabled)
         byId("search-all-sessions").click();
       else if (!lookup.hidden && !drafts) lookup.click();
       return;
     }
-    const rows = [
+    let rows = [
       ...list.querySelectorAll(
         fromQuery ? sessions : `.group-toggle, ${sessions}`,
       ),
     ];
+    if (fromQuery && !rows.length) {
+      const query = event.target.value.trim();
+      if (!exactSessionId(query) && !pastedSessionLink(query))
+        rows = [...list.querySelectorAll(foldedGroups)];
+    }
     const index = rows.indexOf(document.activeElement);
     if (!rows.length || (index < 0 && !fromQuery)) return;
     const step = ["ArrowUp", "PageUp"].includes(event.key) ? -1 : 1;
