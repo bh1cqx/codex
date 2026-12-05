@@ -315,6 +315,13 @@ function catalogStatus(thread) {
     ? ["input", "Needs input"]
     : runtime;
 }
+const failedTurnLabel = "Last turn failed";
+function hasFailedLastTurn(thread, statusKey) {
+  return (
+    (statusKey === "idle" || statusKey === "saved") &&
+    thread.latestTurn?.status === "failed"
+  );
+}
 function pill(thread, previous, [key, label] = status(thread)) {
   const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
   if (
@@ -2254,18 +2261,20 @@ catalogLookup.onclick = () => {
   const link = pastedSessionLink(query);
   if (link?.error) return;
   if (link?.links)
-    return showLinkedSessions(
-      query,
-      (thread) =>
+    return showLinkedSessions(query, (thread) => {
+      const [key] = catalogStatus(thread);
+      return (
         matchesCatalogScope(thread) &&
         matchesStatusFilter(
-          statusGroup(catalogStatus(thread)[0]),
+          statusGroup(key),
           Boolean(thread.readState?.firstUnread),
           draftsWithAttachments
             ? attachmentDrafts.has(thread.id)
             : hasDraft(thread.id),
-        ),
-    );
+          hasFailedLastTurn(thread, key),
+        )
+      );
+    });
   if (link) void client.searchCatalogLink(query, link);
   else if (exactSessionId(query)) void client.searchCatalogById(query);
   else void client.searchCatalogTitles(query);
@@ -2594,7 +2603,7 @@ function sessionRow(thread, elapsed, displayStatus, color, lastTurnFailed) {
   if (lastTurnFailed) {
     interaction = el("span", "row-failed-interaction");
     interaction.append(
-      el("span", "row-last-failure", "Last turn failed"),
+      el("span", "row-last-failure", failedTurnLabel),
       snippet,
     );
   }
@@ -2642,6 +2651,9 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   )
     return;
   node.catalogSearch = search;
+  const failure = node.querySelector(".row-last-failure");
+  const failureMatches =
+    failure && markCatalogMatch(failure, failedTurnLabel, match);
   const titleMatches = markCatalogMatch(
     node.querySelector(".row-title > bdi"),
     threadTitle(thread),
@@ -2720,6 +2732,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     savedMatch === "id" ||
     (!titleMatches &&
       !pathMatches &&
+      !failureMatches &&
       match?.test(thread.id) &&
       !snippet.querySelector("mark"))
   ) {
@@ -2735,6 +2748,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     savedMatch === "title" &&
     !titleMatches &&
     !pathMatches &&
+    !failureMatches &&
     !snippet.querySelector("mark")
   ) {
     const parts = catalogMatchParts(thread.preview, match, true);
@@ -3241,11 +3255,12 @@ $("session-list").addEventListener("click", (event) => {
   catalogOptions = null;
   renderCatalog();
 });
-function matchesStatusFilter(group, unread, draft) {
+function matchesStatusFilter(group, unread, draft, failed) {
   return (
     filter === "all" ||
     group === filter ||
     (filter === "unread" && unread) ||
+    (filter === "failed" && failed) ||
     (filter === "drafts" && draft)
   );
 }
@@ -3369,6 +3384,7 @@ function renderCatalog() {
     unread: 0,
     idle: 0,
     saved: 0,
+    failed: 0,
     drafts: 0,
   };
   const visible = [];
@@ -3382,9 +3398,7 @@ function renderCatalog() {
     uncheckedDrafts?.delete(thread.id);
     const displayStatus = catalogStatus(thread);
     const [key, label] = displayStatus;
-    const lastTurnFailed =
-      (key === "idle" || key === "saved") &&
-      thread.latestTurn?.status === "failed";
+    const lastTurnFailed = hasFailedLastTurn(thread, key);
     const group = statusGroup(key);
     if (group in globalActivity) globalActivity[group]++;
     if (!matchesCatalogScope(thread)) continue;
@@ -3396,7 +3410,8 @@ function renderCatalog() {
     if (group in counts) counts[group]++;
     if (unread) counts.unread++;
     if (draft) counts.drafts++;
-    if (!matchesStatusFilter(group, unread, draft)) continue;
+    if (lastTurnFailed) counts.failed++;
+    if (!matchesStatusFilter(group, unread, draft, lastTurnFailed)) continue;
     if (link) {
       if (found && thread.id === link.main) {
         const { title, detail } = linkedSessionLabels(
@@ -3448,6 +3463,7 @@ function renderCatalog() {
         thread.latestPrompt,
         thread.lastMessage,
         operation,
+        lastTurnFailed && failedTurnLabel,
       ].some((s) => s && match.test(s))
     )
       continue;
@@ -3754,6 +3770,8 @@ function renderCatalog() {
       empty.textContent = state.hasMoreThreads
         ? "No unread results in the loaded sessions."
         : "No unread results.";
+    else if (!query && filter === "failed")
+      empty.textContent = "No loaded sessions have a failed last turn.";
     else if (exactId) empty.textContent = "Find this session by its saved ID.";
     else if (query) empty.textContent = "No matches in the loaded sessions.";
     else if (filter !== "all")

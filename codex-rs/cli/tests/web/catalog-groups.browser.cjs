@@ -589,7 +589,7 @@ async function verifyFilters(browser, width, sidebar = 0) {
         values,
       );
     }
-    await counts([5, 1, 0, 0, 3, 1, 0]);
+    await counts([5, 1, 0, 0, 3, 1, 0, 0]);
     const rowGap = await p
       .locator("#session-list .session-entry + .session-entry")
       .first()
@@ -675,7 +675,7 @@ async function verifyFilters(browser, width, sidebar = 0) {
     await p.locator("#list-empty").waitFor();
     assert.equal(await needs.getAttribute("aria-pressed"), "true");
     host.status(1, { type: "active", activeFlags: ["waitingOnApproval"] });
-    await counts([5, 0, 1, 0, 3, 1, 0]);
+    await counts([5, 0, 1, 0, 3, 1, 0, 0]);
     await p
       .locator(`.session-row[data-thread-id="${host.threads[1].id}"]`)
       .waitFor();
@@ -687,7 +687,7 @@ async function verifyFilters(browser, width, sidebar = 0) {
         "Working 0",
       );
     host.status(1, { type: "idle" });
-    await counts([5, 0, 0, 0, 4, 1, 0]);
+    await counts([5, 0, 0, 0, 4, 1, 0, 0]);
     await p.locator("#list-empty").waitFor();
     if (!(await needs.locator(".count").isVisible()))
       assert.equal(

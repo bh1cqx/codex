@@ -844,6 +844,10 @@ h1 {
   --filter-ink: var(--saved);
   --filter-fill: var(--saved-bg);
 }
+.filters [data-filter="failed"] {
+  --filter-ink: var(--error);
+  --filter-fill: var(--error-bg);
+}
 #more-filters {
   flex: none;
   min-height: 32px;
