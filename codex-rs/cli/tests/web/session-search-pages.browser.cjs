@@ -331,6 +331,142 @@ async function verifySort(browser, phone) {
     await page.close();
   }
 }
+async function verifyArchive(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1100, height: 750 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  page.setDefaultTimeout(5000);
+  const directory = "/drawings/Álbum [A]+";
+  const sessions = Array.from({ length: 226 }, (_, i) => ({
+    id: `abcd0000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    name: i < 2 ? "Shared notes" : null,
+    preview: i === 32 ? "Older sketch" : `Notebook ${i + 1}`,
+    cwd: i < 2 ? directory : "/drafts",
+  }));
+  const target = sessions[113];
+  sessions[3].name = `Snapshot of ${target.id}`;
+  sessions[4].cwd = `/logs/${target.id}`;
+  const calls = [];
+  try {
+    await fixture([], ({ peer, id, method, params }) => {
+      calls.push({ method, params });
+      let result;
+      if (method === "thread/list" && params.archived) {
+        assert.equal(params.currentAccountOnly, true);
+        assert.equal(params.useStateDbOnly, true);
+        const start = params.cursor ? Number(params.cursor.split(":")[1]) : 0;
+        const data = sessions.slice(start, start + params.limit);
+        result = {
+          data,
+          nextCursor:
+            start + data.length < sessions.length
+              ? `archive:${start + data.length}`
+              : null,
+        };
+      } else if (method === "thread/unarchive" || method === "thread/resume") {
+        const thread = sessions.find((t) => t.id === params.threadId);
+        result = { thread, initialTurnsPage: { data: [], nextCursor: null } };
+      } else return false;
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(page);
+    await page.goto(`${origin}/#token=test`);
+    await page.locator("#switch-session").click();
+    const dialog = page.locator("#navigator[open]");
+    const input = dialog.getByRole("combobox"),
+      results = dialog.getByRole("option");
+    await dialog.locator("#navigator-archive").click();
+    await results.nth(24).waitFor();
+    assert.equal(await results.count(), 25);
+    const [a, b] = await Promise.all(
+      [0, 1].map((i) => results.nth(i).innerText()),
+    );
+    assert.notEqual(
+      a,
+      b,
+      "Rows with the same title and directory must remain distinguishable",
+    );
+    for (const i of [0, 1]) {
+      const name = await results.nth(i).getAttribute("aria-label");
+      assert(name.includes(directory) && name.includes(sessions[i].id));
+    }
+    await dialog
+      .getByRole("button", { name: "Load more archived sessions" })
+      .click();
+    await results.nth(32).waitFor();
+    assert.deepEqual(
+      calls
+        .filter((c) => c.params?.archived)
+        .map((c) => [c.params.limit, c.params.cursor]),
+      [
+        [25, null],
+        [25, "archive:25"],
+      ],
+    );
+    await input.fill("older SKETCH");
+    await results.getByText("Older sketch", { exact: true }).waitFor();
+    assert.equal(await results.count(), 1);
+    await input.fill("napshot of");
+    await results.getByText("napshot of", { exact: true }).waitFor();
+    assert.equal(await results.count(), 1);
+    await input.fill("áLBUM [a]+");
+    await results
+      .nth(1)
+      .locator("mark")
+      .getByText("Álbum [A]+", { exact: true })
+      .waitFor();
+    assert.equal(await results.count(), 2);
+    assert(
+      !calls.some((c) =>
+        [
+          "thread/unarchive",
+          "thread/resume",
+          "thread/read",
+          "thread/turns/list",
+          "thread/items/list",
+          "thread/search",
+        ].includes(c.method),
+      ),
+    );
+    await input.press("Home");
+    await input.press("ArrowDown");
+    assert(
+      (
+        await dialog
+          .getByRole("option", { selected: true })
+          .getAttribute("aria-label")
+      ).includes(sessions[1].id),
+    );
+    const beforeId = calls.length;
+    await input.fill(target.id.toUpperCase());
+    await results
+      .locator("mark")
+      .getByText(target.id, { exact: true })
+      .waitFor();
+    assert.equal(await results.count(), 1);
+    assert.deepEqual(
+      calls
+        .slice(beforeId)
+        .filter((c) => c.params?.archived)
+        .map((c) => c.params.cursor),
+      [null, "archive:100"],
+    );
+    await input.press("Enter");
+    await page.waitForURL(
+      (url) => url.searchParams.get("thread") === target.id,
+    );
+    assert.deepEqual(
+      calls
+        .filter((c) => c.method === "thread/unarchive")
+        .map((c) => c.params.threadId),
+      [target.id],
+    );
+  } finally {
+    await page.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const browser = await (
@@ -338,6 +474,7 @@ if (require.main === module)
     ).launch();
     try {
       for (const phone of [false, true]) {
+        await verifyArchive(browser, phone);
         await verify(browser, phone);
         await verifySort(browser, phone);
       }

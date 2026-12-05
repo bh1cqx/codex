@@ -1840,7 +1840,10 @@ export function installNavigator({
       name.className = "option-name";
       const title = document.createElement("strong");
       title.dir = "auto";
-      if (row.range) {
+      if (row.titleMatch) {
+        title.title = row.title;
+        appendSavedExcerpt(title, row.title, row.titleMatch);
+      } else if (row.range) {
         const { start, end } = row.range;
         appendSearchMatch(title, [
           row.title.slice(0, start),
@@ -1859,6 +1862,14 @@ export function installNavigator({
         } else if (row.snippetMatch) {
           option.setAttribute("aria-description", row.detail);
           appendSavedExcerpt(detail, row.detail, row.snippetMatch);
+        } else if (row.directoryMatch) {
+          appendSavedExcerpt(detail, row.detail, row.directoryMatch);
+        } else if (mode === "archived") {
+          detail.className = "archive-directory";
+          detail.title = row.detail;
+          const path = document.createElement("bdi");
+          path.textContent = row.detail;
+          detail.append(path);
         } else detail.textContent = row.detail;
         name.append(detail);
       }
@@ -1890,12 +1901,26 @@ export function installNavigator({
       }
       if (row.thread && !row.link?.side) facts.append(pill(row.thread));
       if (mode === "archived") {
+        option.classList.add("archive-option");
+        const identity = document.createElement("small");
+        identity.className = "archive-identity";
+        const id = document.createElement(row.exactId ? "mark" : "span");
+        id.textContent = row.id;
+        identity.append("ID · ", id);
+        name.append(identity);
         const restore = document.createElement("small");
         restore.textContent = "Restore";
         option.append(restore);
-        option.setAttribute("aria-label", `Restore and open ${row.title}`);
+        option.setAttribute(
+          "aria-label",
+          [`Restore and open ${row.title}`, row.detail, `Session ID ${row.id}`]
+            .filter(Boolean)
+            .join(", "),
+        );
       }
-      option.onclick = () => choose(index);
+      option.onclick = () => {
+        if (matches[index] === row) choose(index);
+      };
       if (!hasFindActions) return option;
       const wrapper = document.createElement("div");
       wrapper.setAttribute("role", "row");
@@ -2608,23 +2633,34 @@ export function installNavigator({
     timer = setTimeout(() => findSessions(search), 220);
   }
 
-  async function loadArchived(current, query, cursor) {
+  async function loadArchived(requestGeneration, query, cursor) {
     try {
       const rows = new Map((cursor ? matches : []).map((row) => [row.id, row]));
       const seen = new Set();
       const before = rows.size;
-      // The daemon's metadata title filter is case-sensitive. Search indexed pages like the catalog.
+      const match = sessionSearchPattern(query);
+      const requestedId = exactSessionId(query);
+      // Match archived directory and title metadata locally within each page budget.
       do {
         seen.add(cursor);
         const page = await client.listArchived(cursor, query ? 100 : 25);
-        if (generation !== current || !dialog.open) return;
+        if (!current(requestGeneration)) return;
         for (const thread of page.data) {
           const title = threadTitle(thread);
-          if (query && !title.toLowerCase().includes(query.toLowerCase()))
-            continue;
-          rows.set(thread.id, { id: thread.id, title, detail: thread.cwd });
+          if (requestedId && thread.id.toLowerCase() !== requestedId) continue;
+          const titleMatch = catalogMatch(title, match, true);
+          const directoryMatch = catalogMatch(thread.cwd, match, true);
+          if (match && !requestedId && !titleMatch && !directoryMatch) continue;
+          rows.set(thread.id, {
+            id: thread.id,
+            title,
+            detail: thread.cwd,
+            titleMatch,
+            directoryMatch,
+            exactId: Boolean(requestedId),
+          });
         }
-        cursor = page.nextCursor;
+        cursor = requestedId && rows.size > 0 ? null : page.nextCursor;
       } while (
         query &&
         cursor &&
@@ -2646,7 +2682,7 @@ export function installNavigator({
             : "No archived sessions match.",
       );
     } catch (error) {
-      if (generation === current) draw(matches ?? [], error.message);
+      if (current(requestGeneration)) draw(matches ?? [], error.message);
     }
   }
 
@@ -2736,7 +2772,7 @@ export function installNavigator({
       ? "Restore a session"
       : titles.sessions;
     input.placeholder = archived
-      ? "Search archived session titles"
+      ? "Search by title, directory, or session ID"
       : "Search sessions and conversations";
     input.value = "";
     matches = [];
