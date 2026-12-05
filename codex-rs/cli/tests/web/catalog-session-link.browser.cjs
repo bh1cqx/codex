@@ -1,0 +1,338 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const { backend } = require("./side-conversations.browser.cjs");
+
+async function check(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1360, height: 800 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  page.setDefaultTimeout(5000);
+  const app = backend();
+  const sessions = Array.from({ length: 47 }, (_, i) => ({
+    id: `f0000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+    name: `Sketch ${i}`,
+    source: "cli",
+    cwd: "/studio",
+    status: { type: "notLoaded" },
+    updatedAt: 1000 - i,
+    ephemeral: false,
+    canAcceptDirectInput: true,
+  }));
+  const main = {
+    ...sessions[0],
+    id: "00000000-0000-4000-8000-000000000001",
+    name: "Parent example",
+    cwd: "/workspace/sample",
+    updatedAt: 1,
+  };
+  const side = {
+    ...main,
+    id: "00000000-0000-4000-8000-000000000003",
+    name: "Existing side",
+    attachedToThreadId: main.id,
+    threadSource: "tui_side_chat",
+    path: "/store/sessions/side.jsonl",
+  };
+  const searches = [],
+    focusedLookups = [],
+    sideRequests = [];
+  let fresh = true,
+    child = side,
+    hold,
+    socket;
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (s) => {
+            window.copied = s;
+          },
+        },
+      });
+    });
+    await fixture([], (q) => {
+      const { method, id, params, peer } = q;
+      socket = peer;
+      const send = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+      else if (method === "thread/list") {
+        const ids = params.includedThreadIds;
+        if (ids?.includes(main.id)) {
+          focusedLookups.push(params);
+          assert.equal(params.currentAccountOnly, true);
+          assert.equal(params.archived, false);
+          assert.equal(params.useStateDbOnly, true);
+          assert.deepEqual(ids, [main.id]);
+          assert.equal(params.limit, 1);
+        }
+        const ordinary = fresh ? [main, ...sessions] : [...sessions, main];
+        const rows = ordinary.filter(
+          (r) =>
+            !params.sectionId &&
+            !params.archived &&
+            (!params.cwd || r.cwd === params.cwd) &&
+            (!ids || ids.includes(r.id)) &&
+            (!params.sourceKinds?.length ||
+              params.sourceKinds.includes(r.source)),
+        );
+        const start = Number(params.cursor || 0),
+          end = start + params.limit;
+        send({
+          data: rows.slice(start, end),
+          nextCursor: end < rows.length ? String(end) : null,
+        });
+      } else if (method === "web/catalog/linkedSide") {
+        sideRequests.push(params);
+        assert.deepEqual(Object.keys(params).sort(), [
+          "sideThreadId",
+          "threadId",
+        ]);
+        const result =
+          child?.id === params.sideThreadId &&
+          child.attachedToThreadId === params.threadId &&
+          !child.archived
+            ? {
+                id: child.id,
+                attachedToThreadId: child.attachedToThreadId,
+                name: child.name,
+              }
+            : null;
+        const reply = () => send({ side: result });
+        if (hold) {
+          hold(reply);
+          hold = null;
+        } else reply();
+      } else if (method === "thread/search") {
+        searches.push(params.searchTerm);
+        send({ data: [], nextCursor: null });
+      } else return app.handle(q);
+      return true;
+    })(page);
+    const click = (n) => (phone ? n.tap() : n.click());
+    const btn = (name) => page.getByRole("button", { name, exact: true });
+    const catalog = page.locator("#catalog"),
+      query = page.locator("#query"),
+      picker = page.locator("#navigator[open]"),
+      input = picker.getByRole("combobox");
+    const findMain = btn("Find linked session"),
+      findSide = btn("Find linked side chat");
+    const resumptions = () =>
+      app.rpc
+        .filter((q) => q.method === "thread/resume")
+        .map((q) => q.params.threadId);
+    async function backToResult(url, title) {
+      await click(page.locator("#back"));
+      await catalog
+        .locator("button:focus")
+        .getByText(title, { exact: true })
+        .waitFor();
+      assert.equal(await query.inputValue(), url);
+    }
+    async function copy(menu) {
+      await click(
+        page
+          .locator(menu)
+          .getByRole("menuitem", { name: "Copy session link", exact: true }),
+      );
+      return page.evaluate(() => window.copied);
+    }
+    await page.goto(origin + "/#token=test");
+    const mainEntry = page.locator(`#session-entry-${main.id}`);
+    await click(mainEntry.locator(".row-more"));
+    const mainLink = await copy("#row-menu");
+    await click(mainEntry.locator(".session-row"));
+    await click(page.locator("#side-conversations"));
+    await click(
+      page
+        .locator(`#side-chat-list [data-side-id="${side.id}"]`)
+        .locator("..")
+        .locator(".side-more"),
+    );
+    const sideLink = await copy("#side-row-menu");
+    assert.equal(mainLink, `${origin}/?thread=${main.id}`);
+    assert.equal(sideLink, `${mainLink}&side=${side.id}`);
+    fresh = false;
+    await page.goto(origin + "/#token=test");
+    await catalog.getByText(sessions[0].name, { exact: true }).waitFor();
+    assert.equal(await mainEntry.count(), 0);
+    app.rpc.length = 0;
+    app.opened.length = 0;
+    focusedLookups.length = 0;
+
+    await query.fill(mainLink);
+    await findMain.waitFor();
+    assert.equal(focusedLookups.length, 0);
+    await query.press("Enter");
+    const mainResult = catalog.getByText(main.name, { exact: true });
+    await mainResult.waitFor();
+    assert.deepEqual(resumptions(), []);
+    if (phone) await click(mainResult);
+    else await query.press("Enter");
+    await page
+      .locator("#messages")
+      .getByText("Parent reference only", { exact: true })
+      .waitFor();
+    assert.deepEqual(resumptions(), [main.id]);
+    await backToResult(mainLink, main.name);
+    await query.fill(sideLink);
+    await findSide.waitFor();
+    await click(findSide);
+    const sideResult = catalog.getByText(side.name, { exact: true });
+    await sideResult.waitFor();
+    const detail = catalog.getByText(`Side chat · ${main.name}`, {
+      exact: true,
+    });
+    assert(
+      await detail.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+      "The linked result has room for its parent name",
+    );
+    assert(sideRequests.length);
+    assert.equal(app.opened.length, 0);
+    if (phone) await click(sideResult);
+    else {
+      await query.focus();
+      await query.press("Enter");
+    }
+    await page
+      .locator("#messages")
+      .getByText("Saved side response", { exact: true })
+      .waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("side"), side.id);
+    assert.deepEqual(
+      app.opened.map((q) => [q.threadId, q.sideThreadId]),
+      [[main.id, side.id]],
+    );
+    await backToResult(sideLink, side.name);
+    await query.fill("");
+    await click(page.locator("#switch-session"));
+    await input.fill(sideLink);
+    await picker
+      .getByRole("option")
+      .getByText(side.name, { exact: true })
+      .waitFor();
+    assert.equal(await picker.getByRole("option").count(), 1);
+    await input.press("Enter");
+    await page
+      .locator("#messages")
+      .getByText("Saved side response", { exact: true })
+      .waitFor();
+    assert.equal(app.opened.at(-1).sideThreadId, side.id);
+    await click(page.locator("#back"));
+
+    await click(btn("Filter by working directory"));
+    await click(btn("/studio"));
+    await query.fill(sideLink);
+    const visits = sideRequests.length;
+    await click(findSide);
+    await btn("Link not found").waitFor();
+    assert.equal(await sideResult.count(), 0);
+    assert.equal(sideRequests.length, visits);
+    await click(page.locator("#clear-directory"));
+    for (const absent of [
+      null,
+      { ...side, attachedToThreadId: sessions[0].id },
+      { ...side, archived: true },
+    ]) {
+      child = absent;
+      await query.fill("");
+      await query.fill(sideLink);
+      await click(findSide);
+      await btn("Link not found").waitFor();
+      assert.equal(await sideResult.count(), 0);
+    }
+    child = side;
+    await query.fill("");
+    await query.fill(sideLink);
+    let release;
+    hold = (r) => {
+      release = r;
+    };
+    await click(findSide);
+    for (let i = 0; !release && i < 100; i++) await page.waitForTimeout(20);
+    assert(release);
+    await query.fill("Different sketch");
+    release();
+    await page.waitForTimeout(50);
+    assert.equal(await sideResult.count(), 0);
+    await query.fill("");
+    await query.fill(sideLink);
+    await click(findSide);
+    await sideResult.waitFor();
+    socket.send(
+      JSON.stringify({
+        method: "thread/archived",
+        params: { threadId: side.id },
+      }),
+    );
+    await sideResult.waitFor({ state: "hidden" });
+
+    const invalid = [
+      mainLink.replace(origin, "https://elsewhere.example"),
+      mainLink.replace("/?", "/other/?"),
+      mainLink + "#token=sample",
+      mainLink + "&unknown=1",
+      mainLink.replace("://", "://member:key@"),
+    ];
+    const n = focusedLookups.length;
+    for (const url of invalid) {
+      await query.fill(url);
+      assert(await findMain.isHidden());
+      await query.press("Enter");
+      assert.equal(await picker.count(), 0);
+    }
+    await click(page.locator("#switch-session"));
+    for (const url of invalid) {
+      await input.fill(url);
+      await page.waitForTimeout(285);
+      assert.equal(await picker.getByRole("option").count(), 0);
+    }
+    assert.equal(focusedLookups.length, n);
+    assert.deepEqual(searches, []);
+    const article = "https://docs.example.org/handbook";
+    await input.fill(article);
+    await picker.getByText("No matching sessions.", { exact: true }).waitFor();
+    assert.deepEqual(searches, [article]);
+    await input.press("Escape");
+    const rejected = mainLink + "#token=sample";
+    await query.fill(rejected);
+    await page.reload();
+    await catalog.getByText(sessions[0].name, { exact: true }).waitFor();
+    assert.equal(await query.inputValue(), "");
+    assert(
+      !(
+        await page.evaluate(
+          () => sessionStorage.getItem("codex-web-catalog-view") || "",
+        )
+      ).includes(rejected),
+    );
+    await page.addInitScript(
+      (query) =>
+        sessionStorage.setItem(
+          "codex-web-catalog-view",
+          JSON.stringify({ query }),
+        ),
+      rejected,
+    );
+    await page.reload();
+    await catalog.getByText(sessions[0].name, { exact: true }).waitFor();
+    assert.equal(await query.inputValue(), "");
+  } finally {
+    await page.close();
+  }
+}
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const phone of [false, true]) await check(browser, phone);
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

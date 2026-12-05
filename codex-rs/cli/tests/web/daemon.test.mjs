@@ -3540,6 +3540,10 @@ test("legacy recent directory lookups require a confirmed catalog row on the cur
     cwd: "/legacy",
   });
   assert.equal(client.sessionInDirectory("/loaded-elsewhere"), null);
+  assert.equal((await client.findSessionLink({ main: owned })).thread.id, owned);
+  assert.deepEqual(await client.findSessionLink({ main: owned, side: foreign }), {
+    status: "unsupported", thread: null, side: null,
+  });
   assert.deepEqual(await client.recentDirectoryRows(ids), [
     { id: owned, cwd: "/legacy" },
   ]);
@@ -4139,6 +4143,124 @@ test("late exact matches cannot outlive their query, directory, session or conne
     client.clearCatalogSearch();
     if (change !== "disconnect") await client.refresh(true);
   }
+});
+
+test("copied side links verify the parent and child without opening a session", async (t) => {
+  const main = "abcdef00-0000-4000-8000-000000000010",
+    side = "abcdef00-0000-4000-8000-000000000011";
+  const parent = row(main, 17, { name: "Paint", cwd: "/art", source: "cli" });
+  const child = { id: side, attachedToThreadId: main, name: "Palette" };
+  let permitted = true,
+    result = child,
+    held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      assert.deepEqual(q.params.includedThreadIds, [main]);
+      assert(q.params.currentAccountOnly);
+      assert(q.params.useStateDbOnly);
+      assert.equal(q.params.archived, false);
+      const keep = permitted && (!q.params.cwd || q.params.cwd === parent.cwd);
+      p.respond(q, page(keep ? [parent] : []));
+    } else if (q.method === "web/catalog/linkedSide") {
+      assert.deepEqual(q.params, { threadId: main, sideThreadId: side });
+      if (result === "hold") held = q;
+      else p.respond(q, { side: result });
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  const start = peer.messages.length,
+    ref = { main, side },
+    term = `https://example.org/?thread=${main}&side=${side}`;
+  for (const invalid of [
+    {},
+    null,
+    { main, side: "bad" },
+    { main, side: main },
+    { main: "bad", side },
+  ])
+    assert.deepEqual(await client.findSessionLink(invalid), {
+      status: "unsupported",
+      thread: null,
+      side: null,
+    });
+  assert.equal(peer.messages.length, start);
+  assert.equal((await client.findSessionLink(ref, "/elsewhere")).side, null);
+  permitted = false;
+  assert.equal((await client.findSessionLink(ref)).thread, null);
+  assert(!peer.messages.some((q) => q.method === "web/catalog/linkedSide"));
+  permitted = true;
+  assert.equal(
+    (await client.findSessionLink({ main, side: null })).thread.id,
+    main,
+  );
+  assert(!peer.messages.some((q) => q.method === "web/catalog/linkedSide"));
+  const found = await client.searchCatalogLink(term, ref);
+  assert.equal(found.thread.id, main);
+  assert.deepEqual(found.side, child);
+  assert.equal(client.catalogSearch.kind, "link");
+  assert.equal(client.catalogSearch.query, term);
+  assert.deepEqual([...client.catalogSearch.ids], [main]);
+  assert.deepEqual(
+    client.state.threads.map((r) => r.id),
+    [main],
+  );
+  peer.notify("thread/name/updated", { threadId: side, threadName: "Revised" });
+  assert.equal(client.catalogSearch.side.name, "Revised");
+  await client.refresh(true);
+  assert.equal(client.catalogSearch.side.name, "Revised");
+  const seen = peer.messages.length;
+  await client.searchCatalogLink(term, ref);
+  assert.equal(peer.messages.length, seen);
+  result = null;
+  assert.deepEqual(await client.searchCatalogLink(term, ref, true), {
+    status: "done",
+    thread: null,
+    side: null,
+  });
+  assert.deepEqual(client.state.threads, []);
+  assert.equal(client.catalogSessionById(main), null);
+  result = { ...child, attachedToThreadId: side };
+  assert.equal((await client.findSessionLink(ref)).status, "retry");
+  for (const invalidation of [
+    "archive child",
+    "delete parent",
+    "clear",
+    "account",
+    "disconnect",
+  ]) {
+    client.clearCatalogSearch();
+    result = "hold";
+    held = null;
+    const lookup = client.searchCatalogLink(term, ref);
+    await until(() => held);
+    if (invalidation === "archive child")
+      peer.notify("thread/archived", { threadId: side });
+    if (invalidation === "delete parent")
+      peer.notify("thread/deleted", { threadId: main });
+    if (invalidation === "clear") client.clearCatalogSearch();
+    if (invalidation === "account") peer.notify("account/updated", {});
+    if (invalidation === "disconnect") peer.close();
+    peer.respond(held, { side: child });
+    await lookup;
+    assert(!client.catalogSearch?.side);
+    assert(!client.catalogSearch?.ids.has(main));
+    assert.equal(client.catalogSessionById(main), null);
+    if (invalidation !== "disconnect") await client.refresh(true);
+  }
+  assert(
+    !peer.messages
+      .slice(start)
+      .some((q) =>
+        [
+          "thread/read",
+          "thread/resume",
+          "web/sideConversation/open",
+          "thread/search",
+        ].includes(q.method),
+      ),
+  );
 });
 
 test("directory title pages preserve loaded rows and carry live changes without fetching session histories", async (t) => {

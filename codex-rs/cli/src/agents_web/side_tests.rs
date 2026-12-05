@@ -84,6 +84,115 @@ fn side_operations_require_the_confirmed_main_or_its_verified_child() -> anyhow:
     Ok(())
 }
 
+#[test]
+fn catalog_side_links_accept_only_canonical_distinct_ids_on_indexed_daemons() {
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let mut tab = BrowserTab {
+        home: Some(PathBuf::from("/studio")),
+        ..Default::default()
+    };
+    let req = |tab: &mut BrowserTab, params: Value| {
+        client_message(
+            &json!({"id":5,"method":"web/catalog/linkedSide","params":params}).to_string(),
+            tab,
+            "/studio",
+        )
+    };
+    let good = json!({"threadId":parent,"sideThreadId":child});
+    assert!(req(&mut tab, good.clone()).is_err());
+    tab.account_lookup = catalog_membership::AccountLookup::Indexed;
+    assert!(
+        matches!(req(&mut tab,good),Ok(Some(BrowserRequest::LinkedSide(_,main,side,_))) if main==parent && side==child)
+    );
+    for bad in [
+        json!({"threadId":parent,"sideThreadId":parent}),
+        json!({"threadId":parent,"sideThreadId":"bad"}),
+        json!({"threadId":parent,"sideThreadId":child,"path":"/studio/notes"}),
+        json!({"threadId":"ABCDEF00-0000-4000-8000-000000000001","sideThreadId":child}),
+    ] {
+        assert!(req(&mut tab, bad).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -> anyhow::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let sessions = root.path().join(codex_rollout::SESSIONS_SUBDIR);
+    std::fs::create_dir(&sessions)?;
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let path = sessions.join(format!("rollout-2026-01-01T00-00-00-{child}.jsonl"));
+    write_side_rollout(
+        &path,
+        child,
+        parent,
+        true,
+        SideConversationPolicy::Attached.fork_items(),
+    )?;
+    let socket = root.path().join("lookup.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let daemon = tokio::spawn(async move {
+        for visible in [false, true] {
+            let (stream, _) = listener.accept().await?;
+            let mut peer = tokio_tungstenite::accept_async(stream).await?;
+            let mut child_reads = 0;
+            while let Some(frame) = peer.next().await {
+                let Ok(frame) = frame else { break };
+                if frame.is_close() {
+                    break;
+                }
+                let q: Value = serde_json::from_str(&frame.into_text()?)?;
+                let params = &q["params"];
+                let response = match q["method"].as_str() {
+                    Some("initialize") => json!({"userAgent":"codex/0.174.0"}),
+                    Some("initialized") => continue,
+                    Some("thread/list") => {
+                        assert_eq!(params["currentAccountOnly"], true);
+                        assert_eq!(params["archived"], false);
+                        assert_eq!(params["useStateDbOnly"], true);
+                        assert_eq!(params["limit"], 1);
+                        let rows = if params["attachedToThreadId"].is_null() {
+                            assert_eq!(params["includedThreadIds"], json!([parent]));
+                            if visible {
+                                json!([{ "id":parent,"ephemeral":false,"attachedToThreadId":null }])
+                            } else {
+                                json!([])
+                            }
+                        } else {
+                            assert!(visible);
+                            assert_eq!(params["attachedToThreadId"], parent.to_string());
+                            assert_eq!(params["includedThreadIds"], json!([child]));
+                            child_reads += 1;
+                            json!([{ "id":child,"ephemeral":false,"attachedToThreadId":parent,"name":"Paint","path":path }])
+                        };
+                        json!({"data":rows,"nextCursor":null})
+                    }
+                    method => anyhow::bail!("unexpected lookup request: {method:?}"),
+                };
+                peer.send(DaemonMessage::text(
+                    json!({"id":q["id"],"result":response}).to_string(),
+                ))
+                .await?;
+            }
+            assert_eq!(child_reads, usize::from(visible));
+        }
+        anyhow::Ok(())
+    });
+    assert_eq!(
+        linked_side(&socket, root.path(), parent, child).await?,
+        Value::Null
+    );
+    assert_eq!(
+        linked_side(&socket, root.path(), parent, child).await?,
+        json!({"id":child,"attachedToThreadId":parent,"name":"Paint"})
+    );
+    daemon.await??;
+    Ok(())
+}
+
 fn write_side_rollout(
     path: &Path,
     child: ThreadId,
