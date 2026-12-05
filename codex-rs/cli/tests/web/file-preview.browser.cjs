@@ -399,6 +399,25 @@ async function verify(browser, width, capture = async () => {}) {
       await child.close();
       await heading.waitFor();
     }
+    const detached = await ctx.newPage();
+    const url = new URL("/", origin);
+    url.searchParams.set("view", "file");
+    url.searchParams.set("file", folder);
+    url.hash = "token=test";
+    await detached.goto(url.href);
+    const preview = detached.locator("#file-preview-content");
+    const guideEntry = preview.getByRole("link", { name: /guide\.md/ });
+    const guideHeading = preview.getByRole("heading", { name: "Report guide" });
+    await open(guideEntry);
+    await guideHeading.waitFor();
+    await detached.goBack();
+    await guideEntry.waitFor();
+    assert.equal(new URL(detached.url()).searchParams.get("file"), folder);
+    await detached.goForward();
+    await guideHeading.waitFor();
+    assert.equal(new URL(detached.url()).searchParams.get("file"), guide);
+    assert(!new URL(detached.url()).searchParams.has("thread"));
+    await detached.close();
     assert.equal(
       await page.evaluate(
         () => document.documentElement.scrollWidth - innerWidth,
