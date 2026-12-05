@@ -2136,6 +2136,8 @@ moreSessions.onclick = async () => {
       }
       moreSessions.removeAttribute("aria-disabled");
       moreSessions.hidden =
+        (filter === "unread" &&
+          client.unreadCoverage?.status !== "unavailable") ||
         Boolean(pastedSessionLink($("query").value.trim())) ||
         !client.hasMoreCatalogThreads;
     }
@@ -2983,6 +2985,7 @@ function renderCatalog() {
     catalogDirectory,
   );
   syncDecisionChecks();
+  syncUnreadSearch();
   const filterStatus = client.catalogFilterStatus;
   const savedSearch = client.catalogSearch;
   const link = pastedSessionLink(query);
@@ -3028,6 +3031,7 @@ function renderCatalog() {
     selectedStatus,
     selectedOperation,
     client.hasMoreCatalogThreads,
+    filter === "unread" && client.unreadCoverage?.status === "unavailable",
     filterStatus,
     savedSearch?.status,
     savedSearch?.side?.name,
@@ -3312,7 +3316,11 @@ function renderCatalog() {
     target?.focus({ preventScroll: true });
   }
   if (!moreSessions.hasAttribute("aria-disabled"))
-    moreSessions.hidden = Boolean(link) || !client.hasMoreCatalogThreads;
+    moreSessions.hidden =
+      (filter === "unread" &&
+        client.unreadCoverage?.status !== "unavailable") ||
+      Boolean(link) ||
+      !client.hasMoreCatalogThreads;
   const moreLabel =
     catalogDirectory && filterStatus === "more"
       ? "Load more in this directory"
@@ -4737,6 +4745,40 @@ const decisionInbox = installDecisionInbox({
   },
 });
 const catalogDecisionCheck = $("catalog-decision-check");
+const unreadSearch = $("catalog-unread-search");
+function syncUnreadSearch() {
+  const coverage = client.unreadCoverage;
+  if (filter !== "unread" && coverage?.status === "checking")
+    client.stopUnreadSearch();
+  unreadSearch.hidden =
+    filter !== "unread" || (!coverage && !client.hasMoreCatalogThreads);
+  if (unreadSearch.hidden) return;
+  const [status, button] = unreadSearch.children;
+  const count = `${coverage?.checked ?? 0} ${coverage?.checked === 1 ? "receipt" : "receipts"} checked`;
+  const views = {
+    checking: ["Stop searching", `Finding unread sessions… ${count}.`],
+    more: ["Find more unread", `${count}. More sessions remain.`],
+    stopped: ["Continue search", `Search stopped. ${count}.`],
+    retry: ["Retry unread search", `Search incomplete. ${count}.`],
+    unavailable: [
+      "Retry unread search",
+      "Saved read receipts are unavailable.",
+    ],
+    done: ["Search again", `Reached the end. ${count}.`],
+  };
+  const [label, note] = views[coverage?.status] ?? [
+    "Find older unread",
+    "Older sessions may be unread.",
+  ];
+  if (status.textContent !== note) status.textContent = note;
+  if (button.textContent !== label) button.textContent = label;
+  button.disabled =
+    state.connection !== "connected" || state.catalogStatus !== "ready";
+}
+unreadSearch.querySelector("button").onclick = () => {
+  if (client.unreadCoverage?.status === "checking") client.stopUnreadSearch();
+  else void client.findOlderUnread();
+};
 const inboxDecisionCheck = $("inbox-decision-check");
 let decisionCheckOrigin;
 let decisionQuery;

@@ -8514,3 +8514,102 @@ test("a failed revalidation withholds only a discovered decision and the next ch
   peer.notify("thread/archived", { threadId: old.id });
   assert(!hit());
 });
+
+test("a newer read notification wins over a delayed receipt snapshot for a verified unread session", async (t) => {
+  const rows = Array.from({ length: 27 }, (_, i) =>
+    row(`41000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, 100 - i, {
+      source: "cli",
+      cwd: "/studio",
+    }),
+  );
+  const older = rows.at(-1);
+  let unread = true,
+    revision = 1,
+    hold = false,
+    release,
+    archived = false,
+    foreign = false;
+  const receipt = (r) => ({
+    revision: String(revision),
+    firstUnread: r === older && unread ? { type: "threadStart" } : null,
+  });
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") {
+      p.respond(q, { userAgent: "sample/0.174.0" });
+      return true;
+    }
+    if (q.method !== "thread/list") return false;
+    const a = q.params,
+      records = rows.filter(
+        (r) =>
+          !a.sourceKinds.length &&
+          !a.sectionId &&
+          (!a.includedThreadIds || a.includedThreadIds.includes(r.id)) &&
+          (r !== older || (!archived && !foreign)),
+      );
+    const i = Number(a.cursor) || 0,
+      end = i + a.limit,
+      items = records.slice(i, end),
+      result = {
+        ...page(items, end < records.length ? String(end) : null),
+        readStates: Object.fromEntries(items.map((r) => [r.id, receipt(r)])),
+      };
+    if (hold && a.includedThreadIds?.includes(older.id)) {
+      hold = false;
+      release = () => p.respond(q, result);
+    } else p.respond(q, result);
+    return true;
+  });
+  const change = (value) => {
+    unread = value;
+    revision++;
+    peer.notify("thread/readState/changed", {
+      threadId: older.id,
+      readState: receipt(older),
+    });
+  };
+  const hit = () =>
+    client.state.threads.find((row) => row.id === older.id)?.readState
+      ?.firstUnread;
+  await until(() => client.state.catalogStatus === "ready");
+  await client.findOlderUnread();
+  assert(hit());
+  async function late(initial, latest) {
+    unread = initial;
+    hold = true;
+    release = null;
+    const job = client.refresh(true);
+    await until(() => release);
+    change(latest);
+    release();
+    await job;
+    await client.refresh(true);
+    assert.equal(Boolean(hit()), latest);
+  }
+  await late(false, true);
+  await late(true, false);
+  unread = true;
+  await client.findOlderUnread();
+  await client.findOlderUnread();
+  assert(hit());
+  foreign = true;
+  await client.refresh(true);
+  assert(!hit());
+  foreign = false;
+  await client.findOlderUnread();
+  await client.findOlderUnread();
+  assert(hit());
+  archived = true;
+  peer.notify("thread/archived", { threadId: older.id });
+  await client.refresh(true);
+  assert(!hit());
+  assert(
+    !peer.messages.some((q) =>
+      [
+        "thread/resume",
+        "thread/readState/update",
+        "web/catalog/readState/update",
+      ].includes(q.method),
+    ),
+  );
+});
