@@ -2708,7 +2708,13 @@ export function createAgentClient({
       directory &&
       directory === catalogDirectory &&
       (!verifyLoadedMembership || filterPage.useCwdOnly);
-    if (directory !== catalogDirectory) clearCatalogSearch();
+    if (
+      directory !== catalogDirectory ||
+      (catalogSearch?.kind === "title" &&
+        !directory &&
+        (color || draftIds !== null))
+    )
+      clearCatalogSearch();
     catalogDirectory = directory;
     catalogColor = color;
     catalogDraftIds = draftIds;
@@ -2893,7 +2899,7 @@ export function createAgentClient({
       const limit = Math.min(THREAD_PAGE, page.limit - rows.size);
       try {
         result = await catalogPage(sourceKinds, limit, cursor, {
-          cwd: directory,
+          ...(directory && { cwd: directory }),
           archived: false,
           ...(page.query && { searchTerm: page.query }),
         });
@@ -2909,7 +2915,8 @@ export function createAgentClient({
           (typeof result.nextCursor !== "string" || !result.nextCursor))
       )
         throw new Error("Invalid directory session page.");
-      if (result.data.some((row) => row?.cwd !== directory)) return false;
+      if (directory && result.data.some((row) => row?.cwd !== directory))
+        return false;
       const visible = result.data.filter(
         (row) => visibleThread(row) && row.archived !== true,
       );
@@ -2933,7 +2940,7 @@ export function createAgentClient({
           )
         ) {
           const control = await catalogPage(sourceKinds, 1, null, {
-            cwd: directory,
+            ...(directory && { cwd: directory }),
             archived: false,
             searchTerm: crypto.randomUUID(),
           });
@@ -3075,12 +3082,13 @@ export function createAgentClient({
     return result;
   }
 
-  async function searchDirectoryTitles(term) {
+  async function searchCatalogTitles(term) {
     const query = typeof term === "string" ? term.trim() : "";
     const peer = socket;
     if (
       !query ||
-      !catalogDirectory ||
+      singleThreadId ||
+      (!catalogDirectory && (catalogColor || catalogDraftIds !== null)) ||
       !peer ||
       catalogPeer !== peer ||
       state.connection !== "connected" ||
@@ -5979,7 +5987,7 @@ export function createAgentClient({
     findSessionLink,
     searchCatalogById,
     searchCatalogLink,
-    searchDirectoryTitles,
+    searchCatalogTitles,
     clearCatalogSearch,
     get catalogSearch() {
       return catalogSearch;

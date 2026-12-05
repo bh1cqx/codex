@@ -2278,9 +2278,9 @@ export function installNavigator({
         return;
       }
       if (first) first.click();
-      else if (!lookup.hidden && !drafts) lookup.click();
       else if (!byId("search-all-sessions").disabled)
         byId("search-all-sessions").click();
+      else if (!lookup.hidden && !drafts) lookup.click();
       return;
     }
     const rows = [

@@ -42,7 +42,7 @@ async function verify(browser, width) {
   const count = (n) =>
     page
       .locator("#catalog-match-count")
-      .getByText(`${n} ${n === 1 ? "match" : "matches"} in this list`, {
+      .getByText(`${n} ${n === 1 ? "match" : "matches"}`, {
         exact: true,
       })
       .waitFor();

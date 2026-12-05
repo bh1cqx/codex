@@ -114,7 +114,7 @@ async function verify(browser, width) {
     assert.equal(await page.locator(".session-row").count(), 25);
     await page.locator("#grouping").selectOption("project");
     await query.fill("cedar [v2]");
-    await count.filter({ hasText: /^3 matches in this list$/ }).waitFor();
+    await count.filter({ hasText: /^3 matches$/ }).waitFor();
     for (const [index, selector] of [
       [0, ".row-title"],
       [1, ".snippet"],
@@ -191,7 +191,7 @@ async function verify(browser, width) {
       "true",
     );
     await query.fill("orchid");
-    await count.filter({ hasText: /^0 matches in this list$/ }).waitFor();
+    await count.filter({ hasText: /^0 matches$/ }).waitFor();
     await query.press("Enter");
     await dialog.waitFor();
     assert.equal(await search.inputValue(), "orchid");

@@ -17,6 +17,10 @@ const sessions = Array.from({ length: 58 }, (_, i) => ({
 sessions[0].gitInfo = { branch: "feature/ink [blue]" };
 const distant = sessions.at(-1);
 distant.name = "Distant mica";
+const previewMatch = sessions.at(-2);
+previewMatch.cwd = `${directory}/samples`;
+previewMatch.preview = `Earlier notes about ${distant.name}`;
+previewMatch.name = "Workshop";
 
 async function check(browser, phone) {
   const page = await browser.newPage({
@@ -26,6 +30,8 @@ async function check(browser, phone) {
   });
   page.setDefaultTimeout(5000);
   const queries = [];
+  const messages = [];
+  let expectedDirectory;
   let catalog = sessions;
   let failure = null;
   let hold = false;
@@ -45,7 +51,11 @@ async function check(browser, phone) {
         const query = params.searchTerm;
         if (query) {
           queries.push(params);
-          assert.equal(params.cwd, directory);
+          assert.equal(params.cwd, expectedDirectory);
+          assert.equal(
+            Object.hasOwn(params, "cwd"),
+            Boolean(expectedDirectory),
+          );
           assert.equal(params.archived, false);
           assert.equal(params.currentAccountOnly, true);
           assert.equal(params.useStateDbOnly, true);
@@ -60,7 +70,9 @@ async function check(browser, phone) {
             : catalog.filter(
                 (s) =>
                   (!params.cwd || s.cwd === params.cwd) &&
-                  (!query || s.name.includes(query)) &&
+                  (!query ||
+                    s.name.includes(query) ||
+                    s.preview?.includes(query)) &&
                   (!params.includedThreadIds ||
                     params.includedThreadIds.includes(s.id)),
               );
@@ -73,6 +85,9 @@ async function check(browser, phone) {
           });
         if (hold && query && !params.sourceKinds?.length) held = finish;
         else finish();
+      } else if (method === "thread/search") {
+        messages.push(params.searchTerm);
+        send({ data: [], nextCursor: null });
       } else if (method === "thread/resume" || method === "thread/read") {
         if (method === "thread/resume") resumes++;
         send({
@@ -84,6 +99,7 @@ async function check(browser, phone) {
     })(page);
     const button = (name) => page.getByRole("button", { name, exact: true });
     const search = button("Search titles in this directory");
+    const globalTitles = button("Search titles");
     const action = (n) => (phone ? n.tap() : n.press("Enter"));
     const query = page.locator("#query");
     const row = (s) => page.locator(`.session-row[data-thread-id="${s.id}"]`);
@@ -93,11 +109,11 @@ async function check(browser, phone) {
           document.querySelectorAll("#session-list .session-row").length === n,
         n,
       );
-    async function holdSearch() {
+    async function holdSearch(control = search) {
       hold = true;
       held = null;
       await query.fill(term);
-      await action(search);
+      await action(control);
       await button("Searching titles…").waitFor();
       for (let i = 0; !held && i < 100; i++) await page.waitForTimeout(25);
       assert(held, "Expected an outstanding directory lookup");
@@ -124,6 +140,58 @@ async function check(browser, phone) {
     }
     await page.goto(origin + "/#token=test");
     await row(sessions[0]).waitFor();
+    await query.fill(distant.name);
+    await count(0);
+    await globalTitles.waitFor();
+    assert.deepEqual(queries, []);
+    assert.deepEqual(messages, []);
+    await query.press("Enter");
+    const switcher = page.locator("#navigator[open]");
+    await switcher
+      .getByText("No matching sessions.", { exact: true })
+      .waitFor();
+    assert.deepEqual(messages, [distant.name.toLowerCase()]);
+    assert.deepEqual(queries, []);
+    await switcher.getByRole("combobox").press("Escape");
+    await action(globalTitles);
+    await count(2);
+    await button("Titles searched").waitFor();
+    assert.deepEqual(
+      queries.map((q) => q.sourceKinds).sort((a, b) => a.length - b.length),
+      [[], ["exec", "appServer", "subAgent"]],
+    );
+    assert.deepEqual(messages, [distant.name.toLowerCase()]);
+    await row(previewMatch).locator(".snippet-line mark").waitFor();
+    await action(row(previewMatch));
+    await page
+      .locator("#conversation-title")
+      .getByText(previewMatch.name)
+      .waitFor();
+    await action(page.locator("#back"));
+    await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+    assert(
+      await row(previewMatch).evaluate((el) => el === document.activeElement),
+    );
+    assert.equal(await query.inputValue(), distant.name);
+    assert.equal(resumes, 1);
+    await holdSearch(globalTitles);
+    if (phone) await page.locator("#more-filters").selectOption("drafts");
+    else await action(page.locator('[data-filter="drafts"]'));
+    await deliver();
+    await query.fill(distant.name);
+    await count(0);
+    assert(await globalTitles.isHidden());
+    const draftQueries = queries.length;
+    await query.press("Enter");
+    assert.equal(queries.length, draftQueries);
+    assert.deepEqual(messages, [distant.name.toLowerCase()]);
+    await action(page.locator('[data-filter="all"]'));
+    await globalTitles.waitFor();
+    assert.equal(await row(sessions[28]).count(), 0);
+    await query.fill("");
+    await count(25);
+    queries.length = 0;
+    expectedDirectory = directory;
     await action(button("Filter by working directory"));
     await action(button(directory));
     await button("Load more in this directory").waitFor();
@@ -139,17 +207,17 @@ async function check(browser, phone) {
     assert(!queries.some((p) => p.cursor));
     assert.equal(await row(sessions[1]).count(), 0);
     await action(button("More title matches"));
-    await count(30);
+    await count(29);
     await button("Titles searched").waitFor();
     assert(queries.some((p) => p.searchTerm === term && p.cursor));
-    await row(sessions[56]).locator(".row-title mark").waitFor();
+    await row(sessions[55]).locator(".row-title mark").waitFor();
     await row(sessions[0]).waitFor();
 
     await query.fill(distant.name);
     await count(0);
     assert(!queries.some((p) => p.searchTerm === distant.name));
     await holdEnter(query, row(distant));
-    assert.equal(resumes, 0);
+    assert.equal(resumes, 1);
     assert(await page.locator("#workspace.reading").isHidden());
     await action(row(distant));
     await page.locator("#conversation-title").getByText(distant.name).waitFor();
@@ -183,11 +251,13 @@ async function check(browser, phone) {
 
     await holdSearch();
     await action(page.locator("#clear-directory"));
+    expectedDirectory = undefined;
     await button("Search all sessions").waitFor();
     await deliver();
     assert.equal(await row(sessions[28]).count(), 0);
     await action(button("Filter by working directory"));
     await action(button(directory));
+    expectedDirectory = directory;
     await query.fill("");
 
     if (phone) await page.locator("#more-filters").selectOption("drafts");
@@ -204,7 +274,9 @@ async function check(browser, phone) {
     await count(0);
     await action(page.locator('[data-filter="all"]'));
 
-    await holdSearch();
+    await action(page.locator("#clear-directory"));
+    expectedDirectory = undefined;
+    await holdSearch(globalTitles);
     catalog = sessions.slice(0, 27);
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
     await row(sessions[1]).waitFor();
@@ -217,6 +289,7 @@ async function check(browser, phone) {
     assert(await search.isHidden());
     await action(button("Filter by working directory"));
     await action(button(directory));
+    expectedDirectory = directory;
     await query.fill("Unsupported");
     failure = { code: -32602, message: "Unknown title filter" };
     await action(search);

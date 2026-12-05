@@ -2132,10 +2132,10 @@ $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 $("query").oninput = renderCatalog;
 const catalogLookup = $("catalog-lookup");
-const directoryTitleStates = {
+const titleSearchStates = {
   loading: {
     label: "Searching titles…",
-    empty: "Searching saved session titles in this directory…",
+    empty: "Searching saved titles and previews…",
   },
   more: {
     label: "More title matches",
@@ -2152,7 +2152,7 @@ const directoryTitleStates = {
   },
   unsupported: {
     label: "Title search unavailable",
-    empty: "This daemon cannot search titles in a directory.",
+    empty: "This daemon cannot search saved titles with these filters.",
   },
 };
 const idLookupStates = {
@@ -2188,7 +2188,7 @@ catalogLookup.onclick = () => {
   if (link?.error) return;
   if (link) void client.searchCatalogLink(query, link);
   else if (exactSessionId(query)) void client.searchCatalogById(query);
-  else void client.searchDirectoryTitles(query);
+  else void client.searchCatalogTitles(query);
 };
 $("filter-draft-attachments").onclick = () => {
   draftsWithAttachments = !draftsWithAttachments;
@@ -3307,7 +3307,6 @@ function renderCatalog() {
   const searchSummary = $("catalog-search-summary");
   searchSummary.hidden =
     (!query || Boolean(link?.error)) && attachmentsToggle.hidden;
-  searchSummary.toggleAttribute("data-exact-id", Boolean(exactId));
   $("catalog-match-count").hidden = !query || Boolean(link && !found);
   $("catalog").classList.toggle("searching-link", Boolean(link));
   const searchAll = $("search-all-sessions");
@@ -3318,12 +3317,14 @@ function renderCatalog() {
   const searchAllText = searchAll.querySelector("span");
   if (searchAllText.textContent !== searchAllLabel)
     searchAllText.textContent = searchAllLabel;
+  const showTitleSearch =
+    catalogDirectory || (!catalogColor && filter !== "drafts");
   catalogLookup.hidden =
-    !query || Boolean(link?.error) || (!exactId && !catalogDirectory);
+    !query || Boolean(link?.error) || (!exactId && !showTitleSearch);
   const lookupStatus = found ? "found" : savedSearch?.status;
   const lookupState = link
     ? null
-    : (exactId ? idLookupStates : directoryTitleStates)[lookupStatus];
+    : (exactId ? idLookupStates : titleSearchStates)[lookupStatus];
   if (!catalogLookup.hidden) {
     const label = link
       ? sessionLinkStatus(lookupStatus, link.side)
@@ -3337,12 +3338,13 @@ function renderCatalog() {
         : "Search saved titles and previews using the capitalization you typed";
     catalogLookup.setAttribute(
       "aria-label",
-      link
+      lookupStatus || link
         ? label
-        : (lookupState?.label ??
-            (exactId
-              ? "Find session by ID"
-              : "Search titles in this directory")),
+        : exactId
+          ? "Find session by ID"
+          : catalogDirectory
+            ? "Search titles in this directory"
+            : label,
     );
     catalogLookup.setAttribute(
       "aria-disabled",
@@ -3353,7 +3355,7 @@ function renderCatalog() {
       ),
     );
   }
-  const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"}${exactId ? "" : " in this list"}`;
+  const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"}`;
   if (query && $("catalog-match-count").textContent !== countText)
     $("catalog-match-count").textContent = countText;
   const empty = $("list-empty");
@@ -3433,9 +3435,7 @@ function renderCatalog() {
         ? "No unread results in the loaded sessions."
         : "No unread results.";
     else if (exactId) empty.textContent = "Find this session by its saved ID.";
-    else if (query)
-      empty.textContent =
-        "Search all sessions to look through saved conversations.";
+    else if (query) empty.textContent = "No matches in the loaded sessions.";
     else if (filter !== "all")
       empty.textContent = state.hasMoreThreads
         ? "No matches in the loaded sessions."
