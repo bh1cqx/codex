@@ -1281,7 +1281,11 @@ export function installNavigator({
   const more = byId("navigator-more");
   const empty = byId("navigator-empty");
   const archive = byId("navigator-archive");
-  const scopeTitles = {
+  const titles = {
+    sessions: "Switch sessions",
+    recall: "Recall a prompt",
+    outline: "Turn outline",
+    messages: "Search this conversation",
     working: "Working sessions",
     attention: "Sessions needing you",
   };
@@ -1319,7 +1323,8 @@ export function installNavigator({
     return client.state.threads.find((thread) => thread.id === id);
   }
   function updateHeader() {
-    const previous = mode === "sessions" && !scope && previousSession();
+    const previous =
+      mode === "sessions" && !scope && !catalogLinkScope && previousSession();
     previousButton.hidden = !previous;
     previousButton.title = previous ? threadTitle(previous) : "";
     inboxButton.hidden =
@@ -1352,6 +1357,7 @@ export function installNavigator({
   let scope = "",
     catalogLinkScope;
   let restoring = false;
+  let keyboardTarget = input;
   let mode,
     sourceAccount,
     sourceThreadId,
@@ -1370,11 +1376,11 @@ export function installNavigator({
     selected = Math.min(Math.max(index, 0), list.children.length - 1);
     const active = list.children[selected];
     if (!active) {
-      input.removeAttribute("aria-activedescendant");
+      keyboardTarget.removeAttribute("aria-activedescendant");
       return;
     }
     active.setAttribute("aria-selected", "true");
-    input.setAttribute("aria-activedescendant", active.id);
+    keyboardTarget.setAttribute("aria-activedescendant", active.id);
     if (scroll) active.scrollIntoView({ block: "nearest" });
   }
 
@@ -1463,6 +1469,18 @@ export function installNavigator({
   }
 
   function draw(rows, message, previous = matches?.[selected]?.id) {
+    let keepInView = false;
+    const old = list.children[selected];
+    if (
+      old &&
+      catalogLinkScope &&
+      sessionSearch?.userSelected &&
+      document.activeElement === list
+    ) {
+      const option = old.getBoundingClientRect();
+      const bounds = list.getBoundingClientRect();
+      keepInView = option.bottom > bounds.top && option.top < bounds.bottom;
+    }
     matches = rows;
     const elements = rows.map((row, index) => {
       const option = document.createElement("button");
@@ -1532,6 +1550,7 @@ export function installNavigator({
         0,
         rows.findIndex((row) => row.id === previous),
       ),
+      keepInView,
     );
     empty.textContent = message;
     empty.hidden = !message;
@@ -2231,17 +2250,17 @@ export function installNavigator({
     matches = [];
     input.value = query;
     const sessions = mode === "sessions";
-    archive.hidden = !sessions || Boolean(scope);
+    const choosingLink = Boolean(catalogLinkScope);
+    keyboardTarget.removeAttribute("aria-activedescendant");
+    keyboardTarget = choosingLink ? list : input;
+    input.parentElement.hidden = choosingLink;
+    if (choosingLink) list.tabIndex = 0;
+    else list.removeAttribute("tabindex");
+    archive.hidden = !sessions || Boolean(scope) || choosingLink;
     archive.setAttribute("aria-pressed", "false");
-    byId("navigator-title").textContent =
-      scopeTitles[scope] ??
-      (sessions
-        ? "Switch sessions"
-        : mode === "recall"
-          ? "Recall a prompt"
-          : mode === "outline"
-            ? "Turn outline"
-            : "Search this conversation");
+    byId("navigator-title").textContent = choosingLink
+      ? "Choose a linked session"
+      : (titles[scope] ?? titles[mode]);
     input.placeholder = scope
       ? "Filter these sessions"
       : sessions
@@ -2253,7 +2272,7 @@ export function installNavigator({
             : "Search this session’s prompts";
     dialog.showModal();
     update();
-    input.focus();
+    keyboardTarget.focus();
   }
   if (/Mac|iPhone|iPad/.test(navigator.platform))
     byId("switch-shortcut").textContent = "⌘ K";
@@ -2293,7 +2312,7 @@ export function installNavigator({
     archive.setAttribute("aria-pressed", String(archived));
     byId("navigator-title").textContent = archived
       ? "Restore a session"
-      : "Switch sessions";
+      : titles.sessions;
     input.placeholder = archived
       ? "Search archived session titles"
       : "Search sessions and conversations";
@@ -2317,15 +2336,24 @@ export function installNavigator({
   });
   byId("close-navigator").onclick = () => dialog.close();
   input.oninput = () => update();
-  input.onkeydown = (event) => {
-    if (event.isComposing) return;
+  dialog.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.target !== keyboardTarget) return;
     if (event.key === "Escape") {
       event.preventDefault();
       dialog.close();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       highlight(selected + (event.key === "ArrowDown" ? 1 : -1), true);
-    } else if (event.key === "Enter") {
+    } else if (
+      event.target === list &&
+      (event.key === "Home" || event.key === "End")
+    ) {
+      event.preventDefault();
+      highlight(event.key === "Home" ? 0 : matches.length - 1, true);
+    } else if (
+      event.key === "Enter" ||
+      (event.target === list && event.key === " ")
+    ) {
       event.preventDefault();
       if (event.repeat) return;
       if (
@@ -2336,9 +2364,12 @@ export function installNavigator({
         return;
       choose(selected);
     }
-  };
+  });
   more.onclick = async () => {
-    if (sessionSearch) return findSessions(sessionSearch);
+    if (sessionSearch) {
+      if (keyboardTarget === list) list.focus({ preventScroll: true });
+      return findSessions(sessionSearch);
+    }
     const n = generation;
     more.disabled = true;
     try {
