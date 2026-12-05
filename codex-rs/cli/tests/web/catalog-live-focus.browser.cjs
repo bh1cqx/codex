@@ -86,17 +86,17 @@ async function verify(browser, phone) {
     await page.keyboard.press("ArrowDown");
     await focusOn(row(4));
 
-    const rename = () => {
-      threads[4].name = "Updated report";
+    const rename = (name) => {
+      threads[4].name = name;
       socket.send(
         JSON.stringify({
           method: "thread/name/updated",
-          params: { threadId: ids[4], threadName: threads[4].name },
+          params: { threadId: ids[4], threadName: name },
         }),
       );
     };
     await more(4).focus();
-    rename();
+    rename("Updated report");
     await row(4)
       .locator(".row-title")
       .filter({ hasText: "Updated report" })
@@ -104,9 +104,14 @@ async function verify(browser, phone) {
     await focusOn(more(4));
     if (phone) await more(4).tap();
     else await row(4).click({ button: "right" });
-    await page.locator("#row-menu").waitFor();
+    const menu = page.locator("#row-menu");
+    await menu.waitFor();
+    rename("Renamed report");
+    await page
+      .getByRole("menu", { name: "Actions for Renamed report" })
+      .waitFor();
     read(4);
-    await page.locator("#row-menu").waitFor({ state: "hidden" });
+    await menu.waitFor({ state: "hidden" });
     await focusOn(row(5));
     assert(!new URL(page.url()).searchParams.has("thread"));
 
@@ -186,11 +191,33 @@ async function verify(browser, phone) {
     );
     await row(3).waitFor({ state: "hidden" });
     await focusOn(row(4));
-    if (phone) await more(4).tap();
-    else await row(4).press("Shift+F10");
-    await page.locator("#row-menu").waitFor();
+    await page.locator("#grouping").selectOption("status");
+    const trigger = phone ? more(7) : row(7);
+    const openMenu = () => (phone ? trigger.tap() : trigger.press("Shift+F10"));
+    await openMenu();
+    await menu.waitFor();
+    const catalog = page.locator("#catalog");
+    const scroll = await catalog.evaluate((el) => el.scrollTop);
+    socket.send(
+      JSON.stringify({
+        method: "thread/status/changed",
+        params: {
+          threadId: ids[7],
+          status: { type: "active", activeFlags: [] },
+        },
+      }),
+    );
+    await row(7).getByText("Working", { exact: true }).waitFor();
+    assert.equal(await catalog.evaluate((el) => el.scrollTop), scroll);
+    assert(
+      await menu.isHidden(),
+      "The open menu stayed at the session's former position",
+    );
+    await focusOn(trigger);
+    await openMenu();
+    await menu.waitFor();
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
-    await page.locator("#row-menu").waitFor({ state: "hidden" });
+    await menu.waitFor({ state: "hidden" });
     await focusOn(page.locator("#catalog-title"));
   } finally {
     await context.close();
