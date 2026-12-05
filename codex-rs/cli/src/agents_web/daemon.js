@@ -6688,6 +6688,12 @@ export function createAgentClient({
     },
     sessionInDirectory,
     recentDirectoryRows,
+    get catalogPageLimit() {
+      return usesFilterPage() ? filterPage.limit : visible;
+    },
+    get catalogPreviewsPending() {
+      return previewJobs.size > 0 || previewQueue.length > 0;
+    },
     get hasMoreCatalogThreads() {
       if (usesFilterPage()) return filterPage.status === "more";
       return state.hasMoreThreads;

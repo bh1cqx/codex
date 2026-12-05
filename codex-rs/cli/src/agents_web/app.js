@@ -224,6 +224,13 @@ const client = createAgentClient({
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
       recentDirectoryFilters.clear();
       pendingDirectoryFilter = "";
+      catalogReturn = null;
+      pendingCatalogReturn = null;
+      if (history.state?.catalogReturn) {
+        const entry = { ...history.state };
+        delete entry.catalogReturn;
+        history.replaceState(entry, "");
+      }
     }
     if (next.connection === "disconnected") {
       pendingDirectoryFilter = "";
@@ -469,6 +476,7 @@ let catalogColor = "";
 let selected;
 let renderedThread;
 let catalogReturn;
+let pendingCatalogReturn;
 let previousTurns, previousHooks, previousCheckpointAccess;
 let previousRequests;
 let previousQuestions;
@@ -527,15 +535,27 @@ function updateUrl(id, replace = false, side = null) {
   url.searchParams.delete("worktree");
   url.searchParams.delete("compare");
   clearFileTarget(url);
-  if (url.href !== location.href)
-    history[replace ? "replaceState" : "pushState"]({}, "", url);
+  if (url.href !== location.href) {
+    const bookmark =
+      catalogReturn?.id === id &&
+      (catalogReturn.order ? catalogReturn.bookmark : catalogReturn);
+    history[replace ? "replaceState" : "pushState"](
+      bookmark ? { catalogReturn: bookmark } : {},
+      "",
+      url,
+    );
+  }
 }
 let linkActivation = 0;
 function openThread(id, push = true, side = null) {
   linkActivation++;
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
-  if (!sessionWindow && id && state?.mainId !== id)
-    catalogReturn = rememberCatalogRow(id);
+  pendingCatalogReturn = null;
+  if (!sessionWindow && id && state?.mainId !== id) {
+    catalogReturn = push
+      ? rememberCatalogRow(id)
+      : history.state?.catalogReturn;
+  }
   if (push) updateUrl(id, false, side);
   return client.openThread(id, side).catch(reportRouteError);
 }
@@ -2940,6 +2960,18 @@ function adjacentCatalogRow(list, order, id) {
   )?.querySelector(".session-row");
 }
 
+function catalogReturnScope() {
+  const query = $("query").value;
+  if (pastedSessionLink(query.trim())?.error) return null;
+  return JSON.stringify([
+    filter,
+    $("grouping").value,
+    query,
+    catalogDirectory,
+    catalogColor,
+    draftsWithAttachments,
+  ]);
+}
 function rememberCatalogRow(id) {
   const catalog = $("catalog");
   const row = $(`session-entry-${id}`)?.querySelector(".session-row");
@@ -2947,17 +2979,165 @@ function rememberCatalogRow(id) {
   const top =
     row.getBoundingClientRect().top - catalog.getBoundingClientRect().top;
   if (top + row.offsetHeight <= 0 || top >= catalog.clientHeight) return null;
+  const order = [...(renderedLists.get($("session-list"))?.keys() ?? [])];
+  const visible = [
+    ...$("session-list").querySelectorAll(
+      ".session-entry:not([hidden]) .session-row",
+    ),
+  ];
+  const index = visible.indexOf(row);
+  const scope = catalogReturnScope();
   return {
     id,
     account: state.catalogAccount,
     top,
-    order: [...(renderedLists.get($("session-list"))?.keys() ?? [])],
+    order,
+    bookmark: scope && {
+      id,
+      top,
+      scope,
+      limit: client.catalogPageLimit,
+      before: visible[index - 1]?.dataset.threadId,
+      after: visible[index + 1]?.dataset.threadId,
+    },
   };
 }
 
 function restoreCatalogRow(id) {
   const saved = catalogReturn;
   catalogReturn = null;
+  if (
+    saved?.id === id &&
+    !saved.order &&
+    Number.isFinite(saved.top) &&
+    Number.isSafeInteger(saved.limit) &&
+    saved.limit > 0 &&
+    [saved.before, saved.after].every(
+      (n) =>
+        n === undefined || (typeof n === "string" && sessionIdPattern.test(n)),
+    ) &&
+    typeof saved.scope === "string" &&
+    saved.scope === catalogReturnScope()
+  ) {
+    pendingCatalogReturn = { ...saved, account: state.catalogAccount };
+    $("catalog-title").focus({ preventScroll: true });
+    resumeCatalogReturn();
+    return;
+  }
+  focusCatalogRow(id, saved?.order ? saved : null);
+}
+
+function resumeCatalogReturn() {
+  const saved = pendingCatalogReturn;
+  if (!saved) return;
+  if (
+    state.selectedId ||
+    state.catalogAccount !== saved.account ||
+    saved.scope !== catalogReturnScope() ||
+    state.connection !== "connected" ||
+    state.catalogStatus === "error"
+  ) {
+    pendingCatalogReturn = null;
+    return;
+  }
+  if (saved.focusedId) {
+    settleCatalogReturn(saved);
+    return;
+  }
+  if (
+    state.catalogStatus !== "ready" ||
+    client.catalogFilterStatus === "loading" ||
+    saved.loading
+  )
+    return;
+  const entry = $(`session-entry-${saved.id}`);
+  const nearby = [saved.before, saved.after].every(
+    (id) => !id || $(`session-entry-${id}`),
+  );
+  const depth = client.catalogPageLimit;
+  if (
+    !entry?.hidden &&
+    (!entry || !nearby) &&
+    depth < saved.limit &&
+    client.hasMoreCatalogThreads &&
+    !moreSessions.hidden &&
+    depth !== saved.lastLimit
+  ) {
+    saved.lastLimit = depth;
+    saved.loading = true;
+    client
+      .loadMoreCatalogThreads()
+      .catch(() => {
+        if (pendingCatalogReturn === saved) pendingCatalogReturn = null;
+      })
+      .finally(() => {
+        saved.loading = false;
+        schedule();
+      });
+    return;
+  }
+  saved.loading = true;
+  const target = focusCatalogRow(saved.id, {
+    ...saved,
+    order: [saved.before, saved.id, saved.after].filter(Boolean),
+  });
+  if (!target?.matches(".session-row")) {
+    pendingCatalogReturn = null;
+    return;
+  }
+  saved.focusedId = target.dataset.threadId;
+  settleCatalogReturn(saved);
+}
+
+function settleCatalogReturn(saved) {
+  // Slow previews can resize rows well after paging. Resume on render without refocusing.
+  if (saved.frame) return;
+  let frames = 0,
+    quietFrames = 0;
+  const settle = () => {
+    if (pendingCatalogReturn !== saved) return;
+    saved.frame = 0;
+    const focused = document.activeElement;
+    if (
+      focused?.dataset.threadId === saved.focusedId &&
+      !state.selectedId &&
+      saved.scope === catalogReturnScope()
+    ) {
+      const delta = positionCatalogRow(focused, saved.top);
+      if (client.catalogPreviewsPending) return;
+      quietFrames = Math.abs(delta) <= 1 ? quietFrames + 1 : 0;
+      if (quietFrames < 4 && ++frames < 30) {
+        saved.frame = requestAnimationFrame(settle);
+        return;
+      }
+    }
+    pendingCatalogReturn = null;
+  };
+  saved.frame = requestAnimationFrame(settle);
+}
+
+for (const type of [
+  "pointerdown",
+  "wheel",
+  "touchstart",
+  "keydown",
+  "input",
+  "focusin",
+])
+  document.addEventListener(
+    type,
+    (event) => {
+      const internalFocus =
+        event.target === $("catalog-title") ||
+        (pendingCatalogReturn?.focusedId &&
+          event.target.dataset?.threadId === pendingCatalogReturn.focusedId);
+      if (event.type !== "focusin" || !internalFocus)
+        pendingCatalogReturn = null;
+    },
+    { capture: true, passive: true },
+  );
+
+function focusCatalogRow(id, saved) {
   const entry = $(`session-entry-${id}`);
   const list = $("session-list");
   const same = saved?.id === id && saved.account === state.catalogAccount;
@@ -2978,18 +3158,25 @@ function restoreCatalogRow(id) {
       same && draftsWithAttachments
         ? $("filter-draft-attachments")
         : $("catalog-title");
+  if (pendingCatalogReturn)
+    pendingCatalogReturn.focusedId = target.dataset.threadId;
   target.focus({ preventScroll: true });
-  if (same && list.contains(target)) {
-    const catalog = $("catalog");
-    const top = Math.min(
-      Math.max(0, saved.top),
-      Math.max(0, catalog.clientHeight - target.offsetHeight),
-    );
-    catalog.scrollTop +=
-      target.getBoundingClientRect().top -
-      catalog.getBoundingClientRect().top -
-      top;
-  } else target.scrollIntoView({ block: "nearest" });
+  if (same && list.contains(target)) positionCatalogRow(target, saved.top);
+  else target.scrollIntoView({ block: "nearest" });
+  return target;
+}
+function positionCatalogRow(target, y) {
+  const catalog = $("catalog");
+  const top = Math.min(
+    Math.max(0, y),
+    Math.max(0, catalog.clientHeight - target.offsetHeight),
+  );
+  const delta =
+    target.getBoundingClientRect().top -
+    catalog.getBoundingClientRect().top -
+    top;
+  if (Math.abs(delta) > 0.5) catalog.scrollTop += delta;
+  return delta;
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner;
@@ -9940,6 +10127,7 @@ function render() {
   } else {
     renderCatalog();
     rowMenu.sync();
+    resumeCatalogReturn();
   }
   if (changedThread) {
     $("notice").hidden = true;

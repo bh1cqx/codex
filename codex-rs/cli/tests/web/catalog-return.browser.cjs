@@ -10,7 +10,7 @@ async function check(browser, phone) {
   });
   try {
     const page = await context.newPage();
-    const threads = Array.from({ length: 24 }, (_, i) => ({
+    const threads = Array.from({ length: 130 }, (_, i) => ({
       id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
       name: `Weekly report ${i + 1}`,
       cwd: "/projects/reports",
@@ -20,22 +20,79 @@ async function check(browser, phone) {
       historyMode: "paginated",
       canAcceptDirectInput: true,
     }));
-    let socket;
+    let socket, loadedId, releasePage, pageStarted;
+    const pageLimits = [];
+    let delayedPreviews = false;
     const archived = new Set();
     await fixture(
       threads.map((t) => t.id),
       ({ method, params, id, peer }) => {
         socket = peer;
         let result;
-        if (method === "thread/list")
+        if (method === "initialize") result = { userAgent: "fixture/0.174.0" };
+        else if (method === "thread/loaded/list")
+          result = { data: loadedId ? [loadedId] : [], nextCursor: null };
+        else if (method === "thread/list") {
+          const eligible =
+            params.archived || params.sectionId || params.sourceKinds?.length
+              ? []
+              : threads.filter(
+                  (t) =>
+                    !archived.has(t.id) &&
+                    (!params.includedThreadIds ||
+                      params.includedThreadIds.includes(t.id)),
+                );
+          const start = Number(params.cursor) || 0,
+            end = start + params.limit;
           result = {
-            data:
-              params.sectionId || params.sourceKinds?.length
-                ? []
-                : threads.filter((t) => !archived.has(t.id)),
+            data: eligible.slice(start, end),
+            nextCursor: end < eligible.length ? String(end) : null,
+          };
+          if (
+            !params.sectionId &&
+            !params.sourceKinds?.length &&
+            !params.includedThreadIds
+          ) {
+            pageLimits.push(params.limit);
+            if (pageStarted && params.limit > 25) {
+              releasePage = () => peer.send(JSON.stringify({ id, result }));
+              pageStarted();
+              pageStarted = null;
+              return true;
+            }
+          }
+        } else if (method === "thread/turns/list") {
+          result = {
+            data: [{ id: "sample", status: "completed", items: [] }],
             nextCursor: null,
           };
-        else if (method === "thread/resume" || method === "thread/read")
+        } else if (method === "thread/items/list") {
+          const data = [
+            {
+              turnId: "sample",
+              item: {
+                id: "prompt",
+                type: "userMessage",
+                content: [{ type: "text", text: "Read the report" }],
+              },
+            },
+            {
+              turnId: "sample",
+              item: {
+                id: "reply",
+                type: "agentMessage",
+                text: "The weekly report is ready",
+              },
+            },
+          ];
+          const reply = () =>
+            peer.send(
+              JSON.stringify({ id, result: { data, nextCursor: null } }),
+            );
+          if (delayedPreviews) setTimeout(reply, 18);
+          else reply();
+          return true;
+        } else if (method === "thread/resume" || method === "thread/read")
           result = {
             thread: threads.find((t) => t.id === params.threadId),
             initialTurnsPage: { data: [], nextCursor: null },
@@ -73,28 +130,52 @@ async function check(browser, phone) {
           el.getBoundingClientRect().top - catalog.getBoundingClientRect().top,
         );
       });
-    const center = (target) =>
-      target.evaluate((el) => {
-        el.focus({ preventScroll: true });
+    const center = async (target) => {
+      const id = await target.getAttribute("data-thread-id");
+      const settled = await page.evaluate(async (id) => {
         const catalog = document.getElementById("catalog");
-        const offset = () =>
-          el.getBoundingClientRect().top - catalog.getBoundingClientRect().top;
-        catalog.scrollTop +=
-          offset() - (catalog.clientHeight - el.offsetHeight) / 2;
-      });
+        let stable = 0;
+        for (let frame = 0; frame < 120 && stable < 4; frame++) {
+          await new Promise(requestAnimationFrame);
+          const row = document.querySelector(
+            `.session-row[data-thread-id="${id}"]`,
+          );
+          row.focus({ preventScroll: true });
+          const delta =
+            row.getBoundingClientRect().top -
+            catalog.getBoundingClientRect().top -
+            (catalog.clientHeight - row.offsetHeight) / 2;
+          const top = Math.max(
+            0,
+            Math.min(
+              catalog.scrollTop + delta,
+              catalog.scrollHeight - catalog.clientHeight,
+            ),
+          );
+          if (Math.abs(top - catalog.scrollTop) <= 1) stable++;
+          else {
+            catalog.scrollTop = top;
+            stable = 0;
+          }
+        }
+        return stable === 4;
+      }, id);
+      assert(settled, "the chosen row settled before opening");
+    };
     const openingPosition = async (i) => {
       const opened = await page.evaluate(() => window.openedCatalogRow);
       assert.equal(opened.id, threads[i].id);
       assert(
         opened.y >= 0 && opened.y < 640,
-        "the session was activated on screen",
+        `session ${i + 1} was activated at ${opened.y}px`,
       );
       return opened.y;
     };
     const open = async (i) => {
       const target = row(i);
       await center(target);
-      await target.press("Enter");
+      if (phone) await target.tap();
+      else await target.press("Enter");
       await page
         .locator("#conversation-title")
         .getByText(threads[i].name, { exact: true })
@@ -111,6 +192,153 @@ async function check(browser, phone) {
       );
     };
     await row(21).waitFor();
+    const more = page.locator("#more-sessions"),
+      back = page.locator("#back");
+    const query = page.locator("#query"),
+      grouping = page.locator("#grouping");
+    await query.fill("Weekly");
+    await grouping.selectOption("directory");
+    for (const [i, viaHistory] of [
+      [7, false],
+      [38, true],
+      [111, false],
+    ]) {
+      while (!(await row(i).count())) {
+        const count = await page.locator("#session-list .session-row").count();
+        await more.click();
+        await page.waitForFunction(
+          (count) =>
+            document.querySelectorAll("#session-list .session-row").length >
+            count,
+          count,
+        );
+        await page.waitForFunction(() => {
+          const more = document.getElementById("more-sessions");
+          return (
+            !more.hasAttribute("aria-disabled") &&
+            document.activeElement !== more
+          );
+        });
+      }
+      await row(i).waitFor();
+      await row(i).locator(".snippet-line.agent").waitFor();
+      const y = await open(i);
+      // A resumed older session can appear on its own below the first catalog page.
+      loadedId = threads[i].id;
+      delayedPreviews = true;
+      await page.reload();
+      await page
+        .locator("#conversation-title")
+        .getByText(threads[i].name, { exact: true })
+        .waitFor();
+      pageLimits.length = 0;
+      if (viaHistory) await page.goBack();
+      else await back.click();
+      await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+      await page.waitForFunction(
+        (id) => document.activeElement?.dataset.threadId === id,
+        threads[i].id,
+      );
+      if (i > 25) await row(i - 1).waitFor();
+      await row(i).locator(".snippet-line.agent").waitFor();
+      await page.waitForFunction(
+        ({ id, y }) => {
+          const target = document
+            .getElementById(`session-entry-${id}`)
+            ?.querySelector(".session-row");
+          const catalog = document.getElementById("catalog");
+          return (
+            target === document.activeElement &&
+            Math.abs(
+              target.getBoundingClientRect().top -
+                catalog.getBoundingClientRect().top -
+                y,
+            ) <= 2
+          );
+        },
+        { id: threads[i].id, y },
+      );
+      await page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+      await returned(row(i), y);
+      delayedPreviews = false;
+      assert.equal(await query.inputValue(), "Weekly");
+      assert.equal(await grouping.inputValue(), "directory");
+      assert.equal(
+        pageLimits.some((limit) => limit > 25),
+        i > 25,
+      );
+      assert(pageLimits.every((limit) => limit <= 100));
+    }
+    for (const cancel of ["Preferences", "selection"]) {
+      await open(38);
+      await page.reload();
+      await page
+        .locator("#conversation-title")
+        .getByText(threads[38].name, { exact: true })
+        .waitFor();
+      const started = new Promise((resolve) => {
+        pageStarted = resolve;
+      });
+      await back.click();
+      await started;
+      const preferences = page.getByRole("dialog", { name: "Preferences" });
+      if (cancel === "Preferences") {
+        await page.locator("#preferences").click();
+        await preferences.waitFor();
+      } else {
+        await page.locator("#select-sessions").click();
+        await row(3).click();
+      }
+      const scroll = await page
+        .locator("#catalog")
+        .evaluate((el) => el.scrollTop);
+      releasePage();
+      await row(37).waitFor({ state: "attached" });
+      await page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+      assert.equal(
+        await page.locator("#catalog").evaluate((el) => el.scrollTop),
+        scroll,
+      );
+      if (cancel === "Preferences") {
+        assert(
+          await preferences.evaluate((n) => n.contains(document.activeElement)),
+        );
+        await preferences
+          .getByRole("button", { name: "Cancel", exact: true })
+          .click();
+      } else {
+        assert(
+          await row(3).evaluate(
+            (el) =>
+              el === document.activeElement && el.hasAttribute("data-selected"),
+          ),
+        );
+        await page.locator("#clear-session-selection").click();
+      }
+    }
+    const fresh = await context.newPage();
+    await fixture(threads.map((t) => t.id))(fresh);
+    await fresh.goto(`${origin}/?thread=${threads[38].id}#token=test`);
+    await fresh.locator("#back").click();
+    await fresh.locator("#workspace.reading").waitFor({ state: "hidden" });
+    assert.equal(
+      await fresh.evaluate(() => history.state?.catalogReturn),
+      undefined,
+    );
+    await fresh.close();
+    loadedId = null;
+    await query.fill("");
+    await grouping.selectOption("recent");
     for (const viaHistory of [false, true]) {
       const y = await open(16);
       if (viaHistory) await page.goBack();
