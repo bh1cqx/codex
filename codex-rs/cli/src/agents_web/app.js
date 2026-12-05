@@ -2299,7 +2299,15 @@ const catalogColorFilter = installCatalogColorFilter((color) => {
 });
 const syncStatusFilters = installStatusFilters();
 $("more-filters").onchange = (event) => {
-  filter = event.currentTarget.value;
+  const menu = event.currentTarget;
+  const choice = menu.selectedOptions[0];
+  // A native picker can commit an option after a live update removes it.
+  if (frame) renderCatalog();
+  if (!choice || choice.disabled) {
+    menu.value = activeCatalogFilter() === menu ? filter : "";
+    return;
+  }
+  filter = choice.value;
   schedule();
 };
 if (!sessionWindow && !diffWindow && !fileWindow) {
