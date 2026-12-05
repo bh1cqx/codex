@@ -138,6 +138,83 @@ async function verify(browser, touch, indexed) {
     assert(await trigger.evaluate((el) => el === document.activeElement));
     await choose("Any color");
     await expectIds(indexed ? [0, 1, 2, 3, 25] : [0, 1, 2, 3]);
+    if (indexed) {
+      const menu = page.getByRole("menu", { name: "Session color filter" });
+      const original = page.viewportSize();
+      await trigger.press("ArrowDown");
+      await page.keyboard.press("End");
+      const violet = pick("Violet");
+      const focused = () =>
+        violet.evaluate((el) => el === document.activeElement);
+      assert(await focused());
+      await page.setViewportSize(
+        touch
+          ? { width: 568, height: 250 }
+          : { width: original.width - 1, height: original.height - 1 },
+      );
+      await page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+      assert(await menu.isVisible());
+      assert(await focused());
+      const focusedInView = () =>
+        violet.evaluate((el) => {
+          const item = el.getBoundingClientRect(),
+            menu = el.parentElement.getBoundingClientRect();
+          return item.top >= menu.top && item.bottom <= menu.bottom + 1;
+        });
+      assert(
+        await focusedInView(),
+        "The focused color must be visible after resize",
+      );
+      assert.equal(
+        await pick("Any color").getAttribute("aria-checked"),
+        "true",
+      );
+      assert(
+        await menu.evaluate((el) => {
+          const box = el.getBoundingClientRect(),
+            v = visualViewport;
+          return (
+            box.left >= v.offsetLeft + 3 &&
+            box.top >= v.offsetTop + 3 &&
+            box.right <= v.offsetLeft + v.width - 3 &&
+            box.bottom <= v.offsetTop + v.height - 3
+          );
+        }),
+      );
+      for (const item of await menu.getByRole("menuitemradio").all()) {
+        await item.scrollIntoViewIfNeeded();
+        assert(
+          await item.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            return el.contains(
+              document.elementFromPoint(
+                box.left + box.width / 2,
+                box.top + box.height / 2,
+              ),
+            );
+          }),
+          `Unreachable color: ${await item.innerText()}`,
+        );
+      }
+      await page.keyboard.press("Enter");
+      await expectIds([]);
+      assert.match(await trigger.getAttribute("aria-label"), /Violet/);
+      await trigger.press("ArrowDown");
+      assert(await focused());
+      assert(
+        await focusedInView(),
+        "Reopening the menu must show its checked color",
+      );
+      await page.keyboard.press("Escape");
+      await page.setViewportSize(original);
+      await choose("Any color");
+      await expectIds([0, 1, 2, 3, 25]);
+    }
     assert(
       await clear.isVisible(),
       "A color filter can be cleared with matching sessions",
