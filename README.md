@@ -93,6 +93,10 @@ Choose the folder beside the search field to filter the list to one exact workin
 
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout. Reloading this tab also restores its directory, status filter, search, grouping and collapsed groups. A fresh tab opens the full session list.
 
+To reuse a combination of status, color, and working directory, choose **Saved views** beside **Sessions**, enter a name, and choose **Save view**. On a narrow screen, look for the bookmark icon. Choose a saved name to apply its filters and clear the search box. Your grouping stays in place. A saved **Drafts** view also remembers **With attachments**. The trash button removes a saved view.
+
+Views are available across browsers connected to the same Codex home. ChatGPT logins have separate views for each user and workspace. API-key logins share the home’s API-key views. External providers use the provider identity reported by the daemon.
+
 With a session row or group heading focused, **Page Up** and **Page Down** move through the list one screen at a time. **End** focuses the last visible entry. **Home** takes you back to the filters.
 
 Choose **By color** to group sessions by their assigned color. Pinned sessions keep their order at the top. Sessions without a color appear together at the end. Search and status filters work within this view.

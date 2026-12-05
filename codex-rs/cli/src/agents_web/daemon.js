@@ -977,6 +977,7 @@ export function createAgentClient({
   let acceptsListIds = true;
   let verifyLoadedMembership = false;
   let catalogAccount = 0;
+  let catalogViewRequest;
   let confirmedCatalogIds;
   let catalogColor = "";
   let catalogDraftIds = null;
@@ -1841,6 +1842,33 @@ export function createAgentClient({
       if (peer === socket) preferencesError(error);
       throw error;
     }
+  }
+
+  function requestCatalogViews(action, params) {
+    const peer = socket,
+      account = catalogAccount;
+    const send = () => {
+      if (peer !== socket || account !== catalogAccount)
+        throw new Error("The session catalog changed. Reopen Saved views.");
+      return request(`web/catalogViews/${action}`, params);
+    };
+    // A reopened picker reads after any save still in flight from the last one.
+    const previous = catalogViewRequest;
+    const sameConnection =
+      previous && previous.peer === peer && previous.account === account;
+    if (
+      sameConnection &&
+      previous.action === action &&
+      (action === "list" || action === "owner")
+    )
+      return previous.result;
+    const result = sameConnection ? previous.result.then(send, send) : send();
+    catalogViewRequest = { peer, account, action, result };
+    const clear = () => {
+      if (catalogViewRequest?.result === result) catalogViewRequest = null;
+    };
+    result.then(clear, clear);
+    return result;
   }
 
   function updateRow(id, fields) {
@@ -6575,6 +6603,12 @@ export function createAgentClient({
     refreshAccountRateLimits,
     refreshHostResources,
     loadPreferences,
+    catalogViewOwner: () => requestCatalogViews("owner", {}),
+    listCatalogViews: () => requestCatalogViews("list", {}),
+    saveCatalogView: (owner, view) =>
+      requestCatalogViews("save", { owner, view }),
+    removeCatalogView: (owner, view) =>
+      requestCatalogViews("remove", { owner, view }),
     async updatePreferences(patch) {
       for (const [key, value] of Object.entries(patch)) {
         if (

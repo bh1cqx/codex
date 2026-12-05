@@ -337,11 +337,17 @@ impl TryFrom<String> for SessionColor {
     type Error = &'static str;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        match value.as_str() {
-            "blue" | "teal" | "green" | "amber" | "orange" | "rose" | "violet" => Ok(Self(value)),
-            _ => Err("Unknown session color."),
-        }
+        valid_session_color(&value)
+            .then_some(Self(value))
+            .ok_or("Unknown session color.")
     }
+}
+
+pub(super) fn valid_session_color(value: &str) -> bool {
+    matches!(
+        value,
+        "blue" | "teal" | "green" | "amber" | "orange" | "rose" | "violet"
+    )
 }
 
 fn session_colors<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
@@ -654,17 +660,8 @@ impl Store {
                 apply_header(&mut updated.mobile_header, patch.mobile_header);
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
                 updated.check_size(contents.len())?;
-                codex_utils_path::write_atomically(&self.path, &contents)
-                    .context("Could not replace agents-web-preferences.json")?;
-                File::options()
-                    .write(true)
-                    .open(&self.path)?
-                    .sync_all()
-                    .context("Could not sync agents-web-preferences.json")?;
-                #[cfg(unix)]
-                File::open(self.path.parent().context("Missing Codex home")?)?
-                    .sync_all()
-                    .context("Could not sync the web preferences directory")?;
+                write_settings(&self.path, &contents)
+                    .context("Could not save agents-web-preferences.json")?;
                 updated
             }
         };
@@ -705,6 +702,18 @@ fn read(path: &Path) -> anyhow::Result<Preferences> {
     )?;
     prefs.check_size(bytes.len())?;
     Ok(prefs)
+}
+
+pub(super) fn write_settings(path: &Path, contents: &str) -> io::Result<()> {
+    codex_utils_path::write_atomically(path, contents)?;
+    File::options().write(true).open(path)?.sync_all()?;
+    #[cfg(unix)]
+    File::open(
+        path.parent()
+            .ok_or_else(|| io::Error::other("Missing Codex home"))?,
+    )?
+    .sync_all()?;
+    Ok(())
 }
 
 pub(super) fn lock_for_update(path: &Path) -> io::Result<File> {

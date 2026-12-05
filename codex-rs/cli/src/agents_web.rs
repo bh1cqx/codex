@@ -86,6 +86,9 @@ mod async_replies;
 #[path = "agents_web/catalog_membership.rs"]
 mod catalog_membership;
 
+#[path = "agents_web/catalog_views.rs"]
+mod catalog_views;
+
 #[path = "agents_web/context.rs"]
 mod context;
 
@@ -476,6 +479,8 @@ async fn relay(
     let mut goal_checks = tokio::task::JoinSet::new();
     let mut goal_change = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
+    let mut catalog_views = tokio::task::JoinSet::new();
+    let mut view_request = None;
     let mut side_lookups = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
@@ -560,6 +565,21 @@ async fn relay(
                             Err(error) => json!({"id": id, "error":{"code":-32000,"message":error.to_string()}}),
                         };
                         browser.send(BrowserMessage::text(reply.to_string())).await?;
+                    }
+                    Ok(Some(BrowserRequest::CatalogViews(id, operation, home))) => {
+                        if view_request.is_none() {
+                            let socket = state.socket.clone();
+                            let write = Arc::new(catalog_views::WriteState::default());
+                            let pending = Arc::clone(&write);
+                            let request_id = id.clone();
+                            let task = catalog_views.spawn(async move {
+                                let result = operation.run(&socket, home, Arc::clone(&write)).await;
+                                (id, account_generation, write, result)
+                            });
+                            view_request = Some((request_id, task, pending));
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Another saved views request is in progress."))).await?;
+                        }
                     }
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     Ok(Some(BrowserRequest::Tmux(id, request))) => {
@@ -794,6 +814,28 @@ async fn relay(
                 let excluded = if account == account_generation { result.unwrap_or_default() } else { Vec::new() };
                 browser.send(BrowserMessage::text(json!({"id":id,"result":{"excludedThreadIds":excluded}}).to_string())).await?;
             }
+            Some(done) = catalog_views.join_next(), if !catalog_views.is_empty() => {
+                let (id, account, write, result) = match done {
+                    Ok(value) => value,
+                    Err(error) if error.is_cancelled() => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                if write.cancelled() { continue; }
+                let reply = if account != account_generation {
+                    // A reserved write must acknowledge its outcome without exposing the old views.
+                    match result {
+                        Ok(_) => json!({"id":id,"result":{}}).to_string(),
+                        Err(_) => rpc_error(Some(&id), -32000, "Could not save the previous account's views."),
+                    }
+                } else {
+                    view_request = None;
+                    match result {
+                        Ok(value) => json!({"id":id,"result":value}).to_string(),
+                        Err(error) => rpc_error(Some(&id), -32000, &error.to_string()),
+                    }
+                };
+                browser.send(BrowserMessage::text(reply)).await?;
+            }
             Some(done) = goal_checks.join_next(), if !goal_checks.is_empty() => {
                 let (id, change, generation, peer, guard) = done?;
                 let owner = change.thread.to_string();
@@ -922,6 +964,7 @@ async fn relay(
             }
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
+                    let mut cancelled_view = None;
                     if !outgoing_answers.is_empty() { state.answers.settled(&mut outgoing_answers, &text); }
                     if state.answers.has_claims()
                         && let Some((thread, turn, item, keys)) = async_replies::recorded_item(&text)
@@ -934,6 +977,11 @@ async fn relay(
                             match note["method"].as_str() {
                                 Some("account/updated") if !workspace_routing_ready(&note["params"]) => {
                                     account_generation = account_generation.wrapping_add(1);
+                                    if let Some((id, task, write)) = view_request.take()
+                                        && write.cancel() {
+                                        task.abort();
+                                        cancelled_view = Some(id);
+                                    }
                                     auto_answer_view = None;
                                     auto_answer_owner = None;
                                     tab.account_attached = false;
@@ -952,6 +1000,10 @@ async fn relay(
                     } else if forward_daemon(&text, &mut tab) {
                         let bytes = axum::body::Bytes::from(text);
                         browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
+                    }
+                    // Invalidate the browser's queued views before rejecting their pending request.
+                    if let Some(id) = cancelled_view {
+                        browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, catalog_views::ACCOUNT_CHANGED))).await?;
                     }
                 }
                 Some(DaemonMessage::Ping(_) | DaemonMessage::Pong(_)) => (),
@@ -1008,6 +1060,7 @@ enum BrowserRequest {
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
     CatalogMembership(RequestId, Vec<ThreadId>),
+    CatalogViews(RequestId, catalog_views::Operation, PathBuf),
     LinkedSide(RequestId, ThreadId, ThreadId, PathBuf),
 }
 
@@ -1504,6 +1557,22 @@ fn client_message(
             let request = session_revert::Request::parse(req, tab)
                 .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
             return Ok(Some(BrowserRequest::Revert(req.id.clone(), request)));
+        }
+        JSONRPCMessage::Request(req) if req.method.starts_with("web/catalogViews/") => {
+            let operation = catalog_views::Operation::parse(&req.method, req.params.as_ref())
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Invalid saved view request."))?;
+            let home = tab.home.clone().ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32000,
+                    "The daemon did not provide its Codex home.",
+                )
+            })?;
+            return Ok(Some(BrowserRequest::CatalogViews(
+                req.id.clone(),
+                operation,
+                home,
+            )));
         }
         JSONRPCMessage::Request(req)
             if matches!(

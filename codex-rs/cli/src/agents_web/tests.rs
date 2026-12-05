@@ -1308,6 +1308,84 @@ async fn next(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn catalog_views_reopen_for_another_account_during_a_pending_lookup() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_owned();
+    let path = home.join("test.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let changed = json!({"method":"account/updated","params":{"reason":"login"}});
+    let notice = changed.clone();
+    let daemon = tokio::spawn(async move {
+        let mut primary = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+        let _ = primary.next().await.context("initialization")??;
+        primary
+            .send(DaemonMessage::text(
+                json!({"id":1,"result":{"codexHome":home}}).to_string(),
+            ))
+            .await?;
+        let mut pending = Vec::new();
+        for step in 0..3 {
+            let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+            let request: Value =
+                serde_json::from_str(peer.next().await.context("initialize")??.to_text()?)?;
+            assert_eq!(request["method"], "initialize");
+            peer.send(DaemonMessage::text(
+                json!({"id": request["id"],"result":{}}).to_string(),
+            ))
+            .await?;
+            let _ = peer.next().await.context("initialized")??;
+            let request: Value =
+                serde_json::from_str(peer.next().await.context("account")??.to_text()?)?;
+            assert_eq!(request["method"], "account/read");
+            if step == 0 {
+                // Leave the first account read unanswered across the switch.
+                pending.push(peer);
+                primary
+                    .send(DaemonMessage::text(notice.to_string()))
+                    .await?;
+            } else {
+                let result = json!({"account":{"type":"chatgpt"},"userId":"member","workspaceRouting":{"chatgptAccountId":"new"}});
+                peer.send(DaemonMessage::text(
+                    json!({"id":request["id"],"result":result}).to_string(),
+                ))
+                .await?;
+            }
+        }
+        let _ = primary.next().await;
+        anyhow::Ok(())
+    });
+    let mut browser = tab(addr).await?;
+    let request =
+        |id, method| DaemonMessage::text(json!({"id":id,"method":method,"params":{}}).to_string());
+    browser.send(request(1, "initialize")).await?;
+    assert!(next(&mut browser).await?["result"]["codexHome"].is_string());
+    browser.send(request(2, "web/catalogViews/list")).await?;
+    assert_eq!(next(&mut browser).await?, changed);
+    browser.send(request(3, "web/catalogViews/list")).await?;
+    let cancelled = next(&mut browser).await?;
+    assert_eq!(cancelled["id"], 2);
+    assert_eq!(
+        cancelled["error"]["message"],
+        catalog_views::ACCOUNT_CHANGED
+    );
+    let expected = format!("{:x}", Sha256::digest(br#"["chatgpt","member","new"]"#));
+    assert_eq!(
+        next(&mut browser).await?,
+        json!({"id":3,"result":{"owner":expected,"views":[]}})
+    );
+    browser.send(request(4, "web/catalogViews/owner")).await?;
+    assert_eq!(
+        next(&mut browser).await?,
+        json!({"id":4,"result":{"owner":expected}})
+    );
+    browser.close(None).await?;
+    daemon.await??;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_service()
 -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;

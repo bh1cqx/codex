@@ -1,0 +1,660 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const blue = {
+  name: "Blue notebook " + "x".repeat(50),
+  filter: "working",
+  color: "blue",
+  directory: "/projects/alpha",
+  draftsWithAttachments: false,
+};
+const rose = {
+  name: "Rose notebook",
+  filter: "attention",
+  color: "rose",
+  directory: "/projects/beta",
+  draftsWithAttachments: false,
+};
+const drafts = {
+  name: "Attachments",
+  filter: "drafts",
+  color: "",
+  directory: "",
+  draftsWithAttachments: true,
+};
+const owners = ["a".repeat(64), "b".repeat(64)];
+const sessions = Array.from({ length: 8 }, (_, i) => ({
+  id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  name: `Notebook ${i}`,
+  cwd: [2, 3, 6, 7].includes(i) ? rose.directory : blue.directory,
+  status: { type: "active", activeFlags: i % 2 ? ["waitingOnUserInput"] : [] },
+  updatedAt: 100 - i,
+  historyMode: "paginated",
+}));
+const unusualDirectory = "/projects/lab\tnotes\nweek";
+sessions[2].cwd = unusualDirectory;
+const colors = Object.fromEntries(
+  sessions.map((s, i) => [s.id, i >= 4 ? "rose" : "blue"]),
+);
+const secondWorkspace = { ...rose, name: "Other workspace" };
+
+function host() {
+  let owner = owners[0],
+    pending;
+  let rejectSave = false;
+  let reads = 0;
+  const views = new Map([
+    [owners[0], []],
+    [owners[1], [secondWorkspace]],
+  ]);
+  const preferences = {
+    colorScheme: "system",
+    palette: "github",
+    sessionColors: colors,
+  };
+  const peers = new Set();
+  const pendingPeer = new Map();
+  const setup = fixture([], ({ method, params, id, peer }) => {
+    if (!peers.has(peer)) {
+      peers.add(peer);
+      peer.onClose(() => peers.delete(peer));
+    }
+    const reply = (data) => peer.send(JSON.stringify({ id, ...data }));
+    const send = (result) => reply({ result });
+    if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+    else if (method === "web/preferences/get") send(preferences);
+    else if (method === "web/preferences/update")
+      send(Object.assign(preferences, params));
+    else if (method === "thread/list") {
+      const records = owner === owners[0] ? sessions : [sessions[5]];
+      const data =
+        params.archived || params.sectionId || params.sourceKinds?.length
+          ? []
+          : records.filter(
+              (s) =>
+                (!params.cwd || s.cwd === params.cwd) &&
+                (!params.includedThreadIds ||
+                  params.includedThreadIds.includes(s.id)),
+            );
+      send({ data, nextCursor: null });
+    } else if (method === "thread/resume" || method === "thread/read") {
+      send({
+        thread: sessions.find((s) => s.id === params.threadId),
+        initialTurnsPage: { data: [], nextCursor: null },
+      });
+    } else if (method.startsWith("web/catalogViews/")) {
+      const operation = method.split("/").at(-1);
+      if (operation === "owner") {
+        assert.deepEqual(params, {});
+        send({ owner });
+        return true;
+      }
+      if (pendingPeer.get(peer) === owner) {
+        reply({
+          error: {
+            code: -32000,
+            message: "Another saved views request is in progress.",
+          },
+        });
+        return true;
+      }
+      const saved = views.get(owner);
+      const view = params.view;
+      const previous = saved.findIndex((item) => item.name === view?.name);
+      let error;
+      if (operation === "list") {
+        reads++;
+        assert.deepEqual(params, {});
+      } else {
+        assert.equal(params.owner, owner);
+        if (operation === "save" && rejectSave) {
+          error = "Could not save this view. Try again.";
+          rejectSave = false;
+        } else if (operation === "save") {
+          assert.equal(previous, -1);
+          saved.push(view);
+        } else {
+          assert.equal(operation, "remove");
+          assert.deepEqual(saved[previous], view);
+          saved.splice(previous, 1);
+        }
+      }
+      const data = error
+        ? { error: { code: -32000, message: error } }
+        : {
+            result: {
+              owner,
+              views: [...saved].sort((a, b) =>
+                a.name.localeCompare(b.name, "en"),
+              ),
+            },
+          };
+      if (pending?.operation === operation) {
+        const heldOwner = owner;
+        pendingPeer.set(peer, heldOwner);
+        pending.ready.resolve(() => {
+          if (pendingPeer.get(peer) === heldOwner) pendingPeer.delete(peer);
+          reply(data);
+        });
+        pending = null;
+      } else reply(data);
+    } else return false;
+    return true;
+  });
+  return {
+    setup,
+    saved: () => views.get(owner),
+    reads: () => reads,
+    failNextSave() {
+      rejectSave = true;
+    },
+    hold(operation) {
+      assert(!pending);
+      pending = { operation, ready: Promise.withResolvers() };
+      return pending.ready.promise;
+    },
+    switchOwner(next) {
+      owner = next;
+      for (const peer of peers)
+        peer.send(JSON.stringify({ method: "account/updated", params: {} }));
+    },
+  };
+}
+
+const button = (inView, name) =>
+  inView.getByRole("button", { name, exact: true });
+const savedButton = (page) => button(page, "Saved views");
+const picker = (page) =>
+  page.getByRole("dialog", { name: "Saved views", exact: true });
+const choice = (page, view) => button(picker(page), view.name);
+const closeButton = (page) => button(picker(page), "Close");
+const act = (locator, touch) =>
+  touch ? locator.tap() : locator.press("Enter");
+const painted = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+
+async function visibleRows(page, indices) {
+  await page.waitForFunction(
+    (expected) => {
+      const actual = [
+        ...document.querySelectorAll(
+          ".session-entry:not([hidden]) .session-row",
+        ),
+      ]
+        .map((node) => node.dataset.threadId)
+        .sort();
+      return JSON.stringify(actual) === JSON.stringify(expected);
+    },
+    indices.map((i) => sessions[i].id).sort(),
+  );
+}
+
+async function ensureFits(page, open = false) {
+  await painted(page);
+  const measurement = await page.evaluate((open) => {
+    const rect = (el) => el.getBoundingClientRect();
+    const rects = (selector) =>
+      [...document.querySelectorAll(selector)]
+        .filter((el) => el.getClientRects().length)
+        .map(rect);
+    const inside = (r, box) =>
+      r.left >= box.left - 1 && r.right <= box.right + 1;
+    const bar = rect(document.getElementById("filters"));
+    const controls = rects("#filters button, #more-filters");
+    const dialog = document.querySelector("#dialog");
+    const box = rect(dialog);
+    const catalog = rect(document.getElementById("catalog"));
+    const heading = rect(document.querySelector(".catalog-heading"));
+    const title = rect(document.getElementById("catalog-title"));
+    const buttons = rects(".catalog-heading button");
+    const touch = matchMedia("(pointer: coarse)").matches;
+    return {
+      pageFits: document.documentElement.scrollWidth <= innerWidth + 1,
+      headingFits: buttons.every((r) => inside(r, catalog)),
+      compactHeading:
+        heading.height <=
+          Math.max(...buttons.map((r) => r.height), title.height) + 1 &&
+        buttons.every(
+          (r, i) =>
+            r.left >= (i ? buttons[i - 1].right : title.right) - 1 &&
+            (!touch || (r.width >= 44 && r.height >= 44)),
+        ),
+      singleRow: controls.every(
+        (r) =>
+          r.top < controls[0].bottom &&
+          r.bottom > controls[0].top &&
+          inside(r, bar),
+      ),
+      dialogFits:
+        !open ||
+        (box.left >= 0 &&
+          box.right <= innerWidth + 1 &&
+          box.top >= 0 &&
+          box.bottom <= innerHeight + 1 &&
+          dialog.scrollWidth <= dialog.clientWidth + 1 &&
+          rects("#dialog button, #dialog input").every((r) => inside(r, box))),
+    };
+  }, open);
+  assert.deepEqual(measurement, {
+    pageFits: true,
+    headingFits: true,
+    compactHeading: true,
+    singleRow: true,
+    dialogFits: true,
+  });
+}
+
+async function filter(page, view, touch) {
+  const status = page.locator(`#filters [data-filter="${view.filter}"]`);
+  if (await status.isVisible()) await act(status, touch);
+  else await page.locator("#more-filters").selectOption(view.filter);
+  if (view.color) {
+    await act(page.locator("#filter-color"), touch);
+    await act(
+      page.getByRole("menuitemradio", {
+        name: new RegExp(`^${view.color}$`, "i"),
+      }),
+      touch,
+    );
+  }
+  if (view.directory) {
+    await act(page.locator("#filter-directory"), touch);
+    await act(
+      page.getByRole("button", { name: view.directory, exact: true }),
+      touch,
+    );
+  }
+  if (view.draftsWithAttachments)
+    await act(page.locator("#filter-draft-attachments"), touch);
+}
+
+const nameField = (page) =>
+  picker(page).getByRole("textbox", { name: "View name" });
+const saveButton = (page) => button(picker(page), "Save view");
+const removeButton = (page, view) =>
+  button(picker(page), `Remove ${view.name}`);
+
+async function save(page, view, touch) {
+  await act(savedButton(page), touch);
+  await nameField(page).fill(view.name);
+  await act(saveButton(page), touch);
+  await removeButton(page, view).waitFor();
+  await act(closeButton(page), touch);
+}
+
+async function apply(page, view, touch) {
+  await act(savedButton(page), touch);
+  const selected = choice(page, view);
+  await selected.waitFor();
+  if (view.directory) {
+    const descriptionPath = view.directory
+      .replaceAll("\t", "\\t")
+      .replaceAll("\n", "\\n");
+    assert(
+      (await selected.getAttribute("aria-description")).includes(
+        descriptionPath,
+      ),
+    );
+    const label = await selected.innerText();
+    assert(label.includes(descriptionPath.split("/").at(-1)));
+    assert(!label.includes(descriptionPath));
+  }
+  await ensureFits(page, true);
+  await act(choice(page, view), touch);
+  await picker(page).waitFor({ state: "hidden" });
+  assert(
+    await savedButton(page).evaluate((el) => el === document.activeElement),
+  );
+  assert.equal(await page.locator("#query").inputValue(), "");
+  assert.equal(
+    await page
+      .locator(`#filters [data-filter="${view.filter}"]`)
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  await ensureFits(page);
+}
+
+async function exercise(browser, width) {
+  const touch = width < 480;
+  const profile = {
+    viewport: { width, height: 820 },
+    hasTouch: touch,
+    isMobile: touch,
+  };
+  const service = host();
+  const ctx = await browser.newContext(profile);
+  const fresh = await browser.newContext(profile);
+  try {
+    await service.setup(ctx);
+    await service.setup(fresh);
+    const page = await ctx.newPage();
+    if (!touch)
+      await page.addInitScript(() => {
+        const schedule = window.requestAnimationFrame.bind(window);
+        let paused = false;
+        const callbacks = [];
+        window.requestAnimationFrame = (callback) =>
+          schedule((time) => {
+            if (paused && callback.name === "render") callbacks.push(callback);
+            else callback(time);
+          });
+        window.catalogFrameHeld = () => callbacks.length > 0;
+        window.holdCatalogRender = (hold) => {
+          paused = hold;
+          if (!paused)
+            callbacks.splice(0).forEach((callback) => schedule(callback));
+        };
+      });
+    const browserErrors = [];
+    const observedPage = (page) => {
+      page.on("pageerror", (error) => browserErrors.push(error.message));
+      page.setDefaultTimeout(5000);
+    };
+    observedPage(page);
+    await page.goto(`${origin}/#token=test`);
+    await visibleRows(page, [0, 1, 2, 3, 4, 5, 6, 7]);
+    await filter(page, blue, touch);
+    await visibleRows(page, [0]);
+    await save(page, blue, touch);
+    await filter(page, rose, touch);
+    await visibleRows(page, [7]);
+    await save(page, rose, touch);
+    assert.deepEqual(service.saved(), [blue, rose]);
+
+    await page.locator("#grouping").selectOption("directory");
+    await page.locator("#query").fill("No such notebook");
+    await visibleRows(page, []);
+    await apply(page, blue, touch);
+    await visibleRows(page, [0]);
+    await apply(page, rose, touch);
+    await visibleRows(page, [7]);
+    assert.equal(await page.locator("#grouping").inputValue(), "directory");
+
+    const tab = await fresh.newPage();
+    observedPage(tab);
+    await tab.goto(`${origin}/#token=test`);
+    await visibleRows(tab, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(
+      await tab.locator('[data-filter="all"]').getAttribute("aria-pressed"),
+      "true",
+    );
+    await apply(tab, blue, touch);
+    await visibleRows(tab, [0]);
+    await visibleRows(page, [7]);
+    if (width === 1360) await collisions(page, tab, service);
+    else if (width === 320) {
+      await page.evaluate(
+        (id) =>
+          sessionStorage.setItem(
+            `codex-attachments:${id}`,
+            JSON.stringify([
+              {
+                id: "image",
+                name: "memo.png",
+                part: { type: "image" },
+                body: true,
+              },
+            ]),
+          ),
+        sessions[1].id,
+      );
+      await page.reload();
+      await visibleRows(page, [7]);
+      await act(
+        page.getByRole("button", { name: "Clear filters and search" }),
+        touch,
+      );
+      await filter(page, drafts, touch);
+      await visibleRows(page, [1]);
+      await save(page, drafts, touch);
+      assert.deepEqual(service.saved().at(-1), drafts);
+      await apply(tab, drafts, touch);
+      await visibleRows(tab, []);
+      await tab
+        .locator("#list-empty")
+        .getByText(/No drafts with attachments/)
+        .waitFor();
+      assert.equal(
+        await tab
+          .locator("#filter-draft-attachments")
+          .getAttribute("aria-pressed"),
+        "true",
+      );
+    } else {
+      const view = {
+        ...blue,
+        name: "Field notes",
+        directory: unusualDirectory,
+      };
+      await act(
+        page.getByRole("button", { name: "Clear filters and search" }),
+        touch,
+      );
+      await filter(page, view, touch);
+      await visibleRows(page, [2]);
+      await save(page, view, touch);
+      assert.deepEqual(service.saved().at(-1), view);
+      await apply(tab, view, touch);
+      await visibleRows(tab, [2]);
+    }
+    assert.deepEqual(browserErrors, []);
+  } finally {
+    await fresh.close();
+    await ctx.close();
+  }
+}
+
+async function collisions(page, tab, service) {
+  service.failNextSave();
+  const retry = { ...rose, name: "Weekly queue" };
+  await savedButton(page).press("Enter");
+  await nameField(page).fill(retry.name);
+  await saveButton(page).press("Enter");
+  await picker(page)
+    .getByText(/Could not save this view/)
+    .waitFor();
+  assert.equal(await nameField(page).inputValue(), retry.name);
+  assert.deepEqual(service.saved(), [blue, rose]);
+  await visibleRows(page, [7]);
+  await saveButton(page).press("Enter");
+  await removeButton(page, retry).waitFor();
+  assert.deepEqual(service.saved().at(-1), retry);
+
+  const replacement = { ...blue, name: rose.name };
+  const renamed = { ...rose, name: "Saved while closing" };
+  const waiting = service.hold("save");
+  await nameField(page).fill(renamed.name);
+  await saveButton(page).press("Enter");
+  const completeSave = await waiting;
+  await closeButton(page).press("Enter");
+  await savedButton(page).press("Enter");
+  await painted(page);
+  completeSave();
+  await choice(page, renamed).waitFor();
+  assert(
+    await picker(page)
+      .getByText(/Another saved views request/)
+      .isHidden(),
+  );
+  const removing = service.hold("remove");
+  await removeButton(page, renamed).press("Enter");
+  const completeRemoval = await removing;
+  await closeButton(page).focus();
+  completeRemoval();
+  await choice(page, renamed).waitFor({ state: "hidden" });
+  assert(
+    await closeButton(page).evaluate((node) => node === document.activeElement),
+    "Finishing removal stole focus from Close",
+  );
+
+  await tab.bringToFront();
+  await savedButton(tab).press("Enter");
+  await removeButton(tab, blue).press("Enter");
+  await choice(tab, blue).waitFor({ state: "hidden" });
+  await removeButton(tab, rose).press("Enter");
+  await choice(tab, rose).waitFor({ state: "hidden" });
+  await nameField(tab).fill(rose.name);
+  await saveButton(tab).press("Enter");
+  await removeButton(tab, replacement).waitFor();
+  assert.deepEqual(service.saved().at(-1), replacement);
+  await tab.keyboard.press("Escape");
+  await page.bringToFront();
+  await choice(page, rose).press("Enter");
+  await painted(page);
+  assert(
+    await picker(page).isVisible(),
+    "Confirm a changed filter definition before applying it",
+  );
+  await visibleRows(page, [7]);
+  assert(
+    await choice(page, replacement).evaluate(
+      (node) => node === document.activeElement,
+    ),
+    "A changed choice must keep focus on its name after an earlier row disappears",
+  );
+  await page.keyboard.press("Enter");
+  await picker(page).waitFor({ state: "hidden" });
+  await visibleRows(page, [0]);
+  await page.locator("#session-list .session-row").press("Enter");
+  const splitter = page.getByRole("separator", { name: "Session list width" });
+  await splitter.press("Home");
+  await page.waitForFunction(
+    () => document.getElementById("catalog").clientWidth < 300,
+  );
+  await ensureFits(page);
+  await apply(page, replacement, false);
+  await page.locator("#back").press("Enter");
+
+  const once = service.hold("list");
+  const before = service.reads();
+  await savedButton(page).press("Enter");
+  const releaseList = await once;
+  for (let i = 0; i < 2; i++) {
+    await closeButton(page).press("Enter");
+    await savedButton(page).press("Enter");
+  }
+  releaseList();
+  await choice(page, replacement).waitFor();
+  assert.equal(
+    service.reads() - before,
+    1,
+    "Reopening a pending list must share the first lookup",
+  );
+
+  const dropped = service.hold("save");
+  service.failNextSave();
+  await nameField(page).fill("Closing with a pending save");
+  await saveButton(page).press("Enter");
+  const decline = await dropped;
+  await closeButton(page).press("Enter");
+  decline();
+  await painted(page);
+  await savedButton(page).press("Enter");
+  await choice(page, replacement).waitFor();
+  await page
+    .getByText(/Could not save this view/)
+    .filter({ visible: true })
+    .first()
+    .waitFor();
+  await page.keyboard.press("Escape");
+
+  const stale = service.hold("list");
+  await savedButton(page).press("Enter");
+  const deliver = await stale;
+  await page.evaluate(() => window.holdCatalogRender(true));
+  service.switchOwner(owners[1]);
+  await page.waitForFunction(() => window.catalogFrameHeld());
+  await picker(page).waitFor({ state: "hidden" });
+  // Account notifications precede the frame which repaints the old filters.
+  await savedButton(page).evaluate((button) => button.click());
+  await choice(page, secondWorkspace).waitFor();
+  assert.equal(
+    await picker(page).locator(".saved-view-scope").innerText(),
+    "All sessions",
+  );
+  await page.evaluate(() => window.holdCatalogRender(false));
+  await visibleRows(page, [5]);
+  assert(
+    await picker(page)
+      .getByText(/Could not save this view/)
+      .isHidden(),
+  );
+  const workspaceView = {
+    name: "Fresh workspace",
+    filter: "all",
+    color: "",
+    directory: "",
+    draftsWithAttachments: false,
+  };
+  await nameField(page).fill(workspaceView.name);
+  await saveButton(page).press("Enter");
+  await choice(page, workspaceView).waitFor();
+  assert.deepEqual(service.saved().at(-1), workspaceView);
+  deliver();
+  await painted(page);
+  assert(await choice(page, secondWorkspace).isVisible());
+  assert(await choice(page, replacement).isHidden());
+  await page.keyboard.press("Escape");
+
+  const delayed = service.hold("save");
+  await page.locator('[data-filter="working"]').press("Enter");
+  await savedButton(page).press("Enter");
+  await nameField(page).fill("Owner-specific view");
+  await saveButton(page).press("Enter");
+  const finish = await delayed;
+  service.switchOwner(owners[0]);
+  await picker(page).waitFor({ state: "hidden" });
+  await savedButton(page).press("Enter");
+  await choice(page, replacement).waitFor();
+  finish();
+  await painted(page);
+  assert(await choice(page, replacement).isVisible());
+  assert(
+    await picker(page)
+      .getByText("Owner-specific view", { exact: true })
+      .isHidden(),
+  );
+  await page.keyboard.press("Escape");
+  for (let i = 0; i < 24; i++)
+    service.saved().push({ ...blue, name: `Case ${i}` });
+  const last = { ...retry, name: "Zebra" };
+  await savedButton(page).press("Enter");
+  await nameField(page).fill(last.name);
+  await saveButton(page).press("Enter");
+  await choice(page, last).waitFor();
+  assert(
+    await picker(page).evaluate((dialog) => {
+      const focus = document.activeElement;
+      if (!dialog.contains(focus)) return false;
+      const bounds = focus.getBoundingClientRect();
+      return focus.contains(
+        document.elementFromPoint(
+          bounds.x + bounds.width / 2,
+          bounds.y + bounds.height / 2,
+        ),
+      );
+    }),
+    "Keyboard focus must remain visible after saving the last view in a long list",
+  );
+}
+
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const width of [1360, 320, 390]) await exercise(browser, width);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

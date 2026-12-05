@@ -433,10 +433,20 @@
 }
 @container (max-width: 274px) {
   .catalog .catalog-heading {
-    gap: 4px;
+    gap: 0;
   }
   .catalog .catalog-heading h1 {
     font-size: 20px;
+  }
+  @media (pointer: fine) {
+    .catalog .catalog-heading #saved-views,
+    #catalog .catalog-heading .catalog-actions button {
+      width: 28px;
+      padding-inline: 0;
+    }
+    .catalog .catalog-heading:has(#reset-catalog-filters:not([hidden])) {
+      gap: 0;
+    }
   }
   .catalog-search kbd {
     display: none;
