@@ -57,6 +57,7 @@ import {
   installDiffNavigation,
   installHeaderActions,
   installNavigator,
+  loadedMessageMatch,
   resourceBytes,
   installResourceMonitor,
   installRowMenu,
@@ -5294,11 +5295,14 @@ function turnOutline() {
     })
     .reverse();
 }
-function highlightSearchHit(article, { title, range, occurrence = 0 }) {
+function highlightSearchHit(
+  article,
+  { title, range, occurrence = 0, loadedQuery },
+) {
   CSS.highlights?.delete("conversation-find");
   if (
     !CSS.highlights ||
-    !RegExp.escape ||
+    (!loadedQuery && !RegExp.escape) ||
     !range ||
     !article.classList.contains("message")
   )
@@ -5319,16 +5323,25 @@ function highlightSearchHit(article, { title, range, occurrence = 0 }) {
     nodes.push({ node, start: text.length });
     text += node.data;
   }
-  const pattern = new RegExp(RegExp.escape(term), "giu");
-  let match;
-  for (let i = 0; i <= occurrence; i++)
-    if (!(match = pattern.exec(text))) return;
-  const first = nodes.findLast((x) => x.start <= match.index),
-    last = nodes.findLast((x) => x.start < pattern.lastIndex);
+  let start, end;
+  if (loadedQuery) {
+    const match = loadedMessageMatch(text, loadedQuery);
+    if (!match) return;
+    ({ start, end } = match);
+  } else {
+    const pattern = new RegExp(RegExp.escape(term), "giu");
+    let match;
+    for (let i = 0; i <= occurrence; i++)
+      if (!(match = pattern.exec(text))) return;
+    start = match.index;
+    end = pattern.lastIndex;
+  }
+  const first = nodes.findLast((x) => x.start <= start),
+    last = nodes.findLast((x) => x.start < end);
   if (!first || !last) return;
   const found = new Range();
-  found.setStart(first.node, match.index - first.start);
-  found.setEnd(last.node, pattern.lastIndex - last.start);
+  found.setStart(first.node, start - first.start);
+  found.setEnd(last.node, end - last.start);
   CSS.highlights.set("conversation-find", new Highlight(found));
   return found;
 }

@@ -1234,6 +1234,61 @@ export function sessionSearchPattern(query) {
     : null;
 }
 
+// Length-changing lowercase mappings expand the base or remove a combining mark.
+function originalClusterRange(cluster, lower, start, end) {
+  const delta = cluster.length - lower.length;
+  if (!delta) return { start, end };
+  const baseLength = cluster.codePointAt(0) > 0xffff ? 2 : 1;
+  if (delta < 0) {
+    const lowerBaseEnd = baseLength - delta;
+    return {
+      start: start < lowerBaseEnd ? 0 : start + delta,
+      end: end < lowerBaseEnd ? baseLength : end + delta,
+    };
+  }
+  // Align surviving marks from the end because Turkish and Azeri can drop the first dot above.
+  let raw = cluster.length,
+    rawEnd = raw;
+  for (let i = lower.length - 1; i >= baseLength; i--) {
+    raw = cluster.lastIndexOf(lower[i], raw - 1);
+    if (i + 1 === end) rawEnd = raw + 1;
+    if (i === start) return { start: raw, end: rawEnd };
+  }
+  return { start: 0, end: end === baseLength ? raw : rawEnd };
+}
+
+// The query is already locale-lowercased once for all loaded messages.
+export function loadedMessageMatch(text, query, locale) {
+  if (!query) return null;
+  const lower = text.toLocaleLowerCase(locale);
+  const start = lower.indexOf(query);
+  if (start < 0) return null;
+  const end = start + query.length;
+  if (lower.length === text.length) return { start, end };
+  // Group plain ASCII together and keep each base with its combining marks.
+  const segments = /\p{ASCII}+(?!\p{M})|\P{M}\p{M}*|\p{M}+/gu;
+  let lowerAt = 0,
+    rawStart;
+  for (const cluster of text.matchAll(segments)) {
+    const segment = cluster[0];
+    const folded = segment.toLocaleLowerCase(locale);
+    const next = lowerAt + folded.length;
+    if (next > start) {
+      const span = originalClusterRange(
+        segment,
+        folded,
+        Math.max(0, start - lowerAt),
+        Math.min(folded.length, end - lowerAt),
+      );
+      rawStart ??= cluster.index + span.start;
+      if (end <= next)
+        return { start: rawStart, end: cluster.index + span.end };
+    }
+    lowerAt = next;
+  }
+  return null;
+}
+
 let excerptGraphemes;
 
 function catalogMatch(text, match, excerpt) {
@@ -1727,13 +1782,14 @@ export function installNavigator({
                 .map((p) => p.text)
                 .join(" ")
             : previewText(item, turn);
-        const pos = text.toLocaleLowerCase().indexOf(query);
-        if (pos < 0 || !text.trim()) continue;
+        const hit = loadedMessageMatch(text, query);
+        if (!hit || !text.trim()) continue;
         rows.push({
           id: JSON.stringify([turn.id, item.id]),
           itemId: item.id,
           turnId: turn.id,
-          ...messageExcerpt(text, pos, query.length),
+          loadedQuery: query,
+          ...messageExcerpt(text, hit.start, hit.end - hit.start),
           detail: item.type === "userMessage" ? "You" : "Codex",
         });
       }
@@ -2168,7 +2224,7 @@ export function installNavigator({
       projectedItems.clear();
       if (!query || !client.supportsIndexedHistory()) {
         loadedResults(
-          query,
+          term,
           client.supportsIndexedHistory()
             ? ""
             : "Searching loaded turns. Load earlier turns to include more messages.",

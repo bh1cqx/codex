@@ -25,7 +25,7 @@ const turn = (id, text) => ({
     { id: "answer-" + id, type: "agentMessage", phase: "final_answer", text },
   ],
 });
-const latest = turn("recent", "Recent neutral answer");
+const latest = turn("recent", "İstanbul neutral answer. Later i.");
 const older = turn("older", "Cerulean paper. Another CERULEAN match.");
 async function check(browser, phone) {
   const p = await browser.newPage({
@@ -323,6 +323,10 @@ async function check(browser, phone) {
     await press(p.locator("#find-prompt"));
     await search.fill("neutral");
     await options.getByText(latest.items[0].text, { exact: true }).waitFor();
+    assert.equal(await options.locator("mark").textContent(), "neutral");
+    await search.fill("i");
+    await options.getByText(latest.items[0].text, { exact: true }).waitFor();
+    assert.equal(await options.locator("mark").textContent(), "İ");
     assert.equal(occurrences().length, scopedReads);
     await search.press("Escape");
     assert.equal(calls.filter((q) => q.method === "turn/start").length, 0);
