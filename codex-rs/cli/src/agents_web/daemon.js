@@ -126,6 +126,9 @@ const CATALOG_READ_TIMEOUT_MS = 30_000;
 const CATALOG_PAGE_TTL_MS = 60_000;
 const METADATA_READ_CONCURRENCY = 8;
 const THREAD_LIST_ID_LIMIT = 100;
+const PREVIEW_WORKERS = 3;
+// Keep at most one suspended row for each worker.
+const MAX_PREVIEW_SCANS = PREVIEW_WORKERS * 2;
 export const RECENT_DIRECTORY_LIMIT = 8;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
@@ -1653,6 +1656,8 @@ export function createAgentClient({
   let details = new Map();
   let previewQueue = [];
   const previewJobs = new Map();
+  const previewContinuations = [];
+  let preferNewPreview = true;
   let decisionCheck, unreadCheck;
   const unreadRows = new Map(),
     unreadOnlyRows = new Set(),
@@ -2056,6 +2061,9 @@ export function createAgentClient({
     details.clear();
     previewQueue = [];
     for (const job of previewJobs.values()) job.stale = true;
+    for (const resume of previewContinuations.splice(0)) resume();
+    if (!socket) previewJobs.clear();
+    preferNewPreview = true;
     state.threads = state.threads.map((row) => ({
       ...row,
       hasPendingAsyncQuestion: undefined,
@@ -2185,80 +2193,118 @@ export function createAgentClient({
   }
 
   function loadPreviews() {
-    while (previewJobs.size < 3 && previewQueue.length > 0) {
-      const row = previewQueue.shift();
-      if (previewJobs.has(row.id) || !needsPreview(row)) continue;
-      const peer = socket;
-      const account = catalogAccount;
-      const job = { stale: false };
-      const current = () =>
-        peer === socket &&
-        account === catalogAccount &&
-        !job.stale &&
-        state.threads.some(
-          (thread) => thread.id === row.id && version(thread) === version(row),
-        );
-      previewJobs.set(row.id, job);
-      latestExchange(row, current, job)
-        .then((exchange) => {
-          if (!exchange || !current()) return;
-          if (job.operationFields) {
-            const observed = job.operationFields;
-            if (
-              observed.latestTurn ||
-              !observed.currentOperation ||
-              observed.currentOperation.turnId ===
-                exchange.snippet.latestTurn?.id
-            )
-              Object.assign(exchange.snippet, observed);
-          }
-          // Recency has second precision. Recheck recent/active rows to catch changes in the same second.
-          const recent =
-            Date.now() - Math.max(row.updatedAt, recency(row)) * 1000 < 15000;
-          const retryAfter =
-            row.status.type === "active" || recent
-              ? Date.now() + 12000
-              : decisionRows.has(row.id)
-                ? Date.now() + CATALOG_PAGE_TTL_MS
-                : Infinity;
-          details.set(row.id, {
-            version: version(row),
-            retryAfter,
-            ...exchange,
-          });
-          updateRow(row.id, exchange.snippet);
-          changed();
-        })
-        .catch(() => {
-          if (current()) {
-            const saved = details.get(row.id);
-            const snippet = {
-              ...saved?.snippet,
-              latestTurn: job.latestTurn,
-              currentOperation: null,
-              hasPendingAsyncQuestion: undefined,
-            };
-            details.set(row.id, {
-              ...saved,
-              questionSources: undefined,
-              failedDecisionRead: canAcceptCatalogInput(row),
-              snippet,
-              version: version(row),
-              retryAfter: Date.now() + 60000,
-            });
-            updateRow(row.id, snippet);
-            changed();
-          }
-        })
-        .finally(() => {
-          previewJobs.delete(row.id);
-          if (job.stale && catalogPeer === socket && socket) {
-            const latest = state.threads.find((entry) => entry.id === row.id);
-            if (latest) previewQueue.push(latest);
-          }
-          loadPreviews();
-        });
+    // A scan waiting on its next page keeps its cursor without occupying a worker.
+    while (previewJobs.size - previewContinuations.length < PREVIEW_WORKERS) {
+      if (
+        previewQueue.length &&
+        previewJobs.size < MAX_PREVIEW_SCANS &&
+        (preferNewPreview || !previewContinuations.length)
+      ) {
+        const row = previewQueue.shift();
+        const pending = previewJobs.get(row.id);
+        if (pending) {
+          pending.recheck = true;
+          continue;
+        }
+        if (!needsPreview(row)) continue;
+        preferNewPreview = false;
+        startPreview(row);
+      } else if (previewContinuations.length) {
+        preferNewPreview = true;
+        previewContinuations.shift()();
+      } else return;
     }
+  }
+
+  function startPreview(row) {
+    const peer = socket;
+    const account = catalogAccount;
+    const job = { stale: false };
+    const current = () =>
+      peer === socket &&
+      account === catalogAccount &&
+      !job.stale &&
+      state.threads.some(
+        (thread) => thread.id === row.id && version(thread) === version(row),
+      );
+    previewJobs.set(row.id, job);
+    function readPage(method, params) {
+      if (
+        !params.cursor ||
+        (!previewQueue.length && !previewContinuations.length)
+      )
+        return request(method, params);
+      return new Promise((resume) => {
+        previewContinuations.push(resume);
+        loadPreviews();
+      }).then(() => {
+        if (!current()) throw new Error("The catalog preview changed.");
+        return request(method, params);
+      });
+    }
+    latestExchange(row, current, job, readPage)
+      .then((exchange) => {
+        if (!exchange || !current()) return;
+        if (job.operationFields) {
+          const observed = job.operationFields;
+          if (
+            observed.latestTurn ||
+            !observed.currentOperation ||
+            observed.currentOperation.turnId === exchange.snippet.latestTurn?.id
+          )
+            Object.assign(exchange.snippet, observed);
+        }
+        // Recency has second precision. Recheck recent/active rows to catch changes in the same second.
+        const recent =
+          Date.now() - Math.max(row.updatedAt, recency(row)) * 1000 < 15000;
+        const retryAfter =
+          row.status.type === "active" || recent
+            ? Date.now() + 12000
+            : decisionRows.has(row.id)
+              ? Date.now() + CATALOG_PAGE_TTL_MS
+              : Infinity;
+        details.set(row.id, {
+          version: version(row),
+          retryAfter,
+          ...exchange,
+        });
+        updateRow(row.id, exchange.snippet);
+        changed();
+      })
+      .catch(() => {
+        if (current()) {
+          const saved = details.get(row.id);
+          const snippet = {
+            ...saved?.snippet,
+            latestTurn: job.latestTurn,
+            currentOperation: null,
+            hasPendingAsyncQuestion: undefined,
+          };
+          details.set(row.id, {
+            ...saved,
+            questionSources: undefined,
+            failedDecisionRead: canAcceptCatalogInput(row),
+            snippet,
+            version: version(row),
+            retryAfter: Date.now() + 60000,
+          });
+          updateRow(row.id, snippet);
+          changed();
+        }
+      })
+      .finally(() => {
+        if (previewJobs.get(row.id) !== job) return;
+        previewJobs.delete(row.id);
+        if (
+          (job.recheck || !current()) &&
+          catalogPeer === peer &&
+          socket === peer
+        ) {
+          const latest = state.threads.find((entry) => entry.id === row.id);
+          if (latest && needsPreview(latest)) previewQueue.push(latest);
+        }
+        loadPreviews();
+      });
   }
 
   function catalogPage(sourceKinds, limit, cursor, scope, read = request) {
