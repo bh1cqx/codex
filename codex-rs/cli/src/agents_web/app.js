@@ -226,7 +226,17 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    if (
+      $("dialog").open &&
+      $("dialog-body").querySelector(".saved-view-picker") &&
+      (next.connection !== "connected" || next.catalogAccount !== dialogAccount)
+    )
+      $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      savedFilterOwner = null;
+      filterOwnerCheck = null;
+      savedViewFailure = null;
+      unverifiedDirectory = "";
       catalogColorFilter.dismiss();
       recentDirectoryFilters.clear();
       pendingDirectoryFilter = "";
@@ -239,6 +249,8 @@ const client = createAgentClient({
       }
     }
     if (next.connection === "disconnected") {
+      filterOwnerCheck = null;
+      if (!savedFilterOwner) unverifiedDirectory = catalogDirectory;
       pendingDirectoryFilter = "";
       for (const id of recentDirectoryFilters.keys())
         recentDirectoryFilters.set(id, null);
@@ -487,6 +499,8 @@ let catalogDirectory = "";
 let pendingDirectoryFilter = "";
 const recentDirectoryFilters = new Map();
 let catalogColor = "";
+let savedFilterOwner, filterOwnerCheck, savedViewFailure;
+let unverifiedDirectory = "";
 let selected;
 let renderedThread;
 let catalogReturn;
@@ -2827,6 +2841,7 @@ function rememberCatalogView() {
         filter,
         draftsWithAttachments,
         directory: catalogDirectory,
+        filterOwner: savedFilterOwner,
         recentDirectoryIds: [...recentDirectoryFilters.keys()],
         color: catalogColor,
         query: validQuery ? query : "",
@@ -2862,6 +2877,12 @@ function restoreCatalogView() {
     draftsWithAttachments =
       filter === "drafts" && view.draftsWithAttachments === true;
     catalogDirectory = typeof view.directory === "string" ? view.directory : "";
+    savedFilterOwner =
+      typeof view.filterOwner === "string" &&
+      /^[a-f0-9]{64}$/.test(view.filterOwner)
+        ? view.filterOwner
+        : null;
+    if (!savedFilterOwner) unverifiedDirectory = catalogDirectory;
     if (Array.isArray(view.recentDirectoryIds)) {
       for (const id of view.recentDirectoryIds.slice(0, RECENT_DIRECTORY_LIMIT))
         if (typeof id === "string" && sessionIdPattern.test(id))
@@ -3286,6 +3307,46 @@ function matchesStatusFilter(group, unread, draft, failed) {
     (filter === "drafts" && draft)
   );
 }
+function syncFilterOwner(owner) {
+  if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner)) return;
+  const changed = savedFilterOwner && savedFilterOwner !== owner;
+  const unknown =
+    unverifiedDirectory && unverifiedDirectory === catalogDirectory;
+  savedFilterOwner = owner;
+  unverifiedDirectory = "";
+  if (changed || unknown) {
+    catalogColor = catalogDirectory = pendingDirectoryFilter = "";
+    filter = "all";
+    $("query").value = "";
+    if (changed) {
+      recentDirectoryFilters.clear();
+      collapsedCatalogGroups.clear();
+      collapsedFilteredGroups.clear();
+      sessionSelection.clear();
+      savedViewFailure = null;
+    }
+    catalogOptions = null;
+    return true;
+  }
+}
+function checkFilterOwner() {
+  if (
+    filterOwnerCheck ||
+    state.connection !== "connected" ||
+    state.catalogStatus !== "ready" ||
+    !(savedFilterOwner || catalogDirectory || catalogColor || filter !== "all")
+  )
+    return;
+  const request = client.catalogViewOwner();
+  filterOwnerCheck = request;
+  request.then(
+    (result) => {
+      if (request === filterOwnerCheck && syncFilterOwner(result?.owner))
+        renderCatalog();
+    },
+    () => {},
+  );
+}
 function renderCatalog() {
   if (!state) return;
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
@@ -3298,6 +3359,7 @@ function renderCatalog() {
     sessionSelection.clear();
     decisionInbox.close(false);
   }
+  checkFilterOwner();
   if (filter !== "drafts") {
     draftsWithAttachments = false;
     checkClearedDrafts = false;
@@ -9523,6 +9585,7 @@ function recentDirectories(field, choose, forFilter = false) {
   };
 }
 function selectDirectory(path) {
+  unverifiedDirectory = "";
   catalogDirectory = path;
   pendingDirectoryFilter = path;
   catalogOptions = null;
@@ -9530,6 +9593,226 @@ function selectDirectory(path) {
   renderCatalog();
   $("filter-directory").focus({ preventScroll: true });
 }
+function sameViewFilters(a, b) {
+  return (
+    a.filter === b.filter &&
+    a.color === b.color &&
+    a.directory === b.directory &&
+    a.draftsWithAttachments === b.draftsWithAttachments
+  );
+}
+$("saved-views").onclick = () => {
+  // A new account can arrive before its scheduled catalog render.
+  renderCatalog();
+  const account = state.catalogAccount;
+  const currentFilters = () => ({
+    filter,
+    color: catalogColor,
+    directory: catalogDirectory,
+    draftsWithAttachments: filter === "drafts" && draftsWithAttachments,
+  });
+  let current = currentFilters();
+  const labels = new Map(
+    [...$("filters").querySelectorAll("[data-filter]")].map((node) => [
+      node.dataset.filter,
+      node.firstChild.textContent.trim(),
+    ]),
+  );
+  function describe(view, directories) {
+    const color = view.color;
+    const directory = directories?.get(view.directory) ?? view.directory;
+    return [
+      view.filter === "all" ? "All sessions" : labels.get(view.filter),
+      view.draftsWithAttachments && "With attachments",
+      color === "any"
+        ? "Any color"
+        : color && color[0].toUpperCase() + color.slice(1),
+      directory.replace(
+        /\p{Cc}/gu,
+        (c) =>
+          ({ "\t": "\\t", "\n": "\\n", "\r": "\\r" })[c] ??
+          `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      ),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  const modal = $("dialog");
+  const body =
+    $("saved-view-options").content.firstElementChild.cloneNode(true);
+  const list = body.querySelector(".saved-view-list");
+  const notice = body.querySelector("[role=status]");
+  notice.tabIndex = -1;
+  const name = body.querySelector("input");
+  const save = body.querySelector('[type="submit"]');
+  const close = button("Close", "secondary", () => modal.close());
+  const retry = button("Refresh views", "secondary", () => run("list"));
+  retry.hidden = true;
+  const scope = body.querySelector(".saved-view-scope");
+  let owner,
+    busy = false;
+  const attached = () =>
+    modal.open &&
+    body.isConnected &&
+    account === state.catalogAccount &&
+    state.connection === "connected";
+  function enableControls() {
+    name.disabled = !owner || busy;
+    save.disabled = name.disabled || !name.value.trim();
+    retry.disabled = busy;
+    for (const item of list.querySelectorAll("button")) item.disabled = busy;
+  }
+  name.oninput = () => {
+    name.setCustomValidity(
+      [...name.value.trim()].length > 64
+        ? "Use a name of up to 64 characters."
+        : "",
+    );
+    save.disabled = name.disabled || !name.value.trim();
+  };
+  function showViews(views) {
+    const paths = new Set([
+      current.directory,
+      ...views.map((view) => view.directory),
+    ]);
+    paths.delete("");
+    const directories = directoryLabels(paths);
+    scope.title = describe(current);
+    scope.textContent = describe(current, directories);
+    list.replaceChildren();
+    for (const view of views) {
+      const row = el("div", "saved-view-row");
+      const pick = button("", "directory-choice", () => run("apply", view));
+      const description = describe(view);
+      pick.setAttribute("aria-label", view.name);
+      pick.setAttribute("aria-description", description);
+      pick.title = description;
+      if (!$("query").value.trim() && sameViewFilters(current, view))
+        pick.setAttribute("aria-current", "true");
+      let marker = icon("bookmark");
+      if (SESSION_COLORS.includes(view.color)) {
+        marker = el("span", "session-color-swatch");
+        marker.dataset.color = view.color;
+        marker.setAttribute("aria-hidden", "true");
+      }
+      pick.append(
+        marker,
+        el("bdi", "", view.name),
+        el("small", "", describe(view, directories)),
+      );
+      const remove = button("", "icon-button", () => run("remove", view));
+      remove.title = `Remove ${view.name}`;
+      remove.setAttribute("aria-label", remove.title);
+      remove.append(icon("remove-view"));
+      row.append(pick, remove);
+      list.append(row);
+    }
+  }
+  async function run(action, view) {
+    if (busy || !attached()) return;
+    const trigger = document.activeElement;
+    const previous = [...list.children].indexOf(
+      trigger.closest(".saved-view-row"),
+    );
+    let focusAfter = null;
+    busy = true;
+    retry.hidden = true;
+    enableControls();
+    try {
+      const result =
+        action === "save"
+          ? await client.saveCatalogView(owner, view)
+          : action === "remove"
+            ? await client.removeCatalogView(owner, view)
+            : await client.listCatalogViews();
+      if (!attached()) return;
+      if (!result?.owner || !Array.isArray(result.views))
+        throw new Error("Could not read the saved views.");
+      if (owner && owner !== result.owner) {
+        syncFilterOwner(result.owner);
+        renderCatalog();
+        modal.close();
+        return;
+      }
+      owner = result.owner;
+      if (syncFilterOwner(owner)) renderCatalog();
+      current = currentFilters();
+      showViews(result.views);
+      const savedIndex =
+        action === "save" || action === "apply"
+          ? result.views.findIndex((v) => v.name === view.name)
+          : -1;
+      const index =
+        savedIndex >= 0
+          ? savedIndex
+          : Math.max(0, Math.min(previous, list.childElementCount - 1));
+      focusAfter = list.children[index]?.firstElementChild || name;
+      if (action === "apply") {
+        const latest = result.views.find((item) => item.name === view.name);
+        if (!latest) throw new Error("This saved view was removed.");
+        if (!sameViewFilters(latest, view))
+          throw new Error(
+            "This view changed. Choose it again to apply its updated filters.",
+          );
+        filter = view.filter;
+        catalogColor = view.color;
+        pendingDirectoryFilter = catalogDirectory = view.directory;
+        draftsWithAttachments = view.draftsWithAttachments;
+        checkClearedDrafts = false;
+        $("query").value = "";
+        modal.close();
+        renderCatalog();
+        $("saved-views").focus({ preventScroll: true });
+        return;
+      }
+      if (action === "save") name.value = "";
+      if (action === "list" && savedViewFailure?.owner === owner) {
+        notice.textContent = savedViewFailure.message;
+        savedViewFailure = null;
+        return;
+      }
+      notice.textContent =
+        action === "save"
+          ? `Saved ${view.name}.`
+          : action === "remove"
+            ? `Removed ${view.name}.`
+            : result.views.length
+              ? ""
+              : "No saved views yet.";
+    } catch (error) {
+      if (!attached()) {
+        if (
+          (action === "save" || action === "remove") &&
+          state.catalogAccount === account &&
+          owner
+        )
+          savedViewFailure = { owner, message: error.message };
+        return;
+      }
+      notice.textContent = error.message;
+      retry.hidden = false;
+      focusAfter ??= owner && trigger.isConnected ? trigger : retry;
+    } finally {
+      busy = false;
+      if (attached()) {
+        enableControls();
+        if ([trigger, modal, document.body].includes(document.activeElement)) {
+          focusAfter?.focus({ preventScroll: true });
+          if (list.contains(focusAfter))
+            focusAfter.scrollIntoView({ block: "nearest" });
+        }
+      }
+    }
+  }
+  $("dialog-form").onsubmit = (event) => {
+    event.preventDefault();
+    if (!save.disabled)
+      void run("save", { ...current, name: name.value.trim() });
+  };
+  dialog("Saved views", body, [retry, close], account);
+  notice.focus({ preventScroll: true });
+  void run("list");
+};
 $("clear-directory").onclick = () => selectDirectory("");
 $("filter-directory").onclick = () => {
   const account = state.catalogAccount;
@@ -10398,6 +10681,7 @@ function render() {
     return;
   }
   $("new-session").disabled = !online;
+  $("saved-views").disabled = !online;
   $("refresh").disabled = !online || pendingButtons.has($("refresh"));
   if (
     state.error &&
