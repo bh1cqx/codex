@@ -3407,6 +3407,185 @@ test("a daemon that ignores the loaded ID filter falls back to targeted metadata
   );
 });
 
+test("recent directory lookups return only matching saved sessions across sources in requested order", async (t) => {
+  const ids = Array.from(
+    { length: 10 },
+    (_, i) => `aaaa0000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+  );
+  const [custom, cli, side, ephemeral, archived, missing, invalid, disk] = ids;
+  const requests = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      requests.push(q.params);
+      const data = q.params.sourceKinds.length
+        ? [
+            row(disk, 1, { cwd: "C:\\Studio" }),
+            row(invalid, 1, { cwd: "relative" }),
+            row(archived, 1, { cwd: "/archived", archived: true }),
+            row(ephemeral, 1, { cwd: "/scratch", ephemeral: true }),
+            row(side, 1, { cwd: "/side", attachedToThreadId: cli }),
+            row(cli, 1, { cwd: "/work/new-location" }),
+          ]
+        : [row(custom, 1, { cwd: "/work/custom", source: { custom: "ui" } })];
+      p.respond(q, page(data));
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  const snapshot = client.state.threads;
+  const start = peer.messages.length;
+  assert.deepEqual(await client.recentDirectoryRows({}), []);
+  assert.deepEqual(
+    await client.recentDirectoryRows([cli.toUpperCase(), "bad"]),
+    [],
+  );
+  assert.deepEqual(await client.recentDirectoryRows([null, custom, ...ids]), [
+    { id: custom, cwd: "/work/custom" },
+    { id: cli, cwd: "/work/new-location" },
+    { id: disk, cwd: "C:\\Studio" },
+  ]);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].includedThreadIds, ids.slice(0, 8));
+  assert.deepEqual(requests[1].includedThreadIds, [custom, missing]);
+  assert.deepEqual(requests[0].sourceKinds, [
+    "cli",
+    "vscode",
+    "exec",
+    "appServer",
+    "subAgent",
+  ]);
+  assert.deepEqual(requests[1].sourceKinds, []);
+  for (const params of requests) {
+    assert.equal(params.archived, false);
+    assert.equal(params.currentAccountOnly, true);
+    assert.equal(params.useStateDbOnly, true);
+    assert.equal(params.limit, params.includedThreadIds.length);
+    assert.deepEqual(params.modelProviders, []);
+    assert.equal(params.cwd, undefined);
+  }
+  assert.equal(client.state.threads, snapshot);
+  assert(peer.messages.slice(start).every((q) => q.method === "thread/list"));
+});
+
+test("recent directory lookups discard malformed, expired and interrupted replies and allow a retry", async (t) => {
+  const id = "aaaa0000-0000-4000-8000-000000000001";
+  const saved = row(id, 1, { cwd: "/studio" });
+  let held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.171.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) held = q;
+    else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  for (const malformed of [
+    page([saved], "more"),
+    page([saved, saved]),
+    page([row("other", 1, { cwd: "/other" })]),
+    { data: null, nextCursor: null },
+  ]) {
+    const lookup = client.recentDirectoryRows([id]);
+    peer.respond(held, malformed);
+    assert.deepEqual(await lookup, []);
+  }
+  const failed = client.recentDirectoryRows([id]);
+  peer.receive({ id: held.id, error: { code: -32000, message: "busy" } });
+  assert.deepEqual(await failed, []);
+  const retry = client.recentDirectoryRows([id]);
+  peer.respond(held, page([saved]));
+  assert.deepEqual(await retry, [{ id, cwd: "/studio" }]);
+  const outdated = client.recentDirectoryRows([id]);
+  const previous = held;
+  peer.notify("account/updated", { reason: "accountSwitched" });
+  peer.respond(previous, page([saved]));
+  assert.deepEqual(await outdated, []);
+  await until(() => client.state.catalogStatus === "ready");
+  const disconnected = client.recentDirectoryRows([id]);
+  peer.close();
+  assert.deepEqual(await disconnected, []);
+  assert.deepEqual(await client.recentDirectoryRows([id]), []);
+});
+
+test("legacy recent directory lookups require a confirmed catalog row on the current connection", async (t) => {
+  const owned = "aaaa0000-0000-4000-8000-000000000001";
+  const foreign = "aaaa0000-0000-4000-8000-000000000002";
+  let release,
+    listReady = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.170.0" });
+    else if (q.method === "thread/list" && !q.params.sourceKinds.length) {
+      release = () => p.respond(q, page([row(owned, 1, { cwd: "/legacy" })]));
+      if (listReady) release();
+    } else if (q.method === "thread/loaded/list") p.respond(q, page([foreign]));
+    else if (q.method === "thread/read" && q.params.threadId === foreign)
+      p.respond(q, { thread: row(foreign, 1, { cwd: "/loaded-elsewhere" }) });
+    else return;
+    return true;
+  });
+  const ids = [owned, foreign];
+  await until(() => release);
+  assert.equal(client.sessionInDirectory("/legacy"), null);
+  assert.deepEqual(await client.recentDirectoryRows(ids), []);
+  listReady = true;
+  release();
+  await until(() => client.state.catalogStatus === "ready");
+  assert(client.state.threads.some((r) => r.id === foreign));
+  const before = peer.messages.length;
+  assert.deepEqual(client.sessionInDirectory("/legacy"), {
+    id: owned,
+    cwd: "/legacy",
+  });
+  assert.equal(client.sessionInDirectory("/loaded-elsewhere"), null);
+  assert.deepEqual(await client.recentDirectoryRows(ids), [
+    { id: owned, cwd: "/legacy" },
+  ]);
+  assert.equal(peer.messages.length, before);
+  peer.close();
+  assert(client.state.threads.some((r) => r.id === owned));
+  assert.equal(client.sessionInDirectory("/legacy"), null);
+  assert.deepEqual(await client.recentDirectoryRows(ids), []);
+});
+
+test("choosing a directory waits for positive scoped membership, including for loaded sessions", async (t) => {
+  const id = "aaaa0000-0000-4000-8000-000000000001";
+  const cwd = "/cold";
+  for (const minor of [170, 174]) {
+    await t.test(`0.${minor}`, async (t) => {
+      let release;
+      const { client, peer } = await fixture(t, (p, q) => {
+        if (q.method === "initialize")
+          p.respond(q, { userAgent: `codex/0.${minor}.0` });
+        else if (q.method === "thread/loaded/list") p.respond(q, page([id]));
+        else if (q.method === "web/catalog/loadedMembership")
+          p.respond(q, { excludedThreadIds: [] });
+        else if (q.method === "thread/read")
+          p.respond(q, { thread: row(id, 1, { cwd }) });
+        else if (
+          q.method === "thread/list" &&
+          q.params.cwd &&
+          !q.params.sourceKinds.length
+        )
+          release = () => p.respond(q, page([row(id, 1, { cwd })]));
+        else return;
+        return true;
+      });
+      await until(() => client.state.threads.some((r) => r.id === id));
+      assert.equal(client.sessionInDirectory(cwd), null);
+      client.setCatalogFilter("", null, cwd);
+      await until(() => release);
+      assert.equal(client.sessionInDirectory(cwd), null);
+      release();
+      await until(() => client.catalogFilterStatus === "done");
+      const before = peer.messages.length;
+      assert.deepEqual(client.sessionInDirectory(cwd), { id, cwd });
+      assert.equal(peer.messages.length, before);
+      peer.notify("account/updated", { reason: "accountSwitched" });
+      assert.equal(client.sessionInDirectory(cwd), null);
+    });
+  }
+});
+
 test("exact directory pages merge source cursors without advancing the ordinary catalog", async (t) => {
   const cwd = "/work/old project";
   const scoped = Array.from({ length: 66 }, (_, i) =>

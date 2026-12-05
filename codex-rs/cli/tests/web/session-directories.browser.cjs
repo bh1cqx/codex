@@ -217,18 +217,13 @@ async function verify(browser, mobile) {
 
 async function exactDirectory(browser, mobile) {
   const parent = "/design notes/灯";
+  const sibling = "/recent/灯";
+  const child = `${parent}/sub`;
   const windows = "C:\\Notes\\Old sketches";
   const sessions = Array.from({ length: 53 }, (_, i) => ({
     id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
     name: `Study ${i}`,
-    cwd:
-      i === 0
-        ? `${parent}/sub`
-        : i < 25
-          ? "/recent"
-          : i === 52
-            ? windows
-            : parent,
+    cwd: i === 0 ? child : i < 25 ? sibling : i === 52 ? windows : parent,
     updatedAt: 100 - i,
     status: { type: "notLoaded" },
   }));
@@ -238,11 +233,14 @@ async function exactDirectory(browser, mobile) {
     isMobile: mobile,
   });
   const lists = [];
+  let catalog = sessions;
+  let socket;
   try {
     const page = await context.newPage();
     await fixture(
       sessions.map((t) => t.id),
       ({ method, id, params, peer }) => {
+        socket = peer;
         let result;
         if (method === "initialize") result = { userAgent: "codex/0.174.0" };
         else if (method === "thread/list") {
@@ -250,7 +248,12 @@ async function exactDirectory(browser, mobile) {
           const rows =
             params.archived || params.sectionId || params.sourceKinds?.length
               ? []
-              : sessions.filter((t) => !params.cwd || t.cwd === params.cwd);
+              : catalog.filter(
+                  (t) =>
+                    (!params.cwd || t.cwd === params.cwd) &&
+                    (!params.includedThreadIds ||
+                      params.includedThreadIds.includes(t.id)),
+                );
           const start = Number(params.cursor ?? 0),
             end = start + params.limit;
           result = {
@@ -261,7 +264,7 @@ async function exactDirectory(browser, mobile) {
         peer.send(JSON.stringify({ id, result }));
         return true;
       },
-    )(page);
+    )(context);
     const expectRows = (sessions) =>
       page.waitForFunction(
         (ids) => {
@@ -319,8 +322,89 @@ async function exactDirectory(browser, mobile) {
       assert.equal(p.useStateDbOnly, true);
       assert.notEqual(p.archived, true);
     }
-    await page.getByRole("button", { name: /Show all directories/ }).click();
+    const clear = page.getByRole("button", { name: /Show all directories/ });
+    const choices = page.locator(".directory-choice");
+    const paths = () =>
+      choices.evaluateAll((rows) =>
+        rows.map((r) => r.getAttribute("aria-label")),
+      );
+    const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+    await clear.click();
     await expectRows(recent);
+    await scope.click();
+    await page.getByRole("button", { name: parent, exact: true }).waitFor({
+      timeout: 5_000,
+    });
+    assert.deepEqual(await paths(), [windows, parent, child, sibling]);
+    const visibleNames = await choices.locator("strong").allTextContents();
+    assert.equal(new Set(visibleNames).size, visibleNames.length);
+    await find.fill("灯");
+    if (mobile)
+      await page.getByRole("button", { name: parent, exact: true }).tap();
+    else {
+      await find.press("ArrowDown");
+      await page.keyboard.press("Enter");
+    }
+    await expectRows(matches.slice(0, 25));
+    await clear.click();
+    await expectRows(recent);
+    await scope.click();
+    await find.fill("/unsubmitted draft");
+    await cancel.click();
+    await scope.click();
+    assert.deepEqual(await paths(), [parent, windows, child, sibling]);
+    await find.fill("/no sessions here");
+    await find.press("Enter");
+    await page
+      .getByText("No sessions in this directory match the current filters.")
+      .waitFor();
+    await clear.click();
+    await expectRows(recent);
+    await scope.click();
+    assert.deepEqual(await paths(), [parent, windows, child, sibling]);
+    await page.getByRole("button", { name: sibling, exact: true }).click();
+    await expectRows(recent.slice(1));
+    await clear.click();
+    await expectRows(recent);
+    await scope.click();
+    assert.deepEqual(await paths(), [sibling, parent, windows, child]);
+    await cancel.click();
+
+    await page.locator("#new-session").click();
+    assert.equal(
+      await page.getByLabel("Working directory (optional)").inputValue(),
+      "",
+    );
+    assert.deepEqual(await paths(), [child, sibling]);
+    await cancel.click();
+    await page.reload();
+    await expectRows(recent);
+    await scope.click();
+    await page.getByRole("button", { name: windows, exact: true }).waitFor();
+    assert.deepEqual(await paths(), [sibling, parent, windows, child]);
+    await cancel.click();
+    const saved = await page.evaluate(() => JSON.stringify(sessionStorage));
+    assert(!saved.includes(parent) && !saved.includes("Old sketches"));
+
+    const currentPeer = socket;
+    const fresh = await context.newPage();
+    await fresh.goto(origin + "/#token=test");
+    await fresh.locator(".session-row").first().waitFor();
+    await fresh
+      .getByRole("button", { name: "Filter by working directory" })
+      .click();
+    assert.equal(
+      await fresh.getByRole("button", { name: windows, exact: true }).count(),
+      0,
+    );
+    await fresh.close();
+    await scope.click();
+    catalog = recent;
+    currentPeer.send(JSON.stringify({ method: "account/updated", params: {} }));
+    await page.locator("#dialog").waitFor({ state: "hidden" });
+    await expectRows(recent);
+    await scope.click();
+    assert.deepEqual(await paths(), [child, sibling]);
   } finally {
     await context.close();
   }

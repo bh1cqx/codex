@@ -157,6 +157,28 @@ async function verify(browser, width) {
       await dialog.waitFor({ state: "hidden" });
       await row.getByText("Second", { exact: true }).waitFor();
     }
+
+    owner = 0;
+    hold = true;
+    await socket.close({ code: 1000 });
+    const reconnect = await nextRead(0);
+    await page.locator("#filter-directory").click();
+    const field = page.getByRole("searchbox", { name: "Find a directory" });
+    await field.fill("project");
+    const choices = page.locator("#dialog .directory-choice");
+    assert.equal(await choices.count(), 0);
+    reconnect.finish();
+    await choices.filter({ hasText: sessions[0].cwd }).waitFor();
+    assert.deepEqual(
+      await choices.evaluateAll((nodes) => nodes.map((n) => n.title)),
+      [sessions[0].cwd],
+    );
+    assert.equal(await field.inputValue(), "project");
+    assert(
+      await page
+        .getByRole("button", { name: "Filter", exact: true })
+        .isEnabled(),
+    );
   } finally {
     await page.close();
   }
