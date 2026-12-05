@@ -207,10 +207,12 @@ async function verify(browser, width) {
     });
     const input = dialog.getByLabel("Line or range", { exact: true });
     await hit(goTo);
-    await input.fill("240");
+    await input.fill("240–242");
     await input.press("Enter");
     const mark = body.locator("[data-line-target]");
+    const rangeLabel = dialog.locator(".preview-line-label");
     await mark.filter({ hasText: "Line 240, Ready." }).waitFor();
+    assert.equal(await rangeLabel.innerText(), "Lines 240–242");
     const scrollTop = () => body.evaluate((e) => e.scrollTop);
     const initialTop = await scrollTop();
     await body.evaluate((e) => e.scrollTo(0, 550));
@@ -293,6 +295,7 @@ async function verify(browser, width) {
       .getByText("Sample file is unavailable.")
       .waitFor();
     assert.equal(await mark.count(), 0);
+    assert(await rangeLabel.isHidden());
     text = article("Restored");
     await change(fileWatch);
     await mark.filter({ hasText: "Line 240, Restored." }).waitFor();
@@ -306,6 +309,9 @@ async function verify(browser, width) {
       [path],
     );
 
+    text = text.split("\n").slice(0, 240).join("\n");
+    await change(fileWatch);
+    await rangeLabel.filter({ hasText: /^Line 240$/ }).waitFor();
     await hit(dialog.locator("#file-preview-rendered"));
     await title("Restored").waitFor();
     text = article("Rendered again");

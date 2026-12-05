@@ -65,6 +65,18 @@
   flex: 1 1 auto;
   color: var(--muted);
 }
+.preview-line-label {
+  display: inline-block;
+  margin-inline-start: 0.25em;
+  padding: 0 0.4em;
+  border-radius: 4px;
+  background: var(--selected);
+  color: var(--accent);
+  font-size: var(--other-font-size, inherit);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 #file-preview-line-form {
   display: flex;
   flex-wrap: wrap;
