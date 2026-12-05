@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
@@ -335,10 +335,41 @@ async function verify(browser, mobile) {
       await row(p, first).click();
     }
     await open();
-    await activate(item(p, "Pin"));
+    await p.evaluate(() => window.dispatchEvent(new Event("blur")));
+    assert(await panel.isVisible());
+    const pin = item(p, "Pin");
+    await pin.hover();
+    await p.mouse.down();
+    // Focus changes before release must preserve the pressed action.
+    await p.locator("#conversation-title").focus();
+    assert(await panel.isVisible());
+    await p.mouse.up();
     await closed();
     await open();
     await item(p, "Unpin").waitFor();
+    await item(p, "Unpin").hover();
+    await p.mouse.down();
+    await draft.hover();
+    await p.mouse.up();
+    if (await panel.isVisible()) await p.keyboard.press("Escape");
+    assert.equal(rpc.mutations.length, 1);
+    await open();
+    await p.evaluate(() =>
+      window.addEventListener(
+        "click",
+        (event) => event.stopImmediatePropagation(),
+        {
+          capture: true,
+          once: true,
+        },
+      ),
+    );
+    await activate(item(p, "Unpin"));
+    await p.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await draft.focus();
+    await closed();
+    assert.equal(rpc.mutations.length, 1);
+    await open();
     await activate(item(p, "Unpin"));
     await closed();
     await open();
@@ -439,9 +470,11 @@ async function verify(browser, mobile) {
   }
 }
 (async () => {
-  const b = await chromium.launch({
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-  });
+  const b = process.argv.includes("--webkit")
+    ? await webkit.launch()
+    : await chromium.launch({
+        executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+      });
   try {
     for (const mobile of [false, true]) await verify(b, mobile);
     await readOnlyHeaders(b);

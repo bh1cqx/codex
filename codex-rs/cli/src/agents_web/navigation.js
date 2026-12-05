@@ -721,15 +721,17 @@ export function installHeaderActions({
   const menu = byId("thread-actions-menu");
   const items = [...menu.querySelectorAll("[data-action]")];
   const pin = menu.querySelector('[data-action="pin"]');
-  let openedFor, colors;
+  let openedFor, colors, pressedPointer, releaseTimer;
   function dismiss(restoreFocus = false) {
     if (menu.hidden) return;
+    clearTimeout(releaseTimer);
+    pressedPointer = null;
     menu.hidden = true;
     colors?.group.remove();
     colors = null;
     openedFor = null;
     trigger.setAttribute("aria-expanded", "false");
-    if (restoreFocus) trigger.focus();
+    if (restoreFocus) trigger.focus({ preventScroll: true });
   }
   function sync() {
     const thread = getThread();
@@ -806,15 +808,45 @@ export function installHeaderActions({
     run(item, thread);
   };
   installMenuKeys(menu, dismiss);
-  for (const name of ["pointerdown", "focusin"])
+  for (const name of ["pointerdown", "click", "keydown", "focusin"])
     document.addEventListener(
       name,
       (event) => {
+        if (menu.hidden) return;
+        if (name === "focusin") {
+          // Keep the clicked item available through a pointer's focus changes.
+          if (pressedPointer != null || event.target.contains(menu)) return;
+        } else {
+          clearTimeout(releaseTimer);
+          pressedPointer =
+            name === "pointerdown" &&
+            event.isPrimary &&
+            event.button === 0 &&
+            menu.contains(event.target)
+              ? event.pointerId
+              : null;
+        }
         if (!trigger.parentElement.contains(event.target)) dismiss();
       },
       true,
     );
-  window.addEventListener("blur", () => dismiss());
+  document.addEventListener(
+    "pointerup",
+    (event) => {
+      if (pressedPointer !== event.pointerId) return;
+      // The browser may deliver focus and click after pointerup, or cancel the click.
+      releaseTimer = setTimeout(() => {
+        pressedPointer = null;
+      }, 0);
+    },
+    true,
+  );
+  document.addEventListener("pointercancel", (event) => {
+    if (event.pointerId === pressedPointer) pressedPointer = null;
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) dismiss();
+  });
   return sync;
 }
 
