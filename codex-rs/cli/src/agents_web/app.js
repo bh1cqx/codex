@@ -13,6 +13,7 @@ import {
   createAgentClient,
   DEFAULT_HEADER,
   FONT_ROLES,
+  RECENT_DIRECTORY_LIMIT,
   MIN_FONT_SIZE,
   MAX_FONT_SIZE,
   MAX_WEB_FRAME_BYTES,
@@ -203,6 +204,20 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      recentDirectoryFilters.clear();
+      pendingDirectoryFilter = "";
+    }
+    if (next.connection === "disconnected") {
+      pendingDirectoryFilter = "";
+      for (const id of recentDirectoryFilters.keys())
+        recentDirectoryFilters.set(id, null);
+      if (
+        $("dialog").open &&
+        $("dialog-body").querySelector(".directory-filter-choices")
+      )
+        $("dialog").close();
+    }
     state = next;
     if (!diffWindow && selected !== next.selectedId) {
       selected = next.selectedId;
@@ -431,6 +446,8 @@ function recordDraftDelivery(change) {
 let filter = "all";
 let draftsWithAttachments = false;
 let catalogDirectory = "";
+let pendingDirectoryFilter = "";
+const recentDirectoryFilters = new Map();
 let catalogColor = "";
 let selected;
 let renderedThread;
@@ -2525,6 +2542,7 @@ function rememberCatalogView() {
         filter,
         draftsWithAttachments,
         directory: catalogDirectory,
+        recentDirectoryIds: [...recentDirectoryFilters.keys()],
         color: catalogColor,
         query: $("query").value,
         collapsed: [...collapsedCatalogGroups],
@@ -2556,6 +2574,11 @@ function restoreCatalogView() {
     draftsWithAttachments =
       filter === "drafts" && view.draftsWithAttachments === true;
     catalogDirectory = typeof view.directory === "string" ? view.directory : "";
+    if (Array.isArray(view.recentDirectoryIds)) {
+      for (const id of view.recentDirectoryIds.slice(0, RECENT_DIRECTORY_LIMIT))
+        if (typeof id === "string" && sessionIdPattern.test(id))
+          recentDirectoryFilters.set(id, null);
+    }
     if (view.color === "any" || SESSION_COLORS.includes(view.color))
       catalogColor = view.color;
     if (typeof view.query === "string") $("query").value = view.query;
@@ -2848,6 +2871,14 @@ function renderCatalog() {
   catalogThreads = threads;
   catalogOptions = options;
   catalogColors = colors;
+  if (pendingDirectoryFilter !== catalogDirectory) pendingDirectoryFilter = "";
+  if (pendingDirectoryFilter) {
+    const session = client.sessionInDirectory(pendingDirectoryFilter);
+    if (session) {
+      rememberDirectoryFilter(session);
+      pendingDirectoryFilter = "";
+    }
+  }
   const match = catalogMatch;
   const counts = {
     all: 0,
@@ -8336,7 +8367,12 @@ function catalogDirectories() {
   const paths = [...directories.keys()].sort(
     (a, b) => directories.get(b) - directories.get(a) || a.localeCompare(b),
   );
-  // Use just enough of the path to distinguish checkouts with the same name.
+  directoryThreads = state.threads;
+  directoryNames = directoryLabels(paths);
+  return directoryNames;
+}
+// Use just enough of the path to distinguish checkouts with the same name.
+function directoryLabels(paths) {
   const counts = new Map();
   const suffixes = new Map();
   for (const path of paths) {
@@ -8350,14 +8386,21 @@ function catalogDirectories() {
     }
     suffixes.set(path, candidates);
   }
-  directoryThreads = state.threads;
-  directoryNames = new Map(
+  return new Map(
     [...suffixes].map(([path, suffixes]) => [
       path,
       suffixes.find((suffix) => counts.get(suffix) === 1) ?? path,
     ]),
   );
-  return directoryNames;
+}
+function rememberDirectoryFilter({ id, cwd }) {
+  const previous = [...recentDirectoryFilters];
+  recentDirectoryFilters.clear();
+  recentDirectoryFilters.set(id, cwd);
+  for (const [other, path] of previous) {
+    if (recentDirectoryFilters.size === RECENT_DIRECTORY_LIMIT) break;
+    if (other !== id && path !== cwd) recentDirectoryFilters.set(other, path);
+  }
 }
 function exactDirectoryPath(path) {
   const root = path.match(/^(?:\/|[a-z]:[/\\]|\\\\[^\\/]+[\\/][^\\/]+)/i)?.[0];
@@ -8377,14 +8420,21 @@ function exactDirectoryPath(path) {
   );
 }
 function recentDirectories(field, choose, forFilter = false) {
-  const directories = catalogDirectories();
+  let directories = forFilter ? null : catalogDirectories();
   const section = el("section", "recent-directories");
+  if (forFilter) section.classList.add("directory-filter-choices");
   section.append(el("h3", "", "Recent directories"));
   const list = el("div", "directory-choices");
   const empty = el("p", "", "No matching directories in the loaded sessions.");
   section.append(list, empty);
   const sync = () => {
+    if (!directories) {
+      section.hidden = true;
+      return;
+    }
     const query = field.value.toLowerCase();
+    const focused =
+      list.contains(document.activeElement) && document.activeElement.title;
     list.replaceChildren();
     for (const [path, name] of directories) {
       if (!path.toLowerCase().includes(query)) continue;
@@ -8401,6 +8451,10 @@ function recentDirectories(field, choose, forFilter = false) {
     section.hidden =
       !list.childElementCount &&
       (!forFilter || Boolean(exactDirectoryPath(field.value)));
+    if (focused) {
+      const pick = [...list.children].find((node) => node.title === focused);
+      (pick || field).focus({ preventScroll: true });
+    }
   };
   field.addEventListener("input", sync);
   field.addEventListener("keydown", (event) => {
@@ -8426,16 +8480,28 @@ function recentDirectories(field, choose, forFilter = false) {
     }
   };
   sync();
-  return section;
+  return {
+    section,
+    update(paths) {
+      directories = paths;
+      sync();
+    },
+  };
 }
 function selectDirectory(path) {
   catalogDirectory = path;
+  pendingDirectoryFilter = path;
+  catalogOptions = null;
   $("dialog").close();
   renderCatalog();
   $("filter-directory").focus({ preventScroll: true });
 }
 $("clear-directory").onclick = () => selectDirectory("");
 $("filter-directory").onclick = () => {
+  const account = state.catalogAccount;
+  const choose = (path) => {
+    if (account === state.catalogAccount) selectDirectory(path);
+  };
   const field = el("input", "answer-field");
   field.type = "search";
   field.setAttribute("aria-label", "Find a directory");
@@ -8444,7 +8510,7 @@ $("filter-directory").onclick = () => {
   field.setAttribute("autocapitalize", "none");
   field.spellcheck = false;
   const body = el("div");
-  const choices = recentDirectories(field, selectDirectory, true);
+  const { section: choices, update } = recentDirectories(field, choose, true);
   body.append(field, choices);
   const cancel = button("Cancel", "secondary", () => $("dialog").close());
   const apply = el("button", "primary", "Filter");
@@ -8463,14 +8529,47 @@ $("filter-directory").onclick = () => {
   $("dialog-form").onsubmit = (event) => {
     event.preventDefault();
     const path = selectedPath();
-    if (path) selectDirectory(path);
+    if (path) choose(path);
   };
-  dialog(
-    "Filter by working directory",
-    body,
-    [cancel, apply],
-    state.catalogAccount,
-  );
+  dialog("Filter by working directory", body, [cancel, apply], account);
+  refreshDialog = () => {
+    if (state.connection !== "connected" || state.catalogStatus !== "ready")
+      return;
+    refreshDialog = null;
+    const showChoices = () => {
+      const loaded = catalogDirectories();
+      const recent = [...recentDirectoryFilters.values()].filter(Boolean);
+      update(
+        recent.length
+          ? directoryLabels(new Set([...recent, ...loaded.keys()]))
+          : loaded,
+      );
+      sync();
+    };
+    showChoices();
+    const ids = [...recentDirectoryFilters]
+      .filter(([, path]) => !path)
+      .map(([id]) => id);
+    if (!ids.length) return;
+    void client.recentDirectoryRows(ids).then((rows) => {
+      if (
+        !rows.length ||
+        !choices.isConnected ||
+        !$("dialog").open ||
+        account !== state.catalogAccount
+      )
+        return;
+      for (const { id, cwd } of rows)
+        if (recentDirectoryFilters.has(id)) recentDirectoryFilters.set(id, cwd);
+      const seen = new Set();
+      for (const [id, cwd] of recentDirectoryFilters) {
+        if (cwd && seen.has(cwd)) recentDirectoryFilters.delete(id);
+        else if (cwd) seen.add(cwd);
+      }
+      showChoices();
+    });
+  };
+  refreshDialog();
 };
 function editDialog(mode, target = state?.thread) {
   const sideArchive = mode === "archive-side";
@@ -8543,7 +8642,7 @@ function editDialog(mode, target = state?.thread) {
           field.value = path;
           field.dispatchEvent(new Event("input"));
           submit.focus({ preventScroll: true });
-        }),
+        }).section,
         advanced,
       );
     }
