@@ -2037,7 +2037,7 @@ const { recallPrompt, refreshScopedSessions } = installNavigator({
   client,
   sessionWindow,
   openThread,
-  openDecisionInbox: () => decisionInbox.open(),
+  openDecisionInbox: () => openDecisionInbox(true),
   threadTitle,
   pill: (thread) => pill(thread, null, catalogStatus(thread)),
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
@@ -2969,6 +2969,7 @@ function renderCatalog() {
     filter === "drafts" ? catalogDraftIds() : null,
     catalogDirectory,
   );
+  syncDecisionChecks();
   const filterStatus = client.catalogFilterStatus;
   const savedSearch = client.catalogSearch;
   const link = pastedSessionLink(query);
@@ -4659,14 +4660,96 @@ const decisionInbox = installDecisionInbox({
   renderAsyncQuestions,
   openOwner: (id) => client.openThread(id),
   loadEarlier: () => client.loadOlderTurns(),
+  onClose: () => client.stopDecisionCheck(),
+  onPaneChange: syncDecisionChecks,
   restoreOwner: (id, side) => {
     if (state?.mainId !== id || state?.selectedId !== (side || id))
       void client.openThread(id, side).catch(reportRouteError);
   },
 });
-$("open-decision-inbox").onclick = () => {
-  if (!sessionWindow) decisionInbox.open(matchesCatalogScope);
-};
+const catalogDecisionCheck = $("catalog-decision-check");
+const inboxDecisionCheck = $("inbox-decision-check");
+let decisionCheckOrigin;
+let decisionQuery;
+let globalDecisionInbox = false;
+function openDecisionInbox(global) {
+  if (sessionWindow) return;
+  client.stopDecisionCheck();
+  globalDecisionInbox = global;
+  decisionInbox.open(global ? undefined : matchesCatalogScope);
+  syncDecisionChecks();
+}
+function syncDecisionChecks() {
+  const inbox = $("decision-inbox");
+  const listShown = filter === "attention";
+  const inboxShown = inbox.open && inbox.dataset.pane === "list";
+  for (const [panel, shown] of [
+    [catalogDecisionCheck, listShown],
+    [inboxDecisionCheck, inboxShown],
+  ]) {
+    const global = panel === inboxDecisionCheck && globalDecisionInbox;
+    if (!shown && decisionCheckOrigin !== panel) {
+      panel.hidden = true;
+      continue;
+    }
+    const coverage = client.decisionCoverage(global);
+    const checking = coverage?.status === "checking";
+    if (
+      checking &&
+      panel === decisionCheckOrigin &&
+      (!shown || $("query").value !== decisionQuery)
+    )
+      return client.stopDecisionCheck();
+    if (!shown) {
+      panel.hidden = true;
+      continue;
+    }
+    const sessions = coverage?.checked === 1 ? "session" : "sessions";
+    const status = checking
+      ? `Checking saved sessions… ${coverage.checked} checked.`
+      : coverage?.status === "done"
+        ? `${coverage.checked} saved ${sessions} checked for recorded decisions.`
+        : coverage?.status === "retry"
+          ? `Check incomplete. ${coverage.checked} ${sessions} checked.`
+          : coverage?.status === "unreadable"
+            ? "Some session histories could not be checked."
+            : coverage?.status === "stopped"
+              ? `Check stopped. ${coverage.checked} ${sessions} checked.`
+              : "Some sessions haven’t been checked.";
+    const label = checking
+      ? "Stop checking"
+      : ["retry", "unreadable"].includes(coverage?.status)
+        ? "Retry check"
+        : coverage?.status === "stopped"
+          ? "Continue checking"
+          : coverage?.status === "done"
+            ? "Check again"
+            : "Check older sessions";
+    panel.hidden =
+      !shown ||
+      (!coverage &&
+        !(global ? state.hasMoreThreads : client.hasMoreCatalogThreads));
+    if (panel.hidden) continue;
+    const [note, action] = panel.children;
+    if (note.textContent !== status) note.textContent = status;
+    if (action.textContent !== label) action.textContent = label;
+    action.disabled =
+      state.connection !== "connected" || state.catalogStatus !== "ready";
+  }
+}
+for (const panel of [catalogDecisionCheck, inboxDecisionCheck]) {
+  panel.querySelector("button").onclick = () => {
+    const global = panel === inboxDecisionCheck && globalDecisionInbox;
+    if (client.decisionCoverage(global)?.status === "checking")
+      client.stopDecisionCheck();
+    else {
+      decisionCheckOrigin = panel;
+      decisionQuery = $("query").value;
+      void client.checkOlderDecisions(global);
+    }
+  };
+}
+$("open-decision-inbox").onclick = () => openDecisionInbox(false);
 const scroller = $("history");
 let followingLatest = true;
 let touchingHistory = false;

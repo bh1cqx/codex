@@ -830,6 +830,8 @@ export function installDecisionInbox({
   openOwner,
   restoreOwner,
   loadEarlier,
+  onClose,
+  onPaneChange,
 }) {
   const $ = (name) =>
     document.getElementById(
@@ -881,6 +883,7 @@ export function installDecisionInbox({
     ) {
       panel.dataset.pane = "detail";
       sync();
+      onPaneChange?.();
       $("owner").focus({ preventScroll: true });
       return;
     }
@@ -901,6 +904,7 @@ export function installDecisionInbox({
     visited.clear();
     fetchCheckpoint = null;
     panel.dataset.pane = "detail";
+    onPaneChange?.();
     if (
       s.selectedId !== id ||
       s.mainId !== id ||
@@ -1070,7 +1074,7 @@ export function installDecisionInbox({
             "inbox-empty",
             name === "Errors"
               ? "No errors."
-              : "No sessions awaiting a decision.",
+              : "No decisions found in the sessions shown.",
           ),
         );
         continue;
@@ -1328,6 +1332,7 @@ export function installDecisionInbox({
   }
   function close(restore = true) {
     if (!panel.open) return;
+    onClose?.();
     const from = original;
     const current = getState();
     const wasSelected = selected?.id;
@@ -1350,9 +1355,15 @@ export function installDecisionInbox({
     if (restore && wasSelected && current.selectedId === wasSelected && from)
       restoreOwner(from.id, from.side);
     const target = opener;
+    const focusAfterClose = document.activeElement;
     if (restore && target?.isConnected)
       requestAnimationFrame(() => {
-        if (!panel.open && target.isConnected && target.getClientRects().length)
+        if (
+          !panel.open &&
+          document.activeElement === focusAfterClose &&
+          target.isConnected &&
+          target.getClientRects().length
+        )
           target.focus({ preventScroll: true });
       });
     opener = null;
@@ -1374,6 +1385,7 @@ export function installDecisionInbox({
   $("back").onclick = () => {
     panel.dataset.pane = "list";
     sync();
+    onPaneChange?.();
     (
       list.querySelector('[aria-current="true"]') ??
       list.querySelector("button") ??

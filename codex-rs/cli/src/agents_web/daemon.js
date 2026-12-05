@@ -122,6 +122,7 @@ const NAMED_SOURCES = ["cli", "vscode", ...SOURCES[1]];
 const PINS_CHANGED =
   "Pinned sessions changed. Refresh their order and try again.";
 const THREAD_PAGE = 25;
+const DECISION_READ_TIMEOUT_MS = 30_000;
 const CATALOG_PAGE_TTL_MS = 60_000;
 const METADATA_READ_CONCURRENCY = 8;
 const THREAD_LIST_ID_LIMIT = 100;
@@ -1639,6 +1640,8 @@ export function createAgentClient({
   let details = new Map();
   let previewQueue = [];
   const previewJobs = new Map();
+  let decisionCheck;
+  const decisionRows = new Map();
 
   const quotas = accountQuotas(request, (snapshots) => {
     state.accountRateLimits = snapshots;
@@ -1689,11 +1692,21 @@ export function createAgentClient({
     return job;
   }
 
-  function request(method, params, applyResult) {
+  function request(method, params, applyResult, signal) {
     return new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
       if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
       const id = `web-${++serial}`;
       pending.set(id, { method, resolve, reject, applyResult });
+      const abort = () => {
+        pending.delete(id);
+        reject(signal.reason);
+      };
+      if (signal) {
+        signal.addEventListener("abort", abort, { once: true });
+        pending.get(id).cleanup = () =>
+          signal.removeEventListener("abort", abort);
+      }
       try {
         const message = JSON.stringify({ id, method, params });
         if (
@@ -1706,6 +1719,7 @@ export function createAgentClient({
         }
         socket.send(message);
       } catch (error) {
+        pending.get(id)?.cleanup?.();
         pending.delete(id);
         reject(error);
       }
@@ -1804,6 +1818,15 @@ export function createAgentClient({
   }
 
   function updateRow(id, fields) {
+    if (decisionRows.has(id)) {
+      const updated = { ...decisionRows.get(id), ...fields };
+      if (
+        updated.hasPendingAsyncQuestion === false &&
+        !waitingForDecision(updated)
+      )
+        decisionRows.delete(id);
+      else decisionRows.set(id, updated);
+    }
     for (const lookup of idLookups)
       if (lookup.id === id) Object.assign(lookup.fields, fields);
     const search = catalogSearch;
@@ -1859,7 +1882,7 @@ export function createAgentClient({
     return false;
   }
 
-  async function latestExchange(row, current, job) {
+  async function latestExchange(row, current, job, read = request) {
     const legacy = row.historyMode === "legacy";
     // Legacy rollouts support turn reads but do not have a paginated item index.
     const scan = catalogQuestionScan(legacy);
@@ -1875,7 +1898,7 @@ export function createAgentClient({
       lastMessage !== undefined;
     do {
       if (!current()) return null;
-      const turns = await request("thread/turns/list", {
+      const turns = await read("thread/turns/list", {
         threadId: row.id,
         // Most sessions end at their latest prompt. Batch older answer-only turns on demand.
         limit: turnCursor ? HISTORY.limit : 1,
@@ -1899,7 +1922,7 @@ export function createAgentClient({
           if (!current()) return null;
           const page = legacy
             ? { data: turn.items.toReversed().map((item) => ({ item })) }
-            : await request("thread/items/list", {
+            : await read("thread/items/list", {
                 threadId: row.id,
                 turnId: turn.id,
                 limit: 16,
@@ -2109,6 +2132,12 @@ export function createAgentClient({
   }
 
   function invalidatePreview(id, history = false, reverted = false) {
+    if (decisionCheck?.status === "checking") decisionCheck.dirty.add(id);
+    if (
+      decisionCheck?.checked.has(id) &&
+      !state.threads.some((row) => row.id === id)
+    )
+      stopDecisionCheck(true);
     const saved = details.get(id);
     if (saved) saved.retryAfter = 0;
     const job = previewJobs.get(id);
@@ -2166,7 +2195,9 @@ export function createAgentClient({
           const retryAfter =
             row.status.type === "active" || recent
               ? Date.now() + 12000
-              : Infinity;
+              : decisionRows.has(row.id)
+                ? Date.now() + CATALOG_PAGE_TTL_MS
+                : Infinity;
           details.set(row.id, {
             version: version(row),
             retryAfter,
@@ -2187,6 +2218,7 @@ export function createAgentClient({
             details.set(row.id, {
               ...saved,
               questionSources: undefined,
+              failedDecisionRead: canAcceptCatalogInput(row),
               snippet,
               version: version(row),
               retryAfter: Date.now() + 60000,
@@ -2206,8 +2238,8 @@ export function createAgentClient({
     }
   }
 
-  function catalogPage(sourceKinds, limit, cursor, scope) {
-    return request("thread/list", {
+  function catalogPage(sourceKinds, limit, cursor, scope, read = request) {
+    return read("thread/list", {
       sourceKinds,
       limit,
       cursor,
@@ -2364,10 +2396,10 @@ export function createAgentClient({
     ];
   }
 
-  async function listIdPage(ids, peer, sourceKinds, directory) {
+  async function listIdPage(ids, peer, sourceKinds, directory, read = request) {
     let page;
     try {
-      page = await request("thread/list", {
+      page = await read("thread/list", {
         includedThreadIds: ids,
         sourceKinds,
         ...(directory && { cwd: directory }),
@@ -2700,6 +2732,7 @@ export function createAgentClient({
       directory === catalogDirectory
     )
       return;
+    stopDecisionCheck(true);
     const newView =
       directory !== catalogDirectory ||
       color !== catalogColor ||
@@ -2730,6 +2763,7 @@ export function createAgentClient({
       ids.every((id, i) => id === prior.ids[i])
     )
       return;
+    if (!decisionCheck?.global) stopDecisionCheck(true);
     filterPage = newFilterPage(ids);
     if (
       keepDirectoryPages ||
@@ -3419,6 +3453,14 @@ export function createAgentClient({
           )
             return;
         }
+        if (decisionRows.size) {
+          const current = () =>
+            socket === peer &&
+            batch.account === catalogAccount &&
+            batch.filterPage === filterPage;
+          await refreshDecisionRows(candidates, listed, peer, current);
+          if (!current()) return;
+        }
         const rows = new Map();
         for (const row of batch.created.values()) candidates.set(row.id, row);
         for (const [id, patch] of batch.patches) {
@@ -3522,6 +3564,301 @@ export function createAgentClient({
     filterPage.limit += THREAD_PAGE;
     await listing?.promise;
     await refresh(true);
+  }
+
+  function stopDecisionCheck(reset = false) {
+    const check = decisionCheck;
+    if (!check) return;
+    if (reset) decisionCheck = undefined;
+    else if (check.status === "checking") check.status = "stopped";
+    else return;
+    check.run?.abort();
+    changed();
+  }
+  function waitingForDecision(row) {
+    return row.status.activeFlags?.some(
+      (flag) => flag === "waitingOnApproval" || flag === "waitingOnUserInput",
+    );
+  }
+  async function refreshDecisionRows(candidates, listed, peer, current) {
+    const cached = new Map(decisionRows);
+    const ids = [...cached.keys()].filter((id) => !candidates.has(id));
+    for (let i = 0; i < ids.length; i += THREAD_LIST_ID_LIMIT) {
+      let batch = ids.slice(i, i + THREAD_LIST_ID_LIMIT);
+      for (const source of SOURCES) {
+        if (!batch.length) break;
+        const page = await listIdPage(
+          batch,
+          peer,
+          source,
+          null,
+          (method, params) =>
+            request(
+              method,
+              params,
+              null,
+              AbortSignal.timeout(DECISION_READ_TIMEOUT_MS),
+            ),
+        );
+        if (!current()) return;
+        if (!page) {
+          for (const id of batch) {
+            decisionRows.delete(id);
+            decisionCheck?.checked.delete(id);
+          }
+          if (decisionCheck) {
+            decisionCheck.run?.abort();
+            Object.assign(decisionCheck, {
+              status: "retry",
+              offset: 0,
+              source: 0,
+              cursor: null,
+            });
+            decisionCheck.cursors.clear();
+            decisionCheck.listed.clear();
+          }
+          break;
+        }
+        for (const row of page.data) {
+          if (
+            !decisionRows.has(row.id) ||
+            !visibleThread(row) ||
+            row.archived ||
+            !listedSource(row, source)
+          )
+            continue;
+          listed.add(row.id);
+          candidates.set(row.id, {
+            ...row,
+            readState: readReceipt(page.readStates?.[row.id]),
+          });
+        }
+        batch = batch.filter((id) => !candidates.has(id));
+      }
+      for (const id of batch) {
+        decisionRows.delete(id);
+        decisionCheck?.checked.delete(id);
+      }
+    }
+    for (const [id, row] of decisionRows)
+      if (!cached.has(id) && !candidates.has(id)) candidates.set(id, row);
+  }
+
+  async function readDecisionPage(method, params, signal) {
+    signal.throwIfAborted();
+    const timeout = AbortSignal.timeout(DECISION_READ_TIMEOUT_MS);
+    const result = await request(
+      method,
+      params,
+      null,
+      AbortSignal.any([signal, timeout]),
+    );
+    if (
+      !Array.isArray(result?.data) ||
+      result.data.length > params.limit ||
+      !(
+        result.nextCursor === null ||
+        (typeof result.nextCursor === "string" && result.nextCursor)
+      ) ||
+      (result.nextCursor && !result.data.length)
+    )
+      throw new Error("Invalid saved session page.");
+    if (method !== "thread/list") {
+      for (const entry of result.data) {
+        if (method === "thread/turns/list") {
+          if (
+            typeof entry?.id !== "string" ||
+            !entry.id ||
+            typeof entry.status !== "string" ||
+            (params.itemsView === "full" &&
+              (!Array.isArray(entry.items) ||
+                entry.items.some(
+                  (item) => !item?.id || typeof item.type !== "string",
+                )))
+          )
+            throw new Error("Invalid recorded turn.");
+        } else if (
+          typeof entry?.item?.id !== "string" ||
+          !entry.item.id ||
+          typeof entry.item.type !== "string"
+        )
+          throw new Error("Invalid recorded item.");
+      }
+    }
+    return result;
+  }
+  async function checkDecisionRow(row, check, current, read) {
+    const id = row.id;
+    if (!canAcceptCatalogInput(row)) return;
+    const waiting = waitingForDecision(row);
+    let exchange;
+    if (!waiting) {
+      const cached = details.get(id);
+      if (
+        cached?.version === version(row) &&
+        cached.questionSources &&
+        !needsPreview(row) &&
+        !decisionRows.has(id)
+      )
+        exchange = cached;
+      else {
+        check.dirty.delete(id);
+        exchange = await latestExchange(row, current, {}, read);
+        if (check.dirty.has(id) && !check.removed.has(id))
+          throw new Error("The recorded session changed during the check.");
+      }
+    }
+    if (!current() || check.removed.has(id)) return;
+    check.checked.add(id);
+    const existing = state.threads.find((entry) => entry.id === id);
+    const found = { ...row, ...existing, ...(exchange?.snippet ?? {}) };
+    if (exchange && (existing || exchange.snippet.hasPendingAsyncQuestion))
+      details.set(id, {
+        ...exchange,
+        version: version(found),
+        failedDecisionRead: false,
+        retryAfter:
+          Date.now() +
+          (found.status.type === "active" ? 12000 : CATALOG_PAGE_TTL_MS),
+      });
+    if (existing && exchange) updateRow(id, exchange.snippet);
+    if (waiting || exchange?.snippet.hasPendingAsyncQuestion) {
+      decisionRows.set(id, found);
+      if (!existing) state.threads = orderRows([...state.threads, found]);
+    } else if (decisionRows.has(id)) {
+      decisionRows.delete(id);
+    }
+  }
+  async function checkOlderDecisions(global = false) {
+    if (
+      singleThreadId ||
+      catalogPeer !== socket ||
+      state.connection !== "connected" ||
+      state.catalogStatus !== "ready" ||
+      decisionCheck?.status === "checking"
+    )
+      return;
+    const unfiltered =
+      global ||
+      (!catalogColor && !catalogDirectory && catalogDraftIds === null);
+    if (
+      !decisionCheck ||
+      decisionCheck.status === "done" ||
+      decisionCheck.global !== unfiltered
+    ) {
+      decisionCheck = {
+        checked: new Set(),
+        listed: new Set(),
+        removed: new Set(),
+        dirty: new Set(),
+        global: unfiltered,
+        directory: global ? "" : catalogDirectory,
+        ids:
+          !global && (catalogColor || catalogDraftIds !== null)
+            ? filteredCatalogIds(state.preferences)
+            : null,
+        offset: 0,
+        source: 0,
+        cursor: null,
+        cursors: new Set(),
+      };
+    }
+    const check = decisionCheck,
+      peer = socket,
+      account = catalogAccount;
+    const run = (check.run = new AbortController());
+    const current = () =>
+      decisionCheck === check &&
+      check.run === run &&
+      !run.signal.aborted &&
+      socket === peer &&
+      catalogAccount === account;
+    const read = (method, params) =>
+      readDecisionPage(method, params, run.signal);
+    check.status = "checking";
+    changed();
+    try {
+      while (
+        current() &&
+        check.source < SOURCES.length &&
+        (!check.ids || check.offset < check.ids.length)
+      ) {
+        const source = SOURCES[check.source];
+        const ids = check.ids?.slice(check.offset, check.offset + THREAD_PAGE);
+        const page = await catalogPage(
+          source,
+          ids?.length ?? THREAD_PAGE,
+          check.cursor,
+          {
+            archived: false,
+            ...(check.directory && { cwd: check.directory }),
+            ...(ids && { includedThreadIds: ids }),
+          },
+          read,
+        );
+        if (!current()) return;
+        if (page.nextCursor && check.cursors.has(page.nextCursor))
+          throw new Error("Repeated saved session cursor.");
+        const seen = new Set(),
+          rows = [];
+        for (const row of page.data) {
+          if (
+            !row ||
+            seen.has(row.id) ||
+            (ids && !ids.includes(row.id)) ||
+            (check.directory && row.cwd !== check.directory)
+          )
+            throw new Error("Unexpected saved session.");
+          seen.add(row.id);
+          if (!visibleThread(row) || row.archived || check.removed.has(row.id))
+            continue;
+          if (
+            !savedDirectoryRow(row) ||
+            !listedSource(row, source) ||
+            !Number.isFinite(row.updatedAt) ||
+            typeof row.status?.type !== "string"
+          )
+            throw new Error("Invalid saved session.");
+          if (!check.checked.has(row.id)) rows.push(row);
+        }
+        if (
+          page.nextCursor &&
+          page.data.every((row) => check.listed.has(row.id))
+        )
+          throw new Error("The saved session page did not advance.");
+        for (let i = 0; i < rows.length; i += 3) {
+          await Promise.all(
+            rows
+              .slice(i, i + 3)
+              .map((row) => checkDecisionRow(row, check, current, read)),
+          );
+          if (!current()) return;
+          changed();
+        }
+        if (page.nextCursor) {
+          for (const id of seen) check.listed.add(id);
+          check.cursors.add(page.nextCursor);
+          check.cursor = page.nextCursor;
+        } else {
+          check.cursor = null;
+          check.listed.clear();
+          check.cursors.clear();
+          if (++check.source === SOURCES.length && ids) {
+            check.offset += ids.length;
+            check.source = 0;
+          }
+        }
+      }
+      if (current()) check.status = "done";
+    } catch {
+      if (current()) check.status = "retry";
+    } finally {
+      run.abort();
+      if (decisionCheck === check && check.run === run) {
+        check.run = null;
+        changed();
+      }
+    }
   }
 
   function setMain(id) {
@@ -4047,6 +4384,7 @@ export function createAgentClient({
     if (singleThreadId && id !== singleThreadId)
       return Promise.reject(new Error(fixedWindow));
     if (removed) return Promise.reject(new Error(state.sessionUnavailable));
+    if (decisionCheck?.run) stopDecisionCheck();
     setMain(id);
     sideOpen = null;
     state.creatingSide = false;
@@ -4905,6 +5243,8 @@ export function createAgentClient({
       state.historyTurn = null;
       state.hookRuns = [];
       catalogAccount++;
+      stopDecisionCheck(true);
+      decisionRows.clear();
       confirmedCatalogIds = null;
       catalogSearch = null;
       catalogColor = "";
@@ -4999,6 +5339,9 @@ export function createAgentClient({
         chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
       );
     if (method === "thread/archived" || method === "thread/deleted") {
+      decisionRows.delete(id);
+      decisionCheck?.removed.add(id);
+      decisionCheck?.checked.delete(id);
       removeCatalogSearchHit(id);
       sideListRemovals?.add(id);
       const archive = sideArchives.get(id);
@@ -5373,6 +5716,7 @@ export function createAgentClient({
       notify(message.method, message.params ?? {});
     } else if (pending.has(message.id)) {
       const waiter = pending.get(message.id);
+      waiter.cleanup?.();
       pending.delete(message.id);
       if (message.error)
         waiter.reject(
@@ -5398,6 +5742,8 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    stopDecisionCheck(true);
+    decisionRows.clear();
     for (const { threadId, id } of sendingQuestions.values())
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
@@ -5422,6 +5768,7 @@ export function createAgentClient({
     permissionCatalog = null;
     clearInterval(poll);
     for (const waiter of pending.values()) {
+      waiter.cleanup?.();
       const error = new Error(
         "Connection closed before Codex confirmed the request.",
       );
@@ -5981,6 +6328,29 @@ export function createAgentClient({
     runSessionBatch,
     loadMoreThreads,
     loadMoreCatalogThreads,
+    checkOlderDecisions,
+    stopDecisionCheck,
+    decisionCoverage(global = false) {
+      const unfiltered =
+        global ||
+        (!catalogColor && !catalogDirectory && catalogDraftIds === null);
+      if (decisionCheck?.global === unfiltered)
+        return {
+          status: decisionCheck.status,
+          checked: decisionCheck.checked.size,
+        };
+      const incomplete = state.threads.some((row) => {
+        if (!global && catalogDirectory && catalogDirectory !== row.cwd)
+          return false;
+        if (!global && catalogColor) {
+          const color = state.preferences?.sessionColors?.[row.id];
+          if (catalogColor === "any" ? !color : color !== catalogColor)
+            return false;
+        }
+        return details.get(row.id)?.failedDecisionRead;
+      });
+      return incomplete ? { status: "unreadable" } : null;
+    },
     setCatalogFilter,
     catalogSessionById,
     findSessionById,

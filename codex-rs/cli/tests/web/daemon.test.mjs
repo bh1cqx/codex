@@ -8301,3 +8301,216 @@ test("unsupported preview watches leave reads available and recheck once after d
   assert.equal(client.state.error, null);
   stop();
 });
+
+test("an incomplete decision check can retry malformed, stalled and failed pages without accepting late owners", async (t) => {
+  const sample = row("aaaabbbb-0000-4000-8000-000000000001", 1, {
+    cwd: "/studio",
+    source: "cli",
+  });
+  const aborts = [];
+  t.mock.method(AbortSignal, "timeout", () => {
+    const c = new AbortController();
+    aborts.push(c);
+    return c.signal;
+  });
+  let handler, held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (
+      q.method === "thread/list" &&
+      q.params.archived === false &&
+      !q.params.sectionId
+    ) {
+      if (handler) handler(p, q);
+      else p.respond(q, page());
+      return true;
+    }
+    return false;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  for (const bad of [
+    page([], 4),
+    page([], "more"),
+    page([sample, sample]),
+    page([{ ...sample, source: "not-a-source" }]),
+  ]) {
+    handler = (p, q) => p.respond(q, bad);
+    await client.checkOlderDecisions();
+    assert.equal(client.decisionCoverage().status, "retry");
+  }
+  handler = (p, q) => (held = q);
+  const stalled = client.checkOlderDecisions();
+  await until(() => held);
+  const expired = held;
+  aborts.at(-1).abort();
+  await stalled;
+  assert.equal(client.decisionCoverage().status, "retry");
+  peer.respond(expired, page([sample]));
+  assert.deepEqual(client.state.threads, []);
+  handler = (p, q) =>
+    p.respond(
+      q,
+      q.params.sourceKinds.length ? page() : page([sample], "repeat"),
+    );
+  await client.checkOlderDecisions();
+  assert.deepEqual(client.decisionCoverage(), { status: "retry", checked: 1 });
+  handler = (_, q) => (held = q);
+  held = null;
+  const previous = client.checkOlderDecisions();
+  await until(() => held);
+  peer.notify("account/updated", {});
+  await previous;
+  peer.respond(held, page([sample]));
+  await until(() => client.state.catalogStatus === "ready");
+  assert.equal(client.decisionCoverage(), null);
+  assert.deepEqual(client.state.threads, []);
+  held = null;
+  const pending = client.checkOlderDecisions();
+  await until(() => held);
+  peer.close();
+  await pending;
+  assert.equal(client.decisionCoverage(), null);
+  assert.equal(client.state.connection, "disconnected");
+});
+
+test("one failed visible history can be retried even after the catalog is exhausted", async (t) => {
+  const sample = row("aaaabbbb-0000-4000-8000-000000000001", 1, {
+    source: "cli",
+    cwd: "/studio",
+  });
+  const question = {
+    type: "agentMessage",
+    id: "choice",
+    delivery: "async",
+    text: "Continue?",
+    questions: [{ title: "Continue?", options: ["Yes", "No"] }],
+  };
+  let failed = true,
+    ownerVisible = true;
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list")
+      p.respond(
+        q,
+        page(
+          q.params.sourceKinds.length || q.params.sectionId || !ownerVisible
+            ? []
+            : [sample],
+        ),
+      );
+    else if (q.method === "thread/turns/list") {
+      if (failed)
+        p.receive({
+          id: q.id,
+          error: { code: -32000, message: "Unavailable" },
+        });
+      else p.respond(q, page([turn("t", [])]));
+    } else if (q.method === "thread/items/list")
+      p.respond(q, page([{ item: question }]));
+    else return false;
+    return true;
+  });
+  await until(() => client.decisionCoverage()?.status === "unreadable");
+  assert.equal(client.hasMoreCatalogThreads, false);
+  failed = false;
+  await client.checkOlderDecisions();
+  assert.deepEqual(client.decisionCoverage(), { status: "done", checked: 1 });
+  assert(client.state.threads[0].hasPendingAsyncQuestion);
+  ownerVisible = false;
+  await client.refresh();
+  assert.deepEqual(client.state.threads, []);
+});
+
+test("a failed revalidation withholds only a discovered decision and the next check can recover it", async (t) => {
+  const indexed = Array.from({ length: 26 }, (_, i) =>
+    row(`01000100-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, 100 - i, {
+      source: "cli",
+      cwd: "/collection",
+    }),
+  );
+  const old = indexed.at(-1),
+    question = {
+      type: "agentMessage",
+      id: "ask",
+      delivery: "async",
+      text: "Continue?",
+      questions: [{ title: "Continue?", options: ["Yes", "No"] }],
+    };
+  let failure = false,
+    owned = true,
+    answered = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    const args = q.params;
+    if (q.method === "thread/list") {
+      if (args.includedThreadIds && failure) {
+        p.receive({
+          id: q.id,
+          error: { code: -32000, message: "Temporary metadata failure" },
+        });
+        return true;
+      }
+      const rows =
+        args.sectionId || args.sourceKinds.length
+          ? []
+          : indexed.filter(
+              (r) =>
+                (owned || r !== old) &&
+                (!args.includedThreadIds ||
+                  args.includedThreadIds.includes(r.id)),
+            );
+      const i = Number(args.cursor) || 0,
+        n = i + args.limit;
+      p.respond(q, page(rows.slice(i, n), n < rows.length ? String(n) : null));
+    } else if (q.method === "thread/turns/list")
+      p.respond(q, page([turn("t", [])]));
+    else if (q.method === "thread/items/list")
+      p.respond(
+        q,
+        page(
+          args.threadId === old.id
+            ? [{ item: answered ? user("newer", "A new task") : question }]
+            : [],
+        ),
+      );
+    else return false;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  const hit = () => client.state.threads.find((r) => r.id === old.id);
+  await client.checkOlderDecisions();
+  assert(hit().hasPendingAsyncQuestion);
+  indexed.unshift(indexed.pop());
+  old.recencyAt = 200;
+  await client.refresh();
+  assert.equal(client.state.threads[0].id, old.id);
+  indexed.push(indexed.shift());
+  delete old.recencyAt;
+  await client.refresh();
+  assert(
+    hit()?.hasPendingAsyncQuestion,
+    "A pending decision must survive leaving the recent page",
+  );
+  failure = true;
+  await client.refresh(true);
+  assert.equal(client.state.catalogStatus, "ready");
+  assert.equal(client.state.threads.length, 25);
+  assert(!hit());
+  assert.equal(client.decisionCoverage().status, "retry");
+  failure = false;
+  await client.checkOlderDecisions();
+  assert(hit().hasPendingAsyncQuestion);
+  owned = false;
+  await client.refresh(true);
+  assert(!hit());
+  assert.equal(client.state.catalogStatus, "ready");
+  owned = true;
+  await client.checkOlderDecisions();
+  assert(hit().hasPendingAsyncQuestion);
+  answered = true;
+  await client.checkOlderDecisions();
+  await client.refresh(true);
+  assert(!hit());
+  answered = false;
+  await client.checkOlderDecisions();
+  assert(hit().hasPendingAsyncQuestion);
+  peer.notify("thread/archived", { threadId: old.id });
+  assert(!hit());
+});
