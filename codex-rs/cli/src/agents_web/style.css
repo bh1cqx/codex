@@ -3949,7 +3949,7 @@ pre {
   }
 }
 @media (max-width: 760px) {
-  body:has(#conversation:not([hidden]) #side-draft-recovery:not([hidden]))
+  body:has(#conversation:not([hidden])):has(#side-draft-recovery:not([hidden]))
     > .notice {
     position: static;
     flex: none;

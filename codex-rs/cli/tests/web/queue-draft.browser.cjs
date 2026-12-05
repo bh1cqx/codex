@@ -443,6 +443,13 @@ async function run(browser, mobile) {
       p,
       "Earlier draft\n\nRestore after reconnect\n\nRecovered in this tab",
     );
+    await recovery.waitFor({ state: "hidden" });
+    assert.equal(
+      await p
+        .locator("#notice")
+        .evaluate((el) => getComputedStyle(el).position),
+      "fixed",
+    );
     assert.deepEqual(h.turns, []);
     assert.equal(h.added.length, 2);
   } finally {
