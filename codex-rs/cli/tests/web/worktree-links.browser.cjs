@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
+const { openDiffControl } = require("./diff-mobile-controls.cjs");
 const tid = "00000000-0000-4000-8000-000000000001";
 const root = "/sample/weekly export",
   checkout = "/sample/weekly ledger",
@@ -24,9 +25,12 @@ async function verify(browser, phone) {
       { path: checkout, branch: "weekly" },
     ],
     requests = 0;
+  const recorded = (name, text) =>
+    `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-before\n+${text}\n`;
   const previews = [],
     reviews = [],
     errors = [];
+  let pagedHistory = false;
   try {
     await fixture([tid], ({ peer, id, method, params }) => {
       rpc = peer;
@@ -41,16 +45,33 @@ async function verify(browser, phone) {
             historyMode: "paginated",
             canAcceptDirectInput: true,
           },
-          initialTurnsPage: {
-            data: [
-              {
-                id: "earlier",
-                status: "completed",
-                items: [msg("links", links)],
-              },
-            ],
-            nextCursor: null,
-          },
+          ...(params.initialTurnsPage && {
+            initialTurnsPage: {
+              data: [
+                {
+                  id: "earlier",
+                  status: "completed",
+                  items: [msg("links", links)],
+                  diff: recorded("recorded.txt", "recorded session edit"),
+                },
+              ],
+              nextCursor: pagedHistory ? "older" : null,
+            },
+          }),
+        });
+        return true;
+      }
+      if (method === "thread/turns/list" && params.cursor === "older") {
+        reply({
+          data: [
+            {
+              id: "oldest",
+              status: "completed",
+              items: [],
+              diff: recorded("older.txt", "older recorded edit"),
+            },
+          ],
+          nextCursor: null,
         });
         return true;
       }
@@ -223,6 +244,52 @@ async function verify(browser, phone) {
     await folderAction.click();
     await inspect();
     await p.reload();
+    await inspect();
+    pagedHistory = true;
+    await openDiffControl(p, "options");
+    await p.evaluate(() =>
+      window.addEventListener(
+        "pagehide",
+        () => {
+          const empty = document.querySelector("#diff-empty");
+          sessionStorage.setItem(
+            "outgoing-diff",
+            empty.hidden ? "content" : "empty",
+          );
+        },
+        { once: true },
+      ),
+    );
+    await p.locator("#diff-source").selectOption("");
+    await diff
+      .locator(".diff-file")
+      .filter({ hasText: "recorded session edit" })
+      .waitFor();
+    await diff
+      .locator(".diff-file")
+      .filter({ hasText: "older recorded edit" })
+      .waitFor();
+    assert.equal(params().get("view"), "file");
+    assert(!params().has("worktree"));
+    assert.equal(
+      await p.evaluate(() => sessionStorage.getItem("outgoing-diff")),
+      "content",
+    );
+    await p.reload();
+    await diff
+      .locator(".diff-file")
+      .filter({ hasText: "older recorded edit" })
+      .waitFor();
+    await p.goBack();
+    await folderAction.waitFor();
+    assert.equal(params().get("file"), checkout);
+    await p.goForward();
+    await diff
+      .locator(".diff-file")
+      .filter({ hasText: "older recorded edit" })
+      .waitFor();
+    await openDiffControl(p, "options");
+    await p.locator("#diff-source").selectOption(checkout);
     await inspect();
     await diff.getByRole("button", { name: "Close", exact: true }).click();
     await folderAction.waitFor();
