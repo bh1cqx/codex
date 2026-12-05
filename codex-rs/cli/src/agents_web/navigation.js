@@ -936,6 +936,7 @@ export function installRowMenu(
       trigger = byId("select-sessions");
     setExpanded(row, false);
     id = null;
+    triggerBox = null;
     selectionAtOpen = null;
     toolbarIds = null;
     tmuxGroup = null;
@@ -943,6 +944,26 @@ export function installRowMenu(
     colors = null;
     menu.hidden = true;
     if (restore) (trigger || fallbackFocus).focus({ preventScroll: true });
+  }
+  function dismissIfMoved(row, restoreFocus) {
+    if (!triggerBox) return false;
+    const box = triggerFor(row)?.getBoundingClientRect();
+    const view = scrollRoot.getBoundingClientRect();
+    const visible =
+      box &&
+      box.bottom > view.top &&
+      box.top < view.bottom &&
+      box.right > view.left &&
+      box.left < view.right;
+    // Scroll compensation can move the opener by a fraction of a CSS pixel.
+    if (
+      visible &&
+      Math.abs(box.left - triggerBox.left) < 1 &&
+      Math.abs(box.top - triggerBox.top) < 1
+    )
+      return false;
+    dismiss(restoreFocus && visible && menu.contains(document.activeElement));
+    return true;
   }
   function sync() {
     if (!id) return;
@@ -959,6 +980,7 @@ export function installRowMenu(
       dismiss(Boolean(toolbarIds && menu.contains(document.activeElement)));
       return;
     }
+    if (dismissIfMoved(row, true)) return;
     const more = entryFor(row).querySelector(moreSelector);
     setExpanded(row, true);
     const count = selection?.count ?? 1;
@@ -1096,20 +1118,7 @@ export function installRowMenu(
   document.addEventListener("pointerdown", dismissOutside, true);
   document.addEventListener("focusin", dismissOutside);
   scrollRoot.addEventListener("scroll", () => {
-    if (!id) return;
-    // Scroll anchoring can move the opener by a fraction of a CSS pixel.
-    const box = triggerFor(currentRow())?.getBoundingClientRect();
-    const view = scrollRoot.getBoundingClientRect();
-    if (
-      !box ||
-      Math.abs(box.left - triggerBox.left) >= 1 ||
-      Math.abs(box.top - triggerBox.top) >= 1 ||
-      box.bottom <= view.top ||
-      box.top >= view.bottom ||
-      box.right <= view.left ||
-      box.left >= view.right
-    )
-      dismiss();
+    if (id) dismissIfMoved(currentRow(), false);
   });
   window.addEventListener("resize", () => dismiss());
   window.addEventListener("blur", () => dismiss());

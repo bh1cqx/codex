@@ -178,6 +178,10 @@ async function desktop(page, ids, observer) {
   await row.click({ button: "right" });
   await session(observer, target).click({ button: "right" });
   await item(observer, "Unpin").click();
+  await entry.locator('.row-pin[aria-pressed="false"]').waitFor();
+  assert(await menu.isHidden(), "The menu stayed at the row's pinned position");
+  assert(await row.evaluate((el) => el === document.activeElement));
+  await row.click({ button: "right" });
   await item(page, "Pin").waitFor();
   await item(page, "Rename").click();
   await updateName(page, row, "Renamed desktop fixture");

@@ -249,12 +249,13 @@ async function verify(browser, mobile) {
     });
     await dot(report).waitFor();
     await select(group);
-    await groupedMenu(notes);
+    await activate(p.locator("#selection-actions"));
+    await menu.waitFor();
     assert(
       (await read.isVisible()) && (await unread.isVisible()),
       "mixed read receipts should expose both actions",
     );
-    // Pinning another row rebuilds the open menu after a newer result arrives.
+    // The selection toolbar stays in place when pinning a row rebuilds its menu.
     receipt(report, {
       firstUnread: { type: "turn", turnId: "later" },
       revision: "report-2",
