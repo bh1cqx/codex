@@ -109,6 +109,8 @@ Choose **Unread** to see sessions with unread results across all statuses, inclu
 
 On narrow phones, the session title gets its own line. **All**, **Working**, and **Needs you** stay visible. **More** shows the counts for **Ready** and **Inactive** and lets you select either. In the session switcher, **Open here** marks the current conversation and **Previous session** returns to the last conversation you opened in this tab.
 
+Idle and saved sessions show **Last turn failed** above the last interaction when their most recent turn failed. Open the session to see the error.
+
 Sessions waiting for you have a tinted row and a solid status badge. **Needs input** marks an unanswered question, including one Codex asked while continuing its work. **Approval** marks a decision about a command, file change, or permission. The **Needs you** filter brings these sessions together.
 
 Choose **Needs you → Decision inbox** to review requests across the loaded sessions. Questions and approvals appear under **Decisions**. Errors have their own section. Select a session to open its current request. If several requests are pending, use **Pending decisions** to choose a question or approval by name. **Next decision** moves only when you choose it. Closing the inbox returns to the catalog or conversation you were using. Generic MCP requests that ask you to visit a website show the server's message and the HTTPS destination. Open the link, finish on the site, and choose **Mark complete**, or choose **Decline** or **Cancel**. Opening the page sends no decision.

@@ -2475,7 +2475,7 @@ function linkedSessionRow(query, link, title, detail) {
   item.append(row);
   return item;
 }
-function sessionRow(thread, elapsed, displayStatus, color) {
+function sessionRow(thread, elapsed, displayStatus, color, lastTurnFailed) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
@@ -2524,9 +2524,17 @@ function sessionRow(thread, elapsed, displayStatus, color) {
   labels.append(title, project);
   identity.append(labels);
   const snippet = el("span", "snippet");
+  let interaction = snippet;
+  if (lastTurnFailed) {
+    interaction = el("span", "row-failed-interaction");
+    interaction.append(
+      el("span", "row-last-failure", "Last turn failed"),
+      snippet,
+    );
+  }
   row.append(
     identity,
-    snippet,
+    interaction,
     timeElement(thread.updatedAt, "row-time", elapsed),
     pill(thread, null, displayStatus),
   );
@@ -3094,6 +3102,9 @@ function renderCatalog() {
     uncheckedDrafts?.delete(thread.id);
     const displayStatus = catalogStatus(thread);
     const [key, label] = displayStatus;
+    const lastTurnFailed =
+      (key === "idle" || key === "saved") &&
+      thread.latestTurn?.status === "failed";
     const group = statusGroup(key);
     if (group in globalActivity) globalActivity[group]++;
     if (!matchesCatalogScope(thread)) continue;
@@ -3198,10 +3209,12 @@ function renderCatalog() {
           elapsed,
           operation,
           label,
+          lastTurnFailed,
           JSON.stringify(upcomingWake(thread)),
           thread.id === state.mainId,
         ],
-        build: () => sessionRow(thread, elapsed, displayStatus, color),
+        build: () =>
+          sessionRow(thread, elapsed, displayStatus, color, lastTurnFailed),
         update(node, expanded = true) {
           node.toggleAttribute("hidden", !expanded);
           updateCatalogRowSearch(node, thread, operation, search);

@@ -157,10 +157,11 @@ async function verify(browser, width) {
     items.push(tool);
     emit("item/started", { turnId: current.id, item: tool });
     if (width < 600) await p.locator("#back").click();
+    const priorResumes = calls.filter((m) => m === "thread/resume").length;
     await live.getByText("Running reports · lookup", { exact: true }).waitFor();
     tool.status = "completed";
     emit("item/completed", { turnId: current.id, item: tool });
-    current.status = "completed";
+    current.status = "failed";
     emit("turn/completed", { turn: { ...current, items } });
     await live.waitFor({ state: "detached" });
     emit("item/started", {
@@ -171,6 +172,42 @@ async function verify(browser, width) {
     emit("thread/status/changed", { status: rec.status });
     await row.getByText("Idle", { exact: true }).waitFor();
     assert(!(await live.count()));
+    const failure = row.getByText("Last turn failed", { exact: true });
+    await failure.waitFor();
+    assert.equal(
+      await p.locator('[data-filter="attention"] .count').innerText(),
+      "0",
+    );
+    for (const [flags, label] of [
+      [[], "Working"],
+      [["waitingOnUserInput"], "Needs input"],
+      [["waitingOnApproval"], "Approval"],
+    ]) {
+      postStatus(flags);
+      await row.getByText(label, { exact: true }).waitFor();
+      assert(await failure.isHidden());
+    }
+    rec.status = { type: "notLoaded" };
+    emit("thread/status/changed", { status: rec.status });
+    await row.getByText("Saved", { exact: true }).waitFor();
+    await failure.waitFor();
+    if (width < 600) await p.locator("#more-filters").selectOption("saved");
+    else await p.locator('[data-filter="saved"]').click();
+    await failure.waitFor();
+    await p.locator('[data-filter="attention"]').click();
+    await row.waitFor({ state: "detached" });
+    await p.locator('[data-filter="all"]').click();
+    await failure.waitFor();
+    current = { id: "recovered", status: "inProgress", startedAt: now + 1 };
+    emit("turn/started", { turn: current });
+    await failure.waitFor({ state: "hidden" });
+    current.status = "completed";
+    emit("turn/completed", { turn: current });
+    assert(await failure.isHidden());
+    assert.equal(
+      calls.filter((m) => m === "thread/resume").length,
+      priorResumes,
+    );
   } finally {
     await ctx.close();
   }

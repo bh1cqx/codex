@@ -1539,6 +1539,16 @@ kbd {
   direction: rtl;
   text-align: left;
 }
+.row-failed-interaction {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.row-last-failure {
+  color: var(--error);
+  font-size: var(--other-font-size, 12px);
+  font-weight: 600;
+}
 .row-project,
 .row-time,
 .thread-location,
@@ -1799,7 +1809,7 @@ kbd {
   align-self: start;
   text-align: right;
 }
-.reading .session-row .snippet {
+.reading .session-row > :is(.snippet, .row-failed-interaction) {
   grid-area: 3 / 1 / 4 / -1;
 }
 .reading .session-row .pill {
@@ -3911,7 +3921,7 @@ pre {
     grid-area: 1 / 2;
     align-self: start;
   }
-  .snippet {
+  .session-row > :is(.snippet, .row-failed-interaction) {
     grid-area: 3 / 1 / 4 / -1;
   }
   .session-row .pill {
@@ -4014,7 +4024,7 @@ pre {
   #session-list .session-row .row-project:has(mark) {
     grid-area: auto / 1 / auto / -1;
   }
-  #session-list .session-row .snippet {
+  #session-list .session-row > :is(.snippet, .row-failed-interaction) {
     grid-column: 1 / -1;
     grid-row: auto;
   }
