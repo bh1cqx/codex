@@ -11,6 +11,9 @@ async function verify(browser, phone) {
   page.setDefaultTimeout(5000);
   const local = "00000000-0000-4000-8000-000000000001";
   const opaque = "page+/=two";
+  const exactQuery = "İstanbul   çeşme";
+  const prefix = "مرحبا " + "notebook ".repeat(7);
+  const snippet = `${prefix}İstanbul çeşme: blue ink.`;
   const requests = [];
   let retry = false,
     delayed,
@@ -35,7 +38,12 @@ async function verify(browser, phone) {
       assert.equal(params.limit, 25);
       const send = (data, nextCursor = null) =>
         peer.send(JSON.stringify({ id, result: { data, nextCursor } }));
-      if (params.searchTerm === "replacement") send(rows("replacement"));
+      if (params.searchTerm === exactQuery)
+        send([
+          { ...rows("notebook")[0], snippet },
+          { ...rows("notes")[0], snippet: "A saved excerpt without the term" },
+        ]);
+      else if (params.searchTerm === "replacement") send(rows("replacement"));
       else if (params.searchTerm === "wait" && params.cursor)
         delayed = () => send(rows("obsolete"));
       else if (params.searchTerm === "account" && params.cursor)
@@ -103,7 +111,8 @@ async function verify(browser, phone) {
     await more.click();
     await input.fill("replacement");
     await results
-      .filter({ hasText: "Indexed text from replacement" })
+      .filter({ hasText: "Fixture replacement" })
+      .locator("mark")
       .waitFor();
     assert(delayed);
     delayed();
@@ -121,9 +130,39 @@ async function verify(browser, phone) {
     assert(!(await results.filter({ hasText: "old-account" }).count()));
     await input.fill("replacement");
     await results
-      .filter({ hasText: "Indexed text from replacement" })
+      .filter({ hasText: "Fixture replacement" })
+      .locator("mark")
       .waitFor();
     assert(!(await more.isVisible()));
+    await input.fill(`  ${exactQuery}  `);
+    const notebook = results.filter({ hasText: "Fixture notebook" });
+    const detail = notebook.locator(".option-name small");
+    const mark = detail.locator("mark");
+    await mark.waitFor();
+    assert.equal(requests.at(-1).searchTerm, exactQuery);
+    assert.equal(await mark.textContent(), "İstanbul çeşme");
+    assert.equal(await detail.getAttribute("title"), snippet);
+    assert.equal(
+      await detail.evaluate((n) => getComputedStyle(n).direction),
+      "rtl",
+    );
+    assert(
+      await mark.evaluate((n) => {
+        const hit = n.getBoundingClientRect();
+        const clip = n.closest("small").getBoundingClientRect();
+        return (
+          hit.width > 0 &&
+          hit.left >= clip.left - 1 &&
+          hit.right <= clip.right + 1
+        );
+      }),
+    );
+    const plain = results
+      .filter({ hasText: "Fixture notes" })
+      .locator("small")
+      .first();
+    assert.equal(await plain.textContent(), "A saved excerpt without the term");
+    assert.equal(await plain.locator("mark").count(), 0);
     await socket.close();
     await dialog.waitFor({ state: "hidden" });
   } finally {

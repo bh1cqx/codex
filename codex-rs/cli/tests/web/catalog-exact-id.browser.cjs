@@ -205,7 +205,7 @@ async function check(browser, phone) {
     await options.first().getByText(mention.name, { exact: true }).waitFor();
     await input.fill("No such sketch");
     await dialog.getByText("No matching sessions.", { exact: true }).waitFor();
-    assert(searches.includes("no such sketch"));
+    assert(searches.includes("No such sketch"));
     await input.press("Escape");
     await dialog.waitFor({ state: "hidden" });
 
