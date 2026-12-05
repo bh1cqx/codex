@@ -255,10 +255,25 @@ export function installSessionDivider({ getState, save, onError }) {
   };
 }
 
+function menuViewport() {
+  const viewport = window.visualViewport;
+  const left = (viewport?.offsetLeft ?? 0) + 4;
+  const top = (viewport?.offsetTop ?? 0) + 4;
+  return {
+    left,
+    top,
+    right: left + (viewport?.width ?? document.documentElement.clientWidth) - 8,
+    bottom:
+      top + (viewport?.height ?? document.documentElement.clientHeight) - 8,
+  };
+}
+
 function placeContextMenu(menu, { x, y }) {
-  const clamp = (point, space) => Math.max(4, Math.min(point, space - 4));
-  menu.style.left = `${clamp(x, document.documentElement.clientWidth - menu.offsetWidth)}px`;
-  menu.style.top = `${clamp(y, document.documentElement.clientHeight - menu.offsetHeight)}px`;
+  const { left, top, right, bottom } = menuViewport();
+  menu.style.setProperty("--menu-width", `${right - left}px`);
+  menu.style.maxHeight = `${bottom - top}px`;
+  menu.style.left = `${Math.max(left, Math.min(x, right - menu.offsetWidth))}px`;
+  menu.style.top = `${Math.max(top, Math.min(y, bottom - menu.offsetHeight))}px`;
 }
 
 export function installSelectionCopy({
@@ -863,13 +878,7 @@ export function installHeaderActions({
   }
   function fitMenu() {
     if (menu.hidden) return;
-    const viewport = window.visualViewport;
-    const width = viewport?.width ?? document.documentElement.clientWidth;
-    const height = viewport?.height ?? document.documentElement.clientHeight;
-    const left = (viewport?.offsetLeft ?? 0) + 4;
-    const top = (viewport?.offsetTop ?? 0) + 4;
-    const right = left + width - 8;
-    const bottom = top + height - 8;
+    const { left, top, right, bottom } = menuViewport();
     const anchor = trigger.parentElement.getBoundingClientRect();
     menu.style.setProperty("--menu-width", `${right - left}px`);
     const end = Math.min(
@@ -991,8 +1000,10 @@ export function installRowMenu(
     scrollRoot = byId("catalog"),
   },
 ) {
-  let id, opener, choices, anchorPoint, triggerBox, tmuxGroup, colors;
+  let id, opener, choices, pointerOffset, triggerBox, tmuxGroup, colors;
   let selectionAtOpen, toolbarIds;
+  let desktopInput = false;
+  const desktopViewport = matchMedia("(min-width: 761px)");
   const entryFor = (target) => target.closest("li");
   const rowIn = (entry) => entry?.querySelector(`button[${rowAttribute}]`);
   const currentRow = () =>
@@ -1011,7 +1022,12 @@ export function installRowMenu(
       trigger?.setAttribute("aria-expanded", String(expanded));
   }
   function place() {
-    placeContextMenu(menu, anchorPoint);
+    if (!triggerBox) return;
+    const { left, top, width, height } = triggerBox;
+    placeContextMenu(menu, {
+      x: left + (pointerOffset ? Math.min(pointerOffset.x, width) : 0),
+      y: top + (pointerOffset ? Math.min(pointerOffset.y, height) : height),
+    });
   }
   function menuItem(key, label, symbol, activate) {
     const item = document.createElement("button");
@@ -1099,16 +1115,22 @@ export function installRowMenu(
     menu.hidden = true;
     if (restore) (trigger || fallbackFocus).focus({ preventScroll: true });
   }
-  function dismissIfMoved(row, restoreFocus) {
+  function dismissIfMoved(row, restoreFocus, resized = false) {
     if (!triggerBox) return false;
     const box = triggerFor(row)?.getBoundingClientRect();
     const view = scrollRoot.getBoundingClientRect();
     const visible =
-      box &&
+      box?.width > 0 &&
+      box.height > 0 &&
       box.bottom > view.top &&
       box.top < view.bottom &&
       box.right > view.left &&
       box.left < view.right;
+    if (visible && resized) {
+      triggerBox = box;
+      place();
+      return false;
+    }
     // Scroll compensation can move the opener by a fraction of a CSS pixel.
     if (
       visible &&
@@ -1119,7 +1141,7 @@ export function installRowMenu(
     dismiss(restoreFocus && visible && menu.contains(document.activeElement));
     return true;
   }
-  function sync() {
+  function sync(resized = false) {
     if (!id) return;
     const row = currentRow();
     const snapshot = selectionAtOpen;
@@ -1134,7 +1156,7 @@ export function installRowMenu(
       dismiss(Boolean(toolbarIds && menu.contains(document.activeElement)));
       return;
     }
-    if (dismissIfMoved(row, true)) return;
+    if (dismissIfMoved(row, true, resized)) return;
     const more = entryFor(row).querySelector(moreSelector);
     setExpanded(row, true);
     const count = selection?.count ?? 1;
@@ -1145,9 +1167,12 @@ export function installRowMenu(
         ? `Actions for ${summary} sessions`
         : more.getAttribute("aria-label"),
     );
-    if (tmuxGroup && !connected()) {
+    if (tmuxGroup && (!connected() || !desktopViewport.matches)) {
+      const hadFocus = tmuxGroup.contains(document.activeElement);
       tmuxGroup.remove();
       tmuxGroup = null;
+      if (hadFocus)
+        menu.querySelector(menuChoices)?.focus({ preventScroll: true });
     }
     const labels = [summary, ...items.map((item) => item.label)].join("\n");
     if (colorOptions && connected() && !colors)
@@ -1191,6 +1216,7 @@ export function installRowMenu(
         menu.querySelector(`[data-action="${CSS.escape(activeKey)}"]`) ||
         menu.querySelector('[role="menuitem"]')
       ).focus();
+    place();
   }
   function show(entry, anchor, event) {
     const row = rowIn(entry);
@@ -1210,24 +1236,22 @@ export function installRowMenu(
     sync();
     if (menu.hidden) return false;
     triggerBox = triggerFor(row).getBoundingClientRect();
-    anchorPoint =
+    pointerOffset =
       event.type === "contextmenu" && (event.clientX || event.clientY)
-        ? { x: event.clientX, y: event.clientY }
-        : { x: triggerBox.left, y: triggerBox.bottom };
+        ? {
+            x: Math.max(0, event.clientX - triggerBox.left),
+            y: Math.max(0, event.clientY - triggerBox.top),
+          }
+        : null;
     place();
     const items = menu.querySelectorAll(menuChoices);
     items[event.key === "ArrowUp" ? items.length - 1 : 0].focus({
       preventScroll: true,
     });
-    const desktopInput = event.pointerType
+    desktopInput = event.pointerType
       ? event.pointerType === "mouse"
       : matchMedia("(hover: hover) and (pointer: fine)").matches;
-    if (
-      listTmux &&
-      matchMedia("(min-width: 761px)").matches &&
-      desktopInput &&
-      connected()
-    )
+    if (listTmux && desktopViewport.matches && desktopInput && connected())
       loadTmux();
     return true;
   }
@@ -1274,7 +1298,22 @@ export function installRowMenu(
   scrollRoot.addEventListener("scroll", () => {
     if (id) dismissIfMoved(currentRow(), false);
   });
-  window.addEventListener("resize", () => dismiss());
+  const onResize = () => {
+    if (!id) return;
+    sync(true);
+    if (
+      id &&
+      listTmux &&
+      !tmuxGroup &&
+      desktopViewport.matches &&
+      desktopInput &&
+      connected()
+    )
+      loadTmux();
+  };
+  window.addEventListener("resize", onResize);
+  window.visualViewport?.addEventListener("resize", onResize);
+  window.visualViewport?.addEventListener("scroll", onResize);
   window.addEventListener("blur", () => dismiss());
   return {
     sync,
