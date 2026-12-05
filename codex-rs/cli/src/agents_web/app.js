@@ -1,6 +1,7 @@
 import {
   activityOrder,
   itemLifecycle,
+  canAcceptCatalogInput,
   catalogOperationLabel,
   checkpointPrompt,
   commandSummary,
@@ -214,11 +215,7 @@ const client = createAgentClient({
 let state = null;
 let frame = 0;
 function schedule() {
-  if (!frame)
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      render();
-    });
+  if (!frame) frame = requestAnimationFrame(render);
 }
 
 function threadTitle(thread, fallback = "Untitled session") {
@@ -1552,6 +1549,37 @@ function sessionById(id) {
     (state?.thread?.id === id ? state.thread : null)
   );
 }
+function canEditDraft(id) {
+  const owner = state.thread?.id === id ? state.thread : sessionById(id);
+  return (
+    state.connection === "connected" &&
+    owner &&
+    !sending.has(id) &&
+    canAcceptCatalogInput(owner) &&
+    hasDraft(id)
+  );
+}
+function focusDraftEnd() {
+  messageBox.focus({ preventScroll: true });
+  const end = messageBox.value.length;
+  messageBox.setSelectionRange(end, end);
+}
+function editDraft(id) {
+  if (
+    state.selectedId !== id ||
+    sideSelected() ||
+    (!state.thread && !state.loadingThread)
+  ) {
+    void openThread(id);
+  }
+  // Keep focus inside the user activation that opened the composer.
+  if (frame) {
+    cancelAnimationFrame(frame);
+    render();
+  }
+  if (state.selectedId === id && !messageBox.disabled && !messageBox.readOnly)
+    focusDraftEnd();
+}
 function neighboringPin(id, step) {
   const pins = Array.from(
     $("session-list").querySelectorAll(
@@ -1603,6 +1631,9 @@ function actionsFor(id) {
   const copy = { key: "copy", label: "Copy ID", icon: "copy-id" };
   if (state.connection !== "connected") return [copyLinkAction, copy];
   return [
+    ...(canEditDraft(id)
+      ? [{ key: "edit-draft", label: "Edit draft", icon: "edit-name" }]
+      : []),
     ...(thread.readState?.firstUnread
       ? [
           {
@@ -1674,6 +1705,7 @@ async function runRowAction(id, key, revision) {
   }
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
+  if (key === "edit-draft") return editDraft(id);
   if (key === "first-unread") return openFirstUnread(id, thread.readState);
   try {
     if (key === "pin") {
@@ -2316,7 +2348,10 @@ function sessionRow(
   const face = el("div", "session-face");
   if (color) face.dataset.color = color;
   const row = button("", "session-row", (event) => {
-    if (sessionSelection.activate(event, thread.id)) openThread(thread.id);
+    if (!sessionSelection.activate(event, thread.id)) return;
+    if (!event.detail && filter === "drafts" && canEditDraft(thread.id))
+      editDraft(thread.id);
+    else openThread(thread.id);
   });
   row.dataset.threadId = thread.id;
   const [kind] = displayStatus;
@@ -7772,6 +7807,10 @@ $("message").oninput = () => {
 };
 $("message").onkeydown = (event) => {
   if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && event.repeat && !event.shiftKey) {
+    event.preventDefault();
+    return;
+  }
   if (!$("composer-picker").hidden) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -9054,6 +9093,7 @@ function showWindowStatus(message) {
 }
 
 function render() {
+  frame = 0;
   if (!state) return;
   $("messages").inert = state.loadingThread;
   syncWorktreeOwner();
@@ -9284,11 +9324,7 @@ function render() {
     const url = new URL(location.href);
     url.hash = "";
     history.replaceState(history.state, "", url);
-    messageBox.focus({ preventScroll: true });
-    messageBox.setSelectionRange(
-      messageBox.value.length,
-      messageBox.value.length,
-    );
+    focusDraftEnd();
   }
 }
 if (sessionWindow && !fileWindow && !singleThreadId) {

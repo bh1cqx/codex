@@ -353,7 +353,7 @@ function readReceipt(value) {
     return value;
 }
 
-function canAnswerCatalogQuestion(thread) {
+export function canAcceptCatalogInput(thread) {
   // A stored spawned agent omits the live v1/v2 input capability.
   if (thread.source?.subAgent?.thread_spawn)
     return thread.canAcceptDirectInput === true;
@@ -361,7 +361,7 @@ function canAnswerCatalogQuestion(thread) {
 }
 
 function version(thread) {
-  return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}/${canAnswerCatalogQuestion(thread)}`;
+  return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}/${canAcceptCatalogInput(thread)}`;
 }
 
 function carryStatusOrder(status, previous) {
@@ -1810,7 +1810,7 @@ export function createAgentClient({
   }
 
   function hasPendingAsyncQuestion(row, sources, latestTurn) {
-    if (!canAnswerCatalogQuestion(row)) return false;
+    if (!canAcceptCatalogInput(row)) return false;
     const active = latestTurn?.status === "inProgress" ? latestTurn.id : null;
     for (const source of sources.values()) {
       if (
@@ -1835,7 +1835,7 @@ export function createAgentClient({
     const turnCursors = new Set();
     const changedItems = new Set(saved?.changedItems);
     let latestPrompt, lastMessage, turnCursor, head, operation;
-    const canAnswer = canAnswerCatalogQuestion(row);
+    const canAnswer = canAcceptCatalogInput(row);
     const doneQuestions = () => !canAnswer || scan.complete;
     const complete = () =>
       doneQuestions() &&
