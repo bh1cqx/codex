@@ -6,7 +6,9 @@ const ids = [1, 2, 3].map(
   (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
 );
 const row = (page, id) => page.locator(`.session-row[data-thread-id="${id}"]`);
-const text = "Finish the telescope diagram";
+const firstLine = "Finish the telescope diagram";
+const text = `\n \n${firstLine}\nDouble-check the scale`;
+const history = "Yesterday’s image is ready";
 const draftCount = (page, count) =>
   page.waitForFunction(
     (n) =>
@@ -23,9 +25,22 @@ async function check(browser, mobile) {
   });
   const rpc = [];
   try {
-    await fixture(ids.slice(0, 2), (request) => {
-      rpc.push(JSON.stringify(request.params));
-      return false;
+    await fixture(ids.slice(0, 2), ({ id, method, params, peer }) => {
+      rpc.push(JSON.stringify(params));
+      if (params?.threadId !== ids[0]) return false;
+      let data;
+      if (method === "thread/turns/list")
+        data = [{ id: "last", status: "completed" }];
+      else if (method === "thread/items/list")
+        data = [
+          {
+            turnId: "last",
+            item: { type: "agentMessage", id: "reply", text: history },
+          },
+        ];
+      else return false;
+      peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+      return true;
     })(context);
     const page = await context.newPage();
     await page.goto(`${origin}/#token=test`);
@@ -41,14 +56,38 @@ async function check(browser, mobile) {
     await page.reload();
     await draftCount(page, 1);
     await row(page, ids[0]).getByText("Draft", { exact: true }).waitFor();
-    if (mobile) await page.locator("#more-filters").selectOption("drafts");
-    else await page.locator('[data-filter="drafts"]').click();
+    const preview = row(page, ids[0]).locator(".snippet");
+    await preview.getByText(history, { exact: true }).waitFor();
+    assert(!(await preview.textContent()).includes(firstLine));
+    const selectDrafts = () =>
+      mobile
+        ? page.locator("#more-filters").selectOption("drafts")
+        : page.locator('[data-filter="drafts"]').click();
+    await selectDrafts();
     await row(page, ids[1]).waitFor({ state: "detached" });
+    await preview.getByText("Unsent", { exact: true }).waitFor();
+    assert((await preview.innerText()).includes(firstLine));
+    assert(!(await preview.textContent()).includes("Double-check the scale"));
+    assert(!(await preview.textContent()).includes(history));
+    await page.locator("#query").fill("Yesterday");
+    await preview
+      .locator("mark")
+      .getByText("Yesterday", { exact: true })
+      .waitFor();
     await page.locator("#query").fill("telescope");
     await row(page, ids[0])
       .locator(".snippet mark")
       .getByText("telescope", { exact: true })
       .waitFor();
+    await page.locator('[data-filter="all"]').click();
+    await preview.getByText(history, { exact: true }).waitFor();
+    const heading = page.locator("#session-preview-heading");
+    if (!mobile) assert.equal(await heading.innerText(), "Last interaction");
+    await selectDrafts();
+    await preview
+      .getByText(history, { exact: true })
+      .waitFor({ state: "detached" });
+    if (!mobile) assert.equal(await heading.innerText(), "Unsent draft");
     assert(await page.locator("#search-all-sessions").isHidden());
     assert(
       await page.evaluate(
@@ -124,7 +163,7 @@ async function check(browser, mobile) {
     await page.locator("#back").click();
     await page.locator("#query").fill("");
     await page.getByText("No drafts in this tab.", { exact: true }).waitFor();
-    assert(!rpc.some((request) => request?.includes(text)));
+    assert(!rpc.some((request) => request?.includes(firstLine)));
     assert(!rpc.some((request) => request?.includes("telescope")));
     assert(!rpc.some((request) => request?.includes(noMatch)));
   } finally {

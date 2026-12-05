@@ -942,7 +942,7 @@ h1 {
 .row-project:has(mark) {
   direction: ltr;
 }
-.session-row .snippet:has(mark) {
+.session-row .snippet:has(mark, .draft-attachment) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
 }
@@ -1492,6 +1492,23 @@ kbd {
   font-size: var(--other-font-size, 12px);
   font-weight: 580;
   margin-right: 5px;
+}
+.draft-attachment {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.draft-attachment .icon {
+  width: 1em;
+  height: 1em;
+  color: var(--user);
+}
+.draft-attachment bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.draft-attachment .attachment-count {
+  flex: none;
 }
 .row-time {
   white-space: nowrap;

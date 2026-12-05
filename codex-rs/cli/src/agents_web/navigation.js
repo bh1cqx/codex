@@ -1124,14 +1124,20 @@ export function catalogMatchParts(text, match, excerpt) {
   const found = text && match?.exec(text);
   if (!found) return null;
   const { index } = found;
-  const start = excerpt ? Math.max(0, index - 6) : 0;
+  const after = index + found[0].length;
+  let start = 0;
+  let end = text.length;
+  if (excerpt) {
+    start = Math.max(0, index - 6);
+    end = Math.min(end, after + 120);
+    // A UTF-16 offset between surrogate halves would cut a character in two.
+    if (start > 0 && text.codePointAt(start - 1) > 0xffff) start--;
+    if (text.codePointAt(end - 1) > 0xffff) end++;
+  }
   return [
     (start ? "…" : "") + text.slice(start, index),
     found[0],
-    text.slice(
-      index + found[0].length,
-      excerpt ? index + found[0].length + 120 : undefined,
-    ),
+    text.slice(after, end),
   ];
 }
 export function appendSearchMatch(node, [before, match, after]) {
