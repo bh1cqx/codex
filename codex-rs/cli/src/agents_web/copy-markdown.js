@@ -253,6 +253,14 @@ function serialize(root, range, markdown) {
       )
         return "";
       if (!rich || raw) return text;
+      if (node.parentElement.hasAttribute("data-prose-range")) {
+        const source = node.parentElement.dataset.proseSource;
+        if (!source) return text;
+        if (start === 0 && end === node.length) return source;
+        return (source.match(/\\[`*_{}\[\]()#+.!:|<>~-]|[\s\S]/g) || [])
+          .slice(start, end)
+          .join("");
+      }
       return text
         .replace(/[\\`*_[\]~<>]/g, "\\$&")
         .replace(/^( {0,3})([#>+-])(?=[\t ]|$)/gm, "$1\\$2")
