@@ -6336,6 +6336,14 @@ dialog h2 {
   #session-details-toggle[aria-expanded="true"] .icon {
     transform: rotate(-90deg);
   }
+  #session-details-toggle.full-access {
+    border-radius: 5px;
+    background: var(--attention-bg);
+    color: var(--attention);
+  }
+  #session-details-toggle.full-access .icon {
+    transform: none;
+  }
   #back span,
   #show-diff span {
     display: none;

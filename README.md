@@ -205,7 +205,7 @@ The conversation header shows the selected model, reasoning effort, and estimate
 
 In a writable session, choose **Session actions (…) → Create goal** and enter an objective. Expand the **Goal** row to see its status, token use, and elapsed time. **Pause goal** stops automatic continuation after the current turn. **Resume goal** continues work toward the same objective. **Delete goal** asks you to confirm the objective before removing it. You can also use `/goal`, `/goal pause`, `/goal resume`, or `/goal clear` in the composer.
 
-On a phone, the session title and rename pencil share the top bar. Tap **Details** to see the full title, working directory, model, effort, context usage and **Permissions**. Tap it again to give the space back to the conversation. On desktop these details are visible in the header.
+On a phone, the session title and rename pencil share the top bar. Tap **Details** to see the full title, working directory, model, effort, context usage and **Permissions**. Tap it again to give the space back to the conversation. An amber open padlock on the closed **Details** button means Full Access is enabled. On desktop these details are visible in the header.
 
 Use **Permissions** to see or change the session’s permission mode. The shared daemon supplies the available profiles and enforces any restrictions. Choosing **Full Access** asks for confirmation. Changes apply to subsequent turns and appear in other clients attached to the session.
 
