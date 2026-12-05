@@ -2338,7 +2338,12 @@ export function installNavigator({
   byId("close-navigator").onclick = () => dialog.close();
   input.oninput = () => update();
   dialog.addEventListener("keydown", (event) => {
-    if (event.isComposing || event.target !== keyboardTarget) return;
+    if (
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.target !== keyboardTarget
+    )
+      return;
     if (event.key === "Escape") {
       event.preventDefault();
       dialog.close();
@@ -2421,6 +2426,7 @@ export function installNavigator({
     if (
       event.defaultPrevented ||
       event.isComposing ||
+      event.keyCode === 229 ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
