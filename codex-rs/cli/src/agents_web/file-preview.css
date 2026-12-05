@@ -32,11 +32,15 @@
   color: var(--on-bar);
 }
 .file-preview-identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 4px;
   min-width: 0;
   margin-inline-end: auto;
 }
 #file-preview-title,
 #file-preview-path {
+  grid-column: 1;
   margin: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -55,6 +59,18 @@
 #file-preview-path {
   color: var(--bar-muted);
   font-family: var(--mono);
+}
+#file-preview-copy {
+  grid-area: 1 / 2 / 3 / 3;
+  align-self: center;
+  width: 32px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--bar-muted);
+}
+#file-preview-copy:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--on-bar) 12%, transparent);
+  color: var(--on-bar);
 }
 .file-preview-tools {
   flex-wrap: wrap;
@@ -341,6 +357,7 @@
     display: none;
   }
   #file-preview-up,
+  #file-preview-copy,
   #file-preview-popout {
     min-width: 44px;
     justify-content: center;

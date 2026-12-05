@@ -388,6 +388,7 @@ export function installFilePreview({
   read,
   watch,
   download,
+  copyPath,
   navigate,
   hrefFor,
   onClose,
@@ -526,6 +527,9 @@ export function installFilePreview({
       ? { ...current, path: displayPath(path) }
       : current;
   }
+  $("copy").onclick = () => {
+    if (current) void copyPath(sourceTarget().path);
+  };
   function syncWorktree() {
     const directory = source?.kind === "directory" && sourceTarget();
     $("worktree").hidden = !directory || !canReviewWorktree?.(directory.path);
@@ -788,8 +792,6 @@ export function installFilePreview({
     menuTarget = { ...target };
     menuAnchor = anchor;
     (anchor.closest("dialog[open]") || document.body).append(menu);
-    menu.querySelector('[data-action="copy"]').hidden =
-      !navigator.clipboard?.writeText;
     menu.hidden = false;
     const rect = anchor.getBoundingClientRect();
     const point = event.clientX || event.clientY;
@@ -807,13 +809,7 @@ export function installFilePreview({
     closeMenu(true);
     if (action === "open") navigate(target);
     else if (action === "download") await startDownload(target);
-    else {
-      try {
-        await navigator.clipboard.writeText(target.path);
-      } catch (error) {
-        reportError?.(error);
-      }
-    }
+    else if (action === "copy") await copyPath(target.path);
   };
   menu.onkeydown = (event) => {
     if (event.key === "Escape" || event.key === "Tab") {
