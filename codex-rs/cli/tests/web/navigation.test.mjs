@@ -59,3 +59,47 @@ test("pasted session links identify one main session and optional saved chat on 
   ])
     assert.deepEqual(Object.keys(parse(value)), ["error"]);
 });
+
+test("copied destinations retain their order and mixed session-link text stays local", () => {
+  const page = new URL("https://console.example/app/");
+  const main = "f5200000-0000-4000-a000-000000000001";
+  const side = "f5200000-0000-4000-a000-000000000002";
+  const second = "f5200000-0000-4000-a000-000000000003";
+  const link = (id) => `${page}?thread=${id}`;
+  const parse = (text) => pastedSessionLink(text, page);
+  for (const separator of ["\r\n", " ", "\t"]) {
+    assert.deepEqual(
+      parse(
+        [
+          link(main),
+          `${link(main)}&side=${side}`,
+          link(second),
+          link(main.toUpperCase()),
+        ].join(separator),
+      ),
+      {
+        links: [
+          { main, side: null },
+          { main, side },
+          { main: second, side: null },
+        ],
+      },
+    );
+  }
+  for (const text of [
+    `Review these ${link(main)} ${link(second)}`,
+    `${link(main)}\nfor review`,
+    `Markdown [example](${link(main)})`,
+    `${link(main)}\nhttps://foreign.example/app/?thread=${main}`,
+    `${link(main)} ${link(second)}#token=fixture`,
+    `Review ${link(main)}&tracking=fixture`,
+    `See ${page}#token=fixture`,
+    `${link(main)} https://docs.example/guide`,
+    `${link(main)},${link(second)}`,
+  ])
+    assert.equal(typeof parse(text)?.error, "string", text);
+  assert.equal(
+    parse("Read https://docs.example/guide?part=9 before the meeting"),
+    null,
+  );
+});

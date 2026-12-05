@@ -2046,26 +2046,31 @@ installSessionSwipes($("session-list"), {
   ...listActions,
   enabled: () => !sessionSelection.mode && sessionSelection.count < 2,
 });
-const { recallPrompt, refreshScopedSessions } = installNavigator({
-  client,
-  sessionWindow,
-  openThread,
-  openDecisionInbox: () => openDecisionInbox(true),
-  threadTitle,
-  pill: (thread) => pill(thread, null, catalogStatus(thread)),
-  sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
-  jumpToTurn,
-  turnOutline,
-  restorePrompt(id, text) {
-    if (state?.selectedId !== id || messageBox.disabled || messageBox.readOnly)
-      return;
-    const field = $("message");
-    field.value = text;
-    field.setSelectionRange(text.length, text.length);
-    field.focus();
-    field.dispatchEvent(new Event("input"));
-  },
-});
+const { recallPrompt, refreshScopedSessions, showLinkedSessions } =
+  installNavigator({
+    client,
+    sessionWindow,
+    openThread,
+    openDecisionInbox: () => openDecisionInbox(true),
+    threadTitle,
+    pill: (thread) => pill(thread, null, catalogStatus(thread)),
+    sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
+    jumpToTurn,
+    turnOutline,
+    restorePrompt(id, text) {
+      if (
+        state?.selectedId !== id ||
+        messageBox.disabled ||
+        messageBox.readOnly
+      )
+        return;
+      const field = $("message");
+      field.value = text;
+      field.setSelectionRange(text.length, text.length);
+      field.focus();
+      field.dispatchEvent(new Event("input"));
+    },
+  });
 window.addEventListener("popstate", () => {
   decisionInbox.close(false);
   $("dialog").close();
@@ -2201,6 +2206,19 @@ catalogLookup.onclick = () => {
   const query = $("query").value.trim();
   const link = pastedSessionLink(query);
   if (link?.error) return;
+  if (link?.links)
+    return showLinkedSessions(
+      query,
+      (thread) =>
+        matchesCatalogScope(thread) &&
+        matchesStatusFilter(
+          statusGroup(catalogStatus(thread)[0]),
+          Boolean(thread.readState?.firstUnread),
+          draftsWithAttachments
+            ? attachmentDrafts.has(thread.id)
+            : hasDraft(thread.id),
+        ),
+    );
   if (link) void client.searchCatalogLink(query, link);
   else if (exactSessionId(query)) void client.searchCatalogById(query);
   else void client.searchCatalogTitles(query);
@@ -2928,6 +2946,12 @@ function restoreCatalogRow(id) {
       )
     : entry?.querySelector(".session-row");
   if (!target && same) target = adjacentCatalogRow(list, saved.order, id);
+  if (
+    !target &&
+    !catalogLookup.hidden &&
+    pastedSessionLink($("query").value)?.links
+  )
+    target = catalogLookup;
   if (!target)
     target =
       same && draftsWithAttachments
@@ -2971,6 +2995,14 @@ $("session-list").addEventListener("click", (event) => {
   catalogOptions = null;
   renderCatalog();
 });
+function matchesStatusFilter(group, unread, draft) {
+  return (
+    filter === "all" ||
+    group === filter ||
+    (filter === "unread" && unread) ||
+    (filter === "drafts" && draft)
+  );
+}
 function renderCatalog() {
   if (!state) return;
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
@@ -3116,13 +3148,7 @@ function renderCatalog() {
     if (group in counts) counts[group]++;
     if (unread) counts.unread++;
     if (draft) counts.drafts++;
-    if (
-      filter !== "all" &&
-      group !== filter &&
-      !(filter === "unread" && unread) &&
-      !(filter === "drafts" && draft)
-    )
-      continue;
+    if (!matchesStatusFilter(group, unread, draft)) continue;
     if (link) {
       if (found && thread.id === link.main) {
         const { title, detail } = linkedSessionLabels(
@@ -3367,15 +3393,19 @@ function renderCatalog() {
   const showTitleSearch =
     catalogDirectory || (!catalogColor && filter !== "drafts");
   catalogLookup.hidden =
-    !query || Boolean(link?.error) || (!exactId && !showTitleSearch);
+    !query ||
+    Boolean(link?.error) ||
+    (!exactId && !link?.links && !showTitleSearch);
   const lookupStatus = found ? "found" : savedSearch?.status;
   const lookupState = link
     ? null
     : (exactId ? idLookupStates : titleSearchStates)[lookupStatus];
   if (!catalogLookup.hidden) {
-    const label = link
-      ? sessionLinkStatus(lookupStatus, link.side)
-      : (lookupState?.label ?? (exactId ? "Find by ID" : "Search titles"));
+    const label = link?.links
+      ? "Find linked sessions"
+      : link
+        ? sessionLinkStatus(lookupStatus, link.side)
+        : (lookupState?.label ?? (exactId ? "Find by ID" : "Search titles"));
     const text = catalogLookup.querySelector("span");
     if (text.textContent !== label) text.textContent = label;
     catalogLookup.title = link
@@ -3428,6 +3458,8 @@ function renderCatalog() {
       empty.textContent = "Could not load sessions.";
     else if (link) {
       if (link.error) empty.textContent = link.error;
+      else if (link.links)
+        empty.textContent = "Choose Find linked sessions to review the pasted links.";
       else if (found)
         empty.textContent =
           "The linked conversation does not match your active filters.";
