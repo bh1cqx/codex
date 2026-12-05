@@ -12,7 +12,7 @@ async function verify(browser, width) {
   try {
     const p = await ctx.newPage();
     p.setDefaultTimeout(4500);
-    const now = 1780020000,
+    const now = Math.floor(Date.now() / 1000),
       original = "/bin/bash -lc 'npm test -- --runInBand'";
     const item = (id, command, status = "inProgress", extra = {}) => ({
       type: "commandExecution",
@@ -45,7 +45,8 @@ async function verify(browser, width) {
       canAcceptDirectInput: true,
     };
     const calls = [];
-    let socket;
+    let socket, releasePreview;
+    let holdPreview = false;
     await fixture([id], ({ peer, method, params, id: seq }) => {
       socket = peer;
       calls.push(method);
@@ -55,9 +56,11 @@ async function verify(browser, width) {
           data: params.sourceKinds?.length || params.sectionId ? [] : [rec],
           nextCursor: null,
         });
-      else if (method === "thread/turns/list")
-        send({ data: [{ ...current, items: [] }], nextCursor: null });
-      else if (method === "thread/items/list")
+      else if (method === "thread/turns/list") {
+        const result = { data: [{ ...current, items: [] }], nextCursor: null };
+        if (holdPreview) releasePreview = () => send(result);
+        else send(result);
+      } else if (method === "thread/items/list")
         send({
           data: items
             .slice()
@@ -84,11 +87,24 @@ async function verify(browser, width) {
       );
     const row = p.locator(`.session-row[data-thread-id="${id}"]`),
       live = row.locator(".row-operation");
-    await p.clock.setFixedTime(new Date(now * 1000));
+    const failed = p.locator('#filters [data-filter="failed"]');
+    const failedOption = p.locator(
+      '#more-filters option[value="failed"]:not([hidden])',
+    );
+    const failedCount = async (n) => {
+      await p.waitForFunction(
+        (value) =>
+          document.querySelector('[data-filter="failed"] .count')
+            ?.textContent === String(value),
+        n,
+      );
+    };
     await p.goto(origin + "/#token=test");
     await live
       .getByText("Running tests · turn started 8m ago", { exact: true })
       .waitFor();
+    assert(await failed.isHidden());
+    assert.equal(await failedOption.count(), 0);
     const height = (await row.boundingBox()).height;
     assert(!calls.includes("thread/resume"));
     assert.equal(calls.filter((x) => x === "thread/items/list").length, 1);
@@ -175,6 +191,7 @@ async function verify(browser, width) {
     assert(!(await live.count()));
     const failure = row.getByText("Last turn failed", { exact: true });
     await failure.waitFor();
+    await failedCount(1);
     assert.equal(
       await p.locator('[data-filter="attention"] .count').innerText(),
       "0",
@@ -187,10 +204,12 @@ async function verify(browser, width) {
       postStatus(flags);
       await row.getByText(label, { exact: true }).waitFor();
       assert(await failure.isHidden());
+      await failedCount(0);
     }
     rec.status = { type: "notLoaded" };
     emit("thread/status/changed", { status: rec.status });
     await row.getByText("Saved", { exact: true }).waitFor();
+    emit("turn/completed", { turn: { ...current, items } });
     await failure.waitFor();
     const mobile = width < 600;
     emit("web/preferences/changed", {
@@ -237,12 +256,89 @@ async function verify(browser, width) {
     await row.waitFor({ state: "detached" });
     await selectFilter("all");
     await failure.waitFor();
-    current = { id: "recovered", status: "inProgress", startedAt: now + 1 };
+    if (!mobile) {
+      await p.locator("#back").click();
+      await p.locator("#workspace.reading").waitFor({ state: "hidden" });
+    }
+    if (mobile) assert.equal(await failedOption.textContent(), "Failed 1");
+    else await failed.waitFor();
+    const historyReads = () =>
+      calls.filter((method) =>
+        [
+          "thread/read",
+          "thread/resume",
+          "thread/turns/list",
+          "thread/items/list",
+          "thread/search",
+        ].includes(method),
+      ).length;
+    const initialReads = historyReads();
+    const query = p.locator("#query");
+    await query.fill("FaILeD");
+    await failure
+      .locator("mark")
+      .getByText("failed", { exact: true })
+      .waitFor();
+    await selectFilter("failed");
+    await query.fill("last turn");
+    await failure
+      .locator("mark")
+      .getByText("Last turn", { exact: true })
+      .waitFor();
+    await query.fill("");
+    await failure.waitFor();
+    assert.equal(await failure.locator("mark").count(), 0);
+    assert.equal(historyReads(), initialReads);
+    await p.reload();
+    await failure.waitFor();
+    assert.equal(await failed.getAttribute("aria-pressed"), "true");
+    holdPreview = true;
+    postStatus([]);
+    await failedCount(0);
+    await p.evaluate(() => {
+      const count = document.querySelector('[data-filter="failed"] .count');
+      window.failureCountChanges = [];
+      new MutationObserver(() =>
+        window.failureCountChanges.push(count.textContent),
+      ).observe(count, { childList: true, subtree: true, characterData: true });
+    });
+    current = { id: "recovered", status: "completed", startedAt: now + 1 };
+    rec.status = { type: "idle" };
+    emit("thread/status/changed", { status: rec.status });
+    await p.locator("#refresh").click();
+    for (let i = 0; !releasePreview && i < 100; i++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    assert(
+      releasePreview,
+      "A normal catalog refresh must have started the held preview",
+    );
+    assert.equal(await failed.locator(".count").textContent(), "0");
+    holdPreview = false;
+    releasePreview();
+    await selectFilter("all");
+    await row.getByText("Idle", { exact: true }).waitFor();
+    assert(!(await failure.isVisible()));
+    assert(!(await p.evaluate(() => window.failureCountChanges.includes("1"))));
+    current = {
+      id: "another-failure",
+      status: "inProgress",
+      startedAt: now + 2,
+    };
     emit("turn/started", { turn: current });
-    await failure.waitFor({ state: "hidden" });
-    current.status = "completed";
+    current.status = "failed";
     emit("turn/completed", { turn: current });
-    assert(await failure.isHidden());
+    await failure.waitFor();
+    await selectFilter("failed");
+    postStatus([]);
+    await failedCount(0);
+    await row.waitFor({ state: "detached" });
+    assert.equal(await failed.getAttribute("aria-pressed"), "true");
+    if (mobile) assert.equal(await failedOption.textContent(), "Failed 0");
+    else assert(await failed.isVisible());
+    await selectFilter("all");
+    await row.waitFor();
+    assert(await failed.isHidden());
+    assert.equal(await failedOption.count(), 0);
     assert.equal(
       calls.filter((m) => m === "thread/resume").length,
       priorResumes,
