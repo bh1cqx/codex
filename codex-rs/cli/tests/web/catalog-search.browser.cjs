@@ -22,8 +22,9 @@ threads[2].cwd = "/workspace/Cedar [v2]";
 threads[58].name = "Orchid compactor";
 const ids = threads.map(({ id }) => id);
 
-function catalog(searches) {
+function catalog(searches, resumes) {
   return fixture(ids, ({ peer, id, method, params }) => {
+    if (method === "thread/resume") resumes.push(params.threadId);
     const send = (result) => {
       peer.send(JSON.stringify({ id, result }));
       return true;
@@ -81,6 +82,36 @@ function catalog(searches) {
   });
 }
 
+async function verifyImeKeys(field) {
+  await field.focus();
+  assert(
+    await field.evaluate((input) => {
+      const active = input.getAttribute("aria-activedescendant");
+      for (const [isComposing, keyCode] of [
+        [true, 0],
+        [false, 229],
+      ])
+        for (const key of ["ArrowDown", "Enter", "Escape"]) {
+          const event = new KeyboardEvent("keydown", {
+            key,
+            isComposing,
+            keyCode,
+            bubbles: true,
+            cancelable: true,
+          });
+          if (
+            !input.dispatchEvent(event) ||
+            document.activeElement !== input ||
+            input.getAttribute("aria-activedescendant") !== active
+          )
+            return false;
+        }
+      return true;
+    }),
+    "IME keys should stay with the search field",
+  );
+}
+
 async function verify(browser, width) {
   const phone = width === 320;
   const page = await browser.newPage({
@@ -89,6 +120,7 @@ async function verify(browser, width) {
     hasTouch: phone,
   });
   const searches = [],
+    resumes = [],
     errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const row = (index) =>
@@ -99,7 +131,7 @@ async function verify(browser, width) {
     search = page.locator("#navigator-search");
   const dialog = page.locator("#navigator[open]");
   try {
-    await catalog(searches)(page);
+    await catalog(searches, resumes)(page);
     await page.goto(origin + "/#token=test");
     await row(1).locator(".snippet-line.agent").waitFor();
     const preview = await row(1)
@@ -185,6 +217,8 @@ async function verify(browser, width) {
       ),
     );
     assert.deepEqual(searches, []);
+    await verifyImeKeys(query);
+    assert.deepEqual(resumes, []);
     await query.press("ArrowDown");
     assert.equal(
       await page.locator(":focus").getAttribute("data-thread-id"),
@@ -243,9 +277,20 @@ async function verify(browser, width) {
       document.getElementById("search-all-sessions").click();
       return closed;
     });
-    await dialog.getByRole("option", { name: /Orchid compactor/ }).waitFor();
+    await dialog
+      .getByRole("option", { name: /Orchid compactor/, selected: true })
+      .waitFor();
     assert(searches.includes("orchid"));
-    await search.press("Escape");
+    await verifyImeKeys(search);
+    assert.deepEqual(resumes, []);
+    await search.press("Enter");
+    await page
+      .locator("#conversation-title")
+      .filter({ hasText: "Orchid compactor" })
+      .waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("thread"), ids[58]);
+    assert.deepEqual(resumes, [ids[58]]);
+    await page.locator("#back").click();
     await dialog.waitFor({ state: "hidden" });
     await query.fill("Export batch 10");
     await row(9).waitFor();
