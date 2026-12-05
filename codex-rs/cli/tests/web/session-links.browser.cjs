@@ -88,7 +88,7 @@ async function check(browser, touch) {
         .getByRole("menuitem")
         .allTextContents()
         .then((x) => x.map((s) => s.trim())),
-      ["Copy session link", "Roll back session…"],
+      ["Copy session link", "Background commands", "Roll back session…"],
     );
     await hit(link(headerMenu));
     assert.equal(await latest(), sideUrl);

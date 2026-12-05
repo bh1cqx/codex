@@ -20,6 +20,8 @@ use codex_app_server_protocol::CommandExecutionApprovalKind;
 use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
+use codex_app_server_protocol::ThreadBackgroundTerminalsListParams;
+use codex_app_server_protocol::ThreadBackgroundTerminalsListResponse;
 use codex_app_server_protocol::ThreadGoal;
 use codex_app_server_protocol::ThreadGoalClearedNotification;
 use codex_app_server_protocol::ThreadGoalUpdatedNotification;
@@ -872,7 +874,17 @@ async fn relay(
                     Ok(side::ResultView::Reply(value))=>json!({"id":id,"result":value}),
                     Ok(side::ResultView::Temporary(temp))=>{
                         let value=side::opened(temp.id,true);
-                        if let Some(previous)=temporary.replace(temp){state.answers.forget_thread(previous.id);previous.forget_queue(&mut browser).await?;}
+                        if let Some(previous)=temporary.replace(temp){
+                            tab.temporary_owner = None;
+                            state.answers.forget_thread(previous.id);
+                            previous.forget_queue(&mut browser).await?;
+                            for wire_id in &previous.requests {
+                                if let Some(id) = terminal_browser_id(wire_id) {
+                                    tab.terminal_reads.remove(&id);
+                                    browser.send(BrowserMessage::text(rpc_error(Some(&id),-32602,"The selected session changed."))).await?;
+                                }
+                            }
+                        }
                         json!({"id":id,"result":value})
                     }
                     Err(error)=>json!({"id":id,"error":{"code":-32000,"message":format!("{error:#}")}}),
@@ -888,8 +900,13 @@ async fn relay(
                     Some(Ok(DaemonMessage::Pong(_) | DaemonMessage::Ping(_)))=>(),
                     _=>{
                         let temp=temporary.take().expect("active temporary side");
+                        tab.temporary_owner = None;
                         state.answers.forget_thread(temp.id);
-                        for id in temp.requests {
+                        for wire_id in temp.requests {
+                            let id=if let Some(id)=terminal_browser_id(&wire_id) {
+                                tab.terminal_reads.remove(&id);
+                                id
+                            } else { wire_id };
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"The temporary side conversation disconnected."}}).to_string())).await?;
                         }
                         let closed=json!({"method":"thread/closed","params":{"threadId":temp.id}}).to_string();
@@ -930,7 +947,7 @@ async fn relay(
                             }
                         }
                     }
-                    if let Some(response) = tab.goal_response(&text) {
+                    if let Some(response) = tab.terminal_response(&text).or_else(|| tab.goal_response(&text)) {
                         browser.send(BrowserMessage::text(response)).await?;
                     } else if forward_daemon(&text, &mut tab) {
                         let bytes = axum::body::Bytes::from(text);
@@ -1474,6 +1491,10 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req) if tab.terminal_reads.contains_key(&req.id)
+            || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX)) => {
+            return Err(rpc_error(Some(&req.id), -32600, "Request ID is unavailable."));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/goal/change" => {
             let change = goal_actions::Change::parse(req, tab)
                 .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
@@ -2001,6 +2022,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/queue/delete" => &["threadId", "queuedSubmissionId"],
         "thread/queue/reorder" => &["threadId", "queuedSubmissionIds"],
         "thread/goal/get" => &["threadId"],
+        "thread/backgroundTerminals/list" => &["threadId", "cursor", "limit"],
         "thread/resume" => &["threadId", "excludeTurns", "initialTurnsPage"],
         "turn/start" => &[
             "threadId",
@@ -2052,6 +2074,8 @@ struct BrowserTab {
     started_here: bool,
     pending: HashMap<RequestId, ReplyRule>,
     goal_reads: HashMap<RequestId, (String, u64)>,
+    terminal_reads: HashMap<RequestId, (String, u64)>,
+    readable_selection: bool,
     goal_owner: Option<String>,
     opening: Option<RequestId>,
     initializing: Option<RequestId>,
@@ -2102,7 +2126,74 @@ struct ThreadView {
     read_state: Option<ThreadReadState>,
 }
 
+const TERMINAL_REQUEST_PREFIX: &str = "web-background-list:";
+
+fn terminal_browser_id(wire_id: &RequestId) -> Option<RequestId> {
+    let RequestId::String(wire_id) = wire_id else {
+        return None;
+    };
+    serde_json::from_str(wire_id.strip_prefix(TERMINAL_REQUEST_PREFIX)?).ok()
+}
+
 impl BrowserTab {
+    fn terminal_thread(&self, id: &str) -> bool {
+        self.readable_selection
+            && self.readable_thread(id).is_some_and(|thread| {
+                if thread.ephemeral {
+                    self.temporary_owner
+                        .as_ref()
+                        .is_some_and(|(child, _)| child == id)
+                } else {
+                    thread.attached_to.is_some() == (thread.source.as_deref() == Some(side::SOURCE))
+                }
+            })
+    }
+
+    fn terminal_response(&mut self, text: &str) -> Option<String> {
+        if self.terminal_reads.is_empty() {
+            return None;
+        }
+        let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+        if envelope.method.is_some() {
+            return None;
+        }
+        let id = terminal_browser_id(&envelope.id?)?;
+        let (owner, generation) = self.terminal_reads.remove(&id)?;
+        if generation != self.selection_generation || !self.terminal_thread(&owner) {
+            return Some(rpc_error(
+                Some(&id),
+                -32602,
+                "The selected session changed.",
+            ));
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            result: ThreadBackgroundTerminalsListResponse,
+        }
+        match serde_json::from_str::<Reply>(text) {
+            Ok(reply) => Some(json!({"id": id, "result": reply.result}).to_string()),
+            Err(_) => {
+                let reply: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+                let error = &reply["error"];
+                let mut code = error["code"].as_i64().unwrap_or(-32603);
+                if code == -32600
+                    && error["message"].as_str().is_some_and(|message| {
+                        message.starts_with(
+                            "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+                        )
+                    })
+                {
+                    code = -32601;
+                }
+                Some(rpc_error(
+                    Some(&id),
+                    code,
+                    "Background commands unavailable.",
+                ))
+            }
+        }
+    }
+
     fn goal_response(&mut self, text: &str) -> Option<String> {
         if self.goal_reads.is_empty() {
             return None;
@@ -2172,6 +2263,7 @@ impl BrowserTab {
 
     fn invalidate_selection(&mut self) {
         self.selection_generation += 1;
+        self.readable_selection = false;
         self.account_attached = false;
         self.started_here = false;
         self.goal_owner = None;
@@ -2184,6 +2276,26 @@ impl BrowserTab {
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
             "thread/loaded/list" => self.catalog_membership.listing(req),
+            "thread/backgroundTerminals/list" => {
+                let params: ThreadBackgroundTerminalsListParams =
+                    serde_json::from_value(req.params.clone().ok_or("Missing list parameters.")?)
+                        .map_err(|_| "Invalid background command list parameters.")?;
+                if !self.terminal_thread(&params.thread_id) {
+                    return Err("Open the selected session to list its background commands.");
+                }
+                if params.cursor.as_deref().is_some_and(str::is_empty)
+                    || params.limit.is_some_and(|limit| !(1..=100).contains(&limit))
+                {
+                    return Err("Invalid background command page.");
+                }
+                if self.terminal_reads.len() >= 16 {
+                    return Err("Too many pending background command reads.");
+                }
+                // An omitted native limit returns every terminal in this session.
+                req.params.as_mut().expect("validated parameters")["limit"] = json!(params.limit.unwrap_or(100));
+                self.terminal_reads.insert(req.id.clone(), (params.thread_id, self.selection_generation));
+                req.id = RequestId::String(format!("{TERMINAL_REQUEST_PREFIX}{}", json!(req.id)));
+            }
             "thread/goal/get" => {
                 let owner = thread_id
                     .and_then(|id| self.readable_thread(id))
@@ -2213,6 +2325,7 @@ impl BrowserTab {
                 self.read_state = None;
                 self.receipt_query = None;
                 self.invalidate_selection();
+                self.readable_selection = true;
                 self.interactive_attachment = false;
                 self.context_lifetime = None;
                 self.opening = Some(req.id.clone());
@@ -2252,6 +2365,7 @@ impl BrowserTab {
                     self.receipt_query = None;
                 }
                 if self.resume_selection.as_deref() == thread_id {
+                    self.readable_selection = false;
                     self.opening = None;
                     self.resume_selection = None;
                     self.reading = None;
@@ -2368,6 +2482,8 @@ impl BrowserTab {
                 self.account_attached = attached;
                 self.interactive_attachment = attached;
                 self.thread = Some(thread);
+            } else if self.resume_selection.is_none() {
+                self.readable_selection = false;
             }
         } else if matches!(
             envelope.method,
@@ -2375,7 +2491,17 @@ impl BrowserTab {
         ) && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
         {
             let id = note.params["threadId"].as_str();
+            if matches!(envelope.method, Some("thread/archived" | "thread/deleted"))
+                && let (Some(id), Some(thread)) = (id, &self.thread)
+                && (thread.attached_to.as_deref() == Some(id)
+                    || self.temporary_owner.as_ref().is_some_and(|(child, parent)| {
+                        child == &thread.id && parent == id
+                    }))
+            {
+                self.readable_selection = false;
+            }
             if id.is_some() && self.resume_selection.as_deref() == id {
+                self.readable_selection = false;
                 self.opening = None;
                 self.reading = None;
                 self.resume_selection = None;

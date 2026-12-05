@@ -271,8 +271,12 @@ impl Temporary {
             if self.queue_reply(&msg, browser).await? {
                 return Ok(());
             }
-            if id.is_some_and(|id| self.requests.remove(&id)) && forward_daemon(text, tab) {
-                browser.send(BrowserMessage::text(text.to_owned())).await?;
+            if id.is_some_and(|id| self.requests.remove(&id)) {
+                if let Some(response) = tab.terminal_response(text) {
+                    browser.send(BrowserMessage::text(response)).await?;
+                } else if forward_daemon(text, tab) {
+                    browser.send(BrowserMessage::text(text.to_owned())).await?;
+                }
             }
             return Ok(());
         };

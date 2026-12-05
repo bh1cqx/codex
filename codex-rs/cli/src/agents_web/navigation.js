@@ -758,6 +758,7 @@ export function installHeaderActions({
       }
       item.hidden =
         action !== "copy-link" &&
+        action !== "background-commands" &&
         (linkOnly() || (sessionWindow && action !== "rename"));
     }
     if (openedFor && openedFor !== thread?.id) dismiss();
@@ -2551,7 +2552,7 @@ const roundBytes = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
 });
 const resourceNumber = (n) => (Number.isFinite(n) && n >= 0 ? n : null);
-function resourceBytes(n) {
+export function resourceBytes(n) {
   if (resourceNumber(n) === null) return null;
   let unit = 0;
   while (n >= 1024 && unit < rateUnits.length - 1) {

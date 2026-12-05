@@ -416,6 +416,314 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
     Ok(())
 }
 
+#[test]
+fn background_commands_use_only_the_confirmed_owner_and_native_cursor() -> anyhow::Result<()> {
+    let owner = ThreadId::new().to_string();
+    let other = ThreadId::new().to_string();
+    let list = "thread/backgroundTerminals/list";
+    let call = |tab: &mut BrowserTab, id: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":id,"method":method,"params":params}).to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    let mut tab = BrowserTab::default();
+    let params = json!({"threadId":owner,"cursor":"opaque-31","limit":1});
+    assert!(call(&mut tab, 1, list, params.clone()).is_err());
+    call(&mut tab, 2, "thread/resume", json!({"threadId":owner})).map_err(anyhow::Error::msg)?;
+    assert!(call(&mut tab, 1, list, params.clone()).is_err());
+    // A writer-lease fallback confirms the selected session through metadata only.
+    forward_daemon(
+        r#"{"id":2,"error":{"code":-1,"message":"Writer leased"}}"#,
+        &mut tab,
+    );
+    call(
+        &mut tab,
+        3,
+        "thread/read",
+        json!({"threadId":owner,"includeTurns":false}),
+    )
+    .map_err(anyhow::Error::msg)?;
+    forward_daemon(&json!({"id":3,"result":{"thread":{"id":owner,"cwd":"/fixture","canAcceptDirectInput":false}}}).to_string(), &mut tab);
+    assert!(call(&mut tab, 1, list, json!({"threadId":other})).is_err());
+    for invalid in [
+        json!({"threadId":owner,"cwd":"/other"}),
+        json!({"threadId":owner,"cursor":3}),
+        json!({"threadId":owner,"cursor":""}),
+        json!({"threadId":owner,"limit":0}),
+        json!({"threadId":owner,"limit":101}),
+        json!({"threadId":owner,"processId":"12"}),
+    ] {
+        assert!(call(&mut tab, 4, list, invalid).is_err());
+    }
+    for method in [
+        "thread/backgroundTerminals/terminate",
+        "thread/backgroundTerminals/clean",
+    ] {
+        assert!(call(&mut tab, 5, method, json!({"threadId":owner})).is_err());
+    }
+    let Some(BrowserRequest::Forward(forward)) =
+        call(&mut tab, 6, list, params.clone()).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected native list")
+    };
+    let native: Value = serde_json::from_str(&forward)?;
+    assert_eq!(native["params"], params);
+    assert!(call(&mut tab, 6, list, params).is_err());
+    assert!(tab.terminal_response(r#"{"id":6,"result":{}}"#).is_none());
+    assert!(
+        client_message(
+            &json!({"id":native["id"],"method":"thread/queue/list","params":{"threadId":owner}})
+                .to_string(),
+            &mut tab,
+            "/fixture"
+        )
+        .is_err()
+    );
+    let entry = json!({"itemId":"call","processId":"12","command":"printf example","cwd":"/sample #1","osPid":null,"cpuPercent":null,"rssKb":null});
+    let mut extended = entry.clone();
+    extended["unrecognized"] = json!("private");
+    let response=tab.terminal_response(&json!({"id":native["id"],"result":{"data":[extended],"nextCursor":"opaque-32","other":"private"}}).to_string()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&response)?,
+        json!({"id":6,"result":{"data":[entry],"nextCursor":"opaque-32"}})
+    );
+    for (code, message, expected) in [
+        (-32601, "method not found", -32601),
+        (
+            -32600,
+            "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+            -32601,
+        ),
+        (
+            -32600,
+            "Invalid request: unknown variant `thread/backgroundTerminals/list`, expected another method",
+            -32601,
+        ),
+        (
+            -32600,
+            "Invalid request: unknown variant `other/method`",
+            -32600,
+        ),
+        (-32600, "Access denied", -32600),
+        (
+            -32602,
+            "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+            -32602,
+        ),
+    ] {
+        let Some(BrowserRequest::Forward(forward)) =
+            call(&mut tab, 7, list, json!({"threadId":owner})).map_err(anyhow::Error::msg)?
+        else {
+            bail!("expected native list")
+        };
+        let native: Value = serde_json::from_str(&forward)?;
+        assert_eq!(native["params"]["limit"], 100);
+        let safe = tab
+            .terminal_response(
+                &json!({"id":native["id"],"error":{"code":code,"message":message}}).to_string(),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&safe)?,
+            json!({"id":7,"error":{"code":expected,"message":"Background commands unavailable."}})
+        );
+    }
+    call(&mut tab, 8, "thread/resume", json!({"threadId":other})).map_err(anyhow::Error::msg)?;
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    forward_daemon(
+        &json!({"id":8,"result":{"thread":{"id":other,"cwd":"/fixture"}}}).to_string(),
+        &mut tab,
+    );
+    assert!(call(&mut tab, 9, list, json!({"threadId":other})).is_err());
+    Ok(())
+}
+
+#[test]
+fn background_commands_drop_stale_side_replies_even_after_reselection() -> anyhow::Result<()> {
+    let owner = ThreadId::new().to_string();
+    let side = ThreadId::new().to_string();
+    let req = |tab: &mut BrowserTab, id: i64, method: &str, tid: &str| {
+        client_message(
+            &json!({"id":id,"method":method,"params":{"threadId":tid}}).to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    let list = "thread/backgroundTerminals/list";
+    for temporary in [false, true] {
+        let mut tab = BrowserTab::default();
+        let select = |tab: &mut BrowserTab, seq| -> anyhow::Result<()> {
+            req(tab, seq, "thread/resume", &side).map_err(anyhow::Error::msg)?;
+            let child = if temporary {
+                tab.temporary_owner = Some((side.clone(), owner.clone()));
+                json!({"id":side,"cwd":"/fixture","ephemeral":true,"forkedFromId":owner})
+            } else {
+                json!({"id":side,"cwd":"/fixture","threadSource":side::SOURCE,"attachedToThreadId":owner})
+            };
+            forward_daemon(
+                &json!({"id":seq,"result":{"thread":child}}).to_string(),
+                tab,
+            );
+            Ok(())
+        };
+        select(&mut tab, 1)?;
+        assert!(req(&mut tab, 9, list, &owner).is_err());
+        req(&mut tab, 2, list, &side).map_err(anyhow::Error::msg)?;
+        req(&mut tab, 3, "thread/unsubscribe", &side).map_err(anyhow::Error::msg)?;
+        select(&mut tab, 4)?;
+        let old=tab.terminal_response(r#"{"id":"web-background-list:2","result":{"data":["stale command"],"nextCursor":null}}"#).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&old)?["error"]["code"],
+            -32602
+        );
+        assert!(!old.contains("stale command"));
+        req(&mut tab, 5, list, &side).map_err(anyhow::Error::msg)?;
+        forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+        assert!(req(&mut tab, 6, list, &side).is_err());
+        assert!(
+            tab.terminal_response(
+                r#"{"id":"web-background-list:5","result":{"data":[],"nextCursor":null}}"#
+            )
+            .unwrap()
+            .contains("selected session changed")
+        );
+        select(&mut tab, 7)?;
+        forward_daemon(
+            &json!({"method":"thread/archived","params":{"threadId":side}}).to_string(),
+            &mut tab,
+        );
+        assert!(req(&mut tab, 8, list, &side).is_err());
+        select(&mut tab, 9)?;
+        forward_daemon(
+            &json!({"method":"thread/deleted","params":{"threadId":owner}}).to_string(),
+            &mut tab,
+        );
+        assert!(req(&mut tab, 10, list, &side).is_err());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_commands_use_the_temporary_sides_own_socket() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("side.sock");
+    let daemon = tokio::net::UnixListener::bind(&socket)?;
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let list = "thread/backgroundTerminals/list";
+    let home = dir.path().to_owned();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (connection, _) = daemon.accept().await?;
+        let mut main = tokio_tungstenite::accept_async(connection).await?;
+        for (method, result) in [
+            ("initialize", json!({"codexHome":home})),
+            (
+                "thread/resume",
+                json!({"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true}}),
+            ),
+        ] {
+            let q: Value = serde_json::from_str(
+                &main
+                    .next()
+                    .await
+                    .context("main disconnected")??
+                    .into_text()?,
+            )?;
+            assert_eq!(q["method"], method);
+            main.send(DaemonMessage::text(
+                json!({"id":q["id"],"result":result}).to_string(),
+            ))
+            .await?;
+        }
+        let (connection, _) = daemon.accept().await?;
+        let mut side = tokio_tungstenite::accept_async(connection).await?;
+        let mut gate = Some(released);
+        while let Some(frame) = side.next().await {
+            let q: Value = serde_json::from_str(&frame?.into_text()?)?;
+            let method = q["method"].as_str().context("missing side method")?;
+            let result = match method {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "thread/read" => {
+                    json!({"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true}})
+                }
+                "config/read" => json!({"config":{}}),
+                "thread/fork" => {
+                    assert_eq!(q["params"]["ephemeral"], true);
+                    json!({"thread":{"id":child,"cwd":"/fixture","forkedFromId":parent,"ephemeral":true}})
+                }
+                "thread/inject_items" => json!({}),
+                method if method == list => {
+                    assert_eq!(q["params"]["threadId"], child.to_string());
+                    assert_eq!(q["params"]["limit"], 1);
+                    match q["params"]["cursor"].as_str() {
+                        Some("11") => (),
+                        Some("12") => gate.take().context("repeat read")?.await?,
+                        _ => bail!("unexpected native cursor"),
+                    }
+                    json!({"data":[{"itemId":"command","processId":"12","command":"fixture command","cwd":"/fixture"}],"nextCursor":"12"})
+                }
+                method => bail!("unexpected side RPC {method}"),
+            };
+            side.send(DaemonMessage::text(
+                json!({"id":q["id"],"result":result}).to_string(),
+            ))
+            .await?;
+            if gate.is_none() {
+                finished.await?;
+                return anyhow::Ok(());
+            }
+        }
+        bail!("side disconnected before listing commands")
+    });
+    let mut browser = tab(start_web(&socket).await?).await?;
+    for (id, method, params) in [
+        (1, "initialize", json!({})),
+        (2, "thread/resume", json!({"threadId":parent})),
+        (
+            3,
+            "web/sideConversation/open",
+            json!({"threadId":parent,"mode":"new"}),
+        ),
+        (4, "thread/resume", json!({"threadId":child})),
+        (5, list, json!({"threadId":child,"cursor":"11","limit":1})),
+        (6, list, json!({"threadId":child,"cursor":"12","limit":1})),
+        (7, "thread/unsubscribe", json!({"threadId":child})),
+    ] {
+        browser
+            .send(DaemonMessage::text(
+                json!({"id":id,"method":method,"params":params}).to_string(),
+            ))
+            .await?;
+        if id == 6 {
+            continue;
+        }
+        let reply = next(&mut browser).await?;
+        assert_eq!(reply["id"], id);
+        assert!(reply.get("error").is_none(), "{reply}");
+        if id == 3 {
+            assert_eq!(reply["result"]["storage"], "temporary")
+        }
+        if id == 5 {
+            assert_eq!(reply["result"]["data"][0]["command"], "fixture command");
+            assert_eq!(reply["result"]["nextCursor"], "12");
+        }
+    }
+    release.send(()).expect("pending native list");
+    let stale = next(&mut browser).await?;
+    assert_eq!(stale["id"], 6);
+    assert_eq!(stale["error"]["code"], -32602);
+    assert!(stale.get("result").is_none());
+    finish.send(()).expect("open native connections");
+    server.await??;
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn worktree_reads_use_the_daemon_selected_directory_even_in_a_read_only_session()

@@ -4543,6 +4543,59 @@ dialog h2 {
   font-size: var(--other-font-size, 14px);
   overflow-wrap: anywhere;
 }
+#dialog:has(.background-commands) {
+  width: min(620px, calc(100% - 24px));
+  max-width: calc(100% - 24px);
+  padding: clamp(14px, 3vw, 24px);
+}
+#dialog:has(.background-commands) h2 {
+  font-size: clamp(18px, 4.5vw, 22px);
+}
+.background-commands ul {
+  list-style: none;
+  padding: 0;
+  margin: 7px 0;
+  max-height: 48dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.background-command {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 9px;
+  align-items: start;
+  padding: 10px 4px;
+  border-block-start: 1px solid var(--line);
+}
+.background-command > .icon {
+  color: var(--terminal);
+  margin-top: 2px;
+}
+.background-command code,
+.background-command .file-path,
+.background-command-facts {
+  grid-column: 2;
+}
+.background-command code {
+  --on-code: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font: var(--other-font-size, 13px) / 1.4 var(--mono);
+}
+.background-command-facts {
+  color: var(--muted);
+  font-size: var(--other-font-size, 12px);
+  font-variant-numeric: tabular-nums;
+}
+.background-command-status[data-error] {
+  color: var(--error);
+}
+.background-commands button[aria-disabled="true"],
+#dialog:has(.background-commands) #dialog-actions button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
 #show-diff {
   flex: none;
   color: var(--accent);

@@ -57,6 +57,7 @@ import {
   installDiffNavigation,
   installHeaderActions,
   installNavigator,
+  resourceBytes,
   installResourceMonitor,
   installRowMenu,
   installSelectionCopy,
@@ -172,12 +173,14 @@ function previewWithoutHistory(params) {
   );
 }
 const filePreviewOnly = previewWithoutHistory(launchParams);
+let backgroundCommandView;
 const client = createAgentClient({
   singleThreadId,
   filePreviewOnly,
   monitorHost: !diffWindow && !fileWindow,
   initialSideId: launchSide,
   onSideDraft: recordDraftDelivery,
+  onCommandCompleted: (id, item) => backgroundCommandView?.complete(id, item),
   onQueueSnapshot(threadId, rows) {
     for (const draft of draftDeliveries.values()) {
       if (
@@ -6778,6 +6781,7 @@ const commands = [
   ["skills", "Mention an enabled skill from this workspace"],
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
+  ["ps", "List this session’s running background commands"],
   ["new", "Start a session in this working directory"],
   ["resume", "Open a saved session by name or ID"],
   ["history", "Recall a previous prompt into your draft (Ctrl+R)"],
@@ -6831,6 +6835,7 @@ const sideCommands = new Set([
   "goal",
   "history",
   "mention",
+  "ps",
   "pwd",
   "skills",
   "status",
@@ -8118,6 +8123,8 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       return showFacts("Working directory", [["Directory", thread.cwd]]);
     case "status":
       return showSessionStatus();
+    case "ps":
+      return showBackgroundCommands();
     case "copy": {
       const hasReply = (item) => item.type === "agentMessage" && item.text;
       const turn = state.turns.findLast((turn) => turn.items.some(hasReply));
@@ -8767,7 +8774,194 @@ $("parent-session").onclick = () => {
 $("stop").onclick = (event) =>
   busy(event.currentTarget, () => client.interrupt());
 
+function backgroundCommandRow(command) {
+  const row = el("li", "background-command");
+  const code = el("code");
+  highlightToolText(code, command.command, "shell");
+  const facts = el("p", "background-command-facts");
+  const values = [`Process ${command.processId}`];
+  if (Number.isSafeInteger(command.osPid) && command.osPid > 0)
+    values.push(`PID ${command.osPid}`);
+  if (Number.isFinite(command.cpuPercent) && command.cpuPercent >= 0)
+    values.push(`CPU ${command.cpuPercent}%`);
+  if (Number.isFinite(command.rssKb) && command.rssKb >= 0)
+    values.push(`RAM ${resourceBytes(command.rssKb * 1024)}`);
+  facts.textContent = values.join(" · ");
+  row.append(
+    icon("terminal"),
+    code,
+    el("bdi", "file-path", command.cwd),
+    facts,
+  );
+  return row;
+}
+
+function showBackgroundCommands() {
+  const threadId = state.selectedId;
+  const mainId = state.mainId;
+  const account = state.catalogAccount;
+  const modal = $("dialog");
+  const body = el("section", "background-commands");
+  const status = el("p", "background-command-status");
+  status.setAttribute("role", "status");
+  const list = el("ul");
+  list.setAttribute("aria-label", "Running commands");
+  const more = button("Load more", "secondary", () => load(next));
+  const refresh = button("Refresh", "secondary", () =>
+    load(error ? failedCursor : null),
+  );
+  const close = button("Close", "secondary", () => modal.close());
+  const rows = new Map();
+  const cursors = new Set();
+  let next = null,
+    failedCursor = null,
+    loading,
+    error = "",
+    unsupported = false;
+  let loadingMessage = "";
+  let completedDuringRead;
+
+  function attached() {
+    return (
+      state.selectedId === threadId &&
+      state.thread?.id === threadId &&
+      state.mainId === mainId &&
+      state.catalogAccount === account &&
+      state.connection === "connected" &&
+      !state.loadingThread &&
+      !state.sessionUnavailable
+    );
+  }
+  function current() {
+    return modal.open && body.isConnected && attached();
+  }
+  function paint() {
+    const count = rows.size;
+    if (error) status.textContent = error;
+    else if (loading) status.textContent = loadingMessage;
+    else if (count) {
+      const label = count === 1 && !next ? "command" : "commands";
+      status.textContent = `${count}${next ? "+" : ""} running ${label}`;
+    } else {
+      status.textContent = next
+        ? "More commands are available."
+        : "No running background commands.";
+    }
+    status.toggleAttribute("data-error", Boolean(error));
+    list.hidden = !count;
+    refresh.textContent = error ? "Retry" : "Refresh";
+    refresh.hidden = unsupported;
+    refresh.setAttribute("aria-disabled", String(Boolean(loading)));
+    more.hidden = !next || Boolean(error);
+    more.setAttribute("aria-disabled", String(Boolean(loading)));
+    list.setAttribute("aria-busy", String(Boolean(loading)));
+  }
+  function remove(item) {
+    const previous = rows.get(item.id);
+    if (
+      previous &&
+      (!item.processId || previous.processId === item.processId)
+    ) {
+      previous.node.remove();
+      rows.delete(item.id);
+      paint();
+    }
+  }
+  async function load(cursor = null) {
+    if (loading || !current()) return;
+    error = "";
+    loadingMessage = cursor
+      ? "Loading more commands…"
+      : rows.size
+        ? "Refreshing background commands…"
+        : "Loading background commands…";
+    loading = new AbortController();
+    completedDuringRead = new Map();
+    paint();
+    try {
+      const result = await client.listBackgroundCommands(
+        threadId,
+        cursor,
+        loading.signal,
+      );
+      if (!current()) return;
+      if (!cursor) {
+        rows.clear();
+        cursors.clear();
+        list.replaceChildren();
+      }
+      next = result.nextCursor ?? null;
+      for (const row of result.data) {
+        if (
+          completedDuringRead.has(row.itemId) &&
+          (!completedDuringRead.get(row.itemId) ||
+            completedDuringRead.get(row.itemId) === row.processId)
+        )
+          continue;
+        const node = backgroundCommandRow(row);
+        const prior = rows.get(row.itemId);
+        if (prior) prior.node.replaceWith(node);
+        else list.append(node);
+        rows.set(row.itemId, { processId: row.processId, node });
+      }
+      if (next && cursors.has(next)) {
+        next = null;
+        throw new Error("The command list changed. Refresh to start again.");
+      }
+      if (next) cursors.add(next);
+      failedCursor = null;
+    } catch (failure) {
+      if (!current()) return;
+      failedCursor = next ? cursor : null;
+      unsupported =
+        failure.code === -32601 ||
+        (failure.code === -32600 &&
+          failure.message.includes("unknown variant") &&
+          failure.message.includes("thread/backgroundTerminals/list"));
+      error = unsupported
+        ? "This daemon does not support listing background commands."
+        : failure.message || "Could not load background commands.";
+    } finally {
+      loading = null;
+      completedDuringRead = null;
+      if (current()) {
+        const moveFocus =
+          (document.activeElement === more && (!next || error)) ||
+          (unsupported && document.activeElement === refresh);
+        paint();
+        if (moveFocus)
+          (unsupported ? close : refresh).focus({ preventScroll: true });
+      }
+    }
+  }
+  function onCompletion(owner, item) {
+    if (owner !== threadId || !current() || typeof item.id !== "string") return;
+    completedDuringRead?.set(item.id, item.processId);
+    remove(item);
+  }
+  if (!attached()) return;
+  body.append(status, list, more);
+  dialog("Background commands", body, [refresh, close], account);
+  $("dialog-form").onsubmit = (event) => event.preventDefault();
+  refreshDialog = () => {
+    if (!attached()) modal.close();
+  };
+  backgroundCommandView = {
+    complete: onCompletion,
+    close() {
+      loading?.abort();
+      backgroundCommandView = null;
+    },
+  };
+  void load();
+}
+
+$("dialog").addEventListener("close", (event) => {
+  if (!event.currentTarget.open) backgroundCommandView?.close();
+});
+
 function dialog(title, body, buttons, account = null) {
+  backgroundCommandView?.close();
   dialogAccount = account;
   const node = $("dialog");
   refreshDialog = null;
@@ -9808,6 +10002,8 @@ const syncHeaderActions = installHeaderActions({
         state.mainId ?? thread.id,
         sideSelected() ? thread.id : null,
       );
+    } else if (action === "background-commands") {
+      showBackgroundCommands();
     } else if (action === "fork") {
       busy(item, () => {
         if (state.selectedId === thread.id) return forkSelectedSession();
