@@ -1263,6 +1263,7 @@ export function createAgentClient({
   }
 
   function resolveDefaultEffort() {
+    if (filePreviewOnly) return;
     const generation = selection,
       revision = settingsRevision,
       account = catalogAccount,
@@ -4434,13 +4435,20 @@ export function createAgentClient({
             unavailable("This session was archived.", "archived");
             return;
           }
-          olderCursor = page.nextCursor;
           state.thread = {
             ...thread,
             isPinned: Boolean(
               pinnedSectionId && thread.section?.id === pinnedSectionId,
             ),
           };
+          if (filePreviewOnly) {
+            if (openingSettings) {
+              applySettings(openingSettings);
+              openingSettings = null;
+            }
+            return;
+          }
+          olderCursor = page.nextCursor;
           state.turns = page.data.toReversed().map(safeTurn);
           if (thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
           state.hasOlderTurns = Boolean(olderCursor);
@@ -4478,7 +4486,7 @@ export function createAgentClient({
             {
               threadId: id,
               excludeTurns: true,
-              initialTurnsPage: history,
+              ...(!filePreviewOnly && { initialTurnsPage: history }),
             },
             (result) => {
               if (socket !== peer) return;
@@ -4494,12 +4502,12 @@ export function createAgentClient({
               }
               subscription = id;
               resumed = true;
-              if (!result.initialTurnsPage)
+              if (!filePreviewOnly && !result.initialTurnsPage)
                 throw new Error(
                   "The daemon did not return a live session snapshot.",
                 );
               show(sessionMetadata(result), result.initialTurnsPage);
-              if (current()) {
+              if (!filePreviewOnly && current()) {
                 receiptReads.delete(id);
                 loadSelectedReceipt(id, generation, peer);
                 refreshQueue(id);
@@ -4532,10 +4540,9 @@ export function createAgentClient({
           const metadata = await readThread(id);
           if (!current()) return;
           verify(metadata.thread);
-          const page = await request("thread/turns/list", {
-            threadId: id,
-            ...history,
-          });
+          const page = filePreviewOnly
+            ? null
+            : await request("thread/turns/list", { threadId: id, ...history });
           if (!current()) return;
           state.error = `Opened read-only. ${error.message}`;
           frozenReceipt = true;
@@ -5468,7 +5475,18 @@ export function createAgentClient({
       }
       return;
     }
-    if (filePreviewOnly) return;
+    if (
+      filePreviewOnly &&
+      (!singleThreadId ||
+        ![
+          "account/updated",
+          "thread/settings/updated",
+          "thread/archived",
+          "thread/unarchived",
+          "thread/deleted",
+        ].includes(method))
+    )
+      return;
     if (method === "account/rateLimits/updated") {
       quotas.update(p.rateLimits);
       return;
@@ -5511,7 +5529,8 @@ export function createAgentClient({
       state.hasMoreThreads = false;
       state.catalogStatus = "loading";
       state.queued = [];
-      if (state.selectedId) void refreshQueue(state.selectedId);
+      if (!filePreviewOnly && state.selectedId)
+        void refreshQueue(state.selectedId);
       modelCatalogs.clear();
       catalogMarks.clear();
       holdUnread = false;
@@ -5926,6 +5945,7 @@ export function createAgentClient({
     const message = JSON.parse(data);
     if (message.method && message.id !== undefined) {
       if (
+        !filePreviewOnly &&
         QUESTIONS.has(message.method) &&
         (message.method !== ELICITATION_REQUEST ||
           supportedElicitation(message.params)) &&
@@ -6107,10 +6127,15 @@ export function createAgentClient({
         subscribeFilePreview();
         loadPreferences().catch(() => {});
         changed();
-        if (filePreviewOnly) return;
         const reportIfConnected = (error) => {
           if (socket === peer) report(error);
         };
+        if (state.mainId && !removed) {
+          const main = state.mainId;
+          const side = state.selectedId !== main ? state.selectedId : null;
+          openThread(main, side).catch(reportIfConnected);
+        }
+        if (filePreviewOnly) return;
         const catalog = () => {
           if (peer !== socket) return;
           refresh().catch(reportIfConnected);
@@ -6119,11 +6144,6 @@ export function createAgentClient({
               refresh(true).catch(reportIfConnected);
           }, 4000);
         };
-        if (state.mainId && !removed) {
-          const main = state.mainId;
-          const side = state.selectedId !== main ? state.selectedId : null;
-          openThread(main, side).catch(reportIfConnected);
-        }
         refreshAccountRateLimits();
         if (monitorHost) {
           refreshHostResources();

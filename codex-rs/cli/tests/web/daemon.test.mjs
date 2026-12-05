@@ -8323,6 +8323,136 @@ test("a sessionless file window only reads preferences and watches its file acro
   ]);
 });
 
+test("bound file previews attach only the verified owner metadata and retain worktree access", async (t) => {
+  for (const storage of ["main", "attached", "temporary"]) {
+    await t.test(storage, async (t) => {
+      const owner = storage === "main" ? sideParent : sideChild;
+      const fallback = sideResponses({ storage });
+      const { client, peer } = await fixture(
+        t,
+        (p, q) => {
+          if (q.method === "web/worktree/list") p.respond(q, { worktrees: [] });
+          else if (q.method === "web/worktree/diff")
+            p.respond(q, { files: [] });
+          else return fallback(p, q);
+          return true;
+        },
+        {
+          singleThreadId: sideParent,
+          initialSideId: storage === "main" ? null : sideChild,
+          filePreviewOnly: true,
+        },
+      );
+      await until(
+        () => client.state.thread?.id === owner && !client.state.loadingThread,
+      );
+      assert.deepEqual(
+        peer.messages
+          .filter((m) => m.method === "thread/resume")
+          .map((m) => m.params),
+        (owner === sideParent ? [sideParent] : [sideParent, sideChild]).map(
+          (threadId) => ({ threadId, excludeTurns: true }),
+        ),
+      );
+      assert.deepEqual(client.state.turns, []);
+      assert(!client.state.hasOlderTurns);
+      peer.notify("thread/settings/updated", {
+        threadId: owner,
+        threadSettings: { cwd: "/changed", model: "demo" },
+      });
+      peer.notify("turn/completed", {
+        threadId: owner,
+        turn: turn("new", [user("q", "A new prompt")]),
+      });
+      peer.notify("thread/reverted", { threadId: owner, removedTurns: 1 });
+      peer.notify("account/updated", {});
+      await client.refresh(true);
+      await client.refreshAccountRateLimits();
+      await setImmediate();
+      assert.equal(client.state.thread.cwd, "/changed");
+      assert.deepEqual(client.state.turns, []);
+      await client.listWorktrees();
+      await client.readWorktreeDiff("/changed", "working");
+      const worktree = peer.messages.filter((m) =>
+        m.method?.startsWith("web/worktree/"),
+      );
+      assert.deepEqual(
+        worktree.map((m) => m.params.threadId),
+        [owner, owner],
+      );
+      const allowed = [
+        "initialize",
+        "initialized",
+        "web/preferences/get",
+        "thread/resume",
+        "web/sideConversation/open",
+        "thread/unsubscribe",
+        "web/worktree/list",
+        "web/worktree/diff",
+      ];
+      assert.deepEqual(
+        peer.messages.filter((m) => !allowed.includes(m.method)),
+        [],
+      );
+      peer.notify("thread/archived", { threadId: sideParent });
+      await assert.rejects(client.listWorktrees());
+    });
+  }
+});
+
+test("a file preview uses the metadata-only fallback and declines an archived owner", async (t) => {
+  for (const archived of [false, true]) {
+    await t.test(archived ? "archived" : "read-only", async (t) => {
+      const { client, peer } = await fixture(
+        t,
+        (p, q) => {
+          if (q.method === "initialize")
+            p.respond(q, { codexHome: "/fixture", userAgent: "codex/0.170.0" });
+          else if (q.method === "thread/resume")
+            p.receive({
+              id: q.id,
+              error: {
+                code: -32000,
+                message: "Writer leased by another daemon",
+              },
+            });
+          else if (q.method === "thread/read")
+            p.respond(q, {
+              thread: row(sideParent, 1, {
+                path: `/fixture/${archived ? "archived_sessions" : "sessions"}/record`,
+                cwd: "/sample",
+              }),
+            });
+          else if (q.method === "web/worktree/list")
+            p.respond(q, { worktrees: [] });
+          else return false;
+          return true;
+        },
+        { singleThreadId: sideParent, filePreviewOnly: true },
+      );
+      await until(
+        () =>
+          !client.state.loadingThread &&
+          (client.state.thread || client.state.sessionUnavailable),
+      );
+      assert.deepEqual(
+        peer.messages
+          .filter((m) => m.method === "thread/read")
+          .map((m) => m.params),
+        [{ threadId: sideParent, includeTurns: false }],
+      );
+      assert(!peer.messages.some((m) => m.method === "thread/turns/list"));
+      if (archived) {
+        assert.match(client.state.sessionUnavailable, /archived/);
+        await assert.rejects(client.listWorktrees());
+      } else {
+        assert.equal(client.state.thread.canAcceptDirectInput, false);
+        assert.deepEqual(await client.listWorktrees(), []);
+      }
+    });
+  }
+});
+
 test("an unrelated RPC response does not acknowledge a file watch", async (t) => {
   let registered;
   const { client, peer } = await fixture(t, (p, req) => {
