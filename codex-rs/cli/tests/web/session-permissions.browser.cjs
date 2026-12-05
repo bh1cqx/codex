@@ -1,6 +1,6 @@
 // Local, synthetic sessions cover mode selection and stale-event handling without executing commands.
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const [a, b, readonly, unknown] = [1, 2, 3, 4].map(
   (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
@@ -129,6 +129,32 @@ function source() {
 }
 const selector = (p) =>
   p.getByRole("combobox", { name: "Session permissions", exact: true });
+const background = (node) =>
+  node.evaluate((el) => getComputedStyle(el).backgroundColor);
+async function checkPaintedFill(field) {
+  const png = await field.screenshot({ scale: "css" });
+  const { expected, samples } = await field.evaluate(async (el, data) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(image, 0, 0);
+    const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data);
+    // Sample the fill above the text, away from the rounded border and arrow.
+    const samples = [0.25, 0.5, 0.75].map((x) => pixel(image.width * x, 5));
+    ctx.fillStyle = getComputedStyle(el).backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    return { expected: pixel(0, 0), samples };
+  }, png.toString("base64"));
+  for (const sample of samples)
+    assert(
+      sample.every((value, i) => Math.abs(value - expected[i]) <= 2),
+      `Full Access painted ${sample}; expected ${expected}`,
+    );
+}
 const setCalls = (srv) =>
   srv.calls
     .filter((x) => x.method === "web/permissionModes/set")
@@ -158,6 +184,7 @@ async function verify(browser) {
     const field = selector(page);
     await field.waitFor();
     await ensureMode(page, read);
+    const neutral = await background(field);
     assert.equal(
       await field.locator("option:checked").textContent(),
       "Read Only",
@@ -173,11 +200,13 @@ async function verify(browser) {
       exact: true,
     });
     await dialog.waitFor();
+    assert.equal(await background(field), neutral);
     assert.equal(setCalls(srv).length, 1);
     const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
     assert(await cancel.evaluate((e) => document.activeElement === e));
     await cancel.click();
     await ensureMode(page, read);
+    assert.equal(await background(field), neutral);
     // Replacing the session's policy while confirmation is open invalidates the old decision.
     await select(page, full);
     await dialog.waitFor();
@@ -195,7 +224,27 @@ async function verify(browser) {
       .getByRole("button", { name: "Enable full access", exact: true })
       .click();
     await ensureMode(page, full);
+    const highlighted = await background(field);
+    assert.notEqual(
+      highlighted,
+      neutral,
+      "Full Access needs its own background",
+    );
     assert.deepEqual(setCalls(srv).at(-1), { threadId: a, id: full });
+    await page.locator("#session-runtime").click();
+    const status = page.getByRole("dialog", { name: "Session status" });
+    await status.getByRole("tab", { name: "Details" }).click();
+    const permissionValue = status
+      .getByText("Full Access", { exact: true })
+      .first();
+    assert.equal(await background(permissionValue), highlighted);
+    srv.external(a, "Full Access");
+    await ensureMode(page, "Full Access");
+    assert.equal(await background(field), neutral);
+    assert.notEqual(await background(permissionValue), highlighted);
+    srv.external(a, full);
+    await ensureMode(page, full);
+    await status.getByRole("button", { name: "Close", exact: true }).click();
     await field.focus();
     await field
       .locator(`option[value="${disabled}"]`)
@@ -214,6 +263,7 @@ async function verify(browser) {
       .first()
       .waitFor();
     await ensureMode(page, full);
+    assert.equal(await background(field), highlighted);
     srv.reject = false;
     let release;
     const sent = new Promise(
@@ -227,6 +277,7 @@ async function verify(browser) {
     await sent;
     await row(b).click();
     await ensureMode(page, workspace);
+    assert.equal(await background(field), neutral);
     release();
     await page.waitForFunction(
       () =>
@@ -245,6 +296,10 @@ async function verify(browser) {
       await field.locator("option:checked").textContent(),
       "Read Only",
     );
+    srv.external(readonly, full);
+    await ensureMode(page, full);
+    assert(await field.isDisabled());
+    assert.equal(await background(field), highlighted);
     const count = setCalls(srv).length;
     await row(unknown).click();
     await page.waitForFunction(
@@ -276,6 +331,7 @@ async function smallScreen(browser) {
     viewport: { width: 320, height: 710 },
     isMobile: true,
     hasTouch: true,
+    colorScheme: "dark",
   });
   try {
     const srv = source();
@@ -285,10 +341,17 @@ async function smallScreen(browser) {
     await page.locator(`[data-thread-id="${a}"]`).tap();
     await page.getByRole("button", { name: "Session details" }).tap();
     await ensureMode(page, read);
-    const bounds = await selector(page).boundingBox();
+    const field = selector(page);
+    const bounds = await field.boundingBox();
     assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 321);
+    const neutral = await background(field);
+    srv.external(a, full);
+    await ensureMode(page, full);
+    assert.notEqual(await background(field), neutral);
+    await checkPaintedFill(field);
     await select(page, workspace);
     await ensureMode(page, workspace);
+    assert.equal(await background(field), neutral);
     assert.deepEqual(setCalls(srv), [{ threadId: a, id: workspace }]);
   } finally {
     await context.close();
@@ -296,9 +359,12 @@ async function smallScreen(browser) {
 }
 if (require.main === module)
   (async () => {
-    const b = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-    });
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const b = await engine.launch(
+      engine === chromium
+        ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH }
+        : {},
+    );
     try {
       await verify(b);
       await smallScreen(b);
