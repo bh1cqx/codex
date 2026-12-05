@@ -19,6 +19,48 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
   const idsOf = (nodes) => nodes.map((row) => row.dataset.threadId);
   const selectedIds = () => idsOf(visible()).filter((id) => selected.has(id));
 
+  function groupMembers(heading) {
+    const members = [];
+    for (
+      let entry = heading.nextElementSibling;
+      entry?.classList.contains("session-entry");
+      entry = entry.nextElementSibling
+    ) {
+      const row = entry.querySelector(".session-row[data-thread-id]");
+      if (row && eligible(row)) members.push(row.dataset.threadId);
+    }
+    return members;
+  }
+
+  function syncGroups() {
+    for (const label of list.querySelectorAll(".group-select")) {
+      const heading = label.closest(".group-row");
+      const expanded =
+        heading.querySelector(".group-toggle").getAttribute("aria-expanded") ===
+        "true";
+      const members = mode && expanded ? groupMembers(heading) : [];
+      label.hidden = !members.length;
+      if (label.hidden) continue;
+      const count = members.filter((id) => selected.has(id)).length;
+      const checkbox = label.control;
+      checkbox.checked = count === members.length;
+      checkbox.indeterminate = count > 0 && !checkbox.checked;
+    }
+  }
+
+  list.addEventListener("change", (event) => {
+    const label = event.target.closest(".group-select");
+    if (!mode || !label || label.hidden) return;
+    const members = groupMembers(label.closest(".group-row"));
+    const remove = members.every((id) => selected.has(id));
+    for (const id of members) {
+      if (remove) selected.delete(id);
+      else selected.add(id);
+    }
+    if (members.length) anchor = members[0];
+    sync();
+  });
+
   function sync() {
     const current = new Set();
     let anchorVisible = false;
@@ -34,6 +76,7 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
       row.closest(".session-entry")?.toggleAttribute("data-selected", pressed);
     }
     selected = current;
+    if (mode || announcedMode) syncGroups();
     if (!anchorVisible) anchor = null;
     const next = [...current];
     if (
@@ -108,6 +151,17 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
   }
 
   list.addEventListener("keydown", (event) => {
+    const groupSelect = event.target.closest?.(".group-select");
+    if (groupSelect && event.key === "Escape" && !event.isComposing) {
+      const fold = groupSelect
+        .closest(".group-row")
+        .querySelector(".group-toggle");
+      clear();
+      fold.focus({ preventScroll: true });
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const row = event.target.closest?.("button.session-row[data-thread-id]");
     if (
       !row ||

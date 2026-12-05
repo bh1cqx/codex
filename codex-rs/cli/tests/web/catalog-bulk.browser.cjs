@@ -194,6 +194,7 @@ async function copyLinks(browser, mobile) {
   });
   try {
     const api = host();
+    api.pins.add(b);
     await api.setup(ctx);
     await ctx.addInitScript((draftId) => {
       sessionStorage.setItem(`codex-draft:${draftId}`, "Keep this draft");
@@ -215,9 +216,41 @@ async function copyLinks(browser, mobile) {
     const links = item(p, "Copy session links");
     const expected = (ids) =>
       ids.map((id) => `${origin}/?thread=${id}`).join("\n");
+    const check = (control) =>
+      mobile ? control.tap() : control.press("Space");
+    const groups = p.locator("#session-list").getByRole("checkbox");
+    const pinGroup = p
+      .locator('.group-toggle[data-group="pinned"]')
+      .locator("xpath=ancestor::li[1]");
+    const pins = pinGroup.getByRole("checkbox", { name: /Pinned/i });
+    const recent = p.getByRole("checkbox", { name: /Recent/i });
+    assert.equal(await groups.count(), 0);
     await use(p.locator("#select-sessions"));
-    for (const id of [c, b, a]) await use(row(p, id));
+    await use(row(p, c));
+    await use(row(p, b));
+    assert(
+      await pins.evaluate((el) => el.type === "checkbox" && el.indeterminate),
+    );
+    await check(pins);
     await expectSelection(p, [a, b, c]);
+    assert(await pins.isChecked());
+    if (!mobile)
+      assert(await pins.evaluate((el) => document.activeElement === el));
+    await check(pins);
+    await expectSelection(p, [c]);
+    const fold = pinGroup.locator(".group-toggle");
+    await use(fold);
+    assert(await pins.isHidden());
+    assert(await recent.evaluate((el) => el.indeterminate));
+    await use(fold);
+    await check(pins);
+    await expectSelection(p, [a, b, c]);
+    await use(actions);
+    await use(links);
+    assert.equal(await p.evaluate(() => window.copied), expected([a, b, c]));
+    await p.evaluate(() => {
+      window.copied = null;
+    });
     if (mobile) await entry(p, b).locator(".row-more").tap();
     else await row(p, b).press("Shift+F10");
     await links.waitFor();

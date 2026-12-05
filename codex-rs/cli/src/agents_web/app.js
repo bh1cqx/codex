@@ -2428,8 +2428,9 @@ function reconcile(container, entries) {
     if (record.node !== next) {
       const focused = document.activeElement;
       const keepFocus =
-        focused?.matches(".row-pin, .row-more, .session-row, .group-toggle") &&
-        record.node.contains(focused);
+        focused?.matches(
+          ".row-pin, .row-more, .session-row, .group-toggle, .group-select input",
+        ) && record.node.contains(focused);
       container.insertBefore(record.node, next);
       if (keepFocus && document.activeElement !== focused)
         focused.focus({ preventScroll: true });
@@ -2962,7 +2963,14 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
             chevron.after(marker);
           }
           h2.append(toggle);
-          item.append(h2);
+          const select = el("label", "group-select");
+          select.hidden = true;
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.setAttribute("aria-label", `Select sessions in ${label}`);
+          select.title = checkbox.getAttribute("aria-label");
+          select.append(checkbox);
+          item.append(h2, select);
           return item;
         },
         update(item) {
@@ -3562,7 +3570,9 @@ function renderCatalog() {
     rowMenu.focusedRowId ||
     entry?.querySelector(".session-row")?.dataset.threadId;
   const previous = renderedLists.get(list);
-  const heading = focused?.closest(".group-toggle");
+  const heading = focused
+    ?.closest(".group-row")
+    ?.querySelector(".group-toggle");
   catalogOwner = state.catalogAccount;
   reconcile(
     list,
@@ -3599,7 +3609,13 @@ function renderCatalog() {
     const members = heading.getAttribute("aria-controls").split(" ").map($);
     const member = members.find((el) => el && !el.hidden);
     const hidden = members.find(Boolean);
+    const groupCheckbox =
+      focused.matches(".group-select input") &&
+      current
+        ?.closest(".group-row")
+        .querySelector(".group-select:not([hidden]) input");
     const target =
+      groupCheckbox ||
       current ||
       member?.querySelector(".session-row") ||
       (hidden &&
