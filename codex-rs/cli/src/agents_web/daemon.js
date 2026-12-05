@@ -125,6 +125,7 @@ const THREAD_PAGE = 25;
 const CATALOG_PAGE_TTL_MS = 60_000;
 const METADATA_READ_CONCURRENCY = 8;
 const THREAD_LIST_ID_LIMIT = 100;
+export const RECENT_DIRECTORY_LIMIT = 8;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
 function daemonVersionAtLeast(version, minor) {
@@ -957,6 +958,7 @@ export function createAgentClient({
   let acceptsListIds = true;
   let verifyLoadedMembership = false;
   let catalogAccount = 0;
+  let catalogDirectoryIds;
   let catalogColor = "";
   let catalogDraftIds = null;
   let catalogDirectory = "";
@@ -2390,6 +2392,77 @@ export function createAgentClient({
       }));
   }
 
+  function savedDirectoryRow(row) {
+    if (
+      typeof row?.id !== "string" ||
+      !uuid.test(row.id) ||
+      row.id !== row.id.toLowerCase() ||
+      !visibleThread(row) ||
+      row.archived === true ||
+      typeof row.cwd !== "string" ||
+      !/^(?:\/|[a-z]:[/\\]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(row.cwd)
+    )
+      return null;
+    return { id: row.id, cwd: row.cwd };
+  }
+
+  function sessionInDirectory(cwd) {
+    if (!socket || catalogPeer !== socket || state.catalogStatus !== "ready")
+      return null;
+    for (const row of state.threads) {
+      if (row.cwd !== cwd || !catalogDirectoryIds?.has(row.id)) continue;
+      const saved = savedDirectoryRow(row);
+      if (saved) return saved;
+    }
+    return null;
+  }
+
+  async function recentDirectoryRows(ids) {
+    const peer = socket,
+      account = catalogAccount;
+    if (
+      !peer ||
+      singleThreadId ||
+      state.connection !== "connected" ||
+      !Array.isArray(ids)
+    )
+      return [];
+    const wanted = new Set();
+    for (const id of ids) {
+      if (typeof id === "string" && uuid.test(id) && id === id.toLowerCase())
+        wanted.add(id);
+      if (wanted.size === RECENT_DIRECTORY_LIMIT) break;
+    }
+    if (!wanted.size) return [];
+    const matches = new Map();
+    function collect(row) {
+      const saved = savedDirectoryRow(row);
+      if (saved) matches.set(saved.id, saved);
+    }
+    if (!verifyLoadedMembership || !acceptsListIds) {
+      if (catalogPeer !== peer || state.catalogStatus !== "ready") return [];
+      for (const row of state.threads)
+        if (wanted.has(row.id) && catalogDirectoryIds?.has(row.id))
+          collect(row);
+    } else {
+      let missing = [...wanted];
+      for (const sources of [NAMED_SOURCES, SOURCES[0]]) {
+        const result = await listIdPage(missing, peer, sources);
+        if (!result || peer !== socket || account !== catalogAccount) return [];
+        const seen = new Set();
+        for (const row of result.data) {
+          seen.add(row.id);
+          collect(row);
+        }
+        missing = missing.filter((id) => !seen.has(id));
+        if (!missing.length) break;
+      }
+    }
+    return [...wanted]
+      .filter((id) => matches.has(id))
+      .map((id) => matches.get(id));
+  }
+
   function newFilterPage(ids = []) {
     return {
       ids,
@@ -2955,6 +3028,12 @@ export function createAgentClient({
             rows.set(row.id, entry);
           }
         }
+        // Loaded-session reads alone cannot establish current account membership.
+        for (const row of pinnedRows) listed.add(row.id);
+        for (const id of filterPage.extra) listed.add(id);
+        for (const page of filterPage.directoryPages.values())
+          for (const id of page.rows.keys()) listed.add(id);
+        catalogDirectoryIds = listed;
         catalogPeer = peer;
         state.catalogStatus = "ready";
         state.threads = orderRows([...rows.values()]);
@@ -4391,6 +4470,7 @@ export function createAgentClient({
       state.historyTurn = null;
       state.hookRuns = [];
       catalogAccount++;
+      catalogDirectoryIds = null;
       catalogColor = "";
       catalogDraftIds = null;
       catalogDirectory = "";
@@ -4894,6 +4974,7 @@ export function createAgentClient({
     revertUnsupported = false;
     acceptsListIds = true;
     verifyLoadedMembership = false;
+    catalogDirectoryIds = null;
     filterPage = newFilterPage(filterPage.ids);
     state.hostResources = null;
     quotas.clear();
@@ -5463,6 +5544,8 @@ export function createAgentClient({
     loadMoreThreads,
     loadMoreCatalogThreads,
     setCatalogFilter,
+    sessionInDirectory,
+    recentDirectoryRows,
     get hasMoreCatalogThreads() {
       if (usesFilterPage()) return filterPage.status === "more";
       return state.hasMoreThreads;
