@@ -207,6 +207,8 @@ On desktop, **Open in tmux** lists the existing tmux sessions on the host runnin
 
 The conversation header shows the selected model, reasoning effort, and estimated context remaining. Select it or use `/status` to open the live report. **Overview** shows exact token counts, context size, and any available 5-hour and weekly account limits. **Details** shows the session, directory, and reported permission settings. Use the copy button beside a field for its value or **Copy report** for both tabs as plain text. The remaining context percentage uses the same 12,000-token baseline as the TUI.
 
+Choose **Session actions (…) → Background commands** or enter `/ps` to see commands still running in the open conversation, including after a turn has finished. Each entry shows the command, its working directory and its process ID. Completed commands leave the list. Choose **Refresh** to find commands started since you opened it.
+
 In a writable session, choose **Session actions (…) → Create goal** and enter an objective. Expand the **Goal** row to see its status, token use, and elapsed time. **Pause goal** stops automatic continuation after the current turn. **Resume goal** continues work toward the same objective. **Delete goal** asks you to confirm the objective before removing it. You can also use `/goal`, `/goal pause`, `/goal resume`, or `/goal clear` in the composer.
 
 On a phone, the session title and rename pencil share the top bar. Tap **Details** to see the full title, working directory, model, effort, context usage and **Permissions**. Tap it again to give the space back to the conversation. An amber open padlock on the closed **Details** button means Full Access is enabled. On desktop these details are visible in the header.
