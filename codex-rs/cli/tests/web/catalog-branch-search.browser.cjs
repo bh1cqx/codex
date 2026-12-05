@@ -175,7 +175,7 @@ async function verify(browser, width) {
         `Branch match clipped in the switcher at ${width}px`,
       );
     }
-    assert.deepEqual(searches, [query.toLowerCase()]);
+    assert.deepEqual(searches, [query]);
     await search.press("Escape");
     if (!phone) {
       for (const [scope, i] of [
@@ -192,7 +192,7 @@ async function verify(browser, width) {
         await search.press("Escape");
       }
     }
-    assert.deepEqual(searches, [query.toLowerCase()]);
+    assert.deepEqual(searches, [query]);
     threads[0].gitInfo.branch = null;
     await tap(page.locator("#refresh"));
     await count(0);

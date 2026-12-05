@@ -150,7 +150,7 @@ async function check(browser, phone) {
     await switcher
       .getByText("No matching sessions.", { exact: true })
       .waitFor();
-    assert.deepEqual(messages, [distant.name.toLowerCase()]);
+    assert.deepEqual(messages, [distant.name]);
     assert.deepEqual(queries, []);
     await switcher.getByRole("combobox").press("Escape");
     await action(globalTitles);
@@ -160,7 +160,7 @@ async function check(browser, phone) {
       queries.map((q) => q.sourceKinds).sort((a, b) => a.length - b.length),
       [[], ["exec", "appServer", "subAgent"]],
     );
-    assert.deepEqual(messages, [distant.name.toLowerCase()]);
+    assert.deepEqual(messages, [distant.name]);
     await row(previewMatch).locator(".snippet-line mark").waitFor();
     await action(row(previewMatch));
     await page
@@ -184,7 +184,7 @@ async function check(browser, phone) {
     const draftQueries = queries.length;
     await query.press("Enter");
     assert.equal(queries.length, draftQueries);
-    assert.deepEqual(messages, [distant.name.toLowerCase()]);
+    assert.deepEqual(messages, [distant.name]);
     await action(page.locator('[data-filter="all"]'));
     await globalTitles.waitFor();
     assert.equal(await row(sessions[28]).count(), 0);
