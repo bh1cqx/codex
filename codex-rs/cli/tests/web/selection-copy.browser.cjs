@@ -93,6 +93,30 @@ async function expectClipboard(p, text) {
     text,
   );
 }
+async function resizeOpenMenu(page, size, choice) {
+  await choice.focus();
+  await page.setViewportSize(size);
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+  assert(await menu(page).isVisible());
+  assert(await choice.evaluate((el) => el === document.activeElement));
+  assert(
+    await menu(page).evaluate((el) => {
+      const box = el.getBoundingClientRect(),
+        view = visualViewport;
+      return (
+        box.left >= view.offsetLeft + 3 &&
+        box.top >= view.offsetTop + 3 &&
+        box.right <= view.offsetLeft + view.width - 3 &&
+        box.bottom <= view.offsetTop + view.height - 3
+      );
+    }),
+  );
+}
 async function selectText(locator, from = 0, to = null) {
   await locator.scrollIntoViewIfNeeded();
   await locator.evaluate(
@@ -324,7 +348,9 @@ async function run(browser) {
     await expectClipboard(p, "**literal**");
     await edit.press("Shift+F10");
     await markdownItem(p).waitFor();
-    await markdownItem(p).click();
+    await resizeOpenMenu(p, { width: 1279, height: 839 }, markdownItem(p));
+    await edit.evaluate((field) => field.setSelectionRange(0, 5));
+    await p.keyboard.press("Enter");
     await expectClipboard(p, "**literal**");
     assert.equal(await edit.inputValue(), "Draft **literal** remains");
     host.notify(
@@ -377,6 +403,25 @@ async function run(browser) {
     await p.bringToFront();
     await p.keyboard.press("Escape");
     await p.locator("#diff-panel").waitFor({ state: "hidden" });
+    const note = line.locator("a").last();
+    await selectText(note);
+    await rightClickWord(note);
+    const staleOpen = menu(p).getByRole("menuitem", {
+      name: "Open preview",
+      exact: true,
+    });
+    await staleOpen.waitFor();
+    await note.evaluate((anchor) => {
+      const changed = new URL(anchor.href);
+      changed.searchParams.set("line", "42");
+      anchor.href = changed;
+      document
+        .querySelector('#selection-menu [data-file-action="open"]')
+        .click();
+    });
+    assert(!new URL(p.url()).searchParams.has("file"));
+    assert(await p.locator("#file-preview").isHidden());
+    await p.keyboard.press("Escape");
     await selectText(bold, 1, 6);
     await rightClickWord(bold);
     await markdownItem(p).waitFor();
@@ -389,7 +434,8 @@ async function run(browser) {
       },
     });
     await answer.getByText("A replacement reply.", { exact: true }).waitFor();
-    await markdownItem(p).click();
+    await resizeOpenMenu(p, { width: 1210, height: 780 }, markdownItem(p));
+    await p.keyboard.press("Enter");
     await expectClipboard(p, "**oss g**");
     const commandText = command.locator(".command");
     await selectText(commandText);
@@ -455,13 +501,7 @@ async function touch(browser) {
       point,
     );
     await markdownItem(p).waitFor();
-    const bounds = await menu(p).boundingBox();
-    assert(
-      bounds.x >= 0 &&
-        bounds.y >= 0 &&
-        bounds.x + bounds.width <= 321 &&
-        bounds.y + bounds.height <= 721,
-    );
+    await resizeOpenMenu(p, { width: 700, height: 390 }, markdownItem(p));
     await markdownItem(p).tap();
     await expectClipboard(p, paragraph);
   } finally {

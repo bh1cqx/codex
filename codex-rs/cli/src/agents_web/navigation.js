@@ -270,11 +270,25 @@ function menuViewport() {
 
 export function placeContextMenu(menu, { x, y, endAligned = false }) {
   const { left, top, right, bottom } = menuViewport();
+  const focused = document.activeElement;
+  const choice = menu.contains(focused) && focused.getBoundingClientRect();
+  const before = choice && menu.getBoundingClientRect();
+  const wasVisible =
+    choice && choice.bottom > before.top && choice.top < before.bottom;
   menu.style.setProperty("--menu-width", `${right - left}px`);
   menu.style.maxHeight = `${bottom - top}px`;
   const width = menu.offsetWidth;
   menu.style.left = `${Math.max(left, Math.min(endAligned ? x - width : x, right - width))}px`;
   menu.style.top = `${Math.max(top, Math.min(y, bottom - menu.offsetHeight))}px`;
+  if (wasVisible) showMenuChoice(menu, focused);
+}
+
+function showMenuChoice(menu, item) {
+  const choice = item.getBoundingClientRect();
+  const top = menu.getBoundingClientRect().top + menu.clientTop;
+  const bottom = top + menu.clientHeight;
+  if (choice.bottom > bottom) menu.scrollTop += choice.bottom - bottom;
+  else if (choice.top < top) menu.scrollTop -= top - choice.top;
 }
 
 export function installSelectionCopy({
@@ -336,15 +350,72 @@ export function installSelectionCopy({
   function dismiss(restoreFocus = false) {
     if (menu.hidden) return;
     menu.hidden = true;
+    saved?.observer?.disconnect();
     saved = null;
     if (restoreFocus && opener?.isConnected)
       opener.focus({ preventScroll: true });
     opener = null;
   }
+  function currentSelection() {
+    if (!saved) return null;
+    const { root, route, link } = saved;
+    if (
+      location.href !== route ||
+      root.hidden ||
+      (root.localName === "dialog" && !root.open) ||
+      byId("dialog").open ||
+      byId("navigator").open ||
+      (root !== preview && preview.open) ||
+      (root !== preview && root !== diff && diff.open)
+    ) {
+      dismiss();
+      return null;
+    }
+    if (
+      saved.file &&
+      (!root.contains(link) ||
+        link.href !== saved.href ||
+        link.dataset.localPath !== saved.path ||
+        !link.getClientRects().length)
+    ) {
+      saved.file = null;
+      saved.observer.disconnect();
+      if (document.activeElement?.dataset.fileAction)
+        items[0].focus({ preventScroll: true });
+      for (const item of items) if (item.dataset.fileAction) item.hidden = true;
+      placeContextMenu(menu, saved.point);
+    }
+    return saved;
+  }
+  function fit() {
+    const pick = currentSelection();
+    if (pick) placeContextMenu(menu, pick.point);
+  }
   function open(pick, point, target) {
+    dismiss();
     // Freeze both strings before menu focus or a streamed update can change the DOM selection.
-    const file = linkedFile(target.closest?.("a[data-local-path]"));
-    saved = { raw: pick.raw, markdown: markdown(pick), file };
+    const link = target.closest?.("a[data-local-path]");
+    const file = linkedFile(link);
+    saved = {
+      raw: pick.raw,
+      markdown: markdown(pick),
+      file,
+      link,
+      root: pick.root,
+      route: location.href,
+      point,
+      href: link?.href,
+      path: link?.dataset.localPath,
+    };
+    if (file) {
+      const observer = new MutationObserver(currentSelection);
+      saved.observer = observer;
+      observer.observe(pick.root, { childList: true, subtree: true });
+      observer.observe(link, {
+        attributes: true,
+        attributeFilter: ["href", "data-local-path"],
+      });
+    }
     for (const button of items)
       if (button.dataset.fileAction) button.hidden = !file;
     opener = pick.field ?? document.activeElement;
@@ -383,6 +454,7 @@ export function installSelectionCopy({
   document.addEventListener("copy", (event) => {
     if (event.defaultPrevented || !event.clipboardData) return;
     const format = getFormat();
+    if (saved && !currentSelection()) return;
     let text = saved?.[format];
     if (text == null) {
       const field = document.activeElement;
@@ -408,6 +480,7 @@ export function installSelectionCopy({
     event.preventDefault();
   });
   menu.addEventListener("click", async (event) => {
+    if (!currentSelection()) return;
     const fileAction =
       event.target.closest("[data-file-action]")?.dataset.fileAction;
     if (fileAction && saved?.file) {
@@ -499,7 +572,10 @@ export function installSelectionCopy({
     );
   document.addEventListener("close", () => dismiss(), true);
   window.addEventListener("blur", () => dismiss());
-  window.addEventListener("resize", () => dismiss());
+  window.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("scroll", fit);
+  window.addEventListener("popstate", currentSelection);
   return dismiss;
 }
 
@@ -795,13 +871,6 @@ export function installCatalogColorFilter(onChange) {
     menu.hidePopover();
     if (restore) trigger.focus({ preventScroll: true });
   }
-  function showChoice(item) {
-    const choice = item.getBoundingClientRect();
-    const top = menu.getBoundingClientRect().top + menu.clientTop;
-    const bottom = top + menu.clientHeight;
-    if (choice.bottom > bottom) menu.scrollTop += choice.bottom - bottom;
-    else if (choice.top < top) menu.scrollTop -= top - choice.top;
-  }
   function fit() {
     if (!menu.matches(":popover-open")) return;
     const box = trigger.getBoundingClientRect();
@@ -818,17 +887,11 @@ export function installCatalogColorFilter(onChange) {
       return;
     }
     anchorBox = box;
-    const focused = document.activeElement;
-    const choice = menu.contains(focused) && focused.getBoundingClientRect();
-    const before = menu.getBoundingClientRect();
-    const wasVisible =
-      choice && choice.bottom > before.top && choice.top < before.bottom;
     placeContextMenu(menu, {
       x: box.right,
       y: box.bottom + 4,
       endAligned: true,
     });
-    if (wasVisible) showChoice(focused);
   }
   function open() {
     menu.showPopover();
@@ -836,7 +899,7 @@ export function installCatalogColorFilter(onChange) {
     if (!menu.matches(":popover-open")) return;
     const checked = menu.querySelector('[aria-checked="true"]');
     checked.focus({ preventScroll: true });
-    showChoice(checked);
+    showMenuChoice(menu, checked);
   }
   trigger.onclick = (event) => {
     event.preventDefault();
