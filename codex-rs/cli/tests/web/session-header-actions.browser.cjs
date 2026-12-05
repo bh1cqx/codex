@@ -262,6 +262,7 @@ async function verify(browser, mobile) {
       "Pin",
       "Rename",
       "Copy session link",
+      "Background commands",
       "Fork",
       "Archive",
     ]);

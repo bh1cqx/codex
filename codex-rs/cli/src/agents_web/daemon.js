@@ -879,6 +879,7 @@ export function createAgentClient({
   onSideDraft = () => {},
   onQueueSnapshot = () => {},
   onSideArchived = () => {},
+  onCommandCompleted,
   scheduleHistory = (read) => setTimeout(read, 0),
 }) {
   if (
@@ -5837,6 +5838,8 @@ export function createAgentClient({
     )
       state.hookRuns = state.hookRuns.filter((run) => run.threadId !== id);
     if (!id || id !== state.selectedId) return;
+    if (method === "item/completed" && p.item?.type === "commandExecution")
+      onCommandCompleted?.(id, p.item);
     if (method === "hook/started" || method === "hook/completed") {
       const run = p.run,
         started = method === "hook/started";
@@ -6622,6 +6625,36 @@ export function createAgentClient({
     async listTmuxSessions() {
       const { sessions } = await request("web/tmux/list", {});
       return sessions;
+    },
+    async listBackgroundCommands(threadId, cursor = null, signal) {
+      const current = historyAccess(threadId);
+      const limit = 25;
+      const result = await request(
+        "thread/backgroundTerminals/list",
+        { threadId, cursor, limit },
+        undefined,
+        signal,
+      );
+      current();
+      if (
+        !Array.isArray(result?.data) ||
+        result.data.length > limit ||
+        (result.nextCursor != null &&
+          (typeof result.nextCursor !== "string" || !result.nextCursor)) ||
+        !result.data.every(
+          (row) =>
+            typeof row?.itemId === "string" &&
+            row.itemId &&
+            typeof row.processId === "string" &&
+            row.processId &&
+            typeof row.command === "string" &&
+            typeof row.cwd === "string",
+        )
+      )
+        throw new Error(
+          "The daemon returned an invalid background command list.",
+        );
+      return result;
     },
     async listWorktrees() {
       const { worktrees } = await worktreeRequest("web/worktree/list");
