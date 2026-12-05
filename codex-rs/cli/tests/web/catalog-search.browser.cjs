@@ -112,6 +112,45 @@ async function verify(browser, width) {
     await query.fill("");
     await row(1).waitFor();
     assert.equal(await page.locator(".session-row").count(), 25);
+    const stable = await row(0).evaluateHandle((row) => {
+      const entry = row.closest(".session-entry");
+      return [
+        entry,
+        row,
+        entry.querySelector(".row-pin"),
+        entry.querySelector(".row-more"),
+      ];
+    });
+    for (const term of [
+      "Cedar",
+      "Cedar [v2]",
+      "Cedar [v2] build",
+      "Cedar",
+      "",
+    ]) {
+      await query.fill(term);
+      const matches = term.endsWith("build")
+        ? [0]
+        : term
+          ? [0, 1, 2]
+          : threads.slice(0, 25).map((_, i) => i);
+      assert.deepEqual(
+        await page
+          .locator(".session-row")
+          .evaluateAll((rows) => rows.map((r) => r.dataset.threadId)),
+        matches.map((i) => ids[i]),
+      );
+      assert(
+        await stable.evaluate((nodes) =>
+          nodes.every((node) => node.isConnected),
+        ),
+      );
+      assert(await query.evaluate((node) => node === document.activeElement));
+      if (term)
+        assert.equal(await row(0).locator(".row-title mark").innerText(), term);
+      else assert.equal(await row(0).locator("mark").count(), 0);
+    }
+    await stable.dispose();
     await page.locator("#grouping").selectOption("project");
     await query.fill("cedar [v2]");
     await count.filter({ hasText: /^3 matches$/ }).waitFor();

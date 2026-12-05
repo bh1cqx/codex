@@ -2390,9 +2390,11 @@ function catalogOperation(thread, status, selectedTool) {
 function markCatalogMatch(parent, text, match, excerpt = false) {
   const parts = catalogMatchParts(text, match, excerpt);
   if (!parts) {
-    parent.append(text);
+    if (parent.childNodes.length !== 1 || parent.firstChild.nodeValue !== text)
+      parent.textContent = text;
     return false;
   }
+  if (parent.firstChild) parent.replaceChildren();
   appendSearchMatch(parent, parts);
   return true;
 }
@@ -2458,25 +2460,18 @@ function linkedSessionRow(query, link, title, detail) {
   item.append(row);
   return item;
 }
-function sessionRow(
-  thread,
-  elapsed,
-  displayStatus,
-  operation,
-  match,
-  color,
-  draftPreview,
-  attachmentName,
-  attachmentCount,
-  savedMatch,
-) {
+function sessionRow(thread, elapsed, displayStatus, color) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
   const face = el("div", "session-face");
   if (color) face.dataset.color = color;
   const row = button("", "session-row", (event) => {
-    if (savedMatch === "id" && !client.catalogSessionById(thread.id)) return;
+    if (
+      li.catalogSearch?.savedMatch === "id" &&
+      !client.catalogSessionById(thread.id)
+    )
+      return;
     if (!sessionSelection.activate(event, thread.id)) return;
     if (!event.detail && filter === "drafts" && canEditDraft(thread.id))
       editDraft(thread.id);
@@ -2493,9 +2488,7 @@ function sessionRow(
   const labels = el("span", "row-labels");
   const title = el("span", "row-title");
   title.title = threadTitle(thread);
-  const titleText = el("bdi");
-  const titleMatches = markCatalogMatch(titleText, title.title, match, true);
-  title.append(titleText);
+  title.append(el("bdi"));
   if (hasDraft(thread.id)) title.prepend(draftMarker());
   if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
   if (thread.readState?.firstUnread) {
@@ -2512,12 +2505,68 @@ function sessionRow(
   }
   const project = el("span", "row-project");
   project.title = thread.cwd || thread.id;
-  const directory = el("bdi");
-  const pathMatches = markCatalogMatch(directory, project.title, match, true);
-  project.append(directory);
+  project.append(el("bdi"));
   labels.append(title, project);
   identity.append(labels);
   const snippet = el("span", "snippet");
+  row.append(
+    identity,
+    snippet,
+    timeElement(thread.updatedAt, "row-time", elapsed),
+    pill(thread, null, displayStatus),
+  );
+  const pin = button("", "row-pin", () => runRowAction(thread.id, "pin"));
+  const action = thread.isPinned ? "Unpin" : "Pin";
+  pin.setAttribute("aria-label", `${action} ${threadTitle(thread)}`);
+  pin.setAttribute("aria-pressed", String(Boolean(thread.isPinned)));
+  pin.title = thread.isPinned
+    ? "Unpin session · Drag to reorder"
+    : "Pin session";
+  if (thread.isPinned) {
+    pin.setAttribute("aria-describedby", "pin-order-help");
+    pin.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+  }
+  pin.append(icon("pin"));
+  const more = el("button", "row-more");
+  more.type = "button";
+  more.title = "Session actions";
+  more.setAttribute("aria-label", `Actions for ${threadTitle(thread)}`);
+  more.setAttribute("aria-haspopup", "menu");
+  more.setAttribute("aria-controls", "row-menu");
+  more.setAttribute("aria-expanded", "false");
+  more.append(icon("options"));
+  face.append(row, pin, more);
+  li.append(face);
+  return li;
+}
+function updateCatalogRowSearch(node, thread, operation, search) {
+  const { match, draftPreview, attachmentName, attachmentCount, savedMatch } =
+    search;
+  const previous = node.catalogSearch;
+  if (
+    previous &&
+    previous.match === match &&
+    previous.savedMatch === savedMatch &&
+    sameRowVersion(previous.draftPreview, draftPreview) &&
+    previous.attachmentName === attachmentName &&
+    previous.attachmentCount === attachmentCount
+  )
+    return;
+  node.catalogSearch = search;
+  const titleMatches = markCatalogMatch(
+    node.querySelector(".row-title > bdi"),
+    threadTitle(thread),
+    match,
+    true,
+  );
+  const pathMatches = markCatalogMatch(
+    node.querySelector(".row-project > bdi"),
+    thread.cwd || thread.id,
+    match,
+    true,
+  );
+  const snippet = node.querySelector(".snippet");
+  snippet.replaceChildren();
   const branch = thread.gitInfo?.branch;
   const branchMatch = catalogMatchParts(branch, match, true);
   if (branchMatch) {
@@ -2610,35 +2659,6 @@ function sessionRow(
   }
   if (!snippet.childNodes.length)
     snippet.append(el("span", "snippet-line empty-snippet", "—"));
-  row.append(
-    identity,
-    snippet,
-    timeElement(thread.updatedAt, "row-time", elapsed),
-    pill(thread, null, displayStatus),
-  );
-  const pin = button("", "row-pin", () => runRowAction(thread.id, "pin"));
-  const action = thread.isPinned ? "Unpin" : "Pin";
-  pin.setAttribute("aria-label", `${action} ${threadTitle(thread)}`);
-  pin.setAttribute("aria-pressed", String(Boolean(thread.isPinned)));
-  pin.title = thread.isPinned
-    ? "Unpin session · Drag to reorder"
-    : "Pin session";
-  if (thread.isPinned) {
-    pin.setAttribute("aria-describedby", "pin-order-help");
-    pin.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
-  }
-  pin.append(icon("pin"));
-  const more = el("button", "row-more");
-  more.type = "button";
-  more.title = "Session actions";
-  more.setAttribute("aria-label", `Actions for ${threadTitle(thread)}`);
-  more.setAttribute("aria-haspopup", "menu");
-  more.setAttribute("aria-controls", "row-menu");
-  more.setAttribute("aria-expanded", "false");
-  more.append(icon("options"));
-  face.append(row, pin, more);
-  li.append(face);
-  return li;
 }
 function statusGroup(key) {
   return ["approval", "input", "error"].includes(key) ? "attention" : key;
@@ -2732,7 +2752,7 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
   let exact;
   for (const { thread, row, group, color } of visible) {
     if (thread.id === exactId) {
-      exact = { ...row, update: (node) => (node.hidden = false) };
+      exact = row;
       continue;
     }
     let label, key, swatch;
@@ -2775,9 +2795,7 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
       const expanded = !showHeadings || !collapsed.has(key);
       const entries = rows.map((row) => ({
         ...row,
-        update(node) {
-          node.toggleAttribute("hidden", !expanded);
-        },
+        update: (node) => row.update(node, expanded),
       }));
       if (!showHeadings) return entries;
       const directory = key.startsWith("directory/");
@@ -3132,6 +3150,13 @@ function renderCatalog() {
       continue;
     const elapsed = shortTime(thread.updatedAt);
     const color = colors?.[thread.id];
+    const search = {
+      match,
+      draftPreview,
+      attachmentName,
+      attachmentCount: attachments?.length,
+      savedMatch,
+    };
     visible.push({
       thread,
       group,
@@ -3139,21 +3164,16 @@ function renderCatalog() {
       row: {
         key: thread.id,
         version: [
-          query,
           color,
           thread.isPinned,
           unread,
           draft,
-          ...(Array.isArray(draftPreview) ? draftPreview : [draftPreview]),
-          attachmentName,
-          savedMatch,
-          attachments?.length,
           filter === "drafts",
           thread.name,
           thread.preview,
           thread.agentNickname,
           thread.cwd,
-          match && thread.gitInfo?.branch,
+          thread.gitInfo?.branch,
           thread.latestPrompt,
           thread.lastMessage,
           thread.updatedAt,
@@ -3163,19 +3183,11 @@ function renderCatalog() {
           JSON.stringify(upcomingWake(thread)),
           thread.id === state.mainId,
         ],
-        build: () =>
-          sessionRow(
-            thread,
-            elapsed,
-            displayStatus,
-            operation,
-            match,
-            color,
-            draftPreview,
-            attachmentName,
-            attachments?.length,
-            savedMatch,
-          ),
+        build: () => sessionRow(thread, elapsed, displayStatus, color),
+        update(node, expanded = true) {
+          node.toggleAttribute("hidden", !expanded);
+          updateCatalogRowSearch(node, thread, operation, search);
+        },
       },
     });
   }
