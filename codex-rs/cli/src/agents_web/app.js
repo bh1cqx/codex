@@ -227,6 +227,7 @@ const client = createAgentClient({
   },
   onChange(next) {
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      catalogColorFilter.dismiss();
       recentDirectoryFilters.clear();
       pendingDirectoryFilter = "";
       catalogReturn = null;
@@ -2292,7 +2293,7 @@ $("reset-catalog-filters").onclick = () => {
   activeCatalogFilter()?.focus({ preventScroll: true });
 };
 $("grouping").onchange = schedule;
-const syncCatalogColorFilter = installCatalogColorFilter((color) => {
+const catalogColorFilter = installCatalogColorFilter((color) => {
   catalogColor = color;
   renderCatalog();
 });
@@ -3351,7 +3352,7 @@ function renderCatalog() {
   const headingText = filter === "drafts" ? "Unsent draft" : "Last interaction";
   if (previewHeading.textContent !== headingText)
     previewHeading.textContent = headingText;
-  syncCatalogColorFilter(catalogColor);
+  catalogColorFilter.sync(catalogColor);
   $("open-decision-inbox").hidden = filter !== "attention";
   $("filter-directory").setAttribute(
     "aria-pressed",

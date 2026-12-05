@@ -268,11 +268,12 @@ function menuViewport() {
   };
 }
 
-export function placeContextMenu(menu, { x, y }) {
+export function placeContextMenu(menu, { x, y, endAligned = false }) {
   const { left, top, right, bottom } = menuViewport();
   menu.style.setProperty("--menu-width", `${right - left}px`);
   menu.style.maxHeight = `${bottom - top}px`;
-  menu.style.left = `${Math.max(left, Math.min(x, right - menu.offsetWidth))}px`;
+  const width = menu.offsetWidth;
+  menu.style.left = `${Math.max(left, Math.min(endAligned ? x - width : x, right - width))}px`;
   menu.style.top = `${Math.max(top, Math.min(y, bottom - menu.offsetHeight))}px`;
 }
 
@@ -742,6 +743,7 @@ export function installStatusFilters() {
 }
 
 export function installCatalogColorFilter(onChange) {
+  const catalog = byId("catalog");
   const trigger = byId("filter-color");
   const menu = byId("catalog-color-menu");
   const marker = trigger.querySelector(".session-color-swatch");
@@ -765,12 +767,14 @@ export function installCatalogColorFilter(onChange) {
     }
     item.append(label);
     item.onclick = () => {
+      if (!menu.matches(":popover-open") || !trigger.getClientRects().length)
+        return;
       dismiss(true);
       onChange(value);
     };
     menu.append(item);
   }
-  let selected;
+  let selected, anchorBox;
   function sync(value) {
     if (selected === value) return;
     selected = value;
@@ -791,14 +795,48 @@ export function installCatalogColorFilter(onChange) {
     menu.hidePopover();
     if (restore) trigger.focus({ preventScroll: true });
   }
+  function showChoice(item) {
+    const choice = item.getBoundingClientRect();
+    const top = menu.getBoundingClientRect().top + menu.clientTop;
+    const bottom = top + menu.clientHeight;
+    if (choice.bottom > bottom) menu.scrollTop += choice.bottom - bottom;
+    else if (choice.top < top) menu.scrollTop -= top - choice.top;
+  }
+  function fit() {
+    if (!menu.matches(":popover-open")) return;
+    const box = trigger.getBoundingClientRect();
+    const bounds = catalog.getBoundingClientRect();
+    if (
+      !box.width ||
+      !box.height ||
+      box.bottom <= bounds.top ||
+      box.top >= bounds.bottom ||
+      box.right <= bounds.left ||
+      box.left >= bounds.right
+    ) {
+      dismiss();
+      return;
+    }
+    anchorBox = box;
+    const focused = document.activeElement;
+    const choice = menu.contains(focused) && focused.getBoundingClientRect();
+    const before = menu.getBoundingClientRect();
+    const wasVisible =
+      choice && choice.bottom > before.top && choice.top < before.bottom;
+    placeContextMenu(menu, {
+      x: box.right,
+      y: box.bottom + 4,
+      endAligned: true,
+    });
+    if (wasVisible) showChoice(focused);
+  }
   function open() {
     menu.showPopover();
-    const box = trigger.getBoundingClientRect();
-    placeContextMenu(menu, {
-      x: box.right - menu.offsetWidth,
-      y: box.bottom + 4,
-    });
-    menu.querySelector('[aria-checked="true"]').focus({ preventScroll: true });
+    fit();
+    if (!menu.matches(":popover-open")) return;
+    const checked = menu.querySelector('[aria-checked="true"]');
+    checked.focus({ preventScroll: true });
+    showChoice(checked);
   }
   trigger.onclick = (event) => {
     event.preventDefault();
@@ -811,10 +849,23 @@ export function installCatalogColorFilter(onChange) {
     open();
   };
   installMenuKeys(menu, dismiss);
-  byId("catalog").addEventListener("scroll", () => dismiss());
-  window.addEventListener("resize", () => dismiss());
+  catalog.addEventListener("scroll", () => {
+    if (!anchorBox || !menu.matches(":popover-open")) return;
+    const box = trigger.getBoundingClientRect();
+    if (
+      Math.abs(box.top - anchorBox.top) >= 1 ||
+      Math.abs(box.left - anchorBox.left) >= 1
+    )
+      dismiss();
+  });
+  const resize = new ResizeObserver(fit);
+  resize.observe(catalog);
+  resize.observe(trigger);
+  window.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("scroll", fit);
   sync("");
-  return sync;
+  return { sync, dismiss };
 }
 
 export function installHeaderActions({
