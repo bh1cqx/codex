@@ -574,19 +574,13 @@ async fn saved_chats(
             let Ok(Some(saved_at)) = checkpoint(home, Path::new(path), parent, id).await else {
                 continue;
             };
-            let name = row["name"]
-                .as_str()
-                .filter(|name| {
-                    !name.is_empty()
-                        && !names.get(&id).is_some_and(|entry| {
-                            entry.thread_name == *name
-                                && chrono::DateTime::parse_from_rfc3339(&entry.updated_at)
-                                    .ok()
-                                    .zip(chrono::DateTime::parse_from_rfc3339(&saved_at).ok())
-                                    .is_some_and(|(named, saved)| named <= saved)
-                        })
-                })
-                .map(str::to_owned);
+            let name = saved_name(
+                row,
+                &saved_at,
+                names
+                    .get(&id)
+                    .map(|e| (e.thread_name.as_str(), e.updated_at.as_str())),
+            );
             let preview = if name.is_none() {
                 first_prompt(peer, id).await.unwrap_or_default()
             } else {
@@ -605,15 +599,38 @@ async fn saved_chats(
     }
 }
 
+fn saved_name(row: &Value, saved_at: &str, indexed: Option<(&str, &str)>) -> Option<String> {
+    row["name"]
+        .as_str()
+        .filter(|name| {
+            !name.is_empty()
+                && !indexed.is_some_and(|(indexed, updated)| {
+                    indexed == *name
+                        && chrono::DateTime::parse_from_rfc3339(updated)
+                            .ok()
+                            .zip(chrono::DateTime::parse_from_rfc3339(saved_at).ok())
+                            .is_some_and(|(named, saved)| named <= saved)
+                })
+        })
+        .map(str::to_owned)
+}
+
+#[derive(Clone, Copy)]
+enum SavedSideQuery {
+    Link,
+    Archive { archived: bool },
+}
+
 // State-only lists can omit threadSource. The same durable boundary used by the chooser
 // proves this relationship even when an older daemon ignores a list filter.
-async fn has_saved_side(
+async fn saved_side(
     peer: &mut super::DaemonRpc,
     home: &Path,
     parent: ThreadId,
     child: ThreadId,
-    archived: bool,
-) -> anyhow::Result<bool> {
+    query: SavedSideQuery,
+) -> anyhow::Result<Option<(Value, String)>> {
+    let archived = matches!(query, SavedSideQuery::Archive { archived: true });
     let page = peer
         .call(
             "thread/list",
@@ -627,20 +644,71 @@ async fn has_saved_side(
         .as_array()
         .context("Invalid attached session list")?;
     let [row] = rows.as_slice() else {
-        return Ok(false);
+        return Ok(None);
     };
-    if row["id"] != child.to_string()
+    if (matches!(query, SavedSideQuery::Link)
+        && (!page["nextCursor"].is_null() || row["archived"] == true))
+        || row["id"] != child.to_string()
         || row["attachedToThreadId"] != parent.to_string()
         || row["ephemeral"] != false
     {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(path) = row["path"].as_str() else {
-        return Ok(false);
+        return Ok(None);
     };
     Ok(checkpoint(home, Path::new(path), parent, child)
         .await?
-        .is_some())
+        .map(|saved_at| (row.clone(), saved_at)))
+}
+
+pub(super) async fn linked_side(
+    socket: &Path,
+    home: &Path,
+    parent: ThreadId,
+    child: ThreadId,
+) -> anyhow::Result<Value> {
+    let mut peer = DaemonRpc::new(socket, "codex_agents_web_catalog").await?;
+    if !catalog_membership::has_main(&mut peer, parent).await? {
+        return Ok(Value::Null);
+    }
+    let Some((row, saved_at)) =
+        saved_side(&mut peer, home, parent, child, SavedSideQuery::Link).await?
+    else {
+        return Ok(Value::Null);
+    };
+    let name = if row["name"].is_string() {
+        let names =
+            codex_rollout::find_thread_name_entries_by_ids(home, &HashSet::from([child])).await?;
+        saved_name(
+            &row,
+            &saved_at,
+            names
+                .get(&child)
+                .map(|e| (e.thread_name.as_str(), e.updated_at.as_str())),
+        )
+    } else {
+        None
+    };
+    Ok(json!({"id":child,"attachedToThreadId":parent,"name":name}))
+}
+
+async fn has_saved_side(
+    peer: &mut DaemonRpc,
+    home: &Path,
+    parent: ThreadId,
+    child: ThreadId,
+    archived: bool,
+) -> anyhow::Result<bool> {
+    Ok(saved_side(
+        peer,
+        home,
+        parent,
+        child,
+        SavedSideQuery::Archive { archived },
+    )
+    .await?
+    .is_some())
 }
 
 async fn archive_saved_side(

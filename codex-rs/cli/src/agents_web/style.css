@@ -1066,6 +1066,41 @@ kbd {
 .column-labels {
   padding-inline-end: 36px;
 }
+#catalog.searching-link .column-labels {
+  display: none;
+}
+#session-list .session-entry > .session-row.linked-session-result {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 10px;
+  padding: 7px 12px;
+  min-height: 48px;
+  text-align: start;
+}
+.linked-session-result > .icon:first-child {
+  color: var(--link);
+}
+.linked-result-labels {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.linked-result-labels > * {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.linked-result-labels small {
+  color: var(--muted);
+  font-size: var(--other-font-size, 12px);
+}
+.linked-session-result > .icon:last-child {
+  color: var(--muted);
+}
 .row-more {
   position: absolute;
   inset-inline-end: 0;
