@@ -142,6 +142,64 @@
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
+.navigator-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+.navigator-result .option-facts {
+  display: contents;
+}
+.find-in-result {
+  min-height: 32px;
+  padding: 4px 8px;
+  color: var(--link);
+  font-size: var(--other-font-size, 12px);
+}
+@media (pointer: coarse) {
+  .find-in-result {
+    min-height: 44px;
+  }
+}
+@media (max-width: 480px) {
+  .navigator-result {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    gap: 0 4px;
+  }
+  #navigator-list .navigator-result .navigator-option {
+    grid-area: 1 / 1 / 3 / 3;
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-template-rows: subgrid;
+    gap: 0 4px;
+  }
+  .navigator-result .option-name {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+  .navigator-result .option-facts {
+    grid-area: 2 / 2;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 2px 4px;
+    min-width: 0;
+  }
+  .navigator-result .item-time {
+    white-space: normal;
+  }
+  .navigator-result > div[role="gridcell"] {
+    grid-area: 2 / 1;
+    margin-inline-start: 8px;
+    margin-block-end: 5px;
+  }
+  .find-in-result {
+    min-height: 44px;
+  }
+}
+
 .navigator-option {
   width: 100%;
   min-height: 38px;
