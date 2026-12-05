@@ -167,6 +167,7 @@ const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const client = createAgentClient({
   singleThreadId,
+  filePreviewOnly: fileWindow && !singleThreadId,
   monitorHost: !diffWindow && !fileWindow,
   initialSideId: launchSide,
   onSideDraft: recordDraftDelivery,

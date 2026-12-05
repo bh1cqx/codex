@@ -871,6 +871,7 @@ export function createAgentClient({
   pinnedSectionId,
   singleThreadId = null,
   initialSideId = null,
+  filePreviewOnly = false,
   monitorHost = true,
   onSideDraft = () => {},
   onQueueSnapshot = () => {},
@@ -1666,10 +1667,11 @@ export function createAgentClient({
     changed();
   });
   const refreshAccountRateLimits = () =>
-    quotas.refresh(state.connection === "connected");
+    quotas.refresh(!filePreviewOnly && state.connection === "connected");
 
   function refreshHostResources() {
     if (
+      filePreviewOnly ||
       !monitorHost ||
       resourcesUnsupported ||
       state.connection !== "connected" ||
@@ -3328,7 +3330,7 @@ export function createAgentClient({
   }
 
   function refresh(recentOnly = false) {
-    if (singleThreadId || state.connection !== "connected")
+    if (filePreviewOnly || singleThreadId || state.connection !== "connected")
       return Promise.resolve();
     if (
       sessionBatch?.deferRefresh &&
@@ -5458,6 +5460,15 @@ export function createAgentClient({
         previewWatch.onChange();
       return;
     }
+    if (method === "web/preferences/changed") {
+      try {
+        applyPreferences(p);
+      } catch (error) {
+        preferencesError(error);
+      }
+      return;
+    }
+    if (filePreviewOnly) return;
     if (method === "account/rateLimits/updated") {
       quotas.update(p.rateLimits);
       return;
@@ -5550,14 +5561,6 @@ export function createAgentClient({
             "recover",
             "The temporary side disconnected before delivery was confirmed.",
           );
-    }
-    if (method === "web/preferences/changed") {
-      try {
-        applyPreferences(p);
-      } catch (error) {
-        preferencesError(error);
-      }
-      return;
     }
     if (method === "skills/changed") {
       skillCatalogs.clear();
@@ -6104,6 +6107,7 @@ export function createAgentClient({
         subscribeFilePreview();
         loadPreferences().catch(() => {});
         changed();
+        if (filePreviewOnly) return;
         const reportIfConnected = (error) => {
           if (socket === peer) report(error);
         };
