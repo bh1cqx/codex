@@ -2867,7 +2867,7 @@ restoreCatalogView();
 function catalogEntries(visible, grouping, collapsed, exactId) {
   const groups = new Map();
   let exact;
-  for (const { thread, row, group, color } of visible) {
+  for (const { thread, row, group, color, needsResponse } of visible) {
     if (thread.id === exactId) {
       exact = row;
       continue;
@@ -2896,8 +2896,11 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
           ? `project/${thread.projectId}`
           : `directory/${label}`;
     }
-    if (!groups.has(key)) groups.set(key, { label, swatch, rows: [] });
-    groups.get(key).rows.push(row);
+    if (!groups.has(key))
+      groups.set(key, { label, swatch, rows: [], waiting: 0 });
+    const section = groups.get(key);
+    section.rows.push(row);
+    if (needsResponse) section.waiting++;
   }
   const showHeadings = grouping !== "recent" || groups.has("pinned");
   const order = Object.keys(groupNames);
@@ -2908,7 +2911,7 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
       if (grouping === "status") return order.indexOf(a) - order.indexOf(b);
       return left.label.localeCompare(right.label);
     })
-    .flatMap(([key, { label, rows, swatch }]) => {
+    .flatMap(([key, { label, rows, swatch, waiting }]) => {
       const expanded = !showHeadings || !collapsed.has(key);
       const entries = rows.map((row) => ({
         ...row,
@@ -2934,6 +2937,7 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
           toggle.append(
             chevron,
             el("span", "group-label", name),
+            el("span", "group-waiting"),
             el("span", "group-count"),
           );
           if (swatch) {
@@ -2956,13 +2960,14 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
           if (toggle.getAttribute("aria-expanded") !== String(expanded))
             toggle.setAttribute("aria-expanded", String(expanded));
           const count = String(rows.length);
-          if (toggle.lastElementChild.textContent !== count) {
+          if (toggle.lastElementChild.textContent !== count)
             toggle.lastElementChild.textContent = count;
-            toggle.setAttribute(
-              "aria-label",
-              `${label}, ${count} ${rows.length === 1 ? "session" : "sessions"}`,
-            );
-          }
+          const badge = toggle.querySelector(".group-waiting");
+          const pending = !expanded && waiting ? `${waiting} waiting` : "";
+          if (badge.textContent !== pending) badge.textContent = pending;
+          const description = `${label}, ${count} ${rows.length === 1 ? "session" : "sessions"}${pending ? `, ${pending} for input or approval` : ""}`;
+          if (toggle.getAttribute("aria-label") !== description)
+            toggle.setAttribute("aria-label", description);
         },
       };
       return [heading, ...entries];
@@ -3459,6 +3464,7 @@ function renderCatalog() {
       thread,
       group,
       color,
+      needsResponse: key === "input" || key === "approval",
       row: {
         key: thread.id,
         version: [
