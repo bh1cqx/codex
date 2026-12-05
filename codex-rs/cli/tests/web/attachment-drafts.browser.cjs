@@ -31,8 +31,10 @@ async function run(browser, mobile) {
     hasTouch: mobile,
   });
   try {
-    const sent = [];
+    const sent = [],
+      requests = [];
     await fixture(ids, ({ peer, id, method, params }) => {
+      requests.push(params);
       if (method !== "turn/start") return false;
       sent.push(params);
       peer.send(JSON.stringify({ id, result: {} }));
@@ -96,6 +98,33 @@ async function run(browser, mobile) {
     await p.reload();
     await count(p, 2);
     assert.equal(await p.evaluate(() => imageIO.reads), 0);
+    const mixed = row(p, ids[0]).locator(".snippet");
+    const imageOnly = row(p, ids[1]).locator(".snippet");
+    const drafts = () =>
+      mobile
+        ? p.locator("#more-filters").selectOption("drafts")
+        : p.locator('[data-filter="drafts"]').click();
+    await drafts();
+    await mixed.getByText("Caption edited", { exact: true }).waitFor();
+    assert.match(await mixed.innerText(), /first\.png\s*\+\s*1/);
+    await imageOnly.getByText("solo.png", { exact: true }).waitFor();
+    const query = p.locator("#query");
+    await query.fill("second");
+    await row(p, ids[1]).waitFor({ state: "detached" });
+    await mixed.locator("mark").getByText("second", { exact: true }).waitFor();
+    assert((await mixed.textContent()).includes("second.png"));
+    await query.fill("");
+    await imageOnly.waitFor();
+    assert.equal(await p.evaluate(() => imageIO.reads), 0);
+    const wire = JSON.stringify(requests);
+    for (const value of [
+      "second",
+      "first.png",
+      "solo.png",
+      "Caption edited",
+      imageUrl(png),
+    ])
+      assert(!wire.includes(value), value);
     const fresh = await ctx.newPage();
     await fresh.goto(`${origin}/#token=test`);
     await row(fresh, ids[0]).waitFor();
@@ -128,6 +157,11 @@ async function run(browser, mobile) {
     await remove("first.png").click();
     await undo.waitFor({ timeout: 2500 });
     await p.locator("#back").click();
+    await mixed.getByText("second.png", { exact: true }).waitFor();
+    assert(!(await mixed.textContent()).includes("first.png"));
+    await p.locator('[data-filter="all"]').click();
+    await row(p, ids[1]).waitFor();
+    assert(!(await mixed.textContent()).includes("second.png"));
     await row(p, ids[1]).click();
     assert(!(await undo.isVisible()));
     await p.locator("#back").click();

@@ -66,6 +66,10 @@ export class TabAttachmentDrafts {
   keys() {
     return this.#threads.keys();
   }
+  names(thread) {
+    const draft = this.#threads.get(thread);
+    return (draft?.refs ?? draft ?? empty).map((file) => file.name);
+  }
   isVolatile(file) {
     return !this.#saved.has(file.id);
   }

@@ -2275,7 +2275,11 @@ function markCatalogMatch(parent, text, match, excerpt = false) {
   return true;
 }
 function draftExcerpt(text) {
-  return catalogMatchParts(text, catalogMatch, true)?.join("") || "";
+  const found = catalogMatchParts(text, catalogMatch, true);
+  if (found) return found;
+  if (filter !== "drafts" || !text) return "";
+  const [line] = text.trimStart().match(/^[^\r\n]{0,160}/u);
+  return line.trimEnd();
 }
 function showSessionColor(marker, color) {
   marker.hidden = !color;
@@ -2302,7 +2306,9 @@ function sessionRow(
   operation,
   match,
   color,
-  draftMatch,
+  draftPreview,
+  attachmentName,
+  attachmentCount,
 ) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
@@ -2358,14 +2364,27 @@ function sessionRow(
     line.title = branch;
     snippet.append(line);
   }
-  if (draftMatch) {
+  if (draftPreview) {
     const line = el("span", "snippet-line user");
     const preview = el("bdi");
-    markCatalogMatch(preview, draftMatch, match);
-    line.append(el("b", "", "Draft"), preview);
+    if (Array.isArray(draftPreview)) appendSearchMatch(preview, draftPreview);
+    else preview.textContent = draftPreview;
+    line.append(el("b", "", "Unsent"), preview);
     snippet.append(line);
   }
-  if (operation) {
+  if (attachmentName) {
+    const line = el("span", "snippet-line draft-attachment");
+    const name = el("bdi");
+    markCatalogMatch(name, attachmentName, match, true);
+    line.append(icon("attach"), el("span", "sr-only", "Attachment "), name);
+    if (attachmentCount > 1) {
+      const count = el("span", "attachment-count", `+${attachmentCount - 1}`);
+      count.title = `${attachmentCount} attachments`;
+      line.append(count);
+    }
+    snippet.append(line);
+  }
+  if (operation && (filter !== "drafts" || match?.test(operation))) {
     const progress = el("span", "snippet-line row-operation");
     markCatalogMatch(progress, operation, match, true);
     progress.title = operation;
@@ -2375,7 +2394,11 @@ function sessionRow(
     ["You", thread.latestPrompt],
     ["Codex", thread.lastMessage],
   ]) {
-    if (!text || ((operation || branchMatch) && !match?.test(text))) continue;
+    if (
+      !text ||
+      ((filter === "drafts" || operation || branchMatch) && !match?.test(text))
+    )
+      continue;
     const line = el(
       "span",
       `snippet-line ${label === "You" ? "user" : "agent"}`,
@@ -2400,7 +2423,8 @@ function sessionRow(
     const id = el("span", "snippet-line");
     id.append(el("b", "", "ID"));
     markCatalogMatch(id, thread.id, match, true);
-    snippet.replaceChildren(id);
+    if (filter === "drafts") snippet.append(id);
+    else snippet.replaceChildren(id);
   }
   if (!snippet.childNodes.length)
     snippet.append(el("span", "snippet-line empty-snippet", "—"));
@@ -2753,6 +2777,10 @@ function renderCatalog() {
     catalogColors === colors
   )
     return;
+  const previewHeading = $("session-preview-heading");
+  const headingText = filter === "drafts" ? "Unsent draft" : "Last interaction";
+  if (previewHeading.textContent !== headingText)
+    previewHeading.textContent = headingText;
   syncCatalogColorFilter(catalogColor);
   $("open-decision-inbox").hidden = filter !== "attention";
   $("filter-directory").setAttribute(
@@ -2811,12 +2839,20 @@ function renderCatalog() {
       key === "working" && state.thread?.id === thread.id
         ? selectedOperation
         : catalogOperation(thread, key);
-    const draftMatch =
-      match && drafts.has(thread.id) ? draftExcerpt(readDraft(thread.id)) : "";
+    const draftPreview =
+      (filter === "drafts" || match) && drafts.has(thread.id)
+        ? draftExcerpt(readDraft(thread.id))
+        : "";
+    const attachments =
+      filter === "drafts" ? attachmentDrafts.names(thread.id) : null;
+    const attachmentName =
+      (match && attachments?.find((name) => match.test(name))) ||
+      attachments?.[0];
     if (
       match &&
-      !draftMatch &&
+      !Array.isArray(draftPreview) &&
       ![
+        attachmentName,
         threadTitle(thread),
         thread.id,
         thread.cwd,
@@ -2841,7 +2877,10 @@ function renderCatalog() {
           thread.isPinned,
           unread,
           draft,
-          draftMatch,
+          ...(Array.isArray(draftPreview) ? draftPreview : [draftPreview]),
+          attachmentName,
+          attachments?.length,
+          filter === "drafts",
           thread.name,
           thread.preview,
           thread.agentNickname,
@@ -2864,7 +2903,9 @@ function renderCatalog() {
             operation,
             match,
             color,
-            draftMatch,
+            draftPreview,
+            attachmentName,
+            attachments?.length,
           ),
       },
     });
@@ -2885,17 +2926,17 @@ function renderCatalog() {
       node.title = draftCountHint;
     }
     node.setAttribute("aria-pressed", String(node.dataset.filter === filter));
-    node.querySelector(".count").textContent = isDraft
-      ? draftCount
-      : counts[node.dataset.filter];
+    const count = node.querySelector(".count");
+    const text = isDraft ? draftCount : String(counts[node.dataset.filter]);
+    if (count.textContent !== text) count.textContent = text;
   }
   const more = $("more-filters");
   for (const option of more.options) {
-    if (option.value === "drafts") {
-      option.textContent = `${groupNames.drafts} ${draftCount}`;
-      option.title = draftCountHint;
-    } else if (option.value)
-      option.textContent = `${groupNames[option.value]} ${counts[option.value]}`;
+    if (!option.value) continue;
+    const isDraft = option.value === "drafts";
+    if (isDraft) option.title = draftCountHint;
+    const text = `${groupNames[option.value]} ${isDraft ? draftCount : counts[option.value]}`;
+    if (option.textContent !== text) option.textContent = text;
   }
   more.value = ["unread", "idle", "saved", "drafts"].includes(filter)
     ? filter
@@ -5885,8 +5926,8 @@ function updateDraftCatalog(id, hadDraft, excerptChanged = false) {
 function writeDraft(id, text) {
   if (!id) return;
   const hadDraft = hasDraft(id);
-  const before =
-    catalogMatch && drafts.has(id) ? draftExcerpt(readDraft(id)) : "";
+  const showExcerpt = filter === "drafts" || catalogMatch;
+  const before = showExcerpt && draftExcerpt(readDraft(id));
   if (text) drafts.set(id, text);
   else drafts.delete(id);
   try {
@@ -5898,7 +5939,7 @@ function writeDraft(id, text) {
   updateDraftCatalog(
     id,
     hadDraft,
-    catalogMatch && before !== draftExcerpt(text),
+    showExcerpt && !sameRowVersion(before, draftExcerpt(text)),
   );
 }
 function readDraft(id) {
@@ -7301,7 +7342,7 @@ function attachmentsFor(id) {
 function setAttachments(id, attachments) {
   const hadDraft = hasDraft(id);
   attachmentDrafts.set(id, attachments);
-  updateDraftCatalog(id, hadDraft);
+  updateDraftCatalog(id, hadDraft, filter === "drafts");
   if (state?.selectedId === id) composerState();
 }
 function attachmentInput(attachment) {
