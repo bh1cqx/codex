@@ -179,6 +179,25 @@ async function check(browser, touch, indexed) {
       !lookups().some((r) => r.params.includedThreadIds.includes(id(126))),
     );
 
+    const withFiles = page.getByRole("button", { name: "With attachments" });
+    await hit(withFiles);
+    await expectRows(imageRow);
+    await filterCount("1");
+    if (indexed) {
+      const start = lookups().length;
+      await page.reload();
+      await expectRows(imageRow);
+      assert.equal(await withFiles.getAttribute("aria-pressed"), "true");
+      const ids = lookups()
+        .slice(start)
+        .flatMap((r) => r.params.includedThreadIds);
+      assert(ids.includes(imageRow.id));
+      assert(!ids.includes(textRow.id));
+    }
+    await hit(withFiles);
+    await expectRows(textRow, imageRow);
+    await filterCount("2");
+
     const beforeSearch = lookups().length;
     await page.locator("#query").fill("vaportrail");
     await expectRows(textRow);
@@ -231,7 +250,9 @@ async function check(browser, touch, indexed) {
       page.getByRole("button", { name: `Remove ${fileName}`, exact: true }),
     );
     await hit(page.locator("#back"));
+    await page.locator("#workspace.reading").waitFor({ state: "hidden" });
     await expectRows(textRow);
+    assert(await row(textRow).evaluate((el) => el === document.activeElement));
     await hit(row(textRow));
     const composer = page.locator("#message");
     assert.equal(await composer.inputValue(), text);
