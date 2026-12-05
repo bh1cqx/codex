@@ -132,6 +132,16 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+#navigator-list[tabindex="0"] {
+  margin-block-start: 6px;
+}
+#navigator-list:focus-visible:has([aria-selected="true"]) {
+  outline: none;
+}
+#navigator-list:focus-visible .navigator-option[aria-selected="true"] {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
 .navigator-option {
   width: 100%;
   min-height: 38px;
