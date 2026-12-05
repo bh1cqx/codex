@@ -557,77 +557,79 @@
       ></div>
       <section id="conversation" aria-labelledby="conversation-title" hidden>
         <header class="conversation-heading">
-          <div class="conversation-nav">
-            <button
-              id="back"
-              class="back-button"
-              type="button"
-              aria-label="Sessions"
-              title="Sessions"
-            >
-              <svg class="icon" aria-hidden="true">
-                <use href="#arrow-left" /></svg
-              ><span>Sessions</span></button
-            ><button
-              id="find-prompt"
-              class="icon-button"
-              type="button"
-              aria-label="Search this conversation"
-              title="Search this conversation"
-              aria-haspopup="dialog"
-            >
-              <svg class="icon"><use href="#search" /></svg></button
-            ><button
-              id="show-diff"
-              class="back-button"
-              type="button"
-              aria-label="Full diff"
-              title="Full diff"
-              aria-haspopup="dialog"
-              aria-controls="diff-panel"
-            >
-              <svg class="icon" aria-hidden="true">
-                <use href="#diff-icon" /></svg
-              ><span>Full diff</span></button
-            ><button
-              id="pop-out-session"
-              class="back-button"
-              type="button"
-              aria-label="Pop out session"
-              title="Pop out session"
-            >
-              <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg
-              ><span>Pop out</span>
-            </button>
-            <button
-              id="side-conversations"
-              class="back-button"
-              type="button"
-              aria-label="Side conversations"
-              title="Side conversations (/side or /btw)"
-              aria-controls="side-chooser"
-              aria-expanded="false"
-              disabled
-            >
-              <svg class="icon" aria-hidden="true">
-                <use href="#side-chat-icon" /></svg
-              ><span>Side chats</span>
-            </button>
-            <button
-              id="session-details-toggle"
-              class="back-button"
-              type="button"
-              aria-label="Session details"
-              title="Session details"
-              aria-controls="session-info"
-              aria-expanded="false"
-            >
-              <span>Details</span
-              ><svg class="icon" aria-hidden="true">
-                <use href="#chevron" />
-              </svg>
-            </button>
-            <span id="thread-status"></span>
+          <div class="conversation-toolbar">
+            <div class="conversation-nav">
+              <button
+                id="back"
+                class="back-button"
+                type="button"
+                aria-label="Sessions"
+                title="Sessions"
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#arrow-left" /></svg
+                ><span>Sessions</span></button
+              ><button
+                id="find-prompt"
+                class="icon-button"
+                type="button"
+                aria-label="Search this conversation"
+                title="Search this conversation"
+                aria-haspopup="dialog"
+              >
+                <svg class="icon"><use href="#search" /></svg></button
+              ><button
+                id="show-diff"
+                class="back-button"
+                type="button"
+                aria-label="Full diff"
+                title="Full diff"
+                aria-haspopup="dialog"
+                aria-controls="diff-panel"
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#diff-icon" /></svg
+                ><span>Full diff</span></button
+              ><button
+                id="pop-out-session"
+                class="back-button"
+                type="button"
+                aria-label="Pop out session"
+                title="Pop out session"
+              >
+                <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg
+                ><span>Pop out</span>
+              </button>
+              <button
+                id="side-conversations"
+                class="back-button"
+                type="button"
+                aria-label="Side conversations"
+                title="Side conversations (/side or /btw)"
+                aria-controls="side-chooser"
+                aria-expanded="false"
+                disabled
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#side-chat-icon" /></svg
+                ><span>Side chats</span>
+              </button>
+              <button
+                id="session-details-toggle"
+                class="back-button"
+                type="button"
+                aria-label="Session details"
+                title="Session details"
+                aria-controls="session-info"
+                aria-expanded="false"
+              >
+                <span>Details</span
+                ><svg class="icon" aria-hidden="true">
+                  <use href="#chevron" />
+                </svg>
+              </button>
+              <span id="thread-status"></span>
+            </div>
             <div class="thread-action-control">
               <button
                 id="thread-actions"

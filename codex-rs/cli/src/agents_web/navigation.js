@@ -768,6 +768,33 @@ export function installHeaderActions({
     if (pin.textContent !== label) pin.textContent = label;
     colors?.sync();
   }
+  function fitMenu() {
+    if (menu.hidden) return;
+    const viewport = window.visualViewport;
+    const width = viewport?.width ?? document.documentElement.clientWidth;
+    const height = viewport?.height ?? document.documentElement.clientHeight;
+    const left = (viewport?.offsetLeft ?? 0) + 4;
+    const top = (viewport?.offsetTop ?? 0) + 4;
+    const right = left + width - 8;
+    const bottom = top + height - 8;
+    const anchor = trigger.parentElement.getBoundingClientRect();
+    menu.style.setProperty("--menu-width", `${right - left}px`);
+    const end = Math.min(
+      right,
+      Math.max(left + menu.offsetWidth, anchor.right),
+    );
+    menu.style.right = `${anchor.right - end}px`;
+
+    const below = Math.max(top, anchor.bottom + 3);
+    const above = Math.min(bottom, anchor.top - 3);
+    const openAbove =
+      bottom - below < menu.scrollHeight && above - top > bottom - below;
+    menu.style.maxHeight = `${openAbove ? above - top : bottom - below}px`;
+    menu.style.top = `${(openAbove ? above - menu.offsetHeight : below) - anchor.top}px`;
+  }
+  window.addEventListener("resize", fitMenu);
+  window.visualViewport?.addEventListener("resize", fitMenu);
+  window.visualViewport?.addEventListener("scroll", fitMenu);
   function open(last = false) {
     sync();
     if (trigger.disabled) return;
@@ -782,6 +809,7 @@ export function installHeaderActions({
       );
       menu.querySelector('[data-action="fork"]').before(colors.group);
     }
+    fitMenu();
     trigger.setAttribute("aria-expanded", "true");
     const choices = [...menu.querySelectorAll(menuChoices)];
     choices.at(last ? -1 : 0).focus();

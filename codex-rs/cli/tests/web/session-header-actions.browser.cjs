@@ -183,8 +183,8 @@ async function geometry(p) {
     };
   });
   assert(
-    Math.abs(opener.right - dropdown.right) <= 1,
-    "Align the menu to the button’s right edge",
+    Math.abs(Math.min(opener.right, vw - 4) - dropdown.right) <= 1,
+    `Align the menu to the button within the viewport (${opener.right}, ${dropdown.right}, ${vw})`,
   );
   assert(
     dropdown.top >= opener.bottom && dropdown.top - opener.bottom <= 12,
