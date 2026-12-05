@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { mockPreferences } = require("./preferences.browser.cjs");
+const { renderedContrast } = require("./theme-contrast.browser.cjs");
 
 const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
 async function verify(browser, phone) {
@@ -14,7 +15,7 @@ async function verify(browser, phone) {
     const host = mockPreferences();
     host.replaceOnDisk({
       ...host.current,
-      palette: phone ? "aurora" : "github",
+      palette: phone ? "aurora" : "classic",
       colorScheme: phone ? "dark" : "light",
       sessionColors: { [ids[0]]: "rose", [ids[1]]: "blue" },
     });
@@ -54,16 +55,34 @@ async function verify(browser, phone) {
     await dialog.getByRole("button", { name: "Save" }).click();
     await dialog.waitFor({ state: "hidden" });
     assert.deepEqual(host.updates, [{ sessionColorStyle: "background" }]);
-    const row = face(0).locator(".session-row");
+    const row = face(1).locator(".session-row");
     await row.click({ modifiers: ["Control"] });
     assert.equal(await row.getAttribute("aria-pressed"), "true");
-    assert.notEqual(await paint(0), normal);
+    assert.notEqual(await paint(1), normal);
+    if (!phone) await row.hover();
+    await page.keyboard.press("Tab");
+    await row.focus();
+    const [ring] = await renderedContrast(
+      page,
+      ['.session-face[data-color="blue"] .session-row:focus-visible'],
+      "selected session",
+      "outlineColor",
+    );
+    assert(ring.ratio >= 3, `Focus contrast on a colored row: ${ring.ratio}`);
     const selected = await row.evaluate((el) => {
       const style = getComputedStyle(el);
-      return { fill: style.backgroundColor, border: style.boxShadow };
+      return {
+        fill: style.backgroundColor,
+        border: style.boxShadow,
+        inset: -parseFloat(style.outlineOffset) - parseFloat(style.outlineWidth),
+      };
     });
     assert.equal(selected.fill, "rgba(0, 0, 0, 0)");
     assert.notEqual(selected.border, "none");
+    assert(
+      selected.inset >= 1,
+      "Keep the selection border visible outside the focus ring",
+    );
     await preferences.click();
     await marker.check();
     await dialog.getByRole("button", { name: "Save" }).click();
