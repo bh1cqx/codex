@@ -10,6 +10,11 @@ import {
 
 const byId = (id) => document.getElementById(id);
 
+export function isCompositionKey(event) {
+  // Key code 229 also covers keystrokes just outside the composition events.
+  return event.isComposing || event.keyCode === 229;
+}
+
 export function installDiffNavigation() {
   const panel = byId("diff-panel");
   const phone = matchMedia("(max-width: 640px)");
@@ -2898,7 +2903,7 @@ export function installNavigator({
   };
   byId("message").addEventListener("keydown", (event) => {
     if (
-      !event.isComposing &&
+      !isCompositionKey(event) &&
       event.ctrlKey &&
       !event.metaKey &&
       !event.altKey &&
@@ -2912,12 +2917,7 @@ export function installNavigator({
   byId("close-navigator").onclick = () => dialog.close();
   input.oninput = () => update();
   dialog.addEventListener("keydown", (event) => {
-    if (
-      event.isComposing ||
-      event.keyCode === 229 ||
-      event.target !== keyboardTarget
-    )
-      return;
+    if (isCompositionKey(event) || event.target !== keyboardTarget) return;
     if (event.key === "Escape") {
       event.preventDefault();
       dialog.close();
@@ -2984,7 +2984,7 @@ export function installNavigator({
   });
   document.addEventListener("keydown", (event) => {
     if (
-      !event.isComposing &&
+      !isCompositionKey(event) &&
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
       !event.shiftKey &&
@@ -3000,8 +3000,7 @@ export function installNavigator({
     const paging = event.key === "PageUp" || event.key === "PageDown";
     if (
       event.defaultPrevented ||
-      event.isComposing ||
-      event.keyCode === 229 ||
+      isCompositionKey(event) ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
