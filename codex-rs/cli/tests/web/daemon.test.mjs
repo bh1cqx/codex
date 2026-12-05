@@ -2130,6 +2130,218 @@ test("restores a legacy queue row only on a positive result, even while the foll
   assert.deepEqual(client.state.queued, []);
 });
 
+async function catalogPreviewPages(t, ids) {
+  let held = [],
+    immediate = false,
+    active = 0,
+    peak = 0;
+  const turns = [],
+    pages = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    const { threadId, cursor } = q.params ?? {};
+    if (q.method === "thread/list") {
+      p.respond(
+        q,
+        page(
+          q.params.sectionId || q.params.sourceKinds.length
+            ? []
+            : ids.map((id, i) =>
+                row(id, 100 - i, { source: "cli", canAcceptDirectInput: true }),
+              ),
+        ),
+      );
+    } else if (q.method === "thread/turns/list") {
+      turns.push(threadId);
+      p.respond(q, page([turn("latest")]));
+    } else if (q.method === "thread/items/list") {
+      active++;
+      peak = Math.max(peak, active);
+      pages.push({ id: threadId, cursor });
+      assert.equal(q.params.limit, 16);
+      assert.deepEqual(q.params.deferOutput, {
+        commandExecution: true,
+        mcpToolCall: true,
+      });
+      const respond = (result) => {
+        active--;
+        p.respond(q, result);
+      };
+      if (immediate)
+        respond(
+          page([
+            { item: assistant("reply", "new reply") },
+            { item: user("prompt", "new prompt") },
+          ]),
+        );
+      else
+        held.push({
+          id: threadId,
+          cursor,
+          respond,
+          reject() {
+            active--;
+            p.receive({
+              id: q.id,
+              error: { code: -32000, message: "Old read failed." },
+            });
+          },
+        });
+    } else return;
+    return true;
+  });
+  const question = {
+    ...assistant("choice", "Continue?"),
+    delivery: "async",
+    questions: [{ title: "Continue?", options: ["Yes", "No"] }],
+  };
+  return {
+    client,
+    peer,
+    turns,
+    pages,
+    get held() {
+      return held;
+    },
+    get peak() {
+      return peak;
+    },
+    advance() {
+      const n = held.findIndex((q) => q.cursor);
+      assert(n >= 0);
+      const q = held.splice(n, 1)[0];
+      q.respond(
+        page([{ item: assistant("update", "Working") }], q.cursor + "x"),
+      );
+    },
+    first(id) {
+      const n = held.findIndex((q) => q.id === id && !q.cursor);
+      assert(n >= 0, id);
+      held.splice(n, 1)[0].respond(page([{ item: question }], "next"));
+    },
+    finishAll() {
+      immediate = true;
+      const waiting = held;
+      held = [];
+      for (const q of waiting)
+        q.respond(page([{ item: user("prompt", "initial prompt") }]));
+    },
+    changeOwner(reconnect = false) {
+      immediate = true;
+      if (reconnect) peer.close();
+      else peer.notify("account/updated", {});
+    },
+  };
+}
+
+test("a short catalog row finishes while three long previews have more pages", async (t) => {
+  const ids = ["long1", "long2", "long3", "short"],
+    q = await catalogPreviewPages(t, ids);
+  await until(() => q.held.length === 3);
+  for (const id of ids.slice(0, 3)) q.first(id);
+  await until(() => q.held.some((call) => call.id === "short"));
+  assert(q.held.some((call) => call.cursor));
+  await q.client.refresh(true);
+  assert.deepEqual(q.turns, ids);
+  const n = q.held.findIndex((call) => call.id === "short");
+  q.held
+    .splice(n, 1)[0]
+    .respond(
+      page([
+        { item: assistant("answer", "short answer") },
+        { item: user("prompt", "short prompt") },
+      ]),
+    );
+  await until(
+    () =>
+      q.client.state.threads.find((row) => row.id === "short").lastMessage ===
+      "short answer",
+  );
+  assert(
+    q.client.state.threads
+      .slice(0, 3)
+      .every((row) => row.latestPrompt === undefined),
+  );
+  q.finishAll();
+  await until(() => q.client.state.threads.every((row) => row.latestPrompt));
+  assert(
+    q.client.state.threads
+      .slice(0, 3)
+      .every((row) => row.hasPendingAsyncQuestion),
+  );
+  assert.equal(q.peak, 3);
+  assert.deepEqual(q.turns, ids);
+});
+
+test("queued long previews alternate with new sessions and stay bounded across refresh and account changes", async (t) => {
+  const ids = Array.from({ length: 10 }, (_, i) => `row${i}`),
+    q = await catalogPreviewPages(t, ids);
+  await until(() => q.held.length === 3);
+  for (let i = 0; i < 20; i++) {
+    await until(() => q.held.length === 3);
+    const first = q.held.find((call) => !call.cursor);
+    if (first) q.first(first.id);
+    else if (q.turns.length < 6) q.advance();
+    else break;
+  }
+  assert.deepEqual(q.turns, ids.slice(0, 6));
+  assert(
+    q.pages.findIndex((call) => call.cursor) <
+      q.pages.findIndex((call) => call.id === ids[4]),
+  );
+  await q.client.refresh(true);
+  assert.deepEqual(q.turns, ids.slice(0, 6));
+  const prior = q.held.splice(0);
+  const checked = q.turns.length;
+  q.changeOwner();
+  await until(
+    () =>
+      q.client.state.catalogStatus === "ready" &&
+      q.client.state.threads.length === ids.length,
+  );
+  assert.equal(q.turns.length, checked);
+  prior.shift().reject();
+  await until(() => q.turns.length > checked);
+  for (const old of prior)
+    old.respond(page([{ item: user("old", "old owner prompt") }]));
+  await until(
+    () =>
+      q.client.state.threads.length === ids.length &&
+      q.client.state.threads.every((row) => row.lastMessage === "new reply"),
+  );
+  const freshCount = q.turns.length;
+  await setImmediate();
+  assert.equal(q.peak, 3);
+  assert(
+    q.client.state.threads.every(
+      (row) =>
+        row.latestPrompt === "new prompt" && !row.hasPendingAsyncQuestion,
+    ),
+  );
+  assert.equal(q.turns.length, freshCount);
+});
+
+test("a reconnected catalog can fill its workers while replies on the closed peer are held", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const q = await catalogPreviewPages(t, ["one", "two", "three", "four"]);
+  await until(() => q.held.length === 3);
+  for (const id of ["one", "two", "three"]) q.first(id);
+  await until(() => q.held.length === 3);
+  const prior = q.held.splice(0);
+  q.changeOwner(true);
+  t.mock.timers.tick(2000);
+  await until(
+    () =>
+      q.client.state.threads.length === 4 &&
+      q.client.state.threads.every((row) => row.latestPrompt === "new prompt"),
+  );
+  for (const call of prior)
+    call.respond(page([{ item: user("old", "obsolete prompt") }]));
+  await setImmediate();
+  assert(
+    q.client.state.threads.every((row) => row.latestPrompt === "new prompt"),
+  );
+});
+
 test("lists recent sessions, loaded children, current last interactions, and older results", async (t) => {
   const queries = [];
   const previewCalls = [];
