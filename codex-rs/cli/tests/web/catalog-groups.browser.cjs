@@ -30,11 +30,11 @@ function catalog(sidebar, unread = []) {
   let receiptWrites = 0;
   let socket;
   return {
-    setColors(sessionColors) {
+    setPreferences(preferences) {
       socket.send(
         JSON.stringify({
           method: "web/preferences/changed",
-          params: { colorScheme: "system", palette: "github", sessionColors },
+          params: { colorScheme: "system", palette: "github", ...preferences },
         }),
       );
     },
@@ -275,7 +275,7 @@ async function verify(browser, touch) {
       [threads[1].id]: "blue",
       [threads[3].id]: "rose",
     };
-    host.setColors(colors);
+    host.setPreferences({ sessionColors: colors });
     await group.selectOption("color");
     await assertGroups(page, {
       "Pinned": 1,
@@ -300,7 +300,9 @@ async function verify(browser, touch) {
     await page.locator("#query").fill("Atlas");
     await assertGroups(page, { "Pinned": 1, "Blue": 1, "No color": 1 });
     await row(1).waitFor();
-    host.setColors({ ...colors, [threads[2].id]: "blue" });
+    host.setPreferences({
+      sessionColors: { ...colors, [threads[2].id]: "blue" },
+    });
     await assertGroups(page, { Pinned: 1, Blue: 2 });
     await page.locator("#query").fill("");
     await assertGroups(page, {
@@ -383,7 +385,11 @@ async function verifyFilters(browser, width, sidebar = 0) {
         sidebar,
       );
     }
-    const grouping = await p.locator("#grouping").boundingBox();
+    const select = p.getByRole("combobox", {
+      name: "Group sessions",
+      exact: true,
+    });
+    const grouping = await select.boundingBox();
     const search = await p.locator(".catalog-search .search").boundingBox();
     assert(
       Math.abs(grouping.y - search.y) <= 1 &&
@@ -391,6 +397,11 @@ async function verifyFilters(browser, width, sidebar = 0) {
         search.height <= 35,
       `Catalog search and grouping should share a compact row: ${JSON.stringify({ grouping, search })}`,
     );
+    if (width === 390)
+      assert(
+        grouping.width >= 90,
+        "The grouping label fits at the default font size",
+      );
     if (width === 320 || sidebar === 240) {
       const query = p.getByRole("searchbox", {
         name: "Search loaded sessions",
@@ -507,6 +518,62 @@ async function verifyFilters(browser, width, sidebar = 0) {
     await counts([5, 0, 0, 0, 4, 1, 0]);
     await p.locator("#list-empty").waitFor();
     assert(await needs.locator(".count").isVisible());
+    if (!sidebar || sidebar === 330) {
+      host.setPreferences({
+        sessionListWidth: sidebar || null,
+        desktopFontSizes: { other: 24 },
+        mobileFontSizes: { other: 24 },
+      });
+      const query = p.getByRole("searchbox", {
+        name: "Search loaded sessions",
+      });
+      await p.waitForFunction(
+        () =>
+          getComputedStyle(document.getElementById("query")).fontSize ===
+          "24px",
+      );
+      await group.locator('[data-filter="all"]').click();
+      await select.selectOption("directory");
+      await query.fill("Boreal");
+      await query.press("End");
+      await assertGroups(p, { boreal: 2 });
+      const input = await query.evaluate((e) => ({
+        width: e.getBoundingClientRect().width,
+        scroll: e.scrollLeft,
+        focused: document.activeElement === e,
+      }));
+      assert(
+        input.width >= 100 && input.scroll === 0 && input.focused,
+        `Large-text session search at ${sidebar || width}px: ${JSON.stringify(input)}`,
+      );
+      const box = await p.locator(".catalog-search .search").boundingBox();
+      const groupBox = await select.boundingBox();
+      assert(
+        Math.abs(groupBox.y - box.y) <= 1 &&
+          Math.abs(groupBox.height - box.height) <= 1,
+      );
+      if (!sidebar && !touch)
+        assert(
+          groupBox.width >= 100,
+          "Wide catalogs leave room for the grouping label",
+        );
+      assert.equal(
+        await select
+          .locator("option:checked")
+          .evaluate((e) => getComputedStyle(e).fontSize),
+        "24px",
+      );
+      if (width === 320 && browser.browserType().name() === "chromium") {
+        await p.emulateMedia({ forcedColors: "active" });
+        await select.focus();
+        const directoryIcon = await select.screenshot({ scale: "css" });
+        await select.selectOption("status");
+        assert(
+          directoryIcon.equals(await select.screenshot({ scale: "css" })),
+          "The closed grouping icon must stay clear of the selected option text in forced colors",
+        );
+      }
+    }
   } finally {
     await ctx.close();
   }
