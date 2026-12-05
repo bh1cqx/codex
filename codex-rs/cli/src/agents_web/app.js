@@ -1646,6 +1646,7 @@ const copyLinkAction = {
   label: "Copy session link",
   icon: "copy-id",
 };
+const copyLinksAction = { ...copyLinkAction, label: "Copy session links" };
 function catalogReadAction(receipt) {
   const unread = Boolean(receipt.firstUnread);
   return {
@@ -1806,8 +1807,7 @@ function archiveSelection(ids) {
 }
 let batchPending = false;
 function syncSelectionActions(count) {
-  $("selection-actions").disabled =
-    !count || (count > 1 && state.connection !== "connected");
+  $("selection-actions").disabled = !count;
 }
 async function runBatch(ids, action, names, options = {}) {
   const { destination, destinationName, receipts } = options;
@@ -1949,7 +1949,7 @@ const rowMenu = installRowMenu($("session-list"), {
   actionsFor(id, receipts) {
     if (batchPending) return [];
     if (sessionSelection.count < 2) return actionsFor(id);
-    if (state.connection !== "connected") return [];
+    if (state.connection !== "connected") return [copyLinksAction];
     const selected = new Set(sessionSelection.selectedIds);
     const threads = state.threads.filter((thread) => selected.has(thread.id));
     const observed = threads.map((t) => receipts?.get(t.id)).filter(Boolean);
@@ -1963,6 +1963,7 @@ const rowMenu = installRowMenu($("session-list"), {
       ...(threads.some((t) => t.isPinned)
         ? [{ key: "unpin", label: "Unpin", icon: "pin" }]
         : []),
+      copyLinksAction,
       { key: "archive", label: "Archive", icon: "archive-box" },
     ];
   },
@@ -1972,6 +1973,13 @@ const rowMenu = installRowMenu($("session-list"), {
     if (receipts && (key === "mark-read" || key === "mark-unread"))
       return runBatch(ids, key, batchNames(ids), { receipts });
     if (ids.length < 2) return runRowAction(id, key, revision);
+    if (key === "copy-link")
+      return copyText(
+        ids.map((id) => sessionUrl(id).href).join("\n"),
+        `${ids.length} session links copied`,
+        "Copy these session links",
+        true,
+      );
     if (key === "archive") archiveSelection(ids);
     else void runBatch(ids, key, batchNames(ids));
   },
