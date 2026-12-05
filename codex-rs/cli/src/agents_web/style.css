@@ -4237,6 +4237,17 @@ pre {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.group-waiting {
+  flex: none;
+  padding-inline: 4px;
+  border-radius: 4px;
+  background: var(--attention-bg);
+  color: var(--attention);
+  font-variant-numeric: tabular-nums;
+}
+.group-waiting:empty {
+  display: none;
+}
 .group-count {
   flex: none;
   white-space: nowrap;

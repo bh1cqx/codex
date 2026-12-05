@@ -394,6 +394,71 @@ async function verifyFilteredFolds(browser, touch) {
     await page.close();
   }
 }
+async function verifyCollapsedWaiting(browser, touch) {
+  const page = await browser.newPage({
+    viewport: { width: touch ? 320 : 1360, height: 820 },
+    isMobile: touch,
+    hasTouch: touch,
+  });
+  try {
+    const host = catalog(0, [0, 1, 3]);
+    await host.setup(page);
+    await page.goto(`${origin}/#token=test`);
+    await assertGroups(page, { Pinned: 1, Recent: 4 });
+    const recent = toggle(page, "Recent");
+    const waiting = (n) => recent.getByText(`${n} waiting`, { exact: true });
+    const accessible = (n) =>
+      page.getByRole("button", {
+        name: new RegExp(
+          `^Recent, 4 sessions.*${n} waiting for input or approval$`,
+        ),
+      });
+    const focused = () =>
+      recent.evaluate((el) => el === document.activeElement);
+    const status = (i, ...flags) =>
+      host.status(i, { type: "active", activeFlags: flags });
+    await (touch ? recent.tap() : recent.press("Enter"));
+    await recent.focus();
+    status(0, "waitingOnApproval");
+    status(1, "waitingOnUserInput", "waitingOnApproval");
+    status(2, "waitingOnApproval");
+    host.status(3, { type: "systemError" });
+    await waiting(2).waitFor();
+    await accessible(2).waitFor();
+    assert.equal(await recent.locator(".group-count").innerText(), "4");
+    assert(await focused());
+    await recent.press("Space");
+    assert.equal(await recent.getAttribute("aria-expanded"), "true");
+    assert(await waiting(2).isHidden());
+    assert(!/waiting/.test(await recent.ariaSnapshot()));
+    await recent.press("Space");
+    await waiting(2).waitFor();
+    host.status(1, { type: "idle" });
+    await waiting(1).waitFor();
+    await accessible(1).waitFor();
+    assert(await focused());
+    host.status(2, { type: "idle" });
+    await waiting(1).waitFor({ state: "hidden" });
+    await page
+      .getByRole("button", { name: "Recent, 4 sessions", exact: true })
+      .waitFor();
+    assert(await focused());
+    status(1, "waitingOnUserInput");
+    status(2, "waitingOnApproval");
+    if (touch) await page.locator("#more-filters").selectOption("unread");
+    else await page.locator('[data-filter="unread"]').click();
+    await assertGroups(page, { Pinned: 1, Recent: 2 });
+    await (touch ? recent.tap() : recent.press("Enter"));
+    await waiting(1).waitFor();
+    assert.match(
+      await recent.ariaSnapshot(),
+      /Recent, 2 sessions.*1 waiting for input or approval/,
+    );
+    assert.equal(host.receiptWrites, 0);
+  } finally {
+    await page.close();
+  }
+}
 async function checkLargeFilterCounts(browser) {
   const page = await browser.newPage({
     viewport: { width: 320, height: 820 },
@@ -759,6 +824,7 @@ if (require.main === module)
       await checkLargeFilterCounts(b);
       await verifyUnchangedRefresh(b);
       for (const touch of [false, true]) {
+        await verifyCollapsedWaiting(b, touch);
         await verifyFilteredFolds(b, touch);
         await verify(b, touch);
       }
