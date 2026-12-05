@@ -131,6 +131,65 @@ async function select(page, value) {
   );
 }
 
+async function checkDelayedOverflowChange(page, editor) {
+  const picker = page.locator("#more-filters");
+  const commit = (value, clearDraft = false) =>
+    picker.evaluate(
+      (field, [value, clearDraft]) => {
+        if (clearDraft) {
+          const editor = document.getElementById("message");
+          editor.value = "";
+          editor.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        // Native pickers can deliver a queued change after its option is hidden.
+        field.value = value;
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      },
+      [value, clearDraft],
+    );
+
+  for (const active of ["all", "saved"]) {
+    await select(page, active);
+    const pending = await layout(page, true);
+    assert(pending.options.includes("drafts"));
+    if (active === "all") {
+      await editor.fill("");
+      assert(!(await layout(page, false)).options.includes("drafts"));
+      await commit("drafts");
+    } else {
+      await commit("drafts", true);
+    }
+    await frame(page);
+    assert.equal(
+      await button(page, active).getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.equal(await picker.inputValue(), active === "all" ? "" : active);
+
+    await editor.fill("Unsent fixture note");
+    await layout(page, true);
+  }
+  await editor.fill("");
+  assert((await layout(page, false)).options.includes("idle"));
+  await commit("idle");
+  await frame(page);
+  assert.equal(await button(page, "idle").getAttribute("aria-pressed"), "true");
+  assert.equal(await picker.inputValue(), "idle");
+  await editor.fill("Unsent fixture note");
+
+  assert((await layout(page, true)).options.includes("drafts"));
+  const splitter = page.getByRole("separator", { name: "Session list width" });
+  await splitter.press("End");
+  assert.equal((await layout(page, true)).options.length, 0);
+  await commit("drafts");
+  await frame(page);
+  assert.equal(
+    await button(page, "drafts").getAttribute("aria-pressed"),
+    "true",
+  );
+  await splitter.press("Home");
+}
+
 async function check(browser, mobile) {
   const page = await browser.newPage({
     viewport: { width: mobile ? 320 : 1360, height: 830 },
@@ -189,6 +248,7 @@ async function check(browser, mobile) {
       narrow.options.length > 0,
       "A narrow catalog offers overflow filters",
     );
+    if (!mobile) await checkDelayedOverflowChange(page, editor);
     for (const value of [...filters, "drafts"]) {
       await select(page, value);
       await layout(page, true);

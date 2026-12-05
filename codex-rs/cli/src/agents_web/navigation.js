@@ -810,6 +810,7 @@ export function installStatusFilters() {
       if (count.textContent !== value) count.textContent = value;
       button.setAttribute("aria-pressed", String(key === filter));
       const option = options[index];
+      option.disabled = !eligible.includes(button);
       const label = `${button.firstChild.textContent.trim()} ${value}`;
       if (option.textContent !== label) option.textContent = label;
       if (key === "drafts") button.title = option.title = draftHint;
