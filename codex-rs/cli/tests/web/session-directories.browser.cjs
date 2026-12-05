@@ -80,15 +80,29 @@ async function verify(browser, mobile) {
       name: "Filter by working directory",
     });
     await scope.click();
-    await page
-      .getByRole("searchbox", { name: "Find a directory" })
-      .fill("absent");
+    const find = page.getByRole("searchbox", { name: "Find a directory" });
+    await find.fill("absent");
     await page
       .getByText("No matching directories in the loaded sessions.")
       .waitFor();
-    await page
-      .getByRole("searchbox", { name: "Find a directory" })
-      .fill("Studio");
+    await find.fill("right/Stu");
+    await find.press("Enter");
+    await page.locator("#dialog").waitFor({ state: "hidden" });
+    assert.equal(
+      await page.locator("#clear-directory").getAttribute("title"),
+      `Show all directories · ${paths[1]}`,
+    );
+    await scope.click();
+    await find.fill("/");
+    await find.press("Enter");
+    await page.locator("#dialog").waitFor({ state: "hidden" });
+    assert.equal(await page.locator(".session-row:visible").count(), 1);
+    assert.equal(
+      await page.locator(".session-row:visible").getAttribute("data-thread-id"),
+      sessions[3].id,
+    );
+    await scope.click();
+    await find.fill("Studio");
     await page.getByRole("button", { name: paths[0], exact: true }).click();
     assert.equal(await page.locator(".session-row:visible").count(), 2);
     const localCount = page.locator('#filters [data-filter="attention"]');
@@ -201,6 +215,117 @@ async function verify(browser, mobile) {
   }
 }
 
+async function exactDirectory(browser, mobile) {
+  const parent = "/design notes/灯";
+  const windows = "C:\\Notes\\Old sketches";
+  const sessions = Array.from({ length: 53 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+    name: `Study ${i}`,
+    cwd:
+      i === 0
+        ? `${parent}/sub`
+        : i < 25
+          ? "/recent"
+          : i === 52
+            ? windows
+            : parent,
+    updatedAt: 100 - i,
+    status: { type: "notLoaded" },
+  }));
+  const context = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1360, height: 740 },
+    hasTouch: mobile,
+    isMobile: mobile,
+  });
+  const lists = [];
+  try {
+    const page = await context.newPage();
+    await fixture(
+      sessions.map((t) => t.id),
+      ({ method, id, params, peer }) => {
+        let result;
+        if (method === "initialize") result = { userAgent: "codex/0.174.0" };
+        else if (method === "thread/list") {
+          lists.push(params);
+          const rows =
+            params.archived || params.sectionId || params.sourceKinds?.length
+              ? []
+              : sessions.filter((t) => !params.cwd || t.cwd === params.cwd);
+          const start = Number(params.cursor ?? 0),
+            end = start + params.limit;
+          result = {
+            data: rows.slice(start, end),
+            nextCursor: end < rows.length ? String(end) : null,
+          };
+        } else return false;
+        peer.send(JSON.stringify({ id, result }));
+        return true;
+      },
+    )(page);
+    const expectRows = (sessions) =>
+      page.waitForFunction(
+        (ids) => {
+          const rows = document.querySelectorAll("#session-list .session-row");
+          return (
+            rows.length === ids.length &&
+            [...rows].every((row, i) => row.dataset.threadId === ids[i])
+          );
+        },
+        sessions.map((t) => t.id),
+      );
+    const scope = page.getByRole("button", {
+      name: "Filter by working directory",
+    });
+    const find = page.getByRole("searchbox", { name: "Find a directory" });
+    const apply = page.getByRole("button", { name: "Filter", exact: true });
+    const recent = sessions.slice(0, 25),
+      matches = sessions.slice(25, 52);
+    await page.goto(origin + "/#token=test");
+    await expectRows(recent);
+    await scope.click();
+    await find.fill(parent);
+    assert.equal(await page.locator(".directory-choice").count(), 1);
+    assert(
+      !lists.some((p) => p.cwd),
+      "Typing only searches recent directories",
+    );
+    await find.press("Enter");
+    await page.locator("#dialog").waitFor({ state: "hidden" });
+    assert.equal(
+      await page.locator("#clear-directory").getAttribute("title"),
+      `Show all directories · ${parent}`,
+      "Enter applies the exact path even when a loaded child is the only suggestion",
+    );
+    await expectRows(matches.slice(0, 25));
+    assert(await scope.evaluate((node) => node === document.activeElement));
+    await page.locator("#more-sessions").click();
+    await expectRows(matches);
+    assert(
+      !lists.some((p) => p.cursor && !p.cwd),
+      "Directory paging must not traverse unrelated history",
+    );
+    await scope.click();
+    await find.fill(windows + "\\unused\\..\\.");
+    assert(!lists.some((p) => p.cwd === windows));
+    await (mobile ? apply.tap() : apply.click());
+    await expectRows(sessions.slice(-1));
+    await page.reload();
+    await expectRows(sessions.slice(-1));
+    const scoped = lists.filter((p) => p.cwd);
+    assert(scoped.some((p) => p.cwd === parent && p.cursor));
+    assert(scoped.some((p) => p.cwd === windows));
+    for (const p of scoped) {
+      assert.equal(p.currentAccountOnly, true);
+      assert.equal(p.useStateDbOnly, true);
+      assert.notEqual(p.archived, true);
+    }
+    await page.getByRole("button", { name: /Show all directories/ }).click();
+    await expectRows(recent);
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch(
@@ -209,7 +334,10 @@ async function verify(browser, mobile) {
       : {},
   );
   try {
-    for (const mobile of [false, true]) await verify(browser, mobile);
+    for (const mobile of [false, true]) {
+      await exactDirectory(browser, mobile);
+      await verify(browser, mobile);
+    }
   } finally {
     await browser.close();
   }

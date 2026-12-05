@@ -2783,6 +2783,7 @@ function renderCatalog() {
   client.setCatalogFilter(
     catalogColor,
     filter === "drafts" ? catalogDraftIds() : null,
+    catalogDirectory,
   );
   const filterStatus = client.catalogFilterStatus;
   const threads = state.threads;
@@ -3069,9 +3070,11 @@ function renderCatalog() {
   if (!moreSessions.hasAttribute("aria-disabled"))
     moreSessions.hidden = !client.hasMoreCatalogThreads;
   const moreLabel =
-    filter === "drafts" && filterStatus === "more"
-      ? "Load more drafts"
-      : "Load more sessions";
+    catalogDirectory && filterStatus === "more"
+      ? "Load more in this directory"
+      : filter === "drafts" && filterStatus === "more"
+        ? "Load more drafts"
+        : "Load more sessions";
   if (moreSessions.textContent !== moreLabel)
     moreSessions.textContent = moreLabel;
   $("select-all-sessions").textContent =
@@ -3112,8 +3115,9 @@ function renderCatalog() {
     else if (state.catalogStatus === "error")
       empty.textContent = "Could not load sessions.";
     else if (filterStatus === "retry")
-      empty.textContent =
-        filter === "drafts"
+      empty.textContent = catalogDirectory
+        ? "Could not check older sessions in this directory."
+        : filter === "drafts"
           ? "Could not check older sessions for drafts."
           : "Could not check older sessions for this color.";
     else if (state.catalogStatus === "loading" || filterStatus === "loading")
@@ -3138,7 +3142,7 @@ function renderCatalog() {
         ? "No loaded sessions match this color filter."
         : "No sessions match this color filter.";
     else if (catalogDirectory)
-      empty.textContent = state.hasMoreThreads
+      empty.textContent = client.hasMoreCatalogThreads
         ? "No matching sessions loaded in this directory."
         : "No sessions in this directory match the current filters.";
     else if (!query && filter === "unread")
@@ -8355,6 +8359,23 @@ function catalogDirectories() {
   );
   return directoryNames;
 }
+function exactDirectoryPath(path) {
+  const root = path.match(/^(?:\/|[a-z]:[/\\]|\\\\[^\\/]+[\\/][^\\/]+)/i)?.[0];
+  if (!root) return "";
+  const windows = root !== "/";
+  const separator = windows ? "\\" : "/";
+  const parts = [];
+  for (const part of path.slice(root.length).split(windows ? /[/\\]/ : "/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  const prefix = windows ? root.replaceAll("/", "\\") : root;
+  return (
+    prefix +
+    (parts.length && !prefix.endsWith(separator) ? separator : "") +
+    parts.join(separator)
+  );
+}
 function recentDirectories(field, choose, forFilter = false) {
   const directories = catalogDirectories();
   const section = el("section", "recent-directories");
@@ -8377,7 +8398,9 @@ function recentDirectories(field, choose, forFilter = false) {
       list.append(pick);
     }
     empty.hidden = Boolean(list.childElementCount);
-    section.hidden = !forFilter && !list.childElementCount;
+    section.hidden =
+      !list.childElementCount &&
+      (!forFilter || Boolean(exactDirectoryPath(field.value)));
   };
   field.addEventListener("input", sync);
   field.addEventListener("keydown", (event) => {
@@ -8416,7 +8439,7 @@ $("filter-directory").onclick = () => {
   const field = el("input", "answer-field");
   field.type = "search";
   field.setAttribute("aria-label", "Find a directory");
-  field.placeholder = "Find a directory…";
+  field.placeholder = "Directory name or full path…";
   field.autocomplete = "off";
   field.setAttribute("autocapitalize", "none");
   field.spellcheck = false;
@@ -8424,12 +8447,30 @@ $("filter-directory").onclick = () => {
   const choices = recentDirectories(field, selectDirectory, true);
   body.append(field, choices);
   const cancel = button("Cancel", "secondary", () => $("dialog").close());
+  const apply = el("button", "primary", "Filter");
+  apply.type = "submit";
+  function selectedPath() {
+    const path = exactDirectoryPath(field.value);
+    if (path) return path;
+    const matches = choices.querySelectorAll(".directory-choice");
+    return field.value && matches.length === 1 ? matches[0].title : "";
+  }
+  const sync = () => {
+    apply.disabled = !selectedPath();
+  };
+  field.addEventListener("input", sync);
+  sync();
   $("dialog-form").onsubmit = (event) => {
     event.preventDefault();
-    const matches = choices.querySelectorAll(".directory-choice");
-    if (matches.length === 1) matches[0].click();
+    const path = selectedPath();
+    if (path) selectDirectory(path);
   };
-  dialog("Filter by working directory", body, [cancel], state.catalogAccount);
+  dialog(
+    "Filter by working directory",
+    body,
+    [cancel, apply],
+    state.catalogAccount,
+  );
 };
 function editDialog(mode, target = state?.thread) {
   const sideArchive = mode === "archive-side";
