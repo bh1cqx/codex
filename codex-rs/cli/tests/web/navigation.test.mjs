@@ -22,6 +22,19 @@ test("catalog excerpts keep whole characters on both sides of the source match",
   ]);
 });
 
+test("catalog excerpts keep accents, joined emoji, flags, and line breaks together", () => {
+  const match = sessionSearchPattern("HIT");
+  const after = "x".repeat(119) + "e\u0301";
+  for (const before of ["q\u0301abcde", "👩🏽‍💻abcd", "🇯🇵abcd", "\r\nabcde"]) {
+    const text = `earlier ${before}HIT${after} later`;
+    assert.deepEqual(catalogMatchParts(text, match, true), [
+      `…${before}`,
+      "HIT",
+      after,
+    ]);
+  }
+});
+
 test("pasted session links identify one main session and optional saved chat on this installation", () => {
   const page = new URL("https://console.example/agent/");
   const main = "abcdef23-4567-4567-abcd-0123456789ab";

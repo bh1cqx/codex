@@ -1234,8 +1234,10 @@ export function sessionSearchPattern(query) {
     : null;
 }
 
-export function catalogMatchParts(text, match, excerpt) {
-  const found = text && match?.exec(text);
+let excerptGraphemes;
+
+function catalogMatch(text, match, excerpt) {
+  const found = typeof text === "string" && match?.exec(text);
   if (!found) return null;
   const { index } = found;
   const after = index + found[0].length;
@@ -1244,20 +1246,55 @@ export function catalogMatchParts(text, match, excerpt) {
   if (excerpt) {
     start = Math.max(0, index - 6);
     end = Math.min(end, after + 120);
-    // A UTF-16 offset between surrogate halves would cut a character in two.
-    if (start > 0 && text.codePointAt(start - 1) > 0xffff) start--;
-    if (text.codePointAt(end - 1) > 0xffff) end++;
+    const touchesCluster = (offset) =>
+      offset > 0 &&
+      offset < text.length &&
+      /[^\x20-\x7E]/.test(text.slice(offset - 1, offset + 1));
+    if (touchesCluster(start) || touchesCluster(end)) {
+      if (typeof Intl.Segmenter === "function") {
+        excerptGraphemes ??= new Intl.Segmenter();
+        const clusters = excerptGraphemes.segment(text);
+        if (start) start = clusters.containing(start).index;
+        if (end < text.length) {
+          const last = clusters.containing(end - 1);
+          end = last.index + last.segment.length;
+        }
+      } else {
+        start = 0;
+        end = text.length;
+      }
+    }
   }
-  return [
-    (start ? "…" : "") + text.slice(start, index),
-    found[0],
-    text.slice(after, end),
-  ];
+  return {
+    start,
+    parts: [
+      (start ? "…" : "") + text.slice(start, index),
+      found[0],
+      text.slice(after, end),
+    ],
+  };
+}
+
+export function catalogMatchParts(text, match, excerpt) {
+  return catalogMatch(text, match, excerpt)?.parts ?? null;
 }
 export function appendSearchMatch(node, [before, match, after]) {
   const mark = document.createElement("mark");
   mark.textContent = match;
   node.append(before, mark, after);
+}
+
+function appendSavedExcerpt(detail, snippet, { start, parts }) {
+  detail.title = snippet;
+  // The omitted prefix still determines the direction of the original paragraph.
+  if (start > 0) {
+    const prefix = document.createElement("span");
+    prefix.className = "sr-only";
+    prefix.setAttribute("aria-hidden", "true");
+    prefix.textContent = snippet.slice(0, start);
+    detail.append(prefix);
+  }
+  appendSearchMatch(detail, parts);
 }
 
 export function installNavigator({
@@ -1511,6 +1548,9 @@ export function installNavigator({
           detail.title = row.thread.gitInfo.branch;
           detail.append("Branch · ");
           appendSearchMatch(detail, row.branchMatch);
+        } else if (row.snippetMatch) {
+          option.setAttribute("aria-description", row.detail);
+          appendSavedExcerpt(detail, row.detail, row.snippetMatch);
         } else detail.textContent = row.detail;
         name.append(detail);
       }
@@ -1716,17 +1756,18 @@ export function installNavigator({
     }
   }
 
-  function sessionEntry(thread, match, exactId) {
+  function sessionEntry(thread, match, exactId, snippetPattern) {
     const exact = thread.id === exactId;
+    const snippet =
+      typeof thread.searchSnippet === "string" ? thread.searchSnippet : "";
     return {
       id: thread.id,
       exact,
       title: threadTitle(thread),
-      detail: exact
-        ? `Exact ID · ${thread.id}`
-        : thread.searchSnippet || thread.cwd,
+      detail: exact ? `Exact ID · ${thread.id}` : snippet || thread.cwd,
       branchMatch:
         !exact && catalogMatchParts(thread.gitInfo?.branch, match, true),
+      snippetMatch: !exact && catalogMatch(snippet, snippetPattern, true),
       thread,
     };
   }
@@ -1960,7 +2001,10 @@ export function installNavigator({
             ...merged.gitInfo,
             branch: known.thread.gitInfo.branch,
           };
-        rows.set(thread.id, sessionEntry(merged, search.match));
+        rows.set(
+          thread.id,
+          sessionEntry(merged, search.match, null, search.snippetPattern),
+        );
       }
       const repeated = page.nextCursor && search.seen.has(page.nextCursor);
       search.cursor = repeated ? null : page.nextCursor;
@@ -2172,8 +2216,11 @@ export function installNavigator({
     if (!query) return;
     const search = (sessionSearch = {
       generation: current,
-      query,
+      query: term,
       match,
+      snippetPattern: sessionSearchPattern(
+        term.replace(/\p{White_Space}+/gu, " "),
+      ),
       exactId,
       checkedId: Boolean(confirmed),
       byCreation,
