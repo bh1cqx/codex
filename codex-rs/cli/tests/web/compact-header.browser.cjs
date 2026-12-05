@@ -346,29 +346,27 @@ async function scheduledHeader(browser, width, other, tomorrow) {
     await page.goto(`${origin}/?thread=${id}#token=test`);
     const badge = page.locator("#thread-status .scheduled");
     await badge.waitFor();
-    await page.waitForFunction(
-      (px) =>
-        getComputedStyle(document.querySelector("#thread-status .scheduled"))
-          .fontSize === `${px}px`,
-      other,
-    );
     assert.match(await badge.textContent(), /Checks at 23:58:47/);
     if (tomorrow) assert.match(await badge.textContent(), /May 30/);
-    assert(
-      await badge.evaluate((node) => {
-        const clock = new Range();
-        const text = node.firstChild;
-        const start = text.data.indexOf("23:58:47");
-        clock.setStart(text, start);
-        clock.setEnd(text, start + 8);
-        const rect = clock.getBoundingClientRect();
-        return (
-          clock.getClientRects().length === 1 &&
-          rect.right <= node.getBoundingClientRect().right + 1
-        );
-      }),
-      "Keep the complete clock readable on one line",
-    );
+    await page.waitForFunction((px) => {
+      const node = document.querySelector("#thread-status .scheduled");
+      if (!node || getComputedStyle(node).fontSize !== `${px}px`) return false;
+      const text = node.firstChild;
+      const start = text.data.indexOf("23:58:47");
+      if (start < 0) return false;
+      const clock = new Range();
+      clock.setStart(text, start);
+      clock.setEnd(text, start + 8);
+      const rects = clock.getClientRects();
+      const rect = rects[0];
+      const badge = node.getBoundingClientRect();
+      return (
+        rects.length === 1 &&
+        rect.width > 0 &&
+        rect.left >= badge.left - 1 &&
+        rect.right <= badge.right + 1
+      );
+    }, other);
     const actions = page.getByRole("button", {
       name: "Session actions",
       exact: true,
