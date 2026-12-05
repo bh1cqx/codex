@@ -1421,7 +1421,7 @@ kbd {
 .session-index:has(> #session-selection-bar:not([hidden])) {
   overflow: clip;
 }
-#session-list button {
+#session-list :is(button, .group-select input) {
   scroll-margin-block-start: var(--selection-bar-height, 0px);
 }
 #session-selection-bar {
@@ -4214,14 +4214,31 @@ pre {
   }
 }
 .group-row {
+  display: flex;
+  align-items: stretch;
   padding: 0;
   color: var(--muted);
   background: var(--subtle);
 }
 .group-row h2 {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font: 600 var(--other-font-size, 12px) / 1.5 var(--mono);
   overflow-wrap: anywhere;
+}
+.group-select {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  cursor: pointer;
+}
+.group-select input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
 }
 .group-toggle {
   display: flex;
@@ -4268,6 +4285,9 @@ pre {
   color: var(--input);
   background: var(--input-bg);
 }
+.group-row:has(.group-toggle[data-group="pinned"]) .group-select {
+  background: var(--input-bg);
+}
 .group-toggle[data-group="pinned"]:hover {
   color: var(--input);
   background: color-mix(in srgb, var(--input) 5%, var(--input-bg));
@@ -4287,6 +4307,9 @@ pre {
   }
 }
 @media (pointer: coarse) {
+  .group-select {
+    min-width: 44px;
+  }
   .group-toggle {
     min-height: 44px;
   }
