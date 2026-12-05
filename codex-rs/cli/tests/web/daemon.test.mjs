@@ -8253,6 +8253,76 @@ test("a file watch follows one open preview across replacement and reconnection"
   assert.equal(watches.length, 4);
 });
 
+test("a sessionless file window only reads preferences and watches its file across reconnect", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const { client, peer, peers } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "thread/list") p.respond(q, page([row("unrelated")]));
+      else if (
+        q.method === "web/filePreview/watch" ||
+        q.method === "web/filePreview/unwatch"
+      )
+        p.respond(q, {});
+      else return false;
+      return true;
+    },
+    { filePreviewOnly: true },
+  );
+  let changes = 0;
+  const stop = client.watchFilePreview(
+    { path: "/sample/notes.md" },
+    () => changes++,
+  );
+  await until(() => changes === 1 && client.state.preferences !== null);
+  const allowed = [
+    "initialize",
+    "initialized",
+    "web/preferences/get",
+    "web/filePreview/watch",
+  ];
+  const methods = (p) => p.messages.map((q) => q.method);
+  assert.deepEqual(methods(peer), allowed);
+
+  peer.notify("account/updated", {});
+  peer.notify("account/updated", { reason: "workspaceRoutingReady" });
+  peer.notify("thread/unarchived", { threadId: "unrelated" });
+  peer.notify("web/preferences/changed", {
+    colorScheme: "dark",
+    palette: "bright",
+  });
+  const watchId = peer.messages.find(
+    (q) => q.method === "web/filePreview/watch",
+  ).params.watchId;
+  peer.notify("web/filePreview/changed", { watchId });
+  await until(() => changes === 2);
+  assert.equal(client.state.preferences.colorScheme, "dark");
+  await client.refresh(true);
+  await client.refreshAccountRateLimits();
+  await client.refreshHostResources();
+  t.mock.timers.tick(65_000);
+  await setImmediate();
+  assert.deepEqual(methods(peer), allowed);
+  assert.deepEqual(client.state.threads, []);
+
+  peer.close();
+  t.mock.timers.tick(2000);
+  await until(
+    () =>
+      peers.length === 2 &&
+      changes === 3 &&
+      client.state.preferences.colorScheme === "system",
+  );
+  stop();
+  assert.deepEqual(methods(peers[1]), [
+    "initialize",
+    "initialized",
+    "web/filePreview/watch",
+    "web/preferences/get",
+    "web/filePreview/unwatch",
+  ]);
+});
+
 test("an unrelated RPC response does not acknowledge a file watch", async (t) => {
   let registered;
   const { client, peer } = await fixture(t, (p, req) => {
