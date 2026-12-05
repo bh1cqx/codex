@@ -48,7 +48,7 @@ async function verify(browser, width) {
       .waitFor();
   const input = page.locator("#query");
   const chooser = page.locator("#navigator[open]");
-  const options = chooser.getByRole("option");
+  const options = chooser.locator("#navigator-list .navigator-option");
   const hit = (name) => options.filter({ hasText: name });
   const search = chooser.getByRole("combobox");
   const wholeMatch = (node) =>

@@ -2086,7 +2086,7 @@ installSessionSwipes($("session-list"), {
   ...listActions,
   enabled: () => !sessionSelection.mode && sessionSelection.count < 2,
 });
-const { recallPrompt, refreshScopedSessions, showLinkedSessions } =
+const { recallPrompt, refreshScopedSessions, showLinkedSessions, checkSearchOwner } =
   installNavigator({
     client,
     sessionWindow,
@@ -10199,6 +10199,7 @@ function showWindowStatus(message) {
 function render() {
   frame = 0;
   if (!state) return;
+  checkSearchOwner();
   const id = state.selectedId;
   const changedThread = renderedThread !== id;
   if (changedThread) detailsToggle.setAttribute("aria-expanded", "false");

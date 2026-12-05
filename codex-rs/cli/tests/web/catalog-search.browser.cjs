@@ -278,7 +278,8 @@ async function verify(browser, width) {
       return closed;
     });
     await dialog
-      .getByRole("option", { name: /Orchid compactor/, selected: true })
+      .locator('.navigator-option[aria-selected="true"]')
+      .filter({ hasText: "Orchid compactor" })
       .waitFor();
     assert(searches.includes("orchid"));
     await verifyImeKeys(search);

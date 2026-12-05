@@ -5225,23 +5225,29 @@ export function createAgentClient({
     return job;
   }
 
+  function sessionVisit(threadId) {
+    const peer = socket,
+      account = catalogAccount,
+      visit = selection;
+    return () =>
+      peer !== null &&
+      peer === socket &&
+      account === catalogAccount &&
+      visit === selection &&
+      state.selectedId === threadId &&
+      state.connection === "connected";
+  }
+
   function historyAccess(
     threadId,
     changedMessage = "The open session changed. Search again.",
   ) {
-    const peer = socket,
-      generation = selection,
-      account = catalogAccount;
+    const current = sessionVisit(threadId);
     const verify = () => {
       if (
         !threadId ||
-        !peer ||
-        peer !== socket ||
-        generation !== selection ||
-        account !== catalogAccount ||
-        state.connection !== "connected" ||
+        !current() ||
         state.loadingThread ||
-        state.selectedId !== threadId ||
         state.thread?.id !== threadId
       )
         throw new Error(changedMessage);
@@ -6524,6 +6530,7 @@ export function createAgentClient({
 
   return {
     state,
+    sessionVisit,
     resolveThreadLink,
     watchFilePreview,
     refresh,
