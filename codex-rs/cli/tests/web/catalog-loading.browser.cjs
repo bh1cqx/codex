@@ -59,7 +59,17 @@ async function verify(browser, width) {
     const notice = page.locator("#list-empty");
     const row = page.locator(".session-row");
     const refresh = page.getByRole("button", { name: "Refresh sessions" });
+    const clear = page.getByRole("button", {
+      name: "Clear filters and search",
+    });
+    const query = page.locator("#query");
+    const clearSearch = () =>
+      width === 320 ? clear.tap() : clear.press("Enter");
     await notice.filter({ hasText: /^Loading sessions/ }).waitFor();
+    await query.fill("saved");
+    await clearSearch();
+    assert.equal(await query.inputValue(), "");
+    assert(await clear.isHidden());
     fail = true;
     await finishRead();
     await notice.filter({ hasText: "Could not load sessions" }).waitFor();
@@ -90,7 +100,6 @@ async function verify(browser, width) {
     fail = false;
     await refresh.click();
     await finishRead();
-    const query = page.locator("#query");
     const more = page.getByRole("button", { name: "Load more sessions" });
     const activate = () => (width === 320 ? more.tap() : more.press("Enter"));
     const focused = (control) =>
@@ -142,6 +151,7 @@ async function verify(browser, width) {
       await row.first().getByText(rows[0].name, { exact: true }).waitFor();
     }
     await switchOwner("aaaaaaaa");
+    assert(await focused(page.locator('[data-filter="all"]')));
     await activate();
     const oldPage = await nextRead();
     await switchOwner("bbbbbbbb");
@@ -162,6 +172,13 @@ async function verify(browser, width) {
     await more.waitFor({ state: "hidden" });
     assert.equal(await focusedId(), rows[25].id);
     assert.equal(await row.filter({ hasText: "aaaaaaaa" }).count(), 0);
+    await query.fill("Updated session");
+    await clear.waitFor();
+    await socket.close({ code: 1000 });
+    await page.locator('#connection[data-state="disconnected"]').waitFor();
+    await clearSearch();
+    assert.equal(await query.inputValue(), "");
+    assert(await focused(page.locator('[data-filter="all"]')));
     console.log(
       `${width === 320 ? "Touch" : "Desktop"} catalog restores focus after pagination`,
     );
