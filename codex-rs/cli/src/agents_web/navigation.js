@@ -1,6 +1,7 @@
 import { selectionMarkdown } from "./copy-markdown.js";
 import { assistantPreviewText } from "./file-citations.js";
 import {
+  exactSessionId,
   isStreamRetry,
   itemLifecycle,
   recency,
@@ -1247,7 +1248,10 @@ export function installNavigator({
     timer;
 
   function highlight(index, scroll = false) {
-    if (scroll && sessionSearch) sessionSearch.restoreId = null;
+    if (scroll && sessionSearch) {
+      sessionSearch.restoreId = null;
+      sessionSearch.userSelected = true;
+    }
     const old = list.children[selected];
     if (old) old.setAttribute("aria-selected", "false");
     selected = Math.min(Math.max(index, 0), list.children.length - 1);
@@ -1286,6 +1290,26 @@ export function installNavigator({
         }
       }
       return;
+    }
+    if (mode === "sessions" && item.exact) {
+      const n = generation,
+        token = ++lookup;
+      const valid = () => current(n) && token === lookup;
+      const { thread, status } = await client.findSessionById(
+        item.id,
+        "",
+        valid,
+      );
+      if (!valid()) return;
+      if (!thread) {
+        draw(
+          matches.filter((row) => row !== item),
+          status === "retry"
+            ? "Could not verify this session. Search again to retry."
+            : "This session is no longer available.",
+        );
+        return;
+      }
     }
     if (mode === "archived") {
       const whenSelected = generation;
@@ -1549,12 +1573,17 @@ export function installNavigator({
     }
   }
 
-  function sessionEntry(thread, match) {
+  function sessionEntry(thread, match, exactId) {
+    const exact = thread.id === exactId;
     return {
       id: thread.id,
+      exact,
       title: threadTitle(thread),
-      detail: thread.searchSnippet || thread.cwd,
-      branchMatch: catalogMatchParts(thread.gitInfo?.branch, match, true),
+      detail: exact
+        ? `Exact ID · ${thread.id}`
+        : thread.searchSnippet || thread.cwd,
+      branchMatch:
+        !exact && catalogMatchParts(thread.gitInfo?.branch, match, true),
       thread,
     };
   }
@@ -1569,7 +1598,9 @@ export function installNavigator({
           : null;
     }
     return rows.sort(
-      (a, b) => (b.timestamp ?? -Infinity) - (a.timestamp ?? -Infinity),
+      (a, b) =>
+        Number(b.exact) - Number(a.exact) ||
+        (b.timestamp ?? -Infinity) - (a.timestamp ?? -Infinity),
     );
   }
   function setSearchSort(byCreation) {
@@ -1594,6 +1625,37 @@ export function installNavigator({
     search.loading = true;
     more.disabled = true;
     try {
+      if (search.exactId && !search.checkedId) {
+        const lookup = await client.findSessionById(search.exactId, "", () =>
+          activeSessionSearch(search),
+        );
+        if (!activeSessionSearch(search)) return;
+        search.checkedId = true;
+        if (lookup.thread) {
+          const target = sessionEntry(
+            lookup.thread,
+            search.match,
+            search.exactId,
+          );
+          const rows = [
+            target,
+            ...matches.filter((row) => row.id !== target.id),
+          ];
+          draw(
+            orderSessionMatches(rows, search.byCreation),
+            search.note,
+            search.restoreId ??
+              (search.userSelected ? matches[selected]?.id : target.id),
+          );
+        } else {
+          search.note ||=
+            lookup.status === "unsupported"
+              ? "This daemon can only find IDs in loaded sessions."
+              : lookup.status === "retry"
+                ? "Could not verify the session ID. Search again to retry."
+                : "No saved session with this ID was found.";
+        }
+      }
       const page = await client.searchSessions(
         search.query,
         search.cursor,
@@ -1602,6 +1664,7 @@ export function installNavigator({
       if (!activeSessionSearch(search)) return;
       const rows = new Map(matches.map((row) => [row.id, row]));
       for (const thread of page.data) {
+        if (thread.id === search.exactId) continue;
         const known = rows.get(thread.id);
         const merged = { ...known?.thread, ...thread };
         // A saved result can omit branch metadata that already matched.
@@ -1747,7 +1810,10 @@ export function installNavigator({
       return;
     }
     const match = sessionSearchPattern(input.value.trim());
+    const exactId = exactSessionId(query);
+    const confirmed = exactId && client.catalogSessionById(exactId);
     const local = client.state.threads
+      .filter((thread) => thread.id !== exactId || confirmed)
       .filter((thread) => !scope || sessionGroup(thread) === scope)
       .filter(
         (thread) =>
@@ -1761,10 +1827,10 @@ export function installNavigator({
             thread.lastMessage,
           ].some((value) => value?.toLowerCase().includes(query)),
       )
-      .map((thread) => sessionEntry(thread, match));
+      .map((thread) => sessionEntry(thread, match, exactId));
     if (scope) {
       draw(
-        local,
+        exactId ? orderSessionMatches(local, byCreation) : local,
         local.length ? "" : "No matching sessions in the loaded list.",
       );
       return;
@@ -1784,6 +1850,8 @@ export function installNavigator({
       generation: current,
       query,
       match,
+      exactId,
+      checkedId: Boolean(confirmed),
       byCreation,
       note,
       restoreId,
@@ -1939,6 +2007,13 @@ export function installNavigator({
       highlight(selected + (event.key === "ArrowDown" ? 1 : -1), true);
     } else if (event.key === "Enter") {
       event.preventDefault();
+      if (event.repeat) return;
+      if (
+        sessionSearch?.exactId &&
+        !matches[selected]?.exact &&
+        !sessionSearch.userSelected
+      )
+        return;
       choose(selected);
     }
   };
@@ -2005,25 +2080,30 @@ export function installNavigator({
     if (fromQuery && (paging || event.key === "End")) return;
     const list = byId("session-list");
     const sessions = ".session-entry:not([hidden]) .session-row";
+    const lookup = byId("catalog-lookup");
     if (event.key === "Enter") {
-      if (
-        event.repeat &&
-        (fromQuery || event.target === byId("search-directory-titles"))
-      ) {
+      if (event.repeat && (fromQuery || event.target === lookup)) {
         event.preventDefault();
         return;
       }
       if (!fromQuery || !event.target.value.trim()) return;
       event.preventDefault();
       const first = list.querySelector(sessions);
-      if (first) first.click();
-      else if (
-        !byId("search-directory-titles").hidden &&
-        !byId("filters").querySelector(
-          '[data-filter="drafts"][aria-pressed="true"]',
+      const exactId = exactSessionId(event.target.value);
+      const drafts = byId("filters").querySelector(
+        '[data-filter="drafts"][aria-pressed="true"]',
+      );
+      if (exactId) {
+        if (
+          first?.dataset.threadId === exactId &&
+          client.catalogSessionById(exactId)
         )
-      )
-        byId("search-directory-titles").click();
+          first.click();
+        else if (!drafts && !lookup.hidden) lookup.click();
+        return;
+      }
+      if (first) first.click();
+      else if (!lookup.hidden && !drafts) lookup.click();
       else if (!byId("search-all-sessions").disabled)
         byId("search-all-sessions").click();
       return;

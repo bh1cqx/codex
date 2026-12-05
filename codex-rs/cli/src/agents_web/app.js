@@ -6,6 +6,7 @@ import {
   checkpointPrompt,
   commandSummary,
   executableTools,
+  exactSessionId,
   isStreamRetry,
   isStreamRetryError,
   isExecutingTool,
@@ -2122,7 +2123,7 @@ moreSessions.onclick = async () => {
 $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 $("query").oninput = renderCatalog;
-const searchDirectoryTitles = $("search-directory-titles");
+const catalogLookup = $("catalog-lookup");
 const directoryTitleStates = {
   loading: {
     label: "Searching titles…",
@@ -2146,13 +2147,37 @@ const directoryTitleStates = {
     empty: "This daemon cannot search titles in a directory.",
   },
 };
-searchDirectoryTitles.onclick = () => {
+const idLookupStates = {
+  loading: {
+    label: "Finding session…",
+    empty: "Checking the saved session ID…",
+  },
+  found: {
+    label: "Session found",
+    empty: "This session does not match your active filters.",
+  },
+  done: {
+    label: "No ID match",
+    empty: "No saved session with this ID was found here.",
+  },
+  retry: {
+    label: "Retry ID lookup",
+    empty: "Could not check this session ID. Try again.",
+  },
+  unsupported: {
+    label: "ID lookup unavailable",
+    empty: "This daemon can only find IDs in loaded sessions.",
+  },
+};
+catalogLookup.onclick = () => {
   if (
-    searchDirectoryTitles.hidden ||
-    searchDirectoryTitles.getAttribute("aria-disabled") === "true"
+    catalogLookup.hidden ||
+    catalogLookup.getAttribute("aria-disabled") === "true"
   )
     return;
-  void client.searchDirectoryTitles($("query").value.trim());
+  const query = $("query").value.trim();
+  if (exactSessionId(query)) void client.searchCatalogById(query);
+  else void client.searchDirectoryTitles(query);
 };
 $("filter-draft-attachments").onclick = () => {
   draftsWithAttachments = !draftsWithAttachments;
@@ -2395,7 +2420,7 @@ function sessionRow(
   draftPreview,
   attachmentName,
   attachmentCount,
-  savedTitleMatch,
+  savedMatch,
 ) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
@@ -2403,6 +2428,7 @@ function sessionRow(
   const face = el("div", "session-face");
   if (color) face.dataset.color = color;
   const row = button("", "session-row", (event) => {
+    if (savedMatch === "id" && !client.catalogSessionById(thread.id)) return;
     if (!sessionSelection.activate(event, thread.id)) return;
     if (!event.detail && filter === "drafts" && canEditDraft(thread.id))
       editDraft(thread.id);
@@ -2505,19 +2531,22 @@ function sessionRow(
     snippet.append(line);
   }
   if (
-    !titleMatches &&
-    !pathMatches &&
-    match?.test(thread.id) &&
-    !snippet.querySelector("mark")
+    savedMatch === "id" ||
+    (!titleMatches &&
+      !pathMatches &&
+      match?.test(thread.id) &&
+      !snippet.querySelector("mark"))
   ) {
     const id = el("span", "snippet-line");
-    id.append(el("b", "", "ID"));
-    markCatalogMatch(id, thread.id, match, true);
+    id.title = thread.id;
+    const value = el("bdi");
+    markCatalogMatch(value, thread.id, match, true);
+    id.append(el("b", "", savedMatch === "id" ? "Exact ID" : "ID"), value);
     if (filter === "drafts") snippet.append(id);
     else snippet.replaceChildren(id);
   }
   if (
-    savedTitleMatch &&
+    savedMatch === "title" &&
     !titleMatches &&
     !pathMatches &&
     !snippet.querySelector("mark")
@@ -2642,9 +2671,14 @@ function restoreCatalogView() {
   }
 }
 restoreCatalogView();
-function catalogEntries(visible, grouping, collapsed) {
+function catalogEntries(visible, grouping, collapsed, exactId) {
   const groups = new Map();
+  let exact;
   for (const { thread, row, group, color } of visible) {
+    if (thread.id === exactId) {
+      exact = { ...row, update: (node) => (node.hidden = false) };
+      continue;
+    }
     let label, key, swatch;
     if (thread.isPinned) {
       key = "pinned";
@@ -2674,7 +2708,7 @@ function catalogEntries(visible, grouping, collapsed) {
   }
   const showHeadings = grouping !== "recent" || groups.has("pinned");
   const order = Object.keys(groupNames);
-  return [...groups]
+  const entries = [...groups]
     .sort(([a, left], [b, right]) => {
       if (a === "pinned" || b === "color/none") return -1;
       if (b === "pinned" || a === "color/none") return 1;
@@ -2742,6 +2776,8 @@ function catalogEntries(visible, grouping, collapsed) {
       };
       return [heading, ...entries];
     });
+  if (exact) entries.unshift(exact);
+  return entries;
 }
 function activeCatalogFilter() {
   return [
@@ -2852,18 +2888,20 @@ function renderCatalog() {
   }
   if (filter !== "drafts") draftsWithAttachments = false;
   const query = $("query").value.trim();
-  if (
-    client.directoryTitleSearch &&
-    client.directoryTitleSearch.query !== query
-  )
-    client.clearDirectoryTitleSearch();
+  if (client.catalogSearch && client.catalogSearch.query !== query)
+    client.clearCatalogSearch();
   client.setCatalogFilter(
     catalogColor,
     filter === "drafts" ? catalogDraftIds() : null,
     catalogDirectory,
   );
   const filterStatus = client.catalogFilterStatus;
-  const titleSearch = client.directoryTitleSearch;
+  const savedSearch = client.catalogSearch;
+  const exactId = exactSessionId(query);
+  const known = exactId && client.catalogSessionById(exactId);
+  const found = Boolean(
+    known && (!catalogDirectory || known.cwd === catalogDirectory),
+  );
   const threads = state.threads;
   if (query !== previousCatalogQuery) {
     if (previousCatalogQuery !== null) collapsedSearchGroups.clear();
@@ -2896,7 +2934,8 @@ function renderCatalog() {
     selectedOperation,
     client.hasMoreCatalogThreads,
     filterStatus,
-    titleSearch?.status,
+    savedSearch?.status,
+    found,
     state.catalogAccount,
   ]);
   if (
@@ -2986,10 +3025,16 @@ function renderCatalog() {
     const attachmentName =
       (match && attachments?.find((name) => match.test(name))) ||
       attachments?.[0];
-    const savedTitleMatch = titleSearch?.ids.has(thread.id);
+    if (thread.id === exactId && !found) continue;
+    const savedMatch =
+      thread.id === exactId
+        ? "id"
+        : savedSearch?.kind === "title" && savedSearch.ids.has(thread.id)
+          ? "title"
+          : null;
     if (
       match &&
-      !savedTitleMatch &&
+      !savedMatch &&
       !Array.isArray(draftPreview) &&
       ![
         attachmentName,
@@ -3019,7 +3064,7 @@ function renderCatalog() {
           draft,
           ...(Array.isArray(draftPreview) ? draftPreview : [draftPreview]),
           attachmentName,
-          savedTitleMatch,
+          savedMatch,
           attachments?.length,
           filter === "drafts",
           thread.name,
@@ -3047,7 +3092,7 @@ function renderCatalog() {
             draftPreview,
             attachmentName,
             attachments?.length,
-            savedTitleMatch,
+            savedMatch,
           ),
       },
     });
@@ -3116,6 +3161,7 @@ function renderCatalog() {
       visible,
       grouping,
       query ? collapsedSearchGroups : collapsedCatalogGroups,
+      exactId,
     ),
   );
   sessionSelection.sync();
@@ -3176,33 +3222,46 @@ function renderCatalog() {
   const attachmentsToggle = $("filter-draft-attachments");
   attachmentsToggle.hidden = filter !== "drafts";
   attachmentsToggle.setAttribute("aria-pressed", String(draftsWithAttachments));
-  $("catalog-search-summary").hidden = !query && attachmentsToggle.hidden;
+  const searchSummary = $("catalog-search-summary");
+  searchSummary.hidden = !query && attachmentsToggle.hidden;
+  searchSummary.toggleAttribute("data-exact-id", Boolean(exactId));
   $("catalog-match-count").hidden = !query;
   const searchAll = $("search-all-sessions");
   searchAll.hidden =
     filter === "drafts" || Boolean(catalogDirectory || catalogColor);
   searchAll.disabled = searchAll.hidden || state.connection !== "connected";
-  searchDirectoryTitles.hidden = !query || !catalogDirectory;
-  const titleState = directoryTitleStates[titleSearch?.status];
-  if (!searchDirectoryTitles.hidden) {
-    const status = titleSearch?.status;
-    const label = titleState?.label ?? "Search titles";
-    const text = searchDirectoryTitles.querySelector("span");
+  const searchAllLabel = exactId ? "Search mentions" : "Search all sessions";
+  const searchAllText = searchAll.querySelector("span");
+  if (searchAllText.textContent !== searchAllLabel)
+    searchAllText.textContent = searchAllLabel;
+  catalogLookup.hidden = !query || (!exactId && !catalogDirectory);
+  const lookupStatus = found ? "found" : savedSearch?.status;
+  const lookupState = (exactId ? idLookupStates : directoryTitleStates)[
+    lookupStatus
+  ];
+  if (!catalogLookup.hidden) {
+    const label =
+      lookupState?.label ?? (exactId ? "Find by ID" : "Search titles");
+    const text = catalogLookup.querySelector("span");
     if (text.textContent !== label) text.textContent = label;
-    searchDirectoryTitles.setAttribute(
+    catalogLookup.title = exactId
+      ? "Find this exact saved session"
+      : "Search saved titles and previews using the capitalization you typed";
+    catalogLookup.setAttribute(
       "aria-label",
-      titleState?.label ?? "Search titles in this directory",
+      lookupState?.label ??
+        (exactId ? "Find session by ID" : "Search titles in this directory"),
     );
-    searchDirectoryTitles.setAttribute(
+    catalogLookup.setAttribute(
       "aria-disabled",
       String(
         state.connection !== "connected" ||
           state.catalogStatus !== "ready" ||
-          ["loading", "done", "unsupported"].includes(status),
+          ["loading", "found", "done", "unsupported"].includes(lookupStatus),
       ),
     );
   }
-  const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"} in this list`;
+  const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"}${exactId ? "" : " in this list"}`;
   if (query && $("catalog-match-count").textContent !== countText)
     $("catalog-match-count").textContent = countText;
   const empty = $("list-empty");
@@ -3224,7 +3283,7 @@ function renderCatalog() {
           : "Waiting for the daemon. If the web server restarted, reopen the private URL printed by the CLI.";
     else if (state.catalogStatus === "error")
       empty.textContent = "Could not load sessions.";
-    else if (titleState) empty.textContent = titleState.empty;
+    else if (lookupState) empty.textContent = lookupState.empty;
     else if (filterStatus === "retry")
       empty.textContent = catalogDirectory
         ? "Could not check older sessions in this directory."
@@ -3260,6 +3319,7 @@ function renderCatalog() {
       empty.textContent = state.hasMoreThreads
         ? "No unread results in the loaded sessions."
         : "No unread results.";
+    else if (exactId) empty.textContent = "Find this session by its saved ID.";
     else if (query)
       empty.textContent =
         "Search all sessions to look through saved conversations.";
