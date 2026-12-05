@@ -2,9 +2,42 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   catalogMatchParts,
+  loadedMessageMatch,
   pastedSessionLink,
   sessionSearchPattern,
 } from "../../src/agents_web/navigation.js";
+
+test("loaded matches map the first locale-lowercase match back to its original UTF-16 span", () => {
+  const range = (text, query, locale = "en-US") =>
+    loadedMessageMatch(text, query.toLocaleLowerCase(locale), locale);
+  assert.deepEqual(range("İstanbul 🧵 CHALK, chalk", "chalk"), {
+    start: 12,
+    end: 17,
+  });
+  assert.deepEqual(range("İ before later i", "i"), { start: 0, end: 1 });
+  assert.deepEqual(range("İ before later i", "i\u0307"), { start: 0, end: 1 });
+  assert.deepEqual(range("İstanbul", "\u0307s"), { start: 0, end: 2 });
+  assert.deepEqual(range("Xİ", "xi"), { start: 0, end: 2 });
+  assert.deepEqual(range("/ [.*] /", "[.*]"), { start: 2, end: 6 });
+  assert.deepEqual(range("ΟΣ Σήμερα", "σ"), { start: 3, end: 4 });
+  assert.deepEqual(range("I\u0307 chalk", "chalk", "tr"), { start: 3, end: 8 });
+  assert.deepEqual(range("I\u0307", "i", "tr"), { start: 0, end: 2 });
+  assert.deepEqual(range("Paper I\u0327\u0307 dots", "\u0327", "tr"), {
+    start: 7,
+    end: 8,
+  });
+  assert.deepEqual(range("I\u0323\u0307", "\u0323", "tr"), {
+    start: 1,
+    end: 2,
+  });
+  assert.deepEqual(range("I\u0307\u0307", "\u0307", "tr"), {
+    start: 2,
+    end: 3,
+  });
+  assert.deepEqual(range("I\u0301 chalk", "chalk", "lt"), { start: 3, end: 8 });
+  assert.deepEqual(range("I\u0301", "\u0301", "lt"), { start: 1, end: 2 });
+  assert.equal(range("İstanbul", "absent"), null);
+});
 
 test("catalog excerpts keep whole characters on both sides of the source match", () => {
   const suffix = "x".repeat(119);
