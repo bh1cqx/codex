@@ -105,7 +105,7 @@ Paste a link from **Copy session link** into the list and choose **Find linked s
 
 **Search titles** finds older sessions across working directories by saved title or preview. Select a directory to narrow the search. Use the same capitalization as the saved text. Results appear in the list, and **More title matches** loads the next page. Typing searches locally. With no visible matches, **Enter** opens full-text search from the default list or searches titles in the selected directory. In **Drafts**, only the search button sends your query to the daemon.
 
-Choose **Unread** to see sessions with unread results across all statuses, including pinned sessions. On a narrow phone, choose **More → Unread**. Reading a result in the browser or TUI updates the count.
+Choose **Unread** to see sessions with unread results across all statuses, including pinned sessions. On a narrow phone, choose **More → Unread**. Choose **Find older unread** to page through saved read receipts until more unread sessions appear. **Find more unread** continues from the same place. Reading a result in the browser or TUI updates the count.
 
 On narrow phones, the session title gets its own line. **All**, **Working**, and **Needs you** stay visible. **More** shows the counts for **Ready** and **Inactive** and lets you select either. In the session switcher, **Open here** marks the current conversation and **Previous session** returns to the last conversation you opened in this tab.
 
