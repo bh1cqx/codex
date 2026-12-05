@@ -915,6 +915,20 @@ h1 {
 #catalog-match-count {
   font-variant-numeric: tabular-nums;
 }
+#catalog-search-summary[data-exact-id] #catalog-match-count {
+  margin-inline-end: auto;
+}
+@media (max-width: 640px) {
+  #catalog-search-summary[data-exact-id] {
+    column-gap: 4px;
+  }
+  #catalog-search-summary[data-exact-id] .catalog-search-action {
+    padding-inline: 3px;
+  }
+  #catalog-search-summary[data-exact-id] .catalog-search-action .icon {
+    display: none;
+  }
+}
 #filter-draft-attachments {
   display: inline-flex;
   align-items: center;

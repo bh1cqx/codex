@@ -99,6 +99,8 @@ Choose **By color** to group sessions by their assigned color. Pinned sessions k
 
 Press `/` to search the list. Matching text is highlighted, including matches later in the latest prompt or reply. Enter part of a Git branch in the list or session switcher to find loaded sessions on that branch. Press **Enter** to open the first visible match, or use the arrow keys to choose one. **Search all sessions** carries the same query into saved conversations. In saved-session search, select **Last active** to switch to **Created** and see the newest sessions first. Choose **More matches** to read the next page. Returning to the list restores focus to the session row when it is still visible.
 
+Paste a full session ID and choose **Find by ID** to find an older session. Your filters still apply. The session marked **Exact ID** appears first. In the session switcher, conversations that mention the ID appear below it. Older daemons support ID matching for sessions already loaded in the list.
+
 With a directory selected, **Search titles** finds older sessions whose saved title or preview contains the text you typed. Use the same capitalization as the saved text. Results appear in the list with your current filters. **More title matches** loads the next page. Typing searches locally. With no visible matches, **Enter** runs the available saved search. In **Drafts**, only the search button sends your query to the daemon.
 
 Choose **Unread** to see sessions with unread results across all statuses, including pinned sessions. On a narrow phone, choose **More → Unread**. Reading a result in the browser or TUI updates the count.

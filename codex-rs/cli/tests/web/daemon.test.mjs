@@ -6,6 +6,7 @@ import {
   checkpointPrompt,
   createAgentClient,
   earlyStreamClose,
+  exactSessionId,
   isStreamRetry,
   DEFAULT_HEADER,
   DEFAULT_VIEWER,
@@ -3525,6 +3526,8 @@ test("legacy recent directory lookups require a confirmed catalog row on the cur
   });
   const ids = [owned, foreign];
   await until(() => release);
+  assert.equal(client.catalogSessionById(owned), null);
+  assert.equal((await client.findSessionById(owned)).status, "retry");
   assert.equal(client.sessionInDirectory("/legacy"), null);
   assert.deepEqual(await client.recentDirectoryRows(ids), []);
   listReady = true;
@@ -3540,9 +3543,26 @@ test("legacy recent directory lookups require a confirmed catalog row on the cur
   assert.deepEqual(await client.recentDirectoryRows(ids), [
     { id: owned, cwd: "/legacy" },
   ]);
+  assert.equal(client.catalogSessionById(owned).id, owned);
+  assert.equal(client.catalogSessionById(foreign), null);
+  assert.deepEqual(await client.findSessionById(owned), {
+    status: "done",
+    thread: client.catalogSessionById(owned),
+  });
+  assert.deepEqual(await client.findSessionById(owned, "/other"), {
+    status: "done",
+    thread: null,
+  });
+  await client.searchCatalogById(owned);
+  assert.deepEqual([...client.catalogSearch.ids], [owned]);
+  await client.searchCatalogById(foreign);
+  assert.equal(client.catalogSearch.status, "unsupported");
+  assert.equal(client.catalogSearch.ids.size, 0);
   assert.equal(peer.messages.length, before);
   peer.close();
   assert(client.state.threads.some((r) => r.id === owned));
+  assert.equal(client.catalogSessionById(owned), null);
+  assert.equal(client.catalogSearch, null);
   assert.equal(client.sessionInDirectory("/legacy"), null);
   assert.deepEqual(await client.recentDirectoryRows(ids), []);
 });
@@ -3861,6 +3881,266 @@ test("superseded directory results and ignored directory filters cannot inject c
   );
 });
 
+test("exact session IDs use scoped metadata from the named and interactive sources", async (t) => {
+  const id = "abcdef00-0000-4000-8000-000000000001";
+  const cwd = "/studio";
+  const readState = { revision: "one", firstUnread: null };
+  const saved = row(id, 19, {
+    cwd,
+    name: "Sketch",
+    source: { custom: "ink" },
+    section: { id: "pins" },
+  });
+  let source = saved.source;
+  const { client, peer } = await fixture(
+    t,
+    (p, q) => {
+      if (q.method === "initialize")
+        p.respond(q, { userAgent: "codex/0.174.0" });
+      else if (q.method === "thread/list" && q.params.includedThreadIds) {
+        const match = source === "exec" || !q.params.sourceKinds.length;
+        p.respond(q, {
+          ...page(match ? [{ ...saved, source }] : []),
+          readStates: { [id]: readState },
+        });
+      } else return;
+      return true;
+    },
+    { pinnedSectionId: "pins" },
+  );
+  await until(() => client.state.catalogStatus === "ready");
+  const before = peer.messages.length;
+  const rows = client.state.threads;
+  for (const input of [
+    id.slice(0, -1),
+    `id:${id}`,
+    `#${id}`,
+    `${id} ${id}`,
+    1,
+  ]) {
+    assert.equal(exactSessionId(input), null);
+    assert.equal((await client.findSessionById(input)).thread, null);
+  }
+  assert.equal(peer.messages.length, before);
+  assert.equal(exactSessionId(`  ${id.toUpperCase()}\t`), id);
+  assert.deepEqual(await client.findSessionById(id.toUpperCase(), cwd), {
+    status: "done",
+    thread: { ...saved, readState, isPinned: true },
+  });
+  const calls = peer.messages.slice(before);
+  assert.equal(calls.length, 2);
+  for (const [i, q] of calls.entries()) {
+    assert.equal(q.method, "thread/list");
+    assert.deepEqual(q.params, {
+      includedThreadIds: [id],
+      sourceKinds:
+        i === 0 ? ["cli", "vscode", "exec", "appServer", "subAgent"] : [],
+      cwd,
+      archived: false,
+      limit: 1,
+      modelProviders: [],
+      currentAccountOnly: true,
+      useStateDbOnly: true,
+    });
+  }
+  source = "exec";
+  assert.equal((await client.findSessionById(id)).thread.source, source);
+  assert.equal(peer.messages.length, before + 3);
+  assert.equal(peer.messages.at(-1).params.cwd, undefined);
+  assert.equal(client.state.threads, rows);
+  assert.equal(client.catalogSessionById(id), null);
+  assert.equal(client.catalogSearch, null);
+});
+
+test("ID lookup rejects unscoped, malformed and hidden results without opening them", async (t) => {
+  const id = "abcdef00-0000-4000-8000-000000000002";
+  const saved = row(id, 7, { cwd: "/canvas", source: "cli" });
+  let response;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      if (typeof response === "number")
+        p.receive({
+          id: q.id,
+          error: { code: response, message: "Unavailable" },
+        });
+      else p.respond(q, response);
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  const start = peer.messages.length;
+  for (const [result, status] of [
+    [
+      page([{ ...saved, id: "abcdef00-0000-4000-8000-000000000003" }]),
+      "unsupported",
+    ],
+    [page([saved, saved]), "unsupported"],
+    [page([saved], "more"), "unsupported"],
+    [page([{ ...saved, cwd: "/canvas/other" }]), "unsupported"],
+    [{ data: null, nextCursor: null }, "unsupported"],
+    [page([{ ...saved, source: { custom: "wrong cohort" } }]), "retry"],
+    [page([{ ...saved, status: null }]), "retry"],
+    [page([{ ...saved, updatedAt: null }]), "retry"],
+    [-32602, "unsupported"],
+    [-32601, "unsupported"],
+    [-32000, "retry"],
+    [page([{ ...saved, ephemeral: true }]), "done"],
+    [page([{ ...saved, archived: true }]), "done"],
+    [page([{ ...saved, attachedToThreadId: "side" }]), "done"],
+    [page(), "done"],
+  ]) {
+    response = result;
+    const count = peer.messages.length;
+    assert.deepEqual(await client.findSessionById(id, saved.cwd), {
+      status,
+      thread: null,
+    });
+    assert.equal(
+      peer.messages.length - count,
+      response?.data?.length === 0 ? 2 : 1,
+    );
+  }
+  response = page([{ ...saved, cwd: "relative" }]);
+  assert.deepEqual(await client.findSessionById(id), {
+    status: "retry",
+    thread: null,
+  });
+  assert(
+    peer.messages
+      .slice(start)
+      .every(
+        (q) =>
+          q.method === "thread/list" && q.params.includedThreadIds?.[0] === id,
+      ),
+  );
+  assert.deepEqual(client.state.threads, []);
+});
+
+test("an inline exact match carries broadcasts, survives refresh, and leaves with its search", async (t) => {
+  const id = "abcdef00-0000-4000-8000-000000000004";
+  const saved = row(id, 4, { name: "First", cwd: "/art", source: "exec" });
+  const readState = { revision: "two", firstUnread: { type: "threadStart" } };
+  let held,
+    onPage = false;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) held = q;
+    else if (
+      q.method === "thread/list" &&
+      onPage &&
+      q.params.sourceKinds.includes("exec")
+    )
+      p.respond(q, page([saved]));
+    else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  const start = peer.messages.length;
+  const open = client.searchCatalogById(`  ${id.toUpperCase()} `);
+  await client.searchCatalogById(id.toUpperCase());
+  assert.equal(client.catalogSearch.status, "loading");
+  peer.notify("thread/name/updated", { threadId: id, threadName: "Second" });
+  peer.notify("thread/status/changed", {
+    threadId: id,
+    status: { type: "active" },
+  });
+  peer.notify("thread/readState/changed", { threadId: id, readState });
+  peer.respond(held, {
+    ...page([saved]),
+    readStates: { [id]: { revision: "one", firstUnread: null } },
+  });
+  await open;
+  assert.equal(client.catalogSearch.kind, "id");
+  assert.equal(client.catalogSearch.query, id.toUpperCase());
+  assert.deepEqual([...client.catalogSearch.ids], [id]);
+  assert.equal(client.catalogSearch.status, "done");
+  assert(
+    peer.messages
+      .slice(start)
+      .every(
+        (q) =>
+          q.method === "thread/list" && q.params.includedThreadIds?.[0] === id,
+      ),
+  );
+  assert.equal(peer.messages.length - start, 1);
+  await client.refresh(true);
+  const hit = client.catalogSessionById(id);
+  assert.equal(hit.name, "Second");
+  assert.equal(hit.status.type, "active");
+  assert.deepEqual(hit.readState, readState);
+  assert.equal(hit, client.state.threads[0]);
+  assert(!peer.messages.some((q) => q.params?.threadId === id));
+  client.clearCatalogSearch();
+  assert.equal(client.catalogSessionById(id), null);
+  assert.deepEqual(client.state.threads, []);
+
+  const second = client.searchCatalogById(id);
+  peer.respond(held, page([saved]));
+  await second;
+  onPage = true;
+  await client.refresh(true);
+  client.clearCatalogSearch();
+  assert.equal(client.catalogSessionById(id).id, id);
+  const known = client.searchCatalogById(id);
+  peer.notify("thread/archived", { threadId: id });
+  await known;
+  assert.equal(client.catalogSearch.status, "done");
+  assert.equal(client.catalogSearch.ids.size, 0);
+  assert.equal(client.catalogSessionById(id), null);
+  assert.deepEqual(client.state.threads, []);
+});
+
+test("late exact matches cannot outlive their query, directory, session or connection", async (t) => {
+  const id = "abcdef00-0000-4000-8000-000000000005";
+  const other = "abcdef00-0000-4000-8000-000000000006";
+  const saved = row(id, 1, { name: "Drawing", cwd: "/art", source: "cli" });
+  let held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      if (q.params.includedThreadIds[0] === other) p.respond(q, page());
+      else held = q;
+    } else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  const stateless = client.findSessionById(id);
+  peer.notify("thread/deleted", { threadId: id });
+  peer.respond(held, page([saved]));
+  assert.deepEqual(await stateless, { status: "done", thread: null });
+  for (const change of [
+    "term",
+    "folder",
+    "archive",
+    "delete",
+    "account",
+    "disconnect",
+  ]) {
+    const original = client.searchCatalogById(id);
+    const request = held;
+    if (change === "term") await client.searchCatalogById(other);
+    else if (change === "folder") client.setCatalogFilter("", null, saved.cwd);
+    else if (change === "archive")
+      peer.notify("thread/archived", { threadId: id });
+    else if (change === "delete")
+      peer.notify("thread/deleted", { threadId: id });
+    else if (change === "account") peer.notify("account/updated", {});
+    else peer.close();
+    peer.respond(request, page([saved]));
+    await original;
+    assert.equal(client.catalogSessionById(id), null, change);
+    assert.deepEqual(client.state.threads, [], change);
+    if (change === "term") assert.equal(client.catalogSearch.query, other);
+    if (change === "archive" || change === "delete") {
+      assert.equal(client.catalogSearch.status, "done");
+      assert.equal(client.catalogSearch.ids.size, 0);
+    }
+    client.clearCatalogSearch();
+    if (change !== "disconnect") await client.refresh(true);
+  }
+});
+
 test("directory title pages preserve loaded rows and carry live changes without fetching session histories", async (t) => {
   const cwd = "/sketches";
   const make = (i, extra) =>
@@ -3908,10 +4188,10 @@ test("directory title pages preserve loaded rows and carry live changes without 
   const first = client.searchDirectoryTitles(" Ink ");
   await client.searchDirectoryTitles("Ink");
   await first;
-  assert.equal(client.directoryTitleSearch.query, "Ink");
-  assert.equal(client.directoryTitleSearch.status, "more");
+  assert.equal(client.catalogSearch.query, "Ink");
+  assert.equal(client.catalogSearch.status, "more");
   assert.deepEqual(
-    [...client.directoryTitleSearch.ids],
+    [...client.catalogSearch.ids],
     records.slice(25, 50).map((r) => r.id),
   );
   const count = queryRequests().length;
@@ -3931,9 +4211,9 @@ test("directory title pages preserve loaded rows and carry live changes without 
   await client.refresh(true);
   assert.equal(queryRequests().length, count);
   await client.searchDirectoryTitles("Ink");
-  assert.equal(client.directoryTitleSearch.status, "done");
-  assert.equal(client.directoryTitleSearch.ids.size, 30);
-  assert(!client.directoryTitleSearch.ids.has(deleted.id));
+  assert.equal(client.catalogSearch.status, "done");
+  assert.equal(client.catalogSearch.ids.size, 30);
+  assert(!client.catalogSearch.ids.has(deleted.id));
   assert(!client.state.threads.some((r) => r.id === deleted.id));
   assert.deepEqual(
     client.state.threads.find((r) => r.id === marked.id).readState,
@@ -3959,8 +4239,8 @@ test("directory title pages preserve loaded rows and carry live changes without 
     ),
   );
   await client.loadMoreCatalogThreads();
-  client.clearDirectoryTitleSearch();
-  assert.equal(client.directoryTitleSearch, null);
+  client.clearCatalogSearch();
+  assert.equal(client.catalogSearch, null);
   assert(
     client.state.threads.some((r) => r.id === marked.id),
     "a search hit is now in the loaded directory page",
@@ -4020,8 +4300,8 @@ test("directory title search confirms opaque matches and never broadens an unsup
   client.setCatalogFilter("", null, cwd);
   await client.refresh(true);
   await client.searchDirectoryTitles("Original");
-  assert.equal(client.directoryTitleSearch.status, "done");
-  assert.deepEqual([...client.directoryTitleSearch.ids], [hidden.id]);
+  assert.equal(client.catalogSearch.status, "done");
+  assert.deepEqual([...client.catalogSearch.ids], [hidden.id]);
   const control = requests.find((q) => q.searchTerm !== "Original");
   assert.deepEqual(
     [
@@ -4034,7 +4314,7 @@ test("directory title search confirms opaque matches and never broadens an unsup
     ],
     [cwd, false, true, true, 1, []],
   );
-  client.clearDirectoryTitleSearch();
+  client.clearCatalogSearch();
   for (const [scenario, expected] of [
     ["ignored", "unsupported"],
     ["wrong-cwd", "unsupported"],
@@ -4045,16 +4325,16 @@ test("directory title search confirms opaque matches and never broadens an unsup
   ]) {
     mode = scenario;
     await client.searchDirectoryTitles("Original");
-    assert.equal(client.directoryTitleSearch.status, expected, scenario);
+    assert.equal(client.catalogSearch.status, expected, scenario);
     assert.deepEqual(
       client.state.threads.map((r) => r.id),
       [local.id],
     );
-    if (scenario !== "busy") client.clearDirectoryTitleSearch();
+    if (scenario !== "busy") client.clearCatalogSearch();
   }
   mode = "opaque";
   await client.searchDirectoryTitles("Original");
-  assert.equal(client.directoryTitleSearch.status, "done");
+  assert.equal(client.catalogSearch.status, "done");
 });
 
 test("late directory title replies cannot cross a query, directory, account or socket", async (t) => {
@@ -4085,9 +4365,9 @@ test("late directory title replies cannot cross a query, directory, account or s
     await previous;
     assert(!client.state.threads.some((r) => r.id === id), change);
     if (change === "term") {
-      assert.equal(client.directoryTitleSearch.query, "Other");
-      client.clearDirectoryTitleSearch();
-    } else assert.equal(client.directoryTitleSearch, null);
+      assert.equal(client.catalogSearch.query, "Other");
+      client.clearCatalogSearch();
+    } else assert.equal(client.catalogSearch, null);
     if (change !== "socket") {
       client.setCatalogFilter("", null, cwd);
       await client.refresh(true);
@@ -4126,7 +4406,7 @@ test("directory title paging keeps confirmed hits on retry and cannot revive arc
   });
   peer.respond(held, page(rows.slice(0, 25), "next"));
   await first;
-  assert.equal(client.directoryTitleSearch.ids.size, 23);
+  assert.equal(client.catalogSearch.ids.size, 23);
   assert(
     !client.state.threads.some((r) => [rows[0].id, rows[1].id].includes(r.id)),
   );
@@ -4138,19 +4418,19 @@ test("directory title paging keeps confirmed hits on retry and cannot revive arc
   assert.equal(held.params.cursor, "next");
   peer.respond(held, page(rows.slice(25), "next"));
   await more;
-  assert.equal(client.directoryTitleSearch.status, "retry");
-  assert.equal(client.directoryTitleSearch.ids.size, 23);
+  assert.equal(client.catalogSearch.status, "retry");
+  assert.equal(client.catalogSearch.ids.size, 23);
   const retry = client.searchDirectoryTitles("Ink");
   assert.equal(held.params.cursor, "next");
   peer.respond(held, page(rows.slice(25)));
   await retry;
-  assert.equal(client.directoryTitleSearch.ids.size, 28);
-  assert.equal(client.directoryTitleSearch.status, "done");
+  assert.equal(client.catalogSearch.ids.size, 28);
+  assert.equal(client.catalogSearch.status, "done");
   peer.notify("thread/name/updated", {
     threadId: rows[3].id,
     threadName: "Graphite",
   });
-  assert(!client.directoryTitleSearch.ids.has(rows[3].id));
+  assert(!client.catalogSearch.ids.has(rows[3].id));
   await client.refresh(true);
   assert(!client.state.threads.some((r) => r.id === rows[3].id));
 });
