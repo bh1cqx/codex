@@ -4003,6 +4003,7 @@ pre {
   font-size: var(--other-font-size, 13px);
 }
 .catalog-search {
+  --grouping-icon-width: 34px;
   position: relative;
   display: flex;
   align-items: stretch;
@@ -4028,6 +4029,8 @@ pre {
   .catalog-search .search .icon {
     width: 14px;
   }
+}
+@container (max-width: max(400px, calc(20em + 100px))) {
   .catalog-search kbd {
     display: none;
   }
@@ -4037,20 +4040,22 @@ pre {
     display: none;
   }
 }
-@container (max-width: 280px) {
+/* Budget for the grouping label, a readable query, and the two filter buttons. */
+@container (max-width: max(340px, calc(14em + 112px))) {
   #grouping {
-    width: 34px;
+    width: var(--grouping-icon-width);
+    max-width: none;
     padding: 0;
     appearance: none;
-    color: transparent;
+    font-size: 0;
   }
   #grouping option {
-    color: var(--ink);
+    font-size: var(--other-font-size, 13px);
   }
   #grouping-label {
     inset-block: 0;
     inset-inline-start: 0;
-    width: 34px;
+    width: var(--grouping-icon-width);
     display: grid;
     place-items: center;
     z-index: 1;
@@ -4117,6 +4122,9 @@ pre {
   white-space: nowrap;
 }
 @media (pointer: coarse) {
+  .catalog-search {
+    --grouping-icon-width: 44px;
+  }
   #filter-directory,
   #filter-color {
     width: 44px;
