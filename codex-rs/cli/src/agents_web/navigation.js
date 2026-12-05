@@ -1386,8 +1386,10 @@ export function installNavigator({
     lookup = 0;
   const seenSearchCursors = new Set();
   const projectedItems = new Map();
+  let ownerVisit;
   const current = (n) =>
     generation === n &&
+    (!ownerVisit || ownerVisit()) &&
     sourceAccount === client.state.catalogAccount &&
     dialog.open &&
     client.state.selectedId === sourceThreadId;
@@ -1410,13 +1412,21 @@ export function installNavigator({
       sessionSearch.userSelected = true;
     }
     const old = list.children[selected];
-    if (old) old.setAttribute("aria-selected", "false");
+    byId(`navigator-option-${selected}`)?.setAttribute(
+      "aria-selected",
+      "false",
+    );
+    const oldButton = old?.querySelector(".find-in-result");
+    if (oldButton) oldButton.tabIndex = -1;
     selected = Math.min(Math.max(index, 0), list.children.length - 1);
-    const active = list.children[selected];
+    const row = list.children[selected];
+    const active = byId(`navigator-option-${selected}`);
     if (!active) {
       keyboardTarget.removeAttribute("aria-activedescendant");
       return;
     }
+    const button = row.querySelector(".find-in-result");
+    if (button) button.tabIndex = 0;
     active.setAttribute("aria-selected", "true");
     keyboardTarget.setAttribute("aria-activedescendant", active.id);
     if (scroll) active.scrollIntoView({ block: "nearest" });
@@ -1506,6 +1516,44 @@ export function installNavigator({
     }
   }
 
+  async function findInResult(row, search) {
+    if (!activeSessionSearch(search) || !matches.includes(row)) return;
+    const { query } = search;
+    // Keep Escape available while the requested conversation attaches.
+    const handoff = ++generation;
+    clearTimeout(timer);
+    sessionSearch = null;
+    sourceThreadId = row.id;
+    dialog.setAttribute("aria-busy", "true");
+    input.readOnly = true;
+    input.focus();
+    archive.hidden =
+      sortButton.hidden =
+      previousButton.hidden =
+      more.hidden =
+        true;
+    draw([], `Opening ${row.title}…`);
+    const { state } = client;
+    if (
+      state.mainId !== row.id ||
+      state.thread?.id !== row.id ||
+      state.loadingThread
+    ) {
+      const opening = openThread(row.id);
+      ownerVisit = client.sessionVisit(row.id);
+      await opening;
+    }
+    if (generation !== handoff || !dialog.open) return;
+    const attached =
+      current(handoff) &&
+      state.thread?.id === row.id &&
+      !state.loadingThread &&
+      !state.sessionUnavailable;
+    dialog.close();
+    if (attached)
+      show("messages", "", query, undefined, client.sessionVisit(row.id));
+  }
+
   function draw(rows, message, previous = matches?.[selected]?.id) {
     let keepInView = false;
     const old = list.children[selected];
@@ -1519,14 +1567,20 @@ export function installNavigator({
       const bounds = list.getBoundingClientRect();
       keepInView = option.bottom > bounds.top && option.top < bounds.bottom;
     }
+    const focusedFind =
+      document.activeElement?.closest(".find-in-result")?.dataset.session;
     matches = rows;
+    const search = sessionSearch;
+    const hasFindActions = rows.some((row) => row.findInSession);
+    input.setAttribute("aria-haspopup", hasFindActions ? "grid" : "listbox");
+    list.setAttribute("role", hasFindActions ? "grid" : "listbox");
     const elements = rows.map((row, index) => {
       const option = document.createElement("button");
       option.type = "button";
       option.tabIndex = -1;
       option.className = "navigator-option";
       option.id = `navigator-option-${index}`;
-      option.setAttribute("role", "option");
+      option.setAttribute("role", hasFindActions ? "gridcell" : "option");
       option.setAttribute("aria-selected", "false");
       const name = document.createElement("span");
       name.className = "option-name";
@@ -1555,6 +1609,11 @@ export function installNavigator({
         name.append(detail);
       }
       option.append(name);
+      const facts = row.findInSession ? document.createElement("span") : option;
+      if (facts !== option) {
+        facts.className = "option-facts";
+        option.append(facts);
+      }
       if (row.timestamp != null) {
         const date = new Date(row.timestamp * 1000);
         const time = document.createElement("time");
@@ -1562,7 +1621,7 @@ export function installNavigator({
         time.dateTime = date.toISOString();
         time.title = `${sortButton.textContent}: ${date.toLocaleString()}`;
         time.textContent = searchDate.format(date);
-        option.append(time);
+        facts.append(time);
       }
       if (
         mode === "sessions" &&
@@ -1573,9 +1632,9 @@ export function installNavigator({
         const here = document.createElement("small");
         here.className = "navigator-here";
         here.textContent = "Open here";
-        option.append(here);
+        facts.append(here);
       }
-      if (row.thread && !row.link?.side) option.append(pill(row.thread));
+      if (row.thread && !row.link?.side) facts.append(pill(row.thread));
       if (mode === "archived") {
         const restore = document.createElement("small");
         restore.textContent = "Restore";
@@ -1583,7 +1642,28 @@ export function installNavigator({
         option.setAttribute("aria-label", `Restore and open ${row.title}`);
       }
       option.onclick = () => choose(index);
-      return option;
+      if (!hasFindActions) return option;
+      const wrapper = document.createElement("div");
+      wrapper.setAttribute("role", "row");
+      wrapper.append(option);
+      if (!row.findInSession) return wrapper;
+      wrapper.className = "navigator-result";
+      const cell = document.createElement("div");
+      cell.setAttribute("role", "gridcell");
+      const find = document.createElement("button");
+      find.type = "button";
+      find.tabIndex = -1;
+      find.className = "find-in-result secondary";
+      find.textContent = "Find matches";
+      find.title = `Find matches in ${row.title}`;
+      find.setAttribute("aria-label", find.title);
+      find.setAttribute("aria-description", row.detail);
+      find.dataset.session = row.id;
+      find.onfocus = () => highlight(index);
+      find.onclick = () => findInResult(row, search);
+      cell.append(find);
+      wrapper.append(cell);
+      return wrapper;
     });
     list.replaceChildren(...elements);
     highlight(
@@ -1593,6 +1673,12 @@ export function installNavigator({
       ),
       keepInView,
     );
+    if (focusedFind) {
+      const target = list.querySelector(
+        `.find-in-result[data-session="${CSS.escape(focusedFind)}"]`,
+      );
+      (target ?? input).focus({ preventScroll: true });
+    }
     empty.textContent = message;
     empty.hidden = !message;
   }
@@ -2001,10 +2087,12 @@ export function installNavigator({
             ...merged.gitInfo,
             branch: known.thread.gitInfo.branch,
           };
-        rows.set(
-          thread.id,
-          sessionEntry(merged, search.match, null, search.snippetPattern),
-        );
+        rows.set(thread.id, {
+          ...sessionEntry(merged, search.match, null, search.snippetPattern),
+          findInSession:
+            typeof thread.searchSnippet === "string" &&
+            Boolean(thread.searchSnippet.trim()),
+        });
       }
       const repeated = page.nextCursor && search.seen.has(page.nextCursor);
       search.cursor = repeated ? null : page.nextCursor;
@@ -2279,7 +2367,7 @@ export function installNavigator({
     }
   }
 
-  function show(next, filter = "", query = "", initialLinkScope) {
+  function show(next, filter = "", query = "", initialLinkScope, searchVisit) {
     if (
       (sessionWindow && next === "sessions") ||
       document.querySelector("dialog[open]") ||
@@ -2287,6 +2375,7 @@ export function installNavigator({
       (next === "recall" && client.state.thread.canAcceptDirectInput === false)
     )
       return;
+    dialog.removeAttribute("aria-busy");
     mode = next;
     sourceAccount = client.state.catalogAccount;
     setSearchSort(false);
@@ -2295,7 +2384,9 @@ export function installNavigator({
     scope = filter;
     catalogLinkScope = initialLinkScope;
     sourceThreadId = client.state.selectedId;
+    ownerVisit = searchVisit;
     matches = [];
+    input.readOnly = false;
     input.value = query;
     const sessions = mode === "sessions";
     const choosingLink = Boolean(catalogLinkScope);
@@ -2449,6 +2540,7 @@ export function installNavigator({
   };
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    dialog.removeAttribute("aria-busy");
     generation++;
     clearTimeout(timer);
     projectedItems.clear();
@@ -2578,15 +2670,19 @@ export function installNavigator({
     recallPrompt: () => show("recall"),
     showLinkedSessions: (query, matches) =>
       show("sessions", "", query, matches),
+    checkSearchOwner() {
+      if (
+        dialog.open &&
+        ((ownerVisit && !ownerVisit()) ||
+          sourceAccount !== client.state.catalogAccount ||
+          (sessionSearch && !activeSessionSearch(sessionSearch)))
+      )
+        dialog.close();
+    },
     refreshScopedSessions() {
       rememberVisit();
       if (!dialog.open) return;
       if (
-        sourceAccount !== client.state.catalogAccount ||
-        (sessionSearch && !activeSessionSearch(sessionSearch))
-      )
-        dialog.close();
-      else if (
         (scope &&
           (!sessionSearch?.link ||
             (!sessionSearch.link.links &&

@@ -75,7 +75,7 @@ async function verify(browser, phone) {
     await page.locator("#switch-session").click();
     const dialog = page.locator("#navigator[open]");
     const input = dialog.getByRole("combobox");
-    const results = dialog.getByRole("option");
+    const results = dialog.locator("#navigator-list .navigator-option");
     const more = dialog.getByRole("button", { name: "More matches" });
     const note = dialog.locator("#navigator-empty");
     await input.fill("fixture");
@@ -243,7 +243,7 @@ async function verifySort(browser, phone) {
       search = box.locator("#navigator-search"),
       sort = box.getByRole("button", { name: "Sort by creation time" }),
       more = box.getByRole("button", { name: "More matches" });
-    const results = box.getByRole("listbox").getByRole("option");
+    const results = box.locator("#navigator-list .navigator-option");
     const chosen = () =>
       results.locator(
         'xpath=self::*[@aria-selected="true"]/descendant::strong',
