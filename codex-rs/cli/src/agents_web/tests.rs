@@ -63,7 +63,7 @@ async fn detached_windows_are_marked_before_scripts_load() -> anyhow::Result<()>
         ("/?view=diff", true, true),
     ] {
         let response = static_asset(url.parse()?).await;
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         let html = std::str::from_utf8(&bytes)?;
         let root = html
             .split_once("<html ")

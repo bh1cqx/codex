@@ -1115,6 +1115,78 @@ export function installRowMenu(
   };
 }
 
+export function pastedSessionLink(text, page = location) {
+  if (!/^(?:https?:[\\/]|[\\/]{2})/i.test(text)) return null;
+  const invalid = {
+    error:
+      "Use Copy session link in the session menu to get a link for this search.",
+  };
+  let url;
+  try {
+    url = new URL(text, page.href);
+  } catch {
+    return /[?&#](?:thread|side|token)=/i.test(text) ? invalid : null;
+  }
+  const params = url.searchParams;
+  if (
+    url.username ||
+    url.password ||
+    params.has("token") ||
+    new URLSearchParams(url.hash.slice(1)).has("token")
+  )
+    return invalid;
+  if (!params.has("thread") && !params.has("side")) return null;
+  if (url.origin !== page.origin || url.pathname !== page.pathname)
+    return { error: "This session link belongs to another installation." };
+  if (
+    !/^https?:\/\//i.test(text) ||
+    /[\s\\#]/.test(text) ||
+    params.getAll("thread").length !== 1 ||
+    params.getAll("side").length > 1 ||
+    params.getAll("view").length > 1 ||
+    (params.has("view") && params.get("view") !== "session") ||
+    [...params.keys()].some((key) => !["thread", "side", "view"].includes(key))
+  )
+    return invalid;
+  const main = exactSessionId(params.get("thread")),
+    side = exactSessionId(params.get("side"));
+  return main &&
+    main !== side &&
+    main === params.get("thread").toLowerCase() &&
+    (!params.has("side") || (side && side === params.get("side").toLowerCase()))
+    ? { main, side }
+    : invalid;
+}
+
+export function linkedSessionLabels(thread, side, threadTitle) {
+  const parent = threadTitle(thread);
+  return side
+    ? { title: side.name || "Saved side chat", detail: `Side chat · ${parent}` }
+    : {
+        title: parent,
+        detail: thread.cwd
+          ? `Linked session · ${thread.cwd}`
+          : "Linked session",
+      };
+}
+
+export function sessionLinkStatus(status, side) {
+  switch (status) {
+    case "found":
+      return side ? "Side chat found" : "Session found";
+    case "loading":
+      return "Checking link…";
+    case "done":
+      return "Link not found";
+    case "retry":
+      return "Retry link lookup";
+    case "unsupported":
+      return "Link lookup unavailable";
+    default:
+      return side ? "Find linked side chat" : "Find linked session";
+  }
+}
+
 export function sessionSearchPattern(query) {
   return query
     ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")
@@ -1291,6 +1363,8 @@ export function installNavigator({
       }
       return;
     }
+    if (mode === "sessions" && item.link)
+      return findLinkedSession(sessionSearch, true);
     if (mode === "sessions" && item.exact) {
       const n = generation,
         token = ++lookup;
@@ -1387,13 +1461,18 @@ export function installNavigator({
         time.textContent = searchDate.format(date);
         option.append(time);
       }
-      if (row.thread?.id === client.state.mainId && mode === "sessions") {
+      if (
+        mode === "sessions" &&
+        (row.link
+          ? row.id === client.state.selectedId
+          : row.thread?.id === client.state.mainId)
+      ) {
         const here = document.createElement("small");
         here.className = "navigator-here";
         here.textContent = "Open here";
         option.append(here);
       }
-      if (row.thread) option.append(pill(row.thread));
+      if (row.thread && !row.link?.side) option.append(pill(row.thread));
       if (mode === "archived") {
         const restore = document.createElement("small");
         restore.textContent = "Restore";
@@ -1620,7 +1699,53 @@ export function installNavigator({
     );
   }
 
+  function linkInScope(link) {
+    if (!scope) return true;
+    const parent = client.catalogSessionById(link.main);
+    return Boolean(parent && sessionGroup(parent) === scope);
+  }
+
+  async function findLinkedSession(search, open = false) {
+    if (!search?.link || !activeSessionSearch(search) || search.loading) return;
+    const link = search.link;
+    search.loading = true;
+    more.disabled = true;
+    try {
+      const { status, thread, side } = await client.findSessionLink(
+        link,
+        "",
+        () => activeSessionSearch(search),
+        open,
+      );
+      if (!activeSessionSearch(search)) return;
+      more.hidden = status !== "retry";
+      more.textContent = "Retry link lookup";
+      if (!thread || !linkInScope(link)) {
+        draw([], sessionLinkStatus(status));
+      } else if (open) {
+        dialog.close();
+        openThread(link.main, true, link.side);
+      } else {
+        draw(
+          [
+            {
+              id: link.side || link.main,
+              link,
+              thread,
+              ...linkedSessionLabels(thread, side, threadTitle),
+            },
+          ],
+          "",
+        );
+      }
+    } finally {
+      search.loading = false;
+      if (activeSessionSearch(search)) more.disabled = false;
+    }
+  }
+
   async function findSessions(search) {
+    if (search.link) return findLinkedSession(search);
     if (!activeSessionSearch(search) || search.loading) return;
     search.loading = true;
     more.disabled = true;
@@ -1728,8 +1853,10 @@ export function installNavigator({
     sessionSearch = null;
     more.disabled = false;
     updateHeader();
-    const query = input.value.trim().toLowerCase();
-    sortButton.hidden = mode !== "sessions" || Boolean(scope) || !query;
+    const term = input.value.trim();
+    const query = term.toLowerCase();
+    const link = mode === "sessions" && pastedSessionLink(term);
+    sortButton.hidden = mode !== "sessions" || Boolean(scope || link) || !query;
     const byCreation = sortButton.getAttribute("aria-pressed") === "true";
     if (mode === "outline") {
       const turns = turnOutline().filter((row) =>
@@ -1809,7 +1936,24 @@ export function installNavigator({
       );
       return;
     }
-    const match = sessionSearchPattern(input.value.trim());
+    if (link) {
+      more.hidden = true;
+      if (link.error) return draw([], link.error);
+      const search = (sessionSearch = {
+        generation: current,
+        account: client.state.catalogAccount,
+        link,
+        inScope: linkInScope(link),
+      });
+      if (!search.inScope)
+        return draw([], "No linked session matches this filter.");
+      if (client.state.connection !== "connected")
+        return draw([], "Reconnect to look up this link.");
+      draw([], "Checking the linked conversation…");
+      timer = setTimeout(() => findLinkedSession(search), 220);
+      return;
+    }
+    const match = sessionSearchPattern(term);
     const exactId = exactSessionId(query);
     const confirmed = exactId && client.catalogSessionById(exactId);
     const local = client.state.threads
@@ -2082,7 +2226,12 @@ export function installNavigator({
     const sessions = ".session-entry:not([hidden]) .session-row";
     const lookup = byId("catalog-lookup");
     if (event.key === "Enter") {
-      if (event.repeat && (fromQuery || event.target === lookup)) {
+      if (
+        event.repeat &&
+        (fromQuery ||
+          event.target === lookup ||
+          event.target.closest(".linked-session-result"))
+      ) {
         event.preventDefault();
         return;
       }
@@ -2093,6 +2242,14 @@ export function installNavigator({
       const drafts = byId("filters").querySelector(
         '[data-filter="drafts"][aria-pressed="true"]',
       );
+      const link = pastedSessionLink(event.target.value.trim());
+      if (link) {
+        if (link.error) return;
+        if (first?.dataset.linkTarget === (link.side || link.main))
+          first.click();
+        else if (!drafts && !lookup.hidden) lookup.click();
+        return;
+      }
       if (exactId) {
         if (
           first?.dataset.threadId === exactId &&
@@ -2164,7 +2321,9 @@ export function installNavigator({
       )
         dialog.close();
       else if (
-        scope ||
+        (scope &&
+          (!sessionSearch?.link ||
+            sessionSearch.inScope !== linkInScope(sessionSearch.link))) ||
         (mode === "sessions" && !input.value.trim() && !matches.length)
       )
         update();

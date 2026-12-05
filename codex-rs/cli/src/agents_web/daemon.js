@@ -1807,6 +1807,8 @@ export function createAgentClient({
     for (const lookup of idLookups)
       if (lookup.id === id) Object.assign(lookup.fields, fields);
     const search = catalogSearch;
+    if (search?.side?.id === id && Object.hasOwn(fields, "name"))
+      search.side = { ...search.side, name: fields.name };
     if (search?.kind === "title") {
       if (search.patches)
         search.patches.set(id, { ...search.patches.get(id), ...fields });
@@ -2459,7 +2461,12 @@ export function createAgentClient({
     return row && visibleThread(row) && row.archived !== true ? row : null;
   }
 
-  async function findSessionById(term, directory = "", current = () => true) {
+  async function findSessionById(
+    term,
+    directory = "",
+    current = () => true,
+    fresh = false,
+  ) {
     const id = exactSessionId(term);
     const empty = (status) => ({ status, thread: null });
     if (!id || singleThreadId) return empty("unsupported");
@@ -2473,7 +2480,7 @@ export function createAgentClient({
     )
       return empty("retry");
     const known = catalogSessionById(id);
-    if (known)
+    if (known && (!fresh || !verifyLoadedMembership || !acceptsListIds))
       return {
         status: "done",
         thread: !directory || known.cwd === directory ? known : null,
@@ -2517,6 +2524,74 @@ export function createAgentClient({
       return empty("done");
     } finally {
       idLookups.delete(lookup);
+    }
+  }
+
+  async function findSessionLink(
+    link,
+    directory = "",
+    current = () => true,
+    fresh = false,
+  ) {
+    const main = exactSessionId(link?.main),
+      side = exactSessionId(link?.side);
+    const empty = (status) => ({ status, thread: null, side: null });
+    if (!main || (link.side != null && (!side || side === main)))
+      return empty("unsupported");
+    if (!side)
+      return {
+        ...(await findSessionById(main, directory, current, fresh)),
+        side: null,
+      };
+    const peer = socket,
+      account = catalogAccount;
+    const valid = () =>
+      peer === socket && account === catalogAccount && current();
+    const owner = { id: main, fields: {} },
+      child = { id: side, fields: {} };
+    idLookups.add(owner);
+    idLookups.add(child);
+    try {
+      const parent = await findSessionById(main, directory, valid, fresh);
+      if (!valid()) return empty("retry");
+      if (owner.removed || child.removed) return empty("done");
+      if (!parent.thread) return empty(parent.status);
+      if (!verifyLoadedMembership || !acceptsListIds)
+        return empty("unsupported");
+      const reply = await request("web/catalog/linkedSide", {
+        threadId: main,
+        sideThreadId: side,
+      });
+      if (!valid()) return empty("retry");
+      if (owner.removed || child.removed || reply?.side === null)
+        return empty("done");
+      const result = reply?.side;
+      if (
+        result?.id !== side ||
+        result.attachedToThreadId !== main ||
+        (result.name !== null && typeof result.name !== "string")
+      )
+        return empty("retry");
+      return {
+        status: "done",
+        thread: { ...parent.thread, ...owner.fields },
+        side: {
+          id: side,
+          attachedToThreadId: main,
+          name: Object.hasOwn(child.fields, "name")
+            ? child.fields.name
+            : result.name,
+        },
+      };
+    } catch (error) {
+      return empty(
+        valid() && [-32601, -32602].includes(error.code)
+          ? "unsupported"
+          : "retry",
+      );
+    } finally {
+      idLookups.delete(child);
+      idLookups.delete(owner);
     }
   }
 
@@ -2931,35 +3006,73 @@ export function createAgentClient({
     return orderRows([...rows.values()]);
   }
 
-  async function searchCatalogById(term) {
-    const id = exactSessionId(term);
-    if (!id || singleThreadId) return;
+  function searchCatalogById(term) {
+    return searchCatalogTarget(term, { main: term }, "id");
+  }
+
+  function searchCatalogLink(term, link, fresh = false) {
+    return searchCatalogTarget(term, link, "link", fresh);
+  }
+
+  async function searchCatalogTarget(term, link, kind, fresh = false) {
+    const id = exactSessionId(link?.main),
+      sideId = exactSessionId(link?.side);
+    if (
+      typeof term !== "string" ||
+      !term.trim() ||
+      !id ||
+      (link.side != null && (!sideId || sideId === id)) ||
+      singleThreadId
+    )
+      return;
     const query = term.trim();
-    if (catalogSearch?.kind !== "id" || catalogSearch.query !== query) {
+    if (
+      catalogSearch?.kind !== kind ||
+      catalogSearch.query !== query ||
+      catalogSearch.main !== id ||
+      catalogSearch.sideId !== sideId
+    ) {
       clearCatalogSearch(false);
-      catalogSearch = { kind: "id", query, ids: new Set(), extra: new Set() };
+      catalogSearch = {
+        kind,
+        query,
+        main: id,
+        sideId,
+        ids: new Set(),
+        extra: new Set(),
+      };
     }
     const search = catalogSearch;
-    if (["loading", "done", "unsupported"].includes(search.status)) return;
+    if (
+      search.status === "loading" ||
+      (!fresh && ["done", "unsupported"].includes(search.status))
+    )
+      return;
     search.status = "loading";
     changed();
     const current = () =>
       catalogSearch === search && search.status === "loading";
-    const { status, thread } = await findSessionById(
-      id,
-      catalogDirectory,
-      current,
-    );
+    const result =
+      kind === "link"
+        ? await findSessionLink(link, catalogDirectory, current, fresh)
+        : await findSessionById(id, catalogDirectory, current);
     if (!current()) return;
-    if (thread) {
-      search.ids.add(id);
+    const { status, thread } = result;
+    if (thread || search.extra.size) {
       const rows = new Map(state.threads.map((row) => [row.id, row]));
-      if (rows.has(id) && !confirmedCatalogIds?.has(id))
-        rows.set(id, { ...rows.get(id), ...thread });
-      state.threads = mergeCatalogSearchRows(rows, [thread]);
-    }
+      for (const extra of search.extra) rows.delete(extra);
+      search.ids.clear();
+      if (thread) {
+        search.ids.add(id);
+        if (rows.has(id) && !confirmedCatalogIds?.has(id))
+          rows.set(id, { ...rows.get(id), ...thread });
+      }
+      state.threads = mergeCatalogSearchRows(rows, thread ? [thread] : []);
+    } else search.ids.clear();
+    if (kind === "link") search.side = result.side;
     search.status = status;
     changed();
+    return result;
   }
 
   async function searchDirectoryTitles(term) {
@@ -3043,11 +3156,17 @@ export function createAgentClient({
     confirmedCatalogIds?.delete(id);
     for (const lookup of idLookups) if (lookup.id === id) lookup.removed = true;
     if (!catalogSearch) return;
-    if (
-      catalogSearch.kind === "id" &&
-      exactSessionId(catalogSearch.query) === id
-    )
+    if (id && (catalogSearch.main === id || catalogSearch.sideId === id)) {
       catalogSearch.status = "done";
+      catalogSearch.side = null;
+      catalogSearch.ids.clear();
+      if (catalogSearch.extra.size) {
+        state.threads = state.threads.filter(
+          (row) => !catalogSearch.extra.has(row.id),
+        );
+        catalogSearch.extra.clear();
+      }
+    }
     catalogSearch.removed?.add(id);
     catalogSearch.ids.delete(id);
   }
@@ -4318,6 +4437,7 @@ export function createAgentClient({
   }
 
   function removeSide(id, removal) {
+    removeCatalogSearchHit(id);
     const parent = state.mainId;
     const active = state.selectedId === id;
     const openingAnother = sideOpen && (sideOpen.childId ?? sideOpen.id) !== id;
@@ -4871,6 +4991,7 @@ export function createAgentClient({
         chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
       );
     if (method === "thread/archived" || method === "thread/deleted") {
+      removeCatalogSearchHit(id);
       sideListRemovals?.add(id);
       const archive = sideArchives.get(id);
       if (archive) archive.confirmed = true;
@@ -5049,7 +5170,6 @@ export function createAgentClient({
       clearQuestionDelivery(id);
     if (method === "thread/deleted" || method === "thread/archived") {
       listing?.archived.add(id);
-      removeCatalogSearchHit(id);
       state.threads = state.threads.filter((row) => row.id !== id);
       changed();
     }
@@ -5856,7 +5976,9 @@ export function createAgentClient({
     setCatalogFilter,
     catalogSessionById,
     findSessionById,
+    findSessionLink,
     searchCatalogById,
+    searchCatalogLink,
     searchDirectoryTitles,
     clearCatalogSearch,
     get catalogSearch() {

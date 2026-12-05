@@ -474,6 +474,7 @@ async fn relay(
     let mut goal_checks = tokio::task::JoinSet::new();
     let mut goal_change = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
+    let mut side_lookups = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
     let mut outgoing_answers = HashMap::new();
@@ -622,6 +623,16 @@ async fn relay(
                             (request, generation, result, reservation)
                         });
                     }
+                    Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home))) => {
+                        if side_lookups.is_empty() {
+                            let socket = state.socket.clone();
+                            side_lookups.spawn(async move {
+                                (id, account_generation, side::linked_side(&socket, &home, parent, child).await)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A side chat lookup is in progress."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::CatalogMembership(id, ids))) => {
                         if !catalog_lookups.is_empty() {
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"Session lookup is already running."}}).to_string())).await?;
@@ -767,6 +778,14 @@ async fn relay(
                     PermissionRoute::Browser(message)=>browser.send(BrowserMessage::text(message.to_string())).await?,
                     PermissionRoute::Daemon(request)=>daemon.send(DaemonMessage::text(request)).await?,
                 }
+            }
+            Some(done) = side_lookups.join_next(), if !side_lookups.is_empty() => {
+                let (id, account, result) = done?;
+                let message = match result {
+                    Ok(side) if account == account_generation => json!({"id":id,"result":{"side":side}}).to_string(),
+                    _ => rpc_error(Some(&id), -32000, "Could not verify the side chat. Try again."),
+                };
+                browser.send(BrowserMessage::text(message)).await?;
             }
             Some(done) = catalog_lookups.join_next(), if !catalog_lookups.is_empty() => {
                 let (id, account, result) = done?;
@@ -972,6 +991,7 @@ enum BrowserRequest {
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
     CatalogMembership(RequestId, Vec<ThreadId>),
+    LinkedSide(RequestId, ThreadId, ThreadId, PathBuf),
 }
 
 struct CatalogMark {
@@ -1694,6 +1714,43 @@ fn client_message(
                 "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
                 "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
             }));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/catalog/linkedSide" => {
+            let parse = || {
+                let params = req.params.as_ref()?.as_object()?;
+                let id = |field: &str| {
+                    let text = params.get(field)?.as_str()?;
+                    let id = ThreadId::from_string(text).ok()?;
+                    (id.to_string() == text).then_some(id)
+                };
+                let parent = id("threadId")?;
+                let child = id("sideThreadId")?;
+                (params.len() == 2 && parent != child).then_some((parent, child))
+            };
+            let (parent, child) = parse().ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Expected a main session and a distinct side chat ID.",
+                )
+            })?;
+            let home = tab
+                .home
+                .clone()
+                .filter(|_| tab.account_lookup == catalog_membership::AccountLookup::Indexed)
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Saved side chat lookup is unavailable.",
+                    )
+                })?;
+            return Ok(Some(BrowserRequest::LinkedSide(
+                req.id.clone(),
+                parent,
+                child,
+                home,
+            )));
         }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/loadedMembership" => {
             let ids = tab

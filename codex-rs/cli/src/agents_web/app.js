@@ -57,6 +57,9 @@ import {
   installSelectionCopy,
   installSessionDivider,
   sessionSearchPattern,
+  pastedSessionLink,
+  linkedSessionLabels,
+  sessionLinkStatus,
 } from "./navigation.js";
 import {
   installPinReorder,
@@ -513,7 +516,9 @@ function updateUrl(id, replace = false, side = null) {
   if (url.href !== location.href)
     history[replace ? "replaceState" : "pushState"]({}, "", url);
 }
+let linkActivation = 0;
 function openThread(id, push = true, side = null) {
+  linkActivation++;
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
   if (!sessionWindow && id && state?.mainId !== id)
     catalogReturn = rememberCatalogRow(id);
@@ -2116,7 +2121,9 @@ moreSessions.onclick = async () => {
         (reset.hidden ? activeCatalogFilter() : reset)?.focus();
       }
       moreSessions.removeAttribute("aria-disabled");
-      moreSessions.hidden = !client.hasMoreCatalogThreads;
+      moreSessions.hidden =
+        Boolean(pastedSessionLink($("query").value.trim())) ||
+        !client.hasMoreCatalogThreads;
     }
   }
 };
@@ -2176,7 +2183,10 @@ catalogLookup.onclick = () => {
   )
     return;
   const query = $("query").value.trim();
-  if (exactSessionId(query)) void client.searchCatalogById(query);
+  const link = pastedSessionLink(query);
+  if (link?.error) return;
+  if (link) void client.searchCatalogLink(query, link);
+  else if (exactSessionId(query)) void client.searchCatalogById(query);
   else void client.searchDirectoryTitles(query);
 };
 $("filter-draft-attachments").onclick = () => {
@@ -2410,6 +2420,43 @@ function draftMarker() {
   marker.title = "Unsent reply in this tab";
   return marker;
 }
+function linkedSessionRow(query, link, title, detail) {
+  const item = el("li", "session-entry");
+  item.id = `session-entry-${link.main}`;
+  const row = button("", "session-row linked-session-result", async () => {
+    const attempt = ++linkActivation;
+    const target = link.side || link.main;
+    const result = await client.searchCatalogLink(query, link, true);
+    if (
+      !result?.thread ||
+      attempt !== linkActivation ||
+      $("query").value.trim() !== query
+    )
+      return;
+    renderCatalog();
+    if (
+      $("session-list").querySelector(".linked-session-result")?.dataset
+        .linkTarget === target
+    )
+      openThread(link.main, true, link.side);
+  });
+  row.dataset.linkTarget = link.side || link.main;
+  const labels = el("span", "linked-result-labels");
+  const name = el("strong", "", title);
+  const context = el("small", "", detail);
+  for (const field of [name, context]) {
+    field.dir = "auto";
+    field.title = field.textContent;
+  }
+  labels.append(name, context);
+  row.append(
+    icon(link.side ? "side-chat-icon" : "folder"),
+    labels,
+    icon("chevron"),
+  );
+  item.append(row);
+  return item;
+}
 function sessionRow(
   thread,
   elapsed,
@@ -2621,7 +2668,9 @@ function rememberCatalogView() {
         directory: catalogDirectory,
         recentDirectoryIds: [...recentDirectoryFilters.keys()],
         color: catalogColor,
-        query: $("query").value,
+        query: pastedSessionLink($("query").value.trim())?.error
+          ? ""
+          : $("query").value,
         collapsed: [...collapsedCatalogGroups],
         collapsedSearch: [...collapsedSearchGroups],
       }),
@@ -2658,7 +2707,13 @@ function restoreCatalogView() {
     }
     if (view.color === "any" || SESSION_COLORS.includes(view.color))
       catalogColor = view.color;
-    if (typeof view.query === "string") $("query").value = view.query;
+    if (typeof view.query === "string") {
+      if (pastedSessionLink(view.query.trim())?.error) {
+        view.query = "";
+        sessionStorage.setItem(catalogViewKey, JSON.stringify(view));
+      }
+      $("query").value = view.query;
+    }
     for (const [keys, set] of [
       [view.collapsed, collapsedCatalogGroups],
       [view.collapsedSearch, collapsedSearchGroups],
@@ -2897,16 +2952,23 @@ function renderCatalog() {
   );
   const filterStatus = client.catalogFilterStatus;
   const savedSearch = client.catalogSearch;
-  const exactId = exactSessionId(query);
+  const link = pastedSessionLink(query);
+  const exactId = link?.main ?? exactSessionId(query);
   const known = exactId && client.catalogSessionById(exactId);
   const found = Boolean(
-    known && (!catalogDirectory || known.cwd === catalogDirectory),
+    known &&
+      (!catalogDirectory || known.cwd === catalogDirectory) &&
+      (!link ||
+        (savedSearch?.kind === "link" &&
+          savedSearch.status === "done" &&
+          savedSearch.ids.has(exactId) &&
+          (!link.side || savedSearch.side?.id === link.side))),
   );
   const threads = state.threads;
   if (query !== previousCatalogQuery) {
     if (previousCatalogQuery !== null) collapsedSearchGroups.clear();
     previousCatalogQuery = query;
-    catalogMatch = sessionSearchPattern(query);
+    catalogMatch = link ? null : sessionSearchPattern(query);
   }
   const grouping = $("grouping").value;
   const colors = state.preferences?.sessionColors;
@@ -2935,6 +2997,7 @@ function renderCatalog() {
     client.hasMoreCatalogThreads,
     filterStatus,
     savedSearch?.status,
+    savedSearch?.side?.name,
     found,
     state.catalogAccount,
   ]);
@@ -3012,6 +3075,24 @@ function renderCatalog() {
       !(filter === "drafts" && draft)
     )
       continue;
+    if (link) {
+      if (found && thread.id === link.main) {
+        const { title, detail } = linkedSessionLabels(
+          thread,
+          savedSearch.side,
+          threadTitle,
+        );
+        visible.push({
+          thread,
+          row: {
+            key: thread.id,
+            version: ["link", query, title, detail],
+            build: () => linkedSessionRow(query, link, title, detail),
+          },
+        });
+      }
+      continue;
+    }
     const operation =
       key === "working" && state.thread?.id === thread.id
         ? selectedOperation
@@ -3204,7 +3285,7 @@ function renderCatalog() {
     target?.focus({ preventScroll: true });
   }
   if (!moreSessions.hasAttribute("aria-disabled"))
-    moreSessions.hidden = !client.hasMoreCatalogThreads;
+    moreSessions.hidden = Boolean(link) || !client.hasMoreCatalogThreads;
   const moreLabel =
     catalogDirectory && filterStatus === "more"
       ? "Load more in this directory"
@@ -3223,34 +3304,44 @@ function renderCatalog() {
   attachmentsToggle.hidden = filter !== "drafts";
   attachmentsToggle.setAttribute("aria-pressed", String(draftsWithAttachments));
   const searchSummary = $("catalog-search-summary");
-  searchSummary.hidden = !query && attachmentsToggle.hidden;
+  searchSummary.hidden =
+    (!query || Boolean(link?.error)) && attachmentsToggle.hidden;
   searchSummary.toggleAttribute("data-exact-id", Boolean(exactId));
-  $("catalog-match-count").hidden = !query;
+  $("catalog-match-count").hidden = !query || Boolean(link && !found);
+  $("catalog").classList.toggle("searching-link", Boolean(link));
   const searchAll = $("search-all-sessions");
   searchAll.hidden =
-    filter === "drafts" || Boolean(catalogDirectory || catalogColor);
+    filter === "drafts" || Boolean(link || catalogDirectory || catalogColor);
   searchAll.disabled = searchAll.hidden || state.connection !== "connected";
   const searchAllLabel = exactId ? "Search mentions" : "Search all sessions";
   const searchAllText = searchAll.querySelector("span");
   if (searchAllText.textContent !== searchAllLabel)
     searchAllText.textContent = searchAllLabel;
-  catalogLookup.hidden = !query || (!exactId && !catalogDirectory);
+  catalogLookup.hidden =
+    !query || Boolean(link?.error) || (!exactId && !catalogDirectory);
   const lookupStatus = found ? "found" : savedSearch?.status;
-  const lookupState = (exactId ? idLookupStates : directoryTitleStates)[
-    lookupStatus
-  ];
+  const lookupState = link
+    ? null
+    : (exactId ? idLookupStates : directoryTitleStates)[lookupStatus];
   if (!catalogLookup.hidden) {
-    const label =
-      lookupState?.label ?? (exactId ? "Find by ID" : "Search titles");
+    const label = link
+      ? sessionLinkStatus(lookupStatus, link.side)
+      : (lookupState?.label ?? (exactId ? "Find by ID" : "Search titles"));
     const text = catalogLookup.querySelector("span");
     if (text.textContent !== label) text.textContent = label;
-    catalogLookup.title = exactId
-      ? "Find this exact saved session"
-      : "Search saved titles and previews using the capitalization you typed";
+    catalogLookup.title = link
+      ? label
+      : exactId
+        ? "Find this exact saved session"
+        : "Search saved titles and previews using the capitalization you typed";
     catalogLookup.setAttribute(
       "aria-label",
-      lookupState?.label ??
-        (exactId ? "Find session by ID" : "Search titles in this directory"),
+      link
+        ? label
+        : (lookupState?.label ??
+            (exactId
+              ? "Find session by ID"
+              : "Search titles in this directory")),
     );
     catalogLookup.setAttribute(
       "aria-disabled",
@@ -3283,7 +3374,26 @@ function renderCatalog() {
           : "Waiting for the daemon. If the web server restarted, reopen the private URL printed by the CLI.";
     else if (state.catalogStatus === "error")
       empty.textContent = "Could not load sessions.";
-    else if (lookupState) empty.textContent = lookupState.empty;
+    else if (link) {
+      if (link.error) empty.textContent = link.error;
+      else if (found)
+        empty.textContent =
+          "The linked conversation does not match your active filters.";
+      else if (lookupStatus === "unsupported")
+        empty.textContent =
+          "This daemon cannot look up this saved conversation. Open the copied link in your address bar.";
+      else if (lookupStatus === "done")
+        empty.textContent = "No saved conversation matches this link here.";
+      else if (lookupStatus === "retry")
+        empty.textContent = "Could not check the link. Try again.";
+      else if (lookupStatus === "loading")
+        empty.textContent = "Checking the saved conversation…";
+      else
+        empty.textContent =
+          filter === "drafts"
+            ? `Choose ${sessionLinkStatus(null, link.side)} to check this link in Drafts.`
+            : `Press Enter to find the linked ${link.side ? "side chat" : "session"}.`;
+    } else if (lookupState) empty.textContent = lookupState.empty;
     else if (filterStatus === "retry")
       empty.textContent = catalogDirectory
         ? "Could not check older sessions in this directory."

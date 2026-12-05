@@ -100,22 +100,48 @@ pub(super) fn account_lookup(initialized: &Value) -> AccountLookup {
     }
 }
 
+async fn indexed_page(
+    peer: &mut DaemonRpc,
+    ids: &[ThreadId],
+    sources: &[&str],
+    current: bool,
+) -> anyhow::Result<Value> {
+    let params = json!({
+        "includedThreadIds": ids,
+        "sourceKinds": sources,
+        "modelProviders": [],
+        "currentAccountOnly": current,
+        "archived": false,
+        "useStateDbOnly": true,
+        "limit": ids.len(),
+    });
+    peer.call("thread/list", params).await
+}
+
 async fn indexed_ids(
     peer: &mut DaemonRpc,
     ids: &[ThreadId],
     sources: &[&str],
     current: bool,
 ) -> anyhow::Result<HashSet<ThreadId>> {
-    let params = json!({
-        "includedThreadIds": ids,
-        "sourceKinds": sources,
-        "modelProviders": [],
-        "currentAccountOnly": current,
-        "useStateDbOnly": true,
-        "limit": ids.len(),
-    });
-    let page = peer.call("thread/list", params).await?;
-    listed_ids(&page, ids)
+    listed_ids(&indexed_page(peer, ids, sources, current).await?, ids)
+}
+
+pub(super) async fn has_main(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        peer.account_lookup == AccountLookup::Indexed,
+        "Indexed lookup is unavailable"
+    );
+    for sources in [&["cli", "vscode", "exec", "appServer", "subAgent"][..], &[]] {
+        let page = indexed_page(peer, &[id], sources, true).await?;
+        if listed_ids(&page, &[id])?.contains(&id) {
+            let row = &page["data"][0];
+            return Ok(row["ephemeral"] == false
+                && row["attachedToThreadId"].is_null()
+                && row["archived"] != true);
+        }
+    }
+    Ok(false)
 }
 
 fn listed_ids(page: &Value, ids: &[ThreadId]) -> anyhow::Result<HashSet<ThreadId>> {
