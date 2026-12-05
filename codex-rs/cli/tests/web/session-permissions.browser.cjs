@@ -335,23 +335,99 @@ async function smallScreen(browser) {
   });
   try {
     const srv = source();
-    await fixture([a], (q) => srv.handle(q))(context);
+    let socket;
+    let prefs = { palette: "github", colorScheme: "dark" };
+    await fixture([a, b], (q) => {
+      socket = q.peer;
+      if (q.method === "web/preferences/update")
+        prefs = { ...prefs, ...q.params };
+      else if (q.method !== "web/preferences/get") return srv.handle(q);
+      socket.send(JSON.stringify({ id: q.id, result: prefs }));
+      return true;
+    })(context);
     const page = await context.newPage();
     await page.goto(origin + "/#token=test");
     await page.locator(`[data-thread-id="${a}"]`).tap();
-    await page.getByRole("button", { name: "Session details" }).tap();
+    const toggle = page.locator("#session-details-toggle");
     await ensureMode(page, read);
+    const neutralToggle = await background(toggle);
+    const box = await toggle.boundingBox();
+    srv.external(a, full);
+    await ensureMode(page, full);
+    const activeToggle = await background(toggle);
+    assert.notEqual(activeToggle, neutralToggle);
+    assert(
+      await page
+        .getByRole("button", { name: "Session details", exact: true })
+        .isVisible(),
+    );
+    assert.deepEqual(await toggle.boundingBox(), box);
+    assert.equal(
+      await toggle.locator("use").getAttribute("href"),
+      "#lock-open",
+    );
+    assert.match(await toggle.getAttribute("aria-description"), /Full Access/);
+    await checkPaintedFill(toggle);
+    srv.external(a, "Full Access");
+    await ensureMode(page, "Full Access");
+    assert.equal(await background(toggle), neutralToggle);
+    assert.equal(await toggle.getAttribute("aria-description"), null);
+    srv.external(a, full);
+    await ensureMode(page, full);
+    await toggle.tap();
+    assert.equal(await background(toggle), neutralToggle);
     const field = selector(page);
     const bounds = await field.boundingBox();
     assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 321);
-    const neutral = await background(field);
-    srv.external(a, full);
-    await ensureMode(page, full);
-    assert.notEqual(await background(field), neutral);
     await checkPaintedFill(field);
+    const highlighted = await background(field);
     await select(page, workspace);
     await ensureMode(page, workspace);
-    assert.equal(await background(field), neutral);
+    assert.notEqual(await background(field), highlighted);
+    await toggle.tap();
+    srv.external(a, full);
+    await ensureMode(page, full);
+
+    for (const action of ["Cancel", "Save"]) {
+      await page.locator("#preferences").tap();
+      const dialog = page.getByRole("dialog", { name: "Preferences" });
+      const section = dialog.locator("#header-preferences");
+      if (!(await section.evaluate((el) => el.open)))
+        await section.locator("summary").tap();
+      await section
+        .getByRole("checkbox", { name: "Mobile: Permissions" })
+        .uncheck();
+      assert.equal(await background(toggle), neutralToggle);
+      assert.equal(await toggle.getAttribute("aria-description"), null);
+      await dialog.getByRole("button", { name: action, exact: true }).tap();
+      await dialog.waitFor({ state: "hidden" });
+      if (action === "Cancel")
+        await page.locator("#session-details-toggle.full-access").waitFor();
+      assert.equal(
+        await background(toggle),
+        action === "Cancel" ? activeToggle : neutralToggle,
+      );
+    }
+    await toggle.tap();
+    assert(await field.isHidden());
+    await toggle.tap();
+    socket.send(
+      JSON.stringify({
+        method: "web/preferences/changed",
+        params: { ...prefs, mobileHeader: { permissions: true } },
+      }),
+    );
+    await page.locator("#session-details-toggle.full-access").waitFor();
+    await page.locator("#back").tap();
+    await page.locator(`[data-thread-id="${b}"]`).tap();
+    await ensureMode(page, workspace);
+    assert.equal(await background(toggle), neutralToggle);
+    srv.external(b, full);
+    await ensureMode(page, full);
+    await socket.close({ code: 1000 });
+    await page.locator('#connection[data-state="disconnected"]').waitFor();
+    assert.equal(await background(toggle), neutralToggle);
+    assert.equal(await toggle.getAttribute("aria-description"), null);
     assert.deepEqual(setCalls(srv), [{ threadId: a, id: workspace }]);
   } finally {
     await context.close();

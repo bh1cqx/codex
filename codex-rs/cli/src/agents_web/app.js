@@ -478,6 +478,7 @@ const detailsToggle = $("session-details-toggle");
 detailsToggle.onclick = () => {
   const expanded = detailsToggle.getAttribute("aria-expanded") === "false";
   detailsToggle.setAttribute("aria-expanded", String(expanded));
+  renderDetailsPermission(lastHeaderProfile?.permissions);
 };
 function placeSessionTitle() {
   const compact = phoneHeader.matches && !$("conversation").hidden;
@@ -6809,10 +6810,32 @@ function accountQuotas(rates) {
     ];
   });
 }
+function renderDetailsPermission(showPermissions) {
+  const fullAccess = Boolean(
+    showPermissions &&
+      phoneHeader.matches &&
+      detailsToggle.getAttribute("aria-expanded") === "false" &&
+      state?.connection === "connected" &&
+      !state.loadingThread &&
+      !state.sessionUnavailable &&
+      state.thread?.id === state.selectedId &&
+      currentPermission().id === ":danger-full-access",
+  );
+  if (detailsToggle.classList.contains("full-access") === fullAccess) return;
+  detailsToggle.classList.toggle("full-access", fullAccess);
+  detailsToggle
+    .querySelector("use")
+    .setAttribute("href", fullAccess ? "#lock-open" : "#chevron");
+  detailsToggle.title = fullAccess
+    ? "Session details · Full Access"
+    : "Session details";
+  detailsToggle.ariaDescription = fullAccess ? "Full Access is enabled." : null;
+}
 function renderHeader(preferences) {
   const phone = phoneHeader.matches;
   const profile =
     preferences?.[phone ? "mobileHeader" : "desktopHeader"] ?? DEFAULT_HEADER;
+  renderDetailsPermission(profile.permissions);
   const rates = state?.connection === "connected" ? state.rateLimits : null;
   const resources =
     state?.connection === "connected" ? state.hostResources : null;
@@ -9521,6 +9544,9 @@ function showWindowStatus(message) {
 function render() {
   frame = 0;
   if (!state) return;
+  const id = state.selectedId;
+  const changedThread = renderedThread !== id;
+  if (changedThread) detailsToggle.setAttribute("aria-expanded", "false");
   $("messages").inert = state.loadingThread;
   syncWorktreeOwner();
   decisionInbox.sync();
@@ -9618,8 +9644,6 @@ function render() {
   )
     showError(state.error);
   lastError = state.error;
-  const id = state.selectedId;
-  const changedThread = renderedThread !== id;
   const detail = Boolean(id);
   renderSideNavigation();
   renderUnconfirmedDrafts();
@@ -9633,7 +9657,6 @@ function render() {
   else refreshDialog = null;
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
-  if (changedThread) detailsToggle.setAttribute("aria-expanded", "false");
   placeSessionTitle();
   syncSessionDivider?.();
   if (sessionWindow) {
