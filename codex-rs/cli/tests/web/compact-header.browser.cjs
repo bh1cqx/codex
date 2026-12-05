@@ -314,6 +314,116 @@ async function verify(browser, width, fixed = false) {
     await ctx.close();
   }
 }
+async function scheduledHeader(browser, width, other, tomorrow) {
+  const page = await browser.newPage({
+    viewport: { width, height: 640 },
+    isMobile: true,
+    hasTouch: true,
+    timezoneId: "UTC",
+    locale: "en-US",
+  });
+  try {
+    await page.clock.setFixedTime(new Date("2026-05-29T03:01:00Z"));
+    const atMs = Date.parse(`2026-05-${tomorrow ? "30" : "29"}T23:58:47Z`);
+    let socket;
+    await fixture([id], ({ peer, method, id: seq }) => {
+      socket = peer;
+      let result;
+      if (method === "web/scheduledWakes")
+        result = {
+          wakes: { [id]: { atMs, check: true, unit: "review.timer" } },
+        };
+      else if (method === "web/preferences/get")
+        result = {
+          colorScheme: "system",
+          palette: "github",
+          mobileFontSizes: { other },
+        };
+      else return false;
+      peer.send(JSON.stringify({ id: seq, result }));
+      return true;
+    })(page);
+    await page.goto(`${origin}/?thread=${id}#token=test`);
+    const badge = page.locator("#thread-status .scheduled");
+    await badge.waitFor();
+    await page.waitForFunction(
+      (px) =>
+        getComputedStyle(document.querySelector("#thread-status .scheduled"))
+          .fontSize === `${px}px`,
+      other,
+    );
+    assert.match(await badge.textContent(), /Checks at 23:58:47/);
+    if (tomorrow) assert.match(await badge.textContent(), /May 30/);
+    assert(
+      await badge.evaluate((node) => {
+        const clock = new Range();
+        const text = node.firstChild;
+        const start = text.data.indexOf("23:58:47");
+        clock.setStart(text, start);
+        clock.setEnd(text, start + 8);
+        const rect = clock.getBoundingClientRect();
+        return (
+          clock.getClientRects().length === 1 &&
+          rect.right <= node.getBoundingClientRect().right + 1
+        );
+      }),
+      "Keep the complete clock readable on one line",
+    );
+    const actions = page.getByRole("button", {
+      name: "Session actions",
+      exact: true,
+    });
+    const button = await actions.boundingBox();
+    const search = await page.locator("#find-prompt").boundingBox();
+    assert(
+      Math.abs(button.y - search.y) <= 1,
+      `Actions wrapped on a ${width}px screen`,
+    );
+    assert(
+      width - button.x - button.width <= 8,
+      "Actions must stay at the right edge",
+    );
+    await actions.tap();
+    const menu = page.locator("#thread-actions-menu");
+    socket.send(
+      JSON.stringify({
+        method: "thread/status/changed",
+        params: {
+          threadId: id,
+          status: { type: "active", activeFlags: ["waitingOnUserInput"] },
+        },
+      }),
+    );
+    await page.locator('#thread-status .pill[data-status="input"]').waitFor();
+    assert.deepEqual(
+      await actions.boundingBox(),
+      button,
+      "A live status change keeps the open menu anchored",
+    );
+    if (width === 320 && browser.browserType() === chromium) {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+      await page.waitForFunction(() => visualViewport.scale === 2);
+    }
+    await page.waitForFunction(() => {
+      const menu = document.getElementById("thread-actions-menu");
+      const box = menu.getBoundingClientRect(),
+        v = visualViewport;
+      return (
+        !menu.hidden &&
+        menu.scrollWidth <= menu.clientWidth + 1 &&
+        box.left >= v.offsetLeft &&
+        box.right <= v.offsetLeft + v.width + 1 &&
+        box.top >= v.offsetTop &&
+        box.bottom <= v.offsetTop + v.height + 1
+      );
+    });
+    await menu.getByRole("menuitem", { name: "Rename", exact: true }).tap();
+    await page.getByRole("dialog", { name: "Rename session" }).waitFor();
+  } finally {
+    await page.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const engine = process.argv.includes("--webkit") ? webkit : chromium;
@@ -325,6 +435,8 @@ if (require.main === module)
     try {
       for (const w of [320, 390, 430, 1280]) await verify(b, w);
       await verify(b, 320, true);
+      await scheduledHeader(b, 390, 14, false);
+      await scheduledHeader(b, 320, 24, true);
     } finally {
       await b.close();
     }
