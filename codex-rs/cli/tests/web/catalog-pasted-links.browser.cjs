@@ -23,19 +23,24 @@ async function check(browser, phone) {
     updatedAt: 1800000000 - i,
     canAcceptDirectInput: true,
   }));
-  const [cold, first, second] = rows;
+  const copiedRows = rows.slice(0, 13);
+  const [cold, first, second] = copiedRows;
+  const last = copiedRows.at(-1);
+  const titles = copiedRows.map((row) => row.name);
   const opened = [],
     searches = [],
     lookups = [];
   let hold = false,
     release,
-    gone = false;
+    gone = false,
+    retryId;
   const link = (row) => `${origin}/?thread=${row.id}`;
-  const copied = [cold, first, second].map(link).join("\n");
+  const copied = copiedRows.map(link).join("\n");
   const activate = (node) => (phone ? node.tap() : node.press("Enter"));
   const root = page.locator("#navigator[open]"),
     list = page.locator("#query"),
-    input = root.getByRole("combobox");
+    input = root.getByRole("combobox"),
+    picker = root.getByRole("listbox", { name: "Choose a linked session" });
   const options = root.getByRole("option"),
     names = () => options.locator("strong").allTextContents();
   const entry = (row) =>
@@ -83,6 +88,12 @@ async function check(browser, phone) {
         if (ids) {
           lookups.push(...ids);
           assert(params.currentAccountOnly && !params.archived);
+          if (retryId && ids.includes(retryId)) {
+            peer.send(
+              JSON.stringify({ id, error: { code: -32000, message: "Retry" } }),
+            );
+            return true;
+          }
         }
         const pool = rows
           .filter(
@@ -120,7 +131,8 @@ async function check(browser, phone) {
     })(page);
     await page.goto(origin + "/#token=test");
     await activate(page.locator("#select-sessions"));
-    for (const row of [second, cold, first]) await activate(entry(row));
+    for (const row of [second, cold, first, ...copiedRows.slice(3)])
+      await activate(entry(row));
     await activate(page.locator("#selection-actions"));
     await activate(
       page.getByRole("menuitem", { name: "Copy session links", exact: true }),
@@ -129,7 +141,7 @@ async function check(browser, phone) {
       name: "Clipboard unavailable",
     });
     await page
-      .getByText("3 session links copied", { exact: true })
+      .getByText("13 session links copied", { exact: true })
       .or(fallback)
       .waitFor();
     if (await fallback.isVisible()) {
@@ -151,19 +163,40 @@ async function check(browser, phone) {
     });
     if (phone) await activate(find);
     else await list.press("Enter");
+    await picker.waitFor();
+    assert(await input.isHidden());
+    assert(await root.getByRole("button", { name: "Archived" }).isHidden());
     for (let i = 0; !release && i < 100; i++) await page.waitForTimeout(40);
     assert(release, "The chooser requested the older session");
     await selected(first).waitFor();
-    assert.deepEqual(await names(), [first.name, second.name]);
-    await input.press("ArrowDown");
+    assert.deepEqual(await names(), titles.slice(1));
+    await page.keyboard.press("ArrowDown");
     await selected(second).waitFor();
+    await page.keyboard.press("End");
+    await selected(last).waitFor();
     release();
     await options.getByText(cold.name, { exact: true }).waitFor();
-    assert.deepEqual(await names(), [cold.name, first.name, second.name]);
+    assert.deepEqual(await names(), titles);
+    await selected(last).waitFor();
+    assert(
+      await picker.evaluate((box) => {
+        const option = box.querySelector('[aria-selected="true"]');
+        return (
+          box === document.activeElement &&
+          box.getAttribute("aria-activedescendant") === option.id &&
+          option.getBoundingClientRect().bottom <=
+            box.getBoundingClientRect().bottom + 1
+        );
+      }),
+    );
+    await page.keyboard.press("Home");
+    await selected(cold).waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
     await selected(second).waitFor();
     assert.deepEqual(opened, []);
     if (phone) await options.getByText(second.name, { exact: true }).tap();
-    else await input.press("Enter");
+    else await page.keyboard.press("Enter");
     await page.waitForFunction(
       (id) => new URL(location.href).searchParams.get("thread") === id,
       second.id,
@@ -176,7 +209,13 @@ async function check(browser, phone) {
     await activate(page.locator("#back"));
     await page.locator("#catalog-lookup:focus").waitFor();
     assert.equal(await list.inputValue(), copied.replaceAll("\n", " "));
+    await activate(find);
+    await picker.waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#catalog-lookup:focus").waitFor();
     await activate(page.locator("#switch-session"));
+    await root.getByRole("button", { name: "Archived" }).waitFor();
+    assert(await input.evaluate((field) => field === document.activeElement));
     await paste(input);
     const old = options.getByText(cold.name, { exact: true });
     await old.waitFor();
@@ -184,11 +223,23 @@ async function check(browser, phone) {
     if (phone) await old.tap();
     else await old.click();
     await root
-      .getByText(/2 of 3 linked sessions found\. 1 not found\./)
+      .getByText(/12 of 13 linked sessions found\. 1 not found\./)
       .waitFor();
-    assert.deepEqual(await names(), [first.name, second.name]);
+    assert.deepEqual(await names(), titles.slice(1));
     assert.deepEqual(opened, [second.id]);
     await input.press("Escape");
+    const later = rows.at(-1);
+    retryId = later.id;
+    await list.fill([first, later].map(link).join(" "));
+    await activate(find);
+    const retry = root.getByRole("button", { name: "Retry link lookup" });
+    await retry.waitFor();
+    retryId = null;
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await options.getByText(later.name, { exact: true }).waitFor();
+    assert(await picker.evaluate((box) => box === document.activeElement));
+    await page.keyboard.press("Escape");
     const unsafe = `For review ${link(first)}#token=fixture`;
     await list.fill(unsafe);
     assert(await find.isHidden());
