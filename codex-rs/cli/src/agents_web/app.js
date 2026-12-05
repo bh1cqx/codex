@@ -54,6 +54,7 @@ import {
   appendSearchMatch,
   catalogMatchParts,
   installCatalogColorFilter,
+  installStatusFilters,
   installDiffNavigation,
   installHeaderActions,
   installNavigator,
@@ -472,6 +473,7 @@ function recordDraftDelivery(change) {
   return true;
 }
 let filter = "all";
+let checkClearedDrafts = false;
 let draftsWithAttachments = false;
 let catalogDirectory = "";
 let pendingDirectoryFilter = "";
@@ -2285,6 +2287,7 @@ const syncCatalogColorFilter = installCatalogColorFilter((color) => {
   catalogColor = color;
   renderCatalog();
 });
+const syncStatusFilters = installStatusFilters();
 $("more-filters").onchange = (event) => {
   filter = event.currentTarget.value;
   schedule();
@@ -3253,7 +3256,10 @@ function renderCatalog() {
     sessionSelection.clear();
     decisionInbox.close(false);
   }
-  if (filter !== "drafts") draftsWithAttachments = false;
+  if (filter !== "drafts") {
+    draftsWithAttachments = false;
+    checkClearedDrafts = false;
+  }
   const query = $("query").value.trim();
   if (client.catalogSearch && client.catalogSearch.query !== query)
     client.clearCatalogSearch();
@@ -3490,32 +3496,24 @@ function renderCatalog() {
     [...uncheckedDrafts].some(
       (id) => matchesCatalogColor(id) && isCatalogDraft(id),
     );
+  if (checkClearedDrafts && state.catalogStatus === "ready") {
+    if (counts.drafts) checkClearedDrafts = false;
+    else if (!partialDraftCount) {
+      checkClearedDrafts = false;
+      filter = "all";
+      return renderCatalog();
+    }
+  }
   const draftCount = `${counts.drafts}${partialDraftCount ? "+" : ""}`;
   const draftCountHint = partialDraftCount
     ? "More drafts may be in older sessions."
     : "";
-  for (const node of $("filters").querySelectorAll("button")) {
-    const isDraft = node.dataset.filter === "drafts";
-    if (isDraft) {
-      node.hidden = !counts.drafts && !partialDraftCount && filter !== "drafts";
-      node.title = draftCountHint;
-    }
-    node.setAttribute("aria-pressed", String(node.dataset.filter === filter));
-    const count = node.querySelector(".count");
-    const text = isDraft ? draftCount : String(counts[node.dataset.filter]);
-    if (count.textContent !== text) count.textContent = text;
-  }
-  const more = $("more-filters");
-  for (const option of more.options) {
-    if (!option.value) continue;
-    const isDraft = option.value === "drafts";
-    if (isDraft) option.title = draftCountHint;
-    const text = `${groupNames[option.value]} ${isDraft ? draftCount : counts[option.value]}`;
-    if (option.textContent !== text) option.textContent = text;
-  }
-  more.value = ["unread", "idle", "saved", "drafts"].includes(filter)
-    ? filter
-    : "";
+  syncStatusFilters(
+    filter,
+    Boolean(counts.drafts || partialDraftCount || filter === "drafts"),
+    { ...counts, drafts: draftCount },
+    draftCountHint,
+  );
   for (const node of $("session-activity").querySelectorAll("button"))
     node.querySelector(".count").textContent =
       globalActivity[node.dataset.scope];
@@ -6784,8 +6782,13 @@ function catalogDraftIds() {
   return (draftSessionIds ??= [...draftCandidateIds()].filter(isCatalogDraft));
 }
 function updateDraftCatalog(id, hadDraft, excerptChanged = false) {
-  if (hadDraft !== hasDraft(id)) draftSessionIds = null;
-  else if (!excerptChanged) return;
+  if (hadDraft !== hasDraft(id)) {
+    draftSessionIds = null;
+    if (hadDraft && filter === "drafts")
+      checkClearedDrafts =
+        !draftsWithAttachments ||
+        ![...drafts.keys(), ...attachmentDrafts.keys()].some(isCatalogDraft);
+  } else if (!excerptChanged) return;
   catalogOptions = null;
   schedule();
 }

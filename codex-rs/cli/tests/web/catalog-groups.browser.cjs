@@ -394,37 +394,69 @@ async function verifyFilteredFolds(browser, touch) {
     await page.close();
   }
 }
-async function checkLargeFilterCounts(page) {
-  // Measure the native select at its preferred width, then put it back in the phone toolbar.
-  const geometries = await page.locator("#filters").evaluate((group) => {
-    const more = group.querySelector("select");
-    const counts = [...group.querySelectorAll(".count")].map((badge, i) => {
-      const original = badge.textContent;
-      badge.textContent = i === 0 ? "525" : i === 2 ? "210" : "105";
-      return [badge, original];
-    });
-    const sizes = ["saved", "unread"].map((value) => {
-      const option = more.querySelector(`[value="${value}"]`);
-      const original = option.textContent;
-      option.textContent = `${original.split(" ")[0]} 105`;
-      more.value = value;
-      const width = more.getBoundingClientRect().width;
-      const fits = group.scrollWidth <= group.clientWidth + 1;
-      more.style.position = "absolute";
-      const preferred = more.getBoundingClientRect().width;
-      more.style.removeProperty("position");
-      option.textContent = original;
-      return { value, width, preferred, fits };
-    });
-    more.value = "";
-    for (const [badge, text] of counts) badge.textContent = text;
-    return sizes;
+async function checkLargeFilterCounts(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 820 },
+    hasTouch: true,
+    isMobile: true,
   });
-  for (const geometry of geometries)
-    assert(
-      geometry.fits && geometry.width >= geometry.preferred - 1,
-      JSON.stringify(geometry),
-    );
+  try {
+    const template = catalog().threads[0];
+    const statuses = [
+      { type: "active", activeFlags: [] },
+      { type: "active", activeFlags: ["waitingOnApproval"] },
+      { type: "notLoaded" },
+    ];
+    const rows = Array.from({ length: 315 }, (_, i) => ({
+      ...template,
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      status: statuses[i % statuses.length],
+    }));
+    const unread = {
+      revision: "pending",
+      firstUnread: { type: "threadStart" },
+    };
+    await fixture([], ({ id, method, params, peer }) => {
+      if (method !== "thread/list") return false;
+      const start = Number(params.cursor ?? 0),
+        end = start + params.limit;
+      const data = params.sourceKinds?.length ? [] : rows.slice(start, end);
+      const readStates = Object.fromEntries(data.map((r) => [r.id, unread]));
+      const nextCursor = data.length && end < rows.length ? String(end) : null;
+      peer.send(
+        JSON.stringify({ id, result: { data, readStates, nextCursor } }),
+      );
+      return true;
+    })(page);
+    await page.goto(`${origin}/#token=test`);
+    await page
+      .locator('[data-filter="all"] .count')
+      .filter({ hasText: /^315$/ })
+      .waitFor();
+    for (const [value, label] of [
+      ["saved", "Inactive 105"],
+      ["unread", "Unread 315"],
+    ]) {
+      const more = page.getByRole("combobox", { name: "More session filters" });
+      await more.selectOption(value);
+      assert.equal(await more.locator("option:checked").textContent(), label);
+      const geometry = await more.evaluate((select) => {
+        const group = select.parentElement;
+        const width = select.getBoundingClientRect().width;
+        const fits = group.scrollWidth <= group.clientWidth + 1;
+        select.style.position = "absolute";
+        const preferred = select.getBoundingClientRect().width;
+        select.style.removeProperty("position");
+        return { width, preferred, fits };
+      });
+      assert(
+        geometry.fits && geometry.width >= geometry.preferred - 1,
+        JSON.stringify(geometry),
+      );
+    }
+  } finally {
+    await page.close();
+  }
 }
 async function verifyFilters(browser, width, sidebar = 0) {
   const touch = width < 761,
@@ -506,7 +538,6 @@ async function verifyFilters(browser, width, sidebar = 0) {
       width >= 761 ? 5 : 1,
       "Spacing between adjacent session rows",
     );
-    if (width === 320) await checkLargeFilterCounts(p);
     if (touch) {
       const more = group.getByRole("combobox", {
         name: "More session filters",
@@ -571,8 +602,11 @@ async function verifyFilters(browser, width, sidebar = 0) {
       if (touch) assert(g.height >= 44);
     }
     const needs = group.locator('[data-filter="attention"]');
-    if (touch) await needs.tap();
-    else await needs.click();
+    const overflow = group.getByRole("combobox", {
+      name: "More session filters",
+    });
+    if (await needs.isVisible()) await (touch ? needs.tap() : needs.click());
+    else await overflow.selectOption("attention");
     await p.locator("#list-empty").waitFor();
     assert.equal(await needs.getAttribute("aria-pressed"), "true");
     host.status(1, { type: "active", activeFlags: ["waitingOnApproval"] });
@@ -580,11 +614,21 @@ async function verifyFilters(browser, width, sidebar = 0) {
     await p
       .locator(`.session-row[data-thread-id="${host.threads[1].id}"]`)
       .waitFor();
-    assert(await group.locator('[data-filter="working"] .count').isVisible());
+    if (!(await group.locator('[data-filter="working"] .count').isVisible()))
+      assert.equal(
+        await overflow
+          .locator('option[value="working"]:not([hidden])')
+          .textContent(),
+        "Working 0",
+      );
     host.status(1, { type: "idle" });
     await counts([5, 0, 0, 0, 4, 1, 0]);
     await p.locator("#list-empty").waitFor();
-    assert(await needs.locator(".count").isVisible());
+    if (!(await needs.locator(".count").isVisible()))
+      assert.equal(
+        await overflow.locator("option:checked").textContent(),
+        "Needs you 0",
+      );
     if (!sidebar || sidebar === 330) {
       host.setPreferences({
         sessionListWidth: sidebar || null,
@@ -712,6 +756,7 @@ if (require.main === module)
         : {},
     );
     try {
+      await checkLargeFilterCounts(b);
       await verifyUnchangedRefresh(b);
       for (const touch of [false, true]) {
         await verifyFilteredFolds(b, touch);
