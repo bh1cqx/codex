@@ -40,7 +40,8 @@ function host(catalogIds = ids) {
   };
   let archiveFailure = null,
     held = null,
-    listTmuxAfter = null;
+    listTmuxAfter = null,
+    offline = false;
   return {
     requests,
     pins,
@@ -64,8 +65,16 @@ function host(catalogIds = ids) {
       archived.add(id);
       notify("thread/archived", { threadId: id });
     },
+    disconnect() {
+      offline = true;
+      for (const peer of peers) peer.close();
+    },
     async setup(ctx) {
       await fixture(catalogIds, ({ id, method, params, peer }) => {
+        if (offline) {
+          peer.close();
+          return true;
+        }
         if (!peers.has(peer)) {
           peers.add(peer);
           peer.onClose(() => peers.delete(peer));
@@ -176,6 +185,90 @@ async function expectSelection(p, ids) {
     },
     [...ids].sort(),
   );
+}
+async function copyLinks(browser, mobile) {
+  const ctx = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1320, height: 810 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const api = host();
+    await api.setup(ctx);
+    await ctx.addInitScript((draftId) => {
+      sessionStorage.setItem(`codex-draft:${draftId}`, "Keep this draft");
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (text) => {
+            if (window.denyClipboard) throw new Error("Clipboard unavailable");
+            window.copied = text;
+          },
+        },
+      });
+    }, b);
+    const p = await ctx.newPage();
+    p.setDefaultTimeout(6000);
+    await p.goto(origin + "/?filter=working#token=test");
+    await row(p, c).waitFor();
+    const use = (control) => (mobile ? control.tap() : control.press("Enter"));
+    const actions = p.locator("#selection-actions");
+    const links = item(p, "Copy session links");
+    const expected = (ids) =>
+      ids.map((id) => `${origin}/?thread=${id}`).join("\n");
+    await use(p.locator("#select-sessions"));
+    for (const id of [c, b, a]) await use(row(p, id));
+    await expectSelection(p, [a, b, c]);
+    if (mobile) await entry(p, b).locator(".row-more").tap();
+    else await row(p, b).press("Shift+F10");
+    await links.waitFor();
+    // Menu opening may list desktop tmux destinations; copying is entirely local.
+    const requests = api.requests.length;
+    await use(links);
+    await p
+      .locator("#row-feedback")
+      .getByText("3 session links copied")
+      .waitFor();
+    assert.equal(await p.evaluate(() => window.copied), expected([a, b, c]));
+    assert.equal(api.requests.length, requests);
+    await expectSelection(p, [a, b, c]);
+
+    await use(actions);
+    await links.waitFor();
+    api.remove(c);
+    await menu(p).waitFor({ state: "hidden" });
+    await expectSelection(p, [a, b]);
+    api.disconnect();
+    await p.waitForFunction(
+      () =>
+        document.querySelector("#connection").dataset.state === "disconnected",
+    );
+    await use(actions);
+    assert.deepEqual(await menu(p).getByRole("menuitem").allTextContents(), [
+      "Copy session links",
+    ]);
+    await p.evaluate(() => (window.denyClipboard = true));
+    await use(links);
+    const dialog = p.getByRole("dialog", { name: "Clipboard unavailable" });
+    const field = dialog.getByRole("textbox", {
+      name: "Copy these session links",
+    });
+    assert.equal(await field.inputValue(), expected([a, b]));
+    assert(
+      await field.evaluate(
+        (e) =>
+          e.readOnly && e.selectionEnd - e.selectionStart === e.value.length,
+      ),
+    );
+    await use(dialog.getByRole("button", { name: "Close" }));
+    await expectSelection(p, [a, b]);
+    assert.equal(
+      await p.evaluate((id) => sessionStorage.getItem(`codex-draft:${id}`), b),
+      "Keep this draft",
+    );
+    assert(!api.requests.some((r) => r.method === "thread/resume"));
+  } finally {
+    await ctx.close();
+  }
 }
 async function toolbar(browser, mobile) {
   const width = mobile ? 320 : 1320;
@@ -523,6 +616,7 @@ if (require.main === module)
       for (const mobile of [false, true]) {
         await review(b, mobile);
         await toolbar(b, mobile);
+        await copyLinks(b, mobile);
       }
     } finally {
       await b.close();
