@@ -1097,9 +1097,18 @@ export function installRowMenu(
   document.addEventListener("focusin", dismissOutside);
   scrollRoot.addEventListener("scroll", () => {
     if (!id) return;
-    // Scrolling a row into view can deliver its event after the menu opens.
+    // Scroll anchoring can move the opener by a fraction of a CSS pixel.
     const box = triggerFor(currentRow())?.getBoundingClientRect();
-    if (!box || box.left !== triggerBox.left || box.top !== triggerBox.top)
+    const view = scrollRoot.getBoundingClientRect();
+    if (
+      !box ||
+      Math.abs(box.left - triggerBox.left) >= 1 ||
+      Math.abs(box.top - triggerBox.top) >= 1 ||
+      box.bottom <= view.top ||
+      box.top >= view.bottom ||
+      box.right <= view.left ||
+      box.left >= view.right
+    )
       dismiss();
   });
   window.addEventListener("resize", () => dismiss());
