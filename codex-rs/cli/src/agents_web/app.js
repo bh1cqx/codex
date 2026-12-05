@@ -3357,11 +3357,13 @@ function renderCatalog() {
     $("catalog-match-count").textContent = countText;
   const empty = $("list-empty");
   empty.hidden = visible.length > 0;
-  $("reset-catalog-filters").hidden =
-    empty.hidden ||
-    state.connection !== "connected" ||
-    state.catalogStatus !== "ready" ||
-    !(query || filter !== "all" || catalogColor || catalogDirectory);
+  const reset = $("reset-catalog-filters");
+  const filtered = Boolean(
+    query || filter !== "all" || catalogColor || catalogDirectory,
+  );
+  if (!filtered && document.activeElement === reset)
+    activeCatalogFilter()?.focus({ preventScroll: true });
+  reset.hidden = !filtered;
   $("retry-catalog").hidden =
     state.connection !== "connected" ||
     (filterStatus !== "retry" &&

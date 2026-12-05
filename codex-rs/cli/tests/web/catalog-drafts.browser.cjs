@@ -110,9 +110,13 @@ async function check(browser, mobile) {
       mobile
         ? page.locator("#more-filters").selectOption("drafts")
         : page.locator('[data-filter="drafts"]').click();
+    const clear = page.getByRole("button", {
+      name: "Clear filters and search",
+    });
     await selectDrafts();
     await row(page, ids[1]).waitFor({ state: "detached" });
     await preview.getByText("Unsent", { exact: true }).waitFor();
+    assert(await clear.isVisible());
     assert((await preview.innerText()).includes(firstLine));
     assert(!(await preview.textContent()).includes("Double-check the scale"));
     assert(!(await preview.textContent()).includes(history));
@@ -126,7 +130,10 @@ async function check(browser, mobile) {
       .locator(".snippet mark")
       .getByText("telescope", { exact: true })
       .waitFor();
-    await page.locator('[data-filter="all"]').click();
+    if (mobile) await clear.tap();
+    else await clear.press("Enter");
+    assert.equal(await page.locator("#query").inputValue(), "");
+    await draftCount(page, 1);
     await preview.getByText(history, { exact: true }).waitFor();
     const heading = page.locator("#session-preview-heading");
     if (!mobile) assert.equal(await heading.innerText(), "Last interaction");

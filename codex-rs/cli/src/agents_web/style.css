@@ -4295,6 +4295,56 @@ pre {
 .reading .catalog-actions {
   gap: 0;
 }
+#reset-catalog-filters {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding-inline: 8px;
+  min-height: 32px;
+  color: var(--link);
+  border-radius: 6px;
+  font-size: var(--other-font-size, 13px);
+  font-weight: 560;
+  white-space: nowrap;
+}
+#reset-catalog-filters:is(:hover, :focus-visible) {
+  background: var(--selected);
+}
+@container (max-width: 500px) {
+  .catalog-heading:has(#reset-catalog-filters:not([hidden])) {
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  #reset-catalog-filters {
+    padding-inline: 0;
+  }
+  #reset-catalog-filters .icon,
+  #reset-catalog-filters span span {
+    display: none;
+  }
+}
+@container (max-width: 285px) {
+  #reset-catalog-filters .icon {
+    display: block;
+  }
+  #reset-catalog-filters > span {
+    display: none;
+  }
+  @media (pointer: fine) {
+    .catalog-heading:has(#reset-catalog-filters:not([hidden]))
+      .catalog-actions
+      button {
+      width: 32px;
+    }
+  }
+}
+@media (pointer: coarse) {
+  #reset-catalog-filters {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 .reading #new-session {
   width: 44px;
   padding: 0;
