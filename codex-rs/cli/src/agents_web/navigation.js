@@ -1133,17 +1133,37 @@ export function installRowMenu(
   };
 }
 
+const sessionLinkStart = /(?:https?:[\\/]|[\\/]{2})/i;
+
 export function pastedSessionLink(text, page = location) {
-  if (!/^(?:https?:[\\/]|[\\/]{2})/i.test(text)) return null;
+  if (!sessionLinkStart.test(text)) return null;
   const invalid = {
-    error:
-      "Use Copy session link in the session menu to get a link for this search.",
+    error: "Paste only URLs from Copy session link or Copy session links.",
   };
+  const parts = text.trim().split(/\s+/);
+  const results = parts.map((part) => {
+    const offset = part.search(sessionLinkStart);
+    if (offset < 0) return null;
+    const result = parseSessionLink(part.slice(offset), page, invalid);
+    return offset > 0 && result ? invalid : result;
+  });
+  if (!results.some(Boolean)) return null;
+  const error = results.find((result) => result?.error);
+  if (results.some((result) => !result)) return invalid;
+  if (error) return error;
+  if (results.length === 1) return results[0];
+  const unique = new Map(
+    results.map((link) => [`${link.main}/${link.side ?? ""}`, link]),
+  );
+  return { links: [...unique.values()] };
+}
+
+function parseSessionLink(text, page, invalid) {
   let url;
   try {
     url = new URL(text, page.href);
   } catch {
-    return /[?&#](?:thread|side|token)=/i.test(text) ? invalid : null;
+    return /[?&#](?:thread|side|token)(?:=|%3d)/i.test(text) ? invalid : null;
   }
   const params = url.searchParams;
   if (
@@ -1153,7 +1173,9 @@ export function pastedSessionLink(text, page = location) {
     new URLSearchParams(url.hash.slice(1)).has("token")
   )
     return invalid;
-  if (!params.has("thread") && !params.has("side")) return null;
+  if (!params.has("thread") && !params.has("side")) {
+    return /[?&#](?:thread|side|token)(?:=|%3d)/i.test(text) ? invalid : null;
+  }
   if (url.origin !== page.origin || url.pathname !== page.pathname)
     return { error: "This session link belongs to another installation." };
   if (
@@ -1327,7 +1349,8 @@ export function installNavigator({
     dialog.open &&
     client.state.selectedId === sourceThreadId;
   let archiveCursor = null;
-  let scope = "";
+  let scope = "",
+    catalogLinkScope;
   let restoring = false;
   let mode,
     sourceAccount,
@@ -1381,8 +1404,11 @@ export function installNavigator({
       }
       return;
     }
-    if (mode === "sessions" && item.link)
+    if (mode === "sessions" && item.link) {
+      if (sessionSearch?.link?.links)
+        return openBundledLink(sessionSearch, item);
       return findLinkedSession(sessionSearch, true);
+    }
     if (mode === "sessions" && item.exact) {
       const n = generation,
         token = ++lookup;
@@ -1717,10 +1743,107 @@ export function installNavigator({
     );
   }
 
-  function linkInScope(link) {
-    if (!scope) return true;
-    const parent = client.catalogSessionById(link.main);
-    return Boolean(parent && sessionGroup(parent) === scope);
+  function linkInScope(link, thread) {
+    if (!scope && !catalogLinkScope) return true;
+    const parent = thread ?? client.catalogSessionById(link.main);
+    return Boolean(
+      parent &&
+        (!scope || sessionGroup(parent) === scope) &&
+        (!catalogLinkScope || catalogLinkScope(parent)),
+    );
+  }
+  function bundleRow(link, result) {
+    if (!result.thread || !linkInScope(link, result.thread)) return null;
+    return {
+      id: link.side || link.main,
+      link,
+      thread: result.thread,
+      ...linkedSessionLabels(result.thread, result.side, threadTitle),
+    };
+  }
+
+  function drawBundle(search) {
+    const links = search.link.links;
+    const rows = [];
+    let pending = 0,
+      missing = 0,
+      unavailable = 0,
+      retry = 0,
+      filtered = 0;
+    for (const [i, link] of links.entries()) {
+      const result = search.results[i];
+      if (!result) {
+        pending++;
+        continue;
+      }
+      const row = bundleRow(link, result);
+      if (row) rows.push(row);
+      else if (result.thread) filtered++;
+      else if (result.status === "retry") retry++;
+      else if (result.status === "unsupported") unavailable++;
+      else missing++;
+    }
+    const note = [
+      `${rows.length} of ${links.length} linked ${links.length === 1 ? "session" : "sessions"} found.`,
+      pending && `Checking ${pending} more…`,
+      missing && `${missing} not found.`,
+      filtered && `${filtered} outside the current filters.`,
+      unavailable && `${unavailable} unavailable.`,
+      retry && `${retry} could not be checked.`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    more.hidden = !retry;
+    more.disabled = search.loading;
+    more.textContent = "Retry link lookup";
+    draw(rows, note);
+  }
+
+  async function findBundle(search) {
+    if (!activeSessionSearch(search) || search.loading) return;
+    const active = () => activeSessionSearch(search);
+    const { links } = search.link;
+    const pending = links.keys();
+    let frame;
+    search.loading = true;
+    more.disabled = true;
+    async function checkLinks() {
+      for (const i of pending) {
+        if (!active()) return;
+        if (search.results[i] && search.results[i].status !== "retry") continue;
+        const result = await client.findSessionLink(links[i], "", active);
+        if (!active()) return;
+        search.results[i] = result;
+        frame ??= requestAnimationFrame(() => {
+          frame = undefined;
+          if (active()) drawBundle(search);
+        });
+      }
+    }
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(3, links.length) }, checkLinks),
+      );
+    } finally {
+      cancelAnimationFrame(frame);
+      search.loading = false;
+      if (active()) drawBundle(search);
+    }
+  }
+
+  async function openBundledLink(search, item) {
+    const attempt = ++lookup;
+    const valid = () => activeSessionSearch(search) && lookup === attempt;
+    if (!valid()) return;
+    const result = await client.findSessionLink(item.link, "", valid, true);
+    if (!valid()) return;
+    if (!bundleRow(item.link, result)) {
+      search.results[search.link.links.indexOf(item.link)] = result;
+      drawBundle(search);
+      return;
+    }
+    dialog.close();
+    openThread(item.link.main, true, item.link.side);
   }
 
   async function findLinkedSession(search, open = false) {
@@ -1763,6 +1886,7 @@ export function installNavigator({
   }
 
   async function findSessions(search) {
+    if (search.link?.links) return findBundle(search);
     if (search.link) return findLinkedSession(search);
     if (!activeSessionSearch(search) || search.loading) return;
     search.loading = true;
@@ -1957,6 +2081,24 @@ export function installNavigator({
     if (link) {
       more.hidden = true;
       if (link.error) return draw([], link.error);
+      if (link.links) {
+        if (client.state.connection !== "connected")
+          return draw([], "Reconnect to look up these links.");
+        const results = link.links.map(({ main, side }) => {
+          const thread = !side && client.catalogSessionById(main);
+          return thread ? { status: "done", thread } : null;
+        });
+        const search = (sessionSearch = {
+          generation: current,
+          account: client.state.catalogAccount,
+          link,
+          results,
+        });
+        drawBundle(search);
+        if (results.some((result) => !result))
+          timer = setTimeout(() => findBundle(search), 220);
+        return;
+      }
       const search = (sessionSearch = {
         generation: current,
         account: client.state.catalogAccount,
@@ -2070,7 +2212,7 @@ export function installNavigator({
     }
   }
 
-  function show(next, filter = "", query = "") {
+  function show(next, filter = "", query = "", initialLinkScope) {
     if (
       (sessionWindow && next === "sessions") ||
       document.querySelector("dialog[open]") ||
@@ -2084,6 +2226,7 @@ export function installNavigator({
     byId("navigator-author").hidden = mode !== "messages";
     author.value = "all";
     scope = filter;
+    catalogLinkScope = initialLinkScope;
     sourceThreadId = client.state.selectedId;
     matches = [];
     input.value = query;
@@ -2116,6 +2259,21 @@ export function installNavigator({
     byId("switch-shortcut").textContent = "⌘ K";
   for (const trigger of byId("session-activity").querySelectorAll("button")) {
     trigger.onclick = () => show("sessions", trigger.dataset.scope);
+  }
+  for (const field of [byId("query"), input]) {
+    field.addEventListener("paste", (event) => {
+      if (field === input && mode !== "sessions") return;
+      const text = event.clipboardData?.getData("text/plain");
+      if (!text || !/[\r\n]/.test(text) || !pastedSessionLink(text)) return;
+      event.preventDefault();
+      field.setRangeText(
+        text.replace(/[\r\n]+/g, " "),
+        field.selectionStart,
+        field.selectionEnd,
+        "end",
+      );
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
   }
   byId("switch-session").onclick = () => show("sessions");
   byId("search-all-sessions").onclick = () =>
@@ -2263,7 +2421,10 @@ export function installNavigator({
       const link = pastedSessionLink(event.target.value.trim());
       if (link) {
         if (link.error) return;
-        if (first?.dataset.linkTarget === (link.side || link.main))
+        if (
+          !link.links &&
+          first?.dataset.linkTarget === (link.side || link.main)
+        )
           first.click();
         else if (!drafts && !lookup.hidden) lookup.click();
         return;
@@ -2330,6 +2491,8 @@ export function installNavigator({
   });
   return {
     recallPrompt: () => show("recall"),
+    showLinkedSessions: (query, matches) =>
+      show("sessions", "", query, matches),
     refreshScopedSessions() {
       rememberVisit();
       if (!dialog.open) return;
@@ -2341,7 +2504,8 @@ export function installNavigator({
       else if (
         (scope &&
           (!sessionSearch?.link ||
-            sessionSearch.inScope !== linkInScope(sessionSearch.link))) ||
+            (!sessionSearch.link.links &&
+              sessionSearch.inScope !== linkInScope(sessionSearch.link)))) ||
         (mode === "sessions" && !input.value.trim() && !matches.length)
       )
         update();
