@@ -888,4 +888,4 @@ if (require.main === module)
     console.error(e);
     process.exitCode = 1;
   });
-module.exports = { runVisual };
+module.exports = { renderedContrast, runVisual };

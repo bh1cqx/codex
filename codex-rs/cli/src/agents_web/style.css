@@ -1549,6 +1549,15 @@ kbd {
   font-size: var(--other-font-size, 12px);
   font-weight: 600;
 }
+:root[data-session-color-style="background"]
+  .session-face[data-color]
+  .row-last-failure {
+  justify-self: start;
+  max-inline-size: 100%;
+  padding-inline: 0.25em;
+  border-radius: 3px;
+  background-color: var(--error-bg);
+}
 .row-project,
 .row-time,
 .thread-location,
