@@ -156,10 +156,11 @@ async function check(browser, phone) {
       ),
     );
     const y = await open(17);
+    threads[17].status = { type: "idle" };
     socket.send(
       JSON.stringify({
         method: "thread/status/changed",
-        params: { threadId: threads[17].id, status: { type: "idle" } },
+        params: { threadId: threads[17].id, status: threads[17].status },
       }),
     );
     await row(17).waitFor({ state: "detached" });
