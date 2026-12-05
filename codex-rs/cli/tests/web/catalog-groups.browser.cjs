@@ -383,6 +383,31 @@ async function verifyFilteredFolds(browser, touch) {
       await toggle(page, "Recent").getAttribute("aria-expanded"),
       "false",
     );
+    const query = page.locator("#query"),
+      recent = toggle(page, "Recent");
+    const focused = (node) =>
+      node.evaluate((el) => el === document.activeElement);
+    await heading.press("Space");
+    await query.press("ArrowDown");
+    assert(await focused(heading));
+    await query.press("ArrowUp");
+    assert(await focused(recent));
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    assert.equal(await recent.getAttribute("aria-expanded"), "false");
+    await query.focus();
+    await page.keyboard.down("Enter");
+    await row.waitFor();
+    assert(await focused(row));
+    await page.keyboard.down("Enter");
+    await recent.focus();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal(await heading.getAttribute("aria-expanded"), "true");
+    assert.equal(await recent.getAttribute("aria-expanded"), "false");
+    assert(!new URL(page.url()).searchParams.has("thread"));
+    assert(await page.locator("#navigator").isHidden());
+    await query.press("ArrowDown");
+    assert(await focused(row));
     await hit(page.locator("#reset-catalog-filters"));
     await assertGroups(page, { Pinned: 2, Recent: 3 });
     assert.equal(await heading.getAttribute("aria-expanded"), "false");
@@ -390,6 +415,15 @@ async function verifyFilteredFolds(browser, touch) {
       await toggle(page, "Recent").getAttribute("aria-expanded"),
       "true",
     );
+    await recent.press("Space");
+    await query.press("ArrowDown");
+    assert(await focused(heading));
+    await query.press("ArrowUp");
+    assert(await focused(recent));
+    await query.press("Enter");
+    assert(await focused(query));
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    assert.equal(await recent.getAttribute("aria-expanded"), "false");
   } finally {
     await page.close();
   }
