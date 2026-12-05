@@ -738,12 +738,14 @@ export function installStatusFilters() {
   let active = "all",
     eligible = [],
     signature;
+  const activeButton = () =>
+    buttons.find((button) => button.dataset.filter === active);
   function fit() {
     const width = space.getBoundingClientRect().width;
     if (!width) return;
     const focused = document.activeElement;
-    const focusedOverflow = focused === more && Boolean(more.value);
-    const current = buttons.find((button) => button.dataset.filter === active);
+    const focusedOverflow = focused === more && more.value === active;
+    const current = activeButton();
     for (const button of buttons) button.hidden = !eligible.includes(button);
     const style = getComputedStyle(bar);
     const available =
@@ -782,9 +784,10 @@ export function installStatusFilters() {
     if (
       focused === more &&
       (more.hidden || (focusedOverflow && !current.hidden))
-    )
-      current.focus({ preventScroll: true });
-    else if (buttons.includes(focused) && focused.hidden)
+    ) {
+      // Hiding an open native picker can commit another status during layout.
+      activeButton().focus({ preventScroll: true });
+    } else if (buttons.includes(focused) && focused.hidden)
       (eligible.includes(focused) || current.hidden ? more : current).focus({
         preventScroll: true,
       });

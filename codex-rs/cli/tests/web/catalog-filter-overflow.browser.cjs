@@ -133,6 +133,8 @@ async function select(page, value) {
 
 async function checkDelayedOverflowChange(page, editor) {
   const picker = page.locator("#more-filters");
+  const focused = (node) =>
+    node.evaluate((el) => el === document.activeElement);
   const commit = (value, clearDraft = false) =>
     picker.evaluate(
       (field, [value, clearDraft]) => {
@@ -144,10 +146,13 @@ async function checkDelayedOverflowChange(page, editor) {
         // Native pickers can deliver a queued change after its option is hidden.
         field.value = value;
         field.dispatchEvent(new Event("change", { bubbles: true }));
+        return field.selectedOptions[0]?.textContent;
       },
       [value, clearDraft],
     );
 
+  const readyLabel = await picker.locator('option[value="idle"]').textContent();
+  const splitter = page.getByRole("separator", { name: "Session list width" });
   for (const active of ["all", "saved"]) {
     await select(page, active);
     const pending = await layout(page, true);
@@ -168,17 +173,23 @@ async function checkDelayedOverflowChange(page, editor) {
 
     await editor.fill("Unsent fixture note");
     await layout(page, true);
+    await picker.focus();
+    assert.equal(await commit("idle", true), readyLabel);
+    assert(await focused(picker));
+    await splitter.press("ArrowRight");
+    assert((await layout(page, false)).options.includes("idle"));
+    assert.equal(
+      await button(page, "idle").getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.equal(
+      await picker.locator("option:checked").textContent(),
+      readyLabel,
+    );
+    await editor.fill("Unsent fixture note");
   }
-  await editor.fill("");
-  assert((await layout(page, false)).options.includes("idle"));
-  await commit("idle");
-  await frame(page);
-  assert.equal(await button(page, "idle").getAttribute("aria-pressed"), "true");
-  assert.equal(await picker.inputValue(), "idle");
-  await editor.fill("Unsent fixture note");
 
   assert((await layout(page, true)).options.includes("drafts"));
-  const splitter = page.getByRole("separator", { name: "Session list width" });
   await splitter.press("End");
   assert.equal((await layout(page, true)).options.length, 0);
   await commit("drafts");
@@ -187,6 +198,18 @@ async function checkDelayedOverflowChange(page, editor) {
     await button(page, "drafts").getAttribute("aria-pressed"),
     "true",
   );
+  assert(await focused(splitter));
+
+  await select(page, "all");
+  await page.setViewportSize({ width: 800, height: 830 });
+  assert((await layout(page, true)).options.includes("drafts"));
+  await picker.focus();
+  await page.setViewportSize({ width: 1360, height: 830 });
+  assert.equal((await layout(page, true)).options.length, 0);
+  assert(await focused(button(page, "all")));
+  await commit("drafts");
+  await frame(page);
+  assert(await focused(button(page, "drafts")));
   await splitter.press("Home");
 }
 

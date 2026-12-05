@@ -2301,6 +2301,9 @@ const syncStatusFilters = installStatusFilters();
 $("more-filters").onchange = (event) => {
   const menu = event.currentTarget;
   const choice = menu.selectedOptions[0];
+  const focusOnChoice =
+    document.activeElement === menu ||
+    (menu.hidden && document.activeElement === activeCatalogFilter());
   // A native picker can commit an option after a live update removes it.
   if (frame) renderCatalog();
   if (!choice || choice.disabled) {
@@ -2308,6 +2311,8 @@ $("more-filters").onchange = (event) => {
     return;
   }
   filter = choice.value;
+  renderCatalog();
+  if (focusOnChoice) activeCatalogFilter()?.focus({ preventScroll: true });
   schedule();
 };
 if (!sessionWindow && !diffWindow && !fileWindow) {
