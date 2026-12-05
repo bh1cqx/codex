@@ -1218,6 +1218,7 @@ const filePreview = installFilePreview({
   watch: client.watchFilePreview,
   updateMarkdownChildren,
   download: downloadFile,
+  copyPath: (path) => copyText(path, "Path copied", "Copy this path"),
   navigate: openFile,
   hrefFor: fileHref,
   onClose: closeFile,
@@ -1715,7 +1716,11 @@ const colorOptions = {
 let feedbackTimer;
 function rowFeedback(text) {
   const notice = $("row-feedback");
-  ($("diff-panel").open ? $("diff-panel") : document.body).append(notice);
+  const host =
+    document.activeElement?.closest("dialog[open]") ||
+    document.querySelector("#file-preview[open], #diff-panel[open]") ||
+    document.body;
+  host.append(notice);
   notice.textContent = text;
   notice.hidden = false;
   clearTimeout(feedbackTimer);

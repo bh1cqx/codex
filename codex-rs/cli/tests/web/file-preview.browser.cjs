@@ -316,6 +316,26 @@ async function verify(browser, width, capture = async () => {}) {
     assert(await target.isVisible());
     assert.equal(await target.textContent(), "north,12\nsouth,8");
     await capture(page, "source");
+    const copyPath = dialog.getByRole("button", {
+      name: "Copy path",
+      exact: true,
+    });
+    await page.evaluate(() =>
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: undefined,
+      }),
+    );
+    await open(copyPath);
+    const manual = page.getByRole("dialog", { name: "Clipboard unavailable" });
+    const field = manual.getByRole("textbox", { name: "Copy this path" });
+    await field.waitFor();
+    assert.deepEqual(
+      await field.evaluate((n) => [n.value, n.selectionStart, n.selectionEnd]),
+      [data, 0, data.length],
+    );
+    await open(manual.getByRole("button", { name: "Close" }));
+    assert(await target.isVisible());
     await download(
       page,
       () => open(dialog.locator("#file-preview-download")),
@@ -353,6 +373,19 @@ async function verify(browser, width, capture = async () => {}) {
     );
     await open(entry);
     await heading.waitFor();
+    await page.evaluate(() =>
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (value) => {
+            window.copiedPath = value;
+          },
+        },
+      }),
+    );
+    await open(copyPath);
+    await dialog.getByText("Path copied", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.copiedPath), guide);
     if (!mobile) {
       const [child] = await Promise.all([
         ctx.waitForEvent("page"),
