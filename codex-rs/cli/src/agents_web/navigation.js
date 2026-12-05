@@ -1442,6 +1442,11 @@ export function installNavigator({
   const seenSearchCursors = new Set();
   const projectedItems = new Map();
   let ownerVisit;
+  let historyAvailability;
+  function availableHistory() {
+    if (mode === "messages" || mode === "outline")
+      return client.historyAvailability(sourceThreadId);
+  }
   const current = (n) =>
     generation === n &&
     (!ownerVisit || ownerVisit()) &&
@@ -1799,8 +1804,13 @@ export function installNavigator({
   function loadedResults(query, message) {
     localSearch = true;
     const rows = loadedMessages(query, author.value);
-    more.hidden = !client.state.hasOlderTurns;
+    const offline = historyAvailability === "offline";
+    more.hidden = offline || !client.state.hasOlderTurns;
     more.textContent = "Load earlier turns";
+    if (offline)
+      message = rows.length
+        ? "Offline · Showing loaded messages."
+        : "Offline · No matches in loaded messages.";
     draw(rows, message || (rows.length ? "" : "No matches in loaded turns."));
   }
 
@@ -2208,13 +2218,32 @@ export function installNavigator({
     const link = mode === "sessions" && pastedSessionLink(term);
     sortButton.hidden = mode !== "sessions" || Boolean(scope || link) || !query;
     const byCreation = sortButton.getAttribute("aria-pressed") === "true";
+    historyAvailability = availableHistory();
+    if (
+      historyAvailability === "loading" ||
+      historyAvailability === "unavailable"
+    ) {
+      more.hidden = true;
+      draw(
+        [],
+        historyAvailability === "loading"
+          ? "Loading conversation…"
+          : "Reopen this session after connecting to browse its history.",
+      );
+      return;
+    }
     if (mode === "outline") {
       const turns = turnOutline().filter((row) =>
         row.title.toLowerCase().includes(query),
       );
-      more.hidden = !client.state.hasOlderTurns;
+      const offline = historyAvailability === "offline";
+      more.hidden = offline || !client.state.hasOlderTurns;
       more.textContent = "Load earlier turns";
-      draw(turns, turns.length ? "" : "No matching turns.");
+      const message = turns.length ? "" : "No matching turns.";
+      draw(
+        turns,
+        offline ? `Offline · ${message || "Showing loaded turns."}` : message,
+      );
       return;
     }
     if (mode === "messages") {
@@ -2222,7 +2251,11 @@ export function installNavigator({
       localSearch = false;
       seenSearchCursors.clear();
       projectedItems.clear();
-      if (!query || !client.supportsIndexedHistory()) {
+      if (
+        !query ||
+        historyAvailability === "offline" ||
+        !client.supportsIndexedHistory()
+      ) {
         loadedResults(
           term,
           client.supportsIndexedHistory()
@@ -2727,13 +2760,15 @@ export function installNavigator({
     showLinkedSessions: (query, matches) =>
       show("sessions", "", query, matches),
     checkSearchOwner() {
+      if (!dialog.open) return;
       if (
-        dialog.open &&
-        ((ownerVisit && !ownerVisit()) ||
-          sourceAccount !== client.state.catalogAccount ||
-          (sessionSearch && !activeSessionSearch(sessionSearch)))
+        (ownerVisit && !ownerVisit()) ||
+        sourceAccount !== client.state.catalogAccount ||
+        (historyAvailability && client.state.selectedId !== sourceThreadId) ||
+        (sessionSearch && !activeSessionSearch(sessionSearch))
       )
         dialog.close();
+      else if (historyAvailability !== availableHistory()) update();
     },
     refreshScopedSessions() {
       rememberVisit();
