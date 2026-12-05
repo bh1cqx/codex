@@ -1141,10 +1141,12 @@ kbd {
 .context-menu {
   position: fixed;
   z-index: 10;
-  min-width: 146px;
-  max-width: min(24rem, calc(100vw - 8px));
+  width: max-content;
+  min-width: min(146px, var(--menu-width, calc(100vw - 8px)));
+  max-width: min(24rem, var(--menu-width, calc(100vw - 8px)));
   max-height: calc(100dvh - 8px);
   overflow: auto;
+  overflow-wrap: anywhere;
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 9px;
@@ -1268,8 +1270,12 @@ kbd {
   .session-color-options {
     grid-template-columns: repeat(4, minmax(44px, 1fr));
   }
-  #thread-actions-menu .session-color-options {
+  :is(#thread-actions-menu, #row-menu) .session-color-options {
     grid-template-columns: repeat(auto-fit, minmax(max(25%, 44px), 1fr));
+  }
+  #row-menu .session-color-menu {
+    /* Keep four 44px swatches when the menu's content box can fit them. */
+    min-width: min(calc(4 * 44px + 8px), calc(var(--menu-width) - 10px));
   }
   .session-color-options .session-color-swatch {
     inline-size: 32px;
@@ -4399,9 +4405,6 @@ pre {
 #thread-actions-menu {
   position: absolute;
   right: 0;
-  min-width: min(146px, var(--menu-width));
-  max-width: min(24rem, var(--menu-width));
-  overflow-wrap: anywhere;
 }
 #thread-actions-menu [data-action="auto-answer"] {
   display: grid;

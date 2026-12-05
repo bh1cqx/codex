@@ -454,8 +454,6 @@ async function tmuxMenu(browser, ids) {
       name: "shared",
       serverName: "other",
     };
-    await session(page, active).click();
-    await page.locator("#message:enabled").waitFor();
     const menu = page.getByRole("menu");
     let count = 0;
     async function nextList() {
@@ -464,6 +462,30 @@ async function tmuxMenu(browser, ids) {
     }
     const a = { id: "$2", name: "abc" },
       b = { id: "$9", name: "other" };
+    await row.click({ button: "right" });
+    const interrupted = await nextList();
+    const destinations = menu.getByRole("group", { name: "Open in tmux" });
+    await page.setViewportSize({ width: 760, height: 700 });
+    await destinations.waitFor({ state: "detached" });
+    assert(await menu.isVisible());
+    await page.setViewportSize({ width: 1024, height: 700 });
+    const reloaded = await nextList();
+    reloaded({ result: { sessions: [b] } });
+    const destination = item(page, "Open in tmux other");
+    await destination.focus();
+    interrupted({ result: { sessions: [a] } });
+    await page.setViewportSize({ width: 1023, height: 700 });
+    assert.equal(await item(page, "Open in tmux abc").count(), 0);
+    assert(await destination.evaluate((el) => document.activeElement === el));
+    await page.setViewportSize({ width: 760, height: 700 });
+    await destinations.waitFor({ state: "detached" });
+    assert(await menu.evaluate((el) => el.contains(document.activeElement)));
+    assert.equal(lists.length, 2);
+    assert.equal(opens.length, 0);
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await session(page, active).click();
+    await page.locator("#message:enabled").waitFor();
     await row.press("Shift+F10");
     const stale = await nextList();
     await page.keyboard.press("Escape");

@@ -33,9 +33,11 @@ async function check(browser, touch) {
       more = entry.locator(".row-more"),
       menu = page.locator("#row-menu"),
       catalog = page.locator("#catalog");
-    const open = async () => {
+    const open = async (pointer = false) => {
       await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
       if (touch) await more.tap();
+      else if (pointer)
+        await row.click({ button: "right", position: { x: 90, y: 12 } });
       else await row.press("Shift+F10");
       await menu.waitFor();
     };
@@ -112,6 +114,91 @@ async function check(browser, touch) {
       return opened && menu.hidden;
     });
     assert(wentOffscreen, "A fully clipped opener must dismiss its menu");
+    const initialSize = page.viewportSize();
+    const resize = async (width, height) => {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+      );
+    };
+    const focusedInside = async (item) => {
+      assert(
+        await menu.isVisible(),
+        "Resizing dismissed the visible owner's menu",
+      );
+      assert(
+        await item.evaluate((el) => document.activeElement === el),
+        "Resizing must preserve the focused menu item",
+      );
+      const fits = await menu.evaluate((el) => {
+        const rect = el.getBoundingClientRect(),
+          view = visualViewport;
+        return (
+          rect.left >= view.offsetLeft &&
+          rect.top >= view.offsetTop &&
+          rect.right <= view.offsetLeft + view.width + 1 &&
+          rect.bottom <= view.offsetTop + view.height + 1
+        );
+      });
+      assert(fits, "The menu must fit in the visible viewport");
+    };
+    // Mouse context, keyboard and touch all keep their original command and owner.
+    for (const pointer of touch ? [false] : [false, true]) {
+      await open(pointer);
+      await copy.focus();
+      await page.evaluate(() => {
+        window.copied = null;
+      });
+      await resize(
+        touch ? 720 : initialSize.width - 1,
+        touch ? 500 : initialSize.height - 12,
+      );
+      const opener = await (touch ? more : row).boundingBox();
+      assert(
+        opener.y < page.viewportSize().height && opener.y + opener.height > 0,
+      );
+      await focusedInside(copy);
+      assert.equal(
+        await menu.getAttribute("aria-label"),
+        "Actions for Fixture 3",
+      );
+      if (touch) await copy.tap();
+      else await page.keyboard.press("Enter");
+      assert.equal(
+        await page.evaluate(() => window.copied),
+        `${origin}/?thread=${target}`,
+      );
+      await resize(initialSize.width, initialSize.height);
+    }
+
+    const use = (node) => (touch ? node.tap() : node.press("Enter"));
+    await use(page.locator("#select-sessions"));
+    await use(page.locator(`#session-entry-${ids[1]} .session-row`));
+    await use(row);
+    await catalog.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const toolbar = page.locator("#selection-actions");
+    await use(toolbar);
+    const links = menu.getByRole("menuitem", {
+      name: "Copy session links",
+      exact: true,
+    });
+    await links.focus();
+    await resize(initialSize.width - 1, initialSize.height - 1);
+    await focusedInside(links);
+    assert.equal(await toolbar.getAttribute("aria-expanded"), "true");
+    if (touch) await links.tap();
+    else await page.keyboard.press("Enter");
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      [ids[1], target].map((id) => `${origin}/?thread=${id}`).join("\n"),
+    );
+    await use(page.locator("#select-sessions"));
+    await resize(initialSize.width, initialSize.height);
     await open();
     socket.send(
       JSON.stringify({
