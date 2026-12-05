@@ -24,10 +24,57 @@ async function check(browser, mobile) {
     hasTouch: mobile,
   });
   const rpc = [];
+  let resumes = 0;
+  let submissions = 0;
+  let holdResume = false;
+  let finishResume;
+  let directInput = true;
   try {
     await fixture(ids.slice(0, 2), ({ id, method, params, peer }) => {
+      if (["turn/start", "turn/steer", "thread/queue/add"].includes(method))
+        submissions++;
       rpc.push(JSON.stringify(params));
+      if (
+        method === "thread/list" &&
+        !directInput &&
+        !params.sectionId &&
+        !params.archived &&
+        !params.sourceKinds?.length
+      ) {
+        const data = ids.slice(0, 2).map((threadId, i) => ({
+          id: threadId,
+          name: `Fixture ${i}`,
+          cwd: "/project",
+          updatedAt: 2 - i,
+          status: { type: "idle" },
+          historyMode: "paginated",
+          canAcceptDirectInput: i !== 0,
+        }));
+        peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+        return true;
+      }
       if (params?.threadId !== ids[0]) return false;
+      if (method === "thread/resume") resumes++;
+      if (holdResume && method === "thread/resume") {
+        holdResume = false;
+        finishResume = () =>
+          peer.send(
+            JSON.stringify({
+              id,
+              result: {
+                thread: {
+                  id: ids[0],
+                  name: "Fixture 0",
+                  cwd: "/project",
+                  status: { type: "idle" },
+                  canAcceptDirectInput: directInput,
+                },
+                initialTurnsPage: { data: [], nextCursor: null },
+              },
+            }),
+          );
+        return true;
+      }
       let data;
       if (method === "thread/turns/list")
         data = [{ id: "last", status: "completed" }];
@@ -109,10 +156,68 @@ async function check(browser, mobile) {
     await draftCount(separate, 0);
     assert.equal(await separate.locator(".draft-marker").count(), 0);
 
-    await page.locator("#query").fill("Fixture");
-    await row(page, ids[0]).click();
+    const first = row(page, ids[0]);
+    const back = page.locator("#back");
     const composer = page.locator("#message");
-    assert.equal(await composer.inputValue(), text);
+    const isFocused = (node) =>
+      node.evaluate((el) => el === document.activeElement);
+    await page.locator("#query").fill("Fixture");
+    await first.waitFor();
+    if (!mobile) {
+      await first.click({ modifiers: ["Control"] });
+      assert.equal(await first.getAttribute("aria-pressed"), "true");
+      assert(await composer.isHidden());
+    }
+    // A capability-only refresh can reuse the existing row element.
+    directInput = false;
+    await page.locator("#refresh").click();
+    await page.locator("#refresh:enabled").waitFor();
+    holdResume = true;
+    await first.press("Enter");
+    await page.locator("#workspace.reading").waitFor();
+    assert(await isFocused(page.locator("#conversation-title")));
+    finishResume();
+    await page.locator("#message:disabled").waitFor();
+    await back.click();
+    directInput = true;
+    await page.locator("#refresh").click();
+    await page.locator("#refresh:enabled").waitFor();
+    holdResume = true;
+    await first.press("Enter");
+    await page.keyboard.type("!");
+    assert.equal(
+      await composer.inputValue(),
+      text + "!",
+      "The next keystroke appends to the draft before the session finishes opening",
+    );
+    assert(await isFocused(composer));
+    await back.focus();
+    finishResume();
+    await page.locator("#attach-image:enabled").waitFor();
+    assert(await isFocused(back));
+    await back.press("Enter");
+    await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+    assert(await isFocused(first));
+    await page.locator("#query").focus();
+    await page.keyboard.down("Enter");
+    await composer.waitFor();
+    assert(await isFocused(composer));
+    await page.locator("#send:enabled").waitFor();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal(
+      submissions,
+      0,
+      "Holding Enter to open a draft must not send it",
+    );
+    assert.equal(await composer.inputValue(), text + "!");
+    if (!mobile) {
+      await page.locator("#attach-image:enabled").waitFor();
+      const visits = resumes;
+      await first.press("Enter");
+      assert(await isFocused(composer));
+      assert.equal(resumes, visits);
+    }
     const changes = await page.evaluate(async () => {
       const frame = () =>
         new Promise((resolve) => requestAnimationFrame(resolve));
@@ -156,8 +261,27 @@ async function check(browser, mobile) {
     });
     await draftCount(page, 1);
     await page.locator("#back").click();
-    await row(page, ids[0]).getByText("Draft", { exact: true }).waitFor();
-    await row(page, ids[0]).click();
+    await first.getByText("Draft", { exact: true }).waitFor();
+    await (mobile ? first.tap() : first.click());
+    await page.locator("#attach-image:enabled").waitFor();
+    assert(await isFocused(page.locator("#conversation-title")));
+    await back.click();
+    await page.locator('[data-filter="all"]').click();
+    await first.press("Enter");
+    await page.locator("#attach-image:enabled").waitFor();
+    assert(await isFocused(page.locator("#conversation-title")));
+    await back.click();
+    await selectDrafts();
+    const menu = page.getByRole("menuitem", {
+      name: "Edit draft",
+      exact: true,
+    });
+    if (mobile)
+      await page.getByRole("button", { name: "Actions for Fixture 0" }).tap();
+    else await first.click({ button: "right" });
+    await (mobile ? menu.tap() : menu.click());
+    await page.locator("#attach-image:enabled").waitFor();
+    assert(await isFocused(composer));
     await page.getByRole("button", { name: "Remove star.png" }).click();
     await draftCount(page, 0);
     await page.locator("#back").click();
@@ -166,6 +290,7 @@ async function check(browser, mobile) {
     assert(!rpc.some((request) => request?.includes(firstLine)));
     assert(!rpc.some((request) => request?.includes("telescope")));
     assert(!rpc.some((request) => request?.includes(noMatch)));
+    assert.equal(submissions, 0);
   } finally {
     await context.close();
   }
