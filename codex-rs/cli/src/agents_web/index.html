@@ -749,16 +749,21 @@
                 <span id="context-counts" hidden></span>
               </span>
             </button>
-            <div class="permission-field">
+            <div id="permission-field" class="permission-field">
               <label for="session-permissions">Permissions</label>
-              <select
-                id="session-permissions"
-                aria-label="Session permissions"
-                aria-describedby="permission-status"
-                disabled
-              >
-                <option value="">Unknown</option>
-              </select>
+              <span class="permission-picker">
+                <select
+                  id="session-permissions"
+                  aria-label="Session permissions"
+                  aria-describedby="permission-status"
+                  disabled
+                >
+                  <option value="">Unknown</option>
+                </select>
+                <svg class="icon" aria-hidden="true">
+                  <use href="#chevron" />
+                </svg>
+              </span>
               <button type="button" id="retry-permissions" hidden>Retry</button>
             </div>
             <p id="permission-status" role="status" hidden></p>

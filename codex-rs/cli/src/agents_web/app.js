@@ -6415,7 +6415,7 @@ const headerFields = [
   {
     key: "permissions",
     name: "Permissions",
-    node: $("session-permissions").parentElement,
+    node: $("permission-field"),
   },
 ];
 const resourceMonitor = installResourceMonitor($("host-resources"), (body) => {
@@ -6683,6 +6683,10 @@ function renderPermissions() {
     if (!options.some((choice) => choice.id === current.id))
       nodes.unshift(new Option(current.label, current.id ?? ""));
     permissions.replaceChildren(...nodes);
+    permissions.classList.toggle(
+      "full-access",
+      current.id === ":danger-full-access",
+    );
     Object.assign(active, {
       rendered: options,
       currentId: current.id,
@@ -6904,7 +6908,8 @@ function showSessionStatus() {
   const close = button("Close", "secondary", () => $("dialog").close());
   function paint() {
     const rows = sections[active];
-    const version = JSON.stringify([active, rows]);
+    const fullAccess = currentPermission().id === ":danger-full-access";
+    const version = JSON.stringify([active, rows, fullAccess]);
     if (last === version) return;
     last = version;
     const focused =
@@ -6919,8 +6924,13 @@ function showSessionStatus() {
         action.title = `Copy ${label}`;
         action.setAttribute("aria-label", action.title);
         action.append(icon("copy-id"));
-        const cell = el("dd", "", value);
-        cell.append(action);
+        const cell = el("dd");
+        cell.append(
+          label === "Permissions" && fullAccess
+            ? el("span", "full-access", value)
+            : value,
+          action,
+        );
         return [el("dt", "", label), cell];
       }),
     );
