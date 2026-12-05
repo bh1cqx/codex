@@ -327,6 +327,73 @@ async function verify(browser, touch) {
     await ctx.close();
   }
 }
+async function verifyFilteredFolds(browser, touch) {
+  const page = await browser.newPage({
+    viewport: { width: touch ? 320 : 1360, height: 820 },
+    isMobile: touch,
+    hasTouch: touch,
+  });
+  try {
+    const host = catalog(0, [0]);
+    const [first, second] = host.threads;
+    host.pinned.add(second.id);
+    await host.setup(page);
+    await page.goto(origin + "/#token=test");
+    const row = page.locator(`.session-row[data-thread-id="${first.id}"]`);
+    const heading = toggle(page, "Pinned");
+    const hit = (node) => (touch ? node.tap() : node.click());
+    const status = (flags) => ({ type: "active", activeFlags: flags });
+    await row.waitFor();
+    await hit(heading);
+    host.status(0, status(["waitingOnUserInput"]));
+    await hit(page.locator('#filters [data-filter="attention"]'));
+    await assertGroups(page, { Pinned: 1 });
+    assert.equal(await heading.getAttribute("aria-expanded"), "true");
+    await row.getByText("Needs input", { exact: true }).waitFor();
+    await hit(heading);
+    host.status(1, status(["waitingOnApproval"]));
+    await assertGroups(page, { Pinned: 2 });
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    await page.reload();
+    await assertGroups(page, { Pinned: 2 });
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    if (touch) await page.locator("#more-filters").selectOption("unread");
+    else await hit(page.locator('#filters [data-filter="unread"]'));
+    await assertGroups(page, { Pinned: 1 });
+    await row.waitFor();
+    await hit(page.locator("#reset-catalog-filters"));
+    await assertGroups(page, { Pinned: 2, Recent: 3 });
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+
+    await page.addInitScript(() => {
+      const key = "codex-web-catalog-view";
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          query: "Atlas",
+          collapsed: ["pinned"],
+          collapsedSearch: ["recent"],
+        }),
+      );
+    });
+    await page.reload();
+    await assertGroups(page, { Pinned: 2, Recent: 1 });
+    assert.equal(await heading.getAttribute("aria-expanded"), "true");
+    assert.equal(
+      await toggle(page, "Recent").getAttribute("aria-expanded"),
+      "false",
+    );
+    await hit(page.locator("#reset-catalog-filters"));
+    await assertGroups(page, { Pinned: 2, Recent: 3 });
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    assert.equal(
+      await toggle(page, "Recent").getAttribute("aria-expanded"),
+      "true",
+    );
+  } finally {
+    await page.close();
+  }
+}
 async function checkLargeFilterCounts(page) {
   // Measure the native select at its preferred width, then put it back in the phone toolbar.
   const geometries = await page.locator("#filters").evaluate((group) => {
@@ -646,7 +713,10 @@ if (require.main === module)
     );
     try {
       await verifyUnchangedRefresh(b);
-      for (const touch of [false, true]) await verify(b, touch);
+      for (const touch of [false, true]) {
+        await verifyFilteredFolds(b, touch);
+        await verify(b, touch);
+      }
       for (const w of [320, 390, 1280]) await verifyFilters(b, w);
       for (const w of [240, 330, 440]) await verifyFilters(b, 1280, w);
     } finally {

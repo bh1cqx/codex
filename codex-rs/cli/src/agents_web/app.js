@@ -2759,13 +2759,35 @@ const groupNames = {
   drafts: "Drafts",
 };
 const collapsedCatalogGroups = new Set();
-const collapsedSearchGroups = new Set();
+const collapsedFilteredGroups = new Set();
+let previousFoldScope = "";
+function catalogFoldScope(query) {
+  return filter === "all" && !catalogDirectory && !catalogColor && !query
+    ? ""
+    : JSON.stringify([
+        filter,
+        catalogDirectory,
+        catalogColor,
+        draftsWithAttachments,
+        query,
+      ]);
+}
+function catalogGroupFolds(query = $("query").value.trim()) {
+  const scope = catalogFoldScope(query);
+  if (scope !== previousFoldScope) {
+    collapsedFilteredGroups.clear();
+    previousFoldScope = scope;
+  }
+  return scope ? collapsedFilteredGroups : collapsedCatalogGroups;
+}
 let previousCatalogQuery = null;
 let catalogMatch = null;
 const catalogViewKey = "codex-web-catalog-view";
 function rememberCatalogView() {
   if (sessionWindow) return;
   try {
+    const query = $("query").value;
+    const validQuery = !pastedSessionLink(query.trim())?.error;
     sessionStorage.setItem(
       catalogViewKey,
       JSON.stringify({
@@ -2775,11 +2797,12 @@ function rememberCatalogView() {
         directory: catalogDirectory,
         recentDirectoryIds: [...recentDirectoryFilters.keys()],
         color: catalogColor,
-        query: pastedSessionLink($("query").value.trim())?.error
-          ? ""
-          : $("query").value,
+        query: validQuery ? query : "",
         collapsed: [...collapsedCatalogGroups],
-        collapsedSearch: [...collapsedSearchGroups],
+        collapsedFiltered:
+          validQuery && previousFoldScope === catalogFoldScope(query.trim())
+            ? [...collapsedFilteredGroups]
+            : [],
       }),
     );
   } catch {
@@ -2821,9 +2844,14 @@ function restoreCatalogView() {
       }
       $("query").value = view.query;
     }
+    const query = $("query").value.trim();
+    previousFoldScope = catalogFoldScope(query);
     for (const [keys, set] of [
       [view.collapsed, collapsedCatalogGroups],
-      [view.collapsedSearch, collapsedSearchGroups],
+      [
+        view.collapsedFiltered ?? (query && view.collapsedSearch),
+        collapsedFilteredGroups,
+      ],
     ]) {
       if (Array.isArray(keys))
         for (const key of keys) if (typeof key === "string") set.add(key);
@@ -3198,9 +3226,7 @@ function matchesCatalogScope(thread) {
 $("session-list").addEventListener("click", (event) => {
   const toggle = event.target.closest(".group-toggle");
   if (!toggle) return;
-  const collapsed = $("query").value.trim()
-    ? collapsedSearchGroups
-    : collapsedCatalogGroups;
+  const collapsed = catalogGroupFolds();
   const key = toggle.dataset.group;
   if (collapsed.has(key)) collapsed.delete(key);
   else collapsed.add(key);
@@ -3223,7 +3249,7 @@ function renderCatalog() {
     filter = "all";
     $("query").value = "";
     collapsedCatalogGroups.clear();
-    collapsedSearchGroups.clear();
+    collapsedFilteredGroups.clear();
     sessionSelection.clear();
     decisionInbox.close(false);
   }
@@ -3254,7 +3280,6 @@ function renderCatalog() {
   );
   const threads = state.threads;
   if (query !== previousCatalogQuery) {
-    if (previousCatalogQuery !== null) collapsedSearchGroups.clear();
     previousCatalogQuery = query;
     catalogMatch = link ? null : sessionSearchPattern(query);
   }
@@ -3523,7 +3548,7 @@ function renderCatalog() {
     catalogEntries(
       visible,
       grouping,
-      query ? collapsedSearchGroups : collapsedCatalogGroups,
+      catalogGroupFolds(query),
       exactId,
     ),
   );
