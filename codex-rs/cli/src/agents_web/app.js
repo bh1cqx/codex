@@ -2087,7 +2087,8 @@ window.addEventListener("popstate", () => {
     schedule();
   } else if (
     sessionWindow &&
-    (id?.toLowerCase() !== singleThreadId || params.get("view") !== view)
+    ((id?.toLowerCase() ?? null) !== singleThreadId ||
+      params.get("view") !== view)
   ) {
     updateUrl(singleThreadId, true, sideSelected() ? state.selectedId : null);
   } else if (
