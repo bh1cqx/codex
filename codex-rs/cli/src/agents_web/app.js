@@ -1890,11 +1890,13 @@ const colorOptions = {
       : "mixed";
   },
   apply(ids, color) {
-    if (
-      state?.connection !== "connected" ||
-      !ids.length ||
-      !ids.every((id) => sessionById(id))
-    )
+    const missing = new Set(ids);
+    if (state?.thread) missing.delete(state.thread.id);
+    for (const thread of state?.threads ?? []) {
+      if (!missing.size) break;
+      missing.delete(thread.id);
+    }
+    if (state?.connection !== "connected" || !ids.length || missing.size)
       throw new Error("The selected sessions are no longer available.");
     return client.updatePreferences({
       sessionColors: Object.fromEntries(ids.map((id) => [id, color])),
@@ -2101,6 +2103,15 @@ async function runBatch(ids, action, names, options = {}) {
 }
 const listActions = { actionsFor, run: runRowAction, icon };
 const selectionBar = $("session-selection-bar");
+function selectionFallback() {
+  const toggle = $("select-sessions");
+  if (catalogControlInView(toggle)) return toggle;
+  if (!selectionBar.hidden) return $("select-all-sessions");
+  return (
+    catalogScrollAnchor()?.row.querySelector(".session-row, .group-toggle") ||
+    toggle
+  );
+}
 new ResizeObserver(() => {
   $("session-list").style.setProperty(
     "--selection-bar-height",
@@ -2110,13 +2121,19 @@ new ResizeObserver(() => {
 const sessionSelection = installSessionSelection($("session-list"), {
   onChange(ids, mode) {
     const count = ids.length;
-    selectionBar.hidden = !mode && count < 2;
+    const hide = !mode && count < 2;
+    const focused = document.activeElement;
+    const returnFocus =
+      (hide && selectionBar.contains(focused)) ||
+      (!count && focused === $("selection-actions"));
+    selectionBar.hidden = hide;
     $("session-selection-count").textContent = `${count} selected`;
     syncSelectionActions(count);
     const toggle = $("select-sessions");
     toggle.setAttribute("aria-pressed", String(mode));
     toggle.title = mode ? "Exit selection mode" : "Select sessions";
     toggle.setAttribute("aria-label", toggle.title);
+    if (returnFocus) selectionFallback().focus();
   },
 });
 $("select-sessions").onclick = () =>
@@ -2157,6 +2174,7 @@ const rowMenu = installRowMenu($("session-list"), {
   colorOptions,
   selection: sessionSelection,
   selectionTrigger: $("selection-actions"),
+  selectionFallback,
   captureSelection() {
     if (sessionSelection.count < 2) return null;
     const ids = new Set(sessionSelection.selectedIds);
