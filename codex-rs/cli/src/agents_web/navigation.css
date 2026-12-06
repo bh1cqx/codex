@@ -116,6 +116,39 @@
   font-size: var(--other-font-size, 13px);
   overflow-wrap: anywhere;
 }
+#navigator-create-project-session {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: auto;
+  color: var(--accent);
+}
+.create-project-name {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0 0.45em;
+  margin: 0 0 12px;
+}
+.create-project-name .icon,
+.create-project-name bdi {
+  color: var(--accent);
+}
+.create-project-name bdi {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  #navigator-create-project-session span {
+    display: none;
+  }
+  .create-project-name {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .create-project-name bdi {
+    grid-column: 1 / -1;
+  }
+}
 .navigator-query {
   display: flex;
   align-items: stretch;
@@ -339,6 +372,7 @@
 }
 @media (pointer: coarse) {
   .navigator-option,
+  #navigator-create-project-session,
   #navigator .icon-button,
   #find-prompt {
     min-height: 44px;

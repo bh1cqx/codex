@@ -2214,6 +2214,7 @@ const {
   client,
   sessionWindow,
   openThread,
+  newProjectSession: (id, label) => editDialog("create", null, { id, label }),
   openDecisionInbox: () => openDecisionInbox(true),
   threadTitle,
   reconcile,
@@ -10154,11 +10155,12 @@ $("filter-directory").onclick = () => {
   };
   refreshDialog();
 };
-function editDialog(mode, target = state?.thread) {
+function editDialog(mode, target = state?.thread, project) {
   const sideArchive = mode === "archive-side";
   if (sessionWindow && mode !== "rename" && !sideArchive) return;
   const id = target?.id;
   const parentId = state?.mainId;
+  const account = state.catalogAccount;
   const creating = mode === "create";
   const archiving = mode === "archive" || sideArchive;
   const title = creating
@@ -10267,6 +10269,13 @@ function editDialog(mode, target = state?.thread) {
         hint,
       );
       body = el("div");
+      if (project) {
+        const projectRow = el("p", "create-project-name");
+        const name = el("bdi", "", project.label);
+        name.title = project.id;
+        projectRow.append(icon("folder"), el("span", "", "Project"), name);
+        body.append(projectRow);
+      }
       body.append(
         label,
         pathHint,
@@ -10291,7 +10300,7 @@ function editDialog(mode, target = state?.thread) {
     body.parentElement === $("dialog-body") && $("dialog").open;
   $("dialog-form").onsubmit = async (event) => {
     event.preventDefault();
-    if (pending) return;
+    if (pending || account !== state.catalogAccount) return;
     pending = true;
     submit.disabled = true;
     try {
@@ -10300,9 +10309,20 @@ function editDialog(mode, target = state?.thread) {
       if (creating) {
         const created = await client.createSession(workingDirectory(), {
           summary: summary.value,
+          projectId: project?.id,
         });
         if (!created || created !== state.selectedId) return;
         updateUrl(created);
+        const unconfirmed = project && state.thread?.projectId !== project.id;
+        if (ownsDialog()) $("dialog").close();
+        requestAnimationFrame(() => {
+          if (account !== state.catalogAccount || created !== state.selectedId)
+            return;
+          $("message").focus();
+          if (unconfirmed)
+            showError("Session created. Codex did not confirm its project.");
+        });
+        return;
       } else if (sideArchive) {
         await client.archiveSideConversation(parentId, id);
       } else if (archiving) {
@@ -10317,7 +10337,6 @@ function editDialog(mode, target = state?.thread) {
         await client.renameSession(field.value.trim(), id);
       }
       if (ownsDialog()) $("dialog").close();
-      if (creating) requestAnimationFrame(() => $("message").focus());
       if (sideArchive && state.mainId === parentId) {
         rowFeedback("Side conversation archived");
         if (
@@ -10333,7 +10352,7 @@ function editDialog(mode, target = state?.thread) {
       submit.disabled = false;
     }
   };
-  dialog(title, body, [cancel, submit], state.catalogAccount);
+  dialog(title, body, [cancel, submit], account);
   if (sideArchive) {
     cancel.focus({ preventScroll: true });
     refreshDialog = () => {

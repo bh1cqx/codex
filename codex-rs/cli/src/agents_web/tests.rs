@@ -1306,6 +1306,190 @@ async fn next(
     Ok(serde_json::from_str(&response.into_text()?)?)
 }
 
+#[test]
+fn project_start_requires_an_exact_id_and_preserves_the_ordinary_start_contract()
+-> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let request = |method, params| json!({"id":7,"method":method,"params":params}).to_string();
+    for params in [
+        json!({"projectId":null}),
+        json!({"projectId":""}),
+        json!({"projectId":" "}),
+        json!({"projectId":"line\nbreak"}),
+        json!({"projectId":17}),
+        json!({"projectId":"p".repeat(257)}),
+        json!({"projectId":"p","config":{"unexpected":true}}),
+        json!({"projectId":"p","ephemeral":true}),
+    ] {
+        assert!(client_message(&request("thread/start", params), &mut tab, "/work").is_err());
+    }
+    assert!(
+        client_message(
+            &request("thread/fork", json!({"threadId":"t","projectId":"p"})),
+            &mut tab,
+            "/work"
+        )
+        .is_err()
+    );
+    for method in [
+        "project/list",
+        "project/read",
+        "project/create",
+        "project/delete",
+    ] {
+        assert!(
+            client_message(
+                &request(method, json!({"projectId":"p"})),
+                &mut tab,
+                "/work"
+            )
+            .is_err()
+        );
+    }
+    let Some(BrowserRequest::ProjectStart(start)) = client_message(
+        &request("thread/start", json!({"projectId":"exact-id"})),
+        &mut tab,
+        "/work",
+    )
+    .map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a project visibility check");
+    };
+    assert_eq!(
+        start.params,
+        Some(json!({"projectId":"exact-id","cwd":"/work"}))
+    );
+    assert!(tab.opening.is_none());
+    assert!(matches!(
+        client_message(&request("thread/start", json!({})), &mut tab, "/work"),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_start_verifies_each_attempt_and_cancels_changed_authority() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("catalog.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let (browser, primary) = tokio::join!(tab(addr), async {
+        Ok::<_, anyhow::Error>(tokio_tungstenite::accept_async(listener.accept().await?.0).await?)
+    });
+    let mut browser = browser?;
+    let mut primary = primary?;
+    browser
+        .send(DaemonMessage::text(
+            r#"{"id":1,"method":"initialize","params":{}}"#,
+        ))
+        .await?;
+    let _ = primary.next().await.context("initialize browser")??;
+    let init = json!({"id":1,"result":{"userAgent":"codex/0.174.0"}});
+    primary.send(DaemonMessage::text(init.to_string())).await?;
+    assert_eq!(next(&mut browser).await?, init);
+    let member = ThreadId::new();
+    let params =
+        json!({"projectId":"p","cwd":"/choice","config":{"model_reasoning_summary":"concise"}});
+    for (attempt, action) in [
+        "empty",
+        "account/updated",
+        "thread/project/updated",
+        "project/changed",
+        "thread/archived",
+        "thread/deleted",
+        "retry",
+        "wrong project",
+        "ok",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = attempt + 2;
+        let start = json!({"id":id,"method":"thread/start","params":params});
+        browser.send(DaemonMessage::text(start.to_string())).await?;
+        let mut reader = tokio_tungstenite::accept_async(
+            tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await??
+                .0,
+        )
+        .await?;
+        let _ = reader.next().await.context("initialize reader")??;
+        reader.send(DaemonMessage::text(init.to_string())).await?;
+        let _ = reader.next().await.context("initialized")??;
+        let req: Value = serde_json::from_str(
+            reader
+                .next()
+                .await
+                .context("first membership page")??
+                .to_text()?,
+        )?;
+        assert_eq!(req["method"], "thread/list");
+        assert_eq!(req["params"]["projectId"], "p");
+        assert_eq!(req["params"]["currentAccountOnly"], true);
+        assert_eq!(req["params"]["archived"], false);
+        assert_eq!(req["params"]["useStateDbOnly"], true);
+        let side_or_foreign = json!([{"id":member,"projectId":"p","ephemeral":true},{"id":member,"projectId":"p","ephemeral":false,"attachedToThreadId":member},{"id":member,"projectId":"other","ephemeral":false}]);
+        let data = if action == "empty" {
+            side_or_foreign
+        } else {
+            json!([{"id":member,"projectId":"p","ephemeral":false}])
+        };
+        reader
+            .send(DaemonMessage::text(
+                json!({"id":req["id"],"result":{"data":data,"nextCursor":null}}).to_string(),
+            ))
+            .await?;
+        let req: Value =
+            serde_json::from_str(reader.next().await.context("verify project")??.to_text()?)?;
+        if action == "empty" {
+            assert_eq!(req["method"], "thread/list");
+            assert_eq!(req["params"]["sourceKinds"], json!([]));
+            reader
+                .send(DaemonMessage::text(
+                    json!({"id":req["id"],"result":{"data":[],"nextCursor":null}}).to_string(),
+                ))
+                .await?;
+        } else {
+            assert_eq!(req["method"], "project/read");
+            assert_eq!(req["params"], json!({"projectId":"p"}));
+            if action.contains('/') {
+                let note = json!({"method":action,"params":{"reason":"login","threadId":member,"projectId":"p","changeType":"updated"}});
+                primary.send(DaemonMessage::text(note.to_string())).await?;
+                assert_eq!(next(&mut browser).await?, note);
+            } else if action == "retry" {
+                reader.send(DaemonMessage::text(json!({"id":req["id"],"error":{"code":-32000,"message":"Transient lookup error"}}).to_string())).await?;
+            } else {
+                let project = if action == "ok" { "p" } else { "another" };
+                reader.send(DaemonMessage::text(json!({"id":req["id"],"result":{"project":{"id":project,"name":"Same name"}}}).to_string())).await?;
+            }
+        }
+        if action == "ok" {
+            let forwarded: Value = serde_json::from_str(
+                primary
+                    .next()
+                    .await
+                    .context("authorized original start")??
+                    .to_text()?,
+            )?;
+            assert_eq!(forwarded, start);
+            let reply = json!({"id":id,"result":{"thread":{"id":member,"projectId":"p"}}});
+            primary.send(DaemonMessage::text(reply.to_string())).await?;
+            assert_eq!(next(&mut browser).await?, reply);
+        } else {
+            let denied = next(&mut browser).await?;
+            assert_eq!(denied["id"], id);
+            assert!(denied.get("error").is_some());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), primary.next())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn project_names_cancel_outdated_reads_and_accept_the_next_lookup() -> anyhow::Result<()> {

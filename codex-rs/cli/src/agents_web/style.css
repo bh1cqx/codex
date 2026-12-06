@@ -5808,27 +5808,27 @@ dialog h2 {
   margin-top: 17px;
   justify-content: end;
 }
-#dialog:has(.appearance) {
+#dialog:has(.appearance, .new-session-options) {
   padding: 0;
   overflow: hidden;
 }
-#dialog-form:has(.appearance) {
+#dialog-form:has(.appearance, .new-session-options) {
   display: flex;
   flex-direction: column;
   max-height: calc(85dvh - 2px);
 }
-#dialog-form:has(.appearance) h2 {
+#dialog-form:has(.appearance, .new-session-options) h2 {
   flex: none;
   margin: 0;
   padding: 14px 18px 8px;
 }
-#dialog-body:has(.appearance) {
+#dialog-body:has(.appearance, .new-session-options) {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 18px 10px;
 }
-#dialog-body:has(.appearance) + #dialog-actions {
+#dialog-body:has(.appearance, .new-session-options) + #dialog-actions {
   flex: none;
   margin: 0;
   padding: 8px 18px;
