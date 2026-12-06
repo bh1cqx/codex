@@ -73,27 +73,37 @@ pub(super) enum AccountLookup {
     Indexed,
 }
 
+pub(super) fn daemon_release(initialized: &Value) -> Option<(u32, u32, u32, bool)> {
+    let (product, version) = initialized["userAgent"]
+        .as_str()?
+        .split_ascii_whitespace()
+        .next()?
+        .split_once('/')?;
+    if product.is_empty() {
+        return None;
+    }
+    let (version, pre) = match version.split_once('-') {
+        Some((version, suffix)) if !suffix.is_empty() => (version, true),
+        Some(_) => return None,
+        None => (version, false),
+    };
+    let mut parts = version.split('.');
+    let mut number = || {
+        let part = parts.next()?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<u32>().ok()
+    };
+    let release = (number()?, number()?, number()?, !pre);
+    parts.next().is_none().then_some(release)
+}
+
 pub(super) fn account_lookup(initialized: &Value) -> AccountLookup {
-    let Some(version) = initialized["userAgent"]
-        .as_str()
-        .and_then(|ua| ua.split_ascii_whitespace().next())
-        .and_then(|product| product.split_once('/').map(|(_, version)| version))
-    else {
-        return AccountLookup::Unavailable;
-    };
-    let (version, pre) = version
-        .split_once('-')
-        .map_or((version, false), |(v, _)| (v, true));
-    let mut parts = version.split('.').map(str::parse::<u32>);
-    let (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return AccountLookup::Unavailable;
-    };
-    let release = (major, minor, patch, !pre);
-    if release >= (0, 171, 0, true) {
+    let release = daemon_release(initialized);
+    if release >= Some((0, 171, 0, true)) {
         AccountLookup::Indexed
-    } else if release >= (0, 170, 0, true) {
+    } else if release >= Some((0, 170, 0, true)) {
         AccountLookup::Paged
     } else {
         AccountLookup::Unavailable

@@ -352,6 +352,142 @@ fn account_header_can_read_quotas_without_enabling_billing_actions() -> anyhow::
 }
 
 #[test]
+fn bounded_forks_require_a_supported_daemon_and_the_current_writable_main_attachment() {
+    let parent = ThreadId::new().to_string();
+    let turn = "imported-turn-2";
+    let fork = |tab: &mut BrowserTab, params| {
+        client_message(
+            &json!({"id":3,"method":"thread/fork","params":params}).to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    let attached = |agent: &str, metadata: Value| {
+        let mut tab = BrowserTab::default();
+        client_message(
+            r#"{"id":1,"method":"initialize","params":{}}"#,
+            &mut tab,
+            "/fixture",
+        )
+        .unwrap();
+        forward_daemon(
+            &json!({"id":1,"result":{"userAgent":agent}}).to_string(),
+            &mut tab,
+        );
+        client_message(
+            &json!({"id":2,"method":"thread/resume","params":{"threadId":parent}}).to_string(),
+            &mut tab,
+            "/fixture",
+        )
+        .unwrap();
+        let mut thread =
+            json!({"id":parent,"cwd":"/fixture","ephemeral":false,"canAcceptDirectInput":true});
+        thread
+            .as_object_mut()
+            .unwrap()
+            .extend(metadata.as_object().unwrap().clone());
+        forward_daemon(
+            &json!({"id":2,"result":{"thread":thread}}).to_string(),
+            &mut tab,
+        );
+        tab
+    };
+    let params = json!({"threadId":parent,"lastTurnId":turn,"excludeTurns":true});
+    for (agent, allowed) in [
+        ("", false),
+        ("codex/development", false),
+        ("unversioned codex/0.174.0", false),
+        ("/0.174.0", false),
+        ("codex/0.142.5", false),
+        ("codex/0.143.0-alpha.1", false),
+        ("codex/0.143.0 (Linux)", true),
+        ("codex/0.170.0", true),
+    ] {
+        let mut tab = attached(agent, json!({}));
+        let result = fork(&mut tab, params.clone());
+        if allowed {
+            let Ok(Some(BrowserRequest::Forward(text))) = result else {
+                panic!("{agent}")
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap()["params"],
+                params
+            );
+            assert_eq!(tab.opening, Some(RequestId::Integer(3)));
+        } else {
+            assert!(result.is_err(), "{agent}");
+            assert!(tab.permission_thread(&parent).is_some(), "{agent}");
+        }
+    }
+    for metadata in [
+        json!({"canAcceptDirectInput":null}),
+        json!({"canAcceptDirectInput":false}),
+        json!({"ephemeral":true}),
+        json!({"attachedToThreadId":ThreadId::new()}),
+        json!({"threadSource":side::SOURCE}),
+        json!({"historyMode":"unknown"}),
+    ] {
+        assert!(fork(&mut attached("codex/0.174.0", metadata), params.clone()).is_err());
+    }
+    for (agent, mode, allowed) in [
+        ("codex/0.145.0", "legacy", true),
+        ("codex/0.145.0", "paginated", false),
+        ("codex/0.146.0-alpha.1", "paginated", false),
+        ("codex/0.146.0", "paginated", true),
+    ] {
+        assert_eq!(
+            fork(
+                &mut attached(agent, json!({"historyMode":mode})),
+                params.clone()
+            )
+            .is_ok(),
+            allowed,
+            "{agent} {mode}"
+        );
+    }
+    let mut tab = attached("codex/0.174.0", json!({}));
+    for (key, bad) in [
+        ("threadId", json!(ThreadId::new())),
+        ("threadId", json!("not-an-id")),
+        ("lastTurnId", Value::Null),
+        ("lastTurnId", json!(" ")),
+        ("lastTurnId", json!("t\n")),
+        ("lastTurnId", json!("é".repeat(257))),
+        ("excludeTurns", json!(1)),
+        ("beforeTurnId", json!(turn)),
+        ("deferGoalContinuation", json!(true)),
+    ] {
+        let mut altered = params.clone();
+        altered[key] = bad;
+        assert!(fork(&mut tab, altered).is_err(), "{key}");
+    }
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    assert!(fork(&mut tab, params.clone()).is_err());
+    client_message(
+        &json!({"id":7,"method":"thread/resume","params":{"threadId":parent}}).to_string(),
+        &mut tab,
+        "/fixture",
+    )
+    .unwrap();
+    assert!(fork(&mut tab, params.clone()).is_err());
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    forward_daemon(&json!({"id":7,"result":{"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true}}}).to_string(),&mut tab);
+    assert!(fork(&mut tab, params.clone()).is_err());
+    let mut tab = attached("codex/0.174.0", json!({}));
+    client_message(
+        &json!({"id":8,"method":"thread/unsubscribe","params":{"threadId":parent}}).to_string(),
+        &mut tab,
+        "/fixture",
+    )
+    .unwrap();
+    assert!(fork(&mut tab, params).is_err());
+    assert!(matches!(
+        fork(&mut tab, json!({"threadId":parent,"excludeTurns":true})),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+}
+
+#[test]
 fn opening_a_new_thread_tracks_only_the_requesting_account() -> anyhow::Result<()> {
     for method in ["thread/start", "thread/fork"] {
         for same_owner in [false, true] {

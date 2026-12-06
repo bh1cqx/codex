@@ -2889,6 +2889,18 @@ kbd {
 .recap-duration {
   margin-inline-start: auto;
 }
+.turn-recap .recap-fork {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  max-width: 100%;
+  white-space: normal;
+}
+.recap-fork .icon {
+  width: 1.1em;
+  height: 1.1em;
+  margin-inline-end: 0.35em;
+}
 .message.turn-final-answer {
   margin-top: 5px;
   padding-block: 7px;
