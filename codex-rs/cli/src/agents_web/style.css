@@ -6523,6 +6523,7 @@ dialog h2 {
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   align-items: baseline;
   gap: 0 8px;
+  overflow-wrap: anywhere;
 }
 .status-report dd {
   display: grid;
@@ -6530,6 +6531,14 @@ dialog h2 {
   align-items: center;
   gap: 4px;
   min-height: 30px;
+}
+@media (max-width: 420px) {
+  .status-report .command-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .status-report dt {
+    margin-block-start: 6px;
+  }
 }
 .status-copy-field {
   display: grid;
