@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
-function catalog(sidebar, unread = []) {
+function catalog(sidebar, unread = [], wakes = {}) {
   const defs = [
     ["Atlas notes", "idle", "atlas", "Core"],
     ["Atlas rollout", "active", "atlas", "Core"],
@@ -69,6 +69,10 @@ function catalog(sidebar, unread = []) {
       ({ id, peer, method, params }) => {
         socket = peer;
         if (method === "thread/readState/update") receiptWrites++;
+        if (method === "web/scheduledWakes") {
+          peer.send(JSON.stringify({ id, result: { wakes } }));
+          return true;
+        }
         if (sidebar && method === "web/preferences/get") {
           peer.send(
             JSON.stringify({
@@ -557,6 +561,109 @@ async function checkLargeFilterCounts(browser) {
     await page.close();
   }
 }
+async function verifySplitRowNames(browser) {
+  const p = await browser.newPage({
+    viewport: { width: 1024, height: 850 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  try {
+    const wakes = {};
+    const host = catalog(240, [3], wakes);
+    const [active, working, scheduled, older] = host.threads;
+    host.pinned.add(older.id);
+    wakes[scheduled.id] = { atMs: Date.now() + 86400000, check: true };
+    await p.addInitScript((id) => {
+      sessionStorage.setItem(`codex-draft:${id}`, "Review this note");
+    }, older.id);
+    await host.setup(p);
+    await p.goto(`${origin}/?thread=${active.id}#token=test`);
+    const entry = (thread) => p.locator(`#session-entry-${thread.id}`);
+    await entry(older).waitFor();
+    host.setPreferences({
+      desktopFontSizes: { other: 24 },
+      sessionListWidth: 240,
+      sessionColors: { [older.id]: "blue" },
+    });
+    await entry(older).locator(".draft-marker").waitFor();
+    await entry(older).locator(".unread-dot").waitFor();
+    await entry(older).locator(".session-color-swatch").waitFor();
+    await entry(scheduled).locator(".pill.scheduled").waitFor();
+    const query = p.getByRole("searchbox", { name: "Search loaded sessions" });
+    await p.waitForFunction(
+      () => getComputedStyle(document.querySelector("#query")).fontSize === "24px",
+    );
+    for (const [pane, filter, threads] of [
+      [240, "", [older, scheduled, working]],
+      [240, "Boreal", [older]],
+      [390, "", [scheduled]],
+    ]) {
+      if (pane === 390)
+        host.setPreferences({
+          desktopFontSizes: { other: 24 },
+          sessionListWidth: 390,
+          sessionColors: { [older.id]: "blue" },
+        });
+      await query.fill(filter);
+      await p.waitForFunction(
+        (w) => document.querySelector("#catalog").offsetWidth === w,
+        pane,
+      );
+      if (filter) await entry(older).locator(".row-title bdi mark").waitFor();
+      for (const thread of threads) {
+        const cells = await entry(thread).evaluate((node) => {
+          const title = node.querySelector(".row-title");
+          const name = title.querySelector("bdi");
+          const box = (selector) =>
+            node.querySelector(selector).getBoundingClientRect();
+          const buttons = [box(".row-pin"), box(".row-more")];
+          const row = box(".session-row");
+          const readable = (r) =>
+            r.width > 0 &&
+            r.left >= row.left - 1 &&
+            r.right <= row.right + 1 &&
+            buttons.every(
+              (b) =>
+                Math.min(r.right, b.right) - Math.max(r.left, b.left) <= 1 ||
+                Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) <= 1,
+            );
+          const range = document.createRange();
+          const text = (name.querySelector("mark:first-child") || name).firstChild;
+          range.setStart(text, 0);
+          range.setEnd(text, Math.min(3, text.length));
+          const prefix = range.getBoundingClientRect(),
+            bounds = title.getBoundingClientRect();
+          const prefixVisible =
+            readable(prefix) &&
+            prefix.left >= bounds.left - 1 &&
+            prefix.right <= bounds.right + 1;
+          const metadataVisible = [".row-time", ".pill"].every((s) => {
+            const walker = document.createTreeWalker(
+              node.querySelector(s), NodeFilter.SHOW_TEXT,
+            );
+            const lines = [];
+            while (walker.nextNode()) {
+              range.selectNodeContents(walker.currentNode);
+              lines.push(...range.getClientRects());
+            }
+            return lines.length > 0 && lines.every(readable);
+          });
+          return { prefixVisible, metadataVisible };
+        });
+        assert(
+          cells.prefixVisible,
+          `Visible session name must include its prefix: ${thread.name}`,
+        );
+        assert(
+          cells.metadataVisible,
+          `Date and status must be visible within the row: ${thread.name}`,
+        );
+      }
+    }
+  } finally {
+    await p.close();
+  }
+}
 async function verifyFilters(browser, width, sidebar = 0) {
   const touch = width < 761,
     ctx = await browser.newContext({
@@ -858,6 +965,7 @@ if (require.main === module)
         : {},
     );
     try {
+      await verifySplitRowNames(b);
       await checkLargeFilterCounts(b);
       await verifyUnchangedRefresh(b);
       for (const touch of [false, true]) {
