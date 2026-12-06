@@ -16,6 +16,23 @@ export function isCompositionKey(event) {
   return event.isComposing || event.keyCode === 229;
 }
 
+export function scrollByPage(scroller, index, step, rowAt) {
+  const first = rowAt(index);
+  if (!first) return index;
+  const start = first.getBoundingClientRect().top;
+  const height = scroller.clientHeight;
+  let target = index;
+  let offset = 0;
+  for (let row = rowAt(target + step); row; row = rowAt(target + step)) {
+    const distance = row.getBoundingClientRect().top - start;
+    if (target !== index && Math.abs(distance) >= height) break;
+    target += step;
+    offset = distance;
+  }
+  if (offset) scroller.scrollTop += offset;
+  return target;
+}
+
 export function installDiffNavigation() {
   const panel = byId("diff-panel");
   const phone = matchMedia("(max-width: 640px)");
@@ -1849,23 +1866,6 @@ export function installNavigator({
     matches,
     generation = 0,
     timer;
-
-  function scrollByPage(scroller, index, step, rowAt) {
-    const first = rowAt(index);
-    if (!first) return index;
-    const start = first.getBoundingClientRect().top;
-    const height = scroller.clientHeight;
-    let target = index;
-    let offset = 0;
-    for (let row = rowAt(target + step); row; row = rowAt(target + step)) {
-      const distance = row.getBoundingClientRect().top - start;
-      if (target !== index && Math.abs(distance) >= height) break;
-      target += step;
-      offset = distance;
-    }
-    if (offset) scroller.scrollTop += offset;
-    return target;
-  }
 
   function highlight(index, scroll = false) {
     if (scroll && projectPage) {

@@ -66,6 +66,7 @@ import {
   installSelectionCopy,
   installSessionDivider,
   isCompositionKey,
+  scrollByPage,
   sessionSearchFields,
   sessionSearchPattern,
   pastedSessionLink,
@@ -9863,6 +9864,33 @@ function recentDirectories(field, choose, forFilter = false) {
   });
   list.onkeydown = (event) => {
     if (isCompositionKey(event)) return;
+    if (["Home", "End", "PageUp", "PageDown"].includes(event.key)) {
+      if (
+        event.defaultPrevented ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.shiftKey ||
+        event.target.parentElement !== list
+      )
+        return;
+      const rows = list.children;
+      let next =
+        event.key === "End" ? list.lastElementChild : list.firstElementChild;
+      if (event.key === "PageUp" || event.key === "PageDown") {
+        const index = Array.prototype.indexOf.call(rows, event.target);
+        const step = event.key === "PageUp" ? -1 : 1;
+        next = rows[scrollByPage(list, index, step, (i) => rows[i])];
+      }
+      event.preventDefault();
+      next.focus({ preventScroll: true });
+      next.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+        behavior: "instant",
+      });
+      return;
+    }
     const next =
       event.key === "ArrowUp"
         ? (event.target.previousElementSibling ?? field)
