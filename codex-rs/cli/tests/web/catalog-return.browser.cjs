@@ -103,6 +103,18 @@ async function check(browser, phone) {
       },
     )(page);
     await page.addInitScript(() => {
+      const schedule = window.requestAnimationFrame.bind(window);
+      const frames = [];
+      let paused = false;
+      window.requestAnimationFrame = (callback) =>
+        schedule((time) => {
+          if (paused && callback.name === "render") frames.push(callback);
+          else callback(time);
+        });
+      window.holdCatalogRender = (hold) => {
+        paused = hold;
+        if (!hold) frames.splice(0).forEach(schedule);
+      };
       document.addEventListener(
         "click",
         (event) => {
@@ -360,6 +372,35 @@ async function check(browser, phone) {
     await page.locator("#back").click();
     await returned(row(15), yUpdated);
     if (!phone) {
+      await open(14);
+      // Accept keyboard input in the split list before Back's scheduled layout.
+      await page.evaluate(() => window.holdCatalogRender(true));
+      await back.press("Enter");
+      await page.keyboard.press("/");
+      await page.keyboard.press("ArrowDown");
+      const target = page.locator(".session-row:focus");
+      const targetId = await target.getAttribute("data-thread-id");
+      const targetRow = page.locator(
+        `.session-row[data-thread-id="${targetId}"]`,
+      );
+      const split = await targetRow.boundingBox();
+      await page.keyboard.press("Shift+F10");
+      await page.keyboard.press("r");
+      const rename = page.getByRole("menuitem", { name: "Rename", exact: true });
+      assert(await rename.evaluate((el) => el === document.activeElement));
+      await page.evaluate(() => window.holdCatalogRender(false));
+      await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+      const wide = await targetRow.boundingBox();
+      assert(wide.width > split.width && wide.y < page.viewportSize().height);
+      const menu = await page.locator("#row-menu").boundingBox();
+      assert(menu && Math.abs(menu.x - wide.x) <= 1, "menu follows its row");
+      assert(await rename.evaluate((el) => el === document.activeElement));
+      await page.keyboard.press("Enter");
+      assert.equal(
+        await page.getByLabel("Session name", { exact: true }).inputValue(),
+        threads.find((t) => t.id === targetId).name,
+      );
+      await page.keyboard.press("Escape");
       await open(14);
       const sidebarRow = row(13);
       await center(sidebarRow);

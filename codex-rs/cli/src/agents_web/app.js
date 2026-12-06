@@ -11124,10 +11124,11 @@ function render() {
     showError(state.error);
   lastError = state.error;
   const detail = Boolean(id);
+  const returningToCatalog = !detail && Boolean(renderedThread);
   renderSideNavigation();
   renderUnconfirmedDrafts();
   const scrollAnchor =
-    changedThread && !detail && catalogReturnInteraction === "scroll"
+    returningToCatalog && catalogReturnInteraction === "scroll"
       ? catalogScrollAnchor()
       : null;
   $("workspace").classList.toggle("reading", detail);
@@ -11142,21 +11143,20 @@ function render() {
     $("session-window-empty").hidden = detail;
   } else {
     renderCatalog();
-    rowMenu.sync();
+    rowMenu.sync(returningToCatalog);
     resumeCatalogReturn();
   }
   if (changedThread) {
     $("notice").hidden = true;
     dismissSelectionMenu();
     attemptedRead = readPending = null;
-    const returning = !id && renderedThread;
-    if (returning) updateUrl(null, true);
+    if (returningToCatalog) updateUrl(null, true);
     const previousId = priorMain || renderedThread;
     renderedThread = id;
     if (detail) {
       if (document.activeElement !== messageBox)
         $("conversation-title").focus({ preventScroll: true });
-    } else if (returning && !sessionWindow) {
+    } else if (returningToCatalog && !sessionWindow) {
       if (scrollAnchor?.row.isConnected && !scrollAnchor.row.hidden)
         positionCatalogRow(scrollAnchor.row, scrollAnchor.y);
       restoreCatalogRow(previousId);
