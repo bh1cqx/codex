@@ -545,6 +545,23 @@
               unpin.</span
             >
             <ul id="session-list" aria-label="Agent sessions"></ul>
+            <div class="catalog-jump-slot">
+              <button
+                type="button"
+                id="catalog-filter-jump"
+                class="secondary"
+                aria-controls="catalog-controls"
+                aria-label="Back to filters"
+                aria-keyshortcuts="Home"
+                title="Back to filters (Home)"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#arrow-up" />
+                </svg>
+                Filters
+              </button>
+            </div>
             <p class="empty" id="list-empty" role="status">Loading sessions…</p>
             <button
               type="button"
@@ -556,23 +573,6 @@
             </button>
             <button type="button" id="more-sessions" class="more-button" hidden>
               Load more sessions
-            </button>
-          </div>
-          <div class="catalog-jump-slot">
-            <button
-              type="button"
-              id="catalog-filter-jump"
-              class="secondary"
-              aria-controls="catalog-controls"
-              aria-label="Back to filters"
-              aria-keyshortcuts="Home"
-              title="Back to filters (Home)"
-              hidden
-            >
-              <svg class="icon" aria-hidden="true">
-                <use href="#arrow-up" />
-              </svg>
-              Filters
             </button>
           </div>
         </div>

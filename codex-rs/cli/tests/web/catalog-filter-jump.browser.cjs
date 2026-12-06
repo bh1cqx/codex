@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
-async function verify(browser, touch) {
+async function verify(browser, touch, largeText = false) {
   const context = await browser.newContext({
     viewport: { width: touch ? 320 : 1280, height: 740 },
     isMobile: touch,
@@ -20,11 +20,33 @@ async function verify(browser, touch) {
       historyMode: "paginated",
     }));
     const ids = rows.map((row) => row.id);
+    let failPage = false;
     await fixture(ids, ({ method, params, id, peer }) => {
       let result;
-      if (method === "thread/loaded/list")
+      if (method === "web/preferences/get")
+        result = {
+          palette: "github",
+          colorScheme: "system",
+          sessionListWidth: 260,
+          mobileFontSizes: largeText ? { other: 24 } : {},
+        };
+      else if (method === "thread/loaded/list")
         result = { data: ids, nextCursor: null };
       else if (method === "thread/list") {
+        if (
+          failPage &&
+          !params.sectionId &&
+          !params.includedThreadIds &&
+          !params.sourceKinds?.length
+        ) {
+          peer.send(
+            JSON.stringify({
+              id,
+              error: { code: -32000, message: "Fixture page unavailable" },
+            }),
+          );
+          return true;
+        }
         const data = params.includedThreadIds
           ? rows.filter((row) => params.includedThreadIds.includes(row.id))
           : params.sectionId || params.sourceKinds.length
@@ -52,10 +74,10 @@ async function verify(browser, touch) {
     );
     assert(!(await jump.isVisible()));
     const hit = (control) => (touch ? control.tap() : control.click());
-    async function goDown() {
-      await catalog.evaluate((node) => {
-        node.scrollTop = node.scrollHeight;
-      });
+    async function goDown(fraction = 1) {
+      await catalog.evaluate((node, fraction) => {
+        node.scrollTop = node.scrollHeight * fraction;
+      }, fraction);
       // Verify its position before Playwright gets a chance to scroll the target into view.
       await page.waitForFunction(() => {
         const button = document.getElementById("catalog-filter-jump");
@@ -73,20 +95,57 @@ async function verify(browser, touch) {
         );
       });
     }
-    await goDown();
-    // Rendering distant rows can change the scroll extent after the initial jump.
-    await page.locator("#more-sessions").scrollIntoViewIfNeeded();
-    await page.waitForFunction(() => {
-      const more = document.getElementById("more-sessions");
-      const b = more.getBoundingClientRect();
-      return (
-        document
-          .elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)
-          ?.closest("button") === more
+    if (!touch) {
+      await hit(list.locator(".session-row").first());
+      await page.waitForSelector("#workspace.reading");
+      assert((await catalog.boundingBox()).width < 300);
+    }
+    const more = page.locator("#more-sessions"),
+      retry = page.locator("#retry-catalog");
+    async function checkHits(action) {
+      await action.scrollIntoViewIfNeeded();
+      const { hits, covered, font } = await action.evaluate(async (button) => {
+        const pane = document.getElementById("catalog"),
+          clip = pane.getBoundingClientRect();
+        let hits = 0,
+          covered = 0;
+        for (const offset of [0, 12, 24, 36, 48, 60, 72, 84, 96]) {
+          pane.scrollTop = pane.scrollHeight - pane.clientHeight - offset;
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          const b = button.getBoundingClientRect();
+          const top = Math.max(b.top, clip.top) + 1,
+            bottom = Math.min(b.bottom, clip.bottom) - 1;
+          if (top > bottom) continue;
+          for (const y of [top, (top + bottom) / 2, bottom]) {
+            const inset = y - b.top < 8 || b.bottom - y < 8 ? 8 : 1;
+            for (let x = b.left + inset; x < b.right - inset; x += 4) {
+              if (!button.contains(document.elementFromPoint(x, y))) covered++;
+              hits++;
+            }
+          }
+        }
+        return { hits, covered, font: getComputedStyle(button).fontSize };
+      });
+      assert(hits > 0);
+      assert.equal(
+        covered,
+        0,
+        `Another element covered part of ${await action.innerText()}`,
       );
-    });
+      if (largeText) assert.equal(font, "24px");
+    }
+    await goDown(0.5);
     const buttonSize = await jump.boundingBox();
     assert(buttonSize.height >= (touch ? 44 : 32));
+    await checkHits(more);
+    failPage = true;
+    await hit(more);
+    await retry.waitFor();
+    await checkHits(retry);
+    failPage = false;
+    await hit(retry);
+    await more.waitFor();
+    await goDown(0.5);
     await hit(jump);
     const atFilters = () =>
       page.waitForFunction(
@@ -96,7 +155,9 @@ async function verify(browser, touch) {
           document.getElementById("catalog-filter-jump").hidden,
       );
     await atFilters();
-    await hit(page.locator('#filters [data-filter="working"]'));
+    const working = page.locator('#filters [data-filter="working"]');
+    if (await working.isVisible()) await hit(working);
+    else await page.locator("#more-filters").selectOption("working");
     await hit(page.locator("#filter-directory"));
     await hit(page.locator('.directory-choice[aria-label="/project/editor"]'));
     await page.waitForFunction(
@@ -150,6 +211,7 @@ async function verify(browser, touch) {
   ).launch();
   try {
     for (const touch of [false, true]) await verify(browser, touch);
+    await verify(browser, true, true);
   } finally {
     await browser.close();
   }
