@@ -340,20 +340,28 @@ async function verify(browser, width) {
       [harbor, "East"],
       [studio, "West"],
     ]) {
-      rename(id, `Regional reconciliation for customer returns ${region}`);
       const toggle = named(id);
-      await toggle
-        .and(page.getByRole("button", { name: new RegExp(region) }))
-        .waitFor();
-      await assertVisibleEnding(toggle, region);
-      await click(toggle);
-      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
       const browse = toggle
         .locator("xpath=ancestor::li[1]")
         .getByRole("button", {
           name: "Browse project sessions",
         });
-      await click(browse);
+      await click(toggle);
+      await toggle.press("Tab");
+      assert(
+        await browse.evaluate((button) => button === document.activeElement),
+      );
+      rename(id, `Regional reconciliation for customer returns ${region}`);
+      await toggle
+        .and(page.getByRole("button", { name: new RegExp(region) }))
+        .waitFor();
+      await assertVisibleEnding(toggle, region);
+      assert(
+        await browse.evaluate((button) => button === document.activeElement),
+        "Renaming a project should keep its Browse action focused",
+      );
+      await page.keyboard.press("Enter");
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
       const expected = api.threads
         .filter((thread) => thread.projectId === id)
         .map((thread) => thread.name);
@@ -417,13 +425,59 @@ async function verify(browser, width) {
     await page.close();
   }
 }
+async function verifyFarBrowse(browser, width) {
+  const api = host();
+  api.names.set(harbor, "Accounting");
+  for (let i = 0; i < 24; i++) {
+    const projectId = project(300 + i);
+    api.names.set(projectId, `Project ${i}`);
+    api.threads.push({ ...api.threads[0], id: project(100 + i), projectId });
+  }
+  const page = await browser.newPage({
+    viewport: { width, height: 720 },
+    isMobile: width === 320,
+    hasTouch: width === 320,
+  });
+  try {
+    await api.setup(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator("#grouping").selectOption("project");
+    const toggle = page.locator(
+      `.group-toggle[data-group="project/${harbor}"]`,
+    );
+    await toggle.filter({ hasText: "Accounting" }).waitFor();
+    await toggle.press("Tab");
+    api.names.set(harbor, "Year-end accounts");
+    api.notify("project/changed", { projectId: harbor, changeType: "updated" });
+    await toggle.filter({ hasText: "Year-end accounts" }).waitFor();
+    await page.waitForFunction((group) => {
+      const focused = document.activeElement,
+        box = focused.getBoundingClientRect();
+      const viewport = document
+        .querySelector("#catalog")
+        .getBoundingClientRect();
+      return (
+        focused.matches(".group-browse") &&
+        focused.closest(".group-row").querySelector(".group-toggle").dataset
+          .group === group &&
+        box.top >= viewport.top - 1 &&
+        box.bottom <= viewport.bottom + 1
+      );
+    }, `project/${harbor}`);
+  } finally {
+    await page.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const browser = await (
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
-      for (const width of [1360, 320]) await verify(browser, width);
+      for (const width of [1360, 320]) {
+        await verify(browser, width);
+        await verifyFarBrowse(browser, width);
+      }
     } finally {
       await browser.close();
     }
