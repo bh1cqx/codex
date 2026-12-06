@@ -62,6 +62,8 @@ async function check(browser, width, capture) {
       canAcceptDirectInput: true,
     };
     let data = frame(),
+      quotasAvailable = true,
+      fullQuotas = false,
       socket,
       prefs = {
         palette: "aurora",
@@ -81,10 +83,18 @@ async function check(browser, width, capture) {
       if (method === "web/preferences/get") send(prefs);
       else if (method === "account/rateLimits/read")
         send({
-          rateLimits: {
-            primary: { usedPercent: 23, windowDurationMins: 300 },
-            secondary: { usedPercent: 62, windowDurationMins: 10080 },
-          },
+          rateLimits: quotasAvailable
+            ? {
+                primary: {
+                  usedPercent: fullQuotas ? 0 : 23,
+                  windowDurationMins: 300,
+                },
+                secondary: {
+                  usedPercent: fullQuotas ? 0 : 62,
+                  windowDurationMins: 10080,
+                },
+              }
+            : {},
         });
       else if (method === "thread/list")
         send({
@@ -120,12 +130,15 @@ async function check(browser, width, capture) {
         };
       });
     for (const kind of ["catalog", "session", "fixed"]) {
+      quotasAvailable = kind !== "catalog" || width !== 390;
+      fullQuotas = kind === "catalog" && width === 320;
       data = frame();
       prefs = {
         ...prefs,
         resourceMounts: ["/", disk],
         desktopHeader: { resources: true },
         mobileHeader: { resources: true },
+        mobileFontSizes: quotasAvailable ? {} : { other: 24 },
       };
       await p.goto(
         origin +
@@ -136,6 +149,20 @@ async function check(browser, width, capture) {
           "#token=sample",
       );
       await btn.waitFor();
+      if (!quotasAvailable) {
+        assert(await p.locator("#account-usage").isHidden());
+        const actions = p.locator(
+          "#host-resources, #switch-session, #preferences",
+        );
+        const tops = await actions.evaluateAll((nodes) =>
+          nodes.map((n) => n.getBoundingClientRect().top),
+        );
+        assert.equal(
+          new Set(tops).size,
+          1,
+          "Catalog actions share one row without quotas",
+        );
+      }
       const g = await geometry("#host-resources");
       assert(
         g.hit && g.x >= 0 && g.right <= width + 1 && !g.overflow,
@@ -147,6 +174,23 @@ async function check(browser, width, capture) {
           .locator(".appbar")
           .evaluate((n) => n.getBoundingClientRect().height);
         assert(height <= 75, JSON.stringify({ width, kind, height }));
+      }
+      if (fullQuotas) {
+        changePrefs({ mobileFontSizes: { other: 24 } });
+        const quota = p.locator("#account-usage");
+        await quota.locator("#usage-weekly").getByText("100%").waitFor();
+        await p.waitForFunction(
+          () =>
+            getComputedStyle(document.getElementById("account-usage")).fontSize === "24px",
+        );
+        assert.match(
+          await quota.innerText(),
+          /5h\s*100%\s*Weekly\s*100%\s*left/,
+        );
+        assert.equal(
+          await p.evaluate(() => document.documentElement.scrollWidth),
+          width,
+        );
       }
       if (kind !== "fixed") {
         for (const other of ["#switch-session", "#preferences"]) {
