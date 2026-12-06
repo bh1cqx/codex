@@ -3445,9 +3445,12 @@ function renderCatalog() {
   const clearDirectory = $("clear-directory");
   clearDirectory.hidden = !catalogDirectory;
   clearDirectory.querySelector("span").textContent = catalogDirectory
-    ? (catalogDirectories().get(catalogDirectory) ?? catalogDirectory)
+    ? directoryPathText(
+        catalogDirectories().get(catalogDirectory) ?? catalogDirectory,
+        catalogDirectory,
+      )
     : "";
-  clearDirectory.title = `Show all directories · ${catalogDirectory}`;
+  clearDirectory.title = `Show all directories · ${directoryPathText(catalogDirectory)}`;
   clearDirectory.setAttribute("aria-label", clearDirectory.title);
   refreshScopedSessions();
   catalogThreads = threads;
@@ -9489,6 +9492,20 @@ function directoryLabels(paths) {
     ]),
   );
 }
+function directoryPathText(text, path = text) {
+  // POSIX filenames can contain backslashes, control characters, and trailing spaces.
+  if (!path.startsWith("/")) return text;
+  return text.replace(/\\|\p{Cc}| +/gu, (part, index) => {
+    if (part[0] === " ") {
+      const next = text[index + part.length];
+      return !next || next === "/" ? "\\x20".repeat(part.length) : part;
+    }
+    return (
+      { "\\": "\\\\", "\t": "\\t", "\n": "\\n", "\r": "\\r" }[part] ??
+      `\\u${part.charCodeAt(0).toString(16).padStart(4, "0")}`
+    );
+  });
+}
 function rememberDirectoryFilter({ id, cwd }) {
   const previous = [...recentDirectoryFilters];
   recentDirectoryFilters.clear();
@@ -9519,10 +9536,51 @@ function recentDirectories(field, choose, forFilter = false) {
   let directories = forFilter ? null : catalogDirectories();
   const section = el("section", "recent-directories");
   if (forFilter) section.classList.add("directory-filter-choices");
-  section.append(el("h3", "", "Recent directories"));
+  const heading = el("div", "directory-heading");
+  const fullPaths = el("input");
+  fullPaths.type = "checkbox";
+  const label = el("label");
+  label.append(fullPaths, "Full paths");
+  heading.append(el("h3", "", "Recent directories"), label);
   const list = el("div", "directory-choices");
   const empty = el("p", "", "No matching directories in the loaded sessions.");
-  section.append(list, empty);
+  section.append(heading, list, empty);
+  function keepDirectoryPosition(update) {
+    const top = list.getBoundingClientRect().top;
+    const anchor =
+      list.scrollTop > 0 &&
+      [...list.children].find(
+        (row) => row.getBoundingClientRect().bottom > top,
+      );
+    if (!anchor) return update();
+    const offset = anchor.getBoundingClientRect().top - top;
+    update();
+    const row = anchor.isConnected
+      ? anchor
+      : [...list.children].find((node) => node.value === anchor.value);
+    if (!row) return;
+    const target = -offset >= row.offsetHeight ? 0 : offset;
+    list.scrollTop +=
+      row.getBoundingClientRect().top -
+      list.getBoundingClientRect().top -
+      target;
+  }
+  fullPaths.onchange = () =>
+    keepDirectoryPosition(() =>
+      section.classList.toggle("full-paths", fullPaths.checked),
+    );
+  fullPaths.onkeydown = (event) => {
+    if (event.key !== "Enter" || isCompositionKey(event)) return;
+    event.preventDefault();
+    if (
+      !event.repeat &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    )
+      fullPaths.click();
+  };
   const sync = () => {
     if (!directories) {
       section.hidden = true;
@@ -9530,25 +9588,35 @@ function recentDirectories(field, choose, forFilter = false) {
     }
     const query = field.value.toLowerCase();
     const focused =
-      list.contains(document.activeElement) && document.activeElement.title;
+      list.contains(document.activeElement) && document.activeElement.value;
     list.replaceChildren();
     for (const [path, name] of directories) {
-      if (!path.toLowerCase().includes(query)) continue;
+      const displayPath = directoryPathText(path);
+      if (
+        !path.toLowerCase().includes(query) &&
+        !displayPath.toLowerCase().includes(query)
+      )
+        continue;
       const pick = button("", "directory-choice", () => choose(path));
-      pick.setAttribute("aria-label", path);
-      if (path === (forFilter ? catalogDirectory : field.value))
+      pick.value = path;
+      pick.setAttribute("aria-label", displayPath);
+      if (forFilter ? path === catalogDirectory : displayPath === field.value)
         pick.setAttribute("aria-current", "true");
-      pick.title = path;
-      pick.append(icon("folder"), el("strong", "", name));
-      if (name !== path) pick.append(el("small", "", path));
+      pick.title = displayPath;
+      pick.append(
+        icon("folder"),
+        el("strong", "", directoryPathText(name, path)),
+      );
+      if (name !== path) pick.append(el("small", "", displayPath));
       list.append(pick);
     }
+    label.hidden = !list.childElementCount;
     empty.hidden = Boolean(list.childElementCount);
     section.hidden =
       !list.childElementCount &&
       (!forFilter || Boolean(exactDirectoryPath(field.value)));
     if (focused) {
-      const pick = [...list.children].find((node) => node.title === focused);
+      const pick = [...list.children].find((node) => node.value === focused);
       (pick || field).focus({ preventScroll: true });
     }
   };
@@ -9581,7 +9649,7 @@ function recentDirectories(field, choose, forFilter = false) {
     section,
     update(paths) {
       directories = paths;
-      sync();
+      keepDirectoryPosition(sync);
     },
   };
 }
@@ -9628,12 +9696,7 @@ $("saved-views").onclick = () => {
       color === "any"
         ? "Any color"
         : color && color[0].toUpperCase() + color.slice(1),
-      directory.replace(
-        /\p{Cc}/gu,
-        (c) =>
-          ({ "\t": "\\t", "\n": "\\n", "\r": "\\r" })[c] ??
-          `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
-      ),
+      directoryPathText(directory, view.directory),
     ]
       .filter(Boolean)
       .join(" · ");
@@ -9834,10 +9897,13 @@ $("filter-directory").onclick = () => {
   const apply = el("button", "primary", "Filter");
   apply.type = "submit";
   function selectedPath() {
+    const matches = choices.querySelectorAll(".directory-choice");
+    for (const choice of matches) {
+      if (choice.value === field.value) return choice.value;
+    }
     const path = exactDirectoryPath(field.value);
     if (path) return path;
-    const matches = choices.querySelectorAll(".directory-choice");
-    return field.value && matches.length === 1 ? matches[0].title : "";
+    return field.value && matches.length === 1 ? matches[0].value : "";
   }
   const sync = () => {
     apply.disabled = !selectedPath();
@@ -9903,7 +9969,38 @@ function editDialog(mode, target = state?.thread) {
       : archiving
         ? "Archive session?"
         : "Rename session";
-  let field, body, summary;
+  let field, body, summary, pathHint;
+  function selectPath(path) {
+    field.value = directoryPathText(path);
+    setPathEscaping(field.value !== path);
+  }
+  function setPathEscaping(escaped) {
+    pathHint.hidden = !escaped;
+    if (pathHint.hidden) field.removeAttribute("aria-describedby");
+    else field.setAttribute("aria-describedby", pathHint.id);
+  }
+  function workingDirectory() {
+    const text = field.value;
+    if (pathHint.hidden) return text;
+    return text.replace(/\\(\\|n|t|r|x20|u[\da-fA-F]{4}|.?)/gu, (_, escape) => {
+      if (escape.startsWith("u") && escape.length === 5) {
+        const code = parseInt(escape.slice(1), 16);
+        if (code && (code < 0xd800 || code > 0xdfff))
+          return String.fromCharCode(code);
+      }
+      const decoded = {
+        "\\": "\\",
+        "n": "\n",
+        "t": "\t",
+        "r": "\r",
+        "x20": " ",
+      }[escape];
+      if (decoded !== undefined) return decoded;
+      throw new Error(
+        "Invalid path escape. Write \\\\ for a literal backslash.",
+      );
+    });
+  }
   if (archiving) {
     body = el(
       "p",
@@ -9923,7 +10020,24 @@ function editDialog(mode, target = state?.thread) {
     field.autocomplete = "off";
     if (creating) {
       field.placeholder = "Use the launch directory";
-      field.value = target?.cwd ?? "";
+      pathHint = el(
+        "small",
+        "",
+        "Escaped path. Use \\\\ for a backslash, \\n, \\r or \\t for line breaks and tabs, \\x20 for a space, or \\uXXXX for Unicode.",
+      );
+      pathHint.id = "create-directory-hint";
+      selectPath(target?.cwd ?? "");
+      let selectingAll = false;
+      field.addEventListener("beforeinput", () => {
+        selectingAll =
+          field.selectionStart === 0 &&
+          field.selectionEnd === field.value.length;
+      });
+      field.addEventListener("input", () => {
+        if (selectingAll || !field.value.startsWith("/"))
+          setPathEscaping(false);
+        selectingAll = false;
+      });
       field.spellcheck = false;
       field.setAttribute("autocapitalize", "none");
     } else
@@ -9956,8 +10070,9 @@ function editDialog(mode, target = state?.thread) {
       body = el("div");
       body.append(
         label,
+        pathHint,
         recentDirectories(field, (path) => {
-          field.value = path;
+          selectPath(path);
           field.dispatchEvent(new Event("input"));
           submit.focus({ preventScroll: true });
         }).section,
@@ -9984,10 +10099,9 @@ function editDialog(mode, target = state?.thread) {
       if (!creating && !sideArchive && !sessionById(id))
         throw new Error("This session is no longer available.");
       if (creating) {
-        const created = await client.createSession(
-          field.value.trim() || undefined,
-          { summary: summary.value },
-        );
+        const created = await client.createSession(workingDirectory(), {
+          summary: summary.value,
+        });
         if (!created || created !== state.selectedId) return;
         updateUrl(created);
       } else if (sideArchive) {

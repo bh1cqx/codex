@@ -5644,10 +5644,36 @@ dialog h2 {
 .new-session-options summary {
   cursor: pointer;
 }
-.recent-directories h3 {
-  margin: 14px 0 4px;
+.directory-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  margin: 8px 0 4px;
+}
+.directory-heading h3 {
   font: inherit;
   font-weight: 600;
+}
+#dialog-body .directory-heading label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.directory-heading input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.recent-directories .directory-choice :is(strong, small) {
+  white-space: pre-wrap;
+}
+.recent-directories:not(.full-paths) .directory-choice :is(strong, small) {
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .directory-choices {
   display: grid;
@@ -5752,6 +5778,7 @@ dialog h2 {
   width: 100%;
 }
 @media (pointer: coarse) {
+  #dialog-body .directory-heading label,
   .directory-choice {
     min-height: 44px;
   }

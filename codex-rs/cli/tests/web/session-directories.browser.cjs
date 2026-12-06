@@ -410,6 +410,179 @@ async function exactDirectory(browser, mobile) {
   }
 }
 
+async function inspectLongPaths(browser, width) {
+  const mobile = width < 480;
+  const page = await browser.newPage({
+    viewport: { width, height: 820 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const prefix = `/projects/${"long-checkout-name-".repeat(5)}`;
+    const rows = Array.from({ length: 24 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      name: `Checkout ${i}`,
+      cwd: `${prefix}/${i === 8 ? "x".repeat(100) : `topic-${i}`}/notes`,
+      updatedAt: 100 - i,
+      status: { type: "idle" },
+    }));
+    const unusual = rows.at(-1);
+    unusual.cwd = `${prefix}/draft\nnotes `;
+    const escaped = `${prefix}/draft\\nnotes\\x20`;
+    const literal = {
+      ...unusual,
+      id: "00000000-0000-4000-8000-000000000025",
+      cwd: escaped,
+    };
+    const writes = [];
+    await fixture(
+      rows.map((r) => r.id),
+      ({ id, method, params, peer }) => {
+        if (method === "initialize") {
+          peer.send(
+            JSON.stringify({ id, result: { userAgent: "codex/0.174.0" } }),
+          );
+          return true;
+        }
+        if (method === "thread/start") writes.push(params);
+        if (method !== "thread/list") return false;
+        const data =
+          params.archived || params.sectionId || params.sourceKinds?.length
+            ? []
+            : params.cwd === literal.cwd
+              ? [literal]
+              : rows.filter((r) => !params.cwd || params.cwd === r.cwd);
+        peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+        return true;
+      },
+    )(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator(".session-row").first().waitFor();
+    const dialog = page.locator("#dialog");
+    const choices = dialog.locator(".directory-choices");
+    const paths = dialog.getByRole("checkbox", { name: "Full paths" });
+    const target = dialog.getByRole("button", {
+      name: rows[8].cwd,
+      exact: true,
+    });
+    const toggle = (key = "Space") => (mobile ? paths.tap() : paths.press(key));
+    const scrollIntoTarget = (offset) =>
+      target.evaluate((row, offset) => {
+        const list = row.parentElement;
+        list.scrollTop +=
+          row.getBoundingClientRect().top -
+          list.getBoundingClientRect().top +
+          offset;
+      }, offset);
+    const layout = () =>
+      choices.evaluate((list) => {
+        const bounds = list.getBoundingClientRect();
+        const rows = [...list.children].map((row) => ({
+          path: row.title,
+          top: row.getBoundingClientRect().top,
+          bottom: row.getBoundingClientRect().bottom,
+        }));
+        return {
+          first: rows.find((r) => r.bottom > bounds.top + 1)?.path,
+          visible: rows.filter(
+            (r) => r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1,
+          ).length,
+          fits:
+            list.scrollWidth <= list.clientWidth + 1 &&
+            document.documentElement.scrollWidth <= innerWidth + 1,
+        };
+      });
+    for (const creating of [true, false]) {
+      const trigger = page.locator(
+        creating ? "#new-session" : "#filter-directory",
+      );
+      await (mobile ? trigger.tap() : trigger.click());
+      await target.waitFor();
+      const field = creating
+        ? dialog.getByLabel("Working directory (optional)")
+        : dialog.getByRole("searchbox");
+      await field.fill("notes");
+      assert(
+        await paths.isVisible(),
+        "A full path can be inspected before choosing it",
+      );
+      assert(!(await paths.isChecked()));
+      const compact = await layout();
+      assert(
+        compact.fits && compact.visible >= 5,
+        "Five compact paths fit without horizontal scrolling",
+      );
+      assert.equal(await target.getAttribute("title"), rows[8].cwd);
+      const compactHeight = (await target.boundingBox()).height;
+      await scrollIntoTarget(6);
+      const first = (await layout()).first;
+      await toggle("Enter");
+      const full = await layout();
+      assert(full.fits);
+      assert.equal(full.first, first);
+      await paths.dispatchEvent("keydown", { key: "Enter", repeat: true });
+      await paths.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+      assert(await paths.isChecked());
+      assert.equal(await field.inputValue(), "notes");
+      assert.equal(await target.locator("small").innerText(), rows[8].cwd);
+      const fullHeight = (await target.boundingBox()).height;
+      assert(fullHeight > compactHeight);
+      await scrollIntoTarget(fullHeight - 5);
+      await toggle();
+      assert.equal((await layout()).first, first);
+      assert(
+        Math.abs(
+          (await target.boundingBox()).y - (await choices.boundingBox()).y,
+        ) <= 1,
+      );
+      assert.deepEqual(writes, []);
+      await field.fill("no matching directory");
+      assert(await paths.isHidden());
+      await field.fill("notes");
+      await toggle();
+      await (mobile ? target.tap() : target.press("Enter"));
+      if (creating) {
+        assert.equal(await field.inputValue(), rows[8].cwd);
+        assert.deepEqual(writes, []);
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+      } else {
+        await dialog.waitFor({ state: "hidden" });
+        await page
+          .locator(`.session-row[data-thread-id="${rows[8].id}"]`)
+          .waitFor();
+        assert.equal(
+          await page.locator("#clear-directory").getAttribute("title"),
+          `Show all directories · ${rows[8].cwd}`,
+        );
+      }
+    }
+    for (const [query, pick, expected] of [
+      ["draft\\nnotes", false, unusual],
+      [escaped, true, unusual],
+      [escaped, false, literal],
+    ]) {
+      await page.locator("#clear-directory").click();
+      await page.locator("#filter-directory").click();
+      const find = dialog.getByRole("searchbox");
+      await find.fill(query);
+      if (pick) {
+        const result = dialog.getByRole("button", {
+          name: escaped,
+          exact: true,
+        });
+        await (mobile ? result.tap() : result.press("Enter"));
+      } else await find.press("Enter");
+      await dialog.waitFor({ state: "hidden" });
+      await page
+        .locator(`.session-row[data-thread-id="${expected.id}"]`)
+        .waitFor();
+      assert.equal(await page.locator(".session-row:visible").count(), 1);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch(
@@ -418,6 +591,8 @@ async function exactDirectory(browser, mobile) {
       : {},
   );
   try {
+    for (const width of [1360, 320, 390])
+      await inspectLongPaths(browser, width);
     for (const mobile of [false, true]) {
       await exactDirectory(browser, mobile);
       await verify(browser, mobile);

@@ -4758,7 +4758,7 @@ export function createAgentClient({
           forkFrom
             ? { threadId: forkFrom, excludeTurns: true }
             : {
-                ...(cwd?.trim() && { cwd: cwd.trim() }),
+                ...(cwd?.trim() && { cwd }),
                 ...(summary && {
                   config: { model_reasoning_summary: summary },
                 }),

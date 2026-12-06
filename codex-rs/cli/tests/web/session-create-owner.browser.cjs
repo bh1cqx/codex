@@ -191,16 +191,92 @@ async function verify(
   }
 }
 module.exports = { verify };
+async function verifyDirectoryEdits(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1360, height: 800 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  const cwd = "/project/line\nbreak/tab\tand\\slash ",
+    starts = [];
+  const rows = [{ ...first, cwd }];
+  try {
+    await fixture(
+      rows.map((r) => r.id),
+      ({ id, peer, method, params }) => {
+        if (method === "thread/start") {
+          starts.push(params.cwd);
+          peer.send(JSON.stringify({ id, result: { thread: created } }));
+        } else if (method === "thread/list") {
+          const data =
+            params.sourceKinds?.length || params.sectionId || params.archived
+              ? []
+              : rows;
+          peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+        } else return false;
+        return true;
+      },
+    )(page);
+    const tap = (el) => (phone ? el.tap() : el.click());
+    const dialog = page.locator("#dialog");
+    const field = page.getByLabel("Working directory (optional)");
+    const create = dialog.getByRole("button", { name: "Create session" });
+    const display = "/project/line\\nbreak/tab\\tand\\\\slash\\x20";
+    for (const [i, expected] of [
+      cwd,
+      cwd + "/next",
+      "/typed/literal\\n ",
+      "C:\\notes\\new",
+    ].entries()) {
+      await page.goto(origin + "/#token=test");
+      const entry = page.locator(
+        `.session-entry:has([data-thread-id="${first.id}"])`,
+      );
+      await entry.waitFor();
+      if (i === 1) {
+        await tap(entry.locator(".row-more"));
+        await tap(page.getByRole("menuitem", { name: "New session here…" }));
+      } else {
+        await tap(page.locator("#new-session"));
+        await tap(dialog.locator(".directory-choice"));
+      }
+      assert.equal(await field.inputValue(), display);
+      if (i === 1) {
+        for (const escape of ["\\q", "\\u0000", "\\ud800"]) {
+          await field.press("End");
+          await page.keyboard.insertText(escape);
+          await tap(create);
+          await dialog
+            .getByText("Invalid path escape.", { exact: false })
+            .waitFor();
+          assert.equal(starts.length, i);
+          await field.press("End");
+          for (const _ of escape) await field.press("Backspace");
+        }
+        await page.keyboard.insertText("/next");
+      } else if (i >= 2) {
+        await field.fill(expected);
+      }
+      await tap(create);
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(starts[i], expected);
+    }
+  } finally {
+    await page.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const browser = await (
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
-      for (const phone of [false, true])
+      for (const phone of [false, true]) {
+        await verifyDirectoryEdits(browser, phone);
         for (const action of ["dialog", "command", "fork"])
           for (const sameOwner of [false, true])
             await verify(browser, phone, action, sameOwner);
+      }
     } finally {
       await browser.close();
     }
