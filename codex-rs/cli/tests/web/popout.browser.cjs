@@ -1,6 +1,6 @@
 // Run with Playwright installed. The child is opened by a desktop click in a separate browsing context.
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const primary = "00000000-0000-4000-8000-000000000001",
   other = "00000000-0000-4000-8000-000000000002";
@@ -278,15 +278,134 @@ async function invalidLink(browser) {
     await ctx.close();
   }
 }
+async function openCatalogTab(browser, phone, secure) {
+  const ctx = await browser.newContext({
+    viewport: { width: phone ? 320 : 1360, height: 800 },
+    hasTouch: phone,
+    isMobile: phone,
+  });
+  const base = secure ? "https://sessions.example.test" : origin;
+  const ids = Array.from(
+    { length: 24 },
+    (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  );
+  const target = ids[17],
+    sibling = ids[16];
+  try {
+    await ctx.addInitScript(() => {
+      window.arrivedWithFragment = !!new URLSearchParams(
+        location.hash.slice(1),
+      ).get("token");
+      if (location.protocol === "https:")
+        sessionStorage.setItem("codex-web-token", "fixture");
+    });
+    const host = server();
+    await fixture(ids, (q) => host.handle(q), base)(ctx);
+    const main = await ctx.newPage();
+    const use = (el) => (phone ? el.tap() : el.press("Enter"));
+    const row = (id) => main.locator(`.session-row[data-thread-id="${id}"]`),
+      menu = main.locator("#row-menu");
+    const opener = menu.getByRole("menuitem", {
+      name: "Open in new tab",
+      exact: true,
+    });
+    const choose = (button) =>
+      phone ? button.tap() : button.click({ modifiers: ["Control"] });
+    async function menuForTarget() {
+      if (phone) await main.locator(`#session-entry-${target} .row-more`).tap();
+      else await row(target).press("Shift+F10");
+      await menu.waitFor();
+    }
+    const parentState = () =>
+      main.evaluate(
+        (id) => ({
+          url: location.href,
+          query: document.getElementById("query").value,
+          scroll: document.getElementById("catalog").scrollTop,
+          selected: [
+            ...document.querySelectorAll(".session-row[data-selected]"),
+          ].map((r) => r.dataset.threadId),
+          draft: sessionStorage.getItem(`codex-draft:${id}`),
+        }),
+        primary,
+      );
+    await main.goto(
+      `${base}/?thread=${primary}${secure ? "" : "#token=fixture"}`,
+    );
+    await main
+      .locator("#message:enabled")
+      .fill("Leave this draft in the original tab");
+    if (phone) await use(main.locator("#back"));
+    await main.locator("#query").fill("Fixture");
+    if (phone) await use(main.locator("#select-sessions"));
+    await choose(row(target));
+    await choose(row(sibling));
+    await menuForTarget();
+    assert(
+      await opener.isHidden(),
+      "A multi-session action must not open a batch of tabs",
+    );
+    await main.keyboard.press("Escape");
+    await choose(row(sibling));
+    await menuForTarget();
+    assert(
+      await opener.isVisible(),
+      "A single session should offer Open in new tab",
+    );
+    const before = await parentState();
+    assert(before.scroll > 0);
+    assert.deepEqual(before.selected, [target]);
+    assert.equal(before.draft, "Leave this draft in the original tab");
+    const [child] = await Promise.all([ctx.waitForEvent("page"), use(opener)]);
+    await child
+      .locator("#messages")
+      .getByText("Other response", { exact: true })
+      .waitFor();
+    const url = new URL(child.url());
+    assert.equal(url.origin, base);
+    assert.deepEqual([...url.searchParams].sort(), [
+      ["thread", target],
+      ["view", "session"],
+    ]);
+    assert.equal(url.hash, "");
+    assert.equal(
+      await child.evaluate(() => window.arrivedWithFragment),
+      !secure,
+    );
+    assert.equal(await child.evaluate(() => window.opener), null);
+    assert(await child.locator("#catalog").isHidden());
+    assert.equal(await child.locator("#message").inputValue(), "");
+    assert.deepEqual(await parentState(), before);
+    assert.equal(ctx.pages().length, 2);
+    assert.deepEqual(
+      [...host.peers.values()].map((calls) =>
+        calls
+          .filter((x) => x.method === "thread/resume")
+          .map((x) => x.params.threadId),
+      ),
+      [[primary], [target]],
+    );
+  } finally {
+    await ctx.close();
+  }
+}
 if (require.main === module)
   (async () => {
-    const b = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-    });
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const b = await engine.launch(
+      engine === chromium
+        ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH }
+        : {},
+    );
     try {
-      await verify(b);
-      await mobile(b);
-      await invalidLink(b);
+      if (engine === chromium) {
+        await verify(b);
+        await mobile(b);
+        await invalidLink(b);
+      }
+      for (const phone of [false, true])
+        for (const secure of [false, true])
+          await openCatalogTab(b, phone, secure);
     } finally {
       await b.close();
     }
