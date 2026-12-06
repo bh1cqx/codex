@@ -2751,6 +2751,64 @@ test("queues a follow-up separately from steering and forks the selected history
   assert.equal(client.state.turns[0].items[0].content[0].text, "original");
 });
 
+test("a bounded fork uses a completed turn from the current account and keeps the child if its history read fails", async (t) => {
+  const parent = projectRow(1, 1, { canAcceptDirectInput: true });
+  const child = projectRow(2, 2, { canAcceptDirectInput: true });
+  const finished = turn("earlier", [assistant("a", "First answer")]);
+  const live = turn("later", [], "inProgress");
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: parent,
+        initialTurnsPage: page([live, finished]),
+      });
+    else if (q.method === "thread/fork") {
+      assert.deepEqual(q.params, {
+        threadId: parent.id,
+        lastTurnId: finished.id,
+        excludeTurns: true,
+      });
+      p.respond(q, { thread: child });
+    } else if (
+      q.method === "thread/turns/list" &&
+      q.params.threadId === child.id
+    )
+      p.receive({
+        id: q.id,
+        error: { code: -32603, message: "History unavailable." },
+      });
+    else return false;
+    return true;
+  });
+  await client.openThread(parent.id);
+  for (const [id, owner] of [
+    [live.id, parent.id],
+    ["removed", parent.id],
+    [finished.id, child.id],
+  ]) {
+    await assert.rejects(
+      client.forkSession(id, owner),
+      /Choose a completed turn/,
+    );
+  }
+  peer.notify("account/updated", {});
+  assert(!client.canForkThroughTurn());
+  await assert.rejects(
+    client.forkSession(finished.id, parent.id),
+    /Choose a completed turn/,
+  );
+  assert(!peer.messages.some((q) => q.method === "thread/fork"));
+  await client.openThread(parent.id);
+  assert.equal(await client.forkSession(finished.id, parent.id), child.id);
+  assert.equal(client.state.selectedId, child.id);
+  assert.match(client.state.error, /Fork created.*History unavailable/);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "thread/fork").length,
+    1,
+  );
+});
+
 test("returns the originating queue input after a confirmed removal races navigation and a queue notification", async (t) => {
   const parts = [
     { type: "text", text: "\nEdited as queued.\n", text_elements: [] },
