@@ -1077,9 +1077,9 @@ export function installDecisionInbox({
     );
     if (version === listVersion) return;
     listVersion = version;
-    const focusId = list.contains(document.activeElement)
-      ? document.activeElement.dataset.inboxThread
-      : null;
+    const focused = document.activeElement;
+    const focusId = list.contains(focused) && focused.dataset.inboxThread;
+    const buttons = focusId ? new Map() : null;
     const fragment = document.createDocumentFragment();
     for (const [name, group] of [
       ["Decisions", decisions],
@@ -1106,6 +1106,7 @@ export function installDecisionInbox({
         const button = element("button", "inbox-entry");
         button.type = "button";
         button.dataset.inboxThread = row.id;
+        buttons?.set(row.id, button);
         button.dataset.status = kind;
         if (selected?.id === row.id)
           button.setAttribute("aria-current", "true");
@@ -1129,11 +1130,34 @@ export function installDecisionInbox({
         fragment.append(button);
       }
     }
+    function neighbor(direction) {
+      for (let row = focused[direction]; row; row = row[direction]) {
+        const button = buttons.get(row.dataset.inboxThread);
+        if (button) return button;
+      }
+    }
+    const target =
+      buttons &&
+      (buttons.get(focusId) ||
+        neighbor("nextElementSibling") ||
+        neighbor("previousElementSibling") ||
+        fragment.querySelector("button") ||
+        $("close"));
+    const oldBounds = target && focused.getBoundingClientRect();
+    const paneBounds = target && list.getBoundingClientRect();
     list.replaceChildren(fragment);
-    if (focusId)
-      list
-        .querySelector(`[data-inbox-thread="${CSS.escape(focusId)}"]`)
-        ?.focus({ preventScroll: true });
+    if (target) {
+      target.focus({ preventScroll: true });
+      if (
+        list.contains(target) &&
+        oldBounds.bottom > paneBounds.top &&
+        oldBounds.top < paneBounds.bottom
+      ) {
+        const bounds = target.getBoundingClientRect();
+        if (bounds.bottom <= paneBounds.top || bounds.top >= paneBounds.bottom)
+          target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }
   }
   function checkEarlier() {
     if (loading || !selected) return;

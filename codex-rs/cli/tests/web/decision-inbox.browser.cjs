@@ -2,6 +2,72 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { sample, ids } = require("./catalog-attention.browser.cjs");
 const { origin } = require("./row-actions.browser.cjs");
+
+async function focusAfterRemoval(browser, width) {
+  const host = sample();
+  const page = await browser.newPage({
+    viewport: { width, height: 820 },
+    isMobile: width < 600,
+    hasTouch: width < 600,
+  });
+  try {
+    await host.setup(page);
+    await page.goto(origin + "/#token=sample");
+    await page.locator(".session-row").first().waitFor();
+    const [first, middle, last, added, failed] = ids;
+    host.status(failed, null);
+    for (const id of [first, middle, last])
+      host.status(id, "waitingOnUserInput");
+    await page.locator("[data-filter=attention]").click();
+    await page
+      .getByRole("button", { name: "Decision inbox", exact: true })
+      .click();
+    const list = page.locator("#inbox-list");
+    const entry = (id) => list.locator(`[data-inbox-thread="${id}"]`);
+    const close = page.locator("#inbox-close");
+    const focused = (locator) =>
+      locator.evaluate((el) => el === document.activeElement);
+    await entry(last).waitFor();
+    const reads = [...host.historyCalls];
+    await entry(first).press("Tab");
+    assert(await focused(entry(middle)));
+    host.status(middle, null);
+    await entry(middle).waitFor({ state: "detached" });
+    assert(
+      await focused(entry(last)),
+      "focus follows the next remaining decision",
+    );
+    host.status(last, null);
+    await entry(last).waitFor({ state: "detached" });
+    assert(
+      await focused(entry(first)),
+      "the previous decision remains reachable at the end",
+    );
+
+    await close.focus();
+    host.status(added, "waitingOnUserInput");
+    await entry(added).waitFor();
+    assert(
+      await focused(close),
+      "a new decision must not take focus from Close",
+    );
+    await entry(added).focus();
+    host.status(first, null);
+    await entry(first).waitFor({ state: "detached" });
+    assert(await focused(entry(added)));
+    host.status(added, null);
+    await entry(added).waitFor({ state: "detached" });
+    assert(await focused(close), "an empty inbox returns focus to Close");
+    assert.deepEqual(host.responses, []);
+    assert.deepEqual(
+      host.historyCalls.filter((method) => method === "thread/resume"),
+      reads.filter((method) => method === "thread/resume"),
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 async function check(browser, width) {
   const host = sample("aurora", "dark", true);
   const [q, a, other, async, failed] = ids;
@@ -343,7 +409,10 @@ async function check(browser, width) {
         executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
       });
   try {
-    for (const w of [1280, 320]) await check(b, w);
+    for (const w of [1280, 320]) {
+      await check(b, w);
+      await focusAfterRemoval(b, w);
+    }
   } finally {
     await b.close();
   }
