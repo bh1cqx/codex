@@ -685,11 +685,41 @@ function copySessionLink(thread, side) {
     "Copy this session link",
   );
 }
-async function copyText(text, confirmation, description, multiline = false) {
+let copyAttempt = 0;
+async function copyText(
+  text,
+  confirmation,
+  description,
+  multiline = false,
+  source,
+) {
+  const attempt = ++copyAttempt;
+  const account = state.catalogAccount;
+  const thread = state.selectedId;
+  const route = location.href;
+  const dialogs = [...document.querySelectorAll("dialog[open]")];
+  const current = () =>
+    attempt === copyAttempt &&
+    account === state.catalogAccount &&
+    thread === state.selectedId &&
+    route === location.href &&
+    (!source || source.getClientRects().length > 0);
+  let copied = false;
   try {
     await navigator.clipboard.writeText(text);
-    rowFeedback(confirmation);
+    copied = true;
   } catch {
+    // Offer manual copying while the view that requested it is still open.
+  }
+  if (
+    !current() ||
+    [...document.querySelectorAll("dialog[open]")].some(
+      (node) => !dialogs.includes(node),
+    )
+  )
+    return;
+  if (copied) rowFeedback(confirmation);
+  else {
     const field = el(multiline ? "textarea" : "input", "answer-field");
     field.readOnly = true;
     if (multiline) field.rows = 6;
@@ -701,9 +731,13 @@ async function copyText(text, confirmation, description, multiline = false) {
       event.preventDefault();
       $("dialog").close();
     };
-    dialog("Clipboard unavailable", label, [close]);
+    dialog("Clipboard unavailable", label, [close], account);
+    refreshDialog = () => {
+      if (!current()) $("dialog").close();
+    };
     field.select();
   }
+  return copied;
 }
 function popOut(targetView, path, turnId, scope = null, git = null) {
   const id = state?.selectedId;
@@ -4219,20 +4253,21 @@ function fencedCode(language, text) {
   block.dataset.language = language;
   const header = el("div", "code-header");
   if (language) header.append(el("span", "", language));
-  if (navigator.clipboard?.writeText) {
-    const copy = button("Copy", "copy-code", async () => {
-      try {
-        await navigator.clipboard.writeText(text);
-        copy.textContent = "Copied";
-        copy.setAttribute("aria-label", "Code copied");
-      } catch (error) {
-        showError(error);
-      }
-    });
-    copy.setAttribute("aria-label", "Copy code");
-    header.append(copy);
-  }
-  if (header.childNodes.length) block.append(header);
+  const copy = button("Copy", "copy-code", async () => {
+    const copied = await copyText(
+      text,
+      "Code copied",
+      "Copy this code block",
+      true,
+      copy,
+    );
+    if (copied === undefined) return;
+    copy.textContent = copied ? "Copied" : "Copy";
+    copy.setAttribute("aria-label", copied ? "Code copied" : "Copy code");
+  });
+  copy.setAttribute("aria-label", "Copy code");
+  header.append(copy);
+  block.append(header);
   if (["diff", "patch"].includes(language)) block.append(diffBlock(text));
   else {
     const pre = el("pre");
@@ -4885,6 +4920,7 @@ function messageCopyButton(article, name) {
         format === "markdown" ? "Markdown copied" : "Raw text copied",
         `Copy this ${name}`,
         true,
+        action,
       );
   });
   action.title = `Copy ${name}`;
@@ -10910,6 +10946,14 @@ function render() {
   connection.title = connectionText;
   connection.dataset.state = state.connection;
   $("workspace").toggleAttribute("data-connected", online);
+  if (
+    $("dialog").open &&
+    dialogAccount !== null &&
+    dialogAccount !== state.catalogAccount
+  )
+    $("dialog").close();
+  else if ($("dialog").open) refreshDialog?.();
+  else refreshDialog = null;
   if (fileWindow) {
     const route = new URLSearchParams(location.search);
     if (route.has("diff")) {
@@ -10972,14 +11016,6 @@ function render() {
   const detail = Boolean(id);
   renderSideNavigation();
   renderUnconfirmedDrafts();
-  if (
-    $("dialog").open &&
-    dialogAccount !== null &&
-    dialogAccount !== state.catalogAccount
-  )
-    $("dialog").close();
-  else if ($("dialog").open) refreshDialog?.();
-  else refreshDialog = null;
   const scrollAnchor =
     changedThread && !detail && catalogReturnInteraction === "scroll"
       ? catalogScrollAnchor()
