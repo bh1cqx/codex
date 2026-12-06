@@ -1,15 +1,18 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
-const ids = [1, 2, 3, 4, 5].map(
-  (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
-);
+const sessionIds = (count) =>
+  Array.from(
+    { length: count },
+    (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  );
+const ids = sessionIds(5);
 const [a, b, c, d, loose] = ids;
 const row = (page, id) => page.locator(`.session-row[data-thread-id="${id}"]`);
 const entry = (page, id) => row(page, id).locator("xpath=ancestor::li[1]");
 const pin = (p, id) => entry(p, id).locator(".row-pin");
-function host() {
-  const rows = ids.map((id, i) => ({
+function host(catalog = ids) {
+  const rows = catalog.map((id, i) => ({
     id,
     name: [
       "North report",
@@ -17,7 +20,7 @@ function host() {
       "South report",
       "West report",
       "Other report",
-    ][i],
+    ][i] ?? `Report ${i + 1}`,
     cwd: "/workspace",
     source: "cli",
     updatedAt: 1700000000 + i,
@@ -25,11 +28,15 @@ function host() {
     historyMode: "paginated",
     canAcceptDirectInput: true,
   }));
-  let pins = [a, b, c, d];
+  let pins = catalog.slice(0, -1);
+  let delayed;
   const writes = [],
     peers = new Set();
   return {
     writes,
+    holdMove() {
+      return new Promise((resolve) => (delayed = resolve));
+    },
     rename(id, name) {
       rows.find((row) => row.id === id).name = name;
       for (const peer of peers)
@@ -40,7 +47,7 @@ function host() {
           }),
         );
     },
-    setup: fixture(ids, ({ peer, id, method, params }) => {
+    setup: fixture(catalog, ({ peer, id, method, params }) => {
       if (!peers.has(peer)) {
         peers.add(peer);
         peer.onClose(() => peers.delete(peer));
@@ -48,35 +55,46 @@ function host() {
       const reply = (result) => peer.send(JSON.stringify({ id, result }));
       if (method === "thread/list") {
         const kinds = params.sourceKinds ?? [];
+        const ordered = params.sectionId
+          ? pins.map((k) => rows.find((r) => r.id === k))
+          : rows;
+        const matches = ordered.filter(
+          (r) => !kinds.length || kinds.includes(r.source),
+        );
+        const start = Number(params.cursor ?? 0),
+          end = start + params.limit;
         reply({
-          data: (params.sectionId
-            ? pins.map((k) => rows.find((r) => r.id === k))
-            : rows
-          ).filter((r) => !kinds.length || kinds.includes(r.source)),
-          nextCursor: null,
+          data: matches.slice(start, end),
+          nextCursor: end < matches.length ? String(end) : null,
         });
       } else if (method === "thread/section/move") {
         writes.push(params);
-        pins = pins.filter((k) => k !== params.threadId);
-        if (params.sectionId) {
-          const i =
-            params.beforeThreadId == null
-              ? pins.length
-              : pins.indexOf(params.beforeThreadId);
-          assert(i >= 0, "beforeThreadId is a pinned session");
-          pins.splice(i, 0, params.threadId);
+        function confirm() {
+          pins = pins.filter((k) => k !== params.threadId);
+          if (params.sectionId) {
+            const i =
+              params.beforeThreadId == null
+                ? pins.length
+                : pins.indexOf(params.beforeThreadId);
+            assert(i >= 0, "beforeThreadId is a pinned session");
+            pins.splice(i, 0, params.threadId);
+          }
+          reply({});
+          for (const ws of peers)
+            ws.send(
+              JSON.stringify({
+                method: "thread/section/changed",
+                params: {
+                  threadId: params.threadId,
+                  sectionId: params.sectionId,
+                },
+              }),
+            );
         }
-        reply({});
-        for (const ws of peers)
-          ws.send(
-            JSON.stringify({
-              method: "thread/section/changed",
-              params: {
-                threadId: params.threadId,
-                sectionId: params.sectionId,
-              },
-            }),
-          );
+        if (delayed) {
+          delayed(confirm);
+          delayed = null;
+        } else confirm();
       } else if (method === "thread/resume") {
         reply({
           thread: rows.find((r) => r.id === params.threadId),
@@ -106,9 +124,19 @@ async function drag(
   finish = "drop",
   whileDragging,
 ) {
-  const handle = pin(page, from),
-    start = await handle.boundingBox(),
-    target = await entry(page, to).boundingBox();
+  const bounds = await page.waitForFunction(
+    ([from, to]) => {
+      const start = document.getElementById(`session-entry-${from}`)
+        ?.querySelector(".row-pin")?.getBoundingClientRect();
+      const target = document.getElementById(`session-entry-${to}`)
+        ?.getBoundingClientRect();
+      if (start?.width && start.height && target?.width && target.height)
+        return { start: start.toJSON(), target: target.toJSON() };
+    },
+    [from, to],
+  );
+  const { start, target } = await bounds.jsonValue();
+  await bounds.dispose();
   const x = start.x + start.width / 2,
     y = start.y + start.height / 2,
     dest =
@@ -160,6 +188,87 @@ async function drag(
   await page.waitForFunction(
     () => !document.querySelector("[data-pin-dragging],[data-pin-drop]"),
   );
+}
+async function keyboardVisibility(browser, mobile) {
+  const catalog = sessionIds(41);
+  const source = host(catalog);
+  const p = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1360, height: mobile ? 680 : 760 },
+    hasTouch: mobile,
+    isMobile: mobile,
+  });
+  try {
+    await source.setup(p);
+    const url = mobile ? origin : `${origin}/?thread=${catalog.at(-1)}`;
+    await p.goto(url + "#token=test");
+    const expected = catalog.slice(0, -1);
+    await order(p, expected);
+    // Move into the part of the catalog that uses content-visibility.
+    const id = expected[24];
+    const sectionId = await p
+      .locator('meta[name="codex-pinned-section"]')
+      .getAttribute("content");
+    for (const [step, changeFocus] of [
+      [1, false],
+      [-1, false],
+      [1, true],
+    ]) {
+      await p.evaluate(
+        ([id, step]) => {
+          const handle = document.getElementById(`session-entry-${id}`)
+            .querySelector(".row-pin");
+          handle.focus();
+          const pane = document.getElementById("catalog");
+          const area = pane.getBoundingClientRect();
+          const box = handle.getBoundingClientRect();
+          pane.scrollTop += step > 0
+            ? box.bottom - area.bottom + 2
+            : box.top - area.top - 2;
+        },
+        [id, step],
+      );
+      const sent = source.holdMove();
+      await p.keyboard.press(step > 0 ? "Alt+ArrowDown" : "Alt+ArrowUp");
+      const confirm = await sent;
+      const i = expected.indexOf(id);
+      expected.splice(i, 1);
+      expected.splice(i + step, 0, id);
+      assert.deepEqual(source.writes.at(-1), {
+        threadId: id,
+        sectionId,
+        beforeThreadId: expected[i + step + 1],
+      });
+      const other = p.locator(mobile ? "#query" : "#message");
+      if (changeFocus) await other.focus();
+      confirm();
+      await order(p, expected);
+      if (changeFocus) {
+        assert(await other.evaluate((el) => el === document.activeElement));
+      } else {
+        await assert.doesNotReject(
+          p.waitForFunction(
+            (id) => {
+              const handle = document.getElementById(`session-entry-${id}`)
+                .querySelector(".row-pin");
+              const pane = document.getElementById("catalog").getBoundingClientRect();
+              const box = handle.getBoundingClientRect();
+              return (
+                handle === document.activeElement &&
+                box.top >= pane.top - 1 &&
+                box.bottom <= pane.bottom + 1
+              );
+            },
+            id,
+            { timeout: 5000 },
+          ),
+          "The confirmed keyboard move must keep the pin in view",
+        );
+      }
+    }
+    assert.equal(source.writes.length, 3);
+  } finally {
+    await p.close();
+  }
 }
 async function verify(browser, width) {
   const mobile = width < 600,
@@ -275,6 +384,7 @@ if (require.main === module)
         : {},
     );
     try {
+      for (const mobile of [false, true]) await keyboardVisibility(b, mobile);
       for (const width of [1280, 320, 390]) await verify(b, width);
     } finally {
       await b.close();
