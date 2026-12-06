@@ -1787,6 +1787,15 @@ function actionsFor(id) {
       : []),
     { key: "rename", label: "Rename", icon: "edit-name" },
     ...directory,
+    ...(thread.projectId
+      ? [
+          {
+            key: "browse-project",
+            label: "Browse project sessions",
+            icon: "search",
+          },
+        ]
+      : []),
     ...(thread.cwd
       ? [{ key: "create", label: "New session here…", icon: "folder" }]
       : []),
@@ -1848,6 +1857,7 @@ async function runRowAction(id, key, revision) {
     client.narrowCatalogSearch(thread.cwd, $("query").value.trim());
     return selectDirectory(thread.cwd);
   }
+  if (key === "browse-project") return showProjectSessions(thread.projectId);
   if (key === "edit-draft") return editDraft(id);
   if (key === "first-unread") return openFirstUnread(id, thread.readState);
   try {
@@ -2158,32 +2168,33 @@ installSessionSwipes($("session-list"), {
   ...listActions,
   enabled: () => !sessionSelection.mode && sessionSelection.count < 2,
 });
-const { recallPrompt, refreshScopedSessions, showLinkedSessions, checkSearchOwner } =
-  installNavigator({
-    client,
-    sessionWindow,
-    openThread,
-    openDecisionInbox: () => openDecisionInbox(true),
-    threadTitle,
-    reconcile,
-    pill: (thread, previous) => pill(thread, previous, catalogStatus(thread)),
-    sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
-    jumpToTurn,
-    turnOutline,
-    restorePrompt(id, text) {
-      if (
-        state?.selectedId !== id ||
-        messageBox.disabled ||
-        messageBox.readOnly
-      )
-        return;
-      const field = $("message");
-      field.value = text;
-      field.setSelectionRange(text.length, text.length);
-      field.focus();
-      field.dispatchEvent(new Event("input"));
-    },
-  });
+const {
+  recallPrompt,
+  refreshScopedSessions,
+  showLinkedSessions,
+  showProjectSessions,
+  checkSearchOwner,
+} = installNavigator({
+  client,
+  sessionWindow,
+  openThread,
+  openDecisionInbox: () => openDecisionInbox(true),
+  threadTitle,
+  reconcile,
+  pill: (thread, previous) => pill(thread, previous, catalogStatus(thread)),
+  sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
+  jumpToTurn,
+  turnOutline,
+  restorePrompt(id, text) {
+    if (state?.selectedId !== id || messageBox.disabled || messageBox.readOnly)
+      return;
+    const field = $("message");
+    field.value = text;
+    field.setSelectionRange(text.length, text.length);
+    field.focus();
+    field.dispatchEvent(new Event("input"));
+  },
+});
 window.addEventListener("popstate", () => {
   decisionInbox.close(false);
   $("dialog").close();
@@ -3110,6 +3121,17 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
           select.title = checkbox.getAttribute("aria-label");
           select.append(checkbox);
           item.append(h2, select);
+          if (key.startsWith("project/")) {
+            const browse = button("", "group-browse", () =>
+              showProjectSessions(key.slice("project/".length)),
+            );
+            browse.append(icon("search"));
+            browse.title = "Browse project sessions";
+            browse.setAttribute("aria-label", browse.title);
+            browse.setAttribute("aria-description", label);
+            browse.setAttribute("aria-haspopup", "dialog");
+            item.append(browse);
+          }
           return item;
         },
         update(item) {
