@@ -206,7 +206,7 @@ async function verify(browser, width) {
       exact: true,
     });
     const input = dialog.getByLabel("Line or range", { exact: true });
-    await hit(goTo);
+    await page.keyboard.press("Control+g");
     await input.fill("240–242");
     await input.dispatchEvent("keydown", {
       key: "g",
