@@ -1715,6 +1715,7 @@ export function installNavigator({
   const archive = byId("navigator-archive");
   const titles = {
     sessions: "Switch sessions",
+    project: "Project sessions",
     recall: "Recall a prompt",
     outline: "Turn outline",
     messages: "Search this conversation",
@@ -1799,6 +1800,7 @@ export function installNavigator({
   let archiveCursor = null;
   const archiveCursors = new Set();
   let preferredArchiveId;
+  let projectPage;
   let scope = "",
     catalogLinkScope;
   let restoring = false;
@@ -1829,6 +1831,10 @@ export function installNavigator({
   }
 
   function highlight(index, scroll = false) {
+    if (scroll && projectPage) {
+      projectPage.chooseAgain = false;
+      lookup++;
+    }
     if (scroll && mode === "archived" && matches?.length)
       preferredArchiveId = null;
     if (scroll && sessionSearch) {
@@ -1930,13 +1936,44 @@ export function installNavigator({
       }
       return;
     }
+    if (mode === "project") {
+      const page = projectPage,
+        n = generation,
+        token = ++lookup;
+      const valid = () =>
+        current(n) &&
+        token === lookup &&
+        projectPage.revision === client.state.projectListRevision &&
+        projectPage.online;
+      try {
+        await page.pending;
+        if (!valid() || !matches.some((row) => row.id === item.id)) return;
+        if (page.refreshPages) {
+          if (!more.hidden) more.focus({ preventScroll: true });
+          return;
+        }
+        const thread = await client.findProjectSession(scope, item.id, valid);
+        if (!valid()) return;
+        if (!thread || thread.projectId !== scope) {
+          projectPage.chooseAgain = true;
+          draw(
+            matches.filter((row) => row.id !== item.id),
+            "This session is no longer in this project. Choose another session.",
+          );
+          return;
+        }
+      } catch (error) {
+        if (valid()) draw(matches, error.message);
+        return;
+      }
+    }
     if (refreshLocalSessions) {
       // A catalog notification can remove the clicked row before the next paint.
       refreshLocalSessions();
       if (!matches.some((row) => row.id === item.id)) return;
     }
     dialog.close();
-    if (mode === "sessions") openThread(item.id);
+    if (mode === "sessions" || mode === "project") openThread(item.id);
     else if (mode === "recall") restorePrompt(sourceThreadId, item.text);
     else {
       const target = byId("messages").querySelector(
@@ -2059,7 +2096,10 @@ export function installNavigator({
         appendSearchMatch(field, parts);
         name.append(field);
       }
-      if (row.detail && (!row.matchedField || mode === "archived")) {
+      if (
+        row.detail &&
+        (!row.matchedField || mode === "archived" || mode === "project")
+      ) {
         const detail = document.createElement("small");
         detail.dir = "auto";
         if (row.snippetMatch) {
@@ -2067,8 +2107,9 @@ export function installNavigator({
           appendSavedExcerpt(detail, row.detail, row.snippetMatch);
         } else if (row.directoryMatch) {
           appendSavedExcerpt(detail, row.detail, row.directoryMatch);
-        } else if (mode === "archived") {
-          detail.className = "archive-directory";
+        } else if (mode === "archived" || mode === "project") {
+          detail.className =
+            mode === "archived" ? "archive-directory" : "project-directory";
           detail.title = row.detail;
           const path = document.createElement("bdi");
           path.textContent = row.detail;
@@ -2096,7 +2137,7 @@ export function installNavigator({
         facts.append(time);
       }
       if (
-        mode === "sessions" &&
+        (mode === "sessions" || mode === "project") &&
         (row.link
           ? row.id === client.state.selectedId
           : row.thread?.id === client.state.mainId)
@@ -2772,10 +2813,11 @@ export function installNavigator({
       : "No sessions yet.";
   }
 
-  function update(note = "", restoreId) {
+  function update(note = "", restoreId, refreshPages = 0) {
     const current = ++generation;
     clearTimeout(timer);
     sessionSearch = null;
+    projectPage = null;
     refreshLocalSessions = null;
     retry.hidden = true;
     more.disabled = false;
@@ -2852,6 +2894,33 @@ export function installNavigator({
         () => loadArchived(current, term, null, note),
         term ? 220 : 0,
       );
+      return;
+    }
+    if (mode === "project") {
+      const online = client.state.connection === "connected";
+      projectPage = {
+        pages: 0,
+        refreshPages,
+        cursor: null,
+        revision: client.state.projectListRevision,
+        online,
+      };
+      if (online) void client.loadProjectNames();
+      projectCaption();
+      if (refreshPages && document.activeElement === more)
+        input.focus({ preventScroll: true });
+      more.hidden = true;
+      if (!online) return draw([], "Reconnect to browse project sessions.");
+      if (refreshPages) projectPage.pending = loadProject(current, term);
+      else {
+        draw([], "Loading project sessions…");
+        timer = setTimeout(
+          () => {
+            projectPage.pending = loadProject(current, term);
+          },
+          term ? 220 : 0,
+        );
+      }
       return;
     }
     more.hidden =
@@ -2987,6 +3056,92 @@ export function installNavigator({
     timer = setTimeout(() => findSessions(search), 220);
   }
 
+  function projectCaption() {
+    if (projectPage.captionRevision === client.state.catalogMetadataRevision)
+      return;
+    projectPage.captionRevision = client.state.catalogMetadataRevision;
+    const caption = byId("navigator-project");
+    const name = client.projectName(scope);
+    const duplicates =
+      name &&
+      client.state.threads.filter(
+        ({ projectId }) =>
+          projectId &&
+          projectId !== scope &&
+          client.projectName(projectId) === name,
+      );
+    const short = scope.slice(-8);
+    const text = duplicates?.length
+      ? `${name} · ${duplicates.some(({ projectId }) => projectId.endsWith(short)) ? scope : short}`
+      : name || scope;
+    if (caption.textContent !== text) caption.textContent = text;
+    caption.title = name ? `${name} · ${scope}` : scope;
+  }
+
+  async function loadProject(n, term) {
+    const page = projectPage;
+    const rows = page.cursor ? matches.slice() : [];
+    const match = sessionSearchPattern(term);
+    let cursor = page.cursor;
+    let fetched = 0;
+    more.disabled = true;
+    try {
+      do {
+        const result = await client.listProjectSessions(scope, term, cursor);
+        if (!current(n)) return;
+        for (const thread of result.data) {
+          const title = threadTitle(thread);
+          const titleMatch = catalogMatch(title, match, true);
+          const preview =
+            !titleMatch && catalogMatchParts(thread.preview, match, true);
+          rows.push({
+            id: thread.id,
+            title,
+            titleMatch,
+            matchedField: preview && {
+              label: "Preview",
+              text: thread.preview,
+              parts: preview,
+            },
+            thread,
+            detail: thread.cwd,
+            timestamp: sessionTimestamp(thread, false),
+          });
+        }
+        cursor = result.nextCursor;
+        fetched++;
+      } while (cursor && fetched < page.refreshPages);
+      const previous = matches[selected]?.id;
+      page.chooseAgain = Boolean(
+        previous && !rows.some((row) => row.id === previous),
+      );
+      page.refreshPages = 0;
+      page.pages += fetched;
+      page.cursor = cursor;
+      more.hidden = !cursor;
+      more.textContent = "Load more sessions";
+      let notice = "";
+      if (page.chooseAgain)
+        notice =
+          "The selected session left these results. Choose another session.";
+      else if (!rows.length) {
+        notice = "No sessions in this project.";
+        if (cursor) notice = "No visible sessions on this page.";
+        else if (term)
+          notice =
+            "No matching sessions in this project. Match the capitalization in the saved title or preview.";
+      }
+      draw(rows, notice, previous);
+    } catch (error) {
+      if (!current(n)) return;
+      more.hidden = error.code === "PROJECT_SCOPE_UNSUPPORTED";
+      more.textContent = "Retry";
+      draw(more.hidden ? [] : matches, error.message);
+    } finally {
+      if (current(n)) more.disabled = false;
+    }
+  }
+
   async function loadArchived(requestGeneration, query, cursor, note = "") {
     const rows = new Map(
       (cursor == null ? [] : matches).map((row) => [row.id, row]),
@@ -3091,10 +3246,11 @@ export function installNavigator({
   }
 
   function show(next, filter = "", query = "", initialLinkScope, searchVisit) {
+    const fromCatalog = next === "sessions" || next === "project";
     if (
-      (sessionWindow && next === "sessions") ||
+      (sessionWindow && fromCatalog) ||
       document.querySelector("dialog[open]") ||
-      (next !== "sessions" && !client.state.thread) ||
+      (!fromCatalog && !client.state.thread) ||
       (next === "recall" && client.state.thread.canAcceptDirectInput === false)
     )
       return;
@@ -3120,18 +3276,33 @@ export function installNavigator({
     else list.removeAttribute("tabindex");
     archive.hidden = !sessions || Boolean(scope) || choosingLink;
     archive.setAttribute("aria-pressed", "false");
+    byId("navigator-project").hidden = mode !== "project";
+    if (mode === "project")
+      dialog.setAttribute("aria-describedby", "navigator-project");
+    else dialog.removeAttribute("aria-describedby");
     byId("navigator-title").textContent = choosingLink
       ? "Choose a linked session"
-      : (titles[scope] ?? titles[mode]);
-    input.placeholder = scope
-      ? "Filter these sessions"
-      : sessions
-        ? "Search sessions and conversations"
-        : mode === "outline"
-          ? "Filter turns"
-          : mode === "messages"
-            ? "Search messages"
-            : "Search this session’s prompts";
+      : titles[sessions && scope ? scope : mode];
+    input.placeholder =
+      mode === "project"
+        ? "Case-sensitive search"
+        : scope
+          ? "Filter these sessions"
+          : sessions
+            ? "Search sessions and conversations"
+            : mode === "outline"
+              ? "Filter turns"
+              : mode === "messages"
+                ? "Search messages"
+                : "Search this session’s prompts";
+    if (mode === "project") {
+      input.title =
+        "Search saved titles and previews using their original capitalization.";
+      input.setAttribute("aria-description", input.title);
+    } else {
+      input.removeAttribute("title");
+      input.removeAttribute("aria-description");
+    }
     dialog.showModal();
     update();
     keyboardTarget.focus();
@@ -3233,7 +3404,12 @@ export function installNavigator({
       (event.target === list && event.key === " ")
     ) {
       event.preventDefault();
-      if (event.repeat || (mode === "archived" && preferredArchiveId)) return;
+      if (
+        event.repeat ||
+        (mode === "archived" && preferredArchiveId) ||
+        projectPage?.chooseAgain
+      )
+        return;
       if (
         sessionSearch?.exactId &&
         !matches[selected]?.exact &&
@@ -3267,10 +3443,15 @@ export function installNavigator({
     }
     const n = generation;
     const focusedPage =
-      (mode === "archived" || refreshLocalSessions) &&
+      (mode === "archived" || mode === "project" || refreshLocalSessions) &&
       document.activeElement === more;
     more.disabled = true;
     try {
+      if (mode === "project") {
+        projectPage.pending = loadProject(n, input.value.trim());
+        await projectPage.pending;
+        return;
+      }
       if (mode === "messages" && !localSearch && searchCursor) {
         await findMessages(generation, input.value.trim(), searchCursor);
         return;
@@ -3308,11 +3489,13 @@ export function installNavigator({
   };
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    if (mode === "project") client.closeProjectSessions();
     dialog.removeAttribute("aria-busy");
     generation++;
     clearTimeout(timer);
     projectedItems.clear();
     sessionSearch = null;
+    projectPage = null;
     refreshLocalSessions = null;
   });
   document.addEventListener("keydown", (event) => {
@@ -3438,6 +3621,10 @@ export function installNavigator({
   });
   return {
     recallPrompt: () => show("recall"),
+    showProjectSessions: (id) => {
+      if (id && client.state.threads.some((thread) => thread.projectId === id))
+        show("project", id);
+    },
     showLinkedSessions: (query, matches) =>
       show("sessions", "", query, matches),
     checkSearchOwner() {
@@ -3445,11 +3632,19 @@ export function installNavigator({
       if (
         (ownerVisit && !ownerVisit()) ||
         sourceAccount !== client.state.catalogAccount ||
+        (mode === "project" && client.state.selectedId !== sourceThreadId) ||
         (historyAvailability && client.state.selectedId !== sourceThreadId) ||
         (sessionSearch && !activeSessionSearch(sessionSearch))
       )
         dialog.close();
-      else if (historyAvailability !== availableHistory()) update();
+      else if (projectPage) {
+        if (
+          projectPage.revision !== client.state.projectListRevision ||
+          projectPage.online !== (client.state.connection === "connected")
+        )
+          update("", undefined, Math.max(1, projectPage.pages));
+        else projectCaption();
+      } else if (historyAvailability !== availableHistory()) update();
     },
     refreshScopedSessions() {
       rememberVisit();
