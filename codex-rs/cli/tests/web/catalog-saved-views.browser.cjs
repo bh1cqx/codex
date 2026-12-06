@@ -802,9 +802,22 @@ async function keyboardNavigation(browser, width) {
     const pending = service.hold("list");
     await open();
     const finish = await pending;
+    const heading = picker(page).getByRole("heading", {
+      name: "Saved views",
+      exact: true,
+    });
+    await picker(page)
+      .getByRole("status")
+      .getByText("Loading saved views…")
+      .waitFor();
+    assert(
+      await focused(heading),
+      "Loading saved views should focus the persistent dialog title",
+    );
     await closeButton(page).focus();
     finish();
     await choice(page, other).waitFor();
+    assert(await heading.isVisible());
     assert(await focused(closeButton(page)));
     await close();
     saved.splice(0);
