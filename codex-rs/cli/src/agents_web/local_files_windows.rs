@@ -75,7 +75,10 @@ fn pin(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn open(path: &Path) -> io::Result<File> {
+pub(super) fn open(path: &Path, regular_file: bool) -> io::Result<File> {
+    if regular_file {
+        return Err(unsupported());
+    }
     local_disk(path)?;
     let canonical = std::fs::canonicalize(path)?;
     local_disk(&canonical)?;

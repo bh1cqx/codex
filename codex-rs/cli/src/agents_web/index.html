@@ -1588,12 +1588,13 @@
       <div id="diff-ask-bar">
         <button
           id="diff-ask"
+          aria-label="Ask Codex about this"
           class="secondary"
           type="button"
           disabled
           aria-describedby="diff-line-status"
         >
-          Ask Codex about this
+          Ask Codex<span class="diff-ask-detail"> about this</span>
         </button>
         <button
           id="diff-extend"
@@ -1603,6 +1604,17 @@
           hidden
         >
           Extend range
+        </button>
+        <button
+          id="diff-open-file"
+          class="secondary"
+          type="button"
+          title="Open the selected lines in the current worktree file in a new tab"
+          aria-describedby="diff-line-status"
+          hidden
+        >
+          Open in file
+          <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg>
         </button>
         <span id="diff-line-status" role="status"
           >Select lines in one patch.</span

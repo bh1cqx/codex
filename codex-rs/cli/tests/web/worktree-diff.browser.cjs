@@ -281,6 +281,203 @@ async function verify(browser, phone) {
     await ctx.close();
   }
 }
+async function verifySource(browser, readOnly) {
+  const context = await browser.newContext({
+    viewport: { width: readOnly ? 320 : 1100, height: 760 },
+    isMobile: readOnly,
+    hasTouch: readOnly,
+  });
+  const target = `${linked}/weekly note.md`;
+  const diff = [
+    "diff --git a/weekly note.md b/weekly note.md",
+    "--- a/weekly note.md",
+    "+++ b/weekly note.md",
+    "@@ -1,3 +1,3 @@",
+    " # Weekly report",
+    "-Previous total",
+    "+Current total",
+    " Confirmed.",
+    "@@ -6 +6 @@",
+    "-Last draft",
+    "+Final.",
+    "diff --git a/logo.png b/logo.png",
+    "Binary files a/logo.png and b/logo.png differ",
+    patch("unlisted.txt", "Not advertised by Git"),
+  ].join("\n");
+  let text = "# Weekly report\nCurrent total\nConfirmed.\n\nAppendix\nFinal.\n";
+  const writes = [];
+  const preferences = { palette: "github", colorScheme: "light" };
+  try {
+    await fixture([thread], ({ id, peer, method, params }) => {
+      const reply = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "thread/resume" || method === "thread/read") {
+        reply({
+          thread: {
+            id: thread,
+            name: "Weekly report",
+            cwd: primary,
+            status: { type: "idle" },
+            canAcceptDirectInput: !readOnly,
+          },
+          initialTurnsPage: {
+            data: [
+              {
+                id: "turn",
+                status: "completed",
+                items: [],
+                diff: patch("recorded.txt", "recorded change"),
+              },
+            ],
+            nextCursor: null,
+          },
+        });
+      } else if (method === "web/preferences/get") reply(preferences);
+      else if (method === "web/preferences/update")
+        reply(Object.assign(preferences, params));
+      else if (method === "web/worktree/list") reply({ worktrees });
+      else if (method === "web/worktree/diff")
+        reply({
+          ...nativeReview(params.path, params.mode, diff),
+          sourceFiles: ["weekly note.md", "logo.png"],
+        });
+      else {
+        if (method === "turn/start" || method === "turn/steer")
+          writes.push(method);
+        return false;
+      }
+      return true;
+    })(context);
+    await context.route("**/local-file/preview", async (route) => {
+      const request = route.request();
+      assert.equal(request.method(), "POST");
+      assert.equal(request.postDataJSON().path, target);
+      assert.equal(request.postDataJSON().regularFile, true);
+      await route.fulfill({
+        json: {
+          path: target,
+          name: "weekly note.md",
+          kind: "text",
+          text,
+          size: Buffer.byteLength(text),
+          truncated: false,
+        },
+      });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const open = page.locator("#diff-open-file");
+    const choose = async (control, value) => {
+      await openDiffControl(page, "options");
+      await page.locator(`#diff-${control}`).selectOption(value);
+      if (readOnly) await page.locator("#diff-options-toggle").click();
+    };
+    const activate = (button) => (readOnly ? button.tap() : button.click());
+    await page.goto(`${origin}/?thread=${thread}#token=test`);
+    if (!readOnly) await page.locator("#message").fill("Keep my review draft.");
+    await activate(page.locator("#show-diff"));
+    await activate(page.locator('.diff-code[data-new-line="1"]'));
+    assert(await open.isHidden());
+    await choose("source", linked);
+    await choose("layout", "unified");
+    const file = page.locator("#diff-changes .diff-file").filter({
+      has: page.getByRole("button", { name: "weekly note.md", exact: true }),
+    });
+    const line = (selector) => file.locator(`.diff-code${selector}`);
+    const before = line('[data-old-line="2"]');
+    const after = line('[data-new-line="2"]');
+    const first = line('[data-new-line="1"]');
+    const last = line('[data-new-line="3"]');
+    const viewed = page.getByRole("checkbox", {
+      name: "Mark weekly note.md as viewed",
+      exact: true,
+    });
+    const files = async (mode, changed) => {
+      await choose("compare", mode);
+      await before.waitFor();
+      const raw = page.getByRole("region", { name: /Diff for logo\.png/ });
+      await raw.evaluate((block) => {
+        const range = document.createRange();
+        range.selectNodeContents(block);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+      });
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      assert(await open.isHidden());
+      await page.evaluate(() => getSelection().removeAllRanges());
+      await activate(
+        page.locator(".diff-code").filter({ hasText: "Not advertised by Git" }),
+      );
+      assert(await open.isHidden());
+      await viewed.check();
+      await activate(
+        page
+          .locator("#diff-changes")
+          .getByRole("button", { name: "weekly note.md", exact: true }),
+      );
+      await activate(before);
+      assert(await open.isHidden());
+      await activate(last);
+      await activate(page.locator("#diff-extend"));
+      await activate(line('[data-new-line="6"]'));
+      assert(await open.isHidden());
+      await activate(changed ? first : before);
+      await activate(page.locator("#diff-extend"));
+      await activate(changed ? after : last);
+      await assert.doesNotReject(
+        open.waitFor(),
+        "Mapped worktree lines should offer Open in file",
+      );
+      if (readOnly) assert(await page.locator("#diff-ask").isDisabled());
+      const url = page.url();
+      const picked = page.locator(".diff-code[data-line-selected]");
+      const original = await picked.allTextContents();
+      const [source] = await Promise.all([
+        context.waitForEvent("page"),
+        activate(open),
+      ]);
+      try {
+        const content = source.locator("#file-preview-content");
+        await content
+          .getByText(changed ? /Updated after review/ : /Current total/)
+          .first()
+          .waitFor();
+        const location = new URL(source.url());
+        assert.equal(location.searchParams.get("view"), "file");
+        assert.equal(location.searchParams.get("file"), target);
+        assert(location.searchParams.get("lineHash"));
+        assert.equal(location.searchParams.get("line"), changed ? "1" : "2");
+        assert.equal(location.searchParams.get("endLine"), changed ? "2" : "3");
+        const mark = content.locator("[data-line-target]");
+        if (changed) {
+          await source
+            .locator("#file-preview-notice")
+            .filter({ hasText: /could not verify the selected lines/i })
+            .waitFor();
+          assert.equal(await mark.count(), 0);
+        } else {
+          assert.equal(await mark.textContent(), "Current total\nConfirmed.");
+        }
+      } finally {
+        await source.close();
+      }
+      assert.equal(page.url(), url);
+      assert.deepEqual(await picked.allTextContents(), original);
+      assert(await viewed.isChecked());
+    };
+    await files("branch", false);
+    text = "# Weekly report\nUpdated after review\nConfirmed.\n";
+    await files("working", true);
+    await page.locator("#diff-close").click();
+    if (!readOnly)
+      assert.equal(
+        await page.locator("#message").inputValue(),
+        "Keep my review draft.",
+      );
+    assert.deepEqual(writes, []);
+  } finally {
+    await context.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const useWebkit = process.argv.includes("--webkit");
@@ -288,7 +485,10 @@ if (require.main === module)
       useWebkit ? {} : { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH },
     );
     try {
-      for (const phone of [false, true]) await verify(browser, phone);
+      for (const phone of [false, true]) {
+        await verify(browser, phone);
+        await verifySource(browser, phone);
+      }
     } finally {
       await browser.close();
     }

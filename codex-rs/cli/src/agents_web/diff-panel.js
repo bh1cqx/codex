@@ -1,5 +1,11 @@
-import { parsePatch, renderPatch, patchExcerpt } from "./diff-patch.js";
-import { worktreeDiff } from "./diff.js";
+import {
+  parsePatch,
+  renderPatch,
+  patchExcerpt,
+  patchSourceRange,
+} from "./diff-patch.js";
+import { resolveLocalLink, worktreeDiff } from "./diff.js";
+import { previewLineHash } from "./file-preview.js";
 import { isCompositionKey } from "./navigation.js";
 import { installViewerDisplay } from "./viewer-display.js";
 
@@ -133,6 +139,7 @@ export function installDiffPanel({
   onPopOut,
   onSelect,
   onAsk,
+  onOpenFile,
   listWorktrees,
   readWorktree,
   onSource,
@@ -445,6 +452,7 @@ export function installDiffPanel({
         )
       : null;
   const ask = $("diff-ask"),
+    openFile = $("diff-open-file"),
     extend = $("diff-extend"),
     lineStatus = $("diff-line-status");
   let picked,
@@ -463,6 +471,7 @@ export function installDiffPanel({
     picked = null;
     extending = false;
     extend.hidden = true;
+    openFile.hidden = true;
     extend.setAttribute("aria-pressed", "false");
     ask.disabled = true;
     setText(lineStatus, message);
@@ -482,6 +491,34 @@ export function installDiffPanel({
       blocks.has(picked.block)
     );
   }
+  async function prepareFile(current, info) {
+    const path = info.newPath;
+    if (
+      !onOpenFile ||
+      !git ||
+      !Array.isArray(gitReview?.sourceFiles) ||
+      !gitReview.sourceFiles.includes(path) ||
+      !path ||
+      path.split("/").some((part) => !part || part === "." || part === "..")
+    )
+      return;
+    const target = resolveLocalLink(
+      `${git.root.replace(/\/$/, "")}/${path}`,
+      null,
+      { literal: true },
+    );
+    const range = target && patchSourceRange(info.patch, current.rows);
+    if (!range) return;
+    const { text, ...position } = range;
+    const lineHash = await previewLineHash(text);
+    if (picked === current && currentPick()) {
+      current.file = { ...target, ...position, lineHash };
+      openFile.hidden = false;
+    }
+  }
+  openFile.onclick = () => {
+    if (currentPick() && picked.file) onOpenFile(picked.file);
+  };
   function pick(block, rows, anchor, last, raw = null) {
     const info = blocks.get(block);
     if (!info || block.closest("[hidden]")) return clearPick();
@@ -495,8 +532,8 @@ export function installDiffPanel({
         getState().connection !== "connected")
     )
       return clearPick();
-    if (getState().thread?.canAcceptDirectInput === false)
-      return clearPick("This session is read-only.");
+    const readOnly = getState().thread?.canAcceptDirectInput === false;
+    if (readOnly && !git) return clearPick("This session is read-only.");
     const selection =
       raw === null
         ? patchExcerpt(info.patch, rows)
@@ -512,8 +549,17 @@ export function installDiffPanel({
       lineStatus,
       [info.path || "Unattributed patch", ...coords].join(" · "),
     );
-    ask.disabled = asking || !onAsk;
+    ask.disabled = readOnly || asking || !onAsk;
     extend.hidden = !rows.length;
+    const current = picked;
+    if (rows.length)
+      void prepareFile(current, info).catch(() => {
+        if (picked === current)
+          setText(
+            lineStatus,
+            "The selected source lines could not be verified.",
+          );
+      });
   }
   function pickLine(row, range) {
     if (!row) return;
@@ -573,8 +619,11 @@ export function installDiffPanel({
   content.addEventListener("click", (event) => {
     if (event.button || !document.getSelection()?.isCollapsed) return;
     const row = event.target.closest(".diff-code");
-    if (row) pickLine(row, extending || event.shiftKey);
-    else if (blocks.has(event.target) && event.target.dataset.layout === "raw")
+    if (row) {
+      pickLine(row, extending || event.shiftKey);
+      if (row.hasAttribute("data-old-line") || row.hasAttribute("data-new-line"))
+        row.closest("pre.diff-patch").focus({ preventScroll: true });
+    } else if (blocks.has(event.target) && event.target.dataset.layout === "raw")
       clearPick("Select text in this patch to quote it.");
   });
   content.addEventListener("keydown", (event) => {
@@ -615,7 +664,12 @@ export function installDiffPanel({
     else pick(picked.block, picked.rows, picked.anchor, picked.last);
   };
   ask.onclick = async () => {
-    if (asking || !currentPick()) return;
+    if (
+      asking ||
+      !currentPick() ||
+      getState().thread?.canAcceptDirectInput === false
+    )
+      return;
     const current = picked,
       owner = threadId;
     const { path, oldPath, newPath, turnId } = blocks.get(current.block);
@@ -647,7 +701,10 @@ export function installDiffPanel({
         );
     } finally {
       asking = false;
-      ask.disabled = !currentPick() || !onAsk;
+      ask.disabled =
+        !currentPick() ||
+        !onAsk ||
+        getState().thread?.canAcceptDirectInput === false;
     }
   };
   wide.addEventListener("change", sync);
@@ -1555,7 +1612,11 @@ export function installDiffPanel({
       job = {};
       void readHistory(job);
     }
+    ask.hidden = Boolean(git) && state.thread?.canAcceptDirectInput === false;
     if (picked && !currentPick()) clearPick();
+    if (picked)
+      ask.disabled =
+        asking || !onAsk || state.thread?.canAcceptDirectInput === false;
     restoreAnchor(details, anchor);
   }
   return { show, sync, close };
