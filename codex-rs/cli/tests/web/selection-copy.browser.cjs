@@ -508,6 +508,146 @@ async function touch(browser) {
     await ctx.close();
   }
 }
+async function fencedBlocks(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1280, height: 740 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  const code = "\tconst label = 'café & <';  \n\n",
+    diff = patch.replace("+new line", "+new line  ");
+  const markdown = `Two examples.\n\n\`\`\`js\n${code}\`\`\`\n\nThen apply this change.\n\n\`\`\`diff\n${diff}\`\`\`\n\n[Open examples](docs/examples.md)`;
+  const use = (btn) => (mobile ? btn.tap() : btn.press("Enter"));
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        get() {
+          if (window.clipMode === "missing") return undefined;
+          return {
+            async writeText(text) {
+              if (window.clipMode === "hold")
+                await new Promise((_, reject) => {
+                  window.denyCopy = () => reject(new Error("Late denial"));
+                });
+              if (window.clipMode === "denied")
+                throw new DOMException("Clipboard denied", "NotAllowedError");
+              window.copied = text;
+            },
+          };
+        },
+      });
+    });
+    const host = sample({
+      ...turn,
+      items: [{ id: "example", type: "agentMessage", text: markdown }],
+    });
+    await host.setup(page);
+    await page.route(`${origin}/local-file/preview`, (route) =>
+      route.fulfill({
+        json: {
+          path: "/workspace/docs/examples.md",
+          name: "examples.md",
+          kind: "text",
+          text: markdown,
+          size: Buffer.byteLength(markdown),
+          truncated: false,
+        },
+      }),
+    );
+    await page.goto(`${origin}/?thread=${id}#token=test`);
+    const reply = page.locator('[data-item-id="example"]'),
+      preview = page.locator("#file-preview[open]");
+    async function copyBlock(container, language, expected, mode) {
+      await page.evaluate((mode) => {
+        window.clipMode = mode;
+        delete window.copied;
+      }, mode);
+      const block = container.locator(
+          `.code-block[data-language="${language}"]`,
+        ),
+        button = block.locator(".copy-code");
+      await button.waitFor();
+      if (mobile) {
+        const box = await button.boundingBox();
+        assert(
+          box.width >= 44 && box.height >= 44,
+          "Copy code needs a 44px touch target",
+        );
+      }
+      await use(button);
+      if (mode === "success") {
+        await block.getByRole("button", { name: "Code copied" }).waitFor();
+        assert.equal(await page.evaluate(() => window.copied), expected);
+        return;
+      }
+      const dialog = page.getByRole("dialog", {
+        name: "Clipboard unavailable",
+      });
+      const field = dialog.getByRole("textbox", {
+        name: "Copy this code block",
+      });
+      await field.waitFor();
+      assert.deepEqual(
+        await field.evaluate((el) => [
+          el.value,
+          el.readOnly,
+          el === document.activeElement,
+          el.selectionStart,
+          el.selectionEnd,
+        ]),
+        [expected, true, true, 0, expected.length],
+      );
+      assert.equal(await button.getAttribute("aria-label"), "Copy code");
+      assert.equal(await page.evaluate(() => window.copied), undefined);
+      await use(dialog.getByRole("button", { name: "Close" }));
+      assert(await container.isVisible());
+    }
+    await copyBlock(reply, "js", code, "success");
+    await copyBlock(reply, "js", code, "denied");
+    const jsButton = reply.locator('[data-language="js"] .copy-code');
+    async function holdCopy() {
+      await page.evaluate(() => {
+        window.clipMode = "hold";
+        delete window.denyCopy;
+      });
+      await use(jsButton);
+      await page.waitForFunction(() => Boolean(window.denyCopy));
+    }
+    await holdCopy();
+    await use(page.getByRole("button", { name: "Preferences", exact: true }));
+    const preferences = page.getByRole("dialog", {
+      name: "Preferences",
+      exact: true,
+    });
+    await use(preferences.locator("#header-preferences summary"));
+    const draft = preferences.getByLabel("Installation name");
+    await draft.fill("Unsaved label");
+    await page.evaluate(() => window.denyCopy());
+    assert(
+      await preferences.isVisible(),
+      "A late clipboard denial replaced Preferences",
+    );
+    assert.equal(await draft.inputValue(), "Unsaved label");
+    await use(preferences.getByRole("button", { name: "Cancel", exact: true }));
+    await holdCopy();
+    await copyBlock(reply, "js", code, "success");
+    await page.evaluate(() => window.denyCopy());
+    assert.equal(await jsButton.getAttribute("aria-label"), "Code copied");
+    assert(
+      await page
+        .getByRole("dialog", { name: "Clipboard unavailable" })
+        .isHidden(),
+    );
+    await page.evaluate(() => (window.clipMode = "missing"));
+    await use(reply.getByRole("link", { name: "Open examples" }));
+    await copyBlock(preview, "diff", diff, "missing");
+    await copyBlock(preview, "diff", diff, "success");
+  } finally {
+    await page.close();
+  }
+}
+
 async function wholeMessage(browser, mobile) {
   const ctx = await browser.newContext({
     viewport: { width: mobile ? 320 : 1280, height: 720 },
@@ -600,7 +740,10 @@ async function wholeMessage(browser, mobile) {
       await run(b);
       await touch(b);
     }
-    for (const mobile of [false, true]) await wholeMessage(b, mobile);
+    for (const mobile of [false, true]) {
+      await wholeMessage(b, mobile);
+      await fencedBlocks(b, mobile);
+    }
   } finally {
     await b.close();
   }

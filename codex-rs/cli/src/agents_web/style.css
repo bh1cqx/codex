@@ -2981,6 +2981,7 @@ kbd {
 @media (pointer: coarse) {
   .copy-code {
     min-height: 44px;
+    min-width: 44px;
   }
 }
 .table-scroll {

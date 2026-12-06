@@ -177,6 +177,8 @@ Set **Preferences → Header → Installation name** to identify a host in the h
 
 Select text in a session or diff and right-click the selection. **Copy raw text** copies the visible words. **Copy Markdown** keeps formatting such as emphasis, link destinations, lists, and code fences. Set **Preferences → Default copy format** to choose what Cmd+C or Ctrl+C copies. The default is raw text. Text selected in an editable field copies literally. Use the copy icon next to a prompt, reply, or plan to copy its displayed text in that same format.
 
+Choose **Copy** on a code or diff block to copy its contents. If the browser cannot write to the clipboard, it selects that block’s text in a dialog for manual copying.
+
 The current tool opens as it runs. Commands show highlighted shell input and live output. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
 
 When a pre-tool check prevents execution, its activity row shows **Tool blocked** and the reported reason. Open the row to read the check’s feedback and diagnostics. **Check failed** means the check itself failed. A check with no reported turn appears under the session. The tab keeps recent checks it observes while connected. Reloading clears them because the daemon omits hook runs from saved turn history.
