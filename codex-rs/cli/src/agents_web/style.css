@@ -1920,6 +1920,69 @@ kbd {
   grid-area: 2 / 2;
   justify-self: end;
 }
+.reading .session-row:has(.scheduled) {
+  grid-template-columns: minmax(0, 1fr) fit-content(48%);
+}
+.reading .session-row .pill.scheduled,
+.reading .session-row .wake-date {
+  min-width: 0;
+  white-space: normal;
+}
+/* Leave room for the name as the pane narrows or the reader enlarges text. */
+@container (max-width: calc(100px + 15em)) {
+  .reading #session-list .session-face > .session-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    padding-inline: 8px;
+  }
+  .reading .session-row .identity {
+    display: grid;
+    flex-basis: 100%;
+  }
+  .reading .row-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    align-content: center;
+    min-height: var(--row-pin-size);
+    margin-inline: var(--row-pin-size);
+  }
+  .reading .row-title > bdi {
+    order: -1;
+    flex: 1 0 min(8em, 100%);
+    min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .reading .row-title .draft-marker {
+    margin-inline-end: 0;
+  }
+  .reading :is(.row-pin, .row-more) {
+    top: 5px;
+    transform: none;
+  }
+  .reading .session-row .pill {
+    order: 1;
+    white-space: normal;
+  }
+  .reading .session-row .row-time {
+    order: 2;
+    align-self: center;
+    white-space: normal;
+  }
+  .reading .session-row > :is(.snippet, .row-failed-interaction) {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .reading .session-row .snippet:has(> .empty-snippet:only-child) {
+    display: none;
+  }
+}
 #conversation {
   display: flex;
   flex-direction: column;
