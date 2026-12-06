@@ -6072,6 +6072,79 @@ test("file completion names only the selected thread and preserves daemon rankin
   await assert.rejects(client.searchFiles("notes"), /connect/);
 });
 
+test("catalog model changes survive stale reads, follow polls and stay with their session", async (t) => {
+  const selected = row("selected", 1, {
+    model: "active",
+    modelProvider: "first",
+  });
+  let background = row("background", 2, {
+    model: "initial",
+    modelProvider: "second",
+  });
+  let hold = false,
+    held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list" && !q.params.sourceKinds.length) {
+      if (hold) held = q;
+      else p.respond(q, page([selected, background]));
+    } else if (q.method === "thread/resume") {
+      p.respond(q, { thread: selected, initialTurnsPage: page() });
+    } else if (q.method === "thread/settings/update") p.respond(q, {});
+    else return false;
+    return true;
+  });
+  await client.openThread(selected.id);
+  await client.refresh();
+  const notify = (id, settings) =>
+    peer.notify("thread/settings/updated", {
+      threadId: id,
+      threadSettings: settings,
+    });
+  const find = (id) => client.state.threads.find((r) => r.id === id);
+  const revision = () => client.state.catalogMetadataRevision;
+  const initial = revision();
+  await client.refresh(true);
+  notify(background.id, { model: background.model });
+  notify("unlisted", { model: "unrelated", modelProvider: "other" });
+  assert.equal(revision(), initial);
+  assert.equal(find("unlisted"), undefined);
+
+  hold = true;
+  const stale = client.refresh(true);
+  await until(() => held);
+  notify(background.id, { model: "live" });
+  assert.equal(find(background.id).model, "live");
+  assert.equal(find(background.id).modelProvider, "second");
+  assert.equal(client.state.thread.model, "active");
+  assert(revision() > initial);
+  notify(background.id, { modelProvider: "configured" });
+  peer.respond(held, page([selected, background]));
+  await stale;
+  assert.deepEqual(
+    [find(background.id).model, find(background.id).modelProvider],
+    ["live", "configured"],
+  );
+
+  hold = false;
+  background = { ...background, model: "from-poll", modelProvider: "third" };
+  const live = revision();
+  await client.refresh(true);
+  assert.equal(find(background.id).model, "from-poll");
+  assert.equal(find(background.id).modelProvider, "third");
+  assert(revision() > live);
+  const polled = revision();
+  await client.refresh(true);
+  assert.equal(revision(), polled);
+
+  await client.setModel("local-change", "high");
+  assert.equal(find(selected.id).model, "local-change");
+  notify(selected.id, { modelProvider: null });
+  assert.equal(client.state.thread.model, "local-change");
+  assert.equal(find(selected.id).model, "local-change");
+  assert.equal(find(selected.id).modelProvider, null);
+  assert.equal(find(background.id).modelProvider, "third");
+});
+
 test("warm resume restores saved context and model default before another turn", async (t) => {
   const usage = {
     last: { totalTokens: 3100 },

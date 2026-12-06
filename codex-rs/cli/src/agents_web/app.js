@@ -65,6 +65,7 @@ import {
   installSelectionCopy,
   installSessionDivider,
   isCompositionKey,
+  sessionSearchFields,
   sessionSearchPattern,
   pastedSessionLink,
   linkedSessionLabels,
@@ -2691,6 +2692,8 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     previous &&
     previous.match === match &&
     previous.projectName === search.projectName &&
+    previous.model === search.model &&
+    previous.provider === search.provider &&
     previous.savedMatch === savedMatch &&
     sameRowVersion(previous.draftPreview, draftPreview) &&
     previous.attachmentName === attachmentName &&
@@ -2716,10 +2719,9 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   const snippet = node.querySelector(".snippet");
   snippet.replaceChildren();
   let contextMatch = false;
-  for (const [label, text] of [
-    ["Project", search.projectName],
-    ["Branch", thread.gitInfo?.branch],
-  ]) {
+  for (const [label, text] of match
+    ? sessionSearchFields(thread, search.projectName)
+    : []) {
     const parts = catalogMatchParts(text, match, true);
     if (!parts) continue;
     contextMatch = true;
@@ -3468,7 +3470,7 @@ function renderCatalog() {
     savedSearch?.side?.name,
     found,
     state.catalogAccount,
-    state.projectNamesRevision,
+    state.catalogMetadataRevision,
   ]);
   if (
     catalogThreads === threads &&
@@ -3589,13 +3591,14 @@ function renderCatalog() {
       match &&
       !savedMatch &&
       !Array.isArray(draftPreview) &&
+      !sessionSearchFields(thread, projectName).some(
+        ([, text]) => typeof text === "string" && match.test(text),
+      ) &&
       ![
         attachmentName,
         threadTitle(thread),
         thread.id,
         thread.cwd,
-        projectName,
-        thread.gitInfo?.branch,
         thread.latestPrompt,
         thread.lastMessage,
         operation,
@@ -3608,6 +3611,8 @@ function renderCatalog() {
     const search = {
       match,
       projectName,
+      model: match && thread.model,
+      provider: match && thread.modelProvider,
       draftPreview,
       attachmentName,
       attachmentCount: attachments?.length,

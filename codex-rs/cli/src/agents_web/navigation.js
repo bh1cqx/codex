@@ -1557,6 +1557,15 @@ export function sessionSearchPattern(query) {
     : null;
 }
 
+export function sessionSearchFields(thread, projectName) {
+  return [
+    ["Branch", thread.gitInfo?.branch],
+    ["Project", projectName],
+    ["Model", thread.model],
+    ["Provider", thread.modelProvider],
+  ];
+}
+
 // Length-changing lowercase mappings expand the base or remove a combining mark.
 function originalClusterRange(cluster, lower, start, end) {
   const delta = cluster.length - lower.length;
@@ -1981,17 +1990,14 @@ export function installNavigator({
         ]);
       } else title.textContent = row.title;
       name.append(title);
-      if (row.branchMatch || row.projectMatch || row.detail) {
+      if (row.matchedField || row.detail) {
         const detail = document.createElement("small");
         detail.dir = "auto";
-        if (row.branchMatch) {
-          detail.title = row.thread.gitInfo.branch;
-          detail.append("Branch · ");
-          appendSearchMatch(detail, row.branchMatch);
-        } else if (row.projectMatch) {
-          detail.title = client.projectName(row.thread.projectId);
-          detail.append("Project · ");
-          appendSearchMatch(detail, row.projectMatch);
+        if (row.matchedField) {
+          const { label, text, parts } = row.matchedField;
+          detail.title = text;
+          detail.append(`${label} · `);
+          appendSearchMatch(detail, parts);
         } else if (row.snippetMatch) {
           option.setAttribute("aria-description", row.detail);
           appendSavedExcerpt(detail, row.detail, row.snippetMatch);
@@ -2264,17 +2270,25 @@ export function installNavigator({
     const exact = thread.id === exactId;
     const snippet =
       typeof thread.searchSnippet === "string" ? thread.searchSnippet : "";
+    let matchedField;
+    if (!exact && match) {
+      for (const [label, text] of sessionSearchFields(
+        thread,
+        client.projectName(thread.projectId),
+      )) {
+        const parts = catalogMatchParts(text, match, true);
+        if (parts) {
+          matchedField = { label, text, parts };
+          break;
+        }
+      }
+    }
     return {
       id: thread.id,
       exact,
       title: threadTitle(thread),
       detail: exact ? `Exact ID · ${thread.id}` : snippet || thread.cwd,
-      branchMatch:
-        !exact && catalogMatchParts(thread.gitInfo?.branch, match, true),
-      projectMatch:
-        !exact &&
-        match &&
-        catalogMatchParts(client.projectName(thread.projectId), match, true),
+      matchedField,
       snippetMatch: !exact && catalogMatch(snippet, snippetPattern, true),
       thread,
     };
@@ -2461,9 +2475,10 @@ export function installNavigator({
       .filter(
         (thread) =>
           !query ||
-          (thread.gitInfo?.branch && match.test(thread.gitInfo.branch)) ||
-          (thread.projectId &&
-            match.test(client.projectName(thread.projectId))) ||
+          sessionSearchFields(
+            thread,
+            client.projectName(thread.projectId),
+          ).some(([, text]) => typeof text === "string" && match.test(text)) ||
           [
             threadTitle(thread),
             thread.cwd,
@@ -2477,10 +2492,14 @@ export function installNavigator({
 
   function savedSessionEntry(search, thread, known, catalog) {
     const merged = { ...known?.thread, ...thread };
-    // The catalog has the current membership when a saved search page predates a move.
+    // A saved search page can predate a project move or settings change.
     const membership = catalog.get(thread.id);
-    if (membership) merged.projectId = membership.projectId;
-    if (known?.branchMatch && !thread.gitInfo?.branch)
+    if (membership) {
+      merged.projectId = membership.projectId;
+      for (const key of ["model", "modelProvider"])
+        if (Object.hasOwn(membership, key)) merged[key] = membership[key];
+    }
+    if (known?.thread.gitInfo?.branch && !thread.gitInfo?.branch)
       merged.gitInfo = {
         ...merged.gitInfo,
         branch: known.thread.gitInfo.branch,
@@ -2509,7 +2528,7 @@ export function installNavigator({
     );
   }
 
-  function refreshProjectMatches(search) {
+  function refreshMetadataMatches(search) {
     const local = localSessionMatches(
       search.query.toLowerCase(),
       search.match,
@@ -2798,7 +2817,7 @@ export function installNavigator({
       exactId,
       checkedId: Boolean(confirmed),
       saved: new Map(),
-      projectNamesRevision: client.state.projectNamesRevision,
+      metadataRevision: client.state.catalogMetadataRevision,
       catalog: client.state.threads,
       byCreation,
       note,
@@ -3189,14 +3208,14 @@ export function installNavigator({
       const search = sessionSearch;
       if (search?.saved && !search.exactId && activeSessionSearch(search)) {
         const revised =
-          search.projectNamesRevision !== client.state.projectNamesRevision;
+          search.metadataRevision !== client.state.catalogMetadataRevision;
         if (revised || search.catalog !== client.state.threads) {
           search.catalog = client.state.threads;
           client.loadProjectNames();
         }
         if (revised) {
-          search.projectNamesRevision = client.state.projectNamesRevision;
-          refreshProjectMatches(search);
+          search.metadataRevision = client.state.catalogMetadataRevision;
+          refreshMetadataMatches(search);
         }
       }
       if (
