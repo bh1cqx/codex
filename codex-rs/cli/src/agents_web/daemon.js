@@ -1054,6 +1054,7 @@ export function createAgentClient({
   let previewWatch;
   const reverting = new Set();
   let revertUnsupported = false;
+  let daemonVersion;
   let resourceTimer,
     resourceJob,
     resourcesUnsupported = false;
@@ -5569,7 +5570,10 @@ export function createAgentClient({
     return selectThread(id);
   }
 
-  async function createSession(cwd, { forkFrom, summary, projectId } = {}) {
+  async function createSession(
+    cwd,
+    { forkFrom, lastTurnId, summary, projectId } = {},
+  ) {
     if (singleThreadId) throw new Error(fixedWindow);
     if (state.connection !== "connected")
       throw new Error("Wait for Codex to connect.");
@@ -5592,7 +5596,11 @@ export function createAgentClient({
         await request(
           forkFrom ? "thread/fork" : "thread/start",
           forkFrom
-            ? { threadId: forkFrom, excludeTurns: true }
+            ? {
+                threadId: forkFrom,
+                ...(lastTurnId !== undefined && { lastTurnId }),
+                excludeTurns: true,
+              }
             : {
                 ...(cwd?.trim() && { cwd }),
                 ...(projectId && { projectId }),
@@ -5640,12 +5648,27 @@ export function createAgentClient({
           release !== subscription &&
           release !== state.selectedId
         )
-          await request("thread/unsubscribe", { threadId: release });
+          await request("thread/unsubscribe", { threadId: release }).catch(
+            (error) => {
+              if (current()) report(error);
+            },
+          );
         if (adopted && forkFrom && current() && state.selectedId === id) {
-          const page = await request("thread/turns/list", {
-            threadId: id,
-            ...HISTORY,
-          });
+          let page;
+          try {
+            page = await request("thread/turns/list", {
+              threadId: id,
+              ...HISTORY,
+            });
+          } catch (error) {
+            if (!current()) return null;
+            report(
+              new Error(
+                `Fork created. Reopen this session to load its history. ${error.message}`,
+              ),
+            );
+            return id;
+          }
           if (current()) {
             const snapshot = page.data.toReversed().map(safeTurn);
             for (const live of state.turns) {
@@ -5661,8 +5684,21 @@ export function createAgentClient({
         }
         return adopted && current() ? id : null;
       })
-      .catch((error) => {
-        if (account !== catalogAccount) return null;
+      .catch(async (error) => {
+        if (!current()) return null;
+        if (lastTurnId !== undefined && state.selectedId === forkFrom) {
+          // A rejected fork releases the bridge’s attachment to the parent.
+          loadedHistoryAccount = null;
+          try {
+            await attach(forkFrom, generation, peer);
+          } catch (resumeError) {
+            if (!current()) return null;
+            throw new Error(
+              `${error.message} Could not reopen the original session. ${resumeError.message}`,
+            );
+          }
+          if (!current()) return null;
+        }
         throw error;
       })
       .finally(() => {
@@ -7049,6 +7085,7 @@ export function createAgentClient({
     revertUnsupported = false;
     acceptsListIds = true;
     verifyLoadedMembership = false;
+    daemonVersion = null;
     projectListing = null;
     confirmedCatalogIds = null;
     clearCatalogSearch(false);
@@ -7137,12 +7174,12 @@ export function createAgentClient({
         });
         if (peer !== socket) return;
         // Earlier daemons silently ignore these request filters.
-        const version = /^[^/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(
+        daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(
           initialized?.userAgent ?? "",
         );
-        scopedModels = daemonVersionAtLeast(version, 169);
-        verifyLoadedMembership = daemonVersionAtLeast(version, 171);
-        legacyReceiptPages = version && !verifyLoadedMembership;
+        scopedModels = daemonVersionAtLeast(daemonVersion, 169);
+        verifyLoadedMembership = daemonVersionAtLeast(daemonVersion, 171);
+        legacyReceiptPages = daemonVersion && !verifyLoadedMembership;
         if (singleThreadId)
           archivedRoot =
             typeof initialized?.codexHome === "string"
@@ -7261,6 +7298,25 @@ export function createAgentClient({
     if (state.thread.canAcceptDirectInput === false)
       throw new Error("This session is read-only.");
     return state.thread.id;
+  }
+
+  function canForkThroughTurn() {
+    const id = state.selectedId;
+    const mode = state.thread?.historyMode ?? "legacy";
+    // Paginated storage gained inclusive fork boundaries after legacy storage.
+    return (
+      (mode === "legacy" || mode === "paginated") &&
+      daemonVersionAtLeast(daemonVersion, mode === "paginated" ? 146 : 143) &&
+      !singleThreadId &&
+      !filePreviewOnly &&
+      state.mainId === id &&
+      subscription === id &&
+      historyAvailability(id) === "online" &&
+      state.thread.canAcceptDirectInput === true &&
+      visibleThread(state.thread) &&
+      !state.creatingSide &&
+      !reverting.has(id)
+    );
   }
 
   function canRevert() {
@@ -7709,11 +7765,29 @@ export function createAgentClient({
       }
     },
     createSession,
+    canForkThroughTurn,
     canRevert,
     checkpointScope,
-    async forkSession() {
+    async forkSession(lastTurnId, threadId = state.selectedId) {
       if (singleThreadId) throw new Error(fixedWindow);
-      return createSession(undefined, { forkFrom: writableThread() });
+      const forkFrom = writableThread();
+      if (lastTurnId !== undefined) {
+        const turn =
+          state.historyTurn?.id === lastTurnId
+            ? state.historyTurn
+            : state.turns.find((item) => item.id === lastTurnId);
+        if (
+          threadId !== forkFrom ||
+          !canForkThroughTurn() ||
+          typeof lastTurnId !== "string" ||
+          !lastTurnId.trim() ||
+          turn?.status !== "completed"
+        )
+          throw new Error(
+            "Choose a completed turn in the open session to fork.",
+          );
+      }
+      return createSession(undefined, { forkFrom, lastTurnId });
     },
     renameSession,
     setPinned,

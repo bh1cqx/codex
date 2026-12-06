@@ -1859,6 +1859,7 @@ fn client_message(
         }
         JSONRPCMessage::Request(req) if req.method == "initialize" => {
             tab.initializing = Some(req.id.clone());
+            tab.daemon_release = None;
             req.params = Some(json!({
                 "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
                 "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
@@ -2176,7 +2177,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
             ]
         }
         "thread/archive" | "thread/unarchive" => &["threadId"],
-        "thread/fork" => &["threadId", "excludeTurns"],
+        "thread/fork" => &["threadId", "excludeTurns", "lastTurnId"],
         "thread/queue/add" => &["threadId", "input", "clientUserMessageId"],
         "thread/queue/list" => &["threadId", "limit", "cursor"],
         "thread/queue/delete" => &["threadId", "queuedSubmissionId"],
@@ -2232,6 +2233,7 @@ struct BrowserTab {
     interactive_attachment: bool,
     account_attached: bool,
     account_lookup: catalog_membership::AccountLookup,
+    daemon_release: Option<(u32, u32, u32, bool)>,
     started_here: bool,
     pending: HashMap<RequestId, ReplyRule>,
     goal_reads: HashMap<RequestId, (String, u64)>,
@@ -2433,6 +2435,40 @@ impl BrowserTab {
             .retain(|_, rule| !matches!(rule, ReplyRule::Elicitation { .. }));
     }
 
+    fn check_fork_boundary(&self, params: &serde_json::Value) -> Result<(), &'static str> {
+        if self.daemon_release < Some((0, 143, 0, true)) {
+            return Err("This Codex daemon does not support forking through a turn.");
+        }
+        if !params["lastTurnId"].as_str().is_some_and(|id| {
+            !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+        }) || params.get("excludeTurns").is_some_and(|v| !v.is_boolean())
+        {
+            return Err("Invalid fork parameters.");
+        }
+        let owner = params["threadId"].as_str().unwrap_or_default();
+        if !ThreadId::from_string(owner).is_ok_and(|id| id.to_string() == owner) {
+            return Err("Invalid fork session ID.");
+        }
+        const SELECT_MAIN: &str = "Open a writable main session before forking through a turn.";
+        let thread = self.permission_thread(owner).ok_or(SELECT_MAIN)?;
+        if !self.account_attached
+            || thread.ephemeral
+            || thread.attached_to.is_some()
+            || thread.source.as_deref() == Some(side::SOURCE)
+            || self
+                .temporary_owner
+                .as_ref()
+                .is_some_and(|(child, _)| child == owner)
+        {
+            return Err(SELECT_MAIN);
+        }
+        match thread.history_mode.as_deref() {
+            None | Some("legacy") => Ok(()),
+            Some("paginated") if self.daemon_release >= Some((0, 146, 0, true)) => Ok(()),
+            _ => Err("This Codex daemon does not support forking this session through a turn."),
+        }
+    }
+
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
@@ -2484,9 +2520,16 @@ impl BrowserTab {
                     .insert(req.id.clone(), (owner, self.selection_generation));
             }
             "thread/resume" | "thread/start" | "thread/fork" => {
+                if req.method == "thread/fork"
+                    && let Some(params) = params.filter(|p| p.get("lastTurnId").is_some())
+                {
+                    self.check_fork_boundary(params)?;
+                }
                 self.read_state = None;
                 self.receipt_query = None;
                 self.invalidate_selection();
+                // An account change while this request is in flight invalidates its attachment.
+                self.account_attached = true;
                 self.readable_selection = true;
                 self.interactive_attachment = false;
                 self.context_lifetime = None;
@@ -2606,6 +2649,7 @@ impl BrowserTab {
         {
             self.initializing = None;
             if let Ok(reply) = serde_json::from_str::<serde_json::Value>(text) {
+                self.daemon_release = catalog_membership::daemon_release(&reply["result"]);
                 self.account_lookup = catalog_membership::account_lookup(&reply["result"]);
                 self.home = reply["result"]["codexHome"]
                     .as_str()
@@ -2641,7 +2685,7 @@ impl BrowserTab {
                 if let Some(cwd) = result.cwd {
                     thread.cwd = cwd;
                 }
-                self.account_attached = attached;
+                self.account_attached &= attached;
                 self.interactive_attachment = attached;
                 self.thread = Some(thread);
             } else if self.resume_selection.is_none() {

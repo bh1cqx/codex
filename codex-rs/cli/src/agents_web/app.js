@@ -550,7 +550,7 @@ let renderedThread;
 let catalogReturn;
 let pendingCatalogReturn;
 let catalogReturnInteraction;
-let previousTurns, previousHooks, previousCheckpointAccess;
+let previousTurns, previousHooks, previousCheckpointAccess, previousForkAccess;
 let previousRequests;
 let previousQuestions;
 let previousSubmittedQuestions,
@@ -6977,9 +6977,9 @@ function openFailedTool(turnId, itemId) {
 }
 
 const recapCache = new WeakMap();
-function turnRecapEntry(turn, diff) {
+function turnRecapEntry(turn, diff, canFork) {
   const cached = recapCache.get(turn);
-  if (cached?.diff === diff) return cached.entry;
+  if (cached?.diff === diff && cached.canFork === canFork) return cached.entry;
   let commands = 0,
     calls = 0;
   const failures = [];
@@ -7002,10 +7002,10 @@ function turnRecapEntry(turn, diff) {
   const files = diff.files.length;
   const hasChanges = Boolean(files || diff.other.length);
   const entry =
-    commands || calls || hasChanges || failures.length || elapsed
+    commands || calls || hasChanges || failures.length || elapsed || canFork
       ? {
           key: `recap/${turn.id}`,
-          version: turn,
+          version: [turn, canFork],
           build: () =>
             renderRecap(turn, {
               commands,
@@ -7014,16 +7014,17 @@ function turnRecapEntry(turn, diff) {
               elapsed,
               files,
               hasChanges,
+              canFork,
             }),
         }
       : null;
-  recapCache.set(turn, { diff, entry });
+  recapCache.set(turn, { diff, canFork, entry });
   return entry;
 }
 
 function renderRecap(
   turn,
-  { commands, calls, failures, elapsed, files, hasChanges },
+  { commands, calls, failures, elapsed, files, hasChanges, canFork },
 ) {
   const row = el("div", "turn-recap");
   row.dataset.turnId = turn.id;
@@ -7080,6 +7081,19 @@ function renderRecap(
   }
   if (turn.itemsView && turn.itemsView !== "full")
     row.append(el("span", "", "Partial history"));
+  if (canFork) {
+    const owner = state.selectedId,
+      account = state.catalogAccount;
+    const fork = button("Fork through this turn", "recap-fork", () =>
+      busy(fork, () => {
+        if (fork.isConnected && state.catalogAccount === account)
+          return forkSelectedSession(turn.id, owner);
+      }),
+    );
+    fork.title = "Start a new session with the conversation through this turn";
+    fork.prepend(icon("fork-icon"));
+    row.append(fork);
+  }
   return row;
 }
 
@@ -7265,6 +7279,7 @@ function renderHistory(changedThread) {
     : state.preferences?.desktopActivityGroups !== "collapsed";
   const availability = questionAvailability(state.selectedId);
   const checkpoints = client.canRevert();
+  const forkAccess = client.canForkThroughTurn();
   if (changedThread) CSS.highlights?.delete("conversation-find");
   if (
     state.connection !== "connected" ||
@@ -7291,6 +7306,7 @@ function renderHistory(changedThread) {
     previousTurns === state.turns &&
     previousHooks === state.hookRuns &&
     previousCheckpointAccess === checkpoints &&
+    previousForkAccess === forkAccess &&
     previousHistoryTurn === state.historyTurn &&
     renderedUnread === unreadKey &&
     previousRequests === state.requests &&
@@ -7316,6 +7332,7 @@ function renderHistory(changedThread) {
   previousTurns = state.turns;
   previousHooks = state.hookRuns;
   previousCheckpointAccess = checkpoints;
+  previousForkAccess = forkAccess;
   previousHistoryTurn = state.historyTurn;
   renderedUnread = unreadKey;
   previousFirst = first;
@@ -7553,7 +7570,11 @@ function renderHistory(changedThread) {
       });
     flush();
     if (finished && !retryError) {
-      const recap = turnRecapEntry(turn, diffForTurn(turn, state.thread?.cwd));
+      const recap = turnRecapEntry(
+        turn,
+        diffForTurn(turn, state.thread?.cwd),
+        forkAccess && turn.status === "completed" && Boolean(turn.id),
+      );
       if (recap) {
         const slot = finalIndex ?? entries.length;
         entries.splice(slot, 0, recap);
@@ -11142,8 +11163,8 @@ function canRenameTitle() {
 $("rename-title").onclick = () => {
   if (canRenameTitle()) editDialog("rename", state.thread);
 };
-async function forkSelectedSession() {
-  const id = await client.forkSession();
+async function forkSelectedSession(lastTurnId, parent) {
+  const id = await client.forkSession(lastTurnId, parent);
   if (!id || id !== state.selectedId) return false;
   updateUrl(id);
 }
@@ -11878,6 +11899,7 @@ function render() {
   $("new-session").disabled = !online;
   $("saved-views").disabled = !online;
   $("refresh").disabled = !online || pendingButtons.has($("refresh"));
+  if (changedThread) $("notice").hidden = true;
   if (
     state.error &&
     state.error !== lastError &&
@@ -11910,7 +11932,6 @@ function render() {
     resumeCatalogReturn();
   }
   if (changedThread) {
-    $("notice").hidden = true;
     dismissSelectionMenu();
     attemptedRead = readPending = null;
     if (returningToCatalog) updateUrl(null, true);
