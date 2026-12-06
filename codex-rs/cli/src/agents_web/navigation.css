@@ -550,19 +550,33 @@
   flex-shrink: 1;
   min-width: 0;
 }
+@media (max-width: 760px) {
+  .appbar .product {
+    display: none;
+  }
+  .appbar:not(:has(> .conversation-title-row))
+    > .connection[data-state="connected"] {
+    flex: 1 1 0;
+    min-inline-size: 7px;
+    justify-content: flex-end;
+    container: catalog-connection / inline-size;
+  }
+}
+/* The dot and gap use 12px beside the nine monospace letters in Connected. */
+@container catalog-connection (width < calc(9ch + 12px)) {
+  #connection-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
 @media (max-width: 370px) {
   .appbar {
     gap: 6px;
     padding-inline: max(8px, env(safe-area-inset-left))
       max(8px, env(safe-area-inset-right));
-  }
-  .appbar .product {
-    padding-inline-start: 6px;
-  }
-}
-@media (max-width: 430px) {
-  .appbar .product {
-    display: none;
   }
 }
 #navigator-archive {
@@ -1172,20 +1186,6 @@
   }
 }
 @media (max-width: 430px) {
-  .appbar:has(#host-resources:not([hidden])) .brand {
-    max-width: calc(100% - 172px);
-  }
-  .appbar:has(#host-resources:not([hidden]))
-    #connection[data-state="connected"]
-    #connection-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
   .appbar:has(#host-resources:not([hidden]))
     #connection:not([data-state="connected"]) {
     max-width: 52px;

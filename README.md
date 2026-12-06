@@ -131,7 +131,7 @@ Paste a link from **Copy session link** into the list and choose **Find linked s
 
 Choose **Unread** to see sessions with unread results across all statuses, including pinned sessions. On a narrow phone, choose **More → Unread**. Choose **Find older unread** to page through saved read receipts until more unread sessions appear. **Find more unread** continues from the same place. Reading a result in the browser or TUI updates the count.
 
-On narrow phones, the session title gets its own line. **All**, **Working**, and **Needs you** stay visible. **More** shows the counts for **Ready** and **Inactive** and lets you select either. In the session switcher, **Open here** marks the current conversation and **Previous session** returns to the last conversation you opened in this tab.
+In the mobile session list, a dot shows the connection is healthy when **Connected** would crowd the header. If the connection drops, the header spells out **Reconnecting**. On narrow phones, the session title gets its own line. On desktop and mobile, **More** contains the status filters and counts that do not fit in the row. In the session switcher, **Open here** marks the current conversation and **Previous session** returns to the last conversation you opened in this tab.
 
 Idle and saved sessions show **Last turn failed** above the last interaction when their most recent turn failed. Open the session to see the error.
 
