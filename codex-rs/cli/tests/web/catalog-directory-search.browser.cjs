@@ -6,7 +6,7 @@ const directory = "/studio/field notes";
 const term = "Ink [blue]";
 const sessions = Array.from({ length: 58 }, (_, i) => ({
   id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
-  cwd: i === 1 ? `${directory}/samples` : directory,
+  cwd: directory,
   name: i === 1 || i >= 28 ? `${term} ${i}` : `Study ${i}`,
   source: "cli",
   updatedAt: 200 - i,
@@ -15,6 +15,13 @@ const sessions = Array.from({ length: 58 }, (_, i) => ({
   canAcceptDirectInput: true,
 }));
 sessions[0].gitInfo = { branch: "feature/ink [blue]" };
+const otherScope = "Layer survey";
+sessions[1].cwd = "/drafts/ink\\grid [1]\n ";
+sessions[2].cwd = "";
+sessions[3].cwd = "/archive/ink\\grid [1]\n ";
+sessions[3].name = `${term} sibling`;
+for (const session of sessions.slice(0, -2))
+  if (session.cwd) session.name += ` ${otherScope}`;
 const distant = sessions.at(-1);
 distant.name = "Distant mica";
 const previewMatch = sessions.at(-2);
@@ -47,6 +54,14 @@ async function check(browser, phone) {
       socket = peer;
       const send = (result) => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+      else if (method === "web/preferences/get")
+        send({
+          colorScheme: "system",
+          palette: "github",
+          sessionColors: Object.fromEntries(
+            [0, 1, 3].map((i) => [sessions[i].id, "blue"]),
+          ),
+        });
       else if (method === "thread/list") {
         const query = params.searchTerm;
         if (query) {
@@ -103,16 +118,30 @@ async function check(browser, phone) {
     const action = (n) => (phone ? n.tap() : n.press("Enter"));
     const query = page.locator("#query");
     const row = (s) => page.locator(`.session-row[data-thread-id="${s.id}"]`);
+    const rowDirectory = page.getByRole("menuitem", {
+      name: "Filter to this directory",
+      exact: true,
+    });
+    const openRowMenu = async (session) => {
+      const target = row(session);
+      if (phone)
+        await target
+          .locator("xpath=ancestor::li[1]")
+          .locator(".row-more")
+          .tap();
+      else await target.press("Shift+F10");
+      await page.locator("#row-menu").waitFor();
+    };
     const count = (n) =>
       page.waitForFunction(
         (n) =>
           document.querySelectorAll("#session-list .session-row").length === n,
         n,
       );
-    async function holdSearch(control = search) {
+    async function holdSearch(control = search, text = term) {
       hold = true;
       held = null;
-      await query.fill(term);
+      await query.fill(text);
       await action(control);
       await button("Searching titles…").waitFor();
       for (let i = 0; !held && i < 100; i++) await page.waitForTimeout(25);
@@ -140,6 +169,59 @@ async function check(browser, phone) {
     }
     await page.goto(origin + "/#token=test");
     await row(sessions[0]).waitFor();
+    await openRowMenu(sessions[2]);
+    assert(await rowDirectory.isHidden());
+    await page.keyboard.press("Escape");
+    await action(page.locator("#select-sessions"));
+    for (const session of sessions.slice(0, 2)) await action(row(session));
+    await openRowMenu(sessions[0]);
+    assert(await rowDirectory.isHidden());
+    await page.keyboard.press("Escape");
+    await action(page.locator("#select-sessions"));
+
+    const color = page.locator("#filter-color");
+    await action(color);
+    await action(
+      page.getByRole("menuitemradio", { name: "Blue", exact: true }),
+    );
+    if (phone) await page.locator("#more-filters").selectOption("saved");
+    else await action(page.locator('[data-filter="saved"]'));
+    await query.fill(term);
+    await row(sessions[3]).waitFor();
+    await openRowMenu(sessions[1]);
+    assert(
+      await rowDirectory.isVisible(),
+      "The session row should offer Filter to this directory",
+    );
+    expectedDirectory = sessions[1].cwd;
+    await action(rowDirectory);
+    await count(1);
+    await row(sessions[1]).waitFor();
+    assert.deepEqual(
+      queries,
+      [],
+      "Local matches require no saved title search",
+    );
+    await openRowMenu(sessions[1]);
+    assert(await rowDirectory.isHidden());
+    await page.keyboard.press("Escape");
+    await action(search);
+    await button("Titles searched").waitFor();
+    assert(queries.some((request) => request.cwd === sessions[1].cwd));
+    await action(page.locator("#clear-directory"));
+    expectedDirectory = undefined;
+    await row(sessions[3]).waitFor();
+    assert.match(await color.getAttribute("aria-label"), /Blue/);
+    assert.equal(await query.inputValue(), term);
+    assert.equal(
+      await page.locator('[data-filter="saved"]').getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.equal(resumes, 0);
+    await action(color);
+    await action(page.getByRole("menuitemradio", { name: "All sessions" }));
+    await action(page.locator('[data-filter="all"]'));
+    queries.length = 0;
     await query.fill(distant.name);
     await count(0);
     await globalTitles.waitFor();
@@ -174,6 +256,64 @@ async function check(browser, phone) {
     );
     assert.equal(await query.inputValue(), distant.name);
     assert.equal(resumes, 1);
+
+    for (const [lookup, target] of [
+      [distant.name, distant],
+      [distant.id, distant],
+      [otherScope, sessions[48]],
+    ]) {
+      if (lookup === distant.id) {
+        await query.fill(lookup);
+        await query.press("Enter");
+      } else if (lookup === otherScope) {
+        await query.fill(lookup);
+        await action(globalTitles);
+        await action(button("More title matches"));
+        await row(target).waitFor();
+        await button("More title matches").waitFor();
+      }
+      await row(target).waitFor();
+      expectedDirectory = directory;
+      const priorQueries = queries.length;
+      await openRowMenu(target);
+      await action(rowDirectory);
+      await page.locator("#clear-directory").waitFor();
+      await afterPaint();
+      assert(
+        await row(target).isVisible(),
+        "Scoping a confirmed saved result must keep the selected row visible",
+      );
+      assert.equal(queries.length, priorQueries);
+      if (lookup === otherScope) {
+        const more = button("More title matches");
+        await more.waitFor();
+        await row(sessions[1]).waitFor({ state: "hidden" });
+        await holdSearch(more, lookup);
+        assert(await row(target).isVisible());
+        await deliver();
+        await more.waitFor();
+        assert(
+          queries
+            .slice(priorQueries)
+            .some((request) => request.cwd === directory),
+        );
+        assert(
+          queries
+            .slice(priorQueries)
+            .every((request) => request.cursor == null),
+          "The first scoped title lookup starts its own directory cursor",
+        );
+      } else {
+        await count(1);
+        if (lookup === distant.name) await button("Titles searched").waitFor();
+      }
+      assert(await row(target).isVisible());
+      assert.equal(await query.inputValue(), lookup);
+      assert.equal(resumes, 1);
+      expectedDirectory = undefined;
+      await action(page.locator("#clear-directory"));
+    }
+
     await holdSearch(globalTitles);
     if (phone) await page.locator("#more-filters").selectOption("drafts");
     else await action(page.locator('[data-filter="drafts"]'));
@@ -192,8 +332,21 @@ async function check(browser, phone) {
     await count(25);
     queries.length = 0;
     expectedDirectory = directory;
-    await action(button("Filter by working directory"));
-    await action(button(directory));
+    await row(sessions[24]).scrollIntoViewIfNeeded();
+    await openRowMenu(sessions[24]);
+    await action(rowDirectory);
+    assert(
+      await page.locator("#filter-directory").evaluate((control) => {
+        const { top, bottom } = control.getBoundingClientRect();
+        const catalog = control.closest("#catalog").getBoundingClientRect();
+        return (
+          document.activeElement === control &&
+          top >= catalog.top &&
+          bottom <= catalog.bottom
+        );
+      }),
+      "Filtering from a distant row should focus the visible directory control",
+    );
     await button("Load more in this directory").waitFor();
     await query.fill(term);
     await count(1);
@@ -277,7 +430,7 @@ async function check(browser, phone) {
     await action(page.locator("#clear-directory"));
     expectedDirectory = undefined;
     await holdSearch(globalTitles);
-    catalog = sessions.slice(0, 27);
+    catalog = sessions.slice(0, 29);
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
     await row(sessions[1]).waitFor();
     await deliver();

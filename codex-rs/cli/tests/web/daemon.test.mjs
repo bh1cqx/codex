@@ -4709,6 +4709,52 @@ test("late directory title replies cannot cross a query, directory, account or s
   }
 });
 
+test("narrowed title paging restores a renamed hit only when the daemon confirms its new name", async (t) => {
+  const cwd = "/design";
+  const rows = [1, 2, 3, 4].map((i) =>
+    row(`00000000-0000-4000-8000-00000000000${i}`, i, {
+      cwd,
+      name: `Ink ${i}`,
+      source: "cli",
+    }),
+  );
+  const [renamed, late, cached, archived] = rows;
+  let held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list" || !q.params.searchTerm) return;
+    if (q.params.sourceKinds.length || q.params.searchTerm !== "Ink")
+      p.respond(q, page());
+    else if (!q.params.cwd) p.respond(q, page(rows, "global"));
+    else if (!q.params.cursor) p.respond(q, page([cached], "scoped"));
+    else held = q;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  await client.searchCatalogTitles("Ink");
+  client.narrowCatalogSearch(cwd, "Ink");
+  client.setCatalogFilter("", null, cwd);
+  await client.searchCatalogTitles("Ink");
+  assert.equal(client.catalogSearch.ids.size, rows.length);
+  const next = client.searchCatalogTitles("Ink");
+  assert.equal(held.params.cwd, cwd);
+  assert.equal(held.params.cursor, "scoped");
+  for (const { id } of [renamed, late, cached])
+    peer.notify("thread/name/updated", {
+      threadId: id,
+      threadName: "Notebook",
+    });
+  peer.notify("thread/archived", { threadId: archived.id });
+  assert.equal(client.catalogSearch.ids.size, 0);
+  peer.respond(held, page([{ ...renamed, name: "Notebook" }, late, archived]));
+  await next;
+  assert.equal(client.catalogSearch.status, "done");
+  assert.deepEqual([...client.catalogSearch.ids], [renamed.id]);
+  assert.equal(
+    client.state.threads.find((r) => r.id === renamed.id)?.name,
+    "Notebook",
+  );
+});
+
 test("directory title paging keeps confirmed hits on retry and cannot revive archived or renamed results", async (t) => {
   const cwd = "/design";
   const rows = Array.from({ length: 30 }, (_, i) =>
