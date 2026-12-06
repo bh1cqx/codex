@@ -902,7 +902,7 @@ export function createAgentClient({
     wakes: {},
     threads: [],
     catalogStatus: "loading",
-    projectNamesRevision: 0,
+    catalogMetadataRevision: 0,
     hasMoreThreads: false,
     mainId: singleThreadId,
     mainThread: null,
@@ -1529,9 +1529,32 @@ export function createAgentClient({
       .catch(() => {});
   }
 
+  function updateCatalogModel(id, settings) {
+    const fields = {};
+    for (const key of ["model", "modelProvider"]) {
+      if (typeof settings[key] === "string" || settings[key] === null)
+        fields[key] = settings[key];
+    }
+    if (!Object.keys(fields).length) return false;
+    if (listing)
+      listing.patches.set(id, { ...listing.patches.get(id), ...fields });
+    const row = state.threads.find((entry) => entry.id === id);
+    if (!row || Object.keys(fields).every((key) => fields[key] === row[key]))
+      return false;
+    updateRow(id, fields);
+    if (state.mainThread?.id === id)
+      state.mainThread = { ...state.mainThread, ...fields };
+    if (unreadRows.has(id))
+      unreadRows.set(id, { ...unreadRows.get(id), ...fields });
+    state.catalogMetadataRevision++;
+    return true;
+  }
+
   function applySettings(settings) {
+    updateCatalogModel(state.thread.id, settings);
     if (
-      state.thread.model !== settings.model ||
+      (Object.hasOwn(settings, "model") &&
+        state.thread.model !== settings.model) ||
       (Object.hasOwn(settings, "modelProvider") &&
         settings.modelProvider !== state.thread.modelProvider)
     ) {
@@ -1883,7 +1906,7 @@ export function createAgentClient({
     projectLookup = null;
     projectNames.clear();
     projectNamesUnsupported = false;
-    state.projectNamesRevision++;
+    state.catalogMetadataRevision++;
   }
 
   async function loadProjectNames() {
@@ -1933,7 +1956,7 @@ export function createAgentClient({
       projectNames.set(id, { name });
     }
     if (renamed) {
-      state.projectNamesRevision++;
+      state.catalogMetadataRevision++;
       changed();
     }
     void loadProjectNames();
@@ -2977,13 +3000,15 @@ export function createAgentClient({
       }
     }
     if (prior.extra.size)
-      state.threads = state.threads.filter((row) => {
-        if (!prior.extra.has(row.id) || filterPage.extra.has(row.id))
+      replaceCatalogRows(
+        state.threads.filter((row) => {
+          if (!prior.extra.has(row.id) || filterPage.extra.has(row.id))
+            return true;
+          if (!catalogSearch?.ids.has(row.id)) return false;
+          catalogSearch.extra.add(row.id);
           return true;
-        if (!catalogSearch?.ids.has(row.id)) return false;
-        catalogSearch.extra.add(row.id);
-        return true;
-      });
+        }),
+      );
     if (state.connection === "connected") refresh(true).catch(report);
   }
 
@@ -3221,8 +3246,10 @@ export function createAgentClient({
         .map((row) => row.id),
     );
     if (!ids.size) return;
-    state.threads = state.threads.filter(
-      (row) => !search.extra.has(row.id) || ids.has(row.id),
+    replaceCatalogRows(
+      state.threads.filter(
+        (row) => !search.extra.has(row.id) || ids.has(row.id),
+      ),
     );
     catalogSearch = {
       ...search,
@@ -3247,8 +3274,28 @@ export function createAgentClient({
     const { extra } = catalogSearch;
     catalogSearch = null;
     if (extra.size)
-      state.threads = state.threads.filter((row) => !extra.has(row.id));
+      replaceCatalogRows(state.threads.filter((row) => !extra.has(row.id)));
     if (notify) changed();
+  }
+
+  function replaceCatalogRows(rows, previous) {
+    if (
+      rows.length !== state.threads.length ||
+      rows.some((row) => {
+        previous ??= new Map(
+          state.threads.map((thread) => [thread.id, thread]),
+        );
+        const old = previous.get(row.id);
+        return (
+          !old ||
+          old.model !== row.model ||
+          old.modelProvider !== row.modelProvider ||
+          old.projectId !== row.projectId
+        );
+      })
+    )
+      state.catalogMetadataRevision++;
+    state.threads = rows;
   }
 
   function mergeCatalogSearchRows(rows, hits) {
@@ -3326,7 +3373,7 @@ export function createAgentClient({
         if (rows.has(id) && !confirmedCatalogIds?.has(id))
           rows.set(id, { ...rows.get(id), ...thread });
       }
-      state.threads = mergeCatalogSearchRows(rows, thread ? [thread] : []);
+      replaceCatalogRows(mergeCatalogSearchRows(rows, thread ? [thread] : []));
     } else search.ids.clear();
     if (kind === "link") search.side = result.side;
     search.status = status;
@@ -3406,10 +3453,13 @@ export function createAgentClient({
               )
             : [];
         page.ids = new Set([...retained, ...hits].map((row) => row.id));
-        state.threads = mergeCatalogSearchRows(rows, [
-          ...retained,
-          ...hits.map((row) => previous.get(row.id) ?? row),
-        ]);
+        replaceCatalogRows(
+          mergeCatalogSearchRows(rows, [
+            ...retained,
+            ...hits.map((row) => previous.get(row.id) ?? row),
+          ]),
+          previous,
+        );
         page.status = more ? "more" : "done";
       }
     } catch (error) {
@@ -3431,8 +3481,8 @@ export function createAgentClient({
       catalogSearch.side = null;
       catalogSearch.ids.clear();
       if (catalogSearch.extra.size) {
-        state.threads = state.threads.filter(
-          (row) => !catalogSearch.extra.has(row.id),
+        replaceCatalogRows(
+          state.threads.filter((row) => !catalogSearch.extra.has(row.id)),
         );
         catalogSearch.extra.clear();
       }
@@ -3710,19 +3760,22 @@ export function createAgentClient({
         for (const row of candidates.values()) {
           if (visibleThread(row) && !batch.archived.has(row.id)) {
             const cached = details.get(row.id);
+            const previous = batch.previous.get(row.id);
             const entry = {
               ...row,
+              ...(!fresh.has(row.id) &&
+                previous && {
+                  model: previous.model,
+                  modelProvider: previous.modelProvider,
+                }),
               readState: fresh.has(row.id)
                 ? row.readState
-                : batch.previous.get(row.id)?.readState,
+                : previous?.readState,
               isPinned: pinnedIds.has(row.id),
               ...cached?.snippet,
               ...batch.patches.get(row.id),
             };
-            entry.status = carryStatusOrder(
-              entry.status,
-              batch.previous.get(row.id)?.status,
-            );
+            entry.status = carryStatusOrder(entry.status, previous?.status);
             if (
               cached?.version !== version(entry) ||
               cached?.retryAfter === 0
@@ -3750,7 +3803,10 @@ export function createAgentClient({
         confirmedCatalogIds = listed;
         catalogPeer = peer;
         state.catalogStatus = "ready";
-        state.threads = mergeCatalogSearchRows(rows, state.threads);
+        replaceCatalogRows(
+          mergeCatalogSearchRows(rows, state.threads),
+          batch.previous,
+        );
         const parent = rows.get(state.mainId);
         if (state.mainThread && parent && state.selectedId !== state.mainId)
           state.mainThread = { ...state.mainThread, ...parent };
@@ -4063,7 +4119,7 @@ export function createAgentClient({
     if (existing && exchange) updateRow(id, exchange.snippet);
     if (waiting || exchange?.snippet.hasPendingAsyncQuestion) {
       decisionRows.set(id, found);
-      if (!existing) state.threads = orderRows([...state.threads, found]);
+      if (!existing) replaceCatalogRows(orderRows([...state.threads, found]));
     } else if (decisionRows.has(id)) {
       decisionRows.delete(id);
     }
@@ -4145,7 +4201,7 @@ export function createAgentClient({
       }
       check.checked.add(id);
     }
-    if (rows.length) state.threads = orderRows([...metadata.values()]);
+    if (rows.length) replaceCatalogRows(orderRows([...metadata.values()]));
     return found;
   }
   function findOlderUnread() {
@@ -4642,6 +4698,8 @@ export function createAgentClient({
               pinnedSectionId && thread.section?.id === pinnedSectionId,
             ),
           };
+          if (account === catalogAccount)
+            updateCatalogModel(id, { ...thread, ...openingSettings });
           if (filePreviewOnly) {
             if (openingSettings) {
               applySettings(openingSettings);
@@ -4901,10 +4959,12 @@ export function createAgentClient({
               ),
             };
             loadedHistoryAccount = account;
-            state.threads = orderRows([
-              state.thread,
-              ...state.threads.filter((row) => row.id !== id),
-            ]);
+            replaceCatalogRows(
+              orderRows([
+                state.thread,
+                ...state.threads.filter((row) => row.id !== id),
+              ]),
+            );
             state.loadingThread = false;
             resolveDefaultEffort();
             hydrateContext();
@@ -5042,7 +5102,7 @@ export function createAgentClient({
     listing?.archived.add(id);
     filterPage.checked.delete(id);
     removeCatalogSearchHit(id);
-    state.threads = state.threads.filter((row) => row.id !== id);
+    replaceCatalogRows(state.threads.filter((row) => row.id !== id));
     historyChanged = true;
     if (state.selectedId === id) await openThread(null);
     else changed();
@@ -5798,7 +5858,7 @@ export function createAgentClient({
           ? { name: "" }
           : { name: projectName(id), retryAt: 0 },
       );
-      state.projectNamesRevision++;
+      state.catalogMetadataRevision++;
       changed();
       return;
     }
@@ -5907,14 +5967,19 @@ export function createAgentClient({
       updateReceipt(id, undefined);
       return;
     }
-    if (method === "thread/settings/updated" && state.selectedId === id) {
+    if (method === "thread/settings/updated") {
       const settings = p.threadSettings;
+      if (!id || !settings) return;
+      if (state.selectedId !== id) {
+        if (updateCatalogModel(id, settings)) changed();
+        return;
+      }
       permissionsRevision++;
       if (settings.cwd && settings.cwd !== state.thread?.cwd)
         permissionCatalog = null;
       const snapshot = {
         cwd: settings.cwd,
-        model: settings.model,
+        ...(Object.hasOwn(settings, "model") ? { model: settings.model } : {}),
         ...(Object.hasOwn(settings, "modelProvider")
           ? { modelProvider: settings.modelProvider }
           : {}),
@@ -5926,7 +5991,10 @@ export function createAgentClient({
         ...permissionSnapshot(settings),
       };
       if (state.thread?.id === id) applySettings(snapshot);
-      else openingSettings = snapshot;
+      else {
+        openingSettings = { ...openingSettings, ...snapshot };
+        if (updateCatalogModel(id, settings)) changed();
+      }
       return;
     }
     if (method === "thread/goal/updated" || method === "thread/goal/cleared") {
@@ -5994,7 +6062,7 @@ export function createAgentClient({
           projectLookup?.delete(p.projectId);
           projectNames.delete(p.projectId);
         }
-        state.projectNamesRevision++;
+        state.catalogMetadataRevision++;
       }
       const fields =
         method === "thread/status/changed"
@@ -6042,7 +6110,7 @@ export function createAgentClient({
       clearQuestionDelivery(id);
     if (method === "thread/deleted" || method === "thread/archived") {
       listing?.archived.add(id);
-      state.threads = state.threads.filter((row) => row.id !== id);
+      replaceCatalogRows(state.threads.filter((row) => row.id !== id));
       changed();
     }
     if (
