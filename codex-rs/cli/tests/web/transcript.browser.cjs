@@ -259,7 +259,7 @@ async function verify(browser, width, colorScheme) {
     await page.locator("#navigator-archive").click();
     await page.locator("#navigator-search").fill("mIxEd CaSe");
     await page
-      .getByRole("option", { name: "Restore and open Mixed CASE archive" })
+      .getByRole("gridcell", { name: "Restore and open Mixed CASE archive" })
       .waitFor();
     await page.locator("#navigator-search").press("Escape");
     assert.match(

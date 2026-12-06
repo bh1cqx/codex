@@ -1363,6 +1363,43 @@
         hidden
       ></button>
     </dialog>
+    <dialog id="archive-preview" aria-label="Archived session preview">
+      <header class="archive-preview-header">
+        <div>
+          <span class="archive-preview-caption">Archived</span>
+          <h2 id="archive-preview-title" dir="auto"></h2>
+        </div>
+        <button
+          type="button"
+          class="icon-button"
+          id="archive-preview-close"
+          aria-label="Close"
+          title="Close preview"
+        >
+          ×
+        </button>
+        <div class="archive-preview-path">
+          <bdi id="archive-preview-directory"></bdi>
+        </div>
+      </header>
+      <div
+        id="archive-preview-history"
+        role="region"
+        aria-label="Saved messages"
+        tabindex="0"
+      ></div>
+      <footer>
+        <p id="archive-preview-status" role="status"></p>
+        <button
+          type="button"
+          id="archive-preview-more"
+          class="secondary"
+          hidden
+        >
+          Load older turns
+        </button>
+      </footer>
+    </dialog>
     <dialog id="diff-panel" aria-labelledby="diff-title">
       <header class="diff-panel-header">
         <div class="title-stack">
