@@ -266,7 +266,10 @@ async function filter(page, view, touch) {
   if (view.directory) {
     await act(page.locator("#filter-directory"), touch);
     await act(
-      page.getByRole("button", { name: view.directory, exact: true }),
+      page.getByRole("button", {
+        name: view.directory.replaceAll("\t", "\\t").replaceAll("\n", "\\n"),
+        exact: true,
+      }),
       touch,
     );
   }
