@@ -3594,6 +3594,10 @@ export function createAgentClient({
   function refresh(recentOnly = false) {
     if (filePreviewOnly || singleThreadId || state.connection !== "connected")
       return Promise.resolve();
+    if (state.catalogStatus === "error" && !recentOnly) {
+      state.catalogStatus = "loading";
+      changed();
+    }
     if (
       sessionBatch?.deferRefresh &&
       sessionBatch.peer === socket &&
@@ -3603,10 +3607,6 @@ export function createAgentClient({
       return Promise.resolve();
     }
     if (listing) return listing.promise;
-    if (state.catalogStatus === "error" && !recentOnly) {
-      state.catalogStatus = "loading";
-      changed();
-    }
     const reuseOlder = recentOnly && !historyChanged;
     historyChanged = false;
     const batch = {

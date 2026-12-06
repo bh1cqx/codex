@@ -83,6 +83,8 @@ The session list shows **Last active**. Hover over a time to see the exact local
 
 With its search field empty, **Find a session** stays in sync with the session list across windows. A session stays selected when it moves or changes name. If you archive it, the picker selects the next session from the previous order, or the preceding one at the end.
 
+If the session list fails to load, choose **Retry loading sessions** in the picker to retry the same page. You can still browse previously loaded sessions while the daemon reconnects.
+
 Drag a filled pin up or down to reorder **Pinned**. Release at the line above or below another pinned session. You can also focus the pin and press **Alt+Up** or **Alt+Down**, or choose **Move up in Pinned** or **Move down in Pinned** from the row’s **•••** menu. A click or tap on the pin still unpins it. The shared daemon saves the order.
 
 Use `/side` or its alias `/btw` to ask a question with the main conversation as background. For example, `/btw What does the retry limit count?` sends the question to the side chat while the main turn continues. The side transcript begins with its own messages. **Back to main** returns to your original conversation and draft.
