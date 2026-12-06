@@ -245,6 +245,8 @@ Choose **Session actions (…) → Background commands** or enter `/ps` to see c
 
 In a writable session, choose **Session actions (…) → Create goal** and enter an objective. You can set a **Token budget** in whole tokens or leave it blank to use the session default. Expand the **Goal** row to see its status, token use, budget when available, and elapsed time. **Pause goal** stops automatic continuation after the current turn. **Resume goal** continues work toward the same objective. **Delete goal** asks you to confirm the objective before removing it. You can also use `/goal`, `/goal pause`, `/goal resume`, or `/goal clear` in the composer.
 
+Choose **Goal → Edit budget** to change an existing goal’s total allowance. The form shows how many tokens the goal has already used and how many the new total leaves. **Save budget** updates the allowance. If a goal has exhausted its budget, enter a total above its usage and choose **Save and resume** to continue the same goal. You can clear the field and save to restore the session default.
+
 On a phone, the session title and rename pencil share the top bar. Tap **Details** to see the full title, working directory, model, effort, context usage and **Permissions**. Tap it again to give the space back to the conversation. An amber open padlock on the closed **Details** button means Full Access is enabled. On desktop these details are visible in the header.
 
 Use **Permissions** to see or change the session’s permission mode. The shared daemon supplies the available profiles and enforces any restrictions. Choosing **Full Access** asks for confirmation. Changes apply to subsequent turns and appear in other clients attached to the session.

@@ -132,6 +132,43 @@ const MAX_PREVIEW_SCANS = PREVIEW_WORKERS * 2;
 export const RECENT_DIRECTORY_LIMIT = 8;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
+const GOAL_STATUSES = new Set([
+  "active",
+  "paused",
+  "blocked",
+  "usageLimited",
+  "budgetLimited",
+  "complete",
+]);
+
+function budgetDigits(text) {
+  if (!/^[1-9]\d{0,18}$/.test(text)) return undefined;
+  return text.length === 19 && text > "9223372036854775807" ? undefined : text;
+}
+
+function currentGoalBudget(budget) {
+  if (budget == null) return null;
+  if (typeof budget === "number")
+    return Number.isSafeInteger(budget) && budget > 0
+      ? String(budget)
+      : undefined;
+  return typeof budget === "string" ? budgetDigits(budget) : undefined;
+}
+
+export function goalBudgetValue(input) {
+  if (typeof input !== "string") return undefined;
+  const text = input.trim();
+  if (text === "") return null;
+  return budgetDigits(text.replace(/^0+/, ""));
+}
+
+export function goalTokenCount(value) {
+  if (Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  if (typeof value === "string" && (value === "0" || budgetDigits(value)))
+    return BigInt(value);
+  return null;
+}
+
 function daemonVersionAtLeast(version, minor) {
   return Boolean(
     version &&
@@ -1338,7 +1375,9 @@ export function createAgentClient({
     if (
       goal?.objective !== previous?.objective ||
       goal?.createdAt !== previous?.createdAt ||
-      goal?.status !== previous?.status
+      goal?.status !== previous?.status ||
+      currentGoalBudget(goal?.tokenBudget) !==
+        currentGoalBudget(previous?.tokenBudget)
     )
       goalIdentity++;
     state.goal = goal;
@@ -1400,6 +1439,11 @@ export function createAgentClient({
     const goal = state.goal;
     if (goal && !Number.isSafeInteger(goal.createdAt)) return null;
     const actions = goal ? ["delete"] : ["create"];
+    const oldBudget = currentGoalBudget(goal?.tokenBudget);
+    if (goal && oldBudget !== undefined && GOAL_STATUSES.has(goal.status)) {
+      actions.unshift("editBudget");
+      if (goal.status === "budgetLimited") actions.unshift("resumeWithBudget");
+    }
     if (goal?.status === "active") actions.unshift("pause");
     else if (["paused", "blocked", "usageLimited"].includes(goal?.status))
       actions.unshift("resume");
@@ -1421,39 +1465,66 @@ export function createAgentClient({
         if (!valid() || !actions.includes(action) || state.goalSaving)
           throw new Error("The goal changed. Open its actions again.");
         const params = { threadId, action };
+        const editBudget =
+          action === "editBudget" || action === "resumeWithBudget";
+        const budget = goalBudgetValue(tokenBudget);
+        if ((action === "create" || editBudget) && budget === undefined)
+          throw new Error(
+            "Enter a token budget from 1 to 9223372036854775807.",
+          );
         if (action === "create") {
           const text = typeof objective === "string" ? objective.trim() : "";
           if (!text) throw new Error("Enter a goal objective.");
           if ([...text].length > 4000)
             throw new Error("Use 4,000 characters or fewer for the objective.");
           params.objective = text;
-          const budget =
-            typeof tokenBudget === "string" ? tokenBudget.trim() : null;
-          if (budget !== "") {
-            const digits = budget?.replace(/^0+/, "");
-            if (
-              !digits ||
-              digits.length > 19 ||
-              !/^[1-9][0-9]*$/.test(digits) ||
-              (digits.length === 19 && digits > "9223372036854775807")
-            )
-              throw new Error(
-                "Enter a token budget from 1 to 9223372036854775807.",
-              );
-            params.tokenBudget = digits;
-          }
+          if (budget !== null) params.tokenBudget = budget;
         } else {
           const { objective, status, createdAt } = goal;
           params.expected = { objective, status, createdAt };
+          if (editBudget) {
+            const used = goalTokenCount(state.goal.tokensUsed);
+            if (
+              action === "resumeWithBudget" &&
+              (budget === null || (used !== null && BigInt(budget) <= used))
+            )
+              throw new Error(
+                "Enter a total token budget greater than the tokens already used to resume this goal.",
+              );
+            params.tokenBudget = budget;
+            params.expected.tokenBudget = oldBudget;
+          }
         }
         const write = (goalWrite = { action });
+        const revision = goalRevision;
         changed();
         try {
           await request("web/goal/change", params, (reply) => {
             if (goalWrite !== write || identity !== goalIdentity) return;
+            const confirmed = reply?.goal;
             if (
-              (action === "delete" ? reply?.goal !== null : !reply?.goal) ||
-              !setGoal(reply.goal, threadId)
+              confirmed?.threadId === threadId &&
+              revision !== goalRevision &&
+              state.goal
+            ) {
+              // Usage can advance while the mutation response is in flight.
+              const observed = goalTokenCount(state.goal.tokensUsed);
+              if (
+                observed !== null &&
+                observed > (goalTokenCount(confirmed.tokensUsed) ?? -1n)
+              )
+                confirmed.tokensUsed = state.goal.tokensUsed;
+              for (const key of ["timeUsedSeconds", "updatedAt"])
+                if (
+                  Number.isFinite(state.goal[key]) &&
+                  (!Number.isFinite(confirmed[key]) ||
+                    state.goal[key] > confirmed[key])
+                )
+                  confirmed[key] = state.goal[key];
+            }
+            if (
+              (action === "delete" ? confirmed !== null : !confirmed) ||
+              !setGoal(confirmed, threadId)
             )
               throw new Error("Codex did not confirm the goal change.");
             goalRevision++;
