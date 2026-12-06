@@ -21,15 +21,23 @@ async function verify(browser, width) {
     fail = false,
     pending,
     socket;
+  const catalogLimits = [],
+    savedReads = [];
   try {
     await fixture([id], ({ method, peer, params, id: seq }) => {
       socket = peer;
+      if (
+        method === "thread/search" ||
+        (method === "thread/list" && params.searchTerm)
+      )
+        savedReads.push(method);
       if (method !== "thread/list") return false;
       const answer = (result) =>
         peer.send(JSON.stringify({ id: seq, ...result }));
       if (params.sectionId || params.sourceKinds?.length)
         answer({ result: { data: [], nextCursor: null } });
       else {
+        catalogLimits.push(params.limit);
         const offset = Number(params.cursor || 0);
         const end = offset + params.limit;
         const result = {
@@ -101,9 +109,40 @@ async function verify(browser, width) {
     await refresh.click();
     await finishRead();
     const more = page.getByRole("button", { name: "Load more sessions" });
-    const activate = () => (width === 320 ? more.tap() : more.press("Enter"));
+    const activate = (action = more) =>
+      width === 320 ? action.tap() : action.press("Enter");
     const focused = (control) =>
       control.evaluate((el) => document.activeElement === el);
+    const retry = page.locator("#retry-catalog");
+    const selected = page.locator(
+      `.session-row[data-thread-id="${rows[1].id}"]`,
+    );
+    if (width === 320) {
+      await page.locator("#select-sessions").tap();
+      await selected.tap();
+    } else await selected.click({ modifiers: ["Control"] });
+    const limitsBeforeMore = catalogLimits.length;
+    fail = true;
+    await activate();
+    await finishRead();
+    await page.locator("#notice").getByText("Example read failed").waitFor();
+    assert(await retry.isVisible(), "A failed catalog page should offer Retry");
+    assert(await more.isHidden());
+    assert.equal(await row.count(), 25);
+    assert.equal(await selected.getAttribute("aria-pressed"), "true");
+    fail = false;
+    await activate(retry);
+    assert(await focused(retry));
+    await finishRead();
+    await page
+      .locator(`.session-row[data-thread-id="${rows[25].id}"]:focus`)
+      .waitFor();
+    assert.equal(await row.count(), 50);
+    assert.equal(await selected.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(catalogLimits.slice(limitsBeforeMore), [50, 50]);
+
+    await page.reload();
+    await finishRead();
     await query.fill("Review");
     await activate();
     assert(await focused(more));
@@ -116,11 +155,20 @@ async function verify(browser, width) {
     );
     assert(await focused(more));
     assert.equal(await row.count(), 0);
+    fail = true;
     await activate();
+    await finishRead();
+    await retry.waitFor();
+    fail = false;
+    const retryAt = catalogLimits.length;
+    await activate(retry);
     await query.focus();
     await finishRead();
     await row.filter({ hasText: "Review 52" }).waitFor();
     assert(await focused(query));
+    assert.equal(await query.inputValue(), "Review");
+    assert.deepEqual(catalogLimits.slice(retryAt - 1), [75, 75]);
+    assert.deepEqual(savedReads, []);
     await activate();
     await finishRead();
     await more.waitFor({ state: "hidden" });

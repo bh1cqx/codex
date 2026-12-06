@@ -2211,26 +2211,64 @@ window.addEventListener("popstate", () => {
   syncDiffRoute();
 });
 $("back").onclick = () => openThread(null);
-$("refresh").onclick = $("retry-catalog").onclick = (event) => {
-  if (event.currentTarget === $("retry-catalog")) {
-    $("refresh").focus({ preventScroll: true });
-    if ($("notice").querySelector("span").textContent === state.error)
-      $("notice").hidden = true;
-  }
+$("refresh").onclick = (event) =>
   busy(event.currentTarget, () => client.refresh());
-};
 const moreSessions = $("more-sessions");
-moreSessions.onclick = async () => {
-  if (moreSessions.hasAttribute("aria-disabled")) return;
+const retryCatalog = $("retry-catalog");
+function catalogPageAction(link = pastedSessionLink($("query").value.trim())) {
+  if (state.connection !== "connected") return null;
+  if (state.catalogStatus === "error" || client.catalogFilterStatus === "retry")
+    return retryCatalog;
+  if (
+    state.catalogStatus !== "ready" ||
+    !client.hasMoreCatalogThreads ||
+    link ||
+    (filter === "unread" && client.unreadCoverage?.status !== "unavailable")
+  )
+    return null;
+  return moreSessions;
+}
+function syncCatalogPaging(link) {
+  if (
+    moreSessions.hasAttribute("aria-disabled") ||
+    retryCatalog.hasAttribute("aria-disabled")
+  )
+    return;
+  const action = catalogPageAction(link);
+  const focus = document.activeElement;
+  moreSessions.hidden = action !== moreSessions;
+  retryCatalog.hidden = action !== retryCatalog;
+  if ((focus === moreSessions || focus === retryCatalog) && focus !== action) {
+    const reset = $("reset-catalog-filters");
+    (action ?? (reset.hidden ? activeCatalogFilter() : reset))?.focus({
+      preventScroll: true,
+    });
+  }
+}
+moreSessions.onclick = retryCatalog.onclick = async (event) => {
+  const control = event.currentTarget;
+  if (
+    catalogOwner !== state.catalogAccount ||
+    catalogPageAction() !== control ||
+    moreSessions.hasAttribute("aria-disabled") ||
+    retryCatalog.hasAttribute("aria-disabled")
+  )
+    return;
   const account = state.catalogAccount;
   const known = new Set(state.threads.map((thread) => thread.id));
-  moreSessions.setAttribute("aria-disabled", "true");
-  moreSessions.focus({ preventScroll: true });
+  control.setAttribute("aria-disabled", "true");
+  control.focus({ preventScroll: true });
   try {
-    await client.loadMoreCatalogThreads();
+    if (control === retryCatalog) {
+      if ($("notice").querySelector("span").textContent === state.error)
+        $("notice").hidden = true;
+      await client.refresh();
+    } else await client.loadMoreCatalogThreads();
     if (
-      document.activeElement !== moreSessions ||
-      state.catalogAccount !== account
+      document.activeElement !== control ||
+      state.catalogAccount !== account ||
+      state.catalogStatus !== "ready" ||
+      client.catalogFilterStatus === "retry"
     )
       return;
     renderCatalog();
@@ -2249,19 +2287,8 @@ moreSessions.onclick = async () => {
     if (state.catalogAccount === account) showError(error);
   } finally {
     if (state.catalogAccount === account) {
-      if (
-        !client.hasMoreCatalogThreads &&
-        document.activeElement === moreSessions
-      ) {
-        const reset = $("reset-catalog-filters");
-        (reset.hidden ? activeCatalogFilter() : reset)?.focus();
-      }
-      moreSessions.removeAttribute("aria-disabled");
-      moreSessions.hidden =
-        (filter === "unread" &&
-          client.unreadCoverage?.status !== "unavailable") ||
-        Boolean(pastedSessionLink($("query").value.trim())) ||
-        !client.hasMoreCatalogThreads;
+      control.removeAttribute("aria-disabled");
+      syncCatalogPaging();
     }
   }
 };
@@ -3716,9 +3743,11 @@ function renderCatalog() {
     const ownedFocus =
       list.contains(document.activeElement) ||
       document.activeElement === moreSessions ||
+      document.activeElement === retryCatalog ||
       $("row-menu").contains(document.activeElement) ||
       selectionBar.contains(document.activeElement);
     moreSessions.removeAttribute("aria-disabled");
+    retryCatalog.removeAttribute("aria-disabled");
     rowMenu.dismiss();
     if (ownedFocus) $("catalog-title").focus({ preventScroll: true });
   }
@@ -3792,12 +3821,6 @@ function renderCatalog() {
       activeCatalogFilter();
     target?.focus({ preventScroll: true });
   }
-  if (!moreSessions.hasAttribute("aria-disabled"))
-    moreSessions.hidden =
-      (filter === "unread" &&
-        client.unreadCoverage?.status !== "unavailable") ||
-      Boolean(link) ||
-      !client.hasMoreCatalogThreads;
   const moreLabel =
     catalogDirectory && filterStatus === "more"
       ? "Load more in this directory"
@@ -3882,10 +3905,7 @@ function renderCatalog() {
   if (!filtered && document.activeElement === reset)
     activeCatalogFilter()?.focus({ preventScroll: true });
   reset.hidden = !filtered;
-  $("retry-catalog").hidden =
-    state.connection !== "connected" ||
-    (filterStatus !== "retry" &&
-      (empty.hidden || state.catalogStatus !== "error"));
+  syncCatalogPaging(link);
   if (!empty.hidden) {
     if (state.connection !== "connected")
       empty.textContent =
