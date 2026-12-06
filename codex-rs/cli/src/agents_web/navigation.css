@@ -97,6 +97,14 @@
   padding: 14px;
   width: min(520px, calc(100% - 24px));
 }
+#navigator[open]:has(#navigator-archive[aria-pressed="true"]) {
+  display: flex;
+  flex-direction: column;
+}
+#navigator:has(#navigator-archive[aria-pressed="true"])
+  > :not(#navigator-list) {
+  flex: none;
+}
 .navigator-header {
   justify-content: space-between;
 }
@@ -241,6 +249,18 @@
 .archive-option > small {
   flex: none;
   color: var(--link);
+}
+.archive-option:has(> time) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 8px;
+}
+.archive-option:has(> time) > .option-name {
+  grid-column: 1 / -1;
+}
+.archive-option > time {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .navigator-option[aria-selected="true"],
 .navigator-option:hover {

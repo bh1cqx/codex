@@ -6859,7 +6859,11 @@ export function createAgentClient({
         };
       return request("web/preferences/update", patch, applyPreferences);
     },
-    async listArchived(cursor = null, limit = THREAD_PAGE) {
+    async listArchived(
+      cursor = null,
+      limit = THREAD_PAGE,
+      sortKey = "recency_at",
+    ) {
       if (singleThreadId) throw new Error(fixedWindow);
       return request("thread/list", {
         cursor,
@@ -6868,7 +6872,7 @@ export function createAgentClient({
         sourceKinds: ["cli", "vscode", "exec", "appServer", "subAgent"],
         currentAccountOnly: true,
         modelProviders: [],
-        sortKey: "recency_at",
+        sortKey,
         useStateDbOnly: true,
       });
     },

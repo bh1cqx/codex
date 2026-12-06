@@ -12,8 +12,9 @@ async function verify(browser) {
   const field = dialog.getByRole("combobox");
   const options = dialog.getByRole("option");
   const cursors = [],
-    restored = [];
-  let loadPage, peer;
+    restored = [],
+    sortReads = [];
+  let loadPage, browsePage, peer;
   const restoreRequest = Promise.withResolvers();
   function holdPage() {
     const ready = Promise.withResolvers();
@@ -39,18 +40,16 @@ async function verify(browser) {
       const send = (result) => peer.send(JSON.stringify({ id, result }));
       if (method === "thread/list" && params.archived) {
         assert(params.currentAccountOnly && params.useStateDbOnly);
-        if (params.limit === 25) send({ data: [current], nextCursor: null });
-        else {
+        const reject = (code = -32000, message = "Archive read failed") =>
+          peer.send(JSON.stringify({ id, error: { code, message } }));
+        if (params.limit === 25) {
+          sortReads.push([params.sortKey, params.cursor]);
+          if (browsePage) browsePage(params, send, reject);
+          else send({ data: [current], nextCursor: null });
+        } else {
           assert.equal(params.limit, 100);
           cursors.push(params.cursor);
-          loadPage(params.cursor, send, () =>
-            peer.send(
-              JSON.stringify({
-                id,
-                error: { code: -32000, message: "Archive read failed" },
-              }),
-            ),
-          );
+          loadPage(params.cursor, send, reject);
         }
       } else if (method === "thread/unarchive") {
         restored.push(params.threadId);
@@ -66,6 +65,62 @@ async function verify(browser) {
     })(page);
     await page.goto(`${origin}/#token=test`);
     await open();
+    const sort = dialog.locator("#navigator-sort");
+    const selected = dialog.getByRole("option", { selected: true });
+    const fail = { code: -32602, message: "Unrecognized created_at sort key" };
+    browsePage = ({ sortKey, cursor }, send, reject) => {
+      if (sortKey === "recency_at") send({ data: [current], nextCursor: null });
+      else if (fail.message) reject(fail.code, fail.message);
+      else
+        send({
+          data: cursor ? [current] : [first, second],
+          nextCursor: cursor ? null : "created-more",
+        });
+    };
+    await sort.press("Enter");
+    await selected.filter({ hasText: current.name }).waitFor();
+    await render();
+    assert.equal(await sort.getAttribute("aria-pressed"), "false");
+    assert.deepEqual(sortReads.slice(-2), [
+      ["created_at", null],
+      ["recency_at", null],
+    ]);
+    fail.message = "Invalid archive cursor";
+    await sort.press("Enter");
+    await dialog.getByText(fail.message, { exact: true }).waitFor();
+    assert.equal(await sort.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(sortReads.at(-1), ["created_at", null]);
+    fail.message = "";
+    await dialog
+      .getByRole("button", { name: "Retry archive search" })
+      .press("Enter");
+    await selected.filter({ hasText: first.name }).waitFor();
+    await field.press("Enter");
+    await render();
+    assert.deepEqual(
+      restored,
+      [],
+      "The preferred session is still on a later page",
+    );
+    await field.press("ArrowDown");
+    await selected.filter({ hasText: second.name }).waitFor();
+    await dialog
+      .getByRole("button", { name: "Load more archived sessions" })
+      .press("Enter");
+    await options.filter({ hasText: current.name }).waitFor();
+    assert((await selected.getAttribute("aria-label")).includes(second.id));
+    assert.deepEqual(sortReads.at(-1), ["created_at", "created-more"]);
+    await sort.press("Enter");
+    await selected.filter({ hasText: current.name }).waitFor();
+    await dialog.getByText(/previous selection unavailable/i).waitFor();
+    await field.press("Enter");
+    await render();
+    assert.deepEqual(
+      restored,
+      [],
+      "A disappeared session cannot restore its sibling",
+    );
+    browsePage = null;
 
     loadPage = (cursor, send) => {
       const index = Number(cursor);

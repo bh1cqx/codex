@@ -1703,6 +1703,10 @@ export function installNavigator({
   const searchDate = new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
   });
+  const archiveDateTime = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  });
   const more = byId("navigator-more");
   const empty = byId("navigator-empty");
   const archive = byId("navigator-archive");
@@ -1787,6 +1791,7 @@ export function installNavigator({
     client.state.selectedId === sourceThreadId;
   let archiveCursor = null;
   const archiveCursors = new Set();
+  let preferredArchiveId;
   let scope = "",
     catalogLinkScope;
   let restoring = false;
@@ -1800,6 +1805,8 @@ export function installNavigator({
     timer;
 
   function highlight(index, scroll = false) {
+    if (scroll && mode === "archived" && matches?.length)
+      preferredArchiveId = null;
     if (scroll && sessionSearch) {
       sessionSearch.restoreId = null;
       sessionSearch.userSelected = true;
@@ -2023,13 +2030,17 @@ export function installNavigator({
         facts.className = "option-facts";
         option.append(facts);
       }
+      let timeDescription;
       if (row.timestamp != null) {
         const date = new Date(row.timestamp * 1000);
         const time = document.createElement("time");
         time.className = "item-time";
         time.dateTime = date.toISOString();
         time.title = `${sortButton.textContent}: ${date.toLocaleString()}`;
-        time.textContent = searchDate.format(date);
+        if (mode === "archived") {
+          time.textContent = archiveDateTime.format(date);
+          timeDescription = `${sortButton.textContent} ${time.textContent}`;
+        } else time.textContent = searchDate.format(date);
         facts.append(time);
       }
       if (
@@ -2062,6 +2073,7 @@ export function installNavigator({
             row.detail,
             row.matchedField &&
               `${row.matchedField.label} ${row.matchedField.text}`,
+            timeDescription,
             `Session ID ${row.id}`,
           ]
             .filter(Boolean)
@@ -2307,15 +2319,17 @@ export function installNavigator({
     };
   }
 
+  function sessionTimestamp(thread, byCreation) {
+    const seconds = byCreation ? thread.createdAt : recency(thread);
+    return Number.isSafeInteger(seconds) &&
+      Number.isFinite(new Date(seconds * 1000).getTime())
+      ? seconds
+      : null;
+  }
+
   function orderSessionMatches(rows, byCreation) {
-    for (const row of rows) {
-      const seconds = byCreation ? row.thread.createdAt : recency(row.thread);
-      row.timestamp =
-        Number.isSafeInteger(seconds) &&
-        Number.isFinite(new Date(seconds * 1000).getTime())
-          ? seconds
-          : null;
-    }
+    for (const row of rows)
+      row.timestamp = sessionTimestamp(row.thread, byCreation);
     return rows.sort(
       (a, b) =>
         Number(b.exact) - Number(a.exact) ||
@@ -2659,7 +2673,9 @@ export function installNavigator({
     const term = input.value.trim();
     const query = term.toLowerCase();
     const link = mode === "sessions" && pastedSessionLink(term);
-    sortButton.hidden = mode !== "sessions" || Boolean(scope || link) || !query;
+    sortButton.hidden =
+      mode !== "archived" &&
+      (mode !== "sessions" || Boolean(scope || link) || !query);
     const byCreation = sortButton.getAttribute("aria-pressed") === "true";
     historyAvailability = availableHistory();
     if (
@@ -2718,11 +2734,12 @@ export function installNavigator({
     if (mode === "archived") {
       archiveCursor = null;
       archiveCursors.clear();
+      preferredArchiveId = restoreId;
       more.hidden = true;
       more.textContent = "Load more archived sessions";
       draw([], "Loading archived sessions…");
       timer = setTimeout(
-        () => loadArchived(current, term, null),
+        () => loadArchived(current, term, null, note),
         term ? 220 : 0,
       );
       return;
@@ -2847,17 +2864,35 @@ export function installNavigator({
     timer = setTimeout(() => findSessions(search), 220);
   }
 
-  async function loadArchived(requestGeneration, query, cursor) {
+  async function loadArchived(requestGeneration, query, cursor, note = "") {
     const rows = new Map(
       (cursor == null ? [] : matches).map((row) => [row.id, row]),
     );
     const before = rows.size;
     const match = sessionSearchPattern(query);
     const requestedId = exactSessionId(query);
+    const byCreation = sortButton.getAttribute("aria-pressed") === "true";
+    function drawPage(message) {
+      const id = preferredArchiveId ?? matches[selected]?.id;
+      if (rows.has(preferredArchiveId)) preferredArchiveId = null;
+      const missing =
+        preferredArchiveId && more.hidden && rows.size
+          ? "Previous selection unavailable. Choose a session to restore."
+          : "";
+      draw(
+        [...rows.values()],
+        [note, message, missing].filter(Boolean).join(" "),
+        id,
+      );
+    }
     let pages = 0;
     try {
       do {
-        const page = await client.listArchived(cursor, query ? 100 : 25);
+        const page = await client.listArchived(
+          cursor,
+          query ? 100 : 25,
+          byCreation ? "created_at" : "recency_at",
+        );
         if (!current(requestGeneration)) return;
         for (const thread of page.data) {
           const title = threadTitle(thread);
@@ -2880,6 +2915,7 @@ export function installNavigator({
           rows.set(thread.id, {
             id: thread.id,
             title,
+            timestamp: sessionTimestamp(thread, byCreation),
             detail: thread.cwd,
             titleMatch,
             directoryMatch,
@@ -2893,7 +2929,7 @@ export function installNavigator({
         if (cursor && archiveCursors.has(cursor)) {
           archiveCursor = null;
           more.hidden = true;
-          draw([...rows.values()], "Codex returned a repeated archive cursor.");
+          drawPage("Codex returned a repeated archive cursor.");
           return;
         }
       } while (query && cursor && rows.size - before < 25 && pages < 5);
@@ -2902,8 +2938,7 @@ export function installNavigator({
       more.textContent = query
         ? "Search more archived sessions"
         : "Load more archived sessions";
-      draw(
-        [...rows.values()],
+      drawPage(
         rows.size
           ? ""
           : archiveCursor
@@ -2912,10 +2947,23 @@ export function installNavigator({
       );
     } catch (error) {
       if (!current(requestGeneration)) return;
+      if (
+        byCreation &&
+        [-32600, -32602].includes(error.code) &&
+        /created_at|sort.?key/i.test(error.message) &&
+        !/cursor/i.test(error.message)
+      ) {
+        setSearchSort(false);
+        update(
+          "This server rejected creation-time sorting. Showing last active first.",
+          preferredArchiveId ?? matches[selected]?.id,
+        );
+        return;
+      }
       archiveCursor = cursor;
       more.hidden = false;
       more.textContent = "Retry archive search";
-      draw([...rows.values()], error.message);
+      drawPage(error.message);
     }
   }
 
@@ -2992,7 +3040,10 @@ export function installNavigator({
   byId("open-turn-outline").onclick = () => show("outline");
   author.onchange = () => update();
   sortButton.onclick = () => {
-    const id = matches[selected]?.id;
+    const id =
+      mode === "archived"
+        ? (preferredArchiveId ?? matches[selected]?.id)
+        : matches[selected]?.id;
     setSearchSort(sortButton.getAttribute("aria-pressed") !== "true");
     update("", id);
   };
@@ -3045,7 +3096,7 @@ export function installNavigator({
       (event.target === list && event.key === " ")
     ) {
       event.preventDefault();
-      if (event.repeat) return;
+      if (event.repeat || (mode === "archived" && preferredArchiveId)) return;
       if (
         sessionSearch?.exactId &&
         !matches[selected]?.exact &&

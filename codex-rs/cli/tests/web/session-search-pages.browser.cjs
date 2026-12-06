@@ -390,7 +390,7 @@ async function verifySort(browser, phone) {
       ["recency_at", undefined],
     ]);
     await box.locator("#navigator-archive").click();
-    assert(await sort.isHidden());
+    assert(await sort.isVisible());
     await page.keyboard.press("Escape");
     assert.deepEqual(await catalogIds(), before);
     if (!phone) {
