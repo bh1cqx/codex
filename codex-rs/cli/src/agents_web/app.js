@@ -6396,15 +6396,22 @@ function renderGoal() {
   if ($("goal-status").textContent !== status)
     $("goal-status").textContent = status;
   const available = (n) => Number.isSafeInteger(n) && n >= 0;
+  const budget =
+    typeof goal.tokenBudget === "string" &&
+    /^[1-9]\d{0,18}$/.test(goal.tokenBudget)
+      ? BigInt(goal.tokenBudget)
+      : available(goal.tokenBudget)
+        ? goal.tokenBudget
+        : null;
   const parts = [];
-  if (available(goal.tokensUsed) && available(goal.tokenBudget))
+  if (available(goal.tokensUsed) && budget != null)
     parts.push(
-      `${exactTokens.format(goal.tokensUsed)} of ${exactTokens.format(goal.tokenBudget)} tokens`,
+      `${exactTokens.format(goal.tokensUsed)} of ${exactTokens.format(budget)} tokens`,
     );
   else if (available(goal.tokensUsed))
     parts.push(`${exactTokens.format(goal.tokensUsed)} tokens used`);
-  else if (available(goal.tokenBudget))
-    parts.push(`${exactTokens.format(goal.tokenBudget)} token budget`);
+  else if (budget != null)
+    parts.push(`${exactTokens.format(budget)} token budget`);
   if (available(goal.timeUsedSeconds))
     parts.push(
       `${goal.timeUsedSeconds < 60 ? `${goal.timeUsedSeconds}s` : durationText(goal.timeUsedSeconds * 1000)} elapsed`,
@@ -10718,7 +10725,7 @@ function showGoalDialog(scope, action) {
   const modal = $("dialog");
   const account = state.catalogAccount;
   const body = el("div", "goal-dialog");
-  let input;
+  let input, budget;
   if (creating) {
     const label = el("label", "", "Objective");
     input = el("textarea", "answer-field");
@@ -10728,6 +10735,15 @@ function showGoalDialog(scope, action) {
     input.required = true;
     label.htmlFor = input.id;
     label.append(input);
+    const budgetLabel = el("label", "", "Token budget (optional)");
+    budget = el("input", "answer-field");
+    budget.id = "goal-budget";
+    budget.inputMode = "numeric";
+    budget.autocomplete = "off";
+    budget.spellcheck = false;
+    budget.placeholder = "Session default";
+    budgetLabel.htmlFor = budget.id;
+    budgetLabel.append(budget);
     body.append(
       label,
       el(
@@ -10735,6 +10751,7 @@ function showGoalDialog(scope, action) {
         "goal-explanation",
         "Codex will work toward this objective between turns.",
       ),
+      budgetLabel,
     );
   } else {
     const quote = el("blockquote", "checkpoint-quote", state.goal.objective);
@@ -10772,11 +10789,15 @@ function showGoalDialog(scope, action) {
     event.preventDefault();
     if (pending || !scope.valid() || (creating && !input.value.trim())) return;
     pending = submit.disabled = true;
-    if (input) input.readOnly = true;
+    if (creating) input.readOnly = budget.readOnly = true;
     cancel.textContent = "Close";
     error.hidden = true;
     try {
-      const confirmed = await scope.change(action, input?.value.trim());
+      const confirmed = await scope.change(
+        action,
+        input?.value.trim(),
+        budget?.value,
+      );
       if (!body.isConnected || !modal.open) return;
       modal.close();
       if (!confirmed) return;
@@ -10789,19 +10810,20 @@ function showGoalDialog(scope, action) {
       if (!body.isConnected || !modal.open) return;
       error.textContent = cause.message;
       error.hidden = false;
+      if (creating) error.scrollIntoView({ block: "nearest" });
     } finally {
       pending = false;
       if (body.isConnected && modal.open) {
         cancel.textContent = "Cancel";
-        if (input) input.readOnly = false;
+        if (creating) input.readOnly = budget.readOnly = false;
         refresh();
       }
     }
   };
   dialog(creating ? title : "Delete goal?", body, [cancel, submit], account);
   refreshDialog = refresh;
-  if (input)
-    input.oninput = () => {
+  if (creating)
+    body.oninput = () => {
       if (scope.valid()) error.hidden = true;
       refresh();
     };

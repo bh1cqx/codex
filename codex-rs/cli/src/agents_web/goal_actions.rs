@@ -1,4 +1,5 @@
 use super::BrowserTab;
+use super::DaemonError;
 use super::DaemonRpc;
 use super::auto_answer_control::check_membership;
 use super::catalog_membership::AccountLookup;
@@ -20,6 +21,33 @@ use std::time::Duration;
 pub(super) const CHANGED: &str = "The goal changed. Review its current state and try again.";
 pub(super) const SELECT: &str = "Open a writable saved session to change its goal.";
 
+const MAX_SAFE_BROWSER_INTEGER: i64 = (1 << 53) - 1;
+
+pub(super) fn large_browser_budget(budget: Option<i64>) -> Option<String> {
+    budget
+        .filter(|n| *n > MAX_SAFE_BROWSER_INTEGER)
+        .map(|n| n.to_string())
+}
+
+pub(super) fn browser_goal(goal: ThreadGoal) -> Value {
+    let budget = large_browser_budget(goal.token_budget);
+    let mut value = json!(goal);
+    if let Some(budget) = budget {
+        value["tokenBudget"] = Value::String(budget);
+    }
+    value
+}
+
+fn token_budget(value: &Value) -> Result<i64, &'static str> {
+    let parsed = match value.as_str() {
+        Some(text) => text.parse::<i64>().ok().filter(|n| n.to_string() == text),
+        None => value.as_i64(),
+    };
+    parsed
+        .filter(|n| *n > 0)
+        .ok_or("Enter a whole token budget from 1 to 9223372036854775807.")
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Expected {
@@ -29,7 +57,10 @@ struct Expected {
 }
 
 enum Action {
-    Create(String),
+    Create {
+        objective: String,
+        token_budget: Option<i64>,
+    },
     Pause(Expected),
     Resume(Expected),
     Delete(Expected),
@@ -60,8 +91,13 @@ impl Change {
             .params
             .as_ref()
             .and_then(Value::as_object)
-            .filter(|p| p.len() == 3)
             .ok_or(invalid)?;
+        let budget = params.get("tokenBudget");
+        if params.len() != 3 + usize::from(budget.is_some())
+            || (budget.is_some() && params["action"] != "create")
+        {
+            return Err(invalid);
+        }
         let id = params
             .get("threadId")
             .and_then(Value::as_str)
@@ -86,7 +122,10 @@ impl Change {
                     .trim();
                 validate_thread_goal_objective(objective)
                     .map_err(|_| "Enter a goal of 1 to 4,000 characters.")?;
-                Action::Create(objective.to_owned())
+                Action::Create {
+                    objective: objective.to_owned(),
+                    token_budget: budget.map(token_budget).transpose()?,
+                }
             }
             Some("pause") => Action::Pause(expected()?),
             Some("resume") => Action::Resume(expected()?),
@@ -105,7 +144,7 @@ impl Change {
 
     fn matches(&self, current: Option<&ThreadGoal>) -> bool {
         let Some(goal) = current else {
-            return matches!(self.action, Action::Create(_));
+            return matches!(self.action, Action::Create { .. });
         };
         let expected = match &self.action {
             Action::Pause(e) if goal.status == ThreadGoalStatus::Active => e,
@@ -207,9 +246,15 @@ impl Change {
     fn mutation(&self) -> (&'static str, Value) {
         let mut params = json!({"threadId":self.thread,"origin":"user"});
         match &self.action {
-            Action::Create(objective) => {
+            Action::Create {
+                objective,
+                token_budget,
+            } => {
                 params["objective"] = json!(objective);
                 params["status"] = json!("active");
+                if let Some(budget) = token_budget {
+                    params["tokenBudget"] = json!(budget);
+                }
             }
             Action::Pause(_) => params["status"] = json!("paused"),
             Action::Resume(_) => params["status"] = json!("active"),
@@ -220,16 +265,22 @@ impl Change {
 
     pub async fn apply(&self, mut peer: DaemonRpc) -> anyhow::Result<Value> {
         let (method, params) = self.mutation();
-        let result = peer.call(method, params).await.context(
-            "Could not confirm the goal change. Check the current goal before trying again.",
-        )?;
+        let result = peer.call(method, params).await.map_err(|error| {
+            if let Some(native) = error.downcast_ref::<DaemonError>() {
+                anyhow::Error::msg(native.message.clone())
+            } else {
+                error.context(
+                    "Could not confirm the goal change. Check the current goal before trying again.",
+                )
+            }
+        })?;
         if matches!(self.action, Action::Delete(_)) {
             ensure!(result["cleared"] == true, CHANGED);
             return Ok(json!({"goal":null}));
         }
         let goal: ThreadGoal = serde_json::from_value(result["goal"].clone()).context(CHANGED)?;
         ensure!(goal.thread_id == self.thread.to_string(), CHANGED);
-        Ok(json!({"goal":goal}))
+        Ok(json!({"goal":browser_goal(goal)}))
     }
 }
 
@@ -290,7 +341,6 @@ mod tests {
             ("action", json!("set")),
             ("threadId", json!(ThreadId::new())),
             ("origin", json!("user")),
-            ("tokenBudget", json!(12)),
             ("status", json!("active")),
             ("objective", json!("  \n")),
             ("objective", json!("a".repeat(4001))),
@@ -383,6 +433,51 @@ mod tests {
                 panic!("missing action")
             };
             assert!(!create.matches(Some(&from_value(current).unwrap())));
+        }
+    }
+
+    #[test]
+    fn create_forwards_only_a_positive_exact_token_budget() {
+        let thread = ThreadId::new();
+        let mut tab = BrowserTab::default();
+        attach(&mut tab, thread, true, false);
+        let create = json!({"threadId":thread,"action":"create","objective":"Finish the report"});
+        for budget in [1, 9_007_199_254_740_991, 9_007_199_254_740_993, i64::MAX] {
+            for value in [json!(budget), json!(budget.to_string())] {
+                let mut request = create.clone();
+                request["tokenBudget"] = value;
+                let Some(BrowserRequest::Goal(_, change)) =
+                    rpc(&mut tab, "web/goal/change", request).unwrap()
+                else {
+                    panic!("expected goal creation")
+                };
+                assert_eq!(change.mutation().1["tokenBudget"].as_i64(), Some(budget));
+            }
+        }
+        for bad in [
+            json!(null),
+            json!(false),
+            json!(0),
+            json!(-1),
+            json!(2.5),
+            json!(i64::MAX as u64 + 1),
+            json!("9223372036854775808"),
+            json!("9e2"),
+            json!("+1"),
+            json!("01"),
+            json!("0"),
+            json!(" 1"),
+            json!(""),
+        ] {
+            let mut request = create.clone();
+            request["tokenBudget"] = bad;
+            assert!(rpc(&mut tab, "web/goal/change", request).is_err());
+        }
+        let expected = json!({"createdAt":1,"objective":"Finish the report","status":"active"});
+        for action in ["pause", "resume", "delete"] {
+            let change =
+                json!({"threadId":thread,"action":action,"expected":expected,"tokenBudget":"2"});
+            assert!(rpc(&mut tab, "web/goal/change", change).is_err());
         }
     }
 }

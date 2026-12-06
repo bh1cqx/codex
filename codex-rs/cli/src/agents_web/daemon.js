@@ -1417,7 +1417,7 @@ export function createAgentClient({
       threadId,
       actions,
       valid,
-      async change(action, objective) {
+      async change(action, objective, tokenBudget = "") {
         if (!valid() || !actions.includes(action) || state.goalSaving)
           throw new Error("The goal changed. Open its actions again.");
         const params = { threadId, action };
@@ -1427,6 +1427,21 @@ export function createAgentClient({
           if ([...text].length > 4000)
             throw new Error("Use 4,000 characters or fewer for the objective.");
           params.objective = text;
+          const budget =
+            typeof tokenBudget === "string" ? tokenBudget.trim() : null;
+          if (budget !== "") {
+            const digits = budget?.replace(/^0+/, "");
+            if (
+              !digits ||
+              digits.length > 19 ||
+              !/^[1-9][0-9]*$/.test(digits) ||
+              (digits.length === 19 && digits > "9223372036854775807")
+            )
+              throw new Error(
+                "Enter a token budget from 1 to 9223372036854775807.",
+              );
+            params.tokenBudget = digits;
+          }
         } else {
           const { objective, status, createdAt } = goal;
           params.expected = { objective, status, createdAt };
