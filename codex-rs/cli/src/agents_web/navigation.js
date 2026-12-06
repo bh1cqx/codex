@@ -3899,6 +3899,14 @@ export function installNavigator({
       else show("sessions");
     }
   });
+  const catalogQuery = byId("query");
+  function clearCatalogQuery() {
+    if (!catalogQuery.value) return;
+    catalogQuery.focus({ preventScroll: true });
+    catalogQuery.value = "";
+    catalogQuery.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  byId("clear-search").onclick = clearCatalogQuery;
   byId("catalog").addEventListener("keydown", (event) => {
     if (
       event.defaultPrevented ||
@@ -3909,12 +3917,11 @@ export function installNavigator({
       event.shiftKey
     )
       return;
-    const fromQuery = event.target === byId("query");
+    const fromQuery = event.target === catalogQuery;
     if (event.key === "Escape") {
       if (fromQuery && event.target.value) {
         event.preventDefault();
-        event.target.value = "";
-        event.target.dispatchEvent(new Event("input", { bubbles: true }));
+        clearCatalogQuery();
       }
       return;
     }

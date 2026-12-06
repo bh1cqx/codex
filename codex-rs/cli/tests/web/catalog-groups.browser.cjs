@@ -587,28 +587,31 @@ async function verifyFilters(browser, width, sidebar = 0) {
       name: "Group sessions",
       exact: true,
     });
+    const query = p.getByRole("searchbox", { name: "Search loaded sessions" });
     const grouping = await select.boundingBox();
-    const search = await p.locator(".catalog-search .search").boundingBox();
-    assert(
-      Math.abs(grouping.y - search.y) <= 1 &&
-        Math.abs(grouping.height - search.height) <= 1 &&
-        search.height <= 35,
-      `Catalog search and grouping should share a compact row: ${JSON.stringify({ grouping, search })}`,
-    );
+    const coarse = await p.evaluate(() => matchMedia("(pointer: coarse)").matches);
+    for (const text of ["", "Search"]) {
+      await query.fill(text);
+      const search = await p.locator(".catalog-search .search").boundingBox();
+      const group = await select.boundingBox();
+      assert(
+        Math.abs(group.y - search.y) <= 1 &&
+          Math.abs(group.height - search.height) <= 1 &&
+          Math.abs(group.height - grouping.height) <= 1 &&
+          (coarse ? search.height === 44 : search.height <= 35),
+        `Catalog search and grouping should share a compact row: ${JSON.stringify({ group, search, text, coarse })}`,
+      );
+    }
     if (width === 390)
       assert(
         grouping.width >= 90,
         "The grouping label fits at the default font size",
       );
     if (width === 320 || sidebar === 240) {
-      const query = p.getByRole("searchbox", {
-        name: "Search loaded sessions",
-      });
-      await query.fill("Search");
       await query.press("End");
       assert.equal(await query.evaluate((field) => field.scrollLeft), 0);
-      await query.fill("");
     }
+    await query.fill("");
     const group = p.getByRole("group", {
         name: "Filter sessions",
         exact: true,
