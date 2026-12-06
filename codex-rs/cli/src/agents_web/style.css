@@ -2996,7 +2996,7 @@ kbd {
 .rich blockquote {
   white-space: pre-wrap;
 }
-.user-content .attachment {
+:is(.user-content, .tool-content) .attachment {
   display: block;
   max-width: min(100%, 420px);
   max-height: 240px;
@@ -3402,6 +3402,11 @@ pre {
 }
 .tool-content pre {
   margin: 3px 0;
+}
+.tool-result-text {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .tool-field {
   color: var(--muted);
