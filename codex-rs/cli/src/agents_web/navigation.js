@@ -784,6 +784,8 @@ export function installStatusFilters() {
       const visible = eligible.indexOf(button);
       button.hidden = visible < 0 || visible >= shown;
       options[index].hidden = !button.hidden || visible < 0;
+      // Native type-ahead can select a hidden option unless it is disabled.
+      options[index].disabled = options[index].hidden;
     }
     if (!overflow || !current.hidden) more.value = "";
     if (
@@ -801,7 +803,7 @@ export function installStatusFilters() {
   observer.observe(space);
   observer.observe(buttons[0]);
   phone.addEventListener("change", fit);
-  return (filter, draftAvailable, counts, draftHint) => {
+  function sync(filter, draftAvailable, counts, draftHint) {
     const next = JSON.stringify([filter, draftAvailable, counts, draftHint]);
     if (signature === next) return;
     signature = next;
@@ -818,12 +820,16 @@ export function installStatusFilters() {
       if (count.textContent !== value) count.textContent = value;
       button.setAttribute("aria-pressed", String(key === filter));
       const option = options[index];
-      option.disabled = !eligible.includes(button);
       const label = `${button.firstChild.textContent.trim()} ${value}`;
       if (option.textContent !== label) option.textContent = label;
       if (key === "drafts") button.title = option.title = draftHint;
     }
     fit();
+  }
+  return {
+    sync,
+    isAvailable: (key) =>
+      eligible.some((button) => button.dataset.filter === key),
   };
 }
 
