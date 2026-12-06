@@ -165,6 +165,36 @@ async function verify(browser, phone) {
     await check(choice);
     await edit(first, "Rename", "Sketchbook");
     await check(choice);
+
+    await active.focus();
+    const mutations = await viewer.evaluateHandle(() =>
+      ["session-list", "navigator-list"].map((id) => {
+        const counts = { added: 0, removed: 0 };
+        const observer = new MutationObserver((changes) => {
+          for (const change of changes) {
+            counts.added += change.addedNodes.length;
+            counts.removed += change.removedNodes.length;
+          }
+        });
+        observer.observe(document.getElementById(id), { childList: true });
+        return { counts, observer };
+      }),
+    );
+    await edit(created, "Archive");
+    await check(choice);
+    const counts = await mutations.evaluate((lists) =>
+      lists.map(({ counts, observer }) => {
+        observer.disconnect();
+        return counts;
+      }),
+    );
+    assert.deepEqual(
+      counts,
+      Array(2).fill({ added: 0, removed: 1 }),
+      "Archiving the first session should leave every surviving row in place",
+    );
+    assert(await active.evaluate((el) => el === document.activeElement));
+    await input.focus();
     await edit(last, "Archive");
     await check(choice);
 

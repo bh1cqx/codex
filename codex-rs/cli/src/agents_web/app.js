@@ -2450,9 +2450,13 @@ function sameRowVersion(a, b) {
 function reconcile(container, entries) {
   const existing = renderedLists.get(container) || new Map();
   const remaining = new Map();
+  for (const { key } of entries) remaining.set(key, existing.get(key));
+  for (const [key, record] of existing)
+    if (!remaining.has(key)) record.node.remove();
   let next = container.firstElementChild;
   for (const { key, version, build, update, group, toolState } of entries) {
-    let record = existing.get(key);
+    const previous = remaining.get(key);
+    let record = previous;
     let restoreFocus;
     if (record && !group && record.node.classList.contains("activity-group")) {
       // If a group shrinks to one row, retain that row's native disclosure state.
@@ -2523,10 +2527,8 @@ function reconcile(container, entries) {
       focus.focus({ preventScroll: true });
     }
     next = record.node.nextElementSibling;
-    remaining.set(key, record);
+    if (record !== previous) remaining.set(key, record);
   }
-  for (const [key, record] of existing)
-    if (!remaining.has(key)) record.node.remove();
   renderedLists.set(container, remaining);
 }
 function catalogOperation(thread, status, selectedTool) {
