@@ -192,6 +192,133 @@ async function geometry(p) {
   );
   assert(dropdown.left >= 0 && dropdown.right <= vw && dropdown.bottom <= vh);
 }
+async function verifyRowKeys(browser, mobile) {
+  const p = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1280, height: 750 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const rpc = server();
+    await fixture(ids, rpc.handle)(p);
+    await p.goto(origin + "/#token=test");
+    const target = row(p, first),
+      actions = p.locator("#row-menu");
+    const open = async () => {
+      if (mobile) await p.locator(`#session-entry-${first} .row-more`).tap();
+      else await target.press("Shift+F10");
+      await actions.waitFor();
+    };
+    const label = () =>
+      actions
+        .locator(":focus")
+        .evaluate(
+          (el) => el.getAttribute("aria-label") || el.textContent.trim(),
+        );
+    const typed = async (keys, expected) => {
+      await p.keyboard.type(keys);
+      assert.equal(
+        await label(),
+        expected,
+        `Typing ${keys} should focus ${expected}`,
+      );
+    };
+    await open();
+    await typed("ar", "Archive");
+    await p.keyboard.press("Home");
+    await typed("a", "Amber");
+    await p.keyboard.down("Shift");
+    await p.keyboard.press("R");
+    await p.keyboard.up("Shift");
+    assert.equal(await label(), "Archive");
+    assert.equal(await p.locator("dialog[open]").count(), 0);
+    const visible = await actions.locator(":focus").evaluate((el) => {
+      const b = el.getBoundingClientRect();
+      return (
+        el.matches(":focus-visible") &&
+        el.contains(
+          document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2),
+        )
+      );
+    });
+    assert(visible, "Typing should bring the focused command into view");
+    await p.keyboard.press("Escape");
+    await open();
+    await typed("r", "Rename");
+    await typed("c", "Copy session link");
+    await typed("c", "Copy ID");
+    await typed("c", "Copy session link");
+    await typed("f", "Filter to this directory");
+    await p.keyboard.press("Home");
+    await typed("a", "Amber");
+    await typed("a", "Archive");
+    await typed("a", "Amber");
+    await p.keyboard.press("Escape");
+    await open();
+    // Keep the prefix clock still while the native notification crosses the browser boundary.
+    await p.evaluate(() => {
+      const now = performance.now();
+      Object.defineProperty(performance, "now", {
+        configurable: true,
+        value: () => now,
+      });
+    });
+    await typed("c", "Copy session link");
+    await p.keyboard.press("o");
+    rpc.notify("thread/project/updated", {
+      threadId: first,
+      projectId: "sample-project",
+    });
+    await p.waitForFunction(
+      () => document.querySelector('#row-menu [data-action="browse-project"]'),
+      null,
+      { polling: 10 },
+    );
+    await p.keyboard.press("p");
+    await p.evaluate(() => {
+      delete performance.now;
+    });
+    assert.equal(await label(), "Copy session link");
+    assert(
+      await actions.locator(":focus").evaluate((el) => {
+        for (const flags of [
+          { isComposing: true },
+          { keyCode: 229 },
+          { ctrlKey: true },
+          { altKey: true },
+          { metaKey: true },
+        ]) {
+          const event = new KeyboardEvent("keydown", {
+            key: "a",
+            bubbles: true,
+            cancelable: true,
+            ...flags,
+          });
+          if (!el.dispatchEvent(event) || document.activeElement !== el)
+            return false;
+        }
+        return true;
+      }),
+      "Composing keys and modifier shortcuts stay with their owner",
+    );
+    for (const activation of ["Space", "Enter"]) {
+      await typed("ren", "Rename");
+      await p.keyboard.press(activation);
+      const modal = p.getByRole("dialog", {
+        name: "Rename session",
+        exact: true,
+      });
+      await modal.waitFor();
+      await p.keyboard.press("Escape");
+      await modal.waitFor({ state: "hidden" });
+      await open();
+    }
+    await p.keyboard.press("Escape");
+    assert.deepEqual(rpc.mutations, []);
+  } finally {
+    await p.close();
+  }
+}
 async function verify(browser, mobile) {
   const ctx = await browser.newContext({
     viewport: { width: mobile ? 320 : 1280, height: mobile ? 715 : 850 },
@@ -476,7 +603,10 @@ async function verify(browser, mobile) {
         executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
       });
   try {
-    for (const mobile of [false, true]) await verify(b, mobile);
+    for (const mobile of [false, true]) {
+      await verify(b, mobile);
+      await verifyRowKeys(b, mobile);
+    }
     await readOnlyHeaders(b);
   } finally {
     await b.close();
