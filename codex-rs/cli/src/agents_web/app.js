@@ -11168,6 +11168,42 @@ async function forkSelectedSession(lastTurnId, parent) {
   if (!id || id !== state.selectedId) return false;
   updateUrl(id);
 }
+async function openForkSource(fork, source) {
+  if (!source || state.selectedId !== fork) return;
+  const attempt = ++linkActivation;
+  const account = state.catalogAccount;
+  const route = location.href;
+  const samePage = () =>
+    attempt === linkActivation &&
+    route === location.href &&
+    !document.querySelector("dialog[open]");
+  const childVisit = client.sessionVisit(fork);
+  const current = () =>
+    samePage() && childVisit() && client.forkSourceId() === source;
+  const progress = setTimeout(() => {
+    if (current()) rowFeedback("Finding the source session…");
+  }, 350);
+  try {
+    // Push the route only after the daemon confirms the source is open.
+    const bookmark = rememberCatalogRow(source);
+    const opened = await client.openForkSource(source, current);
+    if (
+      opened &&
+      attempt === linkActivation &&
+      account === state.catalogAccount &&
+      route === location.href &&
+      state.thread?.id === source
+    ) {
+      pendingCatalogReturn = null;
+      catalogReturn = bookmark;
+      updateUrl(source);
+    }
+  } catch (error) {
+    if (samePage() && childVisit()) throw error;
+  } finally {
+    clearTimeout(progress);
+  }
+}
 function checkpointTurns() {
   return state.historyTurn ? [state.historyTurn, ...state.turns] : state.turns;
 }
@@ -11578,6 +11614,7 @@ $("auto-answer-active").onclick = (event) => {
 };
 const syncHeaderActions = installHeaderActions({
   colorOptions,
+  getForkSource: () => client.forkSourceId(),
   getAutoAnswer: selectedAutoAnswer,
   getGoalLabel: () =>
     client.goalScope() && (state.goal ? "Manage goal" : "Create goal…"),
@@ -11599,6 +11636,9 @@ const syncHeaderActions = installHeaderActions({
         state.mainId ?? thread.id,
         sideSelected() ? thread.id : null,
       );
+    } else if (action === "fork-source") {
+      const source = client.forkSourceId();
+      busy(item, () => openForkSource(thread.id, source));
     } else if (action === "background-commands") {
       showBackgroundCommands();
     } else if (action === "fork") {

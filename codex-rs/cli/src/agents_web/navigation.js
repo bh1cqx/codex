@@ -1009,6 +1009,7 @@ export function installCatalogColorFilter(onChange) {
 
 export function installHeaderActions({
   getThread,
+  getForkSource,
   getAutoAnswer,
   getGoalLabel,
   canRevert,
@@ -1038,6 +1039,10 @@ export function installHeaderActions({
     trigger.disabled = !thread;
     for (const item of items) {
       const action = item.dataset.action;
+      if (action === "fork-source") {
+        item.hidden = !thread || !getForkSource();
+        continue;
+      }
       if (action === "goal") {
         const label = thread && getGoalLabel();
         item.hidden = !label;

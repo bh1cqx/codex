@@ -1087,6 +1087,8 @@ export function createAgentClient({
   let selection = 0;
   let loadedHistoryAccount;
   let linkLookup = 0;
+  let forkSourceLookup;
+  let openingForkSource;
   let subscription = null;
   let removed = null;
   let archivedRoot = null;
@@ -3358,6 +3360,7 @@ export function createAgentClient({
     directory = "",
     current = () => true,
     fresh = false,
+    read = request,
   ) {
     const id = exactSessionId(term);
     const empty = (status) => ({ status, thread: null });
@@ -3383,7 +3386,7 @@ export function createAgentClient({
     idLookups.add(lookup);
     try {
       for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
-        const result = await listIdPage([id], peer, kinds, directory);
+        const result = await listIdPage([id], peer, kinds, directory, read);
         if (peer !== socket || account !== catalogAccount || !current())
           return empty("retry");
         if (lookup.removed) return empty("done");
@@ -3416,6 +3419,188 @@ export function createAgentClient({
       return empty("done");
     } finally {
       idLookups.delete(lookup);
+    }
+  }
+
+  function activeForkSession(thread) {
+    return (
+      thread &&
+      visibleThread(thread) &&
+      thread.archived !== true &&
+      thread.threadSource !== "tui_side_chat" &&
+      (thread.path == null ||
+        (typeof thread.path === "string" &&
+          !(
+            archivedRoot &&
+            thread.path.replaceAll("\\", "/").startsWith(archivedRoot)
+          )))
+    );
+  }
+
+  function cancelForkSource() {
+    forkSourceLookup?.abort();
+    forkSourceLookup = null;
+    openingForkSource = null;
+  }
+
+  function forkSourceId() {
+    const child = state.selectedId;
+    const thread = state.thread;
+    const source = thread?.forkedFromId;
+    return !singleThreadId &&
+      !filePreviewOnly &&
+      child === exactSessionId(child) &&
+      source &&
+      source === exactSessionId(source) &&
+      source !== child &&
+      state.mainId === child &&
+      subscription === child &&
+      historyAvailability(child) === "online" &&
+      !state.sessionUnavailable &&
+      activeForkSession(thread) &&
+      daemonVersionAtLeast(daemonVersion, 168)
+      ? source
+      : null;
+  }
+
+  async function findForkSource(expected, current, signal) {
+    const empty = (status) => ({ status, thread: null });
+    if (catalogPeer !== socket || state.catalogStatus !== "ready")
+      return empty("retry");
+    const read = (method, params) => request(method, params, null, signal);
+    const lookup = { id: expected, fields: {}, removed: false };
+    idLookups.add(lookup);
+    try {
+      if (verifyLoadedMembership && acceptsListIds) {
+        const found = await findSessionById(expected, "", current, true, read);
+        if (!current()) return empty("retry");
+        return lookup.removed ||
+          (found.thread && !activeForkSession(found.thread))
+          ? empty("done")
+          : found;
+      }
+      // Earlier daemons ignore includedThreadIds; inspect only active, account-scoped catalog pages.
+      for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
+        let cursor = null;
+        const seen = new Set();
+        do {
+          const page = await catalogPage(
+            kinds,
+            THREAD_LIST_ID_LIMIT,
+            cursor,
+            { archived: false },
+            (method, params) => readScanPage(method, params, signal),
+          );
+          if (!current()) return empty("retry");
+          if (lookup.removed) return empty("done");
+          const matches = page.data.filter((item) => item?.id === expected);
+          if (matches.length > 1) return empty("retry");
+          const row = matches[0];
+          if (row) {
+            if (!activeForkSession(row)) return empty("done");
+            if (
+              !savedDirectoryRow(row) ||
+              !listedSource(row, kinds) ||
+              typeof row.status?.type !== "string" ||
+              !Number.isFinite(row.updatedAt)
+            )
+              return empty("retry");
+            return { status: "done", thread: { ...row, ...lookup.fields } };
+          }
+          cursor = page.nextCursor;
+          if (seen.has(cursor)) return empty("retry");
+          seen.add(cursor);
+        } while (cursor);
+      }
+      return empty("done");
+    } catch {
+      return empty("retry");
+    } finally {
+      idLookups.delete(lookup);
+    }
+  }
+
+  async function openForkSource(id, current = () => true) {
+    if (!id || openingForkSource || id !== forkSourceId() || !current())
+      return false;
+    const fork = state.selectedId,
+      peer = socket,
+      visit = sessionVisit(fork);
+    forkSourceLookup?.abort();
+    const run = (forkSourceLookup = new AbortController());
+    const valid = () =>
+      !run.signal.aborted && visit() && id === forkSourceId() && current();
+    try {
+      const signal = AbortSignal.any([
+        run.signal,
+        AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+      ]);
+      const { status, thread } = await findForkSource(id, valid, signal);
+      if (!valid()) return false;
+      if (!thread)
+        throw new Error(
+          status === "done"
+            ? "The source session is unavailable in this account."
+            : "Could not verify the source session. Try opening it again.",
+        );
+      const staged = {
+        id,
+        fork,
+        current: valid,
+        removed: false,
+        opened: false,
+      };
+      openingForkSource = staged;
+      try {
+        await attach(id, selection, peer, null, INITIAL_HISTORY, staged);
+      } finally {
+        // The relay changes its attachment even when the new resume fails or is dismissed.
+        if (!staged.opened && visit() && subscription === fork)
+          await restoreForkAttachment(fork, peer, visit);
+      }
+      return staged.opened && state.selectedId === id;
+    } finally {
+      if (forkSourceLookup === run) {
+        openingForkSource = null;
+        forkSourceLookup = null;
+      }
+    }
+  }
+
+  async function restoreForkAttachment(fork, peer, visit) {
+    const account = catalogAccount;
+    try {
+      await request(
+        "thread/resume",
+        { threadId: fork, excludeTurns: true },
+        (reply) => {
+          if (!visit()) {
+            if (
+              peer === socket &&
+              account === catalogAccount &&
+              state.selectedId !== fork
+            )
+              request("thread/unsubscribe", { threadId: fork }).catch(() => {});
+            return;
+          }
+          if (reply?.thread?.id !== fork || !activeForkSession(reply.thread))
+            throw new Error("The original fork is no longer available.");
+          state.thread = {
+            ...state.thread,
+            forkedFromId: reply.thread.forkedFromId,
+            canAcceptDirectInput: reply.thread.canAcceptDirectInput === true,
+          };
+          subscription = fork;
+          changed();
+        },
+      );
+    } catch (error) {
+      if (visit()) {
+        subscription = null;
+        state.thread = { ...state.thread, canAcceptDirectInput: false };
+        changed();
+        throw error;
+      }
     }
   }
 
@@ -5153,6 +5338,7 @@ export function createAgentClient({
         if (thread.id !== parent || thread.attachedToThreadId)
           throw new Error("The daemon returned a different main session.");
         if (
+          singleThreadId &&
           archivedRoot &&
           thread.path?.replaceAll("\\", "/").startsWith(archivedRoot)
         ) {
@@ -5228,6 +5414,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    cancelForkSource();
     loadedHistoryAccount = null;
     clearGoal();
     state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
@@ -5303,13 +5490,19 @@ export function createAgentClient({
     peer,
     sideStorage = null,
     history = INITIAL_HISTORY,
+    fromFork = null,
   ) {
     const account = catalogAccount;
-    const current = () => selection === generation && socket === peer;
+    const current = () =>
+      selection === generation &&
+      socket === peer &&
+      (!fromFork || account === catalogAccount);
     const parent = state.mainId;
     function verify(thread) {
       if (thread.id !== id)
         throw new Error("The daemon returned a different session.");
+      if (fromFork && (fromFork.removed || !activeForkSession(thread)))
+        throw new Error("The source session is no longer available.");
       if (sideStorage === "attached" && thread.attachedToThreadId !== parent)
         throw new Error(
           "The side conversation belongs to a different session.",
@@ -5327,7 +5520,7 @@ export function createAgentClient({
     const job = Promise.resolve()
       .then(async () => {
         if (!current()) return;
-        if (subscription && subscription !== id) {
+        if (!fromFork && subscription && subscription !== id) {
           const leaving = request("thread/unsubscribe", {
             threadId: subscription,
           });
@@ -5351,8 +5544,38 @@ export function createAgentClient({
             unavailable("This session was archived.", "archived");
             return;
           }
+          if (fromFork) {
+            if (
+              !Array.isArray(page?.data) ||
+              page.data.some(
+                (turn) =>
+                  !turn?.id ||
+                  !Array.isArray(turn.items) ||
+                  turn.items.some(
+                    (item) => !item?.id || typeof item.type !== "string",
+                  ),
+              ) ||
+              !(page.nextCursor === null || typeof page.nextCursor === "string")
+            )
+              throw new Error(
+                "The daemon did not return a valid source history.",
+              );
+            generation = ++selection;
+            setMain(id);
+            clearThread();
+            state.selectedId = subscription = id;
+            activeSideStorage = null;
+            state.error = state.sessionUnavailable = null;
+            fromFork.opened = true;
+            request("thread/unsubscribe", { threadId: fromFork.fork }).catch(
+              () => {},
+            );
+          }
           state.thread = {
             ...thread,
+            ...(fromFork && {
+              canAcceptDirectInput: thread.canAcceptDirectInput === true,
+            }),
             isPinned: Boolean(
               pinnedSectionId && thread.section?.id === pinnedSectionId,
             ),
@@ -5408,10 +5631,16 @@ export function createAgentClient({
               ...(!filePreviewOnly && { initialTurnsPage: history }),
             },
             (result) => {
-              if (socket !== peer) return;
-              if (!current()) {
+              if (socket !== peer || (fromFork && account !== catalogAccount))
+                return;
+              if (!current() || (fromFork && !fromFork.current())) {
                 // A successful resume subscribes even when the user has already selected another thread.
-                if (state.selectedId !== id || removed)
+                if (
+                  (state.selectedId !== id || removed) &&
+                  (!openingForkSource ||
+                    openingForkSource === fromFork ||
+                    openingForkSource.id !== id)
+                )
                   request("thread/unsubscribe", { threadId: id }).catch(
                     (error) => {
                       if (peer === socket) report(error);
@@ -5419,7 +5648,7 @@ export function createAgentClient({
                   );
                 return;
               }
-              subscription = id;
+              if (!fromFork) subscription = id;
               resumed = true;
               if (!filePreviewOnly && !result.initialTurnsPage)
                 throw new Error(
@@ -5436,15 +5665,15 @@ export function createAgentClient({
         } catch (error) {
           if (!current()) return;
           if (resumed) {
-            if (subscription === id) {
-              subscription = null;
+            if (subscription === id || fromFork) {
+              if (subscription === id) subscription = null;
               request("thread/unsubscribe", { threadId: id }).catch(() => {});
             }
             throw error;
           }
           if (sideStorage && /\bis archived\b/i.test(error.message))
             throw error;
-          if (sideStorage === "temporary") throw error;
+          if (sideStorage === "temporary" || fromFork) throw error;
           if (
             singleThreadId &&
             !sideStorage &&
@@ -5477,6 +5706,7 @@ export function createAgentClient({
       })
       .catch((error) => {
         if (!current()) return;
+        if (fromFork) throw error;
         if (!singleThreadId || sideStorage) {
           state.threadLoadError = error.message;
           throw error;
@@ -5484,7 +5714,7 @@ export function createAgentClient({
         unavailable(error.message);
       })
       .finally(() => {
-        if (current()) {
+        if (current() && (!fromFork || fromFork.opened)) {
           state.loadingThread = false;
           changed();
         }
@@ -6495,6 +6725,7 @@ export function createAgentClient({
       state.observedQuestions = [];
       state.historyTurn = null;
       state.hookRuns = [];
+      cancelForkSource();
       catalogAccount++;
       closeArchived();
       projectListing = null;
@@ -6587,6 +6818,7 @@ export function createAgentClient({
       return;
     }
     if (method === "thread/closed") {
+      if (openingForkSource?.id === id) openingForkSource.removed = true;
       for (const [key, draft] of temporaryDrafts)
         if (draft.sideId === id)
           finishSideDraft(
@@ -6612,6 +6844,7 @@ export function createAgentClient({
         chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
       );
     if (method === "thread/archived" || method === "thread/deleted") {
+      if (openingForkSource?.id === id) openingForkSource.removed = true;
       decisionRows.delete(id);
       unreadRows.delete(id);
       unreadOnlyRows.delete(id);
@@ -6669,6 +6902,7 @@ export function createAgentClient({
       return;
     }
     if (method === "thread/closed" && state.selectedId === id) {
+      if (subscription === id) subscription = null;
       state.autoAnswer = null;
       updateReceipt(id, undefined);
       return;
@@ -7064,6 +7298,7 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    cancelForkSource();
     stopDecisionCheck(true);
     clearUnreadSearch();
     unreadPages.clear();
@@ -7180,11 +7415,10 @@ export function createAgentClient({
         scopedModels = daemonVersionAtLeast(daemonVersion, 169);
         verifyLoadedMembership = daemonVersionAtLeast(daemonVersion, 171);
         legacyReceiptPages = daemonVersion && !verifyLoadedMembership;
-        if (singleThreadId)
-          archivedRoot =
-            typeof initialized?.codexHome === "string"
-              ? `${initialized.codexHome.replaceAll("\\", "/").replace(/\/+$/, "")}/archived_sessions/`
-              : null;
+        archivedRoot =
+          typeof initialized?.codexHome === "string"
+            ? `${initialized.codexHome.replaceAll("\\", "/").replace(/\/+$/, "")}/archived_sessions/`
+            : null;
         peer.send(JSON.stringify({ method: "initialized" }));
         state.connection = "connected";
         subscribeFilePreview();
@@ -7721,6 +7955,8 @@ export function createAgentClient({
     setCatalogFilter,
     narrowCatalogSearch,
     catalogSessionById,
+    forkSourceId,
+    openForkSource,
     findSessionById,
     findSessionLink,
     searchCatalogById,
