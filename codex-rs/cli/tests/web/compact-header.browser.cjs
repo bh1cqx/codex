@@ -314,6 +314,90 @@ async function verify(browser, width, fixed = false) {
     await ctx.close();
   }
 }
+async function catalogHeader(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 800 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  try {
+    let socket;
+    await fixture([id], ({ peer }) => {
+      socket = peer;
+      return false;
+    })(page);
+    await page.goto(`${origin}/#token=test`);
+    const connection = page.locator("#connection");
+    await page.locator('#connection[data-state="connected"]').waitFor();
+    const readable = (n) =>
+      n.clientWidth > 0 && n.scrollWidth <= n.clientWidth + 1;
+    const label = page.locator("#connection-label");
+    assert(
+      await label.evaluate(readable),
+      "Connected fits at the default text size",
+    );
+    const installationName = "Workshop for regional reporting";
+    socket.send(
+      JSON.stringify({
+        method: "web/preferences/changed",
+        params: {
+          colorScheme: "system",
+          palette: "github",
+          installationName,
+          mobileFontSizes: { other: 24 },
+        },
+      }),
+    );
+    const brand = page
+      .locator("#brand-title")
+      .filter({ hasText: installationName });
+    await brand.waitFor();
+    await page.waitForFunction(
+      () =>
+        getComputedStyle(document.getElementById("connection-label")).fontSize === "24px",
+    );
+    const search = page.locator("#switch-session");
+    const preferences = page.locator("#preferences");
+    for (const width of [320, 431, 540, 760, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForFunction(
+        () => {
+          const box = (id) =>
+            document.getElementById(id).getBoundingClientRect();
+          return (
+            box("switch-session").y === box("preferences").y &&
+            box("preferences").y < box("brand-title").bottom
+          );
+        },
+        null,
+        { timeout: 5000 },
+      );
+      if (width === 320) assert(!(await label.evaluate(readable)));
+      if (width === 760) assert(await label.evaluate(readable));
+      assert.match(await connection.ariaSnapshot(), /Connected/);
+      for (const button of [search, preferences]) {
+        const box = await button.boundingBox();
+        assert(
+          box.width >= 44 && box.height >= 44 && box.x + box.width <= width,
+        );
+      }
+    }
+    assert.equal(await brand.getAttribute("title"), installationName);
+    for (const [button, dialog] of [
+      [search, "#navigator"],
+      [preferences, "#dialog"],
+    ]) {
+      await button.tap();
+      await page.locator(`${dialog}[open]`).waitFor();
+      await page.keyboard.press("Escape");
+    }
+    await socket.close();
+    await page.getByText("Reconnecting", { exact: true }).waitFor();
+    assert(await label.evaluate(readable), "Reconnecting remains fully readable");
+  } finally {
+    await page.close();
+  }
+}
 async function scheduledHeader(browser, width, other, tomorrow) {
   const page = await browser.newPage({
     viewport: { width, height: 640 },
@@ -431,6 +515,7 @@ if (require.main === module)
         : {},
     );
     try {
+      await catalogHeader(b);
       for (const w of [320, 390, 430, 1280]) await verify(b, w);
       await verify(b, 320, true);
       await scheduledHeader(b, 390, 14, false);

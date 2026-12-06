@@ -6537,13 +6537,19 @@ dialog h2 {
   .appbar .account-usage {
     order: 1;
     flex: 0 0 100%;
+    flex-wrap: wrap;
+    min-width: 0;
     justify-content: flex-start;
-    gap: 8px;
+    gap: 0 8px;
     min-height: 24px;
     padding: 1px 0 3px;
     border: 0;
     border-radius: 0;
     font-size: var(--other-font-size, 11px);
+    font-family: inherit;
+  }
+  .appbar .account-usage strong {
+    font-family: var(--mono);
   }
   .appbar .account-usage ~ .connection {
     margin-left: auto;
