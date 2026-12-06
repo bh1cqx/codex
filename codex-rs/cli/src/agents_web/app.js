@@ -17,6 +17,7 @@ import {
   DEFAULT_HEADER,
   FONT_ROLES,
   RECENT_DIRECTORY_LIMIT,
+  THREAD_PAGE,
   MIN_FONT_SIZE,
   MAX_FONT_SIZE,
   MAX_WEB_FRAME_BYTES,
@@ -2486,10 +2487,14 @@ catalogLookup.onclick = () => {
         )
       );
     });
-  if (link) void client.searchCatalogLink(query, link);
-  else if (exactSessionId(query)) void client.searchCatalogById(query);
-  else void client.searchCatalogTitles(query);
+  void checkFilterOwner(true);
+  void loadCatalogLookup(query, link);
 };
+function loadCatalogLookup(query, link) {
+  if (link) return client.searchCatalogLink(query, link);
+  if (exactSessionId(query)) return client.searchCatalogById(query);
+  return client.searchCatalogTitles(query);
+}
 $("filter-draft-attachments").onclick = () => {
   draftsWithAttachments = !draftsWithAttachments;
   renderCatalog();
@@ -3324,7 +3329,7 @@ function rememberCatalogRow(id) {
   ];
   const index = visible.indexOf(row);
   const scope = catalogReturnScope();
-  return {
+  const saved = {
     id,
     account: state.catalogAccount,
     top,
@@ -3338,6 +3343,25 @@ function rememberCatalogRow(id) {
       after: visible[index + 1]?.dataset.threadId,
     },
   };
+  const search = client.catalogSearch;
+  if (saved.bookmark && search?.ids.size && filterOwnerCheck) {
+    const lookup = {
+      kind: search.kind,
+      limit: search.kind === "title" ? Math.max(THREAD_PAGE, search.limit) : 1,
+    };
+    const check = filterOwnerCheck;
+    const remember = (owner) => {
+      if (check !== filterOwnerCheck || !/^[a-f0-9]{64}$/.test(owner)) return;
+      saved.bookmark.lookup = { ...lookup, owner };
+      if (catalogReturn === saved && history.state?.catalogReturn?.id === id)
+        history.replaceState(
+          { ...history.state, catalogReturn: saved.bookmark },
+          "",
+        );
+    };
+    check.then(remember);
+  }
+  return saved;
 }
 
 function restoreCatalogRow(id) {
@@ -3357,12 +3381,74 @@ function restoreCatalogRow(id) {
     typeof saved.scope === "string" &&
     saved.scope === catalogReturnScope()
   ) {
-    pendingCatalogReturn = { ...saved, account: state.catalogAccount };
+    const query = $("query").value.trim();
+    const link = pastedSessionLink(query);
+    const kind = link ? "link" : exactSessionId(query) ? "id" : "title";
+    const lookup = saved.lookup;
+    pendingCatalogReturn = {
+      id,
+      top: saved.top,
+      limit: saved.limit,
+      before: saved.before,
+      after: saved.after,
+      scope: saved.scope,
+      account: state.catalogAccount,
+      lookup:
+        query &&
+        !link?.error &&
+        !link?.links &&
+        lookup?.kind === kind &&
+        /^[a-f0-9]{64}$/.test(lookup.owner) &&
+        (kind === "title"
+          ? Number.isSafeInteger(lookup.limit) &&
+            lookup.limit >= THREAD_PAGE &&
+            lookup.limit % THREAD_PAGE === 0
+          : lookup.limit === 1)
+          ? lookup
+          : null,
+    };
     $("catalog-title").focus({ preventScroll: true });
     resumeCatalogReturn();
     return;
   }
   focusCatalogRow(id, saved?.order ? saved : null);
+}
+
+async function restoreCatalogLookup(saved) {
+  const { kind, limit, owner } = saved.lookup;
+  saved.loading = true;
+  try {
+    if ((await checkFilterOwner(true)) !== owner) {
+      if (pendingCatalogReturn === saved) pendingCatalogReturn = null;
+      return;
+    }
+    const query = $("query").value.trim();
+    const link = pastedSessionLink(query);
+    while (
+      pendingCatalogReturn === saved &&
+      !state.selectedId &&
+      saved.account === state.catalogAccount &&
+      saved.scope === catalogReturnScope()
+    ) {
+      const page = client.catalogSearch;
+      if (
+        page &&
+        (page.kind !== kind ||
+          page.query !== query ||
+          kind !== "title" ||
+          page.status !== "more" ||
+          page.limit >= limit)
+      )
+        break;
+      const before = page?.limit;
+      await loadCatalogLookup(query, link);
+      if (client.catalogSearch?.limit === before) break;
+    }
+  } finally {
+    saved.lookup = null;
+    saved.loading = false;
+    schedule();
+  }
 }
 
 function resumeCatalogReturn() {
@@ -3388,6 +3474,10 @@ function resumeCatalogReturn() {
     saved.loading
   )
     return;
+  if (saved.lookup) {
+    void restoreCatalogLookup(saved);
+    return;
+  }
   const entry = $(`session-entry-${saved.id}`);
   const nearby = [saved.before, saved.after].every(
     (id) => !id || $(`session-entry-${id}`),
@@ -3423,7 +3513,7 @@ function resumeCatalogReturn() {
     pendingCatalogReturn = null;
     return;
   }
-  saved.focusedId = target.dataset.threadId;
+  saved.focusedId = target.dataset.threadId || target.dataset.linkTarget;
   settleCatalogReturn(saved);
 }
 
@@ -3437,7 +3527,8 @@ function settleCatalogReturn(saved) {
     saved.frame = 0;
     const focused = document.activeElement;
     if (
-      focused?.dataset.threadId === saved.focusedId &&
+      (focused?.dataset.threadId || focused?.dataset.linkTarget) ===
+        saved.focusedId &&
       !state.selectedId &&
       saved.scope === catalogReturnScope()
     ) {
@@ -3486,7 +3577,9 @@ for (const type of [
       const internalFocus =
         event.target === $("catalog-title") ||
         (pendingCatalogReturn?.focusedId &&
-          event.target.dataset?.threadId === pendingCatalogReturn.focusedId);
+          (event.target.dataset?.threadId ||
+            event.target.dataset?.linkTarget) ===
+            pendingCatalogReturn.focusedId);
       if (event.type !== "focusin" || !internalFocus) {
         pendingCatalogReturn = null;
         // The split view can accept input before the return to the catalog is painted.
@@ -3521,7 +3614,8 @@ function focusCatalogRow(id, saved) {
         ? $("filter-draft-attachments")
         : $("catalog-title");
   if (pendingCatalogReturn)
-    pendingCatalogReturn.focusedId = target.dataset.threadId;
+    pendingCatalogReturn.focusedId =
+      target.dataset.threadId || target.dataset.linkTarget;
   target.focus({ preventScroll: true });
   if (same && list.contains(target)) positionCatalogRow(target, saved.top);
   else target.scrollIntoView({ block: "nearest" });
@@ -3647,23 +3741,30 @@ function syncFilterOwner(owner) {
     return true;
   }
 }
-function checkFilterOwner() {
+function checkFilterOwner(force = false) {
   if (
     filterOwnerCheck ||
     state.connection !== "connected" ||
     state.catalogStatus !== "ready" ||
-    !(savedFilterOwner || catalogDirectory || catalogColor || filter !== "all")
+    !(
+      force ||
+      savedFilterOwner ||
+      catalogDirectory ||
+      catalogColor ||
+      filter !== "all"
+    )
   )
-    return;
-  const request = client.catalogViewOwner();
-  filterOwnerCheck = request;
-  request.then(
+    return filterOwnerCheck;
+  const request = client.catalogViewOwner().then(
     (result) => {
-      if (request === filterOwnerCheck && syncFilterOwner(result?.owner))
-        renderCatalog();
+      if (request !== filterOwnerCheck) return;
+      if (syncFilterOwner(result?.owner)) renderCatalog();
+      return result?.owner;
     },
     () => {},
   );
+  filterOwnerCheck = request;
+  return request;
 }
 function renderCatalog() {
   if (!state) return;

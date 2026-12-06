@@ -121,7 +121,7 @@ const SOURCES = [[], ["exec", "appServer", "subAgent"]];
 const NAMED_SOURCES = ["cli", "vscode", ...SOURCES[1]];
 const PINS_CHANGED =
   "Pinned sessions changed. Refresh their order and try again.";
-const THREAD_PAGE = 25;
+export const THREAD_PAGE = 25;
 const CATALOG_READ_TIMEOUT_MS = 30_000;
 const CATALOG_PAGE_TTL_MS = 60_000;
 const METADATA_READ_CONCURRENCY = 8;
