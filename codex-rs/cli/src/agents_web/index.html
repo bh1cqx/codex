@@ -1728,7 +1728,34 @@
         </button>
       </div>
       <form id="file-preview-line-form" hidden>
-        <label for="file-preview-line-input">Line or range</label>
+        <div id="file-preview-goto-mode" role="group" aria-label="Go to" hidden>
+          <button
+            type="button"
+            id="file-preview-goto-heading"
+            aria-pressed="false"
+          >
+            Headings
+          </button>
+          <button type="button" id="file-preview-goto-line" aria-pressed="true">
+            Line
+          </button>
+        </div>
+        <label
+          id="file-preview-heading-label"
+          for="file-preview-heading-select"
+          class="sr-only"
+          hidden
+          >Heading</label
+        >
+        <select
+          id="file-preview-heading-select"
+          class="answer-field"
+          dir="auto"
+          hidden
+        ></select>
+        <label id="file-preview-line-label" for="file-preview-line-input"
+          >Line or range</label
+        >
         <input
           id="file-preview-line-input"
           type="text"
@@ -1738,7 +1765,9 @@
           placeholder="12 or 12–18"
           aria-describedby="file-preview-line-error"
         />
-        <button type="submit" class="secondary">Go</button>
+        <button type="submit" id="file-preview-line-submit" class="secondary">
+          Go
+        </button>
         <button id="file-preview-line-cancel" type="button" class="secondary">
           Cancel
         </button>
