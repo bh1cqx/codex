@@ -62,6 +62,7 @@ import {
   installHeaderActions,
   installNavigator,
   loadedMessageMatch,
+  messageExcerpt,
   resourceBytes,
   installResourceMonitor,
   installRowMenu,
@@ -4504,6 +4505,23 @@ function assistantMarkdown(text, live = false) {
   if (prepared?.pending) body.dataset.pendingFollowup = "";
   return body;
 }
+function userAttachment(part, inputs) {
+  if (part.type === "skill" || part.type === "mention")
+    return inputs.some((p) => p.type === "text" && p.text.includes(part.name))
+      ? null
+      : { label: part.name };
+  if (part.type === "image" && inlineImage.test(part.url || ""))
+    return { label: "Attached image", image: part.url };
+  const label =
+    { image: "Image", localImage: "Image", audio: "Audio", localAudio: "Audio" }[
+      part.type
+    ] || readableType(part.type);
+  const target =
+    part.path ||
+    part.fileId ||
+    (/^https?:\/\//i.test(part.url || "") && part.url);
+  return { label, target };
+}
 function userContent(inputs = []) {
   const body = el("div", "rich user-content");
   for (const part of inputs) {
@@ -4513,34 +4531,19 @@ function userContent(inputs = []) {
       body.append(paragraph);
       continue;
     }
+    const attachment = userAttachment(part, inputs);
+    if (!attachment) continue;
+    const { label, image, target } = attachment;
     if (part.type === "skill" || part.type === "mention") {
-      if (
-        !inputs.some(
-          (input) => input.type === "text" && input.text.includes(part.name),
-        )
-      )
-        body.append(el("code", "", part.name));
-      continue;
-    }
-    if (part.type === "image" && inlineImage.test(part.url || "")) {
+      body.append(el("code", "", label));
+    } else if (image) {
       const img = el("img", "attachment");
-      img.alt = "Attached image";
+      img.alt = label;
       img.loading = "lazy";
       img.decoding = "async";
-      img.src = part.url;
+      img.src = image;
       body.append(img);
     } else {
-      const label =
-        {
-          image: "Image",
-          localImage: "Image",
-          audio: "Audio",
-          localAudio: "Audio",
-        }[part.type] || readableType(part.type);
-      const target =
-        part.path ||
-        part.fileId ||
-        (/^https?:\/\//i.test(part.url || "") && part.url);
       const entry = el("p", "file-path", label);
       if (target) entry.append(" · ", part.path ? pathLink(part.path) : target);
       body.append(entry);
@@ -5636,26 +5639,87 @@ function firstUnreadFor(threadId) {
   }
   return capturedUnread?.id === threadId ? capturedUnread.position : null;
 }
-function turnOutline() {
-  const turns = state.historyTurn
-    ? [state.historyTurn, ...state.turns]
-    : state.turns;
+let projectedHistory;
+function historyWithQuestions() {
+  if (
+    projectedHistory?.recent !== state.turns ||
+    projectedHistory?.older !== state.historyTurn
+  ) {
+    const turns = state.historyTurn
+      ? [state.historyTurn, ...state.turns]
+      : state.turns;
+    projectedHistory = {
+      recent: state.turns,
+      older: state.historyTurn,
+      turns,
+      questions: questionProjection(turns),
+    };
+  }
+  return projectedHistory;
+}
+function* outlinePrompts(turn, questions) {
+  for (const item of turn.items ?? []) {
+    const rows = questions.sources.get(item) ?? questions.fallbacks.get(item);
+    for (const row of rows ?? []) {
+      yield [item, row.prompt];
+      for (const answer of row.answers) yield [item, answer];
+    }
+    if (item.type !== "userMessage" || isStreamRetry(item)) continue;
+    // The transcript replaces a native reply envelope with its question card.
+    const content = item.content ?? [];
+    const inputs = rows ? content.filter((part) => part.type !== "text") : content;
+    const text = inputs
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join(" ")
+      .trim();
+    if (text) yield [item, text];
+    for (const part of inputs) {
+      if (part.type === "text") continue;
+      const attachment = userAttachment(part, inputs);
+      if (attachment) {
+        const { label, target } = attachment;
+        yield [item, target ? `${label} · ${target}` : label];
+      }
+    }
+  }
+}
+function outlineEntry(turn, questions, query) {
+  let opening;
+  for (const [item, text] of outlinePrompts(turn, questions)) {
+    if (!text) continue;
+    const first = opening === undefined;
+    if (first) opening = text.slice(0, 120).split("\n", 1)[0];
+    if (!query) return { title: opening };
+    const hit = loadedMessageMatch(text, query);
+    if (!hit) continue;
+    if (
+      first &&
+      hit.end <= opening.length &&
+      item.type === "userMessage" &&
+      !questions.fallbacks.has(item)
+    )
+      return { title: opening, range: hit };
+    return {
+      itemId: item.id,
+      loadedQuery: query,
+      ...messageExcerpt(text, hit.start, hit.end - hit.start, 8),
+    };
+  }
+  if (opening !== undefined) return;
+  const title =
+    (turn.items?.some(isStreamRetry) ? "Retrying response" : "") ||
+    `Turn ${turn.startedAt ? new Date(turn.startedAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : turn.id}`;
+  const range = loadedMessageMatch(title, query);
+  if (!query || range) return { title, range };
+}
+function turnOutline(query = "") {
+  const { turns, questions } = historyWithQuestions();
   const first = firstUnreadFor(state.selectedId);
   return turns
-    .map((turn, index) => {
-      const latest = turn.items?.find(
-        (item) => item.type === "userMessage" && !isStreamRetry(item),
-      );
-      const prompt = latest?.content
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join(" ")
-        .trim()
-        .split(/\n/)[0];
-      const title =
-        prompt?.slice(0, 120) ||
-        (turn.items?.some(isStreamRetry) ? "Retrying response" : "") ||
-        `Turn ${turn.startedAt ? new Date(turn.startedAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : turn.id}`;
+    .flatMap((turn, index) => {
+      const entry = outlineEntry(turn, questions, query);
+      if (!entry) return [];
       const meta = [
         turn.status === "inProgress"
           ? "Working"
@@ -5682,7 +5746,7 @@ function turnOutline() {
       return {
         id: turn.id,
         turnId: turn.id,
-        title,
+        ...entry,
         detail: meta.filter(Boolean).join(" · "),
       };
     })
@@ -6874,10 +6938,7 @@ function renderHistory(changedThread) {
     });
   }
   addActivityRun(entries, hooks.get(null) || [], expanded);
-  const displayTurns = state.historyTurn
-    ? [state.historyTurn, ...state.turns]
-    : state.turns;
-  const questions = questionProjection(displayTurns);
+  const { turns: displayTurns, questions } = historyWithQuestions();
   let newestTurnOffset = 0;
   let resultIndex;
   for (const turn of displayTurns) {
