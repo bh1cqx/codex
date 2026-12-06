@@ -102,6 +102,27 @@ function mock() {
           }),
         );
     },
+    replaceFiles(changes, diff) {
+      for (const peer of peers) {
+        peer.send(
+          JSON.stringify({
+            method: "item/fileChange/patchUpdated",
+            params: {
+              threadId: id,
+              turnId: main.id,
+              itemId: main.items[0].id,
+              changes,
+            },
+          }),
+        );
+        peer.send(
+          JSON.stringify({
+            method: "turn/diff/updated",
+            params: { threadId: id, turnId: main.id, diff },
+          }),
+        );
+      }
+    },
   };
 }
 const panel = (p) =>
@@ -501,7 +522,68 @@ async function reviewQueue(browser, mobile) {
       await nav(p, source).locator(".diff-directory").textContent(),
       "src/",
     );
+    await hidePicker();
+    await viewed(p, image).check();
+    const toggles = panel(p).locator(".diff-file-toggle");
+    const expanded = () =>
+      toggles.and(p.locator('[aria-expanded="true"]')).count();
+    assert.equal(await expanded(), 2);
+    const individualClicks = await toggles.first().evaluateHandle((toggle) => {
+      const clicks = [];
+      toggle.closest("#diff-changes").addEventListener("click", (e) => {
+        if (e.target.closest(".diff-file-toggle")) clicks.push(e.target);
+      });
+      return clicks;
+    });
+    const collapse = panel(p).getByRole("button", {
+      name: "Collapse all files",
+      exact: true,
+    });
+    const expand = panel(p).getByRole("button", {
+      name: "Expand all files",
+      exact: true,
+    });
+    await openDiffControl(p, "options");
+    assert(
+      await collapse.isVisible(),
+      "A multi-file overview should offer Collapse all files",
+    );
+    await act(collapse);
+    assert.equal(await expanded(), 0);
+    assert(
+      await (mobile ? p.locator("#diff-options-toggle") : expand).evaluate(
+        (button) => button === document.activeElement,
+      ),
+    );
+    await openDiffControl(p, "options");
+    await act(expand);
+    assert.equal(await expanded(), 3);
+    assert.equal(await individualClicks.evaluate((clicks) => clicks.length), 0);
+    assert(await viewed(p, image).isChecked());
+    assert.equal(
+      await p.locator("#diff-review-progress").innerText(),
+      "1/3 viewed",
+    );
+    await viewed(p, image).uncheck();
+    await openDiffControl(p, "options");
+    await collapse.focus();
+    host.replaceFiles([file(config, settings)], "");
+    await p.waitForFunction(
+      () =>
+        document.querySelectorAll("#diff-changes .diff-file-toggle").length ===
+        1,
+    );
+    const nextFocus = mobile
+      ? p.locator("#diff-options-toggle")
+      : toggles.first();
+    await nextFocus.and(p.locator(":focus")).waitFor();
+    host.replaceFiles([file(source, original), file(config, settings)], binary);
+    await group(p, image).waitFor();
+    await openDiffControl(p, "files");
     await nav(p, originalOrder[0]).click();
+    await openDiffControl(p, "options");
+    assert((await collapse.isHidden()) && (await expand.isHidden()));
+    if (mobile) await p.locator("#diff-options-toggle").tap();
     await act(advance(originalOrder[0]));
     await group(p, originalOrder[1]).waitFor();
     assert.equal(new URL(p.url()).searchParams.get("diff"), originalOrder[1]);

@@ -4887,7 +4887,8 @@ dialog h2 {
   color: var(--accent);
   font-size: 11px;
 }
-#diff-git-refresh {
+#diff-git-refresh,
+#diff-fold-all {
   min-height: 32px;
   white-space: nowrap;
 }
@@ -4916,7 +4917,8 @@ dialog h2 {
     max-width: none;
     min-height: 44px;
   }
-  #diff-git-refresh {
+  #diff-git-refresh,
+  #diff-fold-all {
     min-height: 44px;
   }
   #diff-git-source-info {

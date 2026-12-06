@@ -219,6 +219,8 @@ On a phone, tap the file count to search or switch files. **Diff options** conta
 
 Select lines within a patch and choose **Ask Codex about this** to append the excerpt to the session draft. It includes the recorded file path, turn, and available before/after line numbers. You can add a question or select more lines before sending. In a detached diff window, the draft opens in that window's session.
 
+In a diff with several files, **Collapse all files** shows just the file headings. **Expand all files** reopens their patches. Both keep your **Viewed** marks. On a phone, open **Diff options** to find these actions.
+
 Right-click a session row, press Shift+F10 on a focused row, or use its **•••** button for quick actions. Choose **Copy session link** to reopen a saved session or side conversation through the same installation. Links opened on a direct loopback server need a tab authorized with that server’s launch URL. On touchscreens, a short swipe reveals buttons. Swipe right to copy the session ID, or farther to pin or unpin. Swipe left to rename, or farther to open the archive confirmation. The row shows what releasing will do. Drag back toward the starting point to cancel.
 
 Right-click a session row or open its **•••** menu, then select a colored rectangle. The conversation’s **•••** menu has the same swatches. Choose **None** to clear a color, or select several rows first to color them together. In **Preferences → Session colors**, choose **Marker** for a square beside the title or **Row background** to tint the full list row. The host saves both the assigned colors and the display preference.
