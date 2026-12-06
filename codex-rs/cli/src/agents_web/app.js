@@ -32,7 +32,12 @@ import {
   sessionDiff,
 } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
-import { inlineImagePreview, installFilePreview } from "./file-preview.js";
+import {
+  inlineImagePreview,
+  installFilePreview,
+  rasterMime,
+  rasterUrl,
+} from "./file-preview.js";
 import { inlineImage, TabAttachmentDrafts } from "./attachment-drafts.js";
 import {
   followupLabels,
@@ -4756,6 +4761,71 @@ function toolCode(value, language, className = "") {
   highlightToolText(pre, pretty(value) ?? "", language);
   return pre;
 }
+function mcpText(text) {
+  const paragraph = el("p", "tool-result-text", text);
+  paragraph.dir = "auto";
+  return paragraph;
+}
+function mcpMedia({ type, mimeType, data }) {
+  const mime =
+    typeof mimeType === "string" ? mimeType.trim().toLowerCase() : "";
+  const label = `Returned ${type}${mime ? ` (${mime})` : ""}`;
+  const fallback = mcpText(label);
+  if (type !== "image" || !mime || typeof data !== "string") return fallback;
+  const prefix = `data:${mime};base64,`;
+  if (data.slice(0, 5).toLowerCase() === "data:") {
+    if (data.slice(0, prefix.length).toLowerCase() !== prefix) return fallback;
+    data = data.slice(prefix.length);
+  }
+  const src = rasterUrl(prefix + data);
+  if (!src) return fallback;
+  const image = el("img", "attachment");
+  image.alt = label;
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.onerror = () => image.replaceWith(fallback);
+  image.src = src;
+  return image;
+}
+function appendMcpResult(body, { content, structuredContent, ...details }) {
+  for (const block of content) {
+    let extra;
+    if (block?.type === "text" && typeof block.text === "string") {
+      const { type, text, ...fields } = block;
+      body.append(mcpText(text));
+      extra = fields;
+    } else if (block?.type === "image" || block?.type === "audio") {
+      const { type, mimeType, data, ...fields } = block;
+      body.append(mcpMedia({ type, mimeType, data }));
+      extra = fields;
+    } else if (
+      block?.type === "resource" &&
+      block.resource &&
+      typeof block.resource === "object"
+    ) {
+      const { type, resource, ...fields } = block;
+      const { blob, text, ...properties } = resource;
+      body.append(
+        el("div", "tool-field", blob == null ? "Resource" : "Binary resource"),
+      );
+      if (typeof text === "string") body.append(mcpText(text));
+      else if (text != null) properties.text = text;
+      extra = { ...fields, resource: properties };
+    } else {
+      body.append(toolCode(block));
+    }
+    if (extra && Object.keys(extra).length) body.append(toolCode(extra));
+  }
+  if (structuredContent != null)
+    body.append(
+      el("div", "tool-field", "Structured output"),
+      toolCode(structuredContent),
+    );
+  if (Object.values(details).some((value) => value != null))
+    body.append(toolCode(details));
+  else if (!content.length && structuredContent == null)
+    body.append(el("p", "tool-result-text", "No output."));
+}
 function toolContent(item) {
   const body = el("div", "tool-content");
   if (item.type === "preToolCheck") {
@@ -4786,9 +4856,19 @@ function toolContent(item) {
     }
     if (result != null) {
       body.append(
-        el("div", "tool-field", item.error ? "Error" : "Output"),
-        toolCode(result),
+        el(
+          "div",
+          "tool-field",
+          item.error || item.result?.isError ? "Error" : "Output",
+        ),
       );
+      if (
+        item.type === "mcpToolCall" &&
+        !item.error &&
+        Array.isArray(result.content)
+      )
+        appendMcpResult(body, result);
+      else body.append(toolCode(result));
     }
   } else {
     const value =
@@ -9073,14 +9153,9 @@ function appendToDraft(id, text, attachments, maxBytes = Infinity) {
 }
 async function imageUrl(file) {
   const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
-  const ascii = String.fromCharCode(...header);
-  let mime;
-  if (ascii.startsWith("\x89PNG\r\n\x1a\n")) mime = "image/png";
-  else if (ascii.startsWith("\xff\xd8\xff")) mime = "image/jpeg";
-  else if (/^GIF8[79]a/.test(ascii)) mime = "image/gif";
-  else if (ascii.startsWith("RIFF") && ascii.slice(8) === "WEBP")
-    mime = "image/webp";
-  else throw new Error(`“${file.name}” needs a PNG, JPEG, GIF, or WebP image.`);
+  const mime = rasterMime(String.fromCharCode(...header));
+  if (!mime)
+    throw new Error(`“${file.name}” needs a PNG, JPEG, GIF, or WebP image.`);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
