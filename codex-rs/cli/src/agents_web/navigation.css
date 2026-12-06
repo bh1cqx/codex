@@ -111,6 +111,11 @@
   margin: 0;
   font-size: 17px;
 }
+#navigator-project {
+  color: var(--accent);
+  font-size: var(--other-font-size, 13px);
+  overflow-wrap: anywhere;
+}
 .navigator-query {
   display: flex;
   align-items: stretch;
@@ -236,7 +241,15 @@
   color: var(--muted);
   font-size: var(--other-font-size, 11px);
 }
-.archive-directory {
+.navigator-option .option-name :is(strong, small):has(mark) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.archive-directory,
+.project-directory {
   direction: rtl;
   text-align: left;
 }
@@ -305,15 +318,23 @@
   .archive-option > small {
     justify-self: end;
   }
-  #navigator-list:has(small mark) .navigator-option {
+  #navigator-list:has(small mark) .navigator-option,
+  .navigator-option:has(> .pill) {
     flex-wrap: wrap;
     gap: 2px 6px;
   }
-  #navigator-list:has(small mark) .option-name {
+  #navigator-list:has(small mark) .option-name,
+  .navigator-option:has(> .pill) .option-name {
     flex-basis: 100%;
   }
-  #navigator-list:has(small mark) .pill {
+  #navigator-list:has(small mark) .pill,
+  .navigator-option > .pill {
     margin-inline-start: auto;
+  }
+  .navigator-option > :is(time, .pill) {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 @media (pointer: coarse) {

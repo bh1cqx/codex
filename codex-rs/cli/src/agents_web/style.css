@@ -4288,6 +4288,16 @@ pre {
   accent-color: var(--accent);
   cursor: inherit;
 }
+.group-browse {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  flex: none;
+  color: var(--accent);
+}
+.group-browse:focus-visible {
+  outline-offset: -2px;
+}
 .group-toggle {
   display: flex;
   align-items: center;
@@ -4349,13 +4359,15 @@ pre {
   outline-offset: -2px;
 }
 @media (hover: hover) {
-  .group-toggle:hover {
+  .group-toggle:hover,
+  .group-browse:hover {
     background: var(--catalog-hover);
     color: var(--ink);
   }
 }
 @media (pointer: coarse) {
-  .group-select {
+  .group-select,
+  .group-browse {
     min-width: 44px;
   }
   .group-toggle {

@@ -913,6 +913,7 @@ export function createAgentClient({
     threads: [],
     catalogStatus: "loading",
     catalogMetadataRevision: 0,
+    projectListRevision: 0,
     hasMoreThreads: false,
     mainId: singleThreadId,
     mainThread: null,
@@ -986,7 +987,7 @@ export function createAgentClient({
   let visible = THREAD_PAGE;
   let listing, catalogPeer, sessionBatch;
   const projectNames = new Map();
-  let projectLookup;
+  let projectLookup, projectListing;
   let projectNamesUnsupported = false;
   let acceptsListIds = true;
   let verifyLoadedMembership = false;
@@ -2463,6 +2464,256 @@ export function createAgentClient({
       sortDirection: "desc",
       ...scope,
     });
+  }
+
+  function unsupportedProjectScope() {
+    return Object.assign(
+      new Error("This daemon does not support this project filter."),
+      {
+        code: "PROJECT_SCOPE_UNSUPPORTED",
+      },
+    );
+  }
+
+  function affectsProjectSessions(method, params) {
+    const project = projectListing;
+    if (!project) return false;
+    if (method === "project/changed") return params.projectId === project.id;
+    if (method === "thread/started")
+      return params.thread?.projectId === project.id;
+    if (
+      ![
+        "thread/name/updated",
+        "thread/project/updated",
+        "thread/archived",
+        "thread/deleted",
+        "thread/unarchived",
+      ].includes(method)
+    )
+      return false;
+    if (method === "thread/project/updated" && params.projectId === project.id)
+      return true;
+    if (project.origins.has(params.threadId)) return true;
+    const member = state.threads.find((row) => row.id === params.threadId);
+    if (member && Object.hasOwn(member, "projectId"))
+      return member.projectId === project.id;
+    if (method === "thread/name/updated")
+      return (
+        project.pending ||
+        (project.query && params.threadName?.includes(project.query))
+      );
+    // An uncataloged session may have left or re-entered the open project.
+    return true;
+  }
+
+  function projectCurrent(project) {
+    return (
+      project === projectListing &&
+      project.peer === socket &&
+      project.account === catalogAccount &&
+      project.revision === state.projectListRevision &&
+      state.connection === "connected"
+    );
+  }
+
+  async function projectPage(project, source, from, id) {
+    const scope = { projectId: project.id, archived: false };
+    if (id) scope.includedThreadIds = [id];
+    else if (project.query) scope.searchTerm = project.query;
+    const limit = id ? 1 : THREAD_PAGE;
+    let page;
+    try {
+      page = await catalogPage(SOURCES[source], limit, from, scope);
+    } catch (error) {
+      if (
+        id &&
+        [-32600, -32602].includes(error.code) &&
+        /included.?thread.?ids/i.test(error.message)
+      )
+        return null;
+      if (
+        error.code === -32601 ||
+        ([-32600, -32602].includes(error.code) &&
+          /unknown|unsupported|not supported|unrecognized/i.test(
+            error.message,
+          ) &&
+          /project|search.?term/i.test(error.message))
+      )
+        throw unsupportedProjectScope();
+      throw error;
+    }
+    if (!projectCurrent(project))
+      throw new Error("The session project or account changed.");
+    if (
+      id &&
+      Array.isArray(page?.data) &&
+      (page.nextCursor !== null || page.data.some((row) => row?.id !== id))
+    )
+      return null;
+    if (
+      !Array.isArray(page?.data) ||
+      page.data.length > limit ||
+      !(
+        page.nextCursor === null ||
+        (typeof page.nextCursor === "string" && page.nextCursor)
+      )
+    )
+      throw new Error("Codex returned an invalid project session page.");
+    const visible = page.data.filter(
+      (row) => row && visibleThread(row) && row.archived !== true,
+    );
+    if (
+      visible.some(
+        (row) =>
+          !listedSource(row, SOURCES[source]) ||
+          (!id && row.projectId !== project.id),
+      )
+    )
+      throw unsupportedProjectScope();
+    if (
+      visible.some(
+        (row) =>
+          !savedDirectoryRow(row) || typeof row.status?.type !== "string",
+      )
+    )
+      throw new Error("Codex returned an invalid project session.");
+    if (
+      !id &&
+      project.query &&
+      !project.verified.has(source) &&
+      visible.some(
+        (row) =>
+          !row.name?.includes(project.query) &&
+          !row.preview?.includes(project.query),
+      )
+    ) {
+      // An indexed native title may match even when neither display field contains the query.
+      const control = await catalogPage(SOURCES[source], 1, null, {
+        ...scope,
+        searchTerm: crypto.randomUUID(),
+      });
+      if (!projectCurrent(project))
+        throw new Error("The session project or account changed.");
+      if (
+        !Array.isArray(control?.data) ||
+        control.data.length ||
+        control.nextCursor !== null
+      )
+        throw unsupportedProjectScope();
+      project.verified.add(source);
+    }
+    const members = id
+      ? visible.filter((row) => row.projectId === project.id)
+      : visible;
+    members.sort(byRecency);
+    return {
+      rows: members.map((row) => ({ row, from })),
+      cursor: page.nextCursor,
+    };
+  }
+
+  async function listProjectSessions(projectId, term = "", cursor = null) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    if (
+      typeof projectId !== "string" ||
+      !projectId.trim() ||
+      typeof term !== "string"
+    )
+      throw new Error("Choose a session project.");
+    if (!socket || state.connection !== "connected")
+      throw new Error("Reconnect to load project sessions.");
+    const query = term.trim();
+    if (cursor === null) {
+      projectListing = {
+        id: projectId,
+        query,
+        peer: socket,
+        account: catalogAccount,
+        revision: state.projectListRevision,
+        cursor: null,
+        verified: new Set(),
+        origins: new Map(),
+        pages: SOURCES.map(() => ({
+          rows: [],
+          cursor: null,
+          started: false,
+          seen: new Set(),
+        })),
+      };
+    }
+    const project = projectListing;
+    if (
+      !project ||
+      !projectCurrent(project) ||
+      project.id !== projectId ||
+      project.query !== query ||
+      cursor !== project.cursor
+    )
+      throw new Error("Refresh this project's session list.");
+    if (project.pending) return project.pending;
+    const load = async () => {
+      const pages = await Promise.all(
+        project.pages.map(async (old, source) => {
+          if (old.rows.length || (old.started && !old.cursor))
+            return { ...old, rows: old.rows.slice() };
+          const page = await projectPage(project, source, old.cursor);
+          if (page.cursor && old.seen.has(page.cursor))
+            throw new Error(
+              "Codex returned a repeated project session cursor.",
+            );
+          return {
+            ...page,
+            started: true,
+            seen: new Set(old.seen).add(page.cursor),
+          };
+        }),
+      );
+      if (!projectCurrent(project))
+        throw new Error("The session project or account changed.");
+      const data = [];
+      // Consume the two sorted streams until either needs another native page.
+      while (
+        data.length < THREAD_PAGE &&
+        !pages.some((p) => !p.rows.length && p.cursor)
+      ) {
+        const [a, b] = pages.map((p) => p.rows[0]?.row);
+        if (!a && !b) break;
+        const source = !a || (b && byRecency(a, b) > 0) ? 1 : 0;
+        const { row, from } = pages[source].rows.shift();
+        if (!project.origins.has(row.id)) {
+          project.origins.set(row.id, { source, from });
+          data.push(row);
+        }
+      }
+      project.pages = pages;
+      project.cursor = pages.some((p) => p.rows.length || p.cursor)
+        ? crypto.randomUUID()
+        : null;
+      return { data, nextCursor: project.cursor };
+    };
+    project.pending = load().finally(() => {
+      project.pending = null;
+    });
+    return project.pending;
+  }
+
+  async function findProjectSession(projectId, id, current = () => true) {
+    const project = projectListing;
+    const origin = project?.origins.get(id);
+    if (
+      !origin ||
+      project.id !== projectId ||
+      !projectCurrent(project) ||
+      !current()
+    )
+      return null;
+    let page;
+    if (verifyLoadedMembership && acceptsListIds)
+      page = await projectPage(project, origin.source, null, id);
+    if (!projectCurrent(project) || !current()) return null;
+    if (!page) page = await projectPage(project, origin.source, origin.from);
+    if (!projectCurrent(project) || !current()) return null;
+    return page.rows.find((entry) => entry.row.id === id)?.row ?? null;
   }
 
   async function listSource(
@@ -5810,6 +6061,7 @@ export function createAgentClient({
       state.historyTurn = null;
       state.hookRuns = [];
       catalogAccount++;
+      projectListing = null;
       resetProjectNames();
       stopDecisionCheck(true);
       clearUnreadSearch();
@@ -5859,6 +6111,10 @@ export function createAgentClient({
       refreshAccountRateLimits();
       refresh().catch(report);
       return;
+    }
+    if (affectsProjectSessions(method, p)) {
+      state.projectListRevision++;
+      changed();
     }
     if (method === "project/changed") {
       const id = p.projectId;
@@ -6366,6 +6622,7 @@ export function createAgentClient({
     revertUnsupported = false;
     acceptsListIds = true;
     verifyLoadedMembership = false;
+    projectListing = null;
     confirmedCatalogIds = null;
     clearCatalogSearch(false);
     filterPage = newFilterPage(filterPage.ids);
@@ -6870,6 +7127,11 @@ export function createAgentClient({
           installationName: installationTitle(patch.installationName),
         };
       return request("web/preferences/update", patch, applyPreferences);
+    },
+    listProjectSessions,
+    findProjectSession,
+    closeProjectSessions() {
+      projectListing = null;
     },
     async listArchived(
       cursor = null,

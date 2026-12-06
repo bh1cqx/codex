@@ -104,6 +104,294 @@ async function fixture(t, handler = () => {}, options = {}) {
   return { client, peer: peers[0], peers };
 }
 
+const projectRow = (n, time = n, fields = {}) =>
+  row(`00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, time, {
+    name: `Note ${n}`,
+    cwd: `/notes/${n}`,
+    source: "cli",
+    projectId: "p",
+    recencyAt: time,
+    ...fields,
+  });
+
+function projectFixture(t, version, respond) {
+  return fixture(t, (peer, q) => {
+    if (q.method === "initialize")
+      peer.respond(q, { userAgent: `codex/${version}` });
+    else if (q.method === "thread/list" && q.params.projectId) respond(peer, q);
+    else return false;
+    return true;
+  });
+}
+
+test("project paging merges bounded source pages by native activity and retries the original cursor", async (t) => {
+  const queries = [];
+  let fail = true;
+  const { client, peer } = await projectFixture(t, "0.174.0", (p, q) => {
+    const a = q.params,
+      named = a.sourceKinds.length > 0;
+    queries.push(a);
+    assert.deepEqual(
+      a.sourceKinds,
+      named ? ["exec", "appServer", "subAgent"] : [],
+    );
+    assert.equal(a.currentAccountOnly, true);
+    assert.equal(a.archived, false);
+    assert.equal(a.useStateDbOnly, true);
+    assert.equal(a.sortKey, "recency_at");
+    assert.equal(a.sortDirection, "desc");
+    assert.equal(a.limit, 25);
+    if (a.cursor === "next" && fail)
+      p.receive({
+        id: q.id,
+        error: { code: -32000, message: "temporarily unavailable" },
+      });
+    else if (named)
+      p.respond(
+        q,
+        page([
+          projectRow(2, 45, { source: { subAgent: { review: {} } } }),
+          projectRow(4, 10, { source: "exec" }),
+        ]),
+      );
+    else if (!a.cursor)
+      p.respond(
+        q,
+        page(
+          [
+            projectRow(1, 90, {
+              source: { custom: "atlas" },
+              cwd: "/elsewhere",
+            }),
+            projectRow(3, 40),
+          ],
+          "next",
+        ),
+      );
+    else
+      p.respond(
+        q,
+        page([
+          projectRow(5, 20),
+          projectRow(6, 14, { ephemeral: true }),
+          projectRow(7, 13, { attachedToThreadId: "main" }),
+          projectRow(8, 12, { archived: true }),
+        ]),
+      );
+  });
+  const first = await client.listProjectSessions("p");
+  assert.deepEqual(
+    first.data.map((r) => r.id),
+    [1, 2, 3].map((n) => projectRow(n).id),
+  );
+  assert(first.nextCursor);
+  assert.equal(queries.length, 2);
+  for (const args of [
+    ["different", "", first.nextCursor],
+    ["p", "different", first.nextCursor],
+    ["p", "", "next"],
+  ])
+    await assert.rejects(client.listProjectSessions(...args), /Refresh/);
+  assert.equal(queries.length, 2);
+  await assert.rejects(
+    client.listProjectSessions("p", "", first.nextCursor),
+    /temporarily unavailable/,
+  );
+  fail = false;
+  const [second, same] = await Promise.all([
+    client.listProjectSessions("p", "", first.nextCursor),
+    client.listProjectSessions("p", "", first.nextCursor),
+  ]);
+  assert.deepEqual(second, same);
+  assert.equal(queries.length, 4);
+  assert.deepEqual(
+    queries.slice(-2).map((q) => q.cursor),
+    ["next", "next"],
+  );
+  assert.deepEqual(
+    second.data.map((r) => r.id),
+    [5, 4].map((n) => projectRow(n).id),
+  );
+  assert.equal(second.nextCursor, null);
+  assert.equal(
+    peer.messages.some((q) => q.method === "thread/search"),
+    false,
+  );
+});
+
+test("project browsing verifies title and project predicates, validates native rows, and rejects repeated cursors", async (t) => {
+  let scenario = "indexed",
+    controls = 0;
+  const { client } = await projectFixture(t, "0.174.0", (p, q) => {
+    const a = q.params;
+    if (scenario === "unsupported")
+      return p.receive({
+        id: q.id,
+        error: { code: -32601, message: "projects is not supported yet" },
+      });
+    if (a.sourceKinds.length) return p.respond(q, page());
+    if (scenario === "foreign")
+      return p.respond(q, page([projectRow(1, 1, { projectId: "other" })]));
+    if (scenario === "invalid")
+      return p.respond(q, page([projectRow(1, 1, { id: "not-a-session" })]));
+    if (scenario === "repeat")
+      return p.respond(q, page([projectRow(1)], "cycle"));
+    if (a.searchTerm === "ink")
+      return p.respond(
+        q,
+        page([
+          projectRow(1, 3, { name: "Displayed notebook", preview: "A page" }),
+        ]),
+      );
+    assert(a.searchTerm);
+    controls++;
+    p.respond(q, page(scenario === "ignored" ? [projectRow(1)] : []));
+  });
+  const listed = await client.listProjectSessions("p", "ink");
+  assert.equal(listed.data.length, 1);
+  assert.equal(controls, 1);
+  for (scenario of ["ignored", "foreign", "unsupported"])
+    await assert.rejects(client.listProjectSessions("p", "ink"), {
+      code: "PROJECT_SCOPE_UNSUPPORTED",
+    });
+  scenario = "invalid";
+  await assert.rejects(
+    client.listProjectSessions("p"),
+    /invalid project session/,
+  );
+  scenario = "repeat";
+  const { nextCursor } = await client.listProjectSessions("p");
+  await assert.rejects(
+    client.listProjectSessions("p", "", nextCursor),
+    /repeated project session cursor/,
+  );
+});
+
+test("project results and clicks expire on membership or owner changes but survive ordinary status updates", async (t) => {
+  let pending,
+    hold = false;
+  const picked = projectRow(1);
+  const { client, peer } = await projectFixture(t, "0.174.0", (p, q) => {
+    if (q.params.sourceKinds.length) return p.respond(q, page());
+    if (hold) {
+      pending = q;
+      return;
+    }
+    p.respond(q, page([picked], q.params.includedThreadIds ? null : "more"));
+  });
+  const first = await client.listProjectSessions("p");
+  const rev = client.state.projectListRevision;
+  peer.notify("thread/status/changed", {
+    threadId: picked.id,
+    status: { type: "idle" },
+  });
+  assert.equal(client.state.projectListRevision, rev);
+  assert.equal((await client.findProjectSession("p", picked.id)).id, picked.id);
+  assert.deepEqual(
+    peer.messages
+      .filter((q) => q.params?.includedThreadIds && q.params?.projectId)
+      .at(-1).params.includedThreadIds,
+    [picked.id],
+  );
+  picked.projectId = "elsewhere";
+  assert.equal(await client.findProjectSession("p", picked.id), null);
+  picked.projectId = "p";
+  hold = true;
+  pending = null;
+  const click = client.findProjectSession("p", picked.id);
+  await until(() => pending);
+  peer.notify("thread/project/updated", {
+    threadId: picked.id,
+    projectId: "other",
+  });
+  assert.equal(client.state.projectListRevision, rev + 1);
+  peer.respond(pending, page([picked]));
+  await assert.rejects(click, /changed/);
+  assert.equal(await client.findProjectSession("p", picked.id), null);
+  await assert.rejects(
+    client.listProjectSessions("p", "", first.nextCursor),
+    /Refresh/,
+  );
+  hold = false;
+  const next = await client.listProjectSessions("p");
+  hold = true;
+  pending = null;
+  const inflight = client.listProjectSessions("p", "", next.nextCursor);
+  await until(() => pending);
+  peer.notify("account/updated", {});
+  peer.respond(pending, page([picked]));
+  await assert.rejects(inflight, /changed/);
+  hold = false;
+  const reopened = await client.listProjectSessions("p");
+  hold = true;
+  pending = null;
+  const closing = client.listProjectSessions("p", "", reopened.nextCursor);
+  await until(() => pending);
+  client.closeProjectSessions();
+  peer.respond(pending, page([picked]));
+  await assert.rejects(closing, /changed/);
+  assert.equal(await client.findProjectSession("p", picked.id), null);
+  const idleRevision = client.state.projectListRevision;
+  peer.notify("thread/project/updated", {
+    threadId: picked.id,
+    projectId: "p",
+  });
+  peer.notify("project/changed", { projectId: "p", changeType: "updated" });
+  assert.equal(client.state.projectListRevision, idleRevision);
+  hold = false;
+  await client.listProjectSessions("p", "Note");
+  for (const [method, params] of [
+    ["project/changed", { projectId: "unrelated" }],
+    [
+      "thread/name/updated",
+      { threadId: projectRow(901).id, threadName: "Different" },
+    ],
+  ])
+    peer.notify(method, params);
+  assert.equal(client.state.projectListRevision, idleRevision);
+  for (const [method, params] of [
+    ["thread/name/updated", { threadId: picked.id, threadName: "Different" }],
+    [
+      "thread/name/updated",
+      { threadId: projectRow(902).id, threadName: "New Note" },
+    ],
+    ["thread/archived", { threadId: projectRow(903).id }],
+    ["thread/deleted", { threadId: projectRow(903).id }],
+    ["thread/unarchived", { threadId: projectRow(903).id }],
+    ["project/changed", { projectId: "p", changeType: "updated" }],
+  ]) {
+    const revision = client.state.projectListRevision;
+    peer.notify(method, params);
+    assert.equal(client.state.projectListRevision, revision + 1, method);
+  }
+});
+
+test("older project readers recheck only the offered source page and never open an unverified sibling", async (t) => {
+  let moved = false;
+  const reads = [];
+  const { client } = await projectFixture(t, "0.170.0", (p, q) => {
+    const a = q.params;
+    reads.push(a);
+    if (a.sourceKinds.length) return p.respond(q, page());
+    if (a.cursor === null)
+      return p.respond(q, page([projectRow(1)], "distant"));
+    return p.respond(q, page([projectRow(moved ? 3 : 2)]));
+  });
+  const first = await client.listProjectSessions("p");
+  await client.listProjectSessions("p", "", first.nextCursor);
+  const id = projectRow(2).id;
+  assert.equal((await client.findProjectSession("p", id)).id, id);
+  assert.equal(reads.at(-1).cursor, "distant");
+  assert.equal(reads.at(-1).includedThreadIds, undefined);
+  moved = true;
+  assert.equal(await client.findProjectSession("p", id), null);
+  assert.equal(reads.at(-1).cursor, "distant");
+  const count = reads.length;
+  assert.equal(await client.findProjectSession("p", id, () => false), null);
+  assert.equal(await client.findProjectSession("other", id), null);
+  assert.equal(reads.length, count);
+});
+
 test("checkpoint confirmations belong to one idle session visit and tail", async (t) => {
   let history = [turn("one", [user("start", "First"), user("steer", "Later")])];
   const reverts = [];
