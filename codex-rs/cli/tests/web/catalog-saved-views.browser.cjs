@@ -650,11 +650,12 @@ async function collisions(page, tab, service) {
 
 async function keyboardNavigation(browser, width) {
   const phone = width === 320;
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width, height: 800 },
     isMobile: phone,
     hasTouch: phone,
   });
+  const page = await context.newPage();
   const service = host();
   const views = Array.from({ length: 25 }, (_, i) => ({
     ...blue,
@@ -744,8 +745,74 @@ async function keyboardNavigation(browser, width) {
       await page.locator("#clear-directory").getAttribute("title"),
       `Show all directories · ${blue.directory}`,
     );
+    const saved = service.saved();
+    const applied = saved.at(-1);
+    const open = () => act(savedButton(page), phone);
+    const close = () => act(closeButton(page), phone);
+    async function checkOpening(view, isCurrent = true) {
+      await open();
+      const expected = choice(page, view);
+      await expected.waitFor();
+      await painted(page);
+      assert(
+        await focused(expected),
+        "Saved views should reopen at the matching Apply button",
+      );
+      assert.equal(
+        await expected.getAttribute("aria-current"),
+        isCurrent ? "true" : null,
+      );
+      assert(
+        await expected.evaluate((n) => {
+          const b = n.getBoundingClientRect();
+          return n.contains(
+            document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2),
+          );
+        }),
+      );
+      await close();
+    }
+    await checkOpening(applied);
+    const other = { ...applied, name: saved[20].name };
+    saved[20] = other;
+    await checkOpening(applied);
+    await page.reload();
+    await visibleRows(page, [0]);
+    await checkOpening(applied);
+    const fresh = await context.newPage();
+    try {
+      await service.setup(fresh);
+      await fresh.goto(`${origin}/#token=test`);
+      await visibleRows(fresh, [0, 1, 2, 3, 4, 5, 6, 7]);
+      await filter(fresh, blue, phone);
+      await visibleRows(fresh, [0]);
+      await act(savedButton(fresh), phone);
+      await choice(fresh, other).waitFor();
+      assert(await focused(choice(fresh, other)));
+    } finally {
+      await fresh.close();
+    }
+    saved[saved.length - 1] = { ...applied, directory: "/changed" };
+    await checkOpening(other);
+    saved.pop();
+    await checkOpening(other);
+    await page.locator("#query").fill("Notebook");
+    await checkOpening(saved[0], false);
+    await page.locator("#query").fill("");
+    const pending = service.hold("list");
+    await open();
+    const finish = await pending;
+    await closeButton(page).focus();
+    finish();
+    await choice(page, other).waitFor();
+    assert(await focused(closeButton(page)));
+    await close();
+    saved.splice(0);
+    await open();
+    await picker(page).getByText("No saved views yet.").waitFor();
+    assert(await focused(name));
   } finally {
-    await page.close();
+    await context.close();
   }
 }
 
