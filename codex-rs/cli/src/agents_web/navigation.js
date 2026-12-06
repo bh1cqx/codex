@@ -978,6 +978,14 @@ export function installCatalogColorFilter(onChange) {
     open();
   };
   const resetTypeahead = installMenuKeys(menu, dismiss);
+  document.addEventListener("focusin", (event) => {
+    if (
+      menu.matches(":popover-open") &&
+      event.target !== trigger &&
+      !menu.contains(event.target)
+    )
+      dismiss();
+  });
   catalog.addEventListener("scroll", () => {
     if (!anchorBox || !menu.matches(":popover-open")) return;
     const box = trigger.getBoundingClientRect();
