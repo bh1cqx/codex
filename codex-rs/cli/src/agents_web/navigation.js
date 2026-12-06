@@ -1684,6 +1684,19 @@ export function loadedMessageMatch(text, query, locale) {
 
 let excerptGraphemes;
 
+export function messageExcerpt(text, pos, length, before = 40) {
+  const start = Math.max(0, pos - before),
+    end = Math.min(text.length, pos + length + 100);
+  const offset = pos - start + (start ? 1 : 0);
+  return {
+    title:
+      (start ? "…" : "") +
+      text.slice(start, end) +
+      (end < text.length ? "…" : ""),
+    range: length ? { start: offset, end: offset + length } : null,
+  };
+}
+
 function catalogMatch(text, match, excerpt) {
   const found = typeof text === "string" && match?.exec(text);
   if (!found) return null;
@@ -1849,11 +1862,12 @@ export function installNavigator({
     localSearch,
     lookup = 0;
   let refreshLocalSessions, highlightedOption;
-  let renderedLocalSessions = false;
+  let renderedKeyedMode;
   const seenSearchCursors = new Set();
   const projectedItems = new Map();
   let ownerVisit;
   let historyAvailability;
+  let outlineRecent, outlineEarlier;
   function availableHistory() {
     if (mode === "messages" || mode === "outline")
       return client.historyAvailability(sourceThreadId);
@@ -2302,6 +2316,7 @@ export function installNavigator({
 
   function draw(rows, message, previous = matches?.[selected]?.id) {
     const local = Boolean(refreshLocalSessions);
+    const keyedMode = local ? "sessions" : mode === "outline" ? "outline" : null;
     let next = rows.findIndex((row) => row.id === previous);
     if (local && next < 0 && previous && rows.length) {
       const positions = new Map(rows.map((row, i) => [row.id, i]));
@@ -2319,7 +2334,7 @@ export function installNavigator({
     if (
       old &&
       ((local &&
-        renderedLocalSessions &&
+        renderedKeyedMode === "sessions" &&
         previous &&
         (next !== selected || rows[next]?.id !== previous)) ||
         (catalogLinkScope && sessionSearch?.userSelected && focused === list))
@@ -2344,8 +2359,8 @@ export function installNavigator({
       option.type = "button";
       option.tabIndex = -1;
       option.className = "navigator-option";
-      option.id = local
-        ? `navigator-session-${row.id}`
+      option.id = keyedMode
+        ? `navigator-${local ? "session" : "turn"}-${row.id}`
         : `navigator-option-${index}`;
       option.setAttribute("role", hasActions ? "gridcell" : "option");
       option.setAttribute("aria-selected", "false");
@@ -2460,7 +2475,7 @@ export function installNavigator({
         );
       }
       option.onclick = () => {
-        if (local) {
+        if (keyedMode) {
           if (option.parentNode === list)
             choose(matches.findIndex((match) => match.id === row.id));
         } else if (matches[index] === row) choose(index, option);
@@ -2505,8 +2520,9 @@ export function installNavigator({
       wrapper.append(cell);
       return wrapper;
     };
-    if (local) {
-      if (!renderedLocalSessions) list.replaceChildren();
+    if (renderedKeyedMode && renderedKeyedMode !== keyedMode) reconcile(list, []);
+    if (keyedMode) {
+      if (!renderedKeyedMode) list.replaceChildren();
       reconcile(
         list,
         rows.map((row, index) => ({
@@ -2514,12 +2530,15 @@ export function installNavigator({
           version: [
             row.title,
             row.detail,
+            row.range?.start,
+            row.range?.end,
             JSON.stringify(row.matchedField),
             row.timestamp,
             row.id === client.state.mainId,
           ],
           build: () => buildOption(row, index),
           update(option) {
+            if (!local) return;
             const previous = option.lastElementChild;
             const current = pill(row.thread, previous);
             if (current !== previous && !previous.isEqualNode(current))
@@ -2528,10 +2547,9 @@ export function installNavigator({
         })),
       );
     } else {
-      if (renderedLocalSessions) reconcile(list, []);
       list.replaceChildren(...rows.map(buildOption));
     }
-    renderedLocalSessions = local;
+    renderedKeyedMode = keyedMode;
     highlight(next, keepInView);
     if (focusedOption && !list.contains(document.activeElement))
       (focused.isConnected ? focused : keyboardTarget).focus({
@@ -2555,19 +2573,6 @@ export function installNavigator({
         item.completedAtMs == null &&
         item[itemLifecycle] !== "item/completed",
     );
-  }
-
-  function messageExcerpt(text, pos, length) {
-    const start = Math.max(0, pos - 40),
-      end = Math.min(text.length, pos + length + 100);
-    const offset = pos - start + (start ? 1 : 0);
-    return {
-      title:
-        (start ? "…" : "") +
-        text.slice(start, end) +
-        (end < text.length ? "…" : ""),
-      range: length ? { start: offset, end: offset + length } : null,
-    };
   }
 
   function loadedMessages(term, role) {
@@ -3116,6 +3121,20 @@ export function installNavigator({
       : "No sessions yet.";
   }
 
+  function drawOutline() {
+    outlineRecent = client.state.turns;
+    outlineEarlier = client.state.historyTurn;
+    const turns = turnOutline(input.value.trim().toLocaleLowerCase());
+    const offline = historyAvailability === "offline";
+    more.hidden = offline || !client.state.hasOlderTurns;
+    more.textContent = "Load earlier turns";
+    const message = turns.length ? "" : "No matching turns.";
+    draw(
+      turns,
+      offline ? `Offline · ${message || "Showing loaded turns."}` : message,
+    );
+  }
+
   function update(note = "", restoreId, refreshPages = 0) {
     if (archivePreview) closeArchivePreview(false);
     const current = ++generation;
@@ -3149,17 +3168,7 @@ export function installNavigator({
       return;
     }
     if (mode === "outline") {
-      const turns = turnOutline().filter((row) =>
-        row.title.toLowerCase().includes(query),
-      );
-      const offline = historyAvailability === "offline";
-      more.hidden = offline || !client.state.hasOlderTurns;
-      more.textContent = "Load earlier turns";
-      const message = turns.length ? "" : "No matching turns.";
-      draw(
-        turns,
-        offline ? `Offline · ${message || "Showing loaded turns."}` : message,
-      );
+      drawOutline();
       return;
     }
     if (mode === "messages") {
@@ -3873,6 +3882,7 @@ export function installNavigator({
   };
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    outlineRecent = outlineEarlier = undefined;
     if (archivePreview) closeArchivePreview(false);
     if (mode === "archived") client.closeArchived();
     if (mode === "project") client.closeProjectSessions();
@@ -4066,6 +4076,15 @@ export function installNavigator({
           update("", undefined, Math.max(1, projectPage.pages));
         else projectCaption();
       } else if (historyAvailability !== availableHistory()) update();
+      else if (
+        mode === "outline" &&
+        (historyAvailability === "online" ||
+          historyAvailability === "offline") &&
+        !more.disabled &&
+        (outlineRecent !== client.state.turns ||
+          outlineEarlier !== client.state.historyTurn)
+      )
+        drawOutline();
     },
     refreshScopedSessions() {
       rememberVisit();
