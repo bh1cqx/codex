@@ -1710,6 +1710,7 @@ export function installNavigator({
     timeStyle: "medium",
   });
   const more = byId("navigator-more");
+  const retry = byId("navigator-retry");
   const empty = byId("navigator-empty");
   const archive = byId("navigator-archive");
   const titles = {
@@ -2732,11 +2733,34 @@ export function installNavigator({
     }
   }
 
+  function localSessionNotice(hasMatches) {
+    const { connection, catalogStatus } = client.state;
+    if (connection === "connecting")
+      return hasMatches
+        ? "Reconnecting. Showing loaded sessions."
+        : "Connecting to the daemon…";
+    if (connection !== "connected")
+      return hasMatches
+        ? "Disconnected. Showing loaded sessions."
+        : "Disconnected. Waiting to reconnect…";
+    if (catalogStatus === "error")
+      return hasMatches
+        ? "Could not refresh sessions. Showing loaded sessions."
+        : "Could not load sessions.";
+    if (catalogStatus === "loading")
+      return hasMatches ? "Refreshing loaded sessions…" : "Loading sessions…";
+    if (hasMatches) return "";
+    return scope
+      ? "No matching sessions in the loaded list."
+      : "No sessions yet.";
+  }
+
   function update(note = "", restoreId) {
     const current = ++generation;
     clearTimeout(timer);
     sessionSearch = null;
     refreshLocalSessions = null;
+    retry.hidden = true;
     more.disabled = false;
     updateHeader();
     const term = input.value.trim();
@@ -2887,25 +2911,27 @@ export function installNavigator({
     const match = sessionSearchPattern(term);
     const exactId = exactSessionId(query);
     if (scope || !query) {
-      refreshLocalSessions = (notice = note) => {
-        note = notice;
+      refreshLocalSessions = () => {
         updateHeader();
         if (match && !exactId) client.loadProjectNames();
         const confirmed = exactId && client.catalogSessionById(exactId);
         const rows = localSessionMatches(query, match, exactId, confirmed);
-        const hideMore = Boolean(query) || !client.state.hasMoreThreads;
-        const focusMore = document.activeElement === more;
+        const { connection, catalogStatus, hasMoreThreads } = client.state;
+        const online = connection === "connected";
+        const hideMore =
+          !online ||
+          catalogStatus !== "ready" ||
+          Boolean(query) ||
+          !hasMoreThreads;
+        const hideRetry = !online || catalogStatus !== "error";
+        const focused = document.activeElement;
         if (more.hidden !== hideMore) more.hidden = hideMore;
-        if (focusMore && hideMore)
+        if (retry.hidden !== hideRetry) retry.hidden = hideRetry;
+        if ((focused === more && hideMore) || (focused === retry && hideRetry))
           keyboardTarget.focus({ preventScroll: true });
         draw(
           exactId ? orderSessionMatches(rows, byCreation) : rows,
-          note ||
-            (rows.length
-              ? ""
-              : scope
-                ? "No matching sessions in the loaded list."
-                : "No sessions loaded."),
+          localSessionNotice(rows.length > 0),
         );
       };
       return refreshLocalSessions();
@@ -3186,7 +3212,24 @@ export function installNavigator({
       choose(selected);
     }
   });
+  retry.onclick = () => {
+    if (!refreshLocalSessions || !current(generation)) return;
+    keyboardTarget.focus({ preventScroll: true });
+    if (
+      client.state.connection === "connected" &&
+      client.state.catalogStatus === "error"
+    )
+      client.refresh().catch(() => {}); // The catalog status reports the failure.
+  };
   more.onclick = async () => {
+    if (
+      refreshLocalSessions &&
+      (!current(generation) ||
+        client.state.connection !== "connected" ||
+        client.state.catalogStatus !== "ready" ||
+        !client.state.hasMoreThreads)
+    )
+      return;
     if (sessionSearch) {
       if (keyboardTarget === list) list.focus({ preventScroll: true });
       return findSessions(sessionSearch);
@@ -3209,12 +3252,12 @@ export function installNavigator({
         ? client.loadOlderTurns()
         : client.loadMoreThreads());
       if (current(n)) {
-        if (refreshLocalSessions) refreshLocalSessions("");
+        if (refreshLocalSessions) refreshLocalSessions();
         else update();
       }
     } catch (error) {
       if (current(n)) {
-        if (refreshLocalSessions) refreshLocalSessions(error.message);
+        if (refreshLocalSessions) refreshLocalSessions();
         else {
           empty.textContent = error.message;
           empty.hidden = false;
