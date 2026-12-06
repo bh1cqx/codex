@@ -28,9 +28,9 @@ const main = {
   primary: primary(),
   secondary: secondary(),
 };
-function source(initial = main) {
-  let limits = initial,
-    prefs = { colorScheme: "dark", palette: "codex" },
+function source(initial = main, additional = {}) {
+  const buckets = { codex: initial, ...additional };
+  let prefs = { colorScheme: "dark", palette: "codex" },
     unsupported = false;
   const peers = new Set(),
     updates = [],
@@ -41,12 +41,19 @@ function source(initial = main) {
   return {
     updates,
     reads,
+    changeAccount() {
+      notify("account/updated", {});
+    },
     clearConnection() {
       unsupported = true;
       for (const p of peers) p.close();
     },
     push(patch) {
-      limits = { ...limits, ...patch };
+      const id = patch.limitId ?? "codex";
+      const updated = { ...buckets[id], ...patch };
+      for (const key of ["primary", "secondary"])
+        if (patch[key]) updated[key] = { ...buckets[id]?.[key], ...patch[key] };
+      buckets[id] = updated;
       notify("account/rateLimits/updated", { rateLimits: patch });
     },
     setup: fixture([threadId], ({ id, method, peer, params }) => {
@@ -57,7 +64,7 @@ function source(initial = main) {
       const reply = (result) => peer.send(JSON.stringify({ id, result }));
       if (method === "account/rateLimits/read") {
         reads.push(method);
-        if (unsupported || !limits)
+        if (unsupported || !buckets.codex)
           peer.send(
             JSON.stringify({
               id,
@@ -67,8 +74,7 @@ function source(initial = main) {
               },
             }),
           );
-        else
-          reply({ rateLimits: limits, rateLimitsByLimitId: { codex: limits } });
+        else reply({ rateLimits: buckets.codex, rateLimitsByLimitId: buckets });
       } else if (method === "web/preferences/get") reply(prefs);
       else if (method === "web/preferences/update") {
         updates.push(params);
