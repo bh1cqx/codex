@@ -246,6 +246,7 @@ async function verifyRowKeys(browser, mobile) {
     await open();
     await typed("r", "Rename");
     await typed("c", "Copy session link");
+    await typed("c", "Copy working directory");
     await typed("c", "Copy ID");
     await typed("c", "Copy session link");
     await typed("f", "Filter to this directory");

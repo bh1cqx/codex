@@ -43,6 +43,7 @@ function host(catalogIds = ids) {
     listTmuxAfter = null,
     offline = false;
   return {
+    records,
     requests,
     pins,
     archived,
@@ -94,6 +95,7 @@ function host(catalogIds = ids) {
               data: source.filter(
                 (t) =>
                   (!params.sectionId || pins.has(t.id)) &&
+                  (!params.cwd || t.cwd === params.cwd) &&
                   (!params.sourceKinds?.length ||
                     params.sourceKinds.includes(t.source)),
               ),
@@ -101,6 +103,7 @@ function host(catalogIds = ids) {
             });
             break;
           }
+          case "thread/read":
           case "thread/resume":
             send({
               thread: records.find((t) => t.id === params.threadId),
@@ -186,6 +189,105 @@ async function expectSelection(p, ids) {
     [...ids].sort(),
   );
 }
+function mockClipboard() {
+  Object.defineProperty(navigator, "clipboard", {
+    value: {
+      writeText: async (text) => {
+        if (window.denyClipboard) throw new Error("Clipboard unavailable");
+        window.copied = text;
+      },
+    },
+  });
+}
+async function copyDirectory(browser, mobile) {
+  const p = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1320, height: 810 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const api = host();
+    const cwd = "/work/shared/Design notes\tand\nplans\r\n2026 ";
+    api.records.find((t) => t.id === b).cwd = cwd;
+    delete api.records.find((t) => t.id === f).cwd;
+    await api.setup(p);
+    await p.addInitScript(mockClipboard);
+    await p.goto(`${origin}/?thread=${a}#token=test`);
+    const draft = "Keep the current draft";
+    await p.locator("#message:enabled").fill(draft);
+    const use = (el) => (mobile ? el.tap() : el.press("Enter"));
+    if (mobile) await use(p.locator("#back"));
+    await row(p, a).locator(".draft-marker").waitFor();
+    const open = async (id) => {
+      if (mobile) await entry(p, id).locator(".row-more").tap();
+      else await row(p, id).click({ button: "right" });
+      await menu(p).waitFor();
+    };
+    const copy = item(p, "Copy working directory");
+    await open(b);
+    assert(
+      await copy.isVisible(),
+      "A session with a cwd should offer to copy it",
+    );
+    await use(copy);
+    assert.equal(await p.evaluate(() => window.copied), cwd);
+    await open(f);
+    assert(await copy.isHidden());
+    await p.keyboard.press("Escape");
+    await open(b);
+    await use(item(p, "Filter to this directory"));
+    await p.locator("#clear-directory").waitFor();
+    await open(b);
+    await p.evaluate(() => (window.denyClipboard = true));
+    await use(copy);
+    const field = p.getByRole("textbox", {
+      name: "Copy this working directory",
+    });
+    assert.equal(await field.inputValue(), cwd.replace("\r\n", "\n"));
+    assert(await p.locator("#row-feedback").isHidden());
+    assert(
+      await field.evaluate(
+        (n) =>
+          n.readOnly &&
+          n === document.activeElement &&
+          n.selectionStart === 0 &&
+          n.selectionEnd === n.value.length,
+      ),
+    );
+    assert.equal(
+      await field.evaluate((n) => {
+        const clipboardData = new DataTransfer();
+        n.dispatchEvent(
+          new ClipboardEvent("copy", { clipboardData, cancelable: true }),
+        );
+        return clipboardData.getData("text/plain");
+      }),
+      cwd,
+    );
+    await use(p.getByRole("dialog").getByRole("button", { name: "Close" }));
+    api.disconnect();
+    await p.locator('#connection[data-state="disconnected"]').waitFor();
+    await p.evaluate(() => {
+      window.copied = null;
+      window.denyClipboard = false;
+    });
+    await open(b);
+    await use(copy);
+    assert.equal(await p.evaluate(() => window.copied), cwd);
+    assert.equal(
+      await p.evaluate((id) => sessionStorage.getItem(`codex-draft:${id}`), a),
+      draft,
+    );
+    assert.deepEqual(
+      api.requests
+        .filter((r) => r.method === "thread/resume")
+        .map((r) => r.params.threadId),
+      [a],
+    );
+  } finally {
+    await p.close();
+  }
+}
 async function copyLinks(browser, mobile) {
   const ctx = await browser.newContext({
     viewport: { width: mobile ? 320 : 1320, height: 810 },
@@ -196,16 +298,9 @@ async function copyLinks(browser, mobile) {
     const api = host();
     api.pins.add(b);
     await api.setup(ctx);
+    await ctx.addInitScript(mockClipboard);
     await ctx.addInitScript((draftId) => {
       sessionStorage.setItem(`codex-draft:${draftId}`, "Keep this draft");
-      Object.defineProperty(navigator, "clipboard", {
-        value: {
-          writeText: async (text) => {
-            if (window.denyClipboard) throw new Error("Clipboard unavailable");
-            window.copied = text;
-          },
-        },
-      });
     }, b);
     const p = await ctx.newPage();
     p.setDefaultTimeout(6000);
@@ -539,6 +634,7 @@ async function review(browser, mobile, capture = async () => {}) {
     await item(p, "Unpin").waitFor();
     assert.equal(await item(p, "Rename").count(), 0);
     assert.equal(await item(p, "Copy ID").count(), 0);
+    assert.equal(await item(p, "Copy working directory").count(), 0);
     await capture(p, "menu");
     await click(item(p, "Pin"));
     await p.waitForFunction(
@@ -647,6 +743,7 @@ if (require.main === module)
       b = await engine.launch();
     try {
       for (const mobile of [false, true]) {
+        await copyDirectory(b, mobile);
         await review(b, mobile);
         await toolbar(b, mobile);
         await copyLinks(b, mobile);
