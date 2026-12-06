@@ -2674,7 +2674,7 @@ function reconcile(container, entries) {
       const focused = document.activeElement;
       const keepFocus =
         focused?.matches(
-          ".row-pin, .row-more, .session-row, .group-toggle, .group-select input",
+          ".row-pin, .row-more, .session-row, .group-row button, .group-select input",
         ) && record.node.contains(focused);
       container.insertBefore(record.node, next);
       if (keepFocus && document.activeElement !== focused)
@@ -4190,6 +4190,13 @@ function renderCatalog() {
   const heading = focused
     ?.closest(".group-row")
     ?.querySelector(".group-toggle");
+  let browse = heading && focused.matches(".group-browse") ? focused : null;
+  const followBrowse =
+    browse &&
+    !browsingCatalogByScroll &&
+    focused.matches(":focus-visible") &&
+    catalogControlInView(focused);
+  const browseScroll = browse ? $("catalog").scrollTop : null;
   catalogOwner = state.catalogAccount;
   reconcile(
     list,
@@ -4243,13 +4250,14 @@ function renderCatalog() {
     const members = heading.getAttribute("aria-controls").split(" ").map($);
     const member = members.find((el) => el && !el.hidden);
     const hidden = members.find(Boolean);
+    const groupRow = current?.closest(".group-row");
     const groupCheckbox =
       focused.matches(".group-select input") &&
-      current
-        ?.closest(".group-row")
-        .querySelector(".group-select:not([hidden]) input");
+      groupRow?.querySelector(".group-select:not([hidden]) input");
+    if (browse) browse = groupRow?.querySelector(".group-browse");
     const target =
       groupCheckbox ||
+      browse ||
       current ||
       member?.querySelector(".session-row") ||
       (hidden &&
@@ -4261,6 +4269,12 @@ function renderCatalog() {
       ) ||
       activeCatalogFilter();
     target?.focus({ preventScroll: true });
+  }
+  if (browse && document.activeElement === browse) {
+    if (followBrowse && !catalogControlInView(browse))
+      revealCatalogFocus(() => browse, { center: true });
+    else if (!followBrowse && $("catalog").scrollTop !== browseScroll)
+      $("catalog").scrollTop = browseScroll;
   }
   const moreLabel =
     catalogDirectory && filterStatus === "more"
