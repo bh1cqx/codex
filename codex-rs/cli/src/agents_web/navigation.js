@@ -1771,6 +1771,7 @@ export function installNavigator({
   reconcile,
   pill,
   sessionGroup,
+  readComposerSelection,
   restorePrompt,
   jumpToTurn,
   turnOutline,
@@ -1869,6 +1870,7 @@ export function installNavigator({
   const seenSearchCursors = new Set();
   const projectedItems = new Map();
   let ownerVisit;
+  let recallSelection;
   let historyAvailability;
   let outlineRecent, outlineEarlier;
   function availableHistory() {
@@ -2028,8 +2030,10 @@ export function installNavigator({
     }
     dialog.close();
     if (mode === "sessions" || mode === "project") openThread(item.id);
-    else if (mode === "recall") restorePrompt(sourceThreadId, item.text);
-    else {
+    else if (mode === "recall") {
+      if (ownerVisit())
+        restorePrompt(sourceThreadId, item.text, recallSelection);
+    } else {
       const target = byId("messages").querySelector(
         `[data-item-id="${CSS.escape(item.id)}"]`,
       );
@@ -3641,7 +3645,11 @@ export function installNavigator({
     scope = filter;
     catalogLinkScope = initialLinkScope;
     sourceThreadId = client.state.selectedId;
-    ownerVisit = searchVisit;
+    ownerVisit =
+      next === "recall"
+        ? client.sessionVisit(sourceThreadId, { allowOffline: true })
+        : searchVisit;
+    recallSelection = next === "recall" ? readComposerSelection() : null;
     matches = [];
     input.readOnly = false;
     input.value = query;
@@ -3889,6 +3897,7 @@ export function installNavigator({
   };
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    recallSelection = null;
     outlineRecent = outlineEarlier = undefined;
     if (archivePreview) closeArchivePreview(false);
     if (mode === "archived") client.closeArchived();

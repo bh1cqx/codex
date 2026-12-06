@@ -6027,17 +6027,18 @@ export function createAgentClient({
     return online ? "online" : "offline";
   }
 
-  function sessionVisit(threadId) {
+  function sessionVisit(threadId, { allowOffline = false } = {}) {
     const peer = socket,
       account = catalogAccount,
-      visit = selection;
+      visit = selection,
+      offline = allowOffline && state.connection !== "connected";
     return () =>
-      peer !== null &&
-      peer === socket &&
       account === catalogAccount &&
       visit === selection &&
       state.selectedId === threadId &&
-      state.connection === "connected";
+      (offline
+        ? historyAvailability(threadId) === "offline"
+        : peer !== null && peer === socket && state.connection === "connected");
   }
 
   function historyAccess(
