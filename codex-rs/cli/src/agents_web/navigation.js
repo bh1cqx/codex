@@ -1766,6 +1766,10 @@ export function installNavigator({
   const retry = byId("navigator-retry");
   const empty = byId("navigator-empty");
   const archive = byId("navigator-archive");
+  const previewPanel = byId("archive-preview");
+  const previewHistory = byId("archive-preview-history");
+  const previewMore = byId("archive-preview-more");
+  const previewStatus = byId("archive-preview-status");
   const createInProject = byId("navigator-create-project-session");
   const titles = {
     sessions: "Switch sessions",
@@ -1853,7 +1857,7 @@ export function installNavigator({
     (Boolean(refreshLocalSessions) || client.state.selectedId === sourceThreadId);
   let archiveCursor = null;
   const archiveCursors = new Set();
-  let preferredArchiveId;
+  let preferredArchiveId, archiveOnline, archivePreview;
   let projectPage;
   let scope = "",
     catalogLinkScope;
@@ -1887,11 +1891,11 @@ export function installNavigator({
       highlightedOption?.setAttribute("aria-selected", "false");
       const oldButton = highlightedOption
         ?.closest('[role="row"]')
-        ?.querySelector(".find-in-result");
+        ?.querySelector(".navigator-result-action");
       if (oldButton) oldButton.tabIndex = -1;
       highlightedOption = active;
       active?.setAttribute("aria-selected", "true");
-      const button = row?.querySelector(".find-in-result");
+      const button = row?.querySelector(".navigator-result-action");
       if (button) button.tabIndex = 0;
     }
     if (!active) {
@@ -2061,6 +2065,199 @@ export function installNavigator({
       show("messages", "", query, undefined, client.sessionVisit(row.id));
   }
 
+  function closeArchivePreview(restoreFocus = true) {
+    const visit = archivePreview;
+    archivePreview = null;
+    if (previewPanel.open) previewPanel.close();
+    previewHistory.replaceChildren();
+    byId("archive-preview-title").textContent = "";
+    const path = byId("archive-preview-directory");
+    path.textContent = path.title = "";
+    previewStatus.textContent = "";
+    if (restoreFocus && visit && current(visit.generation)) {
+      const opener = list.querySelector(
+        `.archive-preview-action[data-session="${CSS.escape(visit.id)}"]`,
+      );
+      (opener ?? input).focus({ preventScroll: true });
+      list.scrollTop = visit.scrollTop;
+    }
+  }
+
+  function unavailableArchivePreview() {
+    preferredArchiveId = archivePreview.id;
+    closeArchivePreview(false);
+    draw(
+      matches.filter((row) => row.id !== preferredArchiveId),
+      "This session is no longer available in the archive.",
+    );
+    input.focus({ preventScroll: true });
+  }
+
+  function archiveTurn(turn) {
+    const group = document.createElement("section");
+    group.className = "archive-turn";
+    for (const item of turn.items ?? []) {
+      const user = item.type === "userMessage";
+      if ((!user && item.type !== "agentMessage") || isStreamRetry(item))
+        continue;
+      const parts = item.content ?? [];
+      const text = user
+        ? parts
+            .map((part) => {
+              if (part.type === "text") return part.text;
+              if (["skill", "mention"].includes(part.type))
+                return parts.some(
+                  (p) => p.type === "text" && p.text.includes(part.name),
+                )
+                  ? ""
+                  : part.name;
+              if (["image", "localImage"].includes(part.type))
+                return "Image attachment";
+              if (["audio", "localAudio"].includes(part.type))
+                return "Audio attachment";
+              return "";
+            })
+            .filter(Boolean)
+            .join("\n")
+        : previewText(item, turn);
+      if (!text.trim()) continue;
+      const message = document.createElement("article");
+      message.className = user ? "archive-prompt" : "archive-reply";
+      const speaker = document.createElement("b");
+      speaker.textContent = user ? "You" : "Codex";
+      const body = document.createElement("p");
+      body.dir = "auto";
+      body.textContent = text;
+      message.append(speaker, body);
+      group.append(message);
+    }
+    if (!group.childElementCount) return null;
+    if (Number.isFinite(turn.startedAt)) {
+      const date = new Date(turn.startedAt * 1000);
+      if (Number.isFinite(date.getTime())) {
+        const time = document.createElement("time");
+        time.dateTime = date.toISOString();
+        time.textContent = archiveDateTime.format(date);
+        group.prepend(time);
+      }
+    }
+    return group;
+  }
+
+  async function loadArchivePreview() {
+    const visit = archivePreview;
+    if (!visit || visit.loading) return;
+    const valid = () =>
+      archivePreview === visit &&
+      previewPanel.open &&
+      current(visit.generation);
+    if (!valid()) return;
+    const cursor = visit.cursor;
+    visit.loading = true;
+    previewStatus.textContent =
+      cursor == null ? "Loading saved messages…" : "Loading older turns…";
+    previewMore.setAttribute("aria-disabled", "true");
+    const top = previewHistory.scrollTop;
+    try {
+      const page = await client.readArchivedPage(visit.id, cursor, valid);
+      if (!valid()) return;
+      let first;
+      for (const turn of page.turns) {
+        if (visit.turns.has(turn.id)) continue;
+        const group = archiveTurn(turn);
+        visit.turns.add(turn.id);
+        if (group) {
+          first ??= group;
+          previewHistory.append(group);
+        }
+      }
+      const repeated =
+        page.nextCursor != null && visit.cursors.has(page.nextCursor);
+      visit.cursor = repeated ? null : page.nextCursor;
+      if (visit.cursor != null) visit.cursors.add(visit.cursor);
+      let notice = "";
+      if (repeated) notice = "The server returned a repeated history page.";
+      else if (!first) {
+        if (visit.cursor != null) notice = "No saved messages in these turns.";
+        else
+          notice = previewHistory.childElementCount
+            ? "No older messages."
+            : "No saved messages.";
+      }
+      previewStatus.textContent = notice;
+      if (
+        cursor != null &&
+        first &&
+        document.activeElement === previewMore &&
+        previewHistory.scrollTop === top
+      ) {
+        first.tabIndex = -1;
+        first.focus({ preventScroll: true });
+        first.scrollIntoView({ block: "start" });
+      } else if (
+        visit.cursor == null &&
+        document.activeElement === previewMore
+      ) {
+        const target = previewHistory.childElementCount
+          ? previewHistory
+          : byId("archive-preview-close");
+        target.focus({ preventScroll: true });
+      }
+      previewMore.textContent = "Load older turns";
+      previewMore.hidden = visit.cursor == null;
+    } catch (error) {
+      if (!valid()) return;
+      if (error.code === "ARCHIVE_UNAVAILABLE")
+        return unavailableArchivePreview();
+      previewStatus.textContent = `Could not load saved messages. ${error.message}`;
+      previewMore.textContent = "Retry";
+      previewMore.hidden = false;
+    } finally {
+      visit.loading = false;
+      if (archivePreview === visit)
+        previewMore.removeAttribute("aria-disabled");
+    }
+  }
+
+  function openArchivePreview(row, index) {
+    if (
+      archivePreview ||
+      restoring ||
+      !current(generation) ||
+      mode !== "archived" ||
+      matches[index] !== row
+    )
+      return;
+    preferredArchiveId = null;
+    highlight(index);
+    archivePreview = {
+      id: row.id,
+      generation,
+      scrollTop: list.scrollTop,
+      cursor: null,
+      turns: new Set(),
+      cursors: new Set(),
+    };
+    byId("archive-preview-title").textContent = row.title;
+    const path = byId("archive-preview-directory");
+    path.textContent = path.title = row.detail ?? "";
+    previewHistory.replaceChildren();
+    previewMore.hidden = true;
+    previewPanel.showModal();
+    previewHistory.scrollTop = 0;
+    byId("archive-preview-close").focus({ preventScroll: true });
+    void loadArchivePreview();
+  }
+  previewMore.onclick = loadArchivePreview;
+  byId("archive-preview-close").onclick = () => closeArchivePreview();
+  previewPanel.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeArchivePreview();
+  });
+  previewPanel.addEventListener("close", () => {
+    if (!previewPanel.open && archivePreview) closeArchivePreview();
+  });
+
   function draw(rows, message, previous = matches?.[selected]?.id) {
     const local = Boolean(refreshLocalSessions);
     let next = rows.findIndex((row) => row.id === previous);
@@ -2089,12 +2286,14 @@ export function installNavigator({
       const bounds = list.getBoundingClientRect();
       keepInView = option.bottom > bounds.top && option.top < bounds.bottom;
     }
-    const focusedFind =
-      document.activeElement?.closest(".find-in-result")?.dataset.session;
+    const focusedFind = document.activeElement?.closest(
+      ".navigator-result-action",
+    )?.dataset.session;
     matches = rows;
     const search = sessionSearch;
-    const hasFindActions = rows.some((row) => row.findInSession);
-    const role = hasFindActions ? "grid" : "listbox";
+    const archived = mode === "archived";
+    const hasActions = archived || rows.some((row) => row.findInSession);
+    const role = hasActions ? "grid" : "listbox";
     if (input.getAttribute("aria-haspopup") !== role)
       input.setAttribute("aria-haspopup", role);
     if (list.getAttribute("role") !== role) list.setAttribute("role", role);
@@ -2106,7 +2305,7 @@ export function installNavigator({
       option.id = local
         ? `navigator-session-${row.id}`
         : `navigator-option-${index}`;
-      option.setAttribute("role", hasFindActions ? "gridcell" : "option");
+      option.setAttribute("role", hasActions ? "gridcell" : "option");
       option.setAttribute("aria-selected", "false");
       const name = document.createElement("span");
       name.className = "option-name";
@@ -2216,25 +2415,33 @@ export function installNavigator({
             choose(matches.findIndex((match) => match.id === row.id));
         } else if (matches[index] === row) choose(index);
       };
-      if (!hasFindActions) return option;
+      if (!hasActions) return option;
       const wrapper = document.createElement("div");
       wrapper.setAttribute("role", "row");
       wrapper.append(option);
-      if (!row.findInSession) return wrapper;
-      wrapper.className = "navigator-result";
+      if (archived ? !client.hasArchivedSession(row.id) : !row.findInSession)
+        return wrapper;
+      wrapper.className = archived ? "archive-result" : "navigator-result";
       const cell = document.createElement("div");
       cell.setAttribute("role", "gridcell");
       const find = document.createElement("button");
       find.type = "button";
       find.tabIndex = -1;
-      find.className = "find-in-result secondary";
-      find.textContent = "Find matches";
-      find.title = `Find matches in ${row.title}`;
+      find.className = `navigator-result-action secondary ${archived ? "archive-preview-action" : "find-in-result"}`;
+      find.textContent = archived ? "Preview" : "Find matches";
+      find.title = archived
+        ? `Preview ${row.title}`
+        : `Find matches in ${row.title}`;
       find.setAttribute("aria-label", find.title);
-      find.setAttribute("aria-description", row.detail);
+      find.setAttribute(
+        "aria-description",
+        archived ? `${row.detail ?? ""} · Session ID ${row.id}` : row.detail,
+      );
+      if (archived) find.setAttribute("aria-haspopup", "dialog");
       find.dataset.session = row.id;
       find.onfocus = () => highlight(index);
-      find.onclick = () => findInResult(row, search);
+      find.onclick = () =>
+        archived ? openArchivePreview(row, index) : findInResult(row, search);
       cell.append(find);
       wrapper.append(cell);
       return wrapper;
@@ -2273,7 +2480,7 @@ export function installNavigator({
       });
     if (focusedFind) {
       const target = list.querySelector(
-        `.find-in-result[data-session="${CSS.escape(focusedFind)}"]`,
+        `.navigator-result-action[data-session="${CSS.escape(focusedFind)}"]`,
       );
       (target ?? input).focus({ preventScroll: true });
     }
@@ -2851,6 +3058,7 @@ export function installNavigator({
   }
 
   function update(note = "", restoreId, refreshPages = 0) {
+    if (archivePreview) closeArchivePreview(false);
     const current = ++generation;
     clearTimeout(timer);
     sessionSearch = null;
@@ -2921,11 +3129,16 @@ export function installNavigator({
       return;
     }
     if (mode === "archived") {
+      archiveOnline = client.state.connection === "connected";
       archiveCursor = null;
       archiveCursors.clear();
       preferredArchiveId = restoreId;
       more.hidden = true;
       more.textContent = "Load more archived sessions";
+      if (!archiveOnline) {
+        draw([], "Disconnected. Waiting to load archived sessions.");
+        return;
+      }
       draw([], "Loading archived sessions…");
       timer = setTimeout(
         () => loadArchived(current, term, null, note),
@@ -3292,6 +3505,7 @@ export function installNavigator({
       (next === "recall" && client.state.thread.canAcceptDirectInput === false)
     )
       return;
+    if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
     sourceAccount = client.state.catalogAccount;
@@ -3382,11 +3596,12 @@ export function installNavigator({
   };
   archive.onclick = () => {
     if (sessionWindow) return;
+    if (mode === "archived") client.closeArchived();
     mode = mode === "archived" ? "sessions" : "archived";
     const archived = mode === "archived";
     archive.setAttribute("aria-pressed", String(archived));
     byId("navigator-title").textContent = archived
-      ? "Restore a session"
+      ? "Archived sessions"
       : titles.sessions;
     input.placeholder = archived
       ? "Search archived sessions"
@@ -3532,6 +3747,8 @@ export function installNavigator({
   };
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    if (archivePreview) closeArchivePreview(false);
+    if (mode === "archived") client.closeArchived();
     if (mode === "project") client.closeProjectSessions();
     dialog.removeAttribute("aria-busy");
     generation++;
@@ -3551,7 +3768,8 @@ export function installNavigator({
     ) {
       event.preventDefault();
       if (sessionWindow) return;
-      if (dialog.open) dialog.close();
+      if (previewPanel.open) closeArchivePreview();
+      else if (dialog.open) dialog.close();
       else show("sessions");
     }
   });
@@ -3671,16 +3889,32 @@ export function installNavigator({
     showLinkedSessions: (query, matches) =>
       show("sessions", "", query, matches),
     checkSearchOwner() {
-      if (!dialog.open) return;
+      if (!dialog.open) {
+        if (archivePreview) closeArchivePreview(false);
+        return;
+      }
       if (
         (ownerVisit && !ownerVisit()) ||
         sourceAccount !== client.state.catalogAccount ||
-        (mode === "project" && client.state.selectedId !== sourceThreadId) ||
+        ((mode === "project" || mode === "archived") &&
+          client.state.selectedId !== sourceThreadId) ||
         (historyAvailability && client.state.selectedId !== sourceThreadId) ||
         (sessionSearch && !activeSessionSearch(sessionSearch))
-      )
+      ) {
+        if (archivePreview) closeArchivePreview(false);
         dialog.close();
-      else if (projectPage) {
+      } else if (mode === "archived") {
+        if (archiveOnline !== (client.state.connection === "connected")) {
+          const id =
+            archivePreview?.id ?? preferredArchiveId ?? matches[selected]?.id;
+          update("", id);
+        } else if (
+          archivePreview &&
+          !client.hasArchivedSession(archivePreview.id)
+        ) {
+          unavailableArchivePreview();
+        }
+      } else if (projectPage) {
         if (
           projectPage.revision !== client.state.projectListRevision ||
           projectPage.online !== (client.state.connection === "connected")

@@ -199,7 +199,7 @@ async function verify(browser, phone) {
     await toggle();
     assert.equal(await input.inputValue(), raw);
     assert(await input.evaluate((el) => el === document.activeElement));
-    const archived = dialog.getByRole("option", {
+    const archived = dialog.getByRole("gridcell", {
       name: /Restore and open Archive İstanbul/,
     });
     await archived.locator("mark").waitFor();
@@ -498,7 +498,7 @@ async function verifyArchive(browser, phone) {
     await page.locator("#switch-session").click();
     const dialog = page.locator("#navigator[open]");
     const input = dialog.getByRole("combobox"),
-      results = dialog.getByRole("option");
+      results = dialog.getByRole("gridcell", { name: /^Restore and open / });
     await dialog.locator("#navigator-archive").click();
     await results.nth(24).waitFor();
     assert.equal(await results.count(), 25);
@@ -553,7 +553,7 @@ async function verifyArchive(browser, phone) {
     assert(
       (
         await dialog
-          .getByRole("option", { selected: true })
+          .getByRole("gridcell", { selected: true })
           .getAttribute("aria-label")
       ).includes(sessions[1].id),
     );

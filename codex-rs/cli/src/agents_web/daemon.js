@@ -988,6 +988,8 @@ export function createAgentClient({
   let listing, catalogPeer, sessionBatch;
   const projectNames = new Map();
   let projectLookup, projectListing;
+  const archiveOrigins = new Map();
+  const archiveListings = new Set();
   let projectNamesUnsupported = false;
   let acceptsListIds = true;
   let verifyLoadedMembership = false;
@@ -2714,6 +2716,190 @@ export function createAgentClient({
     if (!page) page = await projectPage(project, origin.source, origin.from);
     if (!projectCurrent(project) || !current()) return null;
     return page.rows.find((entry) => entry.row.id === id)?.row ?? null;
+  }
+
+  function archiveUnavailable() {
+    return Object.assign(
+      new Error("This session is no longer available in the archive."),
+      { code: "ARCHIVE_UNAVAILABLE" },
+    );
+  }
+
+  function closeArchived() {
+    archiveListings.clear();
+    archiveOrigins.clear();
+  }
+
+  function forgetArchived(id) {
+    for (const removed of archiveListings) removed.add(id);
+    if (archiveOrigins.delete(id)) changed();
+  }
+
+  function archivedRow(row) {
+    return (
+      row &&
+      typeof row.id === "string" &&
+      row.id &&
+      visibleThread(row) &&
+      row.archived !== false &&
+      listedSource(row, NAMED_SOURCES)
+    );
+  }
+
+  function archivedInput(part) {
+    switch (part?.type) {
+      case "text":
+        return typeof part.text === "string"
+          ? [{ type: part.type, text: part.text }]
+          : [];
+      case "skill":
+      case "mention":
+        return typeof part.name === "string"
+          ? [{ type: part.type, name: part.name }]
+          : [];
+      case "image":
+      case "localImage":
+      case "audio":
+      case "localAudio":
+        return [{ type: part.type }];
+      default:
+        return [];
+    }
+  }
+
+  function archiveListPage(page, id) {
+    return request("thread/list", {
+      ...page,
+      archived: true,
+      sourceKinds: NAMED_SOURCES,
+      currentAccountOnly: true,
+      modelProviders: [],
+      useStateDbOnly: true,
+      ...(id && { includedThreadIds: [id] }),
+    });
+  }
+
+  async function listArchived(
+    cursor = null,
+    limit = THREAD_PAGE,
+    sortKey = "recency_at",
+  ) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    const peer = socket,
+      account = catalogAccount;
+    const origin = { cursor, limit, sortKey };
+    const removed = new Set();
+    archiveListings.add(removed);
+    try {
+      const page = await archiveListPage(origin);
+      if (
+        !archiveListings.has(removed) ||
+        peer !== socket ||
+        account !== catalogAccount
+      )
+        throw archiveUnavailable();
+      const data = page.data.filter((row) => !removed.has(row.id));
+      for (const row of data) {
+        if (archivedRow(row)) {
+          const visit = archiveOrigins.get(row.id);
+          if (visit) visit.page = origin;
+          else archiveOrigins.set(row.id, { page: origin });
+        }
+      }
+      return { ...page, data };
+    } finally {
+      archiveListings.delete(removed);
+    }
+  }
+
+  async function readArchivedPage(threadId, cursor = null, valid = () => true) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    const visit = archiveOrigins.get(threadId);
+    const peer = socket,
+      account = catalogAccount;
+    function checkVisit() {
+      if (
+        !visit ||
+        archiveOrigins.get(threadId) !== visit ||
+        !peer ||
+        peer !== socket ||
+        account !== catalogAccount ||
+        state.connection !== "connected" ||
+        !valid()
+      )
+        throw archiveUnavailable();
+    }
+    async function checkMembership() {
+      checkVisit();
+      const indexed = verifyLoadedMembership && acceptsListIds;
+      // Older daemons ignore includedThreadIds. Recheck the page that supplied the row.
+      const page = indexed
+        ? await archiveListPage(
+            { cursor: null, limit: 1, sortKey: "recency_at" },
+            threadId,
+          )
+        : await archiveListPage(visit.page);
+      checkVisit();
+      if (
+        !Array.isArray(page?.data) ||
+        (indexed &&
+          (page.nextCursor !== null ||
+            page.data.some((row) => row?.id !== threadId)))
+      )
+        throw new Error("Codex returned an invalid archive membership page.");
+      if (!page.data.some((row) => row?.id === threadId && archivedRow(row))) {
+        forgetArchived(threadId);
+        throw archiveUnavailable();
+      }
+    }
+    await checkMembership();
+    checkVisit();
+    const page = await request("thread/turns/list", {
+      threadId,
+      ...HISTORY,
+      limit: 3,
+      ...(cursor !== null && { cursor }),
+    });
+    await checkMembership();
+    checkVisit();
+    if (
+      !Array.isArray(page?.data) ||
+      page.data.length > 3 ||
+      page.data.some(
+        (turn) =>
+          typeof turn?.id !== "string" ||
+          !turn.id ||
+          !Array.isArray(turn.items) ||
+          (turn.itemsView != null && turn.itemsView !== "full"),
+      ) ||
+      !(
+        page.nextCursor == null ||
+        (typeof page.nextCursor === "string" && page.nextCursor)
+      )
+    )
+      throw new Error("Codex returned an invalid archive history page.");
+    const turns = page.data.map(({ id, startedAt, status, items }) => ({
+      id,
+      startedAt,
+      status,
+      items: items.flatMap((item) => {
+        if (item?.type === "agentMessage" && typeof item.text === "string")
+          return [{ type: item.type, id: item.id, text: item.text }];
+        if (item?.type === "userMessage" && Array.isArray(item.content)) {
+          const content = item.content.filter(Boolean);
+          if (!isStreamRetry({ ...item, content }))
+            return [
+              {
+                type: item.type,
+                id: item.id,
+                content: content.flatMap(archivedInput),
+              },
+            ];
+        }
+        return [];
+      }),
+    }));
+    return { turns, nextCursor: page.nextCursor ?? null };
   }
 
   async function listSource(
@@ -6062,6 +6248,7 @@ export function createAgentClient({
       state.historyTurn = null;
       state.hookRuns = [];
       catalogAccount++;
+      closeArchived();
       projectListing = null;
       resetProjectNames();
       stopDecisionCheck(true);
@@ -6132,6 +6319,8 @@ export function createAgentClient({
       return;
     }
     const id = p.threadId;
+    if (method === "thread/unarchived" || method === "thread/deleted")
+      forgetArchived(id);
     if (method === "web/autoAnswer/changed") {
       applyAutoAnswer(p);
       return;
@@ -6613,6 +6802,7 @@ export function createAgentClient({
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
     socket = null;
+    closeArchived();
     resetProjectNames();
     clearGoal();
     state.autoAnswer = null;
@@ -7134,26 +7324,14 @@ export function createAgentClient({
     closeProjectSessions() {
       projectListing = null;
     },
-    async listArchived(
-      cursor = null,
-      limit = THREAD_PAGE,
-      sortKey = "recency_at",
-    ) {
-      if (singleThreadId) throw new Error(fixedWindow);
-      return request("thread/list", {
-        cursor,
-        archived: true,
-        limit,
-        sourceKinds: ["cli", "vscode", "exec", "appServer", "subAgent"],
-        currentAccountOnly: true,
-        modelProviders: [],
-        sortKey,
-        useStateDbOnly: true,
-      });
-    },
+    listArchived,
+    closeArchived,
+    hasArchivedSession: (id) => archiveOrigins.has(id),
+    readArchivedPage,
     async restoreSession(threadId) {
       if (singleThreadId) throw new Error(fixedWindow);
       await request("thread/unarchive", { threadId });
+      forgetArchived(threadId);
       filterPage.checked.delete(threadId);
       historyChanged = true;
       refresh().catch(report);

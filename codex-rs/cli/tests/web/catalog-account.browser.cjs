@@ -115,7 +115,9 @@ async function verify(browser, width) {
 
     await page.locator("#switch-session").click();
     await page.locator("#navigator-archive").click();
-    await options.filter({ hasText: "Second archived" }).waitFor();
+    await picker
+      .getByRole("gridcell", { name: /^Restore and open Second archived/ })
+      .waitFor();
     switchOwner(2);
     await picker.waitFor({ state: "hidden" });
     (await nextRead(2)).finish();
