@@ -8,12 +8,13 @@ const ids = Array.from(
   (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
 );
 
-function setup(page) {
+function setup(page, appearance = {}) {
   const preferences = {
     colorScheme: "system",
     palette: "github",
     sessionListWidth: 480,
     sessionColors: { [ids[0]]: "blue", [ids[1]]: "rose" },
+    ...appearance,
   };
   const threads = ids.map((id, i) => ({
     id,
@@ -199,6 +200,99 @@ async function checkStandaloneFilterHeight(browser) {
         assert(await more(page).isVisible());
       if (!draft) assert(await more(page).isHidden());
       assert.equal(await height(), initial, "A draft must not shift the list");
+    }
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkLargeTextHitTargets(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 761, height: 830 },
+  });
+  try {
+    await setup(page, { desktopFontSizes: { other: 24 } });
+    await page.goto(`${origin}/#token=test`);
+    const first = page.locator(`.session-row[data-thread-id="${ids[0]}"]`);
+    await first.waitFor();
+    const query = page.getByRole("searchbox", {
+      name: "Search loaded sessions",
+    });
+    const grouping = page.getByRole("combobox", { name: "Group sessions" });
+    async function checkTargets(width, drafts) {
+      await frame(page);
+      const controls = page.locator(
+        "#filters button, #more-filters, #grouping, #query",
+      );
+      const intercepted = await controls.evaluateAll((nodes) =>
+        nodes
+          .filter((n) => n.getClientRects().length)
+          .flatMap((n) => {
+            const b = n.getBoundingClientRect();
+            return [2, b.width / 2, b.width - 2].flatMap((x) => {
+              const hit = document.elementFromPoint(
+                b.x + x,
+                b.y + b.height / 2,
+              );
+              return n.contains(hit)
+                ? []
+                : [
+                    `${n.id || n.dataset.filter} hit ${hit?.id || hit?.tagName}`,
+                  ];
+            });
+          }),
+      );
+      assert.deepEqual(
+        intercepted,
+        [],
+        "Catalog controls should own their full hit targets",
+      );
+      assert(
+        await query.evaluate((n) => {
+          const style = getComputedStyle(n);
+          const ctx = document.createElement("canvas").getContext("2d");
+          ctx.font = style.font;
+          return (
+            n.clientWidth -
+              parseFloat(style.paddingLeft) -
+              parseFloat(style.paddingRight) >=
+            ctx.measureText(n.placeholder).width
+          );
+        }),
+        "The search field should show its placeholder at the configured text size",
+      );
+      await layout(page, drafts);
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+        width,
+      );
+    }
+    await checkTargets(761, false);
+    for (const width of [761, 800]) {
+      await page.setViewportSize({ width: 1360, height: 830 });
+      await frame(page);
+      await select(page, "attention");
+      await page.setViewportSize({ width, height: 830 });
+      await checkTargets(width, false);
+      await select(page, "all");
+      await first.click();
+      const editor = page.locator("#message:enabled");
+      await editor.fill("Unsent notes");
+      await page.locator("#back").click();
+      await select(page, "drafts");
+      await checkTargets(width, true);
+      await grouping.click();
+      await page.keyboard.press("Escape");
+      await grouping.selectOption("directory");
+      await query.click();
+      await page.keyboard.type("Fixture 0");
+      assert.equal(await query.inputValue(), "Fixture 0");
+      assert.equal(await page.locator(".session-row:visible").count(), 1);
+      await first.click();
+      await editor.fill("");
+      await page.locator("#back").click();
+      await query.fill("");
+      await checkTargets(width, false);
     }
   } finally {
     await page.close();
@@ -408,6 +502,7 @@ async function check(browser, mobile) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await checkLargeTextHitTargets(browser);
     await checkStandaloneFilterHeight(browser);
     for (const mobile of [false, true]) await check(browser, mobile);
   } finally {
