@@ -38,23 +38,73 @@ async function check(browser, width) {
       cwd,
       updatedAt: 20 - i,
       status: { type: "idle" },
+      canAcceptDirectInput: true,
+      historyMode: "paginated",
     }));
     const writes = [];
+    const earlier = "Start with an earlier notebook.";
+    const needle = "Copper.[Case]+7";
+    const prompt = `${"Keep this context. ".repeat(24)}\nUse ${needle} in the reply.`;
+    const item = (id, value) => ({
+      type: "userMessage",
+      id,
+      content: [{ type: "text", text: value }],
+    });
+    const reply = {
+      questionItemId: "reply-marker",
+      question: "Which notebook?",
+      answer: "The blue one",
+    };
+    const envelope = (value) =>
+      `<send_user_message_question_reply>${JSON.stringify(value)}</send_user_message_question_reply>`;
+    const quoted = `Explain this example: ${envelope(reply)}`;
+    const turns = Array.from({ length: 9 }, (_, i) => ({
+      id: `turn-${i}`,
+      status: "completed",
+      items: [item(`p-${i}`, i ? `Note ${i}` : earlier)],
+    }));
+    const followUps = turns.at(-1).items;
+    followUps.push(
+      item("legacy-answer", envelope(reply)),
+      item(
+        "ide-answer",
+        `# Context from my IDE setup:\nNotebook\n## My request for Codex:\n${envelope([reply])}`,
+      ),
+      item("quoted", quoted),
+      item("steer", prompt),
+    );
     await fixture(
       rows.map((row) => row.id),
       ({ id, method, params, peer }) => {
+        const respond = (result) => {
+          peer.send(JSON.stringify({ id, result }));
+          return true;
+        };
+        if (method === "thread/resume")
+          return respond({
+            thread: rows.find((row) => row.id === params.threadId),
+            initialTurnsPage: {
+              data: turns.slice(1).toReversed(),
+              nextCursor: "earlier",
+            },
+          });
+        if (method === "thread/turns/list" && params.cursor === "earlier")
+          return respond({ data: [turns[0]], nextCursor: null });
         if (method === "thread/list") {
           const data =
             params.archived || params.sectionId || params.sourceKinds?.length
               ? []
               : rows;
-          peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
-          return true;
+          return respond({ data, nextCursor: null });
         }
         if (
-          ["thread/start", "turn/start", "web/sideConversation/open"].includes(
-            method,
-          )
+          [
+            "thread/start",
+            "turn/start",
+            "turn/steer",
+            "thread/queue/add",
+            "web/sideConversation/open",
+          ].includes(method)
         ) {
           writes.push(method);
           peer.send(
@@ -122,7 +172,57 @@ async function check(browser, width) {
     assert.equal(await editor.inputValue(), "東京");
     await editor.press("Control+r");
     await page.getByRole("heading", { name: "Recall a prompt" }).waitFor();
+    const prompts = page.locator("#navigator-list").getByRole("option");
+    await finder.fill("reply-marker");
+    assert.equal(
+      await prompts.count(),
+      1,
+      "Only the user's quoted example can be recalled",
+    );
+    await finder.press("Enter");
+    assert.equal(await editor.inputValue(), quoted);
+    await editor.press("Control+r");
+    await finder.fill(needle.toLowerCase());
+    const match = prompts.locator("mark");
+    await match.waitFor();
+    assert.equal(await match.textContent(), needle);
+    assert(
+      await match.evaluate((node) => {
+        const hit = node.getBoundingClientRect(),
+          box = node.parentElement.getBoundingClientRect();
+        return (
+          hit.width > 0 &&
+          hit.left >= box.left - 1 &&
+          hit.right <= box.right + 1 &&
+          hit.bottom <= box.bottom + 1
+        );
+      }),
+      "The matching words should be visible in the result",
+    );
+    if (width === 320) await prompts.first().tap();
+    else await finder.press("Enter");
+    assert.equal(await editor.inputValue(), prompt);
+    assert(
+      await editor.evaluate(
+        (field) =>
+          document.activeElement === field &&
+          field.selectionStart === field.value.length &&
+          field.selectionEnd === field.value.length,
+      ),
+    );
+    await editor.press("Control+r");
+    await finder.fill(earlier);
+    await page
+      .getByText("No matching prompts in the loaded turns.", { exact: true })
+      .waitFor();
+    await page
+      .locator("#navigator")
+      .getByRole("button", { name: "Load earlier turns", exact: true })
+      .click();
+    await prompts.getByText(earlier, { exact: true }).waitFor();
     await page.keyboard.press("Escape");
+    assert.equal(await editor.inputValue(), prompt);
+    assert.deepEqual(writes, []);
     await editor.press("Control+/");
     await page
       .getByText("Fixture received the shortcut", { exact: true })
