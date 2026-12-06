@@ -1957,6 +1957,16 @@ export function createAgentClient({
     if (search?.kind === "title") {
       if (search.patches)
         search.patches.set(id, { ...search.patches.get(id), ...fields });
+      if (Object.hasOwn(fields, "name") && search.removed.get(id))
+        search.removed.set(id, { name: fields.name ?? null });
+      if (
+        search.directory &&
+        search.ids.has(id) &&
+        Object.hasOwn(fields, "name")
+      ) {
+        const row = state.threads.find((row) => row.id === id);
+        if (row) patchTitleResult(search, row, fields);
+      }
       for (const { rows } of search.directoryPages.values()) {
         const row = rows.get(id);
         if (row) rows.set(id, patchTitleResult(search, row, fields));
@@ -2918,7 +2928,8 @@ export function createAgentClient({
       directory === catalogDirectory &&
       (!verifyLoadedMembership || filterPage.useCwdOnly);
     if (
-      directory !== catalogDirectory ||
+      (directory !== catalogDirectory &&
+        directory !== catalogSearch?.directory) ||
       (catalogSearch?.kind === "title" &&
         !directory &&
         (color || draftIds !== null))
@@ -3201,6 +3212,36 @@ export function createAgentClient({
     };
   }
 
+  function narrowCatalogSearch(directory, query) {
+    const search = catalogSearch;
+    if (!search || search.query !== query || !search.ids.size) return;
+    const ids = new Set(
+      state.threads
+        .filter((row) => row.cwd === directory && search.ids.has(row.id))
+        .map((row) => row.id),
+    );
+    if (!ids.size) return;
+    state.threads = state.threads.filter(
+      (row) => !search.extra.has(row.id) || ids.has(row.id),
+    );
+    catalogSearch = {
+      ...search,
+      directory,
+      ids,
+      extra: new Set([...search.extra].filter((id) => ids.has(id))),
+    };
+    if (search.kind === "title") {
+      // Known hits survive narrowing. A directory search starts its own cursors.
+      Object.assign(catalogSearch, {
+        status: search.status === "done" ? "done" : "more",
+        limit: 0,
+        directoryPages: new Map(),
+        verified: new Set(),
+        patches: null,
+      });
+    }
+  }
+
   function clearCatalogSearch(notify = true) {
     if (!catalogSearch) return;
     const { extra } = catalogSearch;
@@ -3316,7 +3357,7 @@ export function createAgentClient({
         verified: new Set(),
         ids: new Set(),
         extra: new Set(),
-        removed: new Set(),
+        removed: new Map(),
       };
     }
     const page = catalogSearch;
@@ -3340,6 +3381,12 @@ export function createAgentClient({
         for (const [index, source] of sources.entries()) {
           page.directoryPages.set(SOURCES[index], source);
           for (let [id, row] of source.rows) {
+            // A fresh match under the new name also confirms a matching stored title.
+            if (
+              source.fresh.has(id) &&
+              page.removed.get(id)?.name === (row.name ?? null)
+            )
+              page.removed.delete(id);
             if (patches.has(id)) {
               row = patchTitleResult(page, row, patches.get(id));
               source.rows.set(id, row);
@@ -3351,15 +3398,19 @@ export function createAgentClient({
         const hits = [...found.values()].sort(byRecency).slice(0, page.limit);
         const rows = new Map(previous);
         for (const id of page.extra) rows.delete(id);
-        page.ids = new Set(hits.map((row) => row.id));
-        state.threads = mergeCatalogSearchRows(
-          rows,
-          hits.map((row) => previous.get(row.id) ?? row),
-        );
-        page.status =
-          found.size > page.limit || sources.some((s) => s.cursor)
-            ? "more"
-            : "done";
+        const more = found.size > page.limit || sources.some((s) => s.cursor);
+        const retained =
+          page.directory && more
+            ? state.threads.filter(
+                (row) => page.ids.has(row.id) && row.cwd === page.directory,
+              )
+            : [];
+        page.ids = new Set([...retained, ...hits].map((row) => row.id));
+        state.threads = mergeCatalogSearchRows(rows, [
+          ...retained,
+          ...hits.map((row) => previous.get(row.id) ?? row),
+        ]);
+        page.status = more ? "more" : "done";
       }
     } catch (error) {
       if (!current()) return;
@@ -3386,18 +3437,19 @@ export function createAgentClient({
         catalogSearch.extra.clear();
       }
     }
-    catalogSearch.removed?.add(id);
+    catalogSearch.removed?.set(id, null);
     catalogSearch.ids.delete(id);
   }
 
   function patchTitleResult(search, row, fields) {
     if (
       Object.hasOwn(fields, "name") &&
+      search.removed.get(row.id) !== null &&
       row.name?.includes(search.query) &&
       !fields.name?.includes(search.query) &&
       !row.preview?.includes(search.query)
     ) {
-      search.removed.add(row.id);
+      search.removed.set(row.id, { name: fields.name ?? null });
       search.ids.delete(row.id);
     }
     return { ...row, ...fields };
@@ -6879,6 +6931,7 @@ export function createAgentClient({
       return incomplete ? { status: "unreadable" } : null;
     },
     setCatalogFilter,
+    narrowCatalogSearch,
     catalogSessionById,
     findSessionById,
     findSessionLink,

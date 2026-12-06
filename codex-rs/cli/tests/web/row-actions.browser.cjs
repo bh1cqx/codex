@@ -95,12 +95,14 @@ function fixture(ids, onRequest, baseUrl = origin) {
 const session = (page, id) =>
   page.locator(`.session-row[data-thread-id="${id}"]`);
 const entryFor = (row) => row.locator("xpath=ancestor::li[1]");
-async function verifyPinSpacing(row, buttonSize) {
-  const { size, gap } = await entryFor(row).evaluate((entry) => {
+async function verifyPinSpacing(page, threadId, buttonSize) {
+  const { size, gap } = await page.evaluate((id) => {
+    const entry = document.getElementById(`session-entry-${id}`);
+    if (!entry) throw new Error(`Session row missing for ${id}`);
     const pin = entry.querySelector(".row-pin").getBoundingClientRect();
     const title = entry.querySelector(".row-title").getBoundingClientRect();
     return { size: pin.width, gap: title.left - pin.right };
-  });
+  }, threadId);
   assert.equal(size, buttonSize);
   assert.equal(gap, 8);
 }
@@ -155,7 +157,7 @@ async function desktop(page, ids, observer) {
     (id) => document.querySelector(".session-row")?.dataset.threadId === id,
     target,
   );
-  await verifyPinSpacing(row, 32);
+  await verifyPinSpacing(page, target, 32);
   const entry = entryFor(row);
   await entry
     .locator('.row-pin[aria-pressed="true"] use[href="#pin"]')
@@ -606,7 +608,7 @@ async function verify(
     if (setup) await setup(page);
     await page.goto(url);
     await session(page, ids[2]).waitFor();
-    await verifyPinSpacing(session(page, ids[2]), phone ? 44 : 32);
+    await verifyPinSpacing(page, ids[2], phone ? 44 : 32);
     if (!phone) {
       observer = await context.newPage();
       if (setup) await setup(observer);
