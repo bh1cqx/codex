@@ -259,6 +259,55 @@ async fn file_requests_require_the_launch_token_and_download_grants_are_one_use(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn regular_file_previews_do_not_follow_replaced_files_or_directories() -> anyhow::Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new().await?;
+    let root = f.home.path().canonicalize()?;
+    let folder = root.join("worktree");
+    let other = root.join("other");
+    fs::create_dir(&folder)?;
+    fs::create_dir(&other)?;
+    let path = folder.join("notes.txt");
+    fs::write(&path, "Selected notes")?;
+    fs::write(other.join("notes.txt"), "Separate notes")?;
+    let preview = |path: &Path| {
+        f.post("preview", path)
+            .json(&json!({"path":path, "regularFile":true}))
+    };
+    assert_eq!(
+        preview(&path)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?["text"],
+        "Selected notes"
+    );
+    assert_eq!(
+        preview(&folder).send().await?.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    fs::remove_file(&path)?;
+    symlink(other.join("notes.txt"), &path)?;
+    let response = preview(&path).send().await?;
+    assert!(response.status().is_client_error());
+    assert!(response.json::<Value>().await?.get("text").is_none());
+    assert_eq!(f.preview(&path).await?["text"], "Separate notes");
+
+    fs::remove_file(&path)?;
+    fs::remove_dir(&folder)?;
+    symlink(&other, &folder)?;
+    let response = preview(&path).send().await?;
+    assert!(response.status().is_client_error());
+    assert!(response.json::<Value>().await?.get("text").is_none());
+    assert_eq!(f.preview(&path).await?["text"], "Separate notes");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn tar_uses_selected_handles_and_omits_descendant_symlinks_and_special_files()
 -> anyhow::Result<()> {
     use std::os::unix::fs::symlink;

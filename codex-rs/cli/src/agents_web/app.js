@@ -1245,7 +1245,7 @@ function diffUrl(path, turnId, scope = null, git = null) {
   return url;
 }
 
-const fileRouteKeys = ["file", "line", "endLine", "anchor"];
+const fileRouteKeys = ["file", "line", "endLine", "lineHash", "anchor"];
 function clearFileTarget(url) {
   for (const key of fileRouteKeys) url.searchParams.delete(key);
 }
@@ -1262,6 +1262,9 @@ function fileTarget(url) {
     const value = Number(url.searchParams.get(key));
     if (Number.isSafeInteger(value) && value > 0) target[key] = value;
   }
+  const lineHash = url.searchParams.get("lineHash");
+  if (target.line && lineHash !== null)
+    target.lineHash = /^[0-9a-f]{64}$/.test(lineHash) ? lineHash : "";
   const anchor = url.searchParams.get("anchor");
   if (anchor) target.anchor = anchor;
   return target;
@@ -1277,8 +1280,8 @@ function fileHref(target) {
     else url.searchParams.delete("side");
   }
   url.searchParams.set("file", target.path);
-  for (const key of ["line", "endLine", "anchor"])
-    if (target[key]) url.searchParams.set(key, target[key]);
+  for (const key of ["line", "endLine", "lineHash", "anchor"])
+    if (target[key] != null) url.searchParams.set(key, target[key]);
   url.hash = "";
   return url.href;
 }
@@ -1340,7 +1343,10 @@ async function fileRequest(operation, target, { signal } = {}) {
       "Content-Type": "application/json",
       "Authorization": `Bearer ${token}`,
     },
-    body: JSON.stringify({ path: target.path }),
+    body: JSON.stringify({
+      path: target.path,
+      ...(target.lineHash !== undefined && { regularFile: true }),
+    }),
     signal,
   });
   if (!response.ok) {
@@ -1653,6 +1659,7 @@ const diffPanel = installDiffPanel({
   onPopOut: (path, turnId, scope, git) =>
     popOut("diff", path, turnId, scope, git),
   onAsk: askAboutDiff,
+  onOpenFile: openFileTab,
   onClose() {
     if (diffWindow) {
       window.close();

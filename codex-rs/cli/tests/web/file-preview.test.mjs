@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import {
   previewLanguage,
+  previewLineHash,
   previewLineSpan,
   previewParent,
+  verifiedPreviewLineSpan,
 } from "../../src/agents_web/file-preview.js";
 import { highlightToolText } from "../../src/agents_web/tool-syntax.js";
 
@@ -41,6 +44,85 @@ test("source locations retain surrounding blank lines, CRLF and final newline", 
   });
   assert.equal(previewLineSpan("a", 3), null);
   assert.equal(previewLineSpan("", 0), null);
+});
+
+test("diff selections hash the exact Unicode line bodies joined by LF", async () => {
+  const digest = (text) => createHash("sha256").update(text).digest("hex");
+  const literal = "β 🚲 \n\ninterior\rCR";
+  assert.equal(await previewLineHash(literal), digest(literal));
+  const file = {
+    kind: "text",
+    text: "before\r\nβ 🚲 \r\n\r\ninterior\rCR\r\nafter",
+  };
+  const target = { line: 2, endLine: 4, lineHash: digest(literal) };
+  assert.deepEqual(
+    await verifiedPreviewLineSpan(file, target),
+    previewLineSpan(file.text, 2, 4),
+  );
+  assert.equal(
+    await verifiedPreviewLineSpan(file, {
+      ...target,
+      lineHash: digest(literal + "\n"),
+    }),
+    null,
+  );
+  const eof = { kind: "text", text: "last\r" };
+  assert.deepEqual(
+    await verifiedPreviewLineSpan(eof, { line: 1, lineHash: digest("last\r") }),
+    previewLineSpan(eof.text, 1),
+  );
+  const blank = { kind: "text", text: "\n\n" };
+  assert.deepEqual(
+    await verifiedPreviewLineSpan(blank, {
+      line: 1,
+      endLine: 2,
+      lineHash: digest("\n"),
+    }),
+    previewLineSpan(blank.text, 1, 2),
+  );
+  assert.equal(
+    await verifiedPreviewLineSpan(blank, { line: 3, lineHash: digest("") }),
+    null,
+  );
+});
+
+test("a diff target must fit completely in the returned file prefix", async () => {
+  const file = { kind: "text", text: "one\ntwo", truncated: true };
+  const lineHash = await previewLineHash("two");
+  assert.equal(
+    await verifiedPreviewLineSpan(file, { line: 2, lineHash }),
+    null,
+  );
+  assert.deepEqual(
+    await verifiedPreviewLineSpan(
+      { ...file, text: file.text + "\n" },
+      { line: 2, lineHash },
+    ),
+    { start: 4, end: 7, endLine: 2 },
+  );
+  assert.deepEqual(
+    await verifiedPreviewLineSpan(
+      { ...file, truncated: false },
+      { line: 2, lineHash },
+    ),
+    { start: 4, end: 7, endLine: 2 },
+  );
+  assert.equal(
+    await verifiedPreviewLineSpan(file, {
+      line: 1,
+      endLine: 3,
+      lineHash: await previewLineHash("one\ntwo"),
+    }),
+    null,
+  );
+  assert.equal(
+    await verifiedPreviewLineSpan({ kind: "binary" }, { line: 2, lineHash }),
+    null,
+  );
+  assert.equal(
+    await verifiedPreviewLineSpan(file, { line: 2, lineHash: "invalid" }),
+    null,
+  );
 });
 
 test("program, config and markup highlighting always preserves the original text", () => {

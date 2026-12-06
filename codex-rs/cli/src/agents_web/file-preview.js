@@ -65,6 +65,7 @@ function childTarget(target, path) {
   const child = { ...target, path };
   delete child.line;
   delete child.endLine;
+  delete child.lineHash;
   delete child.anchor;
   delete child.column;
   return child;
@@ -104,6 +105,47 @@ export function previewLineSpan(text, line, endLine = line) {
   }
   return { start, end, endLine: last };
 }
+
+export async function previewLineHash(text) {
+  const bytes = new TextEncoder().encode(text);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+export async function verifiedPreviewLineSpan(
+  data,
+  { line, endLine = line, lineHash },
+) {
+  if (
+    data.kind !== "text" ||
+    typeof lineHash !== "string" ||
+    !/^[0-9a-f]{64}$/.test(lineHash) ||
+    !Number.isSafeInteger(endLine) ||
+    endLine < line
+  )
+    return null;
+  const { text } = data;
+  const span = previewLineSpan(text, line, endLine);
+  if (
+    !span ||
+    span.endLine !== endLine ||
+    span.start === text.length ||
+    (data.truncated && span.end === text.length)
+  )
+    return null;
+  // Offsets include a final CR on a CRLF line, but omit its LF.
+  const end =
+    text[span.end] === "\n" && text[span.end - 1] === "\r"
+      ? span.end - 1
+      : span.end;
+  const selected = text.slice(span.start, end).replaceAll("\r\n", "\n");
+  return (await previewLineHash(selected)) === lineHash ? span : null;
+}
+
+const diffSelectionNotice =
+  "Could not verify the selected lines. Refresh the diff.";
 
 function markLines(code, offsets, line) {
   const mark = node("span", "preview-line-target");
@@ -544,7 +586,12 @@ export function installFilePreview({
     if (end > line) target.endLine = end;
     setLineForm(false, true);
     mode = "source";
-    if (current.line === line && current.endLine === target.endLine) render();
+    if (
+      current.lineHash === undefined &&
+      current.line === line &&
+      current.endLine === target.endLine
+    )
+      render();
     else navigate(target);
   };
   panel.addEventListener("keydown", (event) => {
@@ -697,8 +744,10 @@ export function installFilePreview({
   }
   function render(restore) {
     if (!source || !current) return;
+    const position = current;
     const previousHeading =
-      !lineForm.hidden && headings.find((h) => h.anchor === headingSelect.value);
+      !lineForm.hidden &&
+      headings.find((h) => h.anchor === headingSelect.value);
     const data = source;
     const target = sourceTarget();
     syncWorktree();
@@ -733,7 +782,15 @@ export function installFilePreview({
         ? `${data.entries.length}${data.truncated ? "+" : ""} ${data.entries.length === 1 && !data.truncated ? "entry" : "entries"}`
         : byteSize(data.size);
     $("meta").textContent = [type, detail].filter(Boolean).join(" · ");
-    let body, destination;
+    let body, destination, sourceCode;
+    function markSource(code, span) {
+      const label =
+        span.endLine === position.line
+          ? `Line ${position.line}`
+          : `Lines ${position.line}–${span.endLine}`;
+      $("meta").append(" ", node("span", "preview-line-label", label));
+      return markLines(code, span, position.line);
+    }
     if (data.kind === "directory") body = directory(data, target);
     else if (data.kind === "binary" || data.kind === "image") {
       body = node(
@@ -757,18 +814,13 @@ export function installFilePreview({
     } else {
       body = node("pre", "preview-source");
       const code = node("code");
+      sourceCode = code;
       body.append(code);
       highlightToolText(code, data.text, syntax, { filePreview: true });
-      if (current.line) {
+      if (current.line && current.lineHash === undefined) {
         const span = previewLineSpan(data.text, current.line, current.endLine);
-        if (span) {
-          destination = markLines(code, span, current.line);
-          const label =
-            span.endLine === current.line
-              ? `Line ${current.line}`
-              : `Lines ${current.line}–${span.endLine}`;
-          $("meta").append(" ", node("span", "preview-line-label", label));
-        } else notes.push(`Line ${current.line} is outside this preview.`);
+        if (span) destination = markSource(code, span);
+        else notes.push(`Line ${current.line} is outside this preview.`);
       }
       if (!data.text && !destination)
         body = node("p", "preview-empty", "This file is empty.");
@@ -820,25 +872,48 @@ export function installFilePreview({
       pane.scroll(0, 0);
       destination?.scrollIntoView({ block: "center", inline: "nearest" });
     }
+    if (position.lineHash !== undefined) {
+      const shown = pane.firstElementChild;
+      return verifiedPreviewLineSpan(data, position)
+        .catch(() => null)
+        .then((span) => {
+          if (
+            current !== position ||
+            source !== data ||
+            pane.firstElementChild !== shown
+          )
+            return;
+          if (!span) notice([...notes, diffSelectionNotice].join(" "));
+          else if (sourceCode?.isConnected) {
+            const mark = markSource(sourceCode, span);
+            if (!restore)
+              mark.scrollIntoView({ block: "center", inline: "nearest" });
+          }
+        });
+    }
   }
   async function show(target, force = false) {
     const sameFile =
-      current?.path === target.path && current?.threadId === target.threadId;
+      current?.path === target.path &&
+      current?.threadId === target.threadId &&
+      (current?.lineHash !== undefined) === (target.lineHash !== undefined);
     const changedPosition =
       current?.line !== target.line ||
       current?.endLine !== target.endLine ||
+      current?.lineHash !== target.lineHash ||
       current?.anchor !== target.anchor;
     if (panel.open && sameFile) {
+      let rendered;
       if (changedPosition) {
         setLineForm(false);
         current = { ...target };
         if (target.line) mode = "source";
         else if (target.anchor) mode = "rendered";
         resume = null;
-        render();
+        rendered = render();
       }
       if (force) return refresh();
-      return;
+      return rendered;
     }
     controller?.abort();
     const job = new AbortController();
@@ -892,8 +967,8 @@ export function installFilePreview({
           const restore = source ? readingPlace(pane) : resume;
           source = data;
           problem();
-          render(restore);
           resume = null;
+          await render(restore);
         }
       } catch (error) {
         if (job.signal.aborted || !panel.open || pending) return;
@@ -901,7 +976,7 @@ export function installFilePreview({
         source = null;
         headings = [];
         headingSelect.replaceChildren();
-        notice();
+        notice(current.lineHash === undefined ? "" : diffSelectionNotice);
         setLineForm(false);
         syncWorktree();
         $("modes").hidden = $("download").hidden = goTo.hidden = true;
