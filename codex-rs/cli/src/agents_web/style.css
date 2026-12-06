@@ -4147,6 +4147,12 @@ pre {
 }
 .catalog-search .search {
   flex: 1;
+  min-width: 0;
+}
+@media (min-width: 761px) {
+  #workspace:not(.reading) .catalog-search {
+    max-width: 60%;
+  }
 }
 #grouping-label {
   position: absolute;
