@@ -1786,6 +1786,7 @@ export function installNavigator({
     dialog.open &&
     client.state.selectedId === sourceThreadId;
   let archiveCursor = null;
+  const archiveCursors = new Set();
   let scope = "",
     catalogLinkScope;
   let restoring = false;
@@ -1990,15 +1991,19 @@ export function installNavigator({
         ]);
       } else title.textContent = row.title;
       name.append(title);
-      if (row.matchedField || row.detail) {
+      if (row.matchedField) {
+        const { label, text, parts } = row.matchedField;
+        const field = document.createElement("small");
+        field.dir = "auto";
+        field.title = text;
+        field.append(`${label} · `);
+        appendSearchMatch(field, parts);
+        name.append(field);
+      }
+      if (row.detail && (!row.matchedField || mode === "archived")) {
         const detail = document.createElement("small");
         detail.dir = "auto";
-        if (row.matchedField) {
-          const { label, text, parts } = row.matchedField;
-          detail.title = text;
-          detail.append(`${label} · `);
-          appendSearchMatch(detail, parts);
-        } else if (row.snippetMatch) {
+        if (row.snippetMatch) {
           option.setAttribute("aria-description", row.detail);
           appendSavedExcerpt(detail, row.detail, row.snippetMatch);
         } else if (row.directoryMatch) {
@@ -2052,7 +2057,13 @@ export function installNavigator({
         option.append(restore);
         option.setAttribute(
           "aria-label",
-          [`Restore and open ${row.title}`, row.detail, `Session ID ${row.id}`]
+          [
+            `Restore and open ${row.title}`,
+            row.detail,
+            row.matchedField &&
+              `${row.matchedField.label} ${row.matchedField.text}`,
+            `Session ID ${row.id}`,
+          ]
             .filter(Boolean)
             .join(", "),
         );
@@ -2266,29 +2277,31 @@ export function installNavigator({
     }
   }
 
+  function matchingSessionField(thread, match, projectName) {
+    if (!match) return;
+    for (const [label, text] of sessionSearchFields(thread, projectName)) {
+      const parts = catalogMatchParts(text, match, true);
+      if (parts) return { label, text, parts };
+    }
+  }
+
   function sessionEntry(thread, match, exactId, snippetPattern) {
     const exact = thread.id === exactId;
     const snippet =
       typeof thread.searchSnippet === "string" ? thread.searchSnippet : "";
-    let matchedField;
-    if (!exact && match) {
-      for (const [label, text] of sessionSearchFields(
-        thread,
-        client.projectName(thread.projectId),
-      )) {
-        const parts = catalogMatchParts(text, match, true);
-        if (parts) {
-          matchedField = { label, text, parts };
-          break;
-        }
-      }
-    }
     return {
       id: thread.id,
       exact,
       title: threadTitle(thread),
       detail: exact ? `Exact ID · ${thread.id}` : snippet || thread.cwd,
-      matchedField,
+      matchedField:
+        !exact &&
+        match &&
+        matchingSessionField(
+          thread,
+          match,
+          client.projectName(thread.projectId),
+        ),
       snippetMatch: !exact && catalogMatch(snippet, snippetPattern, true),
       thread,
     };
@@ -2704,6 +2717,7 @@ export function installNavigator({
     }
     if (mode === "archived") {
       archiveCursor = null;
+      archiveCursors.clear();
       more.hidden = true;
       more.textContent = "Load more archived sessions";
       draw([], "Loading archived sessions…");
@@ -2834,15 +2848,15 @@ export function installNavigator({
   }
 
   async function loadArchived(requestGeneration, query, cursor) {
+    const rows = new Map(
+      (cursor == null ? [] : matches).map((row) => [row.id, row]),
+    );
+    const before = rows.size;
+    const match = sessionSearchPattern(query);
+    const requestedId = exactSessionId(query);
+    let pages = 0;
     try {
-      const rows = new Map((cursor ? matches : []).map((row) => [row.id, row]));
-      const seen = new Set();
-      const before = rows.size;
-      const match = sessionSearchPattern(query);
-      const requestedId = exactSessionId(query);
-      // Match archived directory and title metadata locally within each page budget.
       do {
-        seen.add(cursor);
         const page = await client.listArchived(cursor, query ? 100 : 25);
         if (!current(requestGeneration)) return;
         for (const thread of page.data) {
@@ -2850,25 +2864,40 @@ export function installNavigator({
           if (requestedId && thread.id.toLowerCase() !== requestedId) continue;
           const titleMatch = catalogMatch(title, match, true);
           const directoryMatch = catalogMatch(thread.cwd, match, true);
-          if (match && !requestedId && !titleMatch && !directoryMatch) continue;
+          const matchedField =
+            !requestedId &&
+            !titleMatch &&
+            !directoryMatch &&
+            matchingSessionField(thread, match);
+          if (
+            match &&
+            !requestedId &&
+            !titleMatch &&
+            !directoryMatch &&
+            !matchedField
+          )
+            continue;
           rows.set(thread.id, {
             id: thread.id,
             title,
             detail: thread.cwd,
             titleMatch,
             directoryMatch,
+            matchedField,
             exactId: Boolean(requestedId),
           });
         }
+        archiveCursors.add(cursor);
+        pages++;
         cursor = requestedId && rows.size > 0 ? null : page.nextCursor;
-      } while (
-        query &&
-        cursor &&
-        !seen.has(cursor) &&
-        rows.size - before < 25 &&
-        seen.size < 5
-      );
-      archiveCursor = seen.has(cursor) ? null : cursor;
+        if (cursor && archiveCursors.has(cursor)) {
+          archiveCursor = null;
+          more.hidden = true;
+          draw([...rows.values()], "Codex returned a repeated archive cursor.");
+          return;
+        }
+      } while (query && cursor && rows.size - before < 25 && pages < 5);
+      archiveCursor = cursor;
       more.hidden = !archiveCursor;
       more.textContent = query
         ? "Search more archived sessions"
@@ -2882,7 +2911,11 @@ export function installNavigator({
             : "No archived sessions match.",
       );
     } catch (error) {
-      if (current(requestGeneration)) draw(matches ?? [], error.message);
+      if (!current(requestGeneration)) return;
+      archiveCursor = cursor;
+      more.hidden = false;
+      more.textContent = "Retry archive search";
+      draw([...rows.values()], error.message);
     }
   }
 
@@ -2972,7 +3005,7 @@ export function installNavigator({
       ? "Restore a session"
       : titles.sessions;
     input.placeholder = archived
-      ? "Search by title, directory, or session ID"
+      ? "Search archived sessions"
       : "Search sessions and conversations";
     matches = [];
     update();
@@ -3028,6 +3061,8 @@ export function installNavigator({
       return findSessions(sessionSearch);
     }
     const n = generation;
+    const focusedArchivePage =
+      mode === "archived" && document.activeElement === more;
     more.disabled = true;
     try {
       if (mode === "messages" && !localSearch && searchCursor) {
@@ -3048,7 +3083,15 @@ export function installNavigator({
         empty.hidden = false;
       }
     } finally {
-      if (current(n)) more.disabled = false;
+      if (current(n)) {
+        more.disabled = false;
+        if (
+          focusedArchivePage &&
+          (document.activeElement === document.body ||
+            document.activeElement === more)
+        )
+          (more.hidden ? input : more).focus({ preventScroll: true });
+      }
     }
   };
   dialog.addEventListener("close", () => {
