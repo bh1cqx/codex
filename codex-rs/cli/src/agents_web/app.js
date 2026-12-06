@@ -20,6 +20,7 @@ import {
   MAX_WEB_FRAME_BYTES,
   SESSION_COLORS,
   reasoningPreview,
+  recency,
 } from "./daemon.js";
 import {
   proseFileRanges,
@@ -374,34 +375,62 @@ function upcomingWake(thread) {
   const wake = state?.wakes?.[thread.id];
   return wake?.atMs > Date.now() ? wake : null;
 }
-function catalogTimeFormatter() {
+let catalogClock, lastCatalogTick;
+function refreshCatalogTimes() {
+  clearTimeout(catalogClock);
+  if (document.hidden) return;
   const now = Date.now();
   const year = new Date(now).getFullYear();
   const options = { month: "short", day: "numeric" };
   let shortDate, fullDate;
-  return (seconds) => {
-    if (!seconds) return "";
-    const minutes = Math.max(0, Math.floor((now / 1000 - seconds) / 60));
-    if (minutes < 1) return "Just now";
-    if (minutes < 60) return `${minutes}m ago`;
-    if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
-    const date = new Date(seconds * 1000);
-    const format =
-      date.getFullYear() === year
-        ? (shortDate ??= new Intl.DateTimeFormat(undefined, options))
-        : (fullDate ??= new Intl.DateTimeFormat(undefined, {
-            ...options,
-            year: "numeric",
-          }));
-    return format.format(date);
-  };
+  let next = Infinity;
+  for (const time of $("session-list").querySelectorAll(
+    ".row-time[datetime]",
+  )) {
+    if (now >= (time.nextLabelAt ?? -Infinity) || now < lastCatalogTick) {
+      const at = Date.parse(time.dateTime);
+      const age = Math.max(0, now - at);
+      let text;
+      if (age < 86_400_000) {
+        const hourly = age >= 3_600_000;
+        const unit = hourly ? 3_600_000 : 60_000;
+        const count = Math.floor(age / unit);
+        text = count ? `${count}${hourly ? "h" : "m"} ago` : "Just now";
+        time.nextLabelAt = at + (count + 1) * unit;
+      } else {
+        const date = new Date(at);
+        const thisYear = date.getFullYear() === year;
+        const format = thisYear
+          ? (shortDate ??= new Intl.DateTimeFormat(undefined, options))
+          : (fullDate ??= new Intl.DateTimeFormat(undefined, {
+              ...options,
+              year: "numeric",
+            }));
+        text = format.format(date);
+        time.nextLabelAt = thisYear
+          ? new Date(year + 1, 0, 1).getTime()
+          : Infinity;
+      }
+      if (time.textContent !== text) time.textContent = text;
+    }
+    next = Math.min(next, time.nextLabelAt);
+  }
+  lastCatalogTick = now;
+  if (Number.isFinite(next))
+    catalogClock = setTimeout(
+      refreshCatalogTimes,
+      Math.min(next - now, 86_400_000),
+    );
 }
-function timeElement(seconds, cls, text) {
+function timeElement(seconds, cls, text, label) {
   const time = el("time", cls, text);
-  if (seconds) {
+  if (seconds != null) {
     const date = new Date(seconds * 1000);
     time.dateTime = date.toISOString();
-    time.title = date.toLocaleString();
+    time.title = label
+      ? `${label} ${date.toLocaleString()}`
+      : date.toLocaleString();
+    if (label) time.setAttribute("aria-label", time.title);
   }
   return time;
 }
@@ -2597,7 +2626,7 @@ function linkedSessionRow(query, link, title, detail) {
   item.append(row);
   return item;
 }
-function sessionRow(thread, elapsed, displayStatus, color, lastTurnFailed) {
+function sessionRow(thread, lastActive, displayStatus, color, lastTurnFailed) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
@@ -2657,7 +2686,7 @@ function sessionRow(thread, elapsed, displayStatus, color, lastTurnFailed) {
   row.append(
     identity,
     interaction,
-    timeElement(thread.updatedAt, "row-time", elapsed),
+    timeElement(lastActive, "row-time", "", "Last active"),
     pill(thread, null, displayStatus),
   );
   const pin = button("", "row-pin", () => runRowAction(thread.id, "pin"));
@@ -3529,7 +3558,6 @@ function renderCatalog() {
     : state.hasMoreThreads;
   const uncheckedDrafts = moreToCheck ? draftCandidateIds() : null;
   const globalActivity = { working: 0, attention: 0 };
-  const shortTime = catalogTimeFormatter();
   for (const thread of threads) {
     uncheckedDrafts?.delete(thread.id);
     const displayStatus = catalogStatus(thread);
@@ -3606,7 +3634,7 @@ function renderCatalog() {
       ].some((s) => s && match.test(s))
     )
       continue;
-    const elapsed = shortTime(thread.updatedAt);
+    const lastActive = recency(thread);
     const color = colors?.[thread.id];
     const search = {
       match,
@@ -3638,8 +3666,7 @@ function renderCatalog() {
           thread.gitInfo?.branch,
           thread.latestPrompt,
           thread.lastMessage,
-          thread.updatedAt,
-          elapsed,
+          lastActive,
           operation,
           label,
           lastTurnFailed,
@@ -3647,7 +3674,7 @@ function renderCatalog() {
           thread.id === state.mainId,
         ],
         build: () =>
-          sessionRow(thread, elapsed, displayStatus, color, lastTurnFailed),
+          sessionRow(thread, lastActive, displayStatus, color, lastTurnFailed),
         update(node, expanded = true) {
           node.toggleAttribute("hidden", !expanded);
           updateCatalogRowSearch(node, thread, operation, search);
@@ -3716,6 +3743,7 @@ function renderCatalog() {
       exactId,
     ),
   );
+  refreshCatalogTimes();
   sessionSelection.sync();
   syncSelectionActions(sessionSelection.count);
   syncPinReorder();
@@ -9513,9 +9541,16 @@ let directoryThreads, directoryNames;
 function catalogDirectories() {
   if (state.threads === directoryThreads) return directoryNames;
   const directories = new Map();
-  for (const { cwd, updatedAt } of state.threads) {
+  for (const thread of state.threads) {
+    const { cwd } = thread;
     if (cwd)
-      directories.set(cwd, Math.max(directories.get(cwd) ?? 0, updatedAt || 0));
+      directories.set(
+        cwd,
+        Math.max(
+          directories.get(cwd) ?? -Infinity,
+          recency(thread) ?? -Infinity,
+        ),
+      );
   }
   const paths = [...directories.keys()].sort(
     (a, b) => directories.get(b) - directories.get(a) || a.localeCompare(b),
@@ -11013,6 +11048,7 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
   $("refresh").disabled = true;
 }
 document.addEventListener("visibilitychange", () => {
+  if (!sessionWindow) refreshCatalogTimes();
   if (document.hidden) {
     attemptedRead = null;
     rememberCatalogView();
@@ -11031,6 +11067,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", (event) => {
   rememberCatalogView();
   attachmentDrafts.flushEvicted();
+  clearTimeout(catalogClock);
   clearInterval(turnClock);
   turnClock = undefined;
   if (!event.persisted) client.close();

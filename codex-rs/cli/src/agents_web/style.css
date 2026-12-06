@@ -1064,7 +1064,8 @@ kbd {
   font: var(--other-font-size, 11px) var(--mono);
 }
 .session-index {
-  --columns: minmax(0, 1.05fr) minmax(0, 1.25fr) minmax(68px, 0.29fr) 100px;
+  --columns: minmax(0, 1.05fr) minmax(0, 1.25fr)
+    minmax(calc(7.5 * var(--other-font-size, 12px)), 0.29fr) 100px;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 14px;

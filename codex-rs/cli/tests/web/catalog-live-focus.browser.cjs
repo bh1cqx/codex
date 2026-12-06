@@ -2,6 +2,142 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
+async function verifyActivityTime(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1280, height: 800 },
+    isMobile: phone,
+    hasTouch: phone,
+    locale: "en-US",
+    timezoneId: "America/Los_Angeles",
+  });
+  const now = Date.UTC(2026, 0, 13, 1, 0, 50) / 1000;
+  const threads = [
+    ["Pinned notes", 0, now],
+    ["Pinned sketch", now - 600, now],
+    ["Updated metadata", now - 43200, now],
+    ["Earlier client", null, now - 300],
+    ["Recent work", now - 180, now - 86400],
+  ].map(([name, recencyAt, updatedAt], i) => ({
+    id: `00000000-0000-4000-9000-${String(i + 1).padStart(12, "0")}`,
+    name,
+    recencyAt,
+    updatedAt,
+    cwd: i < 3 ? "/pins" : "/notes",
+    status: { type: "idle" },
+  }));
+  const row = (n) =>
+    page.locator(`.session-row[data-thread-id="${threads[n].id}"]`);
+  const stamp = (seconds) => new Date(seconds * 1000).toISOString();
+  let pendingPage;
+  try {
+    await page.clock.install({ time: new Date(now * 1000) });
+    await fixture([], ({ id, method, params, peer }) => {
+      if (method !== "thread/list") return false;
+      const data =
+        params.archived || params.sourceKinds?.length
+          ? []
+          : params.sectionId
+            ? threads.slice(0, 2)
+            : threads;
+      const send = () =>
+        peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+      if (pendingPage && !params.sectionId && !params.sourceKinds?.length)
+        pendingPage.resolve(send);
+      else send();
+      return true;
+    })(page);
+    await page.goto(`${origin}/#token=test`);
+    const time = row(2).locator(".row-time");
+    await time.waitFor();
+    assert.equal(
+      await time.getAttribute("datetime"),
+      stamp(threads[2].recencyAt),
+      "A metadata edit must not count as session activity",
+    );
+    assert.equal(await time.innerText(), "12h ago");
+    assert.match(await time.getAttribute("title"), /5:00:50\s*AM/i);
+    const legacy = row(3).locator(".row-time");
+    assert.equal(await legacy.innerText(), "5m ago");
+    assert.equal(
+      await legacy.getAttribute("datetime"),
+      stamp(threads[3].updatedAt),
+    );
+    const epoch = row(0).locator(".row-time");
+    assert.equal(await epoch.getAttribute("datetime"), stamp(0));
+    assert((await epoch.innerText()).length);
+    if (!phone)
+      await page
+        .locator(".column-labels")
+        .getByText("Last active", { exact: true })
+        .waitFor();
+    const pinned = page.locator(".session-entry[data-pinned] .session-row");
+    assert.deepEqual(
+      await pinned.evaluateAll((nodes) => nodes.map((n) => n.dataset.threadId)),
+      threads.slice(0, 2).map((t) => t.id),
+    );
+    await page.locator("#new-session").click();
+    const choices = page.locator("#dialog[open] .directory-choice");
+    await choices.nth(1).waitFor();
+    assert.deepEqual(
+      await choices.evaluateAll((buttons) => buttons.map((b) => b.value)),
+      ["/notes", "/pins"],
+    );
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator("#select-sessions").click();
+    if (phone) await row(2).tap();
+    else await row(2).click();
+    await row(2).focus();
+    for (const seconds of [now - 75, now - 70]) {
+      threads[2].recencyAt = seconds;
+      await page.locator("#refresh").evaluate((button) => button.click());
+      await page.waitForFunction(
+        ([id, iso]) =>
+          document.querySelector(
+            `.session-row[data-thread-id="${id}"] .row-time`,
+          )?.dateTime === iso,
+        [threads[2].id, stamp(seconds)],
+      );
+      assert.equal(await time.innerText(), "1m ago");
+      assert.equal(await row(2).getAttribute("aria-pressed"), "true");
+      assert(await row(2).evaluate((el) => document.activeElement === el));
+      assert.equal(
+        await page
+          .locator(".session-entry:not([data-pinned]) .session-row")
+          .first()
+          .getAttribute("data-thread-id"),
+        threads[2].id,
+      );
+    }
+    const focused = await row(2).elementHandle();
+    pendingPage = Promise.withResolvers();
+    await page.locator("#refresh").evaluate((button) => button.click());
+    const release = await pendingPage.promise;
+    await page.clock.fastForward(60_000);
+    assert.equal(await time.innerText(), "2m ago");
+    assert(
+      await focused.evaluate(
+        (el) =>
+          el === document.activeElement &&
+          el.getAttribute("aria-pressed") === "true",
+      ),
+    );
+    pendingPage = null;
+    release();
+    await page.waitForFunction(
+      () => !document.getElementById("refresh").disabled,
+    );
+    threads[2].recencyAt = 10 ** 16;
+    await page.locator("#refresh").evaluate((button) => button.click());
+    await time.locator("xpath=self::*[@datetime]").waitFor({ state: "hidden" });
+    assert.equal(
+      (await row(2).locator(".row-time").allTextContents()).join(""),
+      "",
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 async function verify(browser, phone) {
   const context = await browser.newContext({
     viewport: { width: phone ? 320 : 1280, height: 800 },
@@ -229,7 +365,10 @@ if (require.main === module)
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
-      for (const phone of [false, true]) await verify(browser, phone);
+      for (const phone of [false, true]) {
+        await verifyActivityTime(browser, phone);
+        await verify(browser, phone);
+      }
     } finally {
       await browser.close();
     }
