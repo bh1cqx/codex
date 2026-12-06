@@ -1811,6 +1811,11 @@ kbd {
   display: none;
 }
 @media screen and (min-width: 761px) {
+  :root:not([data-session-window], [data-diff-window], [data-file-window])
+    #workspace:not(.reading) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
   :root:not([data-session-window], [data-diff-window])
     #workspace.reading
     > #session-divider {
