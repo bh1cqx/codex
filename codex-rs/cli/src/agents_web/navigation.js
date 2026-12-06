@@ -1687,6 +1687,7 @@ function appendSavedExcerpt(detail, snippet, { start, parts }) {
 
 export function installNavigator({
   openDecisionInbox,
+  newProjectSession,
   client,
   sessionWindow,
   openThread,
@@ -1713,6 +1714,7 @@ export function installNavigator({
   const retry = byId("navigator-retry");
   const empty = byId("navigator-empty");
   const archive = byId("navigator-archive");
+  const createInProject = byId("navigator-create-project-session");
   const titles = {
     sessions: "Switch sessions",
     project: "Project sessions",
@@ -3057,6 +3059,7 @@ export function installNavigator({
   }
 
   function projectCaption() {
+    createInProject.disabled = !projectPage.online;
     if (projectPage.captionRevision === client.state.catalogMetadataRevision)
       return;
     projectPage.captionRevision = client.state.catalogMetadataRevision;
@@ -3275,6 +3278,7 @@ export function installNavigator({
     if (choosingLink) list.tabIndex = 0;
     else list.removeAttribute("tabindex");
     archive.hidden = !sessions || Boolean(scope) || choosingLink;
+    createInProject.hidden = mode !== "project";
     archive.setAttribute("aria-pressed", "false");
     byId("navigator-project").hidden = mode !== "project";
     if (mode === "project")
@@ -3370,6 +3374,10 @@ export function installNavigator({
     }
   });
   byId("close-navigator").onclick = () => dialog.close();
+  createInProject.onclick = () => {
+    if (mode === "project" && projectPage?.online)
+      newProjectSession(scope, byId("navigator-project").textContent);
+  };
   input.oninput = () => update();
   dialog.addEventListener("keydown", (event) => {
     if (isCompositionKey(event) || event.target !== keyboardTarget) return;

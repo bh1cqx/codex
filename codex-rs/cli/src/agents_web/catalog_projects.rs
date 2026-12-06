@@ -3,6 +3,7 @@ use super::DaemonRpc;
 use super::catalog_membership::AccountLookup;
 use anyhow::Context;
 use anyhow::ensure;
+use codex_app_server_protocol::JSONRPCRequest;
 use codex_app_server_protocol::RequestId;
 use codex_protocol::ThreadId;
 use futures::future::BoxFuture;
@@ -21,6 +22,12 @@ use tokio::time::timeout_at;
 const PAGE_SIZE: usize = 25;
 const READERS: usize = 3;
 
+pub(super) fn valid_id(value: &Value) -> bool {
+    value.as_str().is_some_and(|id| {
+        !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+    })
+}
+
 pub(super) fn project_ids(params: Option<&Value>) -> Option<Vec<String>> {
     let params = params?.as_object()?;
     let values = params.get("projectIds")?.as_array()?;
@@ -30,7 +37,7 @@ pub(super) fn project_ids(params: Option<&Value>) -> Option<Vec<String>> {
     let mut ids = Vec::with_capacity(values.len());
     for value in values {
         let id = value.as_str()?;
-        if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
+        if !valid_id(value) {
             return None;
         }
         if !ids.iter().any(|known| known == id) {
@@ -38,6 +45,35 @@ pub(super) fn project_ids(params: Option<&Value>) -> Option<Vec<String>> {
         }
     }
     Some(ids)
+}
+
+pub(super) struct Start {
+    pub(super) request: JSONRPCRequest,
+    pub(super) selection: u64,
+    pub(super) allowed: BoxFuture<'static, bool>,
+}
+
+impl Start {
+    pub(super) fn new(request: JSONRPCRequest, socket: PathBuf, selection: u64) -> Self {
+        let project = request
+            .params
+            .as_ref()
+            .and_then(|p| p["projectId"].as_str())
+            .expect("validated project ID")
+            .to_owned();
+        let allowed = Box::pin(async move {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            read_names(&socket, std::slice::from_ref(&project), deadline)
+                .await
+                .names
+                .contains_key(&project)
+        });
+        Self {
+            request,
+            selection,
+            allowed,
+        }
+    }
 }
 
 pub(super) struct Lookup {
