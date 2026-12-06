@@ -217,6 +217,8 @@ Use the diff button beside a changed file to see its recorded edits. Choose **Fu
 
 On a Unix host, choose **View diff** beside a link to a Git worktree, or **View worktree diff** inside its directory preview. You can also choose a checkout by branch and path under **Full diff → Source**. **Branch changes** compares the checkout’s current files with the displayed Git merge base, including committed edits and pending changes. **Uncommitted changes** compares the current files with that checkout’s HEAD. Both include new, unignored files. Choose **Refresh Git diff** to pick up later edits. On a phone, the source, comparison, and refresh controls are under **Diff options**.
 
+In either worktree comparison, select an added or context line and choose **Open in file** to read it in a new tab. You can extend the selection across consecutive lines. The preview highlights the selected text in the current file. If those lines have changed, refresh the Git diff to select them again.
+
 With eight or more registered checkouts, **Source** opens a searchable list. Type part of a branch or directory name, then tap a checkout or use the arrow keys and Enter. **Current** marks the checkout you are reviewing.
 
 In **Preferences → Diff and file previews**, set **Wrap lines** and **Font size** separately for Desktop and Mobile. New installations start at 14 px with wrapping off on desktop and 12 px with wrapping on on mobile. A previously saved wrap choice applies to both devices until you change it. In a diff or file preview, the **Wrap lines** button at the top overrides the default until you close that viewer. The button also works in a popped-out window.

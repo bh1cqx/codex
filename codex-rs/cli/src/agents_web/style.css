@@ -5818,7 +5818,12 @@ dialog h2 {
     border-block-end: 0;
     padding: 3px 6px;
   }
-  #diff-ask-bar:has(#diff-ask:disabled):not([data-feedback]) {
+  #diff-ask-bar:has(#diff-open-file:not([hidden])) .diff-ask-detail {
+    display: none;
+  }
+  #diff-ask-bar:has(#diff-ask:disabled):has(#diff-extend[hidden]):not(
+      [data-feedback]
+    ) {
     display: none;
   }
   .conversation-toolbar {

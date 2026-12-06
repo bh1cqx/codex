@@ -64,23 +64,35 @@ fn read_pinned(pin: File) -> io::Result<File> {
     Ok(rustix::fs::open(selected, READ, Mode::empty())?.into())
 }
 
-pub(super) fn open(path: &Path) -> io::Result<File> {
-    if restricted(path) {
+pub(super) fn open(path: &Path, regular_file: bool) -> io::Result<File> {
+    if restricted(path)
+        || (regular_file
+            && path
+                .components()
+                .any(|p| p == std::path::Component::ParentDir))
+    {
         return Err(unsupported());
     }
-    let canonical = std::fs::canonicalize(path)?;
-    if restricted(&canonical) {
+    let canonical = (!regular_file)
+        .then(|| std::fs::canonicalize(path))
+        .transpose()?;
+    if canonical.as_deref().is_some_and(restricted) {
         return Err(unsupported());
     }
     #[cfg(target_os = "linux")]
     {
         // Bind the selected inode before opening it for data. Refuse special files before that open.
+        let resolve = if regular_file {
+            rustix::fs::ResolveFlags::NO_SYMLINKS
+        } else {
+            rustix::fs::ResolveFlags::NO_MAGICLINKS
+        };
         let pin: File = rustix::fs::openat2(
             CWD,
             path,
             OFlags::PATH | OFlags::CLOEXEC,
             Mode::empty(),
-            rustix::fs::ResolveFlags::NO_MAGICLINKS,
+            resolve,
         )
         .map_err(|err| {
             if err == rustix::io::Errno::LOOP {
@@ -94,6 +106,9 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let Some(canonical) = canonical else {
+            return open_regular(path);
+        };
         let meta = std::fs::metadata(&canonical)?;
         if !meta.is_dir() && !meta.is_file() {
             return Err(unsupported());
@@ -105,6 +120,32 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
         }
         Ok(file)
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_regular(path: &Path) -> io::Result<File> {
+    use std::path::Component;
+    let (name, parent) = path
+        .file_name()
+        .zip(path.parent())
+        .ok_or_else(unsupported)?;
+    let directory = READ | OFlags::DIRECTORY | OFlags::NOFOLLOW;
+    let mut dir = openat(CWD, "/", directory, Mode::empty())?;
+    for component in parent.components() {
+        if let Component::Normal(component) = component {
+            dir = openat(&dir, component, directory, Mode::empty())?;
+        }
+    }
+    let expected = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(expected.st_mode) != FileType::RegularFile {
+        return Err(unsupported());
+    }
+    let file = openat(&dir, name, READ | OFlags::NOFOLLOW, Mode::empty())?;
+    let actual = fstat(&file)?;
+    if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino) {
+        return Err(io::Error::other("Selected file changed."));
+    }
+    Ok(file.into())
 }
 
 fn kind(file_type: FileType) -> &'static str {

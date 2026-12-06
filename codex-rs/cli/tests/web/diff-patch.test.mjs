@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePatch } from "../../src/agents_web/diff-patch.js";
+import {
+  parsePatch,
+  patchSourceRange,
+} from "../../src/agents_web/diff-patch.js";
 
 test("checks hunk lengths before assigning original and new line numbers", () => {
   const text =
@@ -116,4 +119,23 @@ test("unsupported, malformed and oversized records retain source without fabrica
     assert.equal(model.rows, null);
     assert.deepEqual([model.added, model.removed], [null, null]);
   }
+});
+
+test("current-source selection uses contiguous after-side lines and their exact contents", () => {
+  const patch = parsePatch(
+    "@@ -2,2 +4,2 @@\n-before\r\n+after  \r\n context\r\n\\ No newline at end of file\n@@ -9,0 +12 @@\n+later\n",
+  );
+  const select = (...indices) =>
+    patchSourceRange(
+      patch,
+      indices.map((patchLine) => ({ dataset: { patchLine } })),
+    );
+  assert.deepEqual(select(3, 2, 1, 3), {
+    line: 4,
+    endLine: 5,
+    text: "after  \ncontext\r",
+  });
+  assert.deepEqual(select(2), { line: 4, text: "after  " });
+  assert.equal(select(0, 1), null);
+  assert.equal(select(2, 6), null);
 });

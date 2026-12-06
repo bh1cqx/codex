@@ -91,7 +91,15 @@ struct Target {
 
 impl Target {
     fn open(path: PathBuf) -> Result<Self, Failure> {
-        let path = expand_home(path, std::env::home_dir)?;
+        Self::selected(path, false)
+    }
+
+    fn selected(path: PathBuf, regular_file: bool) -> Result<Self, Failure> {
+        let path = if regular_file {
+            path
+        } else {
+            expand_home(path, std::env::home_dir)?
+        };
         if !path.is_absolute()
             || path.as_os_str().len() > MAX_PATH_BYTES
             || path.to_string_lossy().contains('\0')
@@ -101,9 +109,9 @@ impl Target {
                 "Choose an absolute path on this host.",
             ));
         }
-        let file = platform::open(&path)?;
+        let file = platform::open(&path, regular_file)?;
         let metadata = file.metadata()?;
-        if !metadata.is_dir() && !metadata.is_file() {
+        if !metadata.is_file() && (regular_file || !metadata.is_dir()) {
             return Err(unsupported().into());
         }
         let name = path
@@ -248,9 +256,11 @@ impl IntoResponse for Failure {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Selected {
     path: PathBuf,
+    #[serde(default)]
+    regular_file: bool,
 }
 
 fn forbid() -> Failure {
@@ -297,7 +307,7 @@ async fn selected(
             "The browser session token is required.",
         ));
     }
-    let Json(Selected { path }) = body.map_err(|_| {
+    let Json(Selected { path, regular_file }) = body.map_err(|_| {
         Failure(
             StatusCode::BAD_REQUEST,
             "Send a JSON object with a local path.",
@@ -306,7 +316,7 @@ async fn selected(
     let permit = Arc::clone(&state.downloads.workers)
         .try_acquire_owned()
         .map_err(|_| busy())?;
-    let target = tokio::task::spawn_blocking(move || Target::open(path))
+    let target = tokio::task::spawn_blocking(move || Target::selected(path, regular_file))
         .await
         .map_err(|_| internal())??;
     Ok((permit, target))

@@ -47,6 +47,7 @@ pub(super) struct Review {
     base_oid: Option<String>,
     head_oid: Option<String>,
     diff: String,
+    source_files: Vec<String>,
     warnings: Vec<String>,
 }
 
@@ -1171,6 +1172,7 @@ async fn read_with_config(
         base_oid: base.clone(),
         head_oid: head,
         diff: String::new(),
+        source_files: Vec::new(),
         warnings: vec![],
     };
     #[cfg(unix)]
@@ -1342,6 +1344,8 @@ async fn read_with_config(
                 review.diff.push_str(&record);
                 if let Some(w) = warning {
                     review.warnings.push(w);
+                } else if new.is_some_and(|file| matches!(file.mode, 0o100644 | 0o100755)) {
+                    review.source_files.push(name);
                 }
                 count += 1;
             }
@@ -1453,6 +1457,7 @@ mod tests {
         assert!(branch.diff.contains("-original\n+committed\n"));
         assert!(branch.diff.contains("\"b/spaced file.txt\""));
         assert!(branch.warnings.is_empty());
+        assert_eq!(branch.source_files, ["report.txt", "spaced file.txt"]);
         assert!(
             read(&location, &f.linked, Mode::Working)
                 .await?
@@ -1503,6 +1508,7 @@ mod tests {
         symlink(&outsider, f.linked.join("symlink.txt"))?;
         let change = read(&f.main, &f.linked, Mode::Working).await?;
         assert!(change.diff.contains("new file mode 120000"));
+        assert!(!change.source_files.iter().any(|name| name == "symlink.txt"));
         assert!(!change.diff.contains("contents outside the checkout"));
         assert!(change.warnings.iter().any(|w| w.contains("nested")));
         let current = read(&f.linked, &f.linked, Mode::Branch).await?;

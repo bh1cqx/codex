@@ -103,6 +103,7 @@ export function parsePatch(text, kind) {
     for (const text of raw) {
       const line = content(text);
       if (line[0] === "\\" && previousCode && noNewline.test(line)) {
+        lines.at(-1).noFinalNewline = true;
         lines.push({ type: "note", text });
         previousCode = false;
       } else if (old?.left || next?.left) {
@@ -169,10 +170,9 @@ function lineElement(line, placement) {
   el.className = `diff-code ${placement} ${line.type}`;
   if (line.oldLine != null) el.dataset.oldLine = line.oldLine;
   if (line.newLine != null) el.dataset.newLine = line.newLine;
-  if (line.type === "hunk") {
-    el.classList.add("diff-hunk-start");
+  if (line.type === "hunk") el.classList.add("diff-hunk-start");
+  if (line.type === "hunk" || line.oldLine != null || line.newLine != null)
     el.tabIndex = -1;
-  }
   const body = document.createElement("span");
   body.className = "diff-line-text";
   if (line.highlight) {
@@ -261,12 +261,35 @@ function lineNumbers(lines, key) {
   );
 }
 
-export function patchExcerpt(patch, nodes) {
-  const lines = Array.from(
+function selectedPatchLines(patch, nodes) {
+  return Array.from(
     new Set(nodes.map((node) => Number(node.dataset.patchLine))),
   )
     .sort((a, b) => a - b)
     .map((i) => patch.lines[i]);
+}
+
+export function patchSourceRange(patch, nodes) {
+  const lines = selectedPatchLines(patch, nodes).filter(
+    (entry) => entry.newLine != null,
+  );
+  const first = lines[0]?.newLine;
+  if (!first || !lines.every((entry, i) => entry.newLine === first + i))
+    return null;
+  return {
+    line: first,
+    ...(lines.length > 1 && { endLine: lines.at(-1).newLine }),
+    text: lines
+      .map((entry) => {
+        const body = entry.text.slice(1);
+        return entry.noFinalNewline ? body.replace(/\n$/, "") : content(body);
+      })
+      .join("\n"),
+  };
+}
+
+export function patchExcerpt(patch, nodes) {
+  const lines = selectedPatchLines(patch, nodes);
   return {
     excerpt: lines.map((line) => line.text).join(""),
     oldLines: lineNumbers(lines, "oldLine"),
