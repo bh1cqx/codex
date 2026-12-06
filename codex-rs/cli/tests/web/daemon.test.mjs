@@ -4898,6 +4898,244 @@ test("superseded directory results and ignored directory filters cannot inject c
   );
 });
 
+test("fork source lookup revalidates only the recorded parent under the same visit and account", async (t) => {
+  const id = (n) => `f1620000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const parent = row(id(1), 1, { source: "cli", cwd: "/same", name: "Report" });
+  const child = { ...parent, id: id(2), forkedFromId: parent.id };
+  const ids = [];
+  let held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      ids.push(q.params);
+      held = () => p.respond(q, page([parent]));
+    } else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: q.params.threadId === parent.id ? parent : child,
+        initialTurnsPage: page(),
+      });
+    else return;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  assert.equal(client.forkSourceId(), null);
+  await client.openThread(child.id);
+  assert.equal(client.forkSourceId(), parent.id);
+  assert.equal(await client.openForkSource(child.id), false);
+  const first = client.openForkSource(parent.id);
+  await until(() => held);
+  const stale = held;
+  const second = client.openForkSource(parent.id);
+  await until(() => held !== stale);
+  stale();
+  held();
+  assert.equal(await first, false);
+  assert(await second);
+  assert.equal(client.state.selectedId, parent.id);
+  await client.openThread(child.id);
+  assert(
+    ids.every(
+      (p) =>
+        p.currentAccountOnly &&
+        p.archived === false &&
+        p.limit === 1 &&
+        JSON.stringify(p.includedThreadIds) === JSON.stringify([parent.id]),
+    ),
+  );
+  held = null;
+  const abandoned = client.openForkSource(parent.id);
+  await until(() => held);
+  const abandonedReply = held;
+  await client.openThread(null);
+  assert.equal(await abandoned, false);
+  abandonedReply();
+  assert.equal(client.state.selectedId, null);
+  await client.openThread(child.id);
+  held = null;
+  const removed = client.openForkSource(parent.id);
+  await until(() => held);
+  peer.notify("thread/archived", { threadId: parent.id });
+  held();
+  await assert.rejects(removed, /unavailable in this account/);
+  held = null;
+  const switched = client.openForkSource(parent.id);
+  await until(() => held);
+  peer.notify("account/updated", {});
+  held();
+  assert.equal(await switched, false);
+  assert.equal(client.forkSourceId(), null);
+  assert.equal(
+    peer.messages.filter(
+      (q) => q.method === "thread/resume" && q.params.threadId === parent.id,
+    ).length,
+    1,
+  );
+});
+
+test("legacy fork source lookup pages the current account without enlarging the visible catalog", async (t) => {
+  const parent = row("f1620000-0000-4000-8000-000000000003", 1, {
+    name: "Same name",
+    source: "cli",
+    cwd: "/sample",
+  });
+  const child = {
+    ...parent,
+    id: "f1620000-0000-4000-8000-000000000004",
+    forkedFromId: parent.id,
+  };
+  const pages = [];
+  let scanning = false,
+    cyclic = false;
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.170.0" });
+    else if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: q.params.threadId === parent.id ? parent : child,
+        initialTurnsPage: page(),
+      });
+    else if (scanning && q.method === "thread/list") {
+      pages.push(q.params);
+      p.respond(
+        q,
+        !q.params.cursor || cyclic ? page([child], "second") : page([parent]),
+      );
+    } else return;
+    return true;
+  });
+  await client.openThread(child.id);
+  await until(() => client.state.catalogStatus === "ready");
+  const before = client.state.threads;
+  scanning = true;
+  assert(await client.openForkSource(parent.id));
+  assert.equal(client.state.thread.id, parent.id);
+  assert.deepEqual(
+    pages.map((p) => p.cursor),
+    [null, "second"],
+  );
+  assert(
+    pages.every(
+      (p) =>
+        p.currentAccountOnly && p.archived === false && !p.includedThreadIds,
+    ),
+  );
+  assert.deepEqual(
+    client.state.threads.map((r) => r.id),
+    before.map((r) => r.id),
+  );
+  await client.openThread(child.id);
+  cyclic = true;
+  await assert.rejects(client.openForkSource(parent.id), /Could not verify/);
+});
+
+test("opening a verified fork source keeps the fork until an eligible resume succeeds", async (t) => {
+  const child = "f1620000-0000-4000-8000-000000000005",
+    parent = "f1620000-0000-4000-8000-000000000006";
+  const snapshot = (id) => ({
+    thread: row(id, 1, {
+      cwd: "/fixture",
+      ...(id === child && { forkedFromId: parent }),
+      canAcceptDirectInput: id === child,
+    }),
+    initialTurnsPage: page([
+      turn("saved", [
+        user("prompt", id === child ? "Fork content" : "Source content"),
+      ]),
+    ]),
+  });
+  let held,
+    childAccess = true,
+    forkedFromId = parent,
+    restores = 0;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize")
+      p.respond(q, { userAgent: "codex/0.174.0", codexHome: "/fixture-home" });
+    else if (q.method === "thread/list" && q.params.includedThreadIds)
+      p.respond(q, page([row(parent, 1, { cwd: "/fixture", source: "cli" })]));
+    else if (q.method === "thread/resume" && q.params.threadId === child) {
+      restores++;
+      const restored = snapshot(child);
+      Object.assign(restored.thread, {
+        canAcceptDirectInput: childAccess,
+        forkedFromId,
+      });
+      p.respond(q, restored);
+    } else if (q.method === "thread/resume" && q.params.threadId === parent)
+      held = (error, threadOverrides = {}) =>
+        error
+          ? p.receive({
+              id: q.id,
+              error: { code: -32000, message: "Writer unavailable" },
+            })
+          : p.respond(q, {
+              ...snapshot(parent),
+              thread: { ...snapshot(parent).thread, ...threadOverrides },
+            });
+    else return;
+    return true;
+  });
+  await client.openThread(child);
+  for (const mode of [
+    "removed",
+    "archivedPath",
+    "unavailable",
+    "cancelled",
+    "readable",
+  ]) {
+    held = null;
+    let current = true;
+    const initial = restores;
+    const opening = client.openForkSource(parent, () => current);
+    await until(() => held);
+    assert.equal(client.state.thread.id, child);
+    assert.equal(client.state.selectedId, child);
+    if (mode === "removed")
+      peer.notify("thread/archived", { threadId: parent });
+    if (mode === "cancelled") current = false;
+    if (mode === "unavailable") childAccess = undefined;
+    if (mode === "cancelled") childAccess = false;
+    held(
+      mode === "unavailable",
+      mode === "archivedPath"
+        ? { path: "/fixture-home/archived_sessions/snapshot.jsonl" }
+        : {},
+    );
+    if (mode === "readable") {
+      assert(await opening);
+      assert.equal(client.state.thread.id, parent);
+      assert.equal(restores, initial);
+      assert.equal(client.state.thread.canAcceptDirectInput, false);
+    } else {
+      if (mode === "cancelled") assert.equal(await opening, false);
+      else await assert.rejects(opening);
+      assert.equal(client.state.thread.id, child);
+      assert.equal(
+        client.state.turns[0].items[0].content[0].text,
+        "Fork content",
+      );
+      assert.equal(restores, initial + 1);
+      assert.equal(
+        client.state.thread.canAcceptDirectInput,
+        childAccess === true,
+      );
+      assert.equal(client.forkSourceId(), parent);
+      assert(
+        !peer.messages.some(
+          (q) => q.method === "thread/read" && q.params.threadId === parent,
+        ),
+      );
+    }
+  }
+  await client.openThread(child);
+  held = null;
+  const changedSource = client.openForkSource(parent);
+  await until(() => held);
+  forkedFromId = null;
+  held(true);
+  await assert.rejects(changedSource, /Writer unavailable/);
+  assert.equal(client.forkSourceId(), null);
+  assert.equal(client.state.thread.id, child);
+});
+
 test("exact session IDs use scoped metadata from the named and interactive sources", async (t) => {
   const id = "abcdef00-0000-4000-8000-000000000001";
   const cwd = "/studio";
