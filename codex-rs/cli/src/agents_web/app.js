@@ -1722,7 +1722,18 @@ function actionsFor(id) {
   const thread = sessionById(id);
   if (!thread) return [];
   const copy = { key: "copy", label: "Copy ID", icon: "copy-id" };
-  if (state.connection !== "connected") return [copyLinkAction, copy];
+  const directory =
+    thread.cwd && thread.cwd !== catalogDirectory
+      ? [
+          {
+            key: "filter-directory",
+            label: "Filter to this directory",
+            icon: "folder",
+          },
+        ]
+      : [];
+  if (state.connection !== "connected")
+    return [...directory, copyLinkAction, copy];
   return [
     ...(canEditDraft(id)
       ? [{ key: "edit-draft", label: "Edit draft", icon: "edit-name" }]
@@ -1745,6 +1756,7 @@ function actionsFor(id) {
       ? [{ key: "pin-down", label: "Move down in Pinned", icon: "arrow-down" }]
       : []),
     { key: "rename", label: "Rename", icon: "edit-name" },
+    ...directory,
     ...(thread.cwd
       ? [{ key: "create", label: "New session here…", icon: "folder" }]
       : []),
@@ -1802,6 +1814,10 @@ async function runRowAction(id, key, revision) {
   }
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
+  if (key === "filter-directory") {
+    client.narrowCatalogSearch(thread.cwd, $("query").value.trim());
+    return selectDirectory(thread.cwd);
+  }
   if (key === "edit-draft") return editDraft(id);
   if (key === "first-unread") return openFirstUnread(id, thread.readState);
   try {
@@ -9693,7 +9709,7 @@ function selectDirectory(path) {
   catalogOptions = null;
   $("dialog").close();
   renderCatalog();
-  $("filter-directory").focus({ preventScroll: true });
+  $("filter-directory").focus();
 }
 function sameViewFilters(a, b) {
   return (
