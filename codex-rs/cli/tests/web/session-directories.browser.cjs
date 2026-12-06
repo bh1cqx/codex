@@ -501,6 +501,46 @@ async function inspectLongPaths(browser, width) {
       const field = creating
         ? dialog.getByLabel("Working directory (optional)")
         : dialog.getByRole("searchbox");
+      const original = await choices.evaluateHandle(
+        (list) =>
+          new Map([...list.children].map((button) => [button.value, button])),
+      );
+      async function sameChoices() {
+        return choices.evaluate(
+          (list, old) =>
+            [...list.children].every(
+              (button) => old.get(button.value) === button,
+            ),
+          original,
+        );
+      }
+      await field.pressSequentially("long");
+      assert(
+        await sameChoices(),
+        "Matching directory choices should survive a keystroke",
+      );
+      const survivor = await target.elementHandle();
+      await field.fill("xxxxx");
+      assert.equal(await choices.locator("button").count(), 1);
+      assert(await sameChoices());
+      await field.press("Backspace");
+      await field.fill("notes");
+      assert(await target.evaluate((button, old) => button === old, survivor));
+      await field.fill(escaped);
+      const unusualChoice = dialog.getByRole("button", {
+        name: escaped,
+        exact: true,
+      });
+      assert.equal(
+        await unusualChoice.evaluate((button) => button.value),
+        unusual.cwd,
+      );
+      assert.equal(
+        await unusualChoice.getAttribute("aria-current"),
+        creating ? "true" : null,
+      );
+      await field.press("Backspace");
+      assert.equal(await unusualChoice.getAttribute("aria-current"), null);
       await field.fill("notes");
       assert(
         await paths.isVisible(),

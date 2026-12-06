@@ -9805,7 +9805,7 @@ function recentDirectories(field, choose, forFilter = false) {
     const query = field.value.toLowerCase();
     const focused =
       list.contains(document.activeElement) && document.activeElement.value;
-    list.replaceChildren();
+    const choices = [];
     for (const [path, name] of directories) {
       const displayPath = directoryPathText(path);
       if (
@@ -9813,25 +9813,39 @@ function recentDirectories(field, choose, forFilter = false) {
         !displayPath.toLowerCase().includes(query)
       )
         continue;
-      const pick = button("", "directory-choice", () => choose(path));
-      pick.value = path;
-      pick.setAttribute("aria-label", displayPath);
-      if (forFilter ? path === catalogDirectory : displayPath === field.value)
-        pick.setAttribute("aria-current", "true");
-      pick.title = displayPath;
-      pick.append(
-        icon("folder"),
-        el("strong", "", directoryPathText(name, path)),
-      );
-      if (name !== path) pick.append(el("small", "", displayPath));
-      list.append(pick);
+      choices.push({
+        key: path,
+        version: name,
+        build() {
+          const pick = button("", "directory-choice", () => choose(path));
+          pick.value = path;
+          pick.setAttribute("aria-label", displayPath);
+          pick.title = displayPath;
+          pick.append(
+            icon("folder"),
+            el("strong", "", directoryPathText(name, path)),
+          );
+          if (name !== path) pick.append(el("small", "", displayPath));
+          return pick;
+        },
+        update(pick) {
+          const current = forFilter
+            ? path === catalogDirectory
+            : displayPath === field.value;
+          if (current !== pick.hasAttribute("aria-current")) {
+            if (current) pick.setAttribute("aria-current", "true");
+            else pick.removeAttribute("aria-current");
+          }
+        },
+      });
     }
+    reconcile(list, choices);
     label.hidden = !list.childElementCount;
     empty.hidden = Boolean(list.childElementCount);
     section.hidden =
       !list.childElementCount &&
       (!forFilter || Boolean(exactDirectoryPath(field.value)));
-    if (focused) {
+    if (focused && document.activeElement?.value !== focused) {
       const pick = [...list.children].find((node) => node.value === focused);
       (pick || field).focus({ preventScroll: true });
     }
