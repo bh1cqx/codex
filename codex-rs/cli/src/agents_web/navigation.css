@@ -261,9 +261,20 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.navigator-option[aria-selected="true"],
-.navigator-option:hover {
+.navigator-option[aria-selected="true"] {
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 5px;
   background: var(--selected);
+}
+@media (hover: hover) {
+  .navigator-option[aria-selected="false"]:hover {
+    background: var(--subtle);
+  }
+}
+@media (forced-colors: active) {
+  .navigator-option[aria-selected="true"] {
+    border-inline-start-color: Highlight;
+  }
 }
 #navigator-empty {
   margin: 8px;
