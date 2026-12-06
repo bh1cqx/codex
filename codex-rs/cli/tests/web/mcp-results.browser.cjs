@@ -9,6 +9,7 @@ const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4MzMNAAQAAcw+Mn8tAAAAAElFTkSuQmCC";
 const opaque = Buffer.from("fixture media bytes").toString("base64");
 const structured = { samples: [12, 24] };
+const jsonText = '{ "samples": [12, 24] }';
 const call = {
   id: "chart",
   type: "mcpToolCall",
@@ -31,6 +32,28 @@ const call = {
     structuredContent: structured,
   },
 };
+const dynamic = {
+  id: "dynamic",
+  type: "dynamicToolCall",
+  tool: "chart",
+  arguments: { period: "morning" },
+  status: "completed",
+  success: true,
+  contentItems: [
+    { type: "inputText", text: first },
+    { type: "inputImage", imageUrl: `data:image/png;base64,${png}` },
+    { type: "inputAudio", audioUrl: `data:audio/wav;base64,${opaque}` },
+    { type: "inputImage", imageUrl: `data:image/svg+xml;base64,${opaque}` },
+    { type: "inputText", text: jsonText },
+  ],
+};
+const failure = {
+  ...dynamic,
+  id: "failed-chart",
+  status: "failed",
+  success: false,
+  contentItems: [{ type: "inputText", text: "No samples.\nTry another date." }],
+};
 
 async function check(browser, touch) {
   const context = await browser.newContext({
@@ -49,7 +72,11 @@ async function check(browser, touch) {
           result: {
             thread: { id: threadId, name: "Chart", status: { type: "idle" } },
             initialTurnsPage: {
-              data: [{ id: "finished", status: "completed", items: [call] }],
+              data: [call, dynamic, failure].map((item) => ({
+                id: `turn-${item.id}`,
+                status: "completed",
+                items: [item],
+              })),
               nextCursor: null,
             },
           },
@@ -101,6 +128,39 @@ async function check(browser, touch) {
         selected,
       );
     }
+    const dynamicRow = page.locator('details[data-item-id="dynamic"]');
+    await dynamicRow.locator("summary").click();
+    const result = dynamicRow.locator(".tool-content");
+    const visible = await result.innerText();
+    assert(
+      visible.includes(first),
+      "Dynamic tool output must preserve multiline text",
+    );
+    assert(
+      visible.includes(jsonText) &&
+        !visible.includes(png) &&
+        !visible.includes(opaque),
+    );
+    const media = visible.slice(
+      visible.indexOf(first),
+      visible.indexOf(jsonText),
+    );
+    assert.match(media, /audio/i);
+    assert.match(media, /image/i);
+    const raster = result.getByRole("img");
+    assert.equal(await raster.count(), 1);
+    assert.equal(
+      await raster.evaluate(async (img) => {
+        await img.decode();
+        return img.naturalWidth;
+      }),
+      1,
+    );
+    const failedRow = page.locator('details[data-item-id="failed-chart"]');
+    await failedRow.locator("summary").click();
+    const failed = failedRow.locator(".tool-content");
+    await failed.getByText("Error", { exact: true }).waitFor();
+    assert((await failed.innerText()).includes(failure.contentItems[0].text));
   } finally {
     await context.close();
   }
