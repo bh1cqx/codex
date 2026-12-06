@@ -551,6 +551,7 @@ button {
 }
 button:disabled,
 #selection-actions[aria-disabled="true"],
+#retry-catalog[aria-disabled="true"],
 #more-sessions[aria-disabled="true"] {
   cursor: default;
   opacity: 0.48;
