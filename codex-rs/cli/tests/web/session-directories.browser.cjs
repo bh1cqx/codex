@@ -492,6 +492,99 @@ async function inspectLongPaths(browser, width) {
             document.documentElement.scrollWidth <= innerWidth + 1,
         };
       });
+    async function checkPaging(field) {
+      await field.focus();
+      await field.press("Home");
+      assert(
+        await field.evaluate(
+          (el) => el === document.activeElement && el.selectionStart === 0,
+        ),
+      );
+      await field.press("End");
+      await field.press("ArrowDown");
+      const position = () =>
+        choices.evaluate((list) => {
+          const buttons = [...list.children],
+            active = document.activeElement,
+            box = active.getBoundingClientRect();
+          return {
+            index: buttons.indexOf(active),
+            tops: buttons.map((n) => n.getBoundingClientRect().top),
+            height: list.clientHeight,
+            visible: active.contains(
+              document.elementFromPoint(
+                box.x + box.width / 2,
+                Math.min(
+                  box.y + box.height / 2,
+                  list.getBoundingClientRect().bottom - 2,
+                ),
+              ),
+            ),
+          };
+        });
+      let before = await position();
+      assert.equal(before.index, 0);
+      for (const [key, step] of [
+        ["PageDown", 1],
+        ["PageDown", 1],
+        ["PageUp", -1],
+      ]) {
+        await page.keyboard.press(key);
+        const after = await position();
+        assert(
+          (after.index - before.index) * step > 0,
+          `${key} should focus a ${step > 0 ? "later" : "previous"} directory`,
+        );
+        const distance =
+          (before.tops[after.index] - before.tops[before.index]) * step;
+        const span = Math.abs(
+          before.tops[after.index + step] - before.tops[after.index],
+        );
+        assert(
+          distance + span >= before.height - 1 &&
+            (distance <= before.height + 1 ||
+              Math.abs(after.index - before.index) === 1),
+        );
+        assert(after.visible);
+        before = after;
+      }
+      await page.keyboard.press("End");
+      assert.equal((await position()).index, before.tops.length - 1);
+      await page.keyboard.press("Home");
+      assert.equal((await position()).index, 0);
+      assert(
+        await choices.evaluate((list) => {
+          const first = list.firstElementChild;
+          for (const flags of [
+            { isComposing: true },
+            { keyCode: 229 },
+            { shiftKey: true },
+            { altKey: true },
+            { metaKey: true },
+            { ctrlKey: true },
+          ]) {
+            const event = new KeyboardEvent("keydown", {
+              key: "End",
+              bubbles: true,
+              cancelable: true,
+              ...flags,
+            });
+            if (!first.dispatchEvent(event) || document.activeElement !== first)
+              return false;
+          }
+          return true;
+        }),
+      );
+      assert.deepEqual(
+        await field.evaluate((el) => [
+          el.value,
+          el.selectionStart,
+          el.selectionEnd,
+        ]),
+        ["notes", 5, 5],
+      );
+      assert.deepEqual(writes, []);
+    }
     for (const creating of [true, false]) {
       const trigger = page.locator(
         creating ? "#new-session" : "#filter-directory",
@@ -546,6 +639,7 @@ async function inspectLongPaths(browser, width) {
         await paths.isVisible(),
         "A full path can be inspected before choosing it",
       );
+      await checkPaging(field);
       assert(!(await paths.isChecked()));
       const compact = await layout();
       assert(
@@ -567,6 +661,7 @@ async function inspectLongPaths(browser, width) {
       assert.equal(await target.locator("small").innerText(), rows[8].cwd);
       const fullHeight = (await target.boundingBox()).height;
       assert(fullHeight > compactHeight);
+      await checkPaging(field);
       await scrollIntoTarget(fullHeight - 5);
       await toggle();
       assert.equal((await layout()).first, first);

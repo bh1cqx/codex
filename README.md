@@ -73,6 +73,8 @@ Select a session to see its history, follow the live reply, or send a message. A
 
 Choose **New session** to use the launch directory, type a path, or pick a recent directory from the session list. To start another session in the same checkout, open a row’s **•••** menu and choose **New session here…**. Under **Advanced options**, choose **Reasoning summaries** to override the configured default for that session. Supported models accept **Auto**, **Concise**, **Detailed**, or **None**.
 
+When choosing a recent directory, press **Down** from the input to focus the first match. **Home** and **End** move to the first and last matches. **Page Up** and **Page Down** move through a long list a screen at a time. Press **Enter** to choose the focused path.
+
 You can write your next reply while the daemon confirms a submission, including a prompt sent with `/plan`, `/review`, `/side`, or `/btw`. A rejected message returns to its original draft. If the connection drops before confirmation, check the conversation or queue, then open **Unconfirmed drafts** to restore or dismiss the message. After a reload, the recovery entry names any images to reattach. If the browser cannot save a recovery copy, the original prompt stays in the editor and shows **Sending…** until the request finishes.
 
 If the connection drops while removing a queued message, the browser checks that session’s queue when you reopen it or reconnect. A message still in the queue stays there. If it has disappeared, **Add to draft** lets you recover the captured message for editing. If the queue is unavailable, you can copy the text or retry the check.
