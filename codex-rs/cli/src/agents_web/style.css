@@ -4314,8 +4314,12 @@ pre {
   }
 }
 @media (min-width: 761px) and (pointer: coarse) {
-  .reading .catalog-search {
-    padding-inline-end: 6px;
+  .reading .catalog-inner {
+    padding-inline-end: 14px;
+  }
+  .reading .catalog-heading {
+    flex-wrap: wrap;
+    row-gap: 4px;
   }
   @container (max-width: 320px) {
     .reading .catalog-search {

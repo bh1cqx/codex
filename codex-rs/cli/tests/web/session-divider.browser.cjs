@@ -1,6 +1,6 @@
 // Run with Playwright installed. All committed widths belong to the mock host or an isolated test service.
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { mockPreferences } = require("./preferences.browser.cjs");
 const splitter = (page) =>
@@ -28,6 +28,92 @@ async function drag(page, pixels) {
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + pixels, y, { steps: 8 });
+}
+async function verifyTablet(browser) {
+  const p = await browser.newPage({
+    viewport: { width: 1024, height: 800 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  try {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const prefs = mockPreferences();
+    prefs.replaceOnDisk({
+      ...prefs.current,
+      sessionListWidth: 240,
+      desktopFontSizes: { other: 24 },
+    });
+    await fixture([id], prefs.handle)(p);
+    await p.goto(`${origin}/?thread=${id}#token=test`);
+    await splitter(p).waitFor();
+    await expectWidth(p, 240);
+    const refresh = p.getByRole("button", { name: "Refresh sessions" });
+    const more = p.locator(`#session-entry-${id} .row-more`);
+    const tap = async (control, fromRight) => {
+      const box = await control.boundingBox();
+      await p.touchscreen.tap(
+        box.x + (fromRight ? box.width - fromRight : box.width / 2),
+        box.y + box.height / 2,
+      );
+    };
+    await refresh.evaluate((button) =>
+      button.addEventListener("click", (event) => {
+        window.refreshTapped = event.isTrusted;
+      }),
+    );
+    await tap(refresh);
+    assert(
+      await p.evaluate(() => window.refreshTapped),
+      "The center of Refresh sessions must deliver a tap to its button",
+    );
+    await tap(more, 2);
+    assert(await p.getByRole("menuitem", { name: "Rename" }).isVisible());
+    await p.keyboard.press("Escape");
+    const query = p.getByRole("searchbox", { name: "Search loaded sessions" });
+    for (const pane of [240, 390]) {
+      for (const text of ["", "Fixture"]) {
+        await query.fill(text);
+        const header = await p
+          .locator(".catalog-heading")
+          .evaluate((heading) => {
+            const title = heading.querySelector("h1");
+            const pane = heading.closest("#catalog");
+            const actions = [...heading.querySelectorAll("button")].filter(
+              (b) => b.getClientRects().length,
+            );
+            const reachable = actions.every((b) => {
+              const box = b.getBoundingClientRect(),
+                y = box.y + box.height / 2;
+              return (
+                box.width >= 44 &&
+                box.height >= 44 &&
+                [box.left + 2, box.right - 2].every((x) =>
+                  b.contains(document.elementFromPoint(x, y)),
+                )
+              );
+            });
+            return {
+              reachable,
+              fits:
+                title.clientWidth > 0 &&
+                title.scrollWidth <= title.clientWidth &&
+                pane.scrollWidth === pane.clientWidth,
+              height: heading.getBoundingClientRect().height,
+            };
+          });
+        assert(header.reachable && header.fits, JSON.stringify(header));
+        if (pane === 390) assert(header.height <= 45);
+      }
+      if (pane === 240) {
+        await drag(p, 150);
+        await p.mouse.up();
+        await expectWidth(p, 390);
+        assert.deepEqual(prefs.updates.at(-1), { sessionListWidth: 390 });
+      }
+    }
+  } finally {
+    await p.close();
+  }
 }
 async function verifyShared(
   browser,
@@ -196,10 +282,13 @@ async function verifyShared(
 }
 if (require.main === module)
   (async () => {
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-    });
+    const browser = process.argv.includes("--webkit")
+      ? await webkit.launch()
+      : await chromium.launch({
+          executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+        });
     try {
+      await verifyTablet(browser);
       const prefs = mockPreferences(),
         threadId = "00000000-0000-4000-8000-000000000001";
       await verifyShared(browser, {
