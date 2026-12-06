@@ -74,7 +74,13 @@ function catalog(searches, resumes) {
           .filter((row) =>
             row.name.toLowerCase().includes(params.searchTerm.toLowerCase()),
           )
-          .map((thread) => ({ thread })),
+          .map((thread, i) => ({
+            thread,
+            snippet:
+              params.searchTerm === "Export" && i % 3 === 0
+                ? "Export completed on the second run"
+                : undefined,
+          })),
         nextCursor: null,
       });
     }
@@ -91,7 +97,13 @@ async function verifyImeKeys(field) {
         [true, 0],
         [false, 229],
       ])
-        for (const key of ["ArrowDown", "Enter", "Escape"]) {
+        for (const key of [
+          "ArrowDown",
+          "Enter",
+          "Escape",
+          "PageUp",
+          "PageDown",
+        ]) {
           const event = new KeyboardEvent("keydown", {
             key,
             isComposing,
@@ -110,6 +122,113 @@ async function verifyImeKeys(field) {
     }),
     "IME keys should stay with the search field",
   );
+}
+
+async function verifyPickerPaging(page, searches, resumes) {
+  await page.locator("#switch-session").click();
+  const dialog = page.locator("#navigator[open]");
+  const input = dialog.getByRole("combobox"),
+    list = dialog.getByRole("grid");
+  await input.fill("Export");
+  await list.waitFor();
+  await input.evaluate((el) => el.setSelectionRange(1, 4));
+  await verifyImeKeys(input);
+  const beforeSearch = searches.length;
+  assert(
+    await input.evaluate((el) => {
+      for (const modifier of ["shiftKey", "altKey", "ctrlKey", "metaKey"]) {
+        const key = new KeyboardEvent("keydown", {
+          key: "PageDown",
+          [modifier]: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        if (!el.dispatchEvent(key)) return false;
+      }
+      return true;
+    }),
+  );
+  const measure = () =>
+    list.evaluate((el) => {
+      const rows = [...el.children],
+        option = el.querySelector('[aria-selected="true"]');
+      return {
+        index: rows.findIndex((row) => row.contains(option)),
+        tops: rows.map((row) => row.getBoundingClientRect().top),
+        page: el.clientHeight,
+        scroll: el.scrollTop,
+        outer: [
+          document.getElementById("catalog").scrollTop,
+          el.closest("dialog").scrollTop,
+        ],
+      };
+    });
+  async function turn(key, from) {
+    await input.press(key);
+    const to = await measure(),
+      step = key === "PageDown" ? 1 : -1;
+    const end = step > 0 ? from.tops.length - 1 : 0;
+    if (from.index === end) assert.equal(to.index, end);
+    else {
+      assert(
+        step * (to.index - from.index) > 0,
+        `${key} should advance the highlighted session`,
+      );
+      const distance = (from.tops[to.index] - from.tops[from.index]) * step;
+      const adjacent = Math.abs(
+        from.tops[to.index] - from.tops[to.index - step],
+      );
+      assert(distance <= from.page + adjacent + 1);
+      if (to.index !== end) assert(distance >= from.page - adjacent - 1);
+    }
+    assert.deepEqual(to.outer, from.outer);
+    return to;
+  }
+  const initial = await measure();
+  assert.equal(initial.index, 0);
+  let view = await turn("PageDown", initial);
+  view = await turn("PageDown", view);
+  assert(view.scroll > initial.scroll);
+  view = await turn("PageUp", view);
+  for (const [key, bound] of [
+    ["PageUp", 0],
+    ["PageDown", initial.tops.length - 1],
+  ]) {
+    while (view.index !== bound) view = await turn(key, view);
+    view = await turn(key, view);
+  }
+  view = await turn("PageUp", view);
+  assert.deepEqual(
+    await input.evaluate((el) => [
+      el.value,
+      el.selectionStart,
+      el.selectionEnd,
+      el === document.activeElement,
+    ]),
+    ["Export", 1, 4, true],
+  );
+  const title = await list.locator('[aria-selected="true"] strong').innerText();
+  const chosen = threads.find((thread) => thread.name === title);
+  if (await page.evaluate(() => matchMedia("(hover: hover)").matches)) {
+    const active = list.locator('.navigator-option[aria-selected="true"]');
+    const other = list.locator(".navigator-option").nth(view.index + 1);
+    await other.hover();
+    const style = (node) =>
+      node.evaluate((el) => {
+        const css = getComputedStyle(el);
+        return [css.backgroundColor, css.borderInlineStart, css.boxShadow];
+      });
+    assert.equal(await active.locator("strong").innerText(), title);
+    assert.notDeepEqual(await style(active), await style(other));
+  }
+  assert.equal(searches.length, beforeSearch);
+  const beforeOpen = resumes.length;
+  await input.press("Enter");
+  await page
+    .locator("#conversation-title")
+    .getByText(title, { exact: true })
+    .waitFor();
+  assert.deepEqual(resumes.slice(beforeOpen), [chosen.id]);
 }
 
 async function verify(browser, width) {
@@ -320,6 +439,7 @@ async function verify(browser, width) {
     );
     assert.equal(await query.inputValue(), "Review results");
     assert.deepEqual(errors, []);
+    await verifyPickerPaging(page, searches, resumes);
   } finally {
     await page.close();
   }

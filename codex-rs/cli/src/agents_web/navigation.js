@@ -1811,6 +1811,23 @@ export function installNavigator({
     generation = 0,
     timer;
 
+  function scrollByPage(scroller, index, step, rowAt) {
+    const first = rowAt(index);
+    if (!first) return index;
+    const start = first.getBoundingClientRect().top;
+    const height = scroller.clientHeight;
+    let target = index;
+    let offset = 0;
+    for (let row = rowAt(target + step); row; row = rowAt(target + step)) {
+      const distance = row.getBoundingClientRect().top - start;
+      if (target !== index && Math.abs(distance) >= height) break;
+      target += step;
+      offset = distance;
+    }
+    if (offset) scroller.scrollTop += offset;
+    return target;
+  }
+
   function highlight(index, scroll = false) {
     if (scroll && mode === "archived" && matches?.length)
       preferredArchiveId = null;
@@ -3185,7 +3202,21 @@ export function installNavigator({
   input.oninput = () => update();
   dialog.addEventListener("keydown", (event) => {
     if (isCompositionKey(event) || event.target !== keyboardTarget) return;
-    if (event.key === "Escape") {
+    if (event.key === "PageDown" || event.key === "PageUp") {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return;
+      event.preventDefault();
+      const step = event.key === "PageDown" ? 1 : -1;
+      const next = scrollByPage(list, selected, step, (i) => list.children[i]);
+      if (next !== selected) highlight(next, true);
+      else highlightedOption?.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Escape") {
       event.preventDefault();
       dialog.close();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -3397,18 +3428,11 @@ export function installNavigator({
       });
       return;
     }
-    let target = Math.min(Math.max(index + step, 0), last);
-    if (paging) {
-      const catalog = event.currentTarget;
-      const top = (i) => rows[i].closest("li").getBoundingClientRect().top;
-      const start = top(index);
-      while (
-        rows[target + step] &&
-        Math.abs(top(target + step) - start) < catalog.clientHeight
-      )
-        target += step;
-      catalog.scrollTop += top(target) - start;
-    }
+    const target = paging
+      ? scrollByPage(event.currentTarget, index, step, (i) =>
+          rows[i]?.closest("li"),
+        )
+      : Math.min(Math.max(index + step, 0), last);
     event.preventDefault();
     rows[target].focus();
   });
