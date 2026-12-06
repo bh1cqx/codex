@@ -9152,7 +9152,7 @@ test("explicit goal controls track the native lifecycle without sending a turn",
   assert.equal(await started, true);
   assert.equal(create.valid(), false);
   const pause = client.goalScope();
-  assert.deepEqual(pause.actions, ["pause", "delete"]);
+  assert.deepEqual(pause.actions, ["pause", "editBudget", "delete"]);
   const event = (goal) =>
     peer.notify("thread/goal/updated", { threadId: "fresh", goal });
   event({ ...active, tokensUsed: 730, updatedAt: 2 });
@@ -9167,7 +9167,11 @@ test("explicit goal controls track the native lifecycle without sending a turn",
   await paused;
   for (const status of ["paused", "blocked", "usageLimited"]) {
     event({ ...active, status });
-    assert.deepEqual(client.goalScope().actions, ["resume", "delete"]);
+    assert.deepEqual(client.goalScope().actions, [
+      "resume",
+      "editBudget",
+      "delete",
+    ]);
   }
   const resumed = client.goalScope().change("resume");
   assert.deepEqual(changes.at(-1).params.expected, {
@@ -9178,10 +9182,14 @@ test("explicit goal controls track the native lifecycle without sending a turn",
   peer.respond(changes.at(-1), { goal: active });
   await resumed;
   assert.equal(client.state.goal.status, "complete");
-  assert.deepEqual(client.goalScope().actions, ["delete"]);
+  assert.deepEqual(client.goalScope().actions, ["editBudget", "delete"]);
   event({ ...active, status: "budgetLimited" });
   const remove = client.goalScope();
-  assert.deepEqual(remove.actions, ["delete"]);
+  assert.deepEqual(remove.actions, [
+    "resumeWithBudget",
+    "editBudget",
+    "delete",
+  ]);
   const deleted = remove.change("delete");
   peer.respond(changes.at(-1), { goal: null });
   await deleted;
@@ -9270,6 +9278,165 @@ test("create goal validates optional decimal token budgets and preserves exact n
   assert.equal(client.state.goal.tokenBudget, "9223372036854775807");
 });
 
+test("goal budget edits compare the original exact budget and allow live accounting while the form is open", async (t) => {
+  const target = "main-budget";
+  const goal = {
+    threadId: target,
+    objective: "Continue work",
+    createdAt: 1,
+    status: "budgetLimited",
+    tokensUsed: 30,
+    timeUsedSeconds: 3,
+    updatedAt: 2,
+    tokenBudget: "9007199254740993",
+  };
+  const writes = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, { canAcceptDirectInput: true }),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "thread/goal/get")
+      p.respond(q, { goal, canManage: true });
+    else if (q.method === "web/goal/change") writes.push(q);
+    else return false;
+    return true;
+  });
+  await client.openThread(target);
+  const event = (g) =>
+    peer.notify("thread/goal/updated", { threadId: target, goal: g });
+  const scope = client.goalScope();
+  assert(
+    scope.actions.includes("editBudget") &&
+      scope.actions.includes("resumeWithBudget"),
+  );
+  for (const value of ["", "20", "30", "-4", "9223372036854775808"])
+    await assert.rejects(
+      scope.change("resumeWithBudget", undefined, value),
+      /budget/i,
+    );
+  for (const value of ["0", "91.5", "9007199254740999x"])
+    await assert.rejects(
+      scope.change("editBudget", undefined, value),
+      /budget/i,
+    );
+  assert.equal(writes.length, 0);
+  event({ ...goal, tokensUsed: 45, timeUsedSeconds: 7, updatedAt: 3 });
+  assert(scope.valid());
+  await assert.rejects(
+    scope.change("resumeWithBudget", undefined, "45"),
+    /budget/i,
+  );
+  const pending = scope.change(
+    "resumeWithBudget",
+    undefined,
+    " 0009223372036854775807 ",
+  );
+  assert.deepEqual(writes.at(-1).params, {
+    threadId: target,
+    action: "resumeWithBudget",
+    expected: {
+      objective: goal.objective,
+      status: "budgetLimited",
+      createdAt: 1,
+      tokenBudget: goal.tokenBudget,
+    },
+    tokenBudget: "9223372036854775807",
+  });
+  event({ ...goal, tokensUsed: 46, timeUsedSeconds: 9, updatedAt: 4 });
+  peer.respond(writes.at(-1), {
+    goal: {
+      ...goal,
+      tokenBudget: "9223372036854775807",
+      tokensUsed: 45,
+      updatedAt: 3,
+    },
+  });
+  assert(await pending);
+  assert.equal(client.state.goal.status, "budgetLimited");
+  assert.equal(client.state.goal.tokenBudget, "9223372036854775807");
+  assert.equal(client.state.goal.tokensUsed, 46);
+  assert.equal(client.state.goal.timeUsedSeconds, 9);
+  assert(!scope.valid());
+  const edit = client.goalScope(),
+    clear = edit.change("editBudget", undefined, " ");
+  assert.equal(writes.at(-1).params.tokenBudget, null);
+  assert.equal(
+    writes.at(-1).params.expected.tokenBudget,
+    "9223372036854775807",
+  );
+  event({ ...goal, status: "paused", tokenBudget: 100, tokensUsed: 47 });
+  peer.respond(writes.at(-1), { goal: { ...goal, tokenBudget: null } });
+  assert(await clear);
+  assert.equal(client.state.goal.status, "paused");
+  assert.equal(client.state.goal.tokenBudget, 100);
+  assert(!edit.valid());
+  await assert.rejects(
+    edit.change("editBudget", undefined, "500"),
+    /goal changed/i,
+  );
+  const paused = client.goalScope();
+  assert(!paused.actions.includes("resumeWithBudget"));
+  const replace = paused.change("editBudget", undefined, "9007199254740995");
+  assert.equal(writes.at(-1).params.expected.tokenBudget, "100");
+  event({ ...goal, status: "paused", tokenBudget: 200, tokensUsed: 47 });
+  peer.respond(writes.at(-1), {
+    goal: { ...goal, status: "paused", tokenBudget: "9007199254740995" },
+  });
+  await replace;
+  assert.equal(client.state.goal.tokenBudget, 200);
+  for (const status of [
+    "active",
+    "paused",
+    "blocked",
+    "usageLimited",
+    "complete",
+    "future",
+  ]) {
+    event({ ...goal, status, tokenBudget: null });
+    const actions = client.goalScope().actions;
+    assert.equal(actions.includes("editBudget"), status !== "future");
+    assert(!actions.includes("resumeWithBudget"));
+  }
+  event({ ...goal, tokenBudget: null, tokensUsed: 9007199254740992 });
+  const uncertain = client
+    .goalScope()
+    .change("resumeWithBudget", undefined, "9223372036854775807");
+  assert.equal(writes.at(-1).params.expected.tokenBudget, null);
+  peer.respond(writes.at(-1), {
+    goal: {
+      ...goal,
+      status: "budgetLimited",
+      tokenBudget: "9223372036854775807",
+    },
+  });
+  await uncertain;
+  assert.equal(client.state.goal.status, "budgetLimited");
+  event({ ...goal, tokenBudget: null, tokensUsed: "9007199254740993" });
+  const exact = client.goalScope();
+  await assert.rejects(
+    exact.change("resumeWithBudget", undefined, "9007199254740993"),
+    /budget/i,
+  );
+  const updated = exact.change(
+    "resumeWithBudget",
+    undefined,
+    "9007199254740995",
+  );
+  event({ ...goal, tokenBudget: null, tokensUsed: "9007199254740995" });
+  peer.respond(writes.at(-1), {
+    goal: {
+      ...goal,
+      tokenBudget: "9007199254740995",
+      tokensUsed: "9007199254740993",
+    },
+  });
+  await updated;
+  assert.equal(client.state.goal.tokenBudget, "9007199254740995");
+  assert.equal(client.state.goal.tokensUsed, "9007199254740995");
+});
+
 test("goal permissions and pending changes follow the session visit", async (t) => {
   const reads = [],
     changes = [];
@@ -9334,13 +9501,21 @@ test("goal permissions and pending changes follow the session visit", async (t) 
     goal: { ...goal, status: "blocked" },
     canManage: true,
   });
-  assert.deepEqual(client.goalScope().actions, ["resume", "delete"]);
+  assert.deepEqual(client.goalScope().actions, [
+    "resume",
+    "editBudget",
+    "delete",
+  ]);
   const resumed = client.goalScope().change("resume");
   await assert.rejects(client.createSession(), /Cannot open/);
   peer.respond(changes.at(-1), { goal });
   assert.equal(await resumed, false);
   assert.equal(client.state.goalSaving, null);
-  assert.deepEqual(client.goalScope().actions, ["pause", "delete"]);
+  assert.deepEqual(client.goalScope().actions, [
+    "pause",
+    "editBudget",
+    "delete",
+  ]);
   const lost = client.goalScope().change("pause");
   peer.close();
   await assert.rejects(lost, /after reconnecting/);

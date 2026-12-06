@@ -5,6 +5,8 @@ import {
   catalogOperationLabel,
   checkpointPrompt,
   commandSummary,
+  goalBudgetValue,
+  goalTokenCount,
   executableTools,
   exactSessionId,
   isStreamRetry,
@@ -6367,6 +6369,7 @@ function renderGoal() {
   if (!saving || !goal) {
     const actions = goal && displayedGoalScope?.actions;
     controls.hidden = !actions?.includes("delete");
+    $("goal-edit-budget").hidden = !actions?.includes("editBudget");
     const action = actions?.find(
       (value) => value === "pause" || value === "resume",
     );
@@ -6377,7 +6380,10 @@ function renderGoal() {
       if (toggle.textContent !== label) toggle.textContent = label;
     }
   }
-  toggle.disabled = $("goal-delete").disabled = Boolean(saving);
+  toggle.disabled =
+    $("goal-edit-budget").disabled =
+    $("goal-delete").disabled =
+      Boolean(saving);
   if (goal === displayedGoal) return;
   const ownerChanged = goal?.threadId !== displayedGoal?.threadId;
   if (!goal || ownerChanged) panel.open = false;
@@ -6395,24 +6401,17 @@ function renderGoal() {
   const status = goalStatuses.get(goal.status) || "Unknown";
   if ($("goal-status").textContent !== status)
     $("goal-status").textContent = status;
-  const available = (n) => Number.isSafeInteger(n) && n >= 0;
-  const budget =
-    typeof goal.tokenBudget === "string" &&
-    /^[1-9]\d{0,18}$/.test(goal.tokenBudget)
-      ? BigInt(goal.tokenBudget)
-      : available(goal.tokenBudget)
-        ? goal.tokenBudget
-        : null;
+  const budget = goalTokenCount(goal.tokenBudget);
+  const used = goalTokenCount(goal.tokensUsed);
   const parts = [];
-  if (available(goal.tokensUsed) && budget != null)
+  if (used != null && budget != null)
     parts.push(
-      `${exactTokens.format(goal.tokensUsed)} of ${exactTokens.format(budget)} tokens`,
+      `${exactTokens.format(used)} of ${exactTokens.format(budget)} tokens`,
     );
-  else if (available(goal.tokensUsed))
-    parts.push(`${exactTokens.format(goal.tokensUsed)} tokens used`);
+  else if (used != null) parts.push(`${exactTokens.format(used)} tokens used`);
   else if (budget != null)
     parts.push(`${exactTokens.format(budget)} token budget`);
-  if (available(goal.timeUsedSeconds))
+  if (Number.isSafeInteger(goal.timeUsedSeconds) && goal.timeUsedSeconds >= 0)
     parts.push(
       `${goal.timeUsedSeconds < 60 ? `${goal.timeUsedSeconds}s` : durationText(goal.timeUsedSeconds * 1000)} elapsed`,
     );
@@ -10723,10 +10722,22 @@ function openGoalDetails() {
 }
 function showGoalDialog(scope, action) {
   const creating = action === "create";
+  const editing = action === "editBudget";
+  const deleting = action === "delete";
   const modal = $("dialog");
   const account = state.catalogAccount;
   const body = el("div", "goal-dialog");
-  let input, budget;
+  const title = creating
+    ? "Create goal"
+    : editing
+      ? "Edit goal budget"
+      : "Delete goal";
+  const originalBudget =
+    editing && state.goal.tokenBudget != null
+      ? String(state.goal.tokenBudget)
+      : null;
+  const limited = editing && scope.actions.includes("resumeWithBudget");
+  let input, budget, usage;
   if (creating) {
     const label = el("label", "", "Objective");
     input = el("textarea", "answer-field");
@@ -10736,15 +10747,6 @@ function showGoalDialog(scope, action) {
     input.required = true;
     label.htmlFor = input.id;
     label.append(input);
-    const budgetLabel = el("label", "", "Token budget (optional)");
-    budget = el("input", "answer-field");
-    budget.id = "goal-budget";
-    budget.inputMode = "numeric";
-    budget.autocomplete = "off";
-    budget.spellcheck = false;
-    budget.placeholder = "Session default";
-    budgetLabel.htmlFor = budget.id;
-    budgetLabel.append(budget);
     body.append(
       label,
       el(
@@ -10752,28 +10754,56 @@ function showGoalDialog(scope, action) {
         "goal-explanation",
         "Codex will work toward this objective between turns.",
       ),
-      budgetLabel,
     );
   } else {
     const quote = el("blockquote", "checkpoint-quote", state.goal.objective);
     quote.dir = "auto";
-    body.append(
-      quote,
-      el(
-        "p",
-        "goal-explanation",
-        "Deleting ends automatic work on this goal. A turn already in progress can finish.",
-      ),
+    body.append(quote);
+    if (deleting)
+      body.append(
+        el(
+          "p",
+          "goal-explanation",
+          "Deleting ends automatic work on this goal. A turn already in progress can finish.",
+        ),
+      );
+  }
+  if (!deleting) {
+    const budgetLabel = el(
+      "label",
+      "",
+      editing ? "Total token budget" : "Token budget (optional)",
     );
+    budget = el("input", "answer-field");
+    budget.id = "goal-budget";
+    budget.inputMode = "numeric";
+    budget.autocomplete = "off";
+    budget.spellcheck = false;
+    budget.placeholder = "Session default";
+    budget.value = originalBudget ?? "";
+    budgetLabel.htmlFor = budget.id;
+    budgetLabel.append(budget);
+    body.append(budgetLabel);
+    if (editing) {
+      usage = el("p", "goal-explanation");
+      usage.id = "goal-budget-hint";
+      budget.setAttribute("aria-describedby", usage.id);
+      body.append(usage);
+    }
   }
   const error = el("p", "dialog-error");
   error.setAttribute("role", "alert");
   error.hidden = true;
   body.append(error);
   const cancel = button("Cancel", "secondary", () => modal.close());
-  const title = creating ? "Create goal" : "Delete goal";
-  const submit = el("button", creating ? "primary" : "secondary danger", title);
+  const submit = el(
+    "button",
+    deleting ? "secondary danger" : "primary",
+    editing ? "Save budget" : title,
+  );
   submit.type = "submit";
+  const resume = limited ? el("button", "secondary", "Save and resume") : null;
+  if (resume) resume.type = "submit";
   let pending = false;
   const refresh = () => {
     if (state.selectedId !== scope.threadId || state.catalogAccount !== account)
@@ -10785,51 +10815,92 @@ function showGoalDialog(scope, action) {
       error.hidden = false;
     }
     submit.disabled = pending || stale || (creating && !input.value.trim());
+    if (editing) {
+      const total = goalBudgetValue(budget.value);
+      const used = goalTokenCount(state.goal?.tokensUsed);
+      const headroom =
+        total == null || used == null ? null : BigInt(total) - used;
+      const invalid = total === undefined;
+      budget.setAttribute("aria-invalid", String(invalid));
+      let hint = "";
+      if (used != null) hint = `${exactTokens.format(used)} tokens used. `;
+      if (invalid) hint += "Enter a positive whole number.";
+      else if (total === null)
+        hint += "A blank budget uses the session default.";
+      else if (headroom !== null && headroom <= 0n)
+        hint += "This budget allows no further tokens.";
+      else if (headroom !== null)
+        hint += `${exactTokens.format(headroom)} tokens remaining.`;
+      if (usage.textContent !== hint) usage.textContent = hint;
+      submit.disabled ||= invalid || total === originalBudget;
+      if (resume)
+        resume.disabled =
+          pending ||
+          stale ||
+          total == null ||
+          (headroom != null && headroom <= 0n);
+    }
   };
   $("dialog-form").onsubmit = async (event) => {
     event.preventDefault();
-    if (pending || !scope.valid() || (creating && !input.value.trim())) return;
+    const resuming = resume !== null && event.submitter === resume;
+    if (pending || !scope.valid() || (resuming ? resume : submit).disabled)
+      return;
     pending = submit.disabled = true;
-    if (creating) input.readOnly = budget.readOnly = true;
+    if (resume) resume.disabled = true;
+    if (input) input.readOnly = true;
+    if (budget) budget.readOnly = true;
     cancel.textContent = "Close";
     error.hidden = true;
     try {
       const confirmed = await scope.change(
-        action,
+        resuming ? "resumeWithBudget" : action,
         input?.value.trim(),
         budget?.value,
       );
       if (!body.isConnected || !modal.open) return;
       modal.close();
       if (!confirmed) return;
-      if (creating) openGoalDetails();
-      else {
+      if (deleting) {
         rowFeedback("Goal deleted");
         $("thread-actions").focus({ preventScroll: true });
+      } else {
+        openGoalDetails();
+        if (resuming && state.goal?.status === "budgetLimited")
+          rowFeedback(
+            "The goal is still budget limited. Review its usage and total budget.",
+          );
       }
     } catch (cause) {
       if (!body.isConnected || !modal.open) return;
       error.textContent = cause.message;
       error.hidden = false;
-      if (creating) error.scrollIntoView({ block: "nearest" });
+      if (budget) error.scrollIntoView({ block: "nearest" });
     } finally {
       pending = false;
       if (body.isConnected && modal.open) {
         cancel.textContent = "Cancel";
-        if (creating) input.readOnly = budget.readOnly = false;
+        if (input) input.readOnly = false;
+        if (budget) budget.readOnly = false;
         refresh();
       }
     }
   };
-  dialog(creating ? title : "Delete goal?", body, [cancel, submit], account);
+  dialog(
+    deleting ? "Delete goal?" : title,
+    body,
+    resume ? [cancel, submit, resume] : [cancel, submit],
+    account,
+  );
   refreshDialog = refresh;
-  if (creating)
+  if (budget)
     body.oninput = () => {
       if (scope.valid()) error.hidden = true;
       refresh();
     };
   refresh();
-  (input || cancel).focus({ preventScroll: true });
+  (input || budget || cancel).focus({ preventScroll: true });
+  if (editing) budget.select();
 }
 async function runGoalCommand(args = "") {
   const scope = displayedGoalScope;
@@ -10844,6 +10915,12 @@ async function runGoalCommand(args = "") {
   } else if (command === "clear" || command === "delete") {
     if (canCreate) throw new Error("This session has no goal to delete.");
     showGoalDialog(scope, "delete");
+  } else if (
+    scope.actions.includes("editBudget") &&
+    (command === "budget" ||
+      (command === "resume" && scope.actions.includes("resumeWithBudget")))
+  ) {
+    showGoalDialog(scope, "editBudget");
   } else if (command === "pause" || command === "resume") {
     if (!scope.actions.includes(command)) {
       const status = goalStatuses.get(state.goal?.status);
@@ -10870,6 +10947,7 @@ function goalButtonAction(args) {
 }
 $("goal-toggle").onclick = (event) =>
   goalButtonAction(event.currentTarget.dataset.action);
+$("goal-edit-budget").onclick = () => goalButtonAction("budget");
 $("goal-delete").onclick = () => goalButtonAction("delete");
 $("auto-answer-active").onclick = (event) => {
   const mode = selectedAutoAnswer();

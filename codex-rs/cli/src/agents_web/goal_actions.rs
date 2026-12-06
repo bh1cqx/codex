@@ -23,17 +23,22 @@ pub(super) const SELECT: &str = "Open a writable saved session to change its goa
 
 const MAX_SAFE_BROWSER_INTEGER: i64 = (1 << 53) - 1;
 
-pub(super) fn large_browser_budget(budget: Option<i64>) -> Option<String> {
-    budget
-        .filter(|n| *n > MAX_SAFE_BROWSER_INTEGER)
-        .map(|n| n.to_string())
+pub(super) fn wide_token_counts(goal: &ThreadGoal) -> impl Iterator<Item = (&'static str, String)> {
+    [
+        ("tokenBudget", goal.token_budget),
+        ("tokensUsed", Some(goal.tokens_used)),
+    ]
+    .into_iter()
+    .filter_map(|(field, n)| {
+        n.filter(|n| *n > MAX_SAFE_BROWSER_INTEGER)
+            .map(|n| (field, n.to_string()))
+    })
 }
 
 pub(super) fn browser_goal(goal: ThreadGoal) -> Value {
-    let budget = large_browser_budget(goal.token_budget);
     let mut value = json!(goal);
-    if let Some(budget) = budget {
-        value["tokenBudget"] = Value::String(budget);
+    for (field, number) in wide_token_counts(&goal) {
+        value[field] = Value::String(number);
     }
     value
 }
@@ -46,6 +51,14 @@ fn token_budget(value: &Value) -> Result<i64, &'static str> {
     parsed
         .filter(|n| *n > 0)
         .ok_or("Enter a whole token budget from 1 to 9223372036854775807.")
+}
+
+fn edit_token_budget(value: &Value) -> Result<Option<i64>, &'static str> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(_) => token_budget(value).map(Some),
+        _ => Err("Expected a token budget as decimal text or null."),
+    }
 }
 
 #[derive(Deserialize)]
@@ -64,6 +77,12 @@ enum Action {
     Pause(Expected),
     Resume(Expected),
     Delete(Expected),
+    EditBudget {
+        expected: Expected,
+        original: Option<i64>,
+        budget: Option<i64>,
+        resume: bool,
+    },
 }
 
 pub(super) struct Change {
@@ -93,9 +112,7 @@ impl Change {
             .and_then(Value::as_object)
             .ok_or(invalid)?;
         let budget = params.get("tokenBudget");
-        if params.len() != 3 + usize::from(budget.is_some())
-            || (budget.is_some() && params["action"] != "create")
-        {
+        if params.len() != 3 + usize::from(budget.is_some()) {
             return Err(invalid);
         }
         let id = params
@@ -127,9 +144,30 @@ impl Change {
                     token_budget: budget.map(token_budget).transpose()?,
                 }
             }
-            Some("pause") => Action::Pause(expected()?),
-            Some("resume") => Action::Resume(expected()?),
-            Some("delete") => Action::Delete(expected()?),
+            Some("pause") if budget.is_none() => Action::Pause(expected()?),
+            Some("resume") if budget.is_none() => Action::Resume(expected()?),
+            Some("delete") if budget.is_none() => Action::Delete(expected()?),
+            Some(kind @ ("editBudget" | "resumeWithBudget")) => {
+                let mut prior = params.get("expected").cloned().ok_or(invalid)?;
+                let original = prior
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("tokenBudget"))
+                    .ok_or(invalid)?;
+                let expected: Expected = serde_json::from_value(prior).map_err(|_| invalid)?;
+                let budget = edit_token_budget(budget.ok_or(invalid)?)?;
+                let resume = kind == "resumeWithBudget";
+                if resume
+                    && (expected.status != ThreadGoalStatus::BudgetLimited || budget.is_none())
+                {
+                    return Err(invalid);
+                }
+                Action::EditBudget {
+                    expected,
+                    original: edit_token_budget(&original)?,
+                    budget,
+                    resume,
+                }
+            }
             _ => return Err(invalid),
         };
         let selected = tab.permission_thread(id).ok_or(SELECT)?;
@@ -159,6 +197,9 @@ impl Change {
                 e
             }
             Action::Delete(e) => e,
+            Action::EditBudget {
+                expected, original, ..
+            } if *original == goal.token_budget => expected,
             _ => return false,
         };
         goal.thread_id == self.thread.to_string()
@@ -194,6 +235,19 @@ impl Change {
             serde_json::from_value(result.get("goal").context(CHANGED)?.clone())
                 .context(CHANGED)?;
         ensure!(self.matches(current.as_ref()), CHANGED);
+        if let Action::EditBudget {
+            budget: Some(limit),
+            resume: true,
+            ..
+        } = &self.action
+            && let Some(goal) = current
+        {
+            ensure!(
+                *limit > goal.tokens_used,
+                "The goal has used {} tokens. Enter a higher total to resume.",
+                goal.tokens_used,
+            );
+        }
         Ok(peer)
     }
 
@@ -259,6 +313,12 @@ impl Change {
             Action::Pause(_) => params["status"] = json!("paused"),
             Action::Resume(_) => params["status"] = json!("active"),
             Action::Delete(_) => return ("thread/goal/clear", params),
+            Action::EditBudget { budget, resume, .. } => {
+                params["tokenBudget"] = json!(budget);
+                if *resume {
+                    params["status"] = json!("active");
+                }
+            }
         }
         ("thread/goal/set", params)
     }
@@ -479,5 +539,105 @@ mod tests {
                 json!({"threadId":thread,"action":action,"expected":expected,"tokenBudget":"2"});
             assert!(rpc(&mut tab, "web/goal/change", change).is_err());
         }
+    }
+
+    #[test]
+    fn existing_budget_edits_check_the_prior_value_and_preserve_other_fields() {
+        let thread = ThreadId::new();
+        let mut tab = BrowserTab::default();
+        attach(&mut tab, thread, true, false);
+        for status in [
+            "active",
+            "paused",
+            "blocked",
+            "usageLimited",
+            "budgetLimited",
+            "complete",
+        ] {
+            for previous in [None, Some(9_007_199_254_740_993_i64)] {
+                let expected = json!({
+                    "createdAt":1, "objective":"Finish", "status":status,
+                    "tokenBudget":previous.map(|n| n.to_string())
+                });
+                let current = json!({
+                    "threadId":thread,"createdAt":1,"updatedAt":20,"tokensUsed":25,
+                    "timeUsedSeconds":3,"objective":"Finish","status":status,"tokenBudget":previous
+                });
+                for budget in [None, Some(i64::MAX)] {
+                    let request = json!({"threadId":thread,"action":"editBudget",
+                        "expected":expected,"tokenBudget":budget.map(|n|n.to_string())});
+                    let Some(BrowserRequest::Goal(_, change)) =
+                        rpc(&mut tab, "web/goal/change", request).unwrap()
+                    else {
+                        panic!("expected budget edit")
+                    };
+                    assert!(change.matches(Some(&from_value(current.clone()).unwrap())));
+                    assert!(!change.matches(None));
+                    let mut changed = current.clone();
+                    changed["tokenBudget"] = json!(22);
+                    assert!(!change.matches(Some(&from_value(changed).unwrap())));
+                    assert_eq!(
+                        change.mutation().1,
+                        json!({"threadId":thread,"origin":"user","tokenBudget":budget})
+                    );
+                }
+                let resume = json!({"threadId":thread,"action":"resumeWithBudget","expected":expected,
+                    "tokenBudget":i64::MAX.to_string()});
+                if status == "budgetLimited" {
+                    let Some(BrowserRequest::Goal(_, change)) =
+                        rpc(&mut tab, "web/goal/change", resume).unwrap()
+                    else {
+                        panic!("expected budgeted resume")
+                    };
+                    assert!(change.matches(Some(&from_value(current).unwrap())));
+                    assert_eq!(
+                        change.mutation().1,
+                        json!({"threadId":thread,"origin":"user","tokenBudget":i64::MAX,"status":"active"})
+                    );
+                } else {
+                    assert!(rpc(&mut tab, "web/goal/change", resume).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edit_budget_requires_both_explicit_canonical_budget_fields() {
+        let thread = ThreadId::new();
+        let mut tab = BrowserTab::default();
+        attach(&mut tab, thread, true, false);
+        let request = json!({"threadId":thread,"action":"editBudget","tokenBudget":"120",
+            "expected":{"createdAt":1,"objective":"Finish","status":"budgetLimited","tokenBudget":null}});
+        for field in ["/expected/tokenBudget", "/tokenBudget"] {
+            for bad in [
+                json!(10),
+                json!("010"),
+                json!(false),
+                json!("-2"),
+                json!("9223372036854775808"),
+            ] {
+                let mut invalid = request.clone();
+                *invalid.pointer_mut(field).unwrap() = bad;
+                assert!(rpc(&mut tab, "web/goal/change", invalid).is_err());
+            }
+        }
+        for key in ["expected", "tokenBudget"] {
+            let mut invalid = request.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(rpc(&mut tab, "web/goal/change", invalid).is_err());
+        }
+        let mut missing = request.clone();
+        missing["expected"]
+            .as_object_mut()
+            .unwrap()
+            .remove("tokenBudget");
+        assert!(rpc(&mut tab, "web/goal/change", missing).is_err());
+        let mut extra = request.clone();
+        extra["expected"]["tokensUsed"] = json!(25);
+        assert!(rpc(&mut tab, "web/goal/change", extra).is_err());
+        let mut resume = request;
+        resume["action"] = json!("resumeWithBudget");
+        resume["tokenBudget"] = Value::Null;
+        assert!(rpc(&mut tab, "web/goal/change", resume).is_err());
     }
 }

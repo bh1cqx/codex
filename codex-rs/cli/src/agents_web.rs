@@ -2809,9 +2809,12 @@ fn browser_daemon_message<'a>(text: &'a str, tab: &mut BrowserTab) -> Option<Cow
             {
                 return None;
             }
-            if let Some(budget) = goal_actions::large_browser_budget(note.goal.token_budget) {
+            let mut counts = goal_actions::wide_token_counts(&note.goal).peekable();
+            if counts.peek().is_some() {
                 let mut wire: serde_json::Value = serde_json::from_str(text).ok()?;
-                wire["params"]["goal"]["tokenBudget"] = json!(budget);
+                for (field, number) in counts {
+                    wire["params"]["goal"][field] = json!(number);
+                }
                 return Some(Cow::Owned(wire.to_string()));
             }
         }
