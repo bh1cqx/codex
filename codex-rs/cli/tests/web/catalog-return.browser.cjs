@@ -370,6 +370,33 @@ async function check(browser, phone) {
         .waitFor();
       await page.locator("#back").click();
       await returned(sidebarRow, await openingPosition(13));
+      await open(14);
+      await query.evaluate((field) => {
+        document.getElementById("back").click();
+        field.focus();
+        field.setRangeText("Week", 0, field.value.length, "end");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+      await page.keyboard.type("ly");
+      assert.equal(await query.inputValue(), "Weekly");
+      assert(await query.evaluate((field) => field === document.activeElement));
+      await query.fill("");
+      await open(14);
+      const anchor = row(12);
+      const wheelTop = await anchor.evaluate((target) => {
+        document.getElementById("back").click();
+        const catalog = document.getElementById("catalog");
+        catalog.dispatchEvent(
+          new WheelEvent("wheel", { bubbles: true, deltaY: 270 }),
+        );
+        const top = () =>
+          target.getBoundingClientRect().top - catalog.getBoundingClientRect().top;
+        catalog.scrollTop += top() - 8;
+        return top();
+      });
+      await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+      assert(Math.abs((await position(anchor)) - wheelTop) <= 2);
     }
     // The active filter can lose the session while the reader is in its conversation.
     await page.locator('[data-filter="working"]').click();
