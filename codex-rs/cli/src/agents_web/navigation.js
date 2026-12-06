@@ -2,6 +2,7 @@ import { selectionMarkdown } from "./copy-markdown.js";
 import { assistantPreviewText } from "./file-citations.js";
 import { parseQuestionReply } from "./questions.js";
 import {
+  canAcceptCatalogInput,
   exactSessionId,
   isStreamRetry,
   itemLifecycle,
@@ -1622,6 +1623,12 @@ export function sessionSearchPattern(query) {
     : null;
 }
 
+export function sessionQuestion(thread, match) {
+  if (!thread.hasPendingAsyncQuestion || !canAcceptCatalogInput(thread)) return;
+  const titles = thread.pendingQuestionTitles;
+  return match ? titles?.find((title) => match.test(title)) : titles?.[0];
+}
+
 export function sessionSearchFields(thread, projectName) {
   return [
     ["Branch", thread.gitInfo?.branch],
@@ -2729,6 +2736,13 @@ export function installNavigator({
 
   function matchingSessionField(thread, match, projectName) {
     if (!match) return;
+    const question = sessionQuestion(thread, match);
+    if (question)
+      return {
+        label: "Question",
+        text: question,
+        parts: catalogMatchParts(question, match, true),
+      };
     for (const [label, text] of sessionSearchFields(thread, projectName)) {
       const parts = catalogMatchParts(text, match, true);
       if (parts) return { label, text, parts };
@@ -2936,6 +2950,7 @@ export function installNavigator({
       .filter(
         (thread) =>
           !query ||
+          sessionQuestion(thread, match) ||
           sessionSearchFields(
             thread,
             client.projectName(thread.projectId),

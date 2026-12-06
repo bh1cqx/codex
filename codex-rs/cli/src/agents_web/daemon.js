@@ -429,6 +429,14 @@ function version(thread) {
   return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}/${canAcceptCatalogInput(thread)}`;
 }
 
+function questionTitlesChanged(before, after) {
+  return (
+    before !== after &&
+    ((before?.length ?? 0) !== (after?.length ?? 0) ||
+      (before ?? []).some((title, i) => title !== after[i]))
+  );
+}
+
 function carryStatusOrder(status, previous) {
   if (
     !previous?.[activityOrder] ||
@@ -2094,9 +2102,18 @@ export function createAgentClient({
         if (row) rows.set(id, patchTitleResult(search, row, fields));
       }
     }
-    state.threads = state.threads.map((row) =>
-      row.id === id ? { ...row, ...fields } : row,
-    );
+    state.threads = state.threads.map((row) => {
+      if (row.id !== id) return row;
+      if (
+        Object.hasOwn(fields, "pendingQuestionTitles") &&
+        questionTitlesChanged(
+          row.pendingQuestionTitles,
+          fields.pendingQuestionTitles,
+        )
+      )
+        state.catalogMetadataRevision++;
+      return { ...row, ...fields };
+    });
   }
 
   function needsPreview(row) {
@@ -2122,22 +2139,35 @@ export function createAgentClient({
     );
   }
 
-  function hasPendingAsyncQuestion(row, sources, latestTurn) {
-    if (!canAcceptCatalogInput(row)) return false;
+  function pendingQuestionFields(row, sources, latestTurn) {
+    const titles = [];
     const active = latestTurn?.status === "inProgress" ? latestTurn.id : null;
-    for (const source of sources.values()) {
-      if (
-        source &&
-        (!active || active === source.turnId) &&
-        source.questions.some(
-          ({ id }) =>
-            !submissions.get(row.id)?.has(id) &&
-            !unconfirmed.get(row.id)?.has(id),
-        )
-      )
-        return true;
+    if (canAcceptCatalogInput(row)) {
+      const submitted = submissions.get(row.id);
+      const unknown = unconfirmed.get(row.id);
+      for (const source of sources.values()) {
+        if (!source || (active && active !== source.turnId)) continue;
+        for (const { id, title } of source.questions)
+          if (!submitted?.has(id) && !unknown?.has(id)) titles.push(title);
+      }
     }
-    return false;
+    return {
+      hasPendingAsyncQuestion: titles.length > 0,
+      pendingQuestionTitles: titles.length ? titles : undefined,
+    };
+  }
+
+  function updatePendingQuestions(id) {
+    const saved = details.get(id);
+    const row = state.threads.find((entry) => entry.id === id);
+    if (!row || !saved?.questionSources) return;
+    const fields = pendingQuestionFields(
+      row,
+      saved.pendingSources ?? saved.questionSources,
+      row.latestTurn,
+    );
+    Object.assign(saved.snippet, fields);
+    updateRow(id, fields);
   }
 
   async function latestExchange(row, current, job, read = request) {
@@ -2223,14 +2253,21 @@ export function createAgentClient({
             }
           }
           for (const { item, completedAtMs } of page.data) {
-            changedItems.delete(JSON.stringify([turn.id, item.id]));
+            const revised = changedItems.delete(
+              JSON.stringify([turn.id, item.id]),
+            );
             head ??= {
               id: item.id,
               turnId: turn.id,
               question: questionHead(item),
             };
-            if (latest && item.type === "userMessage")
-              latestPrompt ??= userPreview(item);
+            if (
+              latest &&
+              latestPrompt === undefined &&
+              item.type === "userMessage" &&
+              !parseQuestionReply(item)
+            )
+              latestPrompt = userPreview(item);
             if (latest && item.type === "agentMessage")
               lastMessage ??= assistantPreviewText(
                 item.text,
@@ -2239,17 +2276,18 @@ export function createAgentClient({
                   (completedAtMs ?? item.completedAtMs) == null,
                 240,
               );
-            if (saved?.head?.turnId === turn.id && saved.head.id === item.id) {
+            if (
+              saved?.head?.turnId === turn.id &&
+              saved.head.id === item.id &&
+              !revised &&
+              !changedItems.size &&
+              saved.head.question === questionHead(item)
+            ) {
               if (latest && saved.snippet.latestTurn?.id === turn.id) {
                 latestPrompt ??= saved.snippet.latestPrompt;
                 lastMessage ??= saved.snippet.lastMessage;
               }
-              if (
-                !doneQuestions() &&
-                saved.questionSources &&
-                !changedItems.size &&
-                saved.head.question === questionHead(item)
-              )
+              if (!doneQuestions() && saved.questionSources)
                 scan.useCached(saved.questionSources);
             }
             if (!doneQuestions()) scan.observe(item, turn.id);
@@ -2278,11 +2316,7 @@ export function createAgentClient({
         currentOperation: operation ?? null,
         latestPrompt: latestPrompt ?? "",
         lastMessage: lastMessage ?? "",
-        hasPendingAsyncQuestion: hasPendingAsyncQuestion(
-          row,
-          scan.sources,
-          job.latestTurn,
-        ),
+        ...pendingQuestionFields(row, scan.sources, job.latestTurn),
       },
     };
   }
@@ -2297,6 +2331,7 @@ export function createAgentClient({
     state.threads = state.threads.map((row) => ({
       ...row,
       hasPendingAsyncQuestion: undefined,
+      pendingQuestionTitles: undefined,
       currentOperation: null,
     }));
   }
@@ -2347,6 +2382,16 @@ export function createAgentClient({
           completedAt: turn.completedAt,
         },
       };
+      if (
+        method === "turn/started" &&
+        row.latestTurn?.id !== turn.id &&
+        row.hasPendingAsyncQuestion
+      ) {
+        Object.assign(fields, {
+          hasPendingAsyncQuestion: undefined,
+          pendingQuestionTitles: undefined,
+        });
+      }
     } else if (itemEvent) {
       if (
         row.latestTurn?.id !== p.turnId ||
@@ -2412,11 +2457,16 @@ export function createAgentClient({
       if (reverted && saved) {
         delete saved.head;
         delete saved.questionSources;
+        delete saved.pendingSources;
         delete saved.changedItems;
       }
       if (reverted && row.hasPendingAsyncQuestion) {
         delete saved?.snippet.hasPendingAsyncQuestion;
-        updateRow(id, { hasPendingAsyncQuestion: undefined });
+        delete saved?.snippet.pendingQuestionTitles;
+        updateRow(id, {
+          hasPendingAsyncQuestion: undefined,
+          pendingQuestionTitles: undefined,
+        });
         changed();
       }
       if (!previewQueue.some((entry) => entry.id === id))
@@ -2512,10 +2562,12 @@ export function createAgentClient({
             latestTurn: job.latestTurn,
             currentOperation: null,
             hasPendingAsyncQuestion: undefined,
+            pendingQuestionTitles: undefined,
           };
           details.set(row.id, {
             ...saved,
             questionSources: undefined,
+            pendingSources: undefined,
             failedDecisionRead: canAcceptCatalogInput(row),
             snippet,
             version: version(row),
@@ -3855,6 +3907,10 @@ export function createAgentClient({
         const old = previous.get(row.id);
         return (
           !old ||
+          questionTitlesChanged(
+            old.pendingQuestionTitles,
+            row.pendingQuestionTitles,
+          ) ||
           old.model !== row.model ||
           old.modelProvider !== row.modelProvider ||
           old.projectId !== row.projectId ||
@@ -4359,6 +4415,7 @@ export function createAgentClient({
               )
                 delete entry.currentOperation;
               delete entry.hasPendingAsyncQuestion;
+              delete entry.pendingQuestionTitles;
             }
             rows.set(row.id, entry);
           }
@@ -6606,6 +6663,26 @@ export function createAgentClient({
         ["agentMessage", "userMessage"].includes(p.item?.type);
       if (itemChanged && p.turnId && p.item.id) {
         const saved = details.get(id);
+        const row = state.threads.find((thread) => thread.id === id);
+        if (
+          row?.hasPendingAsyncQuestion &&
+          saved?.questionSources &&
+          (p.item.type === "userMessage" ||
+            saved.questionSources.has(p.item.id))
+        ) {
+          const sources = saved.pendingSources ?? saved.questionSources;
+          if (p.item.type === "userMessage") {
+            const scan = catalogQuestionScan(row.historyMode === "legacy");
+            scan.observe(p.item, p.turnId);
+            if (!scan.complete) scan.useCached(sources);
+            saved.pendingSources = scan.sources;
+          } else {
+            saved.pendingSources = new Map(sources);
+            saved.pendingSources.delete(p.item.id);
+          }
+          updatePendingQuestions(id);
+          changed();
+        }
         // A completion may revise a historical item behind the cached head.
         if (saved?.head)
           (saved.changedItems ??= new Set()).add(
@@ -7278,18 +7355,7 @@ export function createAgentClient({
       if (sendingQuestions.get(token) !== delivery) return;
       sendingQuestions.delete(token);
       rememberQuestion(submissions, threadId, questionItemId);
-      const preview = details.get(threadId);
-      const catalogRow = state.threads.find((row) => row.id === threadId);
-      if (catalogRow && preview?.questionSources) {
-        preview.snippet.hasPendingAsyncQuestion = hasPendingAsyncQuestion(
-          catalogRow,
-          preview.questionSources,
-          preview.snippet.latestTurn,
-        );
-        updateRow(threadId, {
-          hasPendingAsyncQuestion: preview.snippet.hasPendingAsyncQuestion,
-        });
-      }
+      updatePendingQuestions(threadId);
       changed();
     }
     try {
@@ -7306,6 +7372,7 @@ export function createAgentClient({
         sendingQuestions.get(token) === delivery
       ) {
         rememberQuestion(unconfirmed, threadId, questionItemId);
+        updatePendingQuestions(threadId);
         changed();
       }
       throw error;

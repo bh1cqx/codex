@@ -154,7 +154,13 @@ export function catalogQuestionScan(legacy) {
       const questions = batch.flatMap(({ title }, i) => {
         const id = asyncQuestionId(item.id, i);
         return fitsQuestionId(id)
-          ? [{ id, legacyTitle: titleCounts.get(title) === 1 ? title : null }]
+          ? [
+              {
+                id,
+                title,
+                legacyTitle: titleCounts.get(title) === 1 ? title : null,
+              },
+            ]
           : [];
       });
       merge(item.id, {
