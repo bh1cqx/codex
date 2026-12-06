@@ -131,6 +131,80 @@ async function select(page, value) {
   );
 }
 
+async function checkOverflowTypeahead(page, engine) {
+  await select(page, "all");
+  const { buttons, options } = await layout(page, true);
+  assert(buttons.includes("all") && buttons.includes("working"));
+  assert(options.includes("idle"));
+  const picker = more(page);
+  async function type(key) {
+    await picker.focus();
+    if (engine === "chromium") {
+      await picker.press("Alt+ArrowDown");
+      await page.waitForFunction(() =>
+        document.getElementById("more-filters").matches(":open"),
+      );
+    }
+    await page.keyboard.press(key);
+    if (engine === "chromium") await page.keyboard.press("Enter");
+    await frame(page);
+  }
+  for (const key of ["a", "w"]) {
+    await type(key);
+    assert.equal(
+      await button(page, "all").getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.equal(
+      await picker.inputValue(),
+      "",
+      "Typing a direct status in More must leave the More label visible",
+    );
+    // Each letter starts a new native typeahead search.
+    await page.waitForTimeout(1100);
+  }
+  await type("r");
+  assert.equal(await button(page, "idle").getAttribute("aria-pressed"), "true");
+  assert.equal(await picker.inputValue(), "idle");
+}
+
+async function checkStandaloneFilterHeight(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 500, height: 820 },
+    isMobile: false,
+    hasTouch: false,
+  });
+  try {
+    await fixture(ids.slice(0, 6))(page);
+    await page.goto(`${origin}/#token=test`);
+    const row = page.locator(".session-row:visible").first();
+    await row.waitFor();
+    const bar = page.locator("#filters");
+    const height = () =>
+      bar.evaluate((node) => node.getBoundingClientRect().height);
+    await frame(page);
+    const initial = await height();
+    assert(await more(page).isHidden());
+    for (const draft of ["Unsent note", ""]) {
+      await row.click();
+      await page.locator("#message").fill(draft);
+      await page.locator("#back").click();
+      await row.waitFor();
+      await frame(page);
+      const count = await button(page, "drafts")
+        .locator(".count")
+        .textContent();
+      assert.equal(count, draft ? "1" : "0");
+      if (draft && browser.browserType().name() === "chromium")
+        assert(await more(page).isVisible());
+      if (!draft) assert(await more(page).isHidden());
+      assert.equal(await height(), initial, "A draft must not shift the list");
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkDelayedOverflowChange(page, editor) {
   const picker = page.locator("#more-filters");
   const focused = (node) =>
@@ -271,7 +345,10 @@ async function check(browser, mobile) {
       narrow.options.length > 0,
       "A narrow catalog offers overflow filters",
     );
-    if (!mobile) await checkDelayedOverflowChange(page, editor);
+    if (!mobile) {
+      await checkOverflowTypeahead(page, browser.browserType().name());
+      await checkDelayedOverflowChange(page, editor);
+    }
     for (const value of [...filters, "drafts"]) {
       await select(page, value);
       await layout(page, true);
@@ -331,6 +408,7 @@ async function check(browser, mobile) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await checkStandaloneFilterHeight(browser);
     for (const mobile of [false, true]) await check(browser, mobile);
   } finally {
     await browser.close();
