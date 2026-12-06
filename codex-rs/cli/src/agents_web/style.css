@@ -1972,6 +1972,10 @@ kbd {
   .reading .row-title .draft-marker {
     margin-inline-end: 0;
   }
+  .reading .row-project:has(mark) > bdi {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .reading :is(.row-pin, .row-more) {
     top: 5px;
     transform: none;
@@ -4156,6 +4160,9 @@ pre {
   }
 }
 @media (max-width: 480px) {
+  #session-list {
+    font-size: var(--other-font-size, 12px);
+  }
   #filters {
     gap: 2px;
     padding-block: 0;
@@ -4201,6 +4208,57 @@ pre {
   }
   #session-list .snippet:has(> .empty-snippet:only-child) {
     display: none;
+  }
+  #session-list[data-stacked-directory] {
+    & .session-entry .session-face > .session-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px 8px;
+      padding-inline: 8px;
+    }
+    & .row-title {
+      order: -2;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-basis: 100%;
+      min-height: var(--row-pin-size);
+      margin-inline: var(--row-pin-size);
+    }
+    & .row-title > bdi {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      min-width: 0;
+      overflow: hidden;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    & .row-project {
+      order: -1;
+      flex-basis: 100%;
+    }
+    & .row-project:has(mark) > bdi {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    & .session-row .row-time {
+      order: 1;
+      margin-inline-start: auto;
+      white-space: normal;
+    }
+    & .session-row :is(.pill, .wake-date) {
+      max-width: 100%;
+      white-space: normal;
+    }
+    & .session-row > :is(.snippet, .row-failed-interaction) {
+      order: 2;
+      flex-basis: 100%;
+    }
+    & :is(.row-pin, .row-more) {
+      top: 5px;
+      transform: none;
+    }
   }
 }
 @media (max-width: 360px) {
