@@ -86,6 +86,9 @@ mod async_replies;
 #[path = "agents_web/catalog_membership.rs"]
 mod catalog_membership;
 
+#[path = "agents_web/catalog_projects.rs"]
+mod catalog_projects;
+
 #[path = "agents_web/catalog_views.rs"]
 mod catalog_views;
 
@@ -479,6 +482,7 @@ async fn relay(
     let mut goal_checks = tokio::task::JoinSet::new();
     let mut goal_change = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
+    let mut project_lookup: Option<catalog_projects::Lookup> = None;
     let mut catalog_views = tokio::task::JoinSet::new();
     let mut view_request = None;
     let mut side_lookups = tokio::task::JoinSet::new();
@@ -665,6 +669,15 @@ async fn relay(
                             });
                         }
                     }
+                    Ok(Some(BrowserRequest::ProjectNames(id, ids))) => {
+                        if tab.account_lookup == catalog_membership::AccountLookup::Unavailable {
+                            browser.send(BrowserMessage::text(json!({"id":id,"result":{"names":{}}}).to_string())).await?;
+                        } else if project_lookup.is_none() {
+                            project_lookup = Some(catalog_projects::Lookup::new(id, state.socket.clone(), ids));
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A project name lookup is in progress."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::Goal(id, change))) => {
                         let guard = state.goal_locks.for_thread(change.thread).try_lock_owned();
                         if let Ok(guard) = guard && goal_checks.is_empty() && goal_change.is_none() {
@@ -813,6 +826,10 @@ async fn relay(
                 let (id, account, result) = done?;
                 let excluded = if account == account_generation { result.unwrap_or_default() } else { Vec::new() };
                 browser.send(BrowserMessage::text(json!({"id":id,"result":{"excludedThreadIds":excluded}}).to_string())).await?;
+            }
+            result = async { project_lookup.as_mut().expect("guarded project lookup").result.as_mut().await }, if project_lookup.is_some() => {
+                let lookup = project_lookup.take().expect("completed project lookup");
+                browser.send(BrowserMessage::text(json!({"id":lookup.id,"result":result}).to_string())).await?;
             }
             Some(done) = catalog_views.join_next(), if !catalog_views.is_empty() => {
                 let (id, account, write, result) = match done {
@@ -995,11 +1012,15 @@ async fn relay(
                             }
                         }
                     }
+                    let projects_before = tab.catalog_projects_generation;
                     if let Some(response) = tab.terminal_response(&text).or_else(|| tab.goal_response(&text)) {
                         browser.send(BrowserMessage::text(response)).await?;
                     } else if forward_daemon(&text, &mut tab) {
                         let bytes = axum::body::Bytes::from(text);
                         browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
+                    }
+                    if projects_before != tab.catalog_projects_generation && let Some(lookup) = project_lookup.take() {
+                        browser.send(BrowserMessage::text(rpc_error(Some(&lookup.id), -32000, "The session catalog changed. Retry the project name lookup."))).await?;
                     }
                     // Invalidate the browser's queued views before rejecting their pending request.
                     if let Some(id) = cancelled_view {
@@ -1060,6 +1081,7 @@ enum BrowserRequest {
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
     CatalogMembership(RequestId, Vec<ThreadId>),
+    ProjectNames(RequestId, Vec<String>),
     CatalogViews(RequestId, catalog_views::Operation, PathBuf),
     LinkedSide(RequestId, ThreadId, ThreadId, PathBuf),
 }
@@ -1855,6 +1877,11 @@ fn client_message(
                 })?;
             return Ok(Some(BrowserRequest::CatalogMembership(req.id.clone(), ids)));
         }
+        JSONRPCMessage::Request(req) if req.method == "web/catalog/projectNames" => {
+            let ids = catalog_projects::project_ids(req.params.as_ref())
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Expected 1 to 25 project IDs."))?;
+            return Ok(Some(BrowserRequest::ProjectNames(req.id.clone(), ids)));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/readState/update" => {
             let mark = CatalogMark::parse(req).ok_or_else(|| {
                 rpc_error(Some(&req.id), -32602, "Invalid catalog read-state update.")
@@ -2137,6 +2164,7 @@ struct BrowserTab {
     selection_generation: u64,
     checkpoint_activity: u64,
     catalog_membership: catalog_membership::LoadedSessions,
+    catalog_projects_generation: u64,
     interactive_attachment: bool,
     account_attached: bool,
     account_lookup: catalog_membership::AccountLookup,
@@ -2746,11 +2774,20 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
             tab.pending.insert(id, ReplyRule::Ordinary);
         }
         (Some(_), Some(_)) => return false,
+        (
+            Some(
+                "project/changed" | "thread/project/updated" | "thread/archived" | "thread/deleted",
+            ),
+            None,
+        ) => {
+            tab.catalog_projects_generation = tab.catalog_projects_generation.wrapping_add(1);
+        }
         (Some("account/updated"), None) => {
             let same_owner = serde_json::from_str::<WithParams<serde_json::Value>>(text)
                 .is_ok_and(|note| workspace_routing_ready(&note.params));
             if !same_owner {
                 tab.catalog_membership = Default::default();
+                tab.catalog_projects_generation = tab.catalog_projects_generation.wrapping_add(1);
                 // A start or fork still awaiting its thread ID belongs to the previous account.
                 if tab.resume_selection.is_none() {
                     tab.opening = None;

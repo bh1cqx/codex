@@ -1308,6 +1308,99 @@ async fn next(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn project_names_cancel_outdated_reads_and_accept_the_next_lookup() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("projects.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let member = ThreadId::new();
+    let notices = [
+        json!({"method":"account/updated","params":{"reason":"login"}}),
+        json!({"method":"project/changed","params":{"projectId":"p","changeType":"updated"}}),
+        json!({"method":"thread/project/updated","params":{"threadId":member,"projectId":null}}),
+        json!({"method":"thread/archived","params":{"threadId":member}}),
+        json!({"method":"project/changed","params":{"projectId":"p","changeType":"deleted"}}),
+    ];
+    let changes = notices.clone();
+    let (detached, closing) = tokio::sync::oneshot::channel();
+    let fake = tokio::spawn(async move {
+        let mut primary = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+        let _ = primary.next().await.context("initialize tab")??;
+        let init = json!({"id":1,"result":{"userAgent":"codex/0.174.0"}});
+        primary.send(DaemonMessage::text(init.to_string())).await?;
+        for step in 0..changes.len() + 2 {
+            let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+            let _ = peer.next().await.context("initialize lookup")??;
+            peer.send(DaemonMessage::text(init.to_string())).await?;
+            let _ = peer.next().await.context("initialized")??;
+            let req: Value = serde_json::from_str(peer.next().await.context("list")??.to_text()?)?;
+            assert_eq!(req["method"], "thread/list");
+            let row = json!({"id":member,"ephemeral":false,"projectId":"p"});
+            let page = json!({"id":req["id"],"result":{"data":[row],"nextCursor":null}});
+            peer.send(DaemonMessage::text(page.to_string())).await?;
+            let req: Value =
+                serde_json::from_str(peer.next().await.context("project")??.to_text()?)?;
+            assert_eq!(req["method"], "project/read");
+            if let Some(note) = changes.get(step) {
+                primary.send(DaemonMessage::text(note.to_string())).await?;
+                assert!(!matches!(
+                    peer.next().await,
+                    Some(Ok(DaemonMessage::Text(_)))
+                ));
+            } else if step == changes.len() {
+                let reply =
+                    json!({"id":req["id"],"result":{"project":{"id":"p","name":"Current"}}});
+                peer.send(DaemonMessage::text(reply.to_string())).await?;
+            } else {
+                detached.send(()).expect("open browser");
+                assert!(!matches!(
+                    peer.next().await,
+                    Some(Ok(DaemonMessage::Text(_)))
+                ));
+                break;
+            }
+        }
+        anyhow::Ok(())
+    });
+    let mut browser = tab(addr).await?;
+    browser
+        .send(DaemonMessage::text(
+            r#"{"id":1,"method":"initialize","params":{}}"#,
+        ))
+        .await?;
+    assert_eq!(
+        next(&mut browser).await?["result"]["userAgent"],
+        "codex/0.174.0"
+    );
+    let read = |id| {
+        DaemonMessage::text(
+            json!({"id":id,"method":"web/catalog/projectNames","params":{"projectIds":["p"]}})
+                .to_string(),
+        )
+    };
+    for (i, note) in notices.iter().enumerate() {
+        let id = 2 + i;
+        browser.send(read(id)).await?;
+        assert_eq!(&next(&mut browser).await?, note);
+        let stale = next(&mut browser).await?;
+        assert_eq!(stale["id"], id);
+        assert_eq!(stale["error"]["code"], -32000);
+        assert!(stale.get("result").is_none());
+    }
+    browser.send(read(10)).await?;
+    assert_eq!(
+        next(&mut browser).await?,
+        json!({"id":10,"result":{"names":{"p":"Current"}}})
+    );
+    browser.send(read(11)).await?;
+    tokio::time::timeout(Duration::from_secs(5), closing).await??;
+    browser.close(None).await?;
+    tokio::time::timeout(Duration::from_secs(5), fake).await???;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn catalog_views_reopen_for_another_account_during_a_pending_lookup() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path().to_owned();

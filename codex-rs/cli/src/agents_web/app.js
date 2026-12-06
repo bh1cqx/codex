@@ -2674,6 +2674,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   if (
     previous &&
     previous.match === match &&
+    previous.projectName === search.projectName &&
     previous.savedMatch === savedMatch &&
     sameRowVersion(previous.draftPreview, draftPreview) &&
     previous.attachmentName === attachmentName &&
@@ -2698,14 +2699,19 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   );
   const snippet = node.querySelector(".snippet");
   snippet.replaceChildren();
-  const branch = thread.gitInfo?.branch;
-  const branchMatch = catalogMatchParts(branch, match, true);
-  if (branchMatch) {
+  let contextMatch = false;
+  for (const [label, text] of [
+    ["Project", search.projectName],
+    ["Branch", thread.gitInfo?.branch],
+  ]) {
+    const parts = catalogMatchParts(text, match, true);
+    if (!parts) continue;
+    contextMatch = true;
     const line = el("span", "snippet-line");
     const preview = el("bdi");
-    appendSearchMatch(preview, branchMatch);
-    line.append(el("b", "", "Branch"), preview);
-    line.title = branch;
+    appendSearchMatch(preview, parts);
+    line.append(el("b", "", label), preview);
+    line.title = text;
     snippet.append(line);
   }
   if (draftPreview) {
@@ -2740,7 +2746,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   ]) {
     if (
       !text ||
-      ((filter === "drafts" || operation || branchMatch) && !match?.test(text))
+      ((filter === "drafts" || operation || contextMatch) && !match?.test(text))
     )
       continue;
     const line = el(
@@ -2940,18 +2946,39 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
     } else if (grouping === "model") {
       label = thread.model || "Unknown model";
       key = `model/${label}`;
+    } else if (grouping === "project" && thread.projectId) {
+      label =
+        client.projectName(thread.projectId) ||
+        thread.cwd ||
+        "Unknown directory";
+      key = `project/${thread.projectId}`;
     } else {
       label = thread.cwd || "Unknown directory";
-      key =
-        grouping === "project" && thread.projectId
-          ? `project/${thread.projectId}`
-          : `directory/${label}`;
+      key = `directory/${label}`;
     }
     if (!groups.has(key))
       groups.set(key, { label, swatch, rows: [], waiting: 0 });
     const section = groups.get(key);
+    if (label < section.label) section.label = label;
     section.rows.push(row);
     if (needsResponse) section.waiting++;
+  }
+  if (grouping === "project") {
+    const sameName = new Map();
+    for (const [key, section] of groups) {
+      if (!sameName.has(section.label)) sameName.set(section.label, []);
+      sameName.get(section.label).push(key);
+    }
+    for (const keys of sameName.values()) {
+      if (keys.length < 2) continue;
+      const suffixes = keys.map((key) => key.slice(-8));
+      const distinct = new Set(suffixes).size === keys.length;
+      for (const key of keys) {
+        if (key.startsWith("project/"))
+          groups.get(key).label +=
+            ` · ${distinct ? key.slice(-8) : key.slice("project/".length)}`;
+      }
+    }
   }
   const showHeadings = grouping !== "recent" || groups.has("pinned");
   const order = Object.keys(groupNames);
@@ -3425,6 +3452,7 @@ function renderCatalog() {
     savedSearch?.side?.name,
     found,
     state.catalogAccount,
+    state.projectNamesRevision,
   ]);
   if (
     catalogThreads === threads &&
@@ -3432,6 +3460,8 @@ function renderCatalog() {
     catalogColors === colors
   )
     return;
+  if (grouping === "project" || (query && !link && !exactId))
+    void client.loadProjectNames();
   const previewHeading = $("session-preview-heading");
   const headingText = filter === "drafts" ? "Unsent draft" : "Last interaction";
   if (previewHeading.textContent !== headingText)
@@ -3538,6 +3568,7 @@ function renderCatalog() {
         : savedSearch?.kind === "title" && savedSearch.ids.has(thread.id)
           ? "title"
           : null;
+    const projectName = match ? client.projectName(thread.projectId) : "";
     if (
       match &&
       !savedMatch &&
@@ -3547,6 +3578,7 @@ function renderCatalog() {
         threadTitle(thread),
         thread.id,
         thread.cwd,
+        projectName,
         thread.gitInfo?.branch,
         thread.latestPrompt,
         thread.lastMessage,
@@ -3559,6 +3591,7 @@ function renderCatalog() {
     const color = colors?.[thread.id];
     const search = {
       match,
+      projectName,
       draftPreview,
       attachmentName,
       attachmentCount: attachments?.length,

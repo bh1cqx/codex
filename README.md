@@ -101,6 +101,8 @@ With a session row or group heading focused, **Page Up** and **Page Down** move 
 
 Choose **By color** to group sessions by their assigned color. Pinned sessions keep their order at the top. Sessions without a color appear together at the end. Search and status filters work within this view.
 
+Choose **By project** to see sessions under their project names, even when two projects share a directory. You can search loaded sessions by project name in the list or in **Find a session**, including pinned sessions. Sessions without a project or an available name show their directory.
+
 Press `/` to search the list. Matching text is highlighted, including matches later in the latest prompt or reply. Enter part of a Git branch in the list or session switcher to find loaded sessions on that branch. Press **Enter** to open the first visible match, or use the arrow keys to choose one. If every match is in a collapsed group, **Arrow Down** focuses the first matching group and **Arrow Up** focuses the last. Press **Enter** in the search box to expand the first group and focus its first match. **Search all sessions** carries the same query into saved conversations. In saved-session search, select **Last active** to switch to **Created** and see the newest sessions first. Choose **More matches** to read the next page. Returning to the list restores focus to the session row when it is still visible.
 
 When a saved conversation matches, **Find a session** highlights the matching words in the excerpt. Hover over the highlight to read the full excerpt. Choose **Find matches** beside a saved result to open that session and choose a matching message.

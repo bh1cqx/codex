@@ -902,6 +902,7 @@ export function createAgentClient({
     wakes: {},
     threads: [],
     catalogStatus: "loading",
+    projectNamesRevision: 0,
     hasMoreThreads: false,
     mainId: singleThreadId,
     mainThread: null,
@@ -974,6 +975,9 @@ export function createAgentClient({
   const pending = new Map();
   let visible = THREAD_PAGE;
   let listing, catalogPeer, sessionBatch;
+  const projectNames = new Map();
+  let projectLookup;
+  let projectNamesUnsupported = false;
   let acceptsListIds = true;
   let verifyLoadedMembership = false;
   let catalogAccount = 0;
@@ -1869,6 +1873,70 @@ export function createAgentClient({
     };
     result.then(clear, clear);
     return result;
+  }
+
+  function projectName(id) {
+    return projectNames.get(id)?.name ?? "";
+  }
+
+  function resetProjectNames() {
+    projectLookup = null;
+    projectNames.clear();
+    projectNamesUnsupported = false;
+    state.projectNamesRevision++;
+  }
+
+  async function loadProjectNames() {
+    if (
+      projectLookup ||
+      projectNamesUnsupported ||
+      !socket ||
+      catalogPeer !== socket ||
+      state.catalogStatus !== "ready"
+    )
+      return;
+    const ids = new Set();
+    const now = Date.now();
+    for (const { projectId } of state.threads) {
+      if (!projectId) continue;
+      const cached = projectNames.get(projectId);
+      if (!cached || (cached.retryAt ?? Infinity) <= now) ids.add(projectId);
+      if (ids.size === THREAD_PAGE) break;
+    }
+    if (!ids.size) return;
+    projectLookup = ids;
+    let names, retry;
+    try {
+      const result = await request("web/catalog/projectNames", {
+        projectIds: [...ids],
+      });
+      names = result.names;
+      retry = new Set(result.retryProjectIds);
+    } catch (error) {
+      if (projectLookup !== ids) return;
+      if (error.code === -32601) projectNamesUnsupported = true;
+      retry = ids;
+    }
+    if (projectLookup !== ids) return;
+    projectLookup = null;
+    let renamed = false;
+    for (const id of ids) {
+      if (retry.has(id)) {
+        projectNames.set(id, {
+          name: projectName(id),
+          retryAt: Date.now() + 30_000,
+        });
+        continue;
+      }
+      const name = typeof names?.[id] === "string" ? names[id] : "";
+      if (projectName(id) !== name) renamed = true;
+      projectNames.set(id, { name });
+    }
+    if (renamed) {
+      state.projectNamesRevision++;
+      changed();
+    }
+    void loadProjectNames();
   }
 
   function updateRow(id, fields) {
@@ -5618,6 +5686,7 @@ export function createAgentClient({
       state.historyTurn = null;
       state.hookRuns = [];
       catalogAccount++;
+      resetProjectNames();
       stopDecisionCheck(true);
       clearUnreadSearch();
       unreadPages.clear();
@@ -5665,6 +5734,20 @@ export function createAgentClient({
       if (state.thread) resolveDefaultEffort();
       refreshAccountRateLimits();
       refresh().catch(report);
+      return;
+    }
+    if (method === "project/changed") {
+      const id = p.projectId;
+      if (!projectNames.has(id) && !projectLookup?.has(id)) return;
+      projectLookup?.delete(id);
+      projectNames.set(
+        id,
+        p.changeType === "deleted"
+          ? { name: "" }
+          : { name: projectName(id), retryAt: 0 },
+      );
+      state.projectNamesRevision++;
+      changed();
       return;
     }
     const id = p.threadId;
@@ -5850,18 +5933,29 @@ export function createAgentClient({
     if (
       method === "thread/status/changed" ||
       method === "thread/name/updated" ||
+      method === "thread/project/updated" ||
       method === "thread/section/changed"
     ) {
+      if (method === "thread/project/updated") {
+        if (p.projectId !== null && typeof p.projectId !== "string") return;
+        if (p.projectId && !projectName(p.projectId)) {
+          projectLookup?.delete(p.projectId);
+          projectNames.delete(p.projectId);
+        }
+        state.projectNamesRevision++;
+      }
       const fields =
         method === "thread/status/changed"
           ? { status: { ...p.status, [activityOrder]: ++nextActivityOrder } }
           : method === "thread/name/updated"
             ? { name: p.threadName ?? null }
-            : {
-                isPinned: Boolean(
-                  pinnedSectionId && p.sectionId === pinnedSectionId,
-                ),
-              };
+            : method === "thread/project/updated"
+              ? { projectId: p.projectId }
+              : {
+                  isPinned: Boolean(
+                    pinnedSectionId && p.sectionId === pinnedSectionId,
+                  ),
+                };
       if (listing)
         listing.patches.set(id, { ...listing.patches.get(id), ...fields });
       updateRow(id, fields);
@@ -6130,6 +6224,7 @@ export function createAgentClient({
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
     socket = null;
+    resetProjectNames();
     clearGoal();
     state.autoAnswer = null;
     goalsUnsupported = false;
@@ -6594,6 +6689,8 @@ export function createAgentClient({
     resolveThreadLink,
     watchFilePreview,
     refresh,
+    projectName,
+    loadProjectNames,
     refreshQueue,
     acknowledgeRead,
     markCatalogRead,
