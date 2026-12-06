@@ -3416,7 +3416,23 @@ function restoreCatalogRow(id) {
     resumeCatalogReturn();
     return;
   }
-  focusCatalogRow(id, saved?.order ? saved : null);
+  const target = focusCatalogRow(id, saved?.order ? saved : null);
+  if (
+    saved?.order &&
+    saved.id === id &&
+    saved.account === state.catalogAccount &&
+    saved.bookmark?.scope === catalogReturnScope() &&
+    target.matches(".session-row") &&
+    document.activeElement === target
+  ) {
+    const returning = {
+      ...saved.bookmark,
+      account: saved.account,
+      focusedId: target.dataset.threadId || target.dataset.linkTarget,
+    };
+    pendingCatalogReturn = returning;
+    settleCatalogReturn(returning);
+  }
 }
 
 async function restoreCatalogLookup(saved) {

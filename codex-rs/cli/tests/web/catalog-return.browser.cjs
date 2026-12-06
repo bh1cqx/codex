@@ -403,6 +403,46 @@ async function check(browser, phone) {
     loadedId = null;
     await query.fill("");
     await grouping.selectOption("recent");
+    while (!(await row(119).count())) {
+      const count = await page.locator("#session-list .session-row").count();
+      await more.click();
+      await page.waitForFunction(
+        (n) =>
+          document.querySelectorAll("#session-list .session-row").length > n,
+        count,
+      );
+    }
+    const far = row(103);
+    const farTop = await open(103);
+    if (phone) await back.tap();
+    else await page.goBack();
+    await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+    const settled = await page.evaluate(
+      async ({ id, top }) => {
+        let stable = 0;
+        for (let frame = 0; frame < 60; frame++) {
+          await new Promise(requestAnimationFrame);
+          const row = document
+            .getElementById(`session-entry-${id}`)
+            ?.querySelector(".session-row");
+          const pane = document.getElementById("catalog");
+          const y =
+            row?.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+          stable =
+            row === document.activeElement && Math.abs(y - top) <= 2
+              ? stable + 1
+              : 0;
+          if (stable === 4) return true;
+        }
+        return false;
+      },
+      { id: threads[103].id, top: farTop },
+    );
+    assert(
+      settled,
+      "Back must keep the focused row at its saved position as the catalog widens",
+    );
+    await returned(far, farTop);
     for (const viaHistory of [false, true]) {
       const y = await open(16);
       if (viaHistory) await page.goBack();
