@@ -22,6 +22,7 @@ function host() {
     name,
     cwd: `/checkouts/${dir}`,
     projectId,
+    source: "cli",
     updatedAt: Date.UTC(2026, 4, 12, 10) / 1000 - i,
     status: { type: "idle" },
   }));
@@ -55,6 +56,8 @@ function host() {
       socket = peer;
       const send = (result) => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+      else if (method === "web/preferences/update")
+        send({ palette: "github", colorScheme: "system", ...params });
       else if (method === "thread/list")
         send({
           data:
@@ -62,7 +65,11 @@ function host() {
               ? []
               : params.sectionId
                 ? [threads[3]]
-                : threads,
+                : params.projectId
+                  ? threads.filter(
+                      (thread) => thread.projectId === params.projectId,
+                    )
+                  : threads,
           nextCursor: null,
         });
       else if (method === "thread/search") {
@@ -125,6 +132,53 @@ async function heldReply(held) {
       ),
     ),
   ]);
+}
+async function assertVisibleEnding(toggle, ending) {
+  await toggle.scrollIntoViewIfNeeded();
+  const visible = await toggle
+    .locator(".group-label")
+    .evaluate((label, ending) => {
+      const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const index = node.data.lastIndexOf(ending);
+        if (index < 0) continue;
+        range.setStart(node, index);
+        range.setEnd(node, index + ending.length);
+        const rects = [...range.getClientRects()];
+        if (
+          rects.length &&
+          rects.every((rect) => {
+            if (!rect.width || !rect.height) return false;
+            for (
+              let parent = node.parentElement;
+              parent;
+              parent = parent.parentElement
+            ) {
+              if (
+                getComputedStyle(parent).overflowX === "visible" &&
+                parent !== label
+              )
+                continue;
+              const bounds = parent.getBoundingClientRect();
+              if (rect.left < bounds.left - 1 || rect.right > bounds.right + 1)
+                return false;
+            }
+            return [rect.left + 1, rect.right - 1].every((x) =>
+              label.contains(
+                document.elementFromPoint(x, (rect.top + rect.bottom) / 2),
+              ),
+            );
+          })
+        )
+          return true;
+      }
+      return false;
+    }, ending);
+  assert(
+    visible,
+    `Project heading should display its distinguishing "${ending}"`,
+  );
 }
 async function verify(browser, width) {
   const phone = width === 320;
@@ -258,6 +312,59 @@ async function verify(browser, width) {
         labels[1],
         "Equal names need distinguishable group labels",
       );
+    }
+    if (phone) {
+      await click(
+        page.getByRole("button", { name: "Preferences", exact: true }),
+      );
+      const preferences = page.getByRole("dialog", {
+        name: "Preferences",
+        exact: true,
+      });
+      await preferences
+        .getByRole("combobox", { name: "Mobile other text size" })
+        .selectOption("24");
+      await click(
+        preferences.getByRole("button", { name: "Save", exact: true }),
+      );
+      await preferences.waitFor({ state: "hidden" });
+      assert.equal(
+        await named(harbor).evaluate((el) => getComputedStyle(el).fontSize),
+        "24px",
+      );
+    }
+    for (const id of [harbor, studio]) {
+      await assertVisibleEnding(named(id), id.slice(-8));
+    }
+    for (const [id, region] of [
+      [harbor, "East"],
+      [studio, "West"],
+    ]) {
+      rename(id, `Regional reconciliation for customer returns ${region}`);
+      const toggle = named(id);
+      await toggle
+        .and(page.getByRole("button", { name: new RegExp(region) }))
+        .waitFor();
+      await assertVisibleEnding(toggle, region);
+      await click(toggle);
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      const browse = toggle
+        .locator("xpath=ancestor::li[1]")
+        .getByRole("button", {
+          name: "Browse project sessions",
+        });
+      await click(browse);
+      const expected = api.threads
+        .filter((thread) => thread.projectId === id)
+        .map((thread) => thread.name);
+      await hits.nth(expected.length - 1).waitFor();
+      assert.deepEqual(
+        (await hits.locator("strong").allTextContents()).sort(),
+        expected.sort(),
+      );
+      await search.press("Escape");
+      await click(toggle);
+      rename(id, firstName);
     }
     move(0, studio);
     await page.waitForFunction(

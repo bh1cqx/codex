@@ -3144,6 +3144,67 @@ function restoreCatalogView() {
   }
 }
 restoreCatalogView();
+function qualifyProjectGroups(groups) {
+  const byName = new Map();
+  for (const group of groups.values()) {
+    if (!byName.has(group.label)) byName.set(group.label, []);
+    byName.get(group.label).push(group);
+  }
+  const used = new Set(byName.keys());
+  for (const [name, peers] of byName) {
+    if (peers.length < 2) continue;
+    const ids = peers.map((group) => group.projectId).filter(Boolean);
+    const tails = ids.map((id) => id.slice(-8));
+    const distinct = new Set(tails).size === tails.length;
+    const prefixes = new Set(),
+      repeated = new Set();
+    for (const id of ids) {
+      const prefix = id.slice(0, 8);
+      if (prefixes.has(prefix)) repeated.add(prefix);
+      prefixes.add(prefix);
+    }
+    for (const group of peers) {
+      if (!group.projectId) continue;
+      const id = group.projectId;
+      let suffix = distinct ? id.slice(-8) : id;
+      if (used.has(`${name} · ${suffix}`)) suffix = id;
+      while (used.has(`${name} · ${suffix}`)) suffix += ` · ${id}`;
+      group.suffix = suffix;
+      used.add(`${name} · ${suffix}`);
+    }
+    for (const group of peers) {
+      const prefix = group.projectId?.slice(0, 8);
+      if (!group.suffix || group.suffix.length <= 8 || repeated.has(prefix))
+        continue;
+      const compactName = `${name} · ${prefix}`;
+      if (!used.has(compactName)) {
+        group.visibleId = prefix;
+        used.add(compactName);
+      }
+    }
+  }
+}
+
+function projectGroupLabel(name, suffix, visibleId) {
+  const label = el("span", "group-label project-group-label");
+  const tail = suffix ? null : /^(.*?[\s/_.-]+)([^\s/_.-]+)$/su.exec(name);
+  if (suffix || tail) {
+    label.append(
+      el("bdi", "project-label-prefix", suffix ? `${name} · ` : tail[1]),
+    );
+  }
+  const end = el("span", suffix ? "project-label-id" : "project-label-end");
+  end.append(el("bdi", "", suffix || tail?.[2] || name));
+  if (visibleId && visibleId !== suffix) {
+    end.classList.add("project-label-full-id");
+    const compact = el("span", "project-label-id project-label-compact-id");
+    compact.append(el("bdi", "", visibleId));
+    label.append(compact);
+  }
+  label.append(end);
+  return label;
+}
+
 function catalogEntries(visible, grouping, collapsed, exactId) {
   const groups = new Map();
   let exact;
@@ -3180,29 +3241,19 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
       key = `directory/${label}`;
     }
     if (!groups.has(key))
-      groups.set(key, { label, swatch, rows: [], waiting: 0 });
+      groups.set(key, {
+        label,
+        swatch,
+        rows: [],
+        waiting: 0,
+        projectId: key.startsWith("project/") ? thread.projectId : null,
+      });
     const section = groups.get(key);
     if (label < section.label) section.label = label;
     section.rows.push(row);
     if (needsResponse) section.waiting++;
   }
-  if (grouping === "project") {
-    const sameName = new Map();
-    for (const [key, section] of groups) {
-      if (!sameName.has(section.label)) sameName.set(section.label, []);
-      sameName.get(section.label).push(key);
-    }
-    for (const keys of sameName.values()) {
-      if (keys.length < 2) continue;
-      const suffixes = keys.map((key) => key.slice(-8));
-      const distinct = new Set(suffixes).size === keys.length;
-      for (const key of keys) {
-        if (key.startsWith("project/"))
-          groups.get(key).label +=
-            ` · ${distinct ? key.slice(-8) : key.slice("project/".length)}`;
-      }
-    }
-  }
+  if (grouping === "project") qualifyProjectGroups(groups);
   const showHeadings = grouping !== "recent" || groups.has("pinned");
   const order = Object.keys(groupNames);
   const entries = [...groups]
@@ -3210,9 +3261,14 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
       if (a === "pinned" || b === "color/none") return -1;
       if (b === "pinned" || a === "color/none") return 1;
       if (grouping === "status") return order.indexOf(a) - order.indexOf(b);
-      return left.label.localeCompare(right.label);
+      return (
+        left.label.localeCompare(right.label) ||
+        (left.suffix || "").localeCompare(right.suffix || "")
+      );
     })
-    .flatMap(([key, { label, rows, swatch, waiting }]) => {
+    .flatMap(([key, section]) => {
+      const { label: base, suffix, visibleId, rows, swatch, waiting, projectId } =
+        section;
       const expanded = !showHeadings || !collapsed.has(key);
       const entries = rows.map((row) => ({
         ...row,
@@ -3220,24 +3276,27 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
       }));
       if (!showHeadings) return entries;
       const directory = key.startsWith("directory/");
+      const label = suffix ? `${base} · ${suffix}` : base;
       const name = directory
         ? (catalogDirectories().get(label) ?? label)
         : label;
       const heading = {
         key: `group/${key}`,
-        version: [label, name],
+        version: [label, name, suffix, visibleId],
         build() {
           const item = el("li", "group-row");
           const h2 = el("h2");
           const toggle = el("button", "group-toggle");
           toggle.type = "button";
           toggle.dataset.group = key;
-          if (directory) toggle.title = label;
+          if (directory || projectId) toggle.title = label;
           const chevron = icon("chevron");
           chevron.classList.add("group-chevron");
           toggle.append(
             chevron,
-            el("span", "group-label", name),
+            projectId
+              ? projectGroupLabel(base, suffix, visibleId)
+              : el("span", "group-label", name),
             el("span", "group-waiting"),
             el("span", "group-count"),
           );
@@ -3256,9 +3315,9 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
           select.title = checkbox.getAttribute("aria-label");
           select.append(checkbox);
           item.append(h2, select);
-          if (key.startsWith("project/")) {
+          if (projectId) {
             const browse = button("", "group-browse", () =>
-              showProjectSessions(key.slice("project/".length)),
+              showProjectSessions(projectId),
             );
             browse.append(icon("search"));
             browse.title = "Browse project sessions";
