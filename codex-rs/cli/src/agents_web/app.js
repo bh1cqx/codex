@@ -692,7 +692,7 @@ async function copyText(
   confirmation,
   description,
   multiline = false,
-  source,
+  stillVisible,
 ) {
   const attempt = ++copyAttempt;
   const account = state.catalogAccount;
@@ -704,7 +704,7 @@ async function copyText(
     account === state.catalogAccount &&
     thread === state.selectedId &&
     route === location.href &&
-    (!source || source.getClientRects().length > 0);
+    (!stillVisible || stillVisible());
   let copied = false;
   try {
     await navigator.clipboard.writeText(text);
@@ -721,10 +721,27 @@ async function copyText(
     return;
   if (copied) rowFeedback(confirmation);
   else {
-    const field = el(multiline ? "textarea" : "input", "answer-field");
+    $("row-feedback").hidden = true;
+    const field = el(
+      multiline || /[\r\n]/.test(text) ? "textarea" : "input",
+      "answer-field",
+    );
     field.readOnly = true;
     if (multiline) field.rows = 6;
     field.value = text;
+    if (field.value !== text) {
+      // Textareas normalize CR and CRLF to LF. Preserve the original on a full copy.
+      field.oncopy = (event) => {
+        if (
+          !event.clipboardData ||
+          field.selectionStart !== 0 ||
+          field.selectionEnd !== field.value.length
+        )
+          return;
+        event.clipboardData.setData("text/plain", text);
+        event.preventDefault();
+      };
+    }
     const label = el("label", "", description);
     label.append(field);
     const close = button("Close", "secondary", () => $("dialog").close());
@@ -1790,15 +1807,19 @@ function actionsFor(id) {
   if (!thread) return [];
   const copy = { key: "copy", label: "Copy ID", icon: "copy-id" };
   const links = [copyLinkAction];
-  if (
-    catalogOwner === state.catalogAccount &&
-    state.threads.includes(thread) &&
-    sessionIdPattern.test(id)
-  )
+  const listed =
+    catalogOwner === state.catalogAccount && state.threads.includes(thread);
+  if (listed && sessionIdPattern.test(id))
     links.unshift({
       key: "open-tab",
       label: "Open in new tab",
       icon: "pop-out",
+    });
+  if (listed && thread.cwd)
+    links.push({
+      key: "copy-directory",
+      label: "Copy working directory",
+      icon: "folder",
     });
   const directory =
     thread.cwd && thread.cwd !== catalogDirectory
@@ -1931,6 +1952,18 @@ async function runRowAction(id, key, revision) {
       );
     } else if (key === "copy-link") {
       await copySessionLink(id);
+    } else if (key === "copy-directory") {
+      const cwd = thread.cwd;
+      await copyText(
+        cwd,
+        "Working directory copied",
+        "Copy this working directory",
+        false,
+        () =>
+          $("row-menu").hidden &&
+          sessionById(id)?.cwd === cwd &&
+          $(`session-entry-${id}`)?.getClientRects().length > 0,
+      );
     } else if (key === "copy") {
       try {
         await navigator.clipboard.writeText(id);
@@ -4277,7 +4310,7 @@ function fencedCode(language, text) {
       "Code copied",
       "Copy this code block",
       true,
-      copy,
+      () => copy.getClientRects().length > 0,
     );
     if (copied === undefined) return;
     copy.textContent = copied ? "Copied" : "Copy";
@@ -4938,7 +4971,7 @@ function messageCopyButton(article, name) {
         format === "markdown" ? "Markdown copied" : "Raw text copied",
         `Copy this ${name}`,
         true,
-        action,
+        () => action.getClientRects().length > 0,
       );
   });
   action.title = `Copy ${name}`;
