@@ -1975,13 +1975,17 @@ export function installNavigator({
         ]);
       } else title.textContent = row.title;
       name.append(title);
-      if (row.branchMatch || row.detail) {
+      if (row.branchMatch || row.projectMatch || row.detail) {
         const detail = document.createElement("small");
         detail.dir = "auto";
         if (row.branchMatch) {
           detail.title = row.thread.gitInfo.branch;
           detail.append("Branch · ");
           appendSearchMatch(detail, row.branchMatch);
+        } else if (row.projectMatch) {
+          detail.title = client.projectName(row.thread.projectId);
+          detail.append("Project · ");
+          appendSearchMatch(detail, row.projectMatch);
         } else if (row.snippetMatch) {
           option.setAttribute("aria-description", row.detail);
           appendSavedExcerpt(detail, row.detail, row.snippetMatch);
@@ -2261,6 +2265,10 @@ export function installNavigator({
       detail: exact ? `Exact ID · ${thread.id}` : snippet || thread.cwd,
       branchMatch:
         !exact && catalogMatchParts(thread.gitInfo?.branch, match, true),
+      projectMatch:
+        !exact &&
+        match &&
+        catalogMatchParts(client.projectName(thread.projectId), match, true),
       snippetMatch: !exact && catalogMatch(snippet, snippetPattern, true),
       thread,
     };
@@ -2440,6 +2448,77 @@ export function installNavigator({
     }
   }
 
+  function localSessionMatches(query, match, exactId, confirmed) {
+    return client.state.threads
+      .filter((thread) => thread.id !== exactId || confirmed)
+      .filter((thread) => !scope || sessionGroup(thread) === scope)
+      .filter(
+        (thread) =>
+          !query ||
+          (thread.gitInfo?.branch && match.test(thread.gitInfo.branch)) ||
+          (thread.projectId &&
+            match.test(client.projectName(thread.projectId))) ||
+          [
+            threadTitle(thread),
+            thread.cwd,
+            thread.id,
+            thread.latestPrompt,
+            thread.lastMessage,
+          ].some((value) => value?.toLowerCase().includes(query)),
+      )
+      .map((thread) => sessionEntry(thread, match, exactId));
+  }
+
+  function savedSessionEntry(search, thread, known, catalog) {
+    const merged = { ...known?.thread, ...thread };
+    // The catalog has the current membership when a saved search page predates a move.
+    const membership = catalog.get(thread.id);
+    if (membership) merged.projectId = membership.projectId;
+    if (known?.branchMatch && !thread.gitInfo?.branch)
+      merged.gitInfo = {
+        ...merged.gitInfo,
+        branch: known.thread.gitInfo.branch,
+      };
+    return {
+      ...sessionEntry(merged, search.match, null, search.snippetPattern),
+      findInSession:
+        typeof thread.searchSnippet === "string" &&
+        Boolean(thread.searchSnippet.trim()),
+    };
+  }
+
+  function drawSessionMatches(search, rows) {
+    let notice = search.notice;
+    if (!notice && !rows.size) {
+      if (!search.finished) notice = "Searching sessions…";
+      else
+        notice = search.cursor
+          ? "No visible matches on this page."
+          : "No matching sessions.";
+    }
+    draw(
+      orderSessionMatches([...rows.values()], search.byCreation),
+      [search.note, notice].filter(Boolean).join(" "),
+      search.restoreId ?? matches?.[selected]?.id,
+    );
+  }
+
+  function refreshProjectMatches(search) {
+    const local = localSessionMatches(
+      search.query.toLowerCase(),
+      search.match,
+      null,
+      false,
+    );
+    const rows = new Map(local.map((row) => [row.id, row]));
+    const catalog = new Map(
+      client.state.threads.map((thread) => [thread.id, thread]),
+    );
+    for (const [id, thread] of search.saved)
+      rows.set(id, savedSessionEntry(search, thread, rows.get(id), catalog));
+    drawSessionMatches(search, rows);
+  }
+
   async function findSessions(search) {
     if (search.link?.links) return findBundle(search);
     if (search.link) return findLinkedSession(search);
@@ -2485,39 +2564,27 @@ export function installNavigator({
       );
       if (!activeSessionSearch(search)) return;
       const rows = new Map(matches.map((row) => [row.id, row]));
+      const catalog = new Map(
+        client.state.threads.map((thread) => [thread.id, thread]),
+      );
       for (const thread of page.data) {
         if (thread.id === search.exactId) continue;
-        const known = rows.get(thread.id);
-        const merged = { ...known?.thread, ...thread };
-        // A saved result can omit branch metadata that already matched.
-        if (known?.branchMatch && !thread.gitInfo?.branch)
-          merged.gitInfo = {
-            ...merged.gitInfo,
-            branch: known.thread.gitInfo.branch,
-          };
-        rows.set(thread.id, {
-          ...sessionEntry(merged, search.match, null, search.snippetPattern),
-          findInSession:
-            typeof thread.searchSnippet === "string" &&
-            Boolean(thread.searchSnippet.trim()),
-        });
+        search.saved.set(thread.id, thread);
+        rows.set(
+          thread.id,
+          savedSessionEntry(search, thread, rows.get(thread.id), catalog),
+        );
       }
       const repeated = page.nextCursor && search.seen.has(page.nextCursor);
       search.cursor = repeated ? null : page.nextCursor;
       if (search.cursor) search.seen.add(search.cursor);
       more.hidden = !search.cursor;
       more.textContent = "More matches";
-      let notice = "";
-      if (repeated) notice = "Codex returned a repeated search cursor.";
-      else if (!rows.size)
-        notice = search.cursor
-          ? "No visible matches on this page."
-          : "No matching sessions.";
-      draw(
-        orderSessionMatches([...rows.values()], search.byCreation),
-        [search.note, notice].filter(Boolean).join(" "),
-        search.restoreId ?? matches?.[selected]?.id,
-      );
+      search.finished = true;
+      search.notice = repeated
+        ? "Codex returned a repeated search cursor."
+        : "";
+      drawSessionMatches(search, rows);
       // A selected saved hit may appear on a later page in the other order.
       if (!search.cursor || rows.has(search.restoreId)) search.restoreId = null;
     } catch (error) {
@@ -2537,12 +2604,8 @@ export function installNavigator({
       }
       more.textContent = search.cursor ? "Retry more matches" : "Retry search";
       more.hidden = false;
-      draw(
-        matches,
-        [search.note, `Could not search older sessions. ${error.message}`]
-          .filter(Boolean)
-          .join(" "),
-      );
+      search.notice = `Could not search older sessions. ${error.message}`;
+      draw(matches, [search.note, search.notice].filter(Boolean).join(" "));
     } finally {
       search.loading = false;
       if (activeSessionSearch(search)) more.disabled = false;
@@ -2699,22 +2762,8 @@ export function installNavigator({
     const match = sessionSearchPattern(term);
     const exactId = exactSessionId(query);
     const confirmed = exactId && client.catalogSessionById(exactId);
-    const local = client.state.threads
-      .filter((thread) => thread.id !== exactId || confirmed)
-      .filter((thread) => !scope || sessionGroup(thread) === scope)
-      .filter(
-        (thread) =>
-          !query ||
-          (thread.gitInfo?.branch && match.test(thread.gitInfo.branch)) ||
-          [
-            threadTitle(thread),
-            thread.cwd,
-            thread.id,
-            thread.latestPrompt,
-            thread.lastMessage,
-          ].some((value) => value?.toLowerCase().includes(query)),
-      )
-      .map((thread) => sessionEntry(thread, match, exactId));
+    if (match && !exactId) client.loadProjectNames();
+    const local = localSessionMatches(query, match, exactId, confirmed);
     if (scope) {
       draw(
         exactId ? orderSessionMatches(local, byCreation) : local,
@@ -2742,6 +2791,9 @@ export function installNavigator({
       ),
       exactId,
       checkedId: Boolean(confirmed),
+      saved: new Map(),
+      projectNamesRevision: client.state.projectNamesRevision,
+      catalog: client.state.threads,
       byCreation,
       note,
       restoreId,
@@ -3128,6 +3180,19 @@ export function installNavigator({
     refreshScopedSessions() {
       rememberVisit();
       if (!dialog.open) return;
+      const search = sessionSearch;
+      if (search?.saved && !search.exactId && activeSessionSearch(search)) {
+        const revised =
+          search.projectNamesRevision !== client.state.projectNamesRevision;
+        if (revised || search.catalog !== client.state.threads) {
+          search.catalog = client.state.threads;
+          client.loadProjectNames();
+        }
+        if (revised) {
+          search.projectNamesRevision = client.state.projectNamesRevision;
+          refreshProjectMatches(search);
+        }
+      }
       if (
         (scope &&
           (!sessionSearch?.link ||
