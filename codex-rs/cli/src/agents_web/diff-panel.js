@@ -161,7 +161,8 @@ export function installDiffPanel({
     remainingPaths = new Set();
   const reviewScopes = new Map();
   const layout = $("diff-layout"),
-    filter = $("diff-filter");
+    filter = $("diff-filter"),
+    foldAll = $("diff-fold-all");
   const reading = installViewerDisplay(
     panel,
     $("diff-wrap"),
@@ -742,6 +743,15 @@ export function installDiffPanel({
     if (target) select(target.dataset.path);
   };
   all.onclick = () => select(null, null, null);
+  foldAll.onclick = () => {
+    const collapse = [...groups.keys()].some((path) => !folded.has(path));
+    for (const path of groups.keys()) {
+      if (collapse) folded.add(path);
+      else folded.delete(path);
+    }
+    redraw();
+    panel.dispatchEvent(new Event("diffcontextchange"));
+  };
   $("diff-this-turn").onclick = () => select(null, turnId, "turn");
   $("diff-popout").onclick = () => onPopOut(reference, turnId, turnScope, git);
   $("diff-close").onclick = onClose;
@@ -1408,6 +1418,15 @@ export function installDiffPanel({
       const visible = reference === null ? files : selected ? [selected] : [];
       const visiblePaths = new Set(visible.map((file) => file.path));
       if (reference === null && other.length) visiblePaths.add(null);
+      const foldFocused = document.activeElement === foldAll;
+      foldAll.hidden = visiblePaths.size < 2;
+      if (!foldAll.hidden)
+        setText(
+          foldAll,
+          [...visiblePaths].some((path) => !folded.has(path))
+            ? "Collapse all files"
+            : "Expand all files",
+        );
       for (const [path, group] of groups)
         if (!visiblePaths.has(path)) {
           release(group);
@@ -1426,6 +1445,14 @@ export function installDiffPanel({
       if (reference === null && other.length)
         nodes.push(changeGroup(null, filesByPath.get(null), ordinals, display));
       order(content, nodes);
+      if (foldFocused && foldAll.hidden) {
+        if (panel.dataset.mobileMenu === "options")
+          panel.dispatchEvent(new Event("diffcontextchange"));
+        else
+          (nodes[0]?.querySelector(".diff-file-toggle") ?? $("diff-close")).focus({
+            preventScroll: true,
+          });
+      }
       const previousHunk = hunks[hunkIndex];
       hunks = [];
       for (const path of visiblePaths) {
