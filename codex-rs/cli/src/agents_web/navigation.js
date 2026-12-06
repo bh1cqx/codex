@@ -1,5 +1,6 @@
 import { selectionMarkdown } from "./copy-markdown.js";
 import { assistantPreviewText } from "./file-citations.js";
+import { parseQuestionReply } from "./questions.js";
 import {
   exactSessionId,
   isStreamRetry,
@@ -1700,8 +1701,10 @@ export function messageExcerpt(text, pos, length, before = 40) {
 function catalogMatch(text, match, excerpt) {
   const found = typeof text === "string" && match?.exec(text);
   if (!found) return null;
-  const { index } = found;
-  const after = index + found[0].length;
+  return matchAt(text, found.index, found.index + found[0].length, excerpt);
+}
+
+function matchAt(text, index, after, excerpt) {
   let start = 0;
   let end = text.length;
   if (excerpt) {
@@ -1730,7 +1733,7 @@ function catalogMatch(text, match, excerpt) {
     start,
     parts: [
       (start ? "…" : "") + text.slice(start, index),
-      found[0],
+      text.slice(index, after),
       text.slice(after, end),
     ],
   };
@@ -1869,7 +1872,7 @@ export function installNavigator({
   let historyAvailability;
   let outlineRecent, outlineEarlier;
   function availableHistory() {
-    if (mode === "messages" || mode === "outline")
+    if (mode === "messages" || mode === "outline" || mode === "recall")
       return client.historyAvailability(sourceThreadId);
   }
   const current = (n) =>
@@ -3256,42 +3259,46 @@ export function installNavigator({
       }
       return;
     }
-    more.hidden =
-      mode !== "sessions"
-        ? !client.state.hasOlderTurns
-        : Boolean(query) || !client.state.hasMoreThreads;
-    more.textContent =
-      mode !== "sessions" ? "Load earlier turns" : "Load more sessions";
-    if (mode !== "sessions") {
-      const prompts = client.state.turns
-        .flatMap((turn) =>
-          (turn.items ?? [])
-            .filter(
-              (item) => item.type === "userMessage" && !isStreamRetry(item),
-            )
-            .map((item) => {
-              const text = item.content
-                .filter((part) => part.type === "text")
-                .map((part) => part.text)
-                .join("");
-              const title =
-                text ||
-                item.content.map((part) => part.name || part.type).join(" ");
-              return { id: item.id, title, text };
-            }),
-        )
-        .reverse()
-        .filter(
-          (item) =>
-            (mode !== "recall" || item.text.trim()) &&
-            item.title.toLowerCase().includes(query),
-        );
+    if (mode === "recall") {
+      more.hidden =
+        historyAvailability !== "online" || !client.state.hasOlderTurns;
+      more.textContent = "Load earlier turns";
+      const turns = client.state.historyTurn
+        ? [client.state.historyTurn, ...client.state.turns]
+        : client.state.turns;
+      const filter = term.toLocaleLowerCase();
+      const prompts = [];
+      for (const turn of turns) {
+        for (const item of turn.items ?? []) {
+          if (
+            item.type !== "userMessage" ||
+            isStreamRetry(item) ||
+            parseQuestionReply(item)
+          )
+            continue;
+          const text = (item.content ?? [])
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("");
+          if (!text.trim()) continue;
+          const hit = loadedMessageMatch(text, filter);
+          if (filter && !hit) continue;
+          prompts.push({
+            id: JSON.stringify([turn.id, item.id]),
+            title: text,
+            text,
+            titleMatch: hit && matchAt(text, hit.start, hit.end, true),
+          });
+        }
+      }
       draw(
-        prompts,
+        prompts.reverse(),
         prompts.length ? "" : "No matching prompts in the loaded turns.",
       );
       return;
     }
+    more.hidden = Boolean(query) || !client.state.hasMoreThreads;
+    more.textContent = "Load more sessions";
     if (link) {
       more.hidden = true;
       if (link.error) return draw([], link.error);
