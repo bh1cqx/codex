@@ -1195,7 +1195,7 @@ export function installRowMenu(
   },
 ) {
   let id, opener, choices, pointerOffset, triggerBox, tmuxGroup, colors;
-  let selectionAtOpen, toolbarIds;
+  let selectionAtOpen, toolbarIds, keyboardAnchor;
   let desktopInput = false;
   const desktopViewport = matchMedia("(min-width: 761px)");
   const entryFor = (target) => target.closest("li");
@@ -1304,6 +1304,7 @@ export function installRowMenu(
     triggerBox = null;
     selectionAtOpen = null;
     toolbarIds = null;
+    keyboardAnchor = null;
     tmuxGroup = null;
     colors?.group.remove();
     colors = null;
@@ -1311,7 +1312,12 @@ export function installRowMenu(
     if (restore)
       (trigger || fallbackFocus).focus({ preventScroll: !lostToolbar });
   }
-  function dismissIfMoved(row, restoreFocus, resized = false) {
+  function dismissIfMoved(
+    row,
+    restoreFocus,
+    resized = false,
+    followLayout = false,
+  ) {
     if (!triggerBox) return false;
     const box = triggerFor(row)?.getBoundingClientRect();
     const view = scrollRoot.getBoundingClientRect();
@@ -1322,18 +1328,26 @@ export function installRowMenu(
       box.top < view.bottom &&
       box.right > view.left &&
       box.left < view.right;
-    if (visible && resized) {
-      triggerBox = box;
-      place();
+    // Scroll compensation can move the opener by a fraction of a CSS pixel.
+    const moved =
+      visible &&
+      (Math.abs(box.left - triggerBox.left) >= 1 ||
+        Math.abs(box.top - triggerBox.top) >= 1);
+    const sameKeyboardAnchor =
+      keyboardAnchor?.row === row &&
+      keyboardAnchor.top === scrollRoot.scrollTop &&
+      keyboardAnchor.left === scrollRoot.scrollLeft;
+    if (visible && (resized || !moved || (followLayout && sameKeyboardAnchor))) {
+      if (resized || moved) {
+        triggerBox = box;
+        place();
+      }
+      if (keyboardAnchor) {
+        keyboardAnchor.top = scrollRoot.scrollTop;
+        keyboardAnchor.left = scrollRoot.scrollLeft;
+      }
       return false;
     }
-    // Scroll compensation can move the opener by a fraction of a CSS pixel.
-    if (
-      visible &&
-      Math.abs(box.left - triggerBox.left) < 1 &&
-      Math.abs(box.top - triggerBox.top) < 1
-    )
-      return false;
     dismiss(restoreFocus && visible && menu.contains(document.activeElement));
     return true;
   }
@@ -1345,6 +1359,9 @@ export function installRowMenu(
     if (
       !row?.getClientRects().length ||
       !items.length ||
+      (keyboardAnchor &&
+        selection &&
+        (selection.count !== 1 || selection.selectedIds[0] !== id)) ||
       (toolbarIds &&
         (selection.count !== toolbarIds.size ||
           !selection.selectedIds.every((item) => toolbarIds.has(item))))
@@ -1352,7 +1369,7 @@ export function installRowMenu(
       dismiss(Boolean(toolbarIds && menu.contains(document.activeElement)));
       return;
     }
-    if (dismissIfMoved(row, true, resized)) return;
+    if (dismissIfMoved(row, true, resized, true)) return;
     const more = entryFor(row).querySelector(moreSelector);
     setExpanded(row, true);
     const count = selection?.count ?? 1;
@@ -1426,6 +1443,13 @@ export function installRowMenu(
     resetTypeahead();
     toolbarIds = fromToolbar ? new Set(selection.selectedIds) : null;
     selectionAtOpen = snapshot;
+    const fromKeyboard =
+      event.type === "keydown" ||
+      (event.type === "click" && event.detail === 0);
+    keyboardAnchor =
+      !fromToolbar && fromKeyboard && (selection?.count ?? 1) === 1
+        ? { row, top: scrollRoot.scrollTop, left: scrollRoot.scrollLeft }
+        : null;
     id = rowId;
     opener = anchor?.closest(moreSelector) ? "more" : "row";
     choices = null;
