@@ -8303,6 +8303,40 @@ $("retry-permissions").onclick = () => {
     void loadPermissionChoices(permissionView);
 };
 
+function statusQuotaFacts() {
+  if (state.connection !== "connected") return [];
+  const buckets = state.accountRateLimits;
+  const labels = new Map();
+  const used = new Set();
+  const duplicates = new Set();
+  for (const { limitId, limitName } of buckets) {
+    if (limitId === "codex") continue;
+    const name = limitName?.trim() || limitId;
+    labels.set(limitId, name);
+    if (used.has(name)) duplicates.add(name);
+    used.add(name);
+  }
+  // Reserve literal display names before qualifying duplicates with their IDs.
+  for (const [id, name] of labels) {
+    if (name === id || !duplicates.has(name)) continue;
+    let label = name;
+    do {
+      label += ` (${id})`;
+    } while (used.has(label));
+    used.add(label);
+    labels.set(id, label);
+  }
+  return buckets.flatMap((bucket) =>
+    accountQuotas(bucket).map((window) => [
+      bucket.limitId === "codex"
+        ? `Account ${window.name.toLowerCase()}`
+        : `${labels.get(bucket.limitId)} · ${window.name}`,
+      `${window.remaining} remaining${window.reset ? ` · Resets ${window.reset}` : ""}`,
+      JSON.stringify([bucket.limitId, window.key]),
+    ]),
+  );
+}
+
 function statusFacts(thread) {
   const usage = state.tokenUsage;
   const { used, size, percent } = contextWindow(usage);
@@ -8328,12 +8362,7 @@ function statusFacts(thread) {
         size !== null ? exactTokens.format(size) : "Unavailable",
       ],
       ["Total tokens", usage?.total?.totalTokens?.toLocaleString()],
-      ...accountQuotas(
-        state.connection === "connected" ? state.rateLimits : null,
-      ).map(({ name, remaining, reset }) => [
-        `Account ${name.toLowerCase()}`,
-        `${remaining} remaining${reset ? ` · Resets ${reset}` : ""}`,
-      ]),
+      ...statusQuotaFacts(),
     ],
     Details: [
       ["State", status(thread)[1]],
@@ -8358,6 +8387,7 @@ function statusFacts(thread) {
 function showSessionStatus() {
   if (!state.thread) return;
   const id = state.thread.id;
+  const account = state.catalogAccount;
   const report = el("div", "status-report");
   const tabs = el("div", "status-tabs");
   tabs.setAttribute("role", "tablist");
@@ -8392,6 +8422,8 @@ function showSessionStatus() {
     }
   }
   const copyAll = button("Copy report", "secondary", () => {
+    if (!copyAll.isConnected || !report.closest("dialog[open]") || !refresh())
+      return;
     const text = Object.entries(sections)
       .map(([section, rows]) =>
         [section, ...rows.map(([label, value]) => `${label}: ${value}`)].join(
@@ -8412,11 +8444,20 @@ function showSessionStatus() {
       facts.contains(document.activeElement) &&
       document.activeElement.dataset.field;
     facts.replaceChildren(
-      ...rows.flatMap(([label, value]) => {
-        const action = button("", "status-copy-field", () =>
-          copy(value, label),
-        );
-        action.dataset.field = label;
+      ...rows.flatMap(([label, value, key = label]) => {
+        const action = button("", "status-copy-field", () => {
+          if (
+            !facts.contains(action) ||
+            !report.closest("dialog[open]") ||
+            !refresh()
+          )
+            return;
+          const row = sections[active].find(
+            ([name, , field = name]) => field === key,
+          );
+          if (row) copy(row[1], row[0]);
+        });
+        action.dataset.field = key;
         action.title = `Copy ${label}`;
         action.setAttribute("aria-label", action.title);
         action.append(icon("copy-id"));
@@ -8447,12 +8488,19 @@ function showSessionStatus() {
     paint();
   }
   function refresh() {
-    if (state.thread?.id !== id || state.selectedId !== id)
-      return $("dialog").close();
+    if (
+      state.thread?.id !== id ||
+      state.selectedId !== id ||
+      state.catalogAccount !== account
+    ) {
+      $("dialog").close();
+      return false;
+    }
     sections = statusFacts(state.thread);
     for (const key of Object.keys(sections))
       sections[key] = sections[key].filter(([, v]) => v != null && v !== "");
     if (active) paint();
+    return true;
   }
   refresh();
   for (const key of Object.keys(sections)) {
@@ -8481,7 +8529,7 @@ function showSessionStatus() {
     e.preventDefault();
     $("dialog").close();
   };
-  dialog("Session status", report, [feedback, copyAll, close]);
+  dialog("Session status", report, [feedback, copyAll, close], account);
   refreshDialog = refresh;
 }
 $("session-runtime").onclick = showSessionStatus;
