@@ -483,6 +483,7 @@ async fn relay(
     let mut goal_change = None;
     let mut catalog_lookups = tokio::task::JoinSet::new();
     let mut project_lookup: Option<catalog_projects::Lookup> = None;
+    let mut project_start: Option<catalog_projects::Start> = None;
     let mut catalog_views = tokio::task::JoinSet::new();
     let mut view_request = None;
     let mut side_lookups = tokio::task::JoinSet::new();
@@ -669,6 +670,15 @@ async fn relay(
                             });
                         }
                     }
+                    Ok(Some(BrowserRequest::ProjectStart(req))) => {
+                        if tab.account_lookup == catalog_membership::AccountLookup::Unavailable {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&req.id), -32601, "This daemon cannot verify session projects."))).await?;
+                        } else if project_start.is_some() {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&req.id), -32000, "Another project session is being verified."))).await?;
+                        } else {
+                            project_start = Some(catalog_projects::Start::new(req, state.socket.clone(), tab.selection_generation));
+                        }
+                    }
                     Ok(Some(BrowserRequest::ProjectNames(id, ids))) => {
                         if tab.account_lookup == catalog_membership::AccountLookup::Unavailable {
                             browser.send(BrowserMessage::text(json!({"id":id,"result":{"names":{}}}).to_string())).await?;
@@ -826,6 +836,22 @@ async fn relay(
                 let (id, account, result) = done?;
                 let excluded = if account == account_generation { result.unwrap_or_default() } else { Vec::new() };
                 browser.send(BrowserMessage::text(json!({"id":id,"result":{"excludedThreadIds":excluded}}).to_string())).await?;
+            }
+            allowed = async { project_start.as_mut().expect("guarded project start").allowed.as_mut().await }, if project_start.is_some() => {
+                let start = project_start.take().expect("completed project start");
+                let mut req = start.request;
+                let error = if tab.selection_generation != start.selection {
+                    Some("The selected session changed. Retry creating the session.")
+                } else if !allowed {
+                    Some("Could not verify access to this session project. Retry when it is available.")
+                } else {
+                    tab.prepare_request(&mut req).err()
+                };
+                if let Some(error) = error {
+                    browser.send(BrowserMessage::text(rpc_error(Some(&req.id), -32000, error))).await?;
+                } else {
+                    daemon.send(DaemonMessage::text(serde_json::to_string(&req)?)).await?;
+                }
             }
             result = async { project_lookup.as_mut().expect("guarded project lookup").result.as_mut().await }, if project_lookup.is_some() => {
                 let lookup = project_lookup.take().expect("completed project lookup");
@@ -1022,6 +1048,9 @@ async fn relay(
                     if projects_before != tab.catalog_projects_generation && let Some(lookup) = project_lookup.take() {
                         browser.send(BrowserMessage::text(rpc_error(Some(&lookup.id), -32000, "The session catalog changed. Retry the project name lookup."))).await?;
                     }
+                    if projects_before != tab.catalog_projects_generation && let Some(start) = project_start.take() {
+                        browser.send(BrowserMessage::text(rpc_error(Some(&start.request.id), -32000, "The session catalog changed. Retry creating the session."))).await?;
+                    }
                     // Invalidate the browser's queued views before rejecting their pending request.
                     if let Some(id) = cancelled_view {
                         browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, catalog_views::ACCOUNT_CHANGED))).await?;
@@ -1082,6 +1111,7 @@ enum BrowserRequest {
     CatalogMark(CatalogMark),
     CatalogMembership(RequestId, Vec<ThreadId>),
     ProjectNames(RequestId, Vec<String>),
+    ProjectStart(JSONRPCRequest),
     CatalogViews(RequestId, catalog_views::Operation, PathBuf),
     LinkedSide(RequestId, ThreadId, ThreadId, PathBuf),
 }
@@ -1969,6 +1999,9 @@ fn client_message(
                 if params["cwd"].is_null() {
                     params["cwd"] = json!(cwd);
                 }
+                if params.get("projectId").is_some() {
+                    return Ok(Some(BrowserRequest::ProjectStart(req.clone())));
+                }
             }
             tab.prepare_request(req)
                 .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
@@ -2018,7 +2051,15 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
                     return false;
                 }
             }
-            &["cwd", "config"]
+            if req
+                .params
+                .as_ref()
+                .and_then(|p| p.get("projectId"))
+                .is_some_and(|value| !catalog_projects::valid_id(value))
+            {
+                return false;
+            }
+            &["cwd", "config", "projectId"]
         }
         "thread/section/move" => {
             let Some(section) = req.params.as_ref().and_then(|p| p.get("sectionId")) else {
@@ -2776,7 +2817,11 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
         (Some(_), Some(_)) => return false,
         (
             Some(
-                "project/changed" | "thread/project/updated" | "thread/archived" | "thread/deleted",
+                "project/changed"
+                | "thread/project/updated"
+                | "thread/archived"
+                | "thread/deleted"
+                | "thread/unarchived",
             ),
             None,
         ) => {

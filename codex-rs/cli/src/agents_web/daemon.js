@@ -5174,7 +5174,7 @@ export function createAgentClient({
     return selectThread(id);
   }
 
-  async function createSession(cwd, { forkFrom, summary } = {}) {
+  async function createSession(cwd, { forkFrom, summary, projectId } = {}) {
     if (singleThreadId) throw new Error(fixedWindow);
     if (state.connection !== "connected")
       throw new Error("Wait for Codex to connect.");
@@ -5200,6 +5200,7 @@ export function createAgentClient({
             ? { threadId: forkFrom, excludeTurns: true }
             : {
                 ...(cwd?.trim() && { cwd }),
+                ...(projectId && { projectId }),
                 ...(summary && {
                   config: { model_reasoning_summary: summary },
                 }),
