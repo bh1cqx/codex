@@ -79,6 +79,8 @@ If the connection drops while removing a queued message, the browser checks that
 
 Opening a session loads its latest turn first. You can reply or steer as soon as the daemon confirms the attachment while earlier turns fill in above it. Bookmark the conversation URL to open it directly.
 
+The session list shows **Last active**. Hover over a time to see the exact local date and time. **New session** lists recent directories by the last activity in each one.
+
 Drag a filled pin up or down to reorder **Pinned**. Release at the line above or below another pinned session. You can also focus the pin and press **Alt+Up** or **Alt+Down**, or choose **Move up in Pinned** or **Move down in Pinned** from the row’s **•••** menu. A click or tap on the pin still unpins it. The shared daemon saves the order.
 
 Use `/side` or its alias `/btw` to ask a question with the main conversation as background. For example, `/btw What does the retry limit count?` sends the question to the side chat while the main turn continues. The side transcript begins with its own messages. **Back to main** returns to your original conversation and draft.

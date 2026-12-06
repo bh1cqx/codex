@@ -336,12 +336,22 @@ function sessionMetadata(result) {
   };
 }
 
+export function sessionTime(seconds) {
+  // JavaScript dates can represent 100 million days on either side of the epoch.
+  return Number.isSafeInteger(seconds) && Math.abs(seconds) <= 8_640_000_000_000
+    ? seconds
+    : null;
+}
+
 export function recency(thread) {
-  return thread.recencyAt ?? thread.updatedAt;
+  return sessionTime(thread.recencyAt ?? thread.updatedAt);
 }
 
 function byRecency(left, right) {
-  return recency(right) - recency(left) || right.id.localeCompare(left.id);
+  return (
+    (recency(right) ?? -Infinity) - (recency(left) ?? -Infinity) ||
+    right.id.localeCompare(left.id)
+  );
 }
 
 function visibleThread(thread) {
@@ -3290,7 +3300,9 @@ export function createAgentClient({
           !old ||
           old.model !== row.model ||
           old.modelProvider !== row.modelProvider ||
-          old.projectId !== row.projectId
+          old.projectId !== row.projectId ||
+          recency(old) !== recency(row) ||
+          sessionTime(old.createdAt) !== sessionTime(row.createdAt)
         );
       })
     )
