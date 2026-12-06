@@ -121,7 +121,9 @@ Press `/` to search the list. Matching text is highlighted, including matches la
 
 Open **Find a session → Archived** to search archived sessions by title, directory, Git branch, model, or provider. You can also paste a full session ID. Archived results show the local date and time they were last active. Select **Last active** to sort by **Created** and show creation times. **Search more archived sessions** checks the next pages in that order.
 
-Choose **Preview** beside a result to read its saved prompts and replies while the session stays archived. The most recent turns appear first. **Load older turns** adds the preceding conversation, and **Close** or **Escape** returns to the same result. From the search field, use the arrow keys to highlight a session and Tab to reach **Preview**. Selecting the result itself or pressing Enter in the search field still restores and opens it.
+Choose **Preview** beside a session to read its saved prompts and replies while it stays archived. The most recent turns appear first. **Load older turns** adds the preceding conversation, and **Close** or **Escape** returns to the same result. When searching session details, use the arrow keys to highlight a session and Tab to reach **Preview**. Selecting the session itself or pressing Enter in the search field restores and opens it.
+
+To find a conversation by something you or Codex wrote, enter a phrase and choose **Search saved messages**. Each matching session shows a message excerpt. Click the match or select it with the arrow keys and press Enter to preview the conversation. **More matches** searches the next page. Choose **Restore** to reopen the session, or **Session details** to return to title and directory matches for the same phrase.
 
 When a saved conversation matches, **Find a session** highlights the matching words in the excerpt. Hover over the highlight to read the full excerpt. Choose **Find matches** beside a saved result to open that session and choose a matching message.
 

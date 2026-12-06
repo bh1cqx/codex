@@ -2366,6 +2366,174 @@ test("older daemons replay the archive page that supplied the selected ID withou
   assert.equal(archivedReads.length, 4);
 });
 
+test("saved archive search preserves scope and rechecks each preview using the appropriate native page", async (t) => {
+  for (const indexed of [true, false]) {
+    await t.test(
+      indexed ? "indexed membership" : "original search cursor",
+      async (t) => {
+        const first = projectRow(70),
+          target = projectRow(71);
+        const excluded = [
+          projectRow(72, 1, { archived: false }),
+          projectRow(73, 1, { source: { custom: "excluded" } }),
+          projectRow(74, 1, { attachedToThreadId: first.id }),
+        ];
+        const calls = [];
+        let member = true;
+        const { client, peer } = await fixture(t, (p, q) => {
+          if (q.method === "initialize")
+            p.respond(q, {
+              userAgent: indexed ? "codex/0.174.0" : "codex/0.170.0",
+            });
+          else if (
+            q.method === "thread/search" ||
+            (q.method === "thread/list" && q.params.archived) ||
+            q.method === "thread/turns/list"
+          ) {
+            calls.push(q);
+            if (q.method === "thread/search") {
+              const rows = q.params.cursor
+                ? member
+                  ? [target, ...excluded]
+                  : []
+                : [first];
+              p.respond(
+                q,
+                page(
+                  rows.map((thread) => ({ thread, snippet: "Older Reply" })),
+                  q.params.cursor ? null : "next-hits",
+                ),
+              );
+            } else if (q.method === "thread/list")
+              p.respond(q, page(member ? [target] : []));
+            else
+              p.respond(
+                q,
+                page([turn("round", [assistant("part", "Older Reply")])]),
+              );
+          } else return false;
+          return true;
+        });
+        const a = await client.searchArchivedMessages(
+          "RePLy",
+          null,
+          "created_at",
+        );
+        const b = await client.searchArchivedMessages(
+          "RePLy",
+          a.nextCursor,
+          "created_at",
+        );
+        assert.equal(a.nextCursor, "next-hits");
+        assert.deepEqual(b, {
+          data: [{ ...target, searchSnippet: "Older Reply" }],
+          nextCursor: null,
+        });
+        assert.deepEqual(calls[0].params, {
+          searchTerm: "RePLy",
+          archived: true,
+          currentAccountOnly: true,
+          sourceKinds: ["cli", "vscode", "exec", "appServer", "subAgent"],
+          sortKey: "created_at",
+          limit: 25,
+        });
+        assert.deepEqual(calls[1].params, {
+          ...calls[0].params,
+          cursor: "next-hits",
+        });
+        assert(client.hasArchivedSession(first.id));
+        assert(client.hasArchivedSession(target.id));
+        assert(excluded.every((row) => !client.hasArchivedSession(row.id)));
+        const selected = client.state.selectedId,
+          shown = await client.readArchivedPage(target.id);
+        assert.equal(shown.turns[0].items[0].text, "Older Reply");
+        const check = indexed ? "thread/list" : "thread/search";
+        assert.deepEqual(
+          calls.slice(2).map((q) => q.method),
+          [check, "thread/turns/list", check],
+        );
+        for (const i of [2, 4])
+          if (indexed)
+            assert.deepEqual(calls[i].params.includedThreadIds, [target.id]);
+          else assert.deepEqual(calls[i].params, calls[1].params);
+        member = false;
+        await assert.rejects(client.readArchivedPage(target.id), {
+          code: "ARCHIVE_UNAVAILABLE",
+        });
+        assert.equal(client.state.selectedId, selected);
+        assert(
+          !peer.messages.some((q) =>
+            [
+              "thread/resume",
+              "thread/unarchive",
+              "thread/readState/update",
+            ].includes(q.method),
+          ),
+        );
+      },
+    );
+  }
+});
+
+test("archive search cannot reuse results after restore, close, account change or disconnection", async (t) => {
+  for (const event of [
+    "thread/unarchived",
+    "close",
+    "account/updated",
+    "disconnect",
+    "unsupported",
+  ]) {
+    await t.test(event, async (t) => {
+      const target = projectRow(76);
+      let waiting;
+      const { client, peer } = await fixture(t, (p, q) => {
+        if (q.method !== "thread/search") return false;
+        waiting = q;
+        return true;
+      });
+      await assert.rejects(client.searchArchivedMessages("  "));
+      assert.equal(waiting, undefined);
+      const later = client.searchArchivedMessages("midnight");
+      await until(() => waiting);
+      if (event === "close") client.closeArchived();
+      else if (event === "disconnect") peer.close();
+      else if (event === "unsupported")
+        peer.receive({
+          id: waiting.id,
+          error: { code: -32601, message: "Unsupported browser request" },
+        });
+      else peer.notify(event, { threadId: target.id });
+      peer.respond(waiting, page([{ thread: target, snippet: "midnight" }]));
+      if (event === "thread/unarchived")
+        assert.deepEqual((await later).data, []);
+      else
+        await assert.rejects(
+          later,
+          event === "unsupported" ? { code: -32601 } : undefined,
+        );
+      assert(!client.hasArchivedSession(target.id));
+    });
+  }
+});
+
+test("an oversized archive search response cannot register preview origins", async (t) => {
+  const rows = Array.from({ length: 26 }, (_, i) => ({
+    thread: projectRow(100 + i),
+    snippet: "example",
+  }));
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/search") return false;
+    p.respond(q, page(rows));
+    return true;
+  });
+  await assert.rejects(
+    client.searchArchivedMessages("example"),
+    /invalid session search page/,
+  );
+  assert(!rows.some(({ thread }) => client.hasArchivedSession(thread.id)));
+  assert.equal((await client.searchSessions("example")).data.length, rows.length);
+});
+
 test("archive preview accepts listed standalone conversations and returns only their visible messages", async (t) => {
   const target = projectRow(53, 1, { threadSource: "tui_side_chat" });
   const excluded = [
@@ -7423,6 +7591,7 @@ test("single-session clients subscribe to their fixed thread without starting ca
     () => client.createSession("/new"),
     () => client.forkSession(),
     () => client.listArchived(),
+    () => client.searchArchivedMessages("search"),
     () => client.searchSessions("search"),
     () => client.restoreSession(fixed),
     () => client.renameSession("foreign", elsewhere),
