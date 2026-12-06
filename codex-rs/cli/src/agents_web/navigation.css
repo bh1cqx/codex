@@ -97,12 +97,11 @@
   padding: 14px;
   width: min(520px, calc(100% - 24px));
 }
-#navigator[open]:has(#navigator-archive[aria-pressed="true"]) {
+#navigator[open] {
   display: flex;
   flex-direction: column;
 }
-#navigator:has(#navigator-archive[aria-pressed="true"])
-  > :not(#navigator-list) {
+#navigator > :not(#navigator-list) {
   flex: none;
 }
 .navigator-header {
@@ -271,7 +270,8 @@
   color: var(--muted);
   font-size: var(--other-font-size, 13px);
 }
-#navigator-more {
+#navigator-more,
+#navigator-retry {
   margin-block: 4px 0;
 }
 @media (max-width: 760px) {
