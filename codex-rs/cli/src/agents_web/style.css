@@ -4149,6 +4149,38 @@ pre {
   flex: 1;
   min-width: 0;
 }
+.catalog-query {
+  min-width: 0;
+  flex: 1;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: inherit;
+}
+#query::-webkit-search-cancel-button {
+  display: none;
+}
+#clear-search {
+  display: grid;
+  place-items: center;
+  flex: none;
+  align-self: stretch;
+  min-width: 28px;
+  padding: 0;
+  border-radius: 4px;
+  color: var(--muted);
+}
+#clear-search:is(:hover, :focus-visible) {
+  background: var(--subtle);
+  color: var(--ink);
+}
+.catalog-search .search:has(#query:placeholder-shown) #clear-search,
+.catalog-search .search:has(#query:not(:placeholder-shown)) kbd {
+  display: none;
+}
+.catalog-search .search:has(#query:not(:placeholder-shown)) {
+  padding-inline-end: 0;
+}
 @media (min-width: 761px) {
   #workspace:not(.reading) .catalog-search {
     max-width: 60%;
@@ -4176,8 +4208,11 @@ pre {
   }
 }
 @container (max-width: 340px) {
-  .catalog-search .search > .icon {
+  .catalog-search .catalog-query > .icon {
     display: none;
+  }
+  .catalog-search .search:has(#query:not(:placeholder-shown)) {
+    column-gap: 0;
   }
 }
 /* Budget for the grouping label, a readable query, and the two filter buttons. */
@@ -4264,6 +4299,11 @@ pre {
 @media (pointer: coarse) {
   .catalog-search {
     --grouping-icon-width: 44px;
+    min-height: 44px;
+  }
+  #clear-search {
+    min-width: 44px;
+    margin-block: -1px;
   }
   #filter-directory,
   #filter-color {
@@ -4271,6 +4311,27 @@ pre {
   }
   #clear-directory {
     min-height: 44px;
+  }
+}
+@media (min-width: 761px) and (pointer: coarse) {
+  .reading .catalog-search {
+    padding-inline-end: 6px;
+  }
+  @container (max-width: 320px) {
+    .reading .catalog-search {
+      display: grid;
+      grid-template-columns: repeat(2, 44px) minmax(0, 1fr);
+      grid-auto-rows: minmax(44px, auto);
+      gap: 4px;
+    }
+    .reading .catalog-search .search {
+      grid-column: 2 / -1;
+      width: auto;
+    }
+    .reading #grouping-label {
+      inset-block-end: auto;
+      height: 44px;
+    }
   }
 }
 .group-row {

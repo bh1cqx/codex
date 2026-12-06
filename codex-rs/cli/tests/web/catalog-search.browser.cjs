@@ -23,7 +23,7 @@ threads[2].cwd = "/workspace/Cedar [v2]";
 threads[58].name = "Orchid compactor";
 const ids = threads.map(({ id }) => id);
 
-function catalog(searches, resumes) {
+function catalog(searches, resumes, appearance = {}) {
   return fixture(ids, ({ peer, id, method, params }) => {
     if (method === "thread/resume") resumes.push(params.threadId);
     const send = (result) => {
@@ -34,6 +34,7 @@ function catalog(searches, resumes) {
       return send({
         colorScheme: "system",
         palette: "github",
+        ...appearance,
         sessionColors: Object.fromEntries(
           ids.slice(0, 3).map((id) => [id, "blue"]),
         ),
@@ -301,6 +302,26 @@ async function verifyScopedEscape(page, query, phone) {
     assert.equal(await query.evaluate((el) => el.observedQuery), "");
     assert(await query.evaluate((el) => el === document.activeElement));
   }
+  const clear = page.getByRole("button", { name: "Clear search", exact: true });
+  await query.fill("Review results");
+  await count.getByText("1 match", { exact: true }).waitFor();
+  await query.press("Tab");
+  assert(
+    (await clear.isVisible()) &&
+      (await clear.evaluate((n) => n === document.activeElement)),
+    "A nonempty session search should offer a keyboard-accessible Clear search button",
+  );
+  await query.evaluate((el) =>
+    el.closest("#catalog").addEventListener("input", (event) => {
+      if (event.target === el) (el.clearInputs ??= []).push(el.value);
+    }),
+  );
+  if (phone) await clear.tap();
+  else await page.keyboard.press("Enter");
+  assert.equal(await query.inputValue(), "");
+  assert(await query.evaluate((n) => document.activeElement === n));
+  assert(await clear.isHidden());
+  assert.deepEqual(await query.evaluate((el) => el.clearInputs), [""]);
   assert(
     await query.evaluate((el) =>
       el.dispatchEvent(
@@ -338,6 +359,77 @@ async function verifyScopedEscape(page, query, phone) {
     ),
     "Unsent review",
   );
+}
+
+async function clearButtonLayout(browser, width, font) {
+  const phone = width < 600;
+  const page = await browser.newPage({
+    viewport: { width, height: phone ? 568 : 800 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  try {
+    await catalog([], [], {
+      mobileFontSizes: { other: font },
+      desktopFontSizes: { other: font },
+    })(page);
+    await page.goto(`${origin}/#token=test`);
+    const query = page.locator("#query");
+    const clear = page.getByRole("button", {
+      name: "Clear search",
+      exact: true,
+    });
+    await page.locator(".session-row").first().waitFor();
+    if (!phone) {
+      await page.locator(`.session-row[data-thread-id="${ids[0]}"]`).click();
+      await page.locator("#message:enabled").waitFor();
+    }
+    assert(await clear.isHidden());
+    for (const text of ["   ", "Review"]) {
+      await query.fill(text);
+      await page.locator("#catalog-title").click();
+      assert(
+        await clear.isVisible(),
+        "Clear search should remain available after blur",
+      );
+      const box = await clear.boundingBox();
+      if (phone) {
+        assert(box.width >= 44 && box.height >= 44);
+        assert(
+          await clear.evaluate((n) => {
+            const b = n.getBoundingClientRect();
+            return [
+              [2, 2],
+              [b.width - 2, 2],
+              [2, b.height - 2],
+              [b.width - 2, b.height - 2],
+            ].every(([x, y]) =>
+              n.contains(document.elementFromPoint(b.x + x, b.y + y)),
+            );
+          }),
+        );
+        await page.touchscreen.tap(
+          box.x + box.width - 2,
+          box.y + box.height / 2,
+        );
+      } else await clear.click();
+      assert.equal(await query.inputValue(), "");
+      assert(await clear.isHidden());
+      assert(await query.evaluate((n) => n === document.activeElement));
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+        width,
+      );
+    }
+    await query.fill("unmatched");
+    await page
+      .getByRole("button", { name: "Clear filters and search", exact: true })
+      .click();
+    assert(await clear.isHidden());
+    assert.equal(await query.inputValue(), "");
+  } finally {
+    await page.close();
+  }
 }
 
 async function verify(browser, width) {
@@ -563,6 +655,14 @@ if (require.main === module)
     ).launch();
     try {
       for (const width of [1360, 320]) await verify(browser, width);
+      for (const [width, font] of [
+        [320, 24],
+        [390, 16],
+        [390, 24],
+        [1360, 24],
+      ]) {
+        await clearButtonLayout(browser, width, font);
+      }
     } finally {
       await browser.close();
     }
