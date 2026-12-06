@@ -2348,6 +2348,28 @@ fn session_goals_read_only_the_confirmed_owner_and_redact_superseded_results() -
         response(&mut tab, 2, sample("one"))?["result"]["goal"],
         sample("one")
     );
+    for (budget, browser_budget) in [
+        (9_007_199_254_740_991, json!(9_007_199_254_740_991_i64)),
+        (9_007_199_254_740_992, json!("9007199254740992")),
+        (i64::MAX, json!("9223372036854775807")),
+    ] {
+        get(&mut tab, 2, "one")?;
+        let mut goal = sample("one");
+        goal["tokenBudget"] = json!(budget);
+        assert_eq!(
+            response(&mut tab, 2, goal.clone())?["result"]["goal"]["tokenBudget"],
+            browser_budget
+        );
+        let update = json!({
+            "method":"thread/goal/updated",
+            "params":{"threadId":"one","turnId":"turn","goal":goal}
+        });
+        let wire = update.to_string();
+        let forwarded = browser_daemon_message(&wire, &mut tab).context("goal update")?;
+        let mut expected = update;
+        expected["params"]["goal"]["tokenBudget"] = browser_budget;
+        assert_eq!(serde_json::from_str::<Value>(&forwarded)?, expected);
+    }
     get(&mut tab, 3, "one")?;
     let foreign = response(&mut tab, 3, sample("two"))?;
     assert!(foreign.get("result").is_none());

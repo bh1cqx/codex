@@ -20,7 +20,7 @@ const goal = (text, status = "active", createdAt = 10) => ({
 
 async function check(browser, mobile) {
   const page = await browser.newPage({
-    viewport: { width: mobile ? 320 : 1280, height: 760 },
+    viewport: { width: mobile ? 320 : 1360, height: 760 },
     isMobile: mobile,
     hasTouch: mobile,
     reducedMotion: "reduce",
@@ -34,10 +34,18 @@ async function check(browser, mobile) {
     socket,
     finishCreate,
     deferCreate = true;
+  const acceptedBudget = "9007199254740993",
+    rejectedBudget = "9007199254740994";
   await fixture([threadId, otherId], ({ peer, id, method, params }) => {
     socket = peer;
     const reply = (result) => peer.send(JSON.stringify({ id, result }));
-    if (method === "thread/goal/get") {
+    if (method === "web/preferences/get")
+      reply({
+        colorScheme: "system",
+        palette: "github",
+        mobileFontSizes: { other: 24 },
+      });
+    else if (method === "thread/goal/get") {
       reply(
         params.threadId === threadId
           ? { goal: current, canManage: true }
@@ -46,8 +54,16 @@ async function check(browser, mobile) {
     } else if (method === "web/goal/change") {
       writes.push(params);
       if (params.action === "create") {
+        if (params.tokenBudget === rejectedBudget) {
+          const message = `goal token budget ${rejectedBudget} exceeds the maximum allowed goal token budget of ${acceptedBudget}`;
+          peer.send(JSON.stringify({ id, error: { code: -32000, message } }));
+          return true;
+        }
         finishCreate = () => {
-          current = goal(params.objective);
+          current = {
+            ...goal(params.objective),
+            tokenBudget: params.tokenBudget ?? 20000,
+          };
           reply({ goal: current });
         };
         if (!deferCreate) finishCreate();
@@ -98,6 +114,12 @@ async function check(browser, mobile) {
     await hit(page.locator(`.session-row[data-thread-id="${threadId}"]`));
     await create();
     const field = dialog.getByLabel("Objective");
+    const budget = dialog.getByRole("textbox", { name: /^Token budget/i });
+    assert(
+      await budget.isVisible(),
+      "Create goal should offer an optional token budget",
+    );
+    assert.equal(await budget.inputValue(), "");
     assert.equal(
       await field.evaluate((e) => e === document.activeElement),
       true,
@@ -120,6 +142,7 @@ async function check(browser, mobile) {
     await status("Active");
     await panel.locator("#goal-objective").waitFor();
     assert.equal(await panel.locator("#goal-objective").innerText(), objective);
+    assert((await panel.locator("#goal-usage").innerText()).includes("20,000"));
     const pause = panel.getByRole("button", {
       name: "Pause goal",
       exact: true,
@@ -211,6 +234,86 @@ async function check(browser, mobile) {
     assert.equal(writes.at(-1).action, "delete");
     assert.equal(writes.at(-1).expected.status, "complete");
     assert(await actions.evaluate((e) => e === document.activeElement));
+    await create();
+    await field.fill(objective);
+    const createBudget = submit("Create goal");
+    const beforeBudget = writes.length;
+    for (const invalid of [
+      "0",
+      "-1",
+      "1.25",
+      "1e3",
+      "abc",
+      "9223372036854775808",
+    ]) {
+      await budget.fill(invalid);
+      if (!(await createBudget.isDisabled())) await hit(createBudget);
+      assert.equal(
+        writes.length,
+        beforeBudget,
+        `Invalid budget ${invalid} reached the daemon`,
+      );
+      assert.equal(await field.inputValue(), objective);
+    }
+    await budget.fill(rejectedBudget);
+    await hit(createBudget);
+    await dialog
+      .getByRole("alert")
+      .getByText(/exceeds the maximum allowed/)
+      .waitFor();
+    if (mobile) {
+      for (const height of [760, 568]) {
+        await page.setViewportSize({ width: 320, height });
+        const buttons = dialog.locator("#dialog-actions button");
+        assert(
+          await buttons.evaluateAll((items) =>
+            items.every((button) => {
+              const b = button.getBoundingClientRect();
+              return (
+                b.height >= 44 &&
+                b.bottom <= innerHeight &&
+                button.contains(
+                  document.elementFromPoint(
+                    b.x + b.width / 2,
+                    b.y + b.height / 2,
+                  ),
+                )
+              );
+            }),
+          ),
+          "Both goal actions should remain reachable after a budget error",
+        );
+      }
+      await budget.scrollIntoViewIfNeeded();
+      await budget.tap();
+      assert(await budget.evaluate((n) => n === document.activeElement));
+      await page.setViewportSize({ width: 320, height: 760 });
+    }
+    assert.equal(await budget.inputValue(), rejectedBudget);
+    assert.equal(await field.inputValue(), objective);
+    await budget.fill("00" + acceptedBudget);
+    await hit(createBudget);
+    assert(await createBudget.isDisabled());
+    assert.deepEqual(
+      writes.slice(beforeBudget),
+      [rejectedBudget, acceptedBudget].map((tokenBudget) => ({
+        threadId,
+        action: "create",
+        objective,
+        tokenBudget,
+      })),
+    );
+    assert(await budget.evaluate((n) => n.readOnly || n.disabled));
+    finishCreate();
+    await status("Active");
+    assert(
+      (await panel.locator("#goal-usage").innerText()).includes(
+        "9,007,199,254,740,993",
+      ),
+    );
+    await hit(remove);
+    await hit(submit("Delete goal"));
+    await panel.waitFor({ state: "hidden" });
     const slashCount = writes.length;
     const next = "Check the archived sessions";
     deferCreate = false;

@@ -9193,6 +9193,83 @@ test("explicit goal controls track the native lifecycle without sending a turn",
   assert.ok(!peer.messages.some((q) => q.method === "turn/start"));
 });
 
+test("create goal validates optional decimal token budgets and preserves exact native values", async (t) => {
+  const writes = [];
+  let observed = null;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, { canAcceptDirectInput: true }),
+        initialTurnsPage: page(),
+      });
+    else if (q.method === "thread/goal/get")
+      p.respond(q, { goal: observed, canManage: true });
+    else if (q.method === "web/goal/change") {
+      writes.push(q.params);
+      p.respond(q, {
+        goal: {
+          threadId: q.params.threadId,
+          objective: q.params.objective,
+          status: "active",
+          createdAt: 1,
+          tokenBudget: q.params.tokenBudget ?? null,
+        },
+      });
+    } else return false;
+    return true;
+  });
+  await client.openThread("budget");
+  const create = (budget) =>
+    client.goalScope().change("create", "Review results", budget);
+  for (const invalid of [
+    "0",
+    "000",
+    "-1",
+    "+1",
+    "1e3",
+    "2.5",
+    " 1 0 ",
+    "1,000",
+    "9223372036854775808",
+    "10000000000000000000",
+    15000,
+  ])
+    await assert.rejects(create(invalid), /token budget/i);
+  assert.deepEqual(writes, []);
+  for (const [raw, expected] of [
+    ["  ", undefined],
+    [" 00015000 ", "15000"],
+    ["1", "1"],
+    ["9007199254740993", "9007199254740993"],
+    ["9223372036854775807", "9223372036854775807"],
+  ]) {
+    await create(raw);
+    assert.deepEqual(writes.at(-1), {
+      threadId: "budget",
+      action: "create",
+      objective: "Review results",
+      ...(expected && { tokenBudget: expected }),
+    });
+    assert.equal(client.state.goal.tokenBudget, expected ?? null);
+    peer.notify("thread/goal/cleared", { threadId: "budget" });
+  }
+  observed = {
+    threadId: "budget",
+    objective: "Second visit",
+    status: "paused",
+    createdAt: 2,
+    tokenBudget: "9007199254740993",
+  };
+  await client.openThread("other");
+  await client.openThread("budget");
+  assert.equal(client.state.goal.tokenBudget, "9007199254740993");
+  peer.notify("thread/goal/updated", {
+    threadId: "budget",
+    goal: { ...observed, tokenBudget: "9223372036854775807" },
+  });
+  assert.equal(client.state.goal.tokenBudget, "9223372036854775807");
+});
+
 test("goal permissions and pending changes follow the session visit", async (t) => {
   const reads = [],
     changes = [];

@@ -5819,27 +5819,28 @@ dialog h2 {
   margin-top: 17px;
   justify-content: end;
 }
-#dialog:has(.appearance, .new-session-options) {
+#dialog:has(.appearance, .new-session-options, .goal-dialog) {
   padding: 0;
   overflow: hidden;
 }
-#dialog-form:has(.appearance, .new-session-options) {
+#dialog-form:has(.appearance, .new-session-options, .goal-dialog) {
   display: flex;
   flex-direction: column;
   max-height: calc(85dvh - 2px);
 }
-#dialog-form:has(.appearance, .new-session-options) h2 {
+#dialog-form:has(.appearance, .new-session-options, .goal-dialog) h2 {
   flex: none;
   margin: 0;
   padding: 14px 18px 8px;
 }
-#dialog-body:has(.appearance, .new-session-options) {
+#dialog-body:has(.appearance, .new-session-options, .goal-dialog) {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 18px 10px;
 }
-#dialog-body:has(.appearance, .new-session-options) + #dialog-actions {
+#dialog-body:has(.appearance, .new-session-options, .goal-dialog)
+  + #dialog-actions {
   flex: none;
   margin: 0;
   padding: 8px 18px;
