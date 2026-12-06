@@ -10026,7 +10026,6 @@ $("saved-views").onclick = () => {
     $("saved-view-options").content.firstElementChild.cloneNode(true);
   const list = body.querySelector(".saved-view-list");
   const notice = body.querySelector("[role=status]");
-  notice.tabIndex = -1;
   const name = body.querySelector("input");
   const save = body.querySelector('[type="submit"]');
   const close = button("Close", "secondary", () => modal.close());
@@ -10234,7 +10233,9 @@ $("saved-views").onclick = () => {
       void run("save", { ...current, name: name.value.trim() });
   };
   dialog("Saved views", body, [retry, close], account);
-  notice.focus({ preventScroll: true });
+  const title = $("dialog-title");
+  title.tabIndex = -1;
+  title.focus({ preventScroll: true });
   void run("list");
 };
 $("clear-directory").onclick = () => selectDirectory("");
