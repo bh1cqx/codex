@@ -9,78 +9,56 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
     mode = false,
     announcedMode = false;
   let announced = [];
-  const rows = () => [
-    ...list.querySelectorAll("button.session-row[data-thread-id]"),
-  ];
+  const visibleIds = [];
+  const index = new Map();
+  const groups = new Map();
   // Filtering removes rows and collapsed groups hide their entries. Offscreen rows still count.
   const eligible = (row) =>
     !row.disabled &&
     !row.hidden &&
     !row.closest(".session-entry")?.matches("[hidden], [inert]");
-  const visible = () => rows().filter(eligible);
-  const idsOf = (nodes) => nodes.map((row) => row.dataset.threadId);
-  const selectedIds = () => idsOf(visible()).filter((id) => selected.has(id));
-
-  function groupMembers(heading) {
-    const members = [];
-    for (
-      let entry = heading.nextElementSibling;
-      entry?.classList.contains("session-entry");
-      entry = entry.nextElementSibling
-    ) {
-      const row = entry.querySelector(".session-row[data-thread-id]");
-      if (row && eligible(row)) members.push(row.dataset.threadId);
-    }
-    return members;
+  function visibleRow(id) {
+    const row = index.get(id)?.row;
+    return row &&
+      row.dataset.threadId === id &&
+      list.contains(row) &&
+      eligible(row)
+      ? row
+      : null;
   }
 
-  function syncGroups() {
-    for (const label of list.querySelectorAll(".group-select")) {
-      const heading = label.closest(".group-row");
-      const expanded =
-        heading.querySelector(".group-toggle").getAttribute("aria-expanded") ===
-        "true";
-      const members = mode && expanded ? groupMembers(heading) : [];
-      label.hidden = !members.length;
-      if (label.hidden) continue;
-      const count = members.filter((id) => selected.has(id)).length;
-      const checkbox = label.control;
-      checkbox.checked = count === members.length;
-      checkbox.indeterminate = count > 0 && !checkbox.checked;
-    }
+  function paint(row, pressed) {
+    if (row.getAttribute("aria-pressed") !== String(pressed))
+      row.setAttribute("aria-pressed", String(pressed));
+    row.toggleAttribute("data-selected", pressed);
+    row.closest(".session-entry")?.toggleAttribute("data-selected", pressed);
+  }
+
+  function paintGroup({ label, expanded, members, count }) {
+    label.hidden = !mode || !expanded || !members.length;
+    if (label.hidden) return;
+    const checkbox = label.control;
+    checkbox.checked = count === members.length;
+    checkbox.indeterminate = count > 0 && !checkbox.checked;
   }
 
   list.addEventListener("change", (event) => {
     const label = event.target.closest(".group-select");
     if (!mode || !label || label.hidden) return;
-    const members = groupMembers(label.closest(".group-row"));
+    const members = groups.get(label)?.members.filter(visibleRow);
+    if (!members?.length) return;
     const remove = members.every((id) => selected.has(id));
+    const next = new Set(selected);
     for (const id of members) {
-      if (remove) selected.delete(id);
-      else selected.add(id);
+      if (remove) next.delete(id);
+      else next.add(id);
     }
-    if (members.length) anchor = members[0];
-    sync();
+    anchor = members[0];
+    setSelection(next);
   });
 
-  function sync() {
-    const current = new Set();
-    let anchorVisible = false;
-    for (const row of rows()) {
-      const id = row.dataset.threadId,
-        enabled = eligible(row);
-      const pressed = enabled && selected.has(id);
-      if (pressed) current.add(id);
-      if (enabled && id === anchor) anchorVisible = true;
-      if (row.getAttribute("aria-pressed") !== String(pressed))
-        row.setAttribute("aria-pressed", String(pressed));
-      row.toggleAttribute("data-selected", pressed);
-      row.closest(".session-entry")?.toggleAttribute("data-selected", pressed);
-    }
-    selected = current;
-    if (mode || announcedMode) syncGroups();
-    if (!anchorVisible) anchor = null;
-    const next = [...current];
+  function announce() {
+    const next = [...selected];
     if (
       announcedMode === mode &&
       next.length === announced.length &&
@@ -91,64 +69,131 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
     announcedMode = mode;
     onChange([...next], mode);
   }
+
+  function sync() {
+    index.clear();
+    groups.clear();
+    visibleIds.length = 0;
+    const retained = new Set();
+    let group;
+    for (const entry of list.children) {
+      if (entry.classList.contains("group-row")) {
+        const label = entry.querySelector(".group-select");
+        group = null;
+        if (label) {
+          group = {
+            label,
+            expanded:
+              entry
+                .querySelector(".group-toggle")
+                ?.getAttribute("aria-expanded") === "true",
+            members: [],
+            count: 0,
+          };
+          groups.set(label, group);
+        }
+        continue;
+      }
+      const row = entry.querySelector("button.session-row[data-thread-id]");
+      if (!row) continue;
+      const id = row.dataset.threadId;
+      const enabled = eligible(row);
+      if (enabled) {
+        index.set(id, { row, position: visibleIds.length, group });
+        visibleIds.push(id);
+        if (selected.has(id)) retained.add(id);
+        if (group) {
+          group.members.push(id);
+          if (selected.has(id)) group.count++;
+        }
+      }
+      paint(row, enabled && selected.has(id));
+    }
+    selected = retained;
+    if (!index.has(anchor)) anchor = null;
+    if (mode || announcedMode)
+      for (const group of groups.values()) paintGroup(group);
+    announce();
+  }
+
+  function setSelection(ids) {
+    const ordered = [...ids]
+      .filter(visibleRow)
+      .sort((a, b) => index.get(a).position - index.get(b).position);
+    const next = new Set(ordered);
+    const touched = new Set();
+    function changedRow(id, pressed) {
+      const { row, group } = index.get(id);
+      paint(row, pressed);
+      if (group) {
+        group.count += pressed ? 1 : -1;
+        touched.add(group);
+      }
+    }
+    for (const id of selected) if (!next.has(id)) changedRow(id, false);
+    for (const id of next) if (!selected.has(id)) changedRow(id, true);
+    selected = next;
+    if (mode || announcedMode) {
+      for (const group of mode === announcedMode ? touched : groups.values())
+        paintGroup(group);
+    }
+    announce();
+  }
   function clear() {
     mode = false;
     anchor = null;
-    selected.clear();
-    sync();
+    setSelection([]);
   }
   function setMode(value) {
     if (!value) return clear();
-    if (!mode && selected.size < 2) {
-      selected.clear();
-      anchor = null;
-    }
+    const reset = !mode && selected.size < 2;
+    if (reset) anchor = null;
     mode = true;
-    sync();
+    setSelection(reset ? [] : selected);
   }
   function selectAll() {
-    const ids = idsOf(visible());
-    selected = new Set(ids);
-    if (!ids.includes(anchor)) anchor = ids[0] ?? null;
-    sync();
+    setSelection(visibleIds);
+    if (!selected.has(anchor)) anchor = selected.values().next().value ?? null;
   }
-  function range(ids, target, additive, fallback) {
-    if (!ids.includes(anchor)) anchor = fallback;
-    const start = ids.indexOf(anchor),
-      end = ids.indexOf(target);
-    if (!additive) selected.clear();
-    for (const id of ids.slice(Math.min(start, end), Math.max(start, end) + 1))
-      selected.add(id);
-    sync();
+  function range(target, additive, fallback) {
+    if (!visibleRow(anchor)) anchor = fallback;
+    const start = index.get(anchor).position,
+      end = index.get(target).position;
+    const ids = visibleIds.slice(
+      Math.min(start, end),
+      Math.max(start, end) + 1,
+    );
+    setSelection(additive ? new Set([...selected, ...ids]) : ids);
   }
   function activate(event, id) {
-    const ids = idsOf(visible());
+    const row = visibleRow(id);
     if (
-      !ids.includes(id) ||
+      !row ||
+      row !== event.currentTarget ||
       event.defaultPrevented ||
       event.altKey ||
       event.button > 0
     )
       return false;
     const additive = event.metaKey || event.ctrlKey;
-    if (event.shiftKey) range(ids, id, additive, id);
+    if (event.shiftKey) range(id, additive, id);
     else {
       anchor = id;
       if (additive || mode) {
-        if (selected.has(id)) selected.delete(id);
-        else selected.add(id);
-      } else selected = new Set([id]);
-      sync();
+        const next = new Set(selected);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        setSelection(next);
+      } else setSelection([id]);
     }
     return !mode && !additive && !event.shiftKey;
   }
   function targetsFor(id) {
-    if (!id || !visible().some((row) => row.dataset.threadId === id)) return [];
+    if (!visibleRow(id)) return [];
     if (!selected.has(id)) {
       anchor = id;
-      selected = new Set([id]);
-    }
-    sync();
+      setSelection([id]);
+    } else setSelection(selected);
     return [...selected];
   }
 
@@ -166,7 +211,12 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
       return;
     }
     const row = event.target.closest?.("button.session-row[data-thread-id]");
-    if (!row || event.defaultPrevented || event.altKey || !eligible(row))
+    if (
+      !row ||
+      event.defaultPrevented ||
+      event.altKey ||
+      visibleRow(row.dataset.threadId) !== row
+    )
       return;
     if (event.key === "Escape" && (selected.size || mode)) clear();
     else if (
@@ -176,18 +226,21 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
     )
       selectAll();
     else if (event.shiftKey && ["ArrowUp", "ArrowDown"].includes(event.key)) {
-      const nodes = visible(),
-        i = nodes.indexOf(row);
-      const next =
-        nodes[
-          Math.max(
-            0,
-            Math.min(nodes.length - 1, i + (event.key === "ArrowUp" ? -1 : 1)),
-          )
-        ];
-      if (!next) return;
+      const step = event.key === "ArrowUp" ? -1 : 1;
+      const position = index.get(row.dataset.threadId).position;
+      let next = row;
+      for (
+        let i = position + step;
+        i >= 0 && i < visibleIds.length;
+        i += step
+      ) {
+        const candidate = visibleRow(visibleIds[i]);
+        if (candidate) {
+          next = candidate;
+          break;
+        }
+      }
       range(
-        idsOf(nodes),
         next.dataset.threadId,
         event.metaKey || event.ctrlKey,
         row.dataset.threadId,
@@ -205,7 +258,7 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
     selectAll,
     setMode,
     get selectedIds() {
-      return selectedIds();
+      return [...selected].filter(visibleRow);
     },
     get count() {
       return selected.size;
