@@ -659,7 +659,22 @@ function sessionColorsMenu({ current, apply }, targets, dismiss, place) {
 }
 
 function installMenuKeys(menu, dismiss) {
+  let prefix = "";
+  let lastTyped = 0;
   menu.addEventListener("keydown", (event) => {
+    if (
+      event.defaultPrevented ||
+      isCompositionKey(event) ||
+      event.key === "Shift"
+    )
+      return;
+    const printable =
+      event.key.length === 1 &&
+      event.key !== " " &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey;
+    if (!printable) prefix = "";
     if (event.key === "Escape" || event.key === "Tab") {
       if (event.key === "Escape") event.preventDefault();
       dismiss(true);
@@ -708,25 +723,42 @@ function installMenuKeys(menu, dismiss) {
       case "End":
         next = items.length - 1;
         break;
-      default:
-        if (
-          event.ctrlKey ||
-          event.altKey ||
-          event.metaKey ||
-          event.key.length !== 1
-        )
-          return;
-        next = items.findIndex((item) =>
-          (item.getAttribute("aria-label") || item.textContent)
-            .trimStart()
-            .toLowerCase()
-            .startsWith(event.key.toLowerCase()),
-        );
+      default: {
+        if (!printable) return;
+        const key = event.key.toLowerCase();
+        const now = performance.now();
+        if (now - lastTyped > 700) prefix = "";
+        lastTyped = now;
+        const find = (text, start) => {
+          for (let offset = 0; offset < items.length; offset++) {
+            const index = (start + offset) % items.length;
+            const item = items[index];
+            const label = item.getAttribute("aria-label") || item.textContent;
+            if (
+              item.getAttribute("aria-disabled") !== "true" &&
+              label.trimStart().toLowerCase().startsWith(text)
+            )
+              return index;
+          }
+          return -1;
+        };
+        next =
+          prefix && prefix !== key ? find(prefix + key, Math.max(i, 0)) : -1;
+        if (next >= 0) prefix += key;
+        else {
+          next = find(key, i + 1);
+          prefix = next < 0 ? "" : key;
+        }
         if (next < 0) return;
+        break;
+      }
     }
     event.preventDefault();
     items[next].focus();
   });
+  return () => {
+    prefix = "";
+  };
 }
 
 export function installStatusFilters() {
@@ -910,6 +942,7 @@ export function installCatalogColorFilter(onChange) {
     });
   }
   function open() {
+    resetTypeahead();
     menu.showPopover();
     fit();
     if (!menu.matches(":popover-open")) return;
@@ -927,7 +960,7 @@ export function installCatalogColorFilter(onChange) {
     event.preventDefault();
     open();
   };
-  installMenuKeys(menu, dismiss);
+  const resetTypeahead = installMenuKeys(menu, dismiss);
   catalog.addEventListener("scroll", () => {
     if (!anchorBox || !menu.matches(":popover-open")) return;
     const box = trigger.getBoundingClientRect();
@@ -1032,6 +1065,7 @@ export function installHeaderActions({
   function open(last = false) {
     sync();
     if (trigger.disabled) return;
+    resetTypeahead();
     colors?.group.remove();
     openedFor = getThread().id;
     menu.hidden = false;
@@ -1069,7 +1103,7 @@ export function installHeaderActions({
     dismiss(true);
     run(item, thread);
   };
-  installMenuKeys(menu, dismiss);
+  const resetTypeahead = installMenuKeys(menu, dismiss);
   for (const name of ["pointerdown", "click", "keydown", "focusin"])
     document.addEventListener(
       name,
@@ -1359,6 +1393,7 @@ export function installRowMenu(
     if (!fromToolbar) selection?.targetsFor(rowId);
     const snapshot = captureSelection?.();
     if (!actionsFor(rowId, snapshot).length) return false;
+    resetTypeahead();
     toolbarIds = fromToolbar ? new Set(selection.selectedIds) : null;
     selectionAtOpen = snapshot;
     id = rowId;
@@ -1416,7 +1451,7 @@ export function installRowMenu(
     const entry = entryFor(event.target);
     if (show(entry, event.target, event)) event.preventDefault();
   });
-  installMenuKeys(menu, dismiss);
+  const resetTypeahead = installMenuKeys(menu, dismiss);
   function dismissOutside(event) {
     if (
       id &&
