@@ -16,7 +16,7 @@ const names = [
   "Daily notes",
 ];
 const [a, b, c, d, e, f] = ids;
-function host(catalogIds = ids) {
+function host(catalogIds = ids, loaded = []) {
   const pins = new Set([a]),
     archived = new Set(),
     peers = new Set(),
@@ -85,21 +85,26 @@ function host(catalogIds = ids) {
           peer.send(JSON.stringify({ id, error: { code: -32000, message } }));
         requests.push({ method, params });
         switch (method) {
+          case "thread/loaded/list":
+            send({ data: loaded, nextCursor: null });
+            break;
           case "thread/list": {
-            const source = records.filter((t) =>
-              params.archived === true
-                ? archived.has(t.id)
-                : !archived.has(t.id),
+            const source = records.filter(
+              (t) =>
+                archived.has(t.id) === (params.archived === true) &&
+                (!params.sectionId || pins.has(t.id)) &&
+                (!params.cwd || t.cwd === params.cwd) &&
+                (!params.includedThreadIds ||
+                  params.includedThreadIds.includes(t.id)) &&
+                (!params.sourceKinds?.length ||
+                  params.sourceKinds.includes(t.source)),
             );
+            const start = Number(params.cursor ?? 0),
+              end = start + (params.limit ?? source.length);
             send({
-              data: source.filter(
-                (t) =>
-                  (!params.sectionId || pins.has(t.id)) &&
-                  (!params.cwd || t.cwd === params.cwd) &&
-                  (!params.sourceKinds?.length ||
-                    params.sourceKinds.includes(t.source)),
-              ),
-              nextCursor: null,
+              data: source.slice(start, end),
+              nextCursor: end < source.length ? String(end) : null,
+              readStates: {},
             });
             break;
           }
@@ -198,6 +203,85 @@ function mockClipboard() {
       },
     },
   });
+}
+async function selectionWork(browser, mobile) {
+  const p = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1360, height: 810 },
+    hasTouch: mobile,
+    isMobile: mobile,
+  });
+  try {
+    const catalog = sessionIds(400);
+    await host(catalog, catalog).setup(p);
+    await p.addInitScript(mockClipboard);
+    await p.goto(origin + "/#token=test");
+    await row(p, catalog.at(-1)).waitFor({ state: "attached" });
+    if (mobile) await p.locator("#select-sessions").tap();
+    await p.evaluate(() => {
+      let gesture;
+      for (const type of ["click", "keydown"])
+        document.addEventListener(
+          type,
+          (event) => {
+            if (
+              !event.isTrusted ||
+              (type === "keydown" && event.key !== "ArrowDown")
+            )
+              return;
+            gesture = event;
+            window.selectionVisits = new Set();
+          },
+          true,
+        );
+      // Reconciliations outside this gesture can visit the whole list.
+      for (const [method, argument] of [
+        ["closest", ".session-entry"],
+        ["toggleAttribute", "data-selected"],
+      ]) {
+        const original = Element.prototype[method];
+        Element.prototype[method] = function (name, ...args) {
+          if (
+            gesture?.eventPhase &&
+            name === argument &&
+            this.matches(".session-row")
+          )
+            window.selectionVisits.add(this.dataset.threadId);
+          return original.call(this, name, ...args);
+        };
+      }
+    });
+    const add = (id) =>
+      mobile ? row(p, id).tap() : row(p, id).click({ modifiers: ["Control"] });
+    const check = async (expected) => {
+      await expectSelection(p, expected);
+      const visited = await p.evaluate(() => window.selectionVisits.size);
+      assert(
+        visited <= expected.length + 1,
+        `Adding one session visited ${visited} of ${catalog.length} rows`,
+      );
+    };
+    await add(d);
+    await check([d]);
+    await add(b);
+    await check([b, d]);
+    await row(p, b).press("Control+Shift+ArrowDown");
+    await check([b, c, d]);
+    assert(await row(p, c).evaluate((el) => el === document.activeElement));
+    if (mobile)
+      assert(
+        await p
+          .getByRole("checkbox", { name: /Recent/i })
+          .evaluate((box) => box.indeterminate && !box.checked),
+      );
+    await p.locator("#selection-actions").click();
+    await item(p, "Copy session links").click();
+    assert.equal(
+      await p.evaluate(() => window.copied),
+      [b, c, d].map((id) => `${origin}/?thread=${id}`).join("\n"),
+    );
+  } finally {
+    await p.close();
+  }
 }
 async function copyDirectory(browser, mobile) {
   const p = await browser.newPage({
@@ -743,6 +827,7 @@ if (require.main === module)
       b = await engine.launch();
     try {
       for (const mobile of [false, true]) {
+        await selectionWork(b, mobile);
         await copyDirectory(b, mobile);
         await review(b, mobile);
         await toolbar(b, mobile);
