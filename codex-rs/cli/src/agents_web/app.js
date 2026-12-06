@@ -1771,6 +1771,7 @@ function neighboringPin(id, step) {
   return index === -1 ? null : pins[index + step];
 }
 let movingPins = null;
+let catalogNavigation = 0;
 async function movePin(id, target, placement) {
   if (
     !target ||
@@ -1784,6 +1785,7 @@ async function movePin(id, target, placement) {
   try {
     if (await client.movePinned(id, target, placement)) {
       rowFeedback("Pinned order updated");
+      return true;
     }
   } catch (error) {
     showError(error);
@@ -1949,11 +1951,28 @@ async function runRowAction(id, key, revision) {
       }
     } else if (key === "pin-up" || key === "pin-down") {
       const up = key === "pin-up";
-      await movePin(
+      const pin = () =>
+        $(`session-entry-${id}`)?.querySelector(".row-pin[aria-pressed=true]");
+      const navigation = catalogNavigation;
+      const follow = document.activeElement === pin();
+      const moved = await movePin(
         id,
         neighboringPin(id, up ? -1 : 1),
         up ? "before" : "after",
       );
+      if (follow && moved) {
+        const reveal = () => {
+          if (navigation !== catalogNavigation) return;
+          const handle = pin();
+          if (handle && handle === document.activeElement)
+            positionCatalogRow(handle);
+        };
+        requestAnimationFrame(() => {
+          reveal();
+          // Offscreen rows can acquire their measured heights after the scroll.
+          requestAnimationFrame(reveal);
+        });
+      }
     } else if (key === "copy-link") {
       await copySessionLink(id);
     } else if (key === "copy-directory") {
@@ -3446,6 +3465,13 @@ for (const type of [
   document.addEventListener(
     type,
     (event) => {
+      if (
+        type !== "focusin" &&
+        !(type === "keydown" && event.altKey &&
+          (event.key === "ArrowUp" || event.key === "ArrowDown")) &&
+        $("catalog").contains(event.target)
+      )
+        catalogNavigation++;
       const internalFocus =
         event.target === $("catalog-title") ||
         (pendingCatalogReturn?.focusedId &&
@@ -3494,14 +3520,13 @@ function focusCatalogRow(id, saved) {
 }
 function positionCatalogRow(target, y) {
   const catalog = $("catalog");
+  const offset =
+    target.getBoundingClientRect().top - catalog.getBoundingClientRect().top;
   const top = Math.min(
-    Math.max(0, y),
+    Math.max(0, y ?? offset),
     Math.max(0, catalog.clientHeight - target.offsetHeight),
   );
-  const delta =
-    target.getBoundingClientRect().top -
-    catalog.getBoundingClientRect().top -
-    top;
+  const delta = offset - top;
   if (Math.abs(delta) > 0.5) catalog.scrollTop += delta;
   return delta;
 }
