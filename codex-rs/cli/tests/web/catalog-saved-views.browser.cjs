@@ -648,11 +648,113 @@ async function collisions(page, tab, service) {
   );
 }
 
+async function keyboardNavigation(browser, width) {
+  const phone = width === 320;
+  const page = await browser.newPage({
+    viewport: { width, height: 800 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  const service = host();
+  const views = Array.from({ length: 25 }, (_, i) => ({
+    ...blue,
+    name: `${String(i + 1).padStart(2, "0")} ${i % 3 ? "Notes" : "Regional inventory reconciliation and monthly field notes"}`,
+    directory: i === 24 ? blue.directory : `/reports/${i}/draft`,
+  }));
+  service.saved().push(...views);
+  try {
+    await service.setup(page);
+    await page.goto(`${origin}/#token=test`);
+    await visibleRows(page, [0, 1, 2, 3, 4, 5, 6, 7]);
+    await act(savedButton(page), phone);
+    const name = nameField(page),
+      draft = "Unsubmitted saved view";
+    await name.fill(draft);
+    await name.press("Home");
+    assert(
+      await name.evaluate(
+        (n) => n === document.activeElement && n.selectionStart === 0,
+      ),
+    );
+    const list = picker(page).locator(".saved-view-list");
+    const rows = list.locator(".saved-view-row");
+    const focused = (el) => el.evaluate((n) => n === document.activeElement);
+    const position = () =>
+      rows.evaluateAll((ns) =>
+        ns.findIndex((n) => n.contains(document.activeElement)),
+      );
+    await choice(page, views[0]).focus();
+    await page.keyboard.press("End");
+    assert(
+      await focused(choice(page, views.at(-1))),
+      "End should focus the last saved view's Apply button",
+    );
+    await page.keyboard.press("Home");
+    assert(await focused(choice(page, views[0])));
+    await page.keyboard.press("ArrowDown");
+    assert(await focused(choice(page, views[1])));
+    await page.keyboard.press("Tab");
+    assert(await focused(removeButton(page, views[1])));
+    async function checkPage(key, direction) {
+      const from = await position();
+      const tops = await rows.evaluateAll((ns) =>
+        ns.map((n) => n.getBoundingClientRect().top),
+      );
+      const height = await list.evaluate((n) => n.clientHeight);
+      await page.keyboard.press(key);
+      const to = await position();
+      assert((to - from) * direction > 0);
+      assert(await focused(removeButton(page, views[to])));
+      assert(Math.abs(tops[to] - tops[from]) < height);
+      if (tops[to + direction] !== undefined)
+        assert(Math.abs(tops[to + direction] - tops[from]) >= height);
+    }
+    await checkPage("PageDown", 1);
+    await checkPage("PageUp", -1);
+    await page.keyboard.press("End");
+    assert(await focused(removeButton(page, views.at(-1))));
+    await page.keyboard.press("ArrowUp");
+    const previous = removeButton(page, views.at(-2));
+    assert(await focused(previous));
+    assert(
+      await previous.evaluate((el) =>
+        [
+          { key: "Home", ctrlKey: true },
+          { key: "End", isComposing: true },
+        ].every(
+          (init) =>
+            el.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                ...init,
+                bubbles: true,
+                cancelable: true,
+              }),
+            ) && document.activeElement === el,
+        ),
+      ),
+    );
+    assert.deepEqual(service.saved(), views);
+    assert.equal(await name.inputValue(), draft);
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await picker(page).waitFor({ state: "hidden" });
+    await visibleRows(page, [0]);
+    assert.equal(
+      await page.locator("#clear-directory").getAttribute("title"),
+      `Show all directories · ${blue.directory}`,
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    for (const width of [1360, 320]) await keyboardNavigation(browser, width);
     for (const width of [1360, 320, 390]) await exercise(browser, width);
   } finally {
     await browser.close();

@@ -9782,6 +9782,34 @@ function exactDirectoryPath(path) {
     parts.join(separator)
   );
 }
+function pickerNavigationRow(list, row, key) {
+  switch (key) {
+    case "ArrowUp":
+      return row.previousElementSibling ?? row;
+    case "ArrowDown":
+      return row.nextElementSibling ?? row;
+    case "Home":
+      return list.firstElementChild;
+    case "End":
+      return list.lastElementChild;
+    case "PageUp":
+    case "PageDown": {
+      const rows = list.children;
+      const index = Array.prototype.indexOf.call(rows, row);
+      const step = key === "PageUp" ? -1 : 1;
+      return rows[scrollByPage(list, index, step, (i) => rows[i])];
+    }
+  }
+}
+function focusPickerChoice(event, choice) {
+  event.preventDefault();
+  choice.focus({ preventScroll: true });
+  choice.scrollIntoView({
+    block: "nearest",
+    inline: "nearest",
+    behavior: "instant",
+  });
+}
 function recentDirectories(field, choose, forFilter = false) {
   let directories = forFilter ? null : catalogDirectories();
   const section = el("section", "recent-directories");
@@ -9907,21 +9935,10 @@ function recentDirectories(field, choose, forFilter = false) {
         event.target.parentElement !== list
       )
         return;
-      const rows = list.children;
-      let next =
-        event.key === "End" ? list.lastElementChild : list.firstElementChild;
-      if (event.key === "PageUp" || event.key === "PageDown") {
-        const index = Array.prototype.indexOf.call(rows, event.target);
-        const step = event.key === "PageUp" ? -1 : 1;
-        next = rows[scrollByPage(list, index, step, (i) => rows[i])];
-      }
-      event.preventDefault();
-      next.focus({ preventScroll: true });
-      next.scrollIntoView({
-        block: "nearest",
-        inline: "nearest",
-        behavior: "instant",
-      });
+      focusPickerChoice(
+        event,
+        pickerNavigationRow(list, event.target, event.key),
+      );
       return;
     }
     const next =
@@ -10011,6 +10028,31 @@ $("saved-views").onclick = () => {
     body.isConnected &&
     account === state.catalogAccount &&
     state.connection === "connected";
+  list.onkeydown = (event) => {
+    const choice = event.target;
+    const row = choice.parentElement;
+    if (
+      busy ||
+      !attached() ||
+      isCompositionKey(event) ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      !choice.matches("button") ||
+      row.parentElement !== list
+    )
+      return;
+    const next = pickerNavigationRow(list, row, event.key);
+    if (next) {
+      const button =
+        choice === row.firstElementChild
+          ? next.firstElementChild
+          : next.lastElementChild;
+      focusPickerChoice(event, button);
+    }
+  };
   function enableControls() {
     name.disabled = !owner || busy;
     save.disabled = name.disabled || !name.value.trim();
