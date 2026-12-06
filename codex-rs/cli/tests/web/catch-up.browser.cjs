@@ -65,7 +65,11 @@ async function conversation(
   legacy = false,
   threadStart = false,
 ) {
-  const ctx = await browser.newContext({ viewport: { width, height: 820 } });
+  const ctx = await browser.newContext({
+    viewport: { width, height: 820 },
+    isMobile: width < 600,
+    hasTouch: width < 600,
+  });
   try {
     const turns = Array.from({ length: 18 }, (_, n) => ({
       id: `turn-${n}`,
@@ -81,7 +85,29 @@ async function conversation(
     turns[1].items[1].text =
       'An old assistant Needle answer. :codex-followup[Review **details**]{prompt="A hidden Needle payload"}';
     turns[3].items[0] = user("u3", "A user Needle prompt.");
-    turns.at(-1).items[1].text =
+    const retryId = "12345678-1234-4123-8123-123456789012";
+    turns[0].items[0].content[0].text += "\nEarlier outline entry";
+    turns.at(-1).items[0].content[0].text +=
+      ` ${"context ".repeat(25)}First.[Limit]+? 🪺\nNext line detail. Boundary`;
+    turns
+      .at(-1)
+      .items.splice(
+        1,
+        0,
+        user(
+          "steer-17",
+          "Across logs; Copper.[Case]+7 appears only in this follow-up.",
+        ),
+        user("steer-repeat", "Another Copper.[Case]+7 reference."),
+        {
+          ...user(
+            "retry",
+            `[Codex stream retry ${retryId}]\nStop unless the local recovery hook admits this retry.`,
+          ),
+          clientId: retryId,
+        },
+      );
+    turns.at(-1).items.at(-1).text =
       'Choice. :codex-followup[Inspect **café**]{prompt="hiddenOnly Inspect café"}. Then Inspect café.';
     const thread = {
       id: first,
@@ -275,14 +301,54 @@ async function conversation(
       );
     else assert(!calls.some((q) => q.method === "thread/searchOccurrences"));
     await p.locator("#open-turn-outline").click();
-    await p.locator("#navigator-search").fill("Prompt 17");
-    await p.locator("#navigator-list [role=option]").first().click();
+    const outline = p.locator("#navigator");
+    const query = outline.getByRole("combobox");
+    const options = outline.getByRole("option");
+    const matches = async (typed, expected) => {
+      await query.fill(typed);
+      await options
+        .locator("mark")
+        .filter({ hasText: expected })
+        .first()
+        .waitFor();
+      assert.equal(await options.count(), 1);
+      assert.equal(await options.locator("mark").first().innerText(), expected);
+    };
+    await matches("first.[limit]+?", "First.[Limit]+?");
+    await matches("next LINE detail", "Next line detail");
+    for (const missing of ["Boundary Across", retryId]) {
+      await query.fill(missing);
+      await outline.getByText("No matching turns.", { exact: false }).waitFor();
+      assert.equal(await options.count(), 0);
+    }
+    await matches("copper.[case]+7", "Copper.[Case]+7");
+    if (width < 600) await options.first().tap();
+    else await query.press("Enter");
+    const followUp = p.locator(
+      '[data-turn-id="turn-17"][data-item-id="steer-17"][data-catchup-target]',
+    );
+    await followUp.waitFor();
+    assert(await followUp.evaluate((node) => document.activeElement === node));
+    await p.locator("#open-turn-outline").click();
+    await query.fill("Earlier outline entry");
+    const more = outline.getByRole("button", { name: "Load earlier turns" });
+    while (!(await options.count()) && (await more.isVisible()))
+      await more.click();
+    await matches("earlier outline ENTRY", "Earlier outline entry");
+    await query.fill("");
+    await options.filter({ hasText: "Prompt 17" }).click();
     assert.equal(
       await p
         .locator('[data-turn-start="turn-17"][data-catchup-target]')
         .count(),
       1,
     );
+    await p.locator("#open-turn-outline").click();
+    await query.fill("Prompt 17");
+    await options.first().click();
+    const start = p.locator('[data-turn-start="turn-17"][data-catchup-target]');
+    await start.waitFor({ state: "attached" });
+    assert(await start.evaluate((node) => document.activeElement === node));
     assert.deepEqual(errors, []);
   } finally {
     await ctx.close();
