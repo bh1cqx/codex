@@ -3892,18 +3892,27 @@ export function installNavigator({
     }
   });
   byId("catalog").addEventListener("keydown", (event) => {
-    const paging = event.key === "PageUp" || event.key === "PageDown";
     if (
       event.defaultPrevented ||
       isCompositionKey(event) ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      event.shiftKey ||
-      (!paging && !["ArrowUp", "ArrowDown", "End", "Enter"].includes(event.key))
+      event.shiftKey
     )
       return;
     const fromQuery = event.target === byId("query");
+    if (event.key === "Escape") {
+      if (fromQuery && event.target.value) {
+        event.preventDefault();
+        event.target.value = "";
+        event.target.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return;
+    }
+    const paging = event.key === "PageUp" || event.key === "PageDown";
+    if (!paging && !["ArrowUp", "ArrowDown", "End", "Enter"].includes(event.key))
+      return;
     if (fromQuery && (paging || event.key === "End")) return;
     const list = byId("session-list");
     const sessions = ".session-entry:not([hidden]) .session-row";
