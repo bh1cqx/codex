@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(__dirname, "../../src/agents_web");
 function mockDaemon() {
@@ -238,6 +238,82 @@ async function serveFixture(page) {
   });
   await page.addInitScript(mockDaemon);
 }
+
+async function verifyRecallUndo(browser, width) {
+  const phone = width < 600;
+  const page = await browser.newPage({
+    viewport: { width, height: 800 },
+    hasTouch: phone,
+    isMobile: phone,
+  });
+  try {
+    await serveFixture(page);
+    await page.goto("http://127.0.0.1:3001/#token=example");
+    await page.locator(".session-row").first().click();
+    await page.locator('#messages [data-item-id="u"]').waitFor();
+    const composer = page.locator("#message:enabled");
+    const undo = page.getByRole("button", { name: "Undo recall", exact: true });
+    const redo = page.getByRole("button", { name: "Redo recall", exact: true });
+    const previous = "Unsent notebook draft\nKeep the next line.";
+    const recalled = "Show the $results.";
+    async function expectDraft(value, start, end, direction) {
+      assert.deepEqual(
+        await composer.evaluate((field) => ({
+          value: field.value,
+          start: field.selectionStart,
+          end: field.selectionEnd,
+          focused: document.activeElement === field,
+        })),
+        { value, start, end, focused: true },
+      );
+      if (direction)
+        assert.equal(
+          await composer.evaluate((field) => field.selectionDirection),
+          direction,
+        );
+    }
+    await composer.focus();
+    await page.keyboard.type("Unsent notebook draft");
+    await composer.press("Shift+Enter");
+    await page.keyboard.type("Keep the next line.");
+    await composer.evaluate((field) =>
+      field.setSelectionRange(3, 12, "backward"),
+    );
+    await composer.press("Control+r");
+    const search = page.locator("#navigator-search");
+    await search.fill("$results");
+    if (phone) await page.locator("#navigator-list [role=option]").tap();
+    else await search.press("Enter");
+    await expectDraft(recalled, recalled.length, recalled.length);
+    assert(
+      await undo.isVisible(),
+      "Recall must offer to undo the draft replacement",
+    );
+    if (phone) {
+      const box = await undo.boundingBox();
+      assert(box.width >= 44 && box.height >= 44);
+      await undo.tap();
+    } else await composer.press("Control+z");
+    await expectDraft(previous, 3, 12, "backward");
+    if (phone) await redo.tap();
+    else await composer.press("Control+Shift+z");
+    await expectDraft(recalled, recalled.length, recalled.length);
+    await composer.press("Control+z");
+    await composer.press("Control+y");
+    await expectDraft(recalled, recalled.length, recalled.length);
+    await page.keyboard.type(" More");
+    assert.equal(await undo.isVisible(), false);
+    assert.equal(await redo.isVisible(), false);
+    await composer.press("Control+z");
+    await expectDraft(recalled, recalled.length, recalled.length);
+    await composer.press("Control+Shift+z");
+    assert.equal(await composer.inputValue(), `${recalled} More`);
+    assert.deepEqual(await page.evaluate(() => window.sentInputs), []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function verify(browser, width, colorScheme) {
   const context = await browser.newContext({
     viewport: { width, height: 800 },
@@ -853,10 +929,14 @@ async function verifyDesktopSwitch(browser) {
 }
 
 (async () => {
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-  });
+  const browser = process.argv.includes("--webkit")
+    ? await webkit.launch()
+    : await chromium.launch({
+        executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+      });
   try {
+    for (const width of [1280, 360]) await verifyRecallUndo(browser, width);
+    if (process.argv.includes("--recall-undo")) return;
     await verifyDesktopSwitch(browser);
     await verify(browser, 1280, "light");
     await verify(browser, 360, "dark");

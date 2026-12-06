@@ -3857,7 +3857,7 @@ pre {
   margin: 0;
   padding: 0 0 3px;
 }
-#undo-attachment {
+.composer-undo {
   justify-self: start;
   max-width: 100%;
   padding-inline: 8px;
@@ -3903,7 +3903,7 @@ pre {
   min-height: 32px;
 }
 @media (pointer: coarse) {
-  #undo-attachment,
+  .composer-undo,
   .remove-image,
   .reattach-image {
     min-width: 44px;
