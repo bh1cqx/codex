@@ -31,6 +31,7 @@ async function verify(browser, phone) {
     make(3, "Another study", second, "/shared"),
   ];
   const writes = [];
+  const projectNames = Promise.withResolvers();
   let fail = false,
     omitProject = false,
     socket;
@@ -91,9 +92,11 @@ async function verify(browser, phone) {
           colorScheme: "system",
           mobileFontSizes: { other: 24 },
         });
-      else if (method === "web/catalog/projectNames")
-        send({ names: { [first]: name, [second]: name } });
-      else if (method === "thread/list")
+      else if (method === "web/catalog/projectNames") {
+        const reply = () => send({ names: { [first]: name, [second]: name } });
+        if (phone) reply();
+        else projectNames.promise.then(reply);
+      } else if (method === "thread/list")
         send({
           data:
             params.archived || params.sourceKinds?.length || params.sectionId
@@ -139,8 +142,25 @@ async function verify(browser, phone) {
     await page.locator("#grouping").selectOption("project");
     await group(first).waitFor();
     const original = rows[0];
+    if (phone)
+      await page
+        .locator(`.group-toggle[data-group="project/${first}"]`)
+        .filter({ hasText: name })
+        .waitFor();
     await rowMenu(original);
-    await use(page.getByRole("menuitem", { name: /browse project sessions/i }));
+    const browse = page.getByRole("menuitem", {
+      name: /browse project sessions/i,
+    });
+    if (!phone) {
+      await browse.focus();
+      projectNames.resolve();
+      await page
+        .locator(`.group-toggle[data-group="project/${first}"]`)
+        .filter({ hasText: name })
+        .waitFor();
+      assert(await browse.evaluate((el) => document.activeElement === el));
+    }
+    await use(browse);
     await options.filter({ hasText: "Study one" }).waitFor();
     assert(
       await start.isVisible(),
