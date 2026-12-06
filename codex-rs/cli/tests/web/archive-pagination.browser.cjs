@@ -10,7 +10,7 @@ async function verify(browser) {
   const current = { id: "archive-c", name: "New notebook", cwd: "/notes" };
   const dialog = page.locator("#navigator[open]");
   const field = dialog.getByRole("combobox");
-  const options = dialog.getByRole("option");
+  const options = dialog.getByRole("gridcell", { name: /^Restore and open / });
   const cursors = [],
     restored = [],
     sortReads = [];
@@ -66,7 +66,7 @@ async function verify(browser) {
     await page.goto(`${origin}/#token=test`);
     await open();
     const sort = dialog.locator("#navigator-sort");
-    const selected = dialog.getByRole("option", { selected: true });
+    const selected = dialog.getByRole("gridcell", { selected: true });
     const fail = { code: -32602, message: "Unrecognized created_at sort key" };
     browsePage = ({ sortKey, cursor }, send, reject) => {
       if (sortKey === "recency_at") send({ data: [current], nextCursor: null });

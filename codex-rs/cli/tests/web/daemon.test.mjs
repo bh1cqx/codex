@@ -2253,6 +2253,293 @@ test("lists archived threads without adding them to the catalog and restores the
   await until(() => client.state.threads.some((thread) => thread.id === "old"));
 });
 
+test("archived preview validates the current account before and after a bounded full-text page", async (t) => {
+  const target = projectRow(41);
+  const calls = [];
+  let archived = true;
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.archived) {
+      calls.push(q);
+      p.respond(q, page(archived ? [target] : []));
+    } else if (q.method === "thread/turns/list") {
+      calls.push(q);
+      p.respond(
+        q,
+        page(
+          [
+            {
+              ...turn("t2", [
+                user("chosen", "entire prompt"),
+                { type: "reasoning", text: "private" },
+                assistant("reply", "entire reply"),
+                { type: "commandExecution", command: "ignored" },
+              ]),
+              itemsView: "full",
+            },
+          ],
+          "previous",
+        ),
+      );
+    } else return false;
+    return true;
+  });
+  await client.listArchived();
+  calls.length = 0;
+  const result = await client.readArchivedPage(target.id);
+  assert.deepEqual(
+    calls.map((q) => q.method),
+    ["thread/list", "thread/turns/list", "thread/list"],
+  );
+  for (const q of [calls[0], calls[2]]) {
+    assert.deepEqual(q.params.includedThreadIds, [target.id]);
+    assert.equal(q.params.archived, true);
+    assert.equal(q.params.currentAccountOnly, true);
+    assert.equal(q.params.useStateDbOnly, true);
+    assert.equal(q.params.limit, 1);
+    assert.deepEqual(q.params.sourceKinds, [
+      "cli",
+      "vscode",
+      "exec",
+      "appServer",
+      "subAgent",
+    ]);
+  }
+  assert.deepEqual(calls[1].params, {
+    threadId: target.id,
+    limit: 3,
+    itemsView: "full",
+    sortDirection: "desc",
+  });
+  assert.equal(result.nextCursor, "previous");
+  assert.deepEqual(result.turns[0].items, [
+    user("chosen", "entire prompt"),
+    assistant("reply", "entire reply"),
+  ]);
+  const selected = client.state.selectedId;
+  archived = false;
+  await assert.rejects(client.readArchivedPage(target.id, "previous"), {
+    code: "ARCHIVE_UNAVAILABLE",
+  });
+  assert.equal(client.hasArchivedSession(target.id), false);
+  assert.equal(client.state.selectedId, selected);
+  assert.equal(calls.filter((q) => q.method === "thread/turns/list").length, 1);
+});
+
+test("older daemons replay the archive page that supplied the selected ID without scanning", async (t) => {
+  const first = projectRow(42),
+    target = projectRow(43),
+    archivedReads = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.170.0" });
+    else if (q.method === "thread/list" && q.params.archived) {
+      archivedReads.push(q.params);
+      p.respond(
+        q,
+        q.params.cursor ? page([target]) : page([first], "archive-page-2"),
+      );
+    } else if (q.method === "thread/turns/list") p.respond(q, page());
+    else return false;
+    return true;
+  });
+  await client.listArchived(null, 25);
+  await client.listArchived("archive-page-2", 100, "created_at");
+  assert(client.hasArchivedSession(first.id));
+  assert(client.hasArchivedSession(target.id));
+  assert.deepEqual(await client.readArchivedPage(target.id, "older"), {
+    turns: [],
+    nextCursor: null,
+  });
+  assert.equal(archivedReads.length, 4);
+  assert.deepEqual(archivedReads.slice(2), [
+    archivedReads[1],
+    archivedReads[1],
+  ]);
+  assert(!Object.hasOwn(archivedReads[1], "includedThreadIds"));
+  assert.equal(
+    peer.messages.find((q) => q.method === "thread/turns/list").params.cursor,
+    "older",
+  );
+  await assert.rejects(client.readArchivedPage(projectRow(99).id), {
+    code: "ARCHIVE_UNAVAILABLE",
+  });
+  assert.equal(archivedReads.length, 4);
+});
+
+test("archive preview accepts listed standalone conversations and returns only their visible messages", async (t) => {
+  const target = projectRow(53, 1, { threadSource: "tui_side_chat" });
+  const excluded = [
+    projectRow(54, 1, { attachedToThreadId: target.id }),
+    projectRow(55, 1, { ephemeral: true }),
+    projectRow(56, 1, { source: { custom: "other" } }),
+    projectRow(57, 1, { source: undefined }),
+    projectRow(58, 1, { archived: false }),
+  ];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.archived)
+      p.respond(
+        q,
+        page(q.params.includedThreadIds ? [target] : [target, ...excluded]),
+      );
+    else if (q.method === "thread/turns/list")
+      p.respond(
+        q,
+        page([
+          turn("last", [
+            {
+              type: "userMessage",
+              id: "prompt",
+              content: [
+                null,
+                { type: "text", text: "Message", metadata: "hidden" },
+                { type: "text", text: 2 },
+                { type: "mention", name: "Reference", path: "internal path" },
+                { type: "image", url: "opaque image bytes" },
+                { type: "localAudio", path: "file name" },
+                { type: "futureType", opaque: "private" },
+              ],
+            },
+            { type: "reasoning", summary: "not a reply" },
+            {
+              ...assistant("final", "Answer"),
+              memoryCitation: { note: "internal" },
+            },
+          ]),
+        ]),
+      );
+    else return false;
+    return true;
+  });
+  await client.listArchived();
+  for (const row of excluded)
+    await assert.rejects(client.readArchivedPage(row.id), {
+      code: "ARCHIVE_UNAVAILABLE",
+    });
+  const shown = await client.readArchivedPage(target.id);
+  assert.deepEqual(shown.turns[0].items, [
+    {
+      type: "userMessage",
+      id: "prompt",
+      content: [
+        { type: "text", text: "Message" },
+        { type: "mention", name: "Reference" },
+        { type: "image" },
+        { type: "localAudio" },
+      ],
+    },
+    assistant("final", "Answer"),
+  ]);
+  assert.equal(
+    peer.messages.filter((q) => q.method === "thread/turns/list").length,
+    1,
+  );
+});
+
+test("restore, account changes and canceled views discard any in-flight archived messages", async (t) => {
+  for (const event of [
+    "thread/unarchived",
+    "thread/deleted",
+    "account/updated",
+    "close",
+    "cancel",
+  ]) {
+    await t.test(event, async (t) => {
+      const target = projectRow(44);
+      let pending,
+        history = 0,
+        memberships = 0,
+        active = true;
+      const { client, peer } = await fixture(t, (p, q) => {
+        if (q.method === "initialize")
+          p.respond(q, { userAgent: "codex/0.174.0" });
+        else if (q.method === "thread/list" && q.params.archived) {
+          memberships++;
+          p.respond(q, page([target]));
+        } else if (q.method === "thread/turns/list") {
+          history++;
+          pending = q;
+        } else return false;
+        return true;
+      });
+      await client.listArchived();
+      const read = client.readArchivedPage(target.id, null, () => active);
+      await until(() => pending);
+      if (event === "cancel") active = false;
+      else if (event === "close") client.closeArchived();
+      else peer.notify(event, { threadId: target.id });
+      peer.respond(
+        pending,
+        page([
+          {
+            ...turn("old", [assistant("a", "wrong account")]),
+            itemsView: "full",
+          },
+        ]),
+      );
+      await assert.rejects(read);
+      assert.equal(history, 1);
+      assert.equal(memberships, 2);
+      assert.equal(client.hasArchivedSession(target.id), event === "cancel");
+      assert(
+        !peer.messages.some((q) =>
+          [
+            "thread/resume",
+            "thread/unarchive",
+            "thread/readState/update",
+          ].includes(q.method),
+        ),
+      );
+    });
+  }
+});
+
+test("a removed archive member and a closed picker cannot be reauthorized by late list replies", async (t) => {
+  const target = projectRow(45),
+    other = projectRow(46);
+  let pending;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "thread/list" || !q.params.archived) return false;
+    pending = q;
+    return true;
+  });
+  const first = client.listArchived();
+  await until(() => pending);
+  peer.notify("thread/unarchived", { threadId: target.id });
+  peer.respond(pending, page([target, other]));
+  assert.deepEqual((await first).data, [other]);
+  assert(!client.hasArchivedSession(target.id));
+  assert(client.hasArchivedSession(other.id));
+  pending = null;
+  const obsolete = client.listArchived("second");
+  await until(() => pending);
+  client.closeArchived();
+  peer.respond(pending, page([target]));
+  await assert.rejects(obsolete, { code: "ARCHIVE_UNAVAILABLE" });
+  assert(!client.hasArchivedSession(other.id));
+  assert(!client.hasArchivedSession(target.id));
+});
+
+test("an unreported membership loss during a history read withholds its messages", async (t) => {
+  const target = projectRow(47);
+  let archived = true;
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.archived)
+      p.respond(q, page(archived ? [target] : []));
+    else if (q.method === "thread/turns/list") {
+      archived = false;
+      p.respond(q, page([turn("ended", [assistant("old", "stale reply")])]));
+    } else return false;
+    return true;
+  });
+  await client.listArchived();
+  await assert.rejects(client.readArchivedPage(target.id), {
+    code: "ARCHIVE_UNAVAILABLE",
+  });
+  assert(!client.hasArchivedSession(target.id));
+});
+
 test("queues a follow-up separately from steering and forks the selected history", async (t) => {
   let queue = [];
   const active = turn("running", [user("old", "original")], "inProgress");
