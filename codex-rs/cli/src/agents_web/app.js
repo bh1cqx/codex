@@ -2312,7 +2312,7 @@ const catalogColorFilter = installCatalogColorFilter((color) => {
   catalogColor = color;
   renderCatalog();
 });
-const syncStatusFilters = installStatusFilters();
+const statusFilters = installStatusFilters();
 $("more-filters").onchange = (event) => {
   const menu = event.currentTarget;
   const choice = menu.selectedOptions[0];
@@ -2321,7 +2321,7 @@ $("more-filters").onchange = (event) => {
     (menu.hidden && document.activeElement === activeCatalogFilter());
   // A native picker can commit an option after a live update removes it.
   if (frame) renderCatalog();
-  if (!choice || choice.disabled) {
+  if (!statusFilters.isAvailable(choice?.value)) {
     menu.value = activeCatalogFilter() === menu ? filter : "";
     return;
   }
@@ -3651,7 +3651,7 @@ function renderCatalog() {
   const draftCountHint = partialDraftCount
     ? "More drafts may be in older sessions."
     : "";
-  syncStatusFilters(
+  statusFilters.sync(
     filter,
     Boolean(counts.drafts || partialDraftCount || filter === "drafts"),
     { ...counts, drafts: draftCount },

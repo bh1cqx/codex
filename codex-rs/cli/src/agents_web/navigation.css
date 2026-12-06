@@ -428,7 +428,11 @@
     gap: 3px;
     padding-inline: 3px;
     font-size: var(--other-font-size, 12px);
-    min-height: 32px;
+  }
+  @media not (pointer: coarse) {
+    #filters :is(button, select) {
+      min-height: 32px;
+    }
   }
 }
 @container (max-width: 274px) {
@@ -454,11 +458,6 @@
   .catalog-search .search {
     padding-inline: 6px;
     gap: 4px;
-  }
-}
-@media (pointer: coarse) {
-  .catalog .filters button {
-    min-height: 44px;
   }
 }
 .appbar .product {
