@@ -411,13 +411,31 @@ async function verifyArchive(browser, phone) {
   });
   page.setDefaultTimeout(5000);
   const directory = "/drawings/Álbum [A]+";
-  const sessions = Array.from({ length: 226 }, (_, i) => ({
+  const sessions = Array.from({ length: 502 }, (_, i) => ({
     id: `abcd0000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
     name: i < 2 ? "Shared notes" : null,
     preview: i === 32 ? "Older sketch" : `Notebook ${i + 1}`,
     cwd: i < 2 ? directory : "/drafts",
   }));
-  const target = sessions[113];
+  const last = sessions.slice(-2);
+  const model = "Orbit.7+[D]",
+    branch = "feature/Sketch+[B]",
+    provider = "Harbor+[2]";
+  for (const [i, row] of last.entries())
+    Object.assign(row, {
+      name: "Restored sketches",
+      cwd: i ? "/team/illustrations" : "/personal/illustrations",
+      model,
+      gitInfo: { branch },
+      modelProvider: provider,
+    });
+  const target = last[1];
+  sessions[2].model = "OrbitX777D";
+  sessions[2].gitInfo = { branch: "feature/SketchhhB" };
+  sessions[2].modelProvider = "Harborr2";
+  sessions[0].modelProvider = directory;
+  sessions[32].model = sessions[32].preview;
+  sessions[5].model = target.id;
   sessions[3].name = `Snapshot of ${target.id}`;
   sessions[4].cwd = `/logs/${target.id}`;
   const calls = [];
@@ -428,6 +446,7 @@ async function verifyArchive(browser, phone) {
       if (method === "thread/list" && params.archived) {
         assert.equal(params.currentAccountOnly, true);
         assert.equal(params.useStateDbOnly, true);
+        assert(!Object.hasOwn(params, "searchTerm"));
         const start = params.cursor ? Number(params.cursor.split(":")[1]) : 0;
         const data = sessions.slice(start, start + params.limit);
         result = {
@@ -479,6 +498,11 @@ async function verifyArchive(browser, phone) {
     );
     await input.fill("older SKETCH");
     await results.getByText("Older sketch", { exact: true }).waitFor();
+    assert.equal(
+      await results.locator("strong mark").innerText(),
+      "Older sketch",
+    );
+    assert.equal(await results.locator("small mark").count(), 0);
     assert.equal(await results.count(), 1);
     await input.fill("napshot of");
     await results.getByText("napshot of", { exact: true }).waitFor();
@@ -490,6 +514,63 @@ async function verifyArchive(browser, phone) {
       .getByText("Álbum [A]+", { exact: true })
       .waitFor();
     assert.equal(await results.count(), 2);
+    assert.deepEqual(await results.nth(0).locator("mark").allTextContents(), [
+      "Álbum [A]+",
+    ]);
+    await input.press("Home");
+    await input.press("ArrowDown");
+    assert(
+      (
+        await dialog
+          .getByRole("option", { selected: true })
+          .getAttribute("aria-label")
+      ).includes(sessions[1].id),
+    );
+    const moreArchive = dialog.getByRole("button", {
+      name: "Search more archived sessions",
+    });
+    for (const [label, value] of [
+      ["Model", model],
+      ["Provider", provider],
+      ["Branch", branch],
+    ]) {
+      const start = calls.length;
+      await input.fill(value.toLowerCase());
+      await dialog
+        .getByText("No matches on these pages.", { exact: true })
+        .waitFor();
+      assert.equal(await results.count(), 0);
+      if (phone) await moreArchive.tap();
+      else await moreArchive.press("Enter");
+      await moreArchive.waitFor({ state: "hidden" });
+      assert.equal(
+        await results.count(),
+        last.length,
+        `Archived search should find both ${label} matches beyond the page budget`,
+      );
+      assert.deepEqual(
+        calls
+          .slice(start)
+          .filter((c) => c.params?.archived)
+          .map((c) => c.params.cursor),
+        [null, ...[100, 200, 300, 400, 500].map((i) => `archive:${i}`)],
+      );
+      for (const row of last) {
+        const option = results.filter({ hasText: row.id });
+        assert.equal(await option.locator("mark").innerText(), value);
+        const name = await option.getAttribute("aria-label");
+        assert(
+          name.includes(row.cwd) &&
+            name.includes(row.id) &&
+            name.includes(label),
+        );
+        assert((await option.innerText()).includes(row.cwd));
+      }
+      if (label === "Model" && process.env.ARCHIVE_SEARCH_SCREENSHOTS)
+        await page.screenshot({
+          path: `${process.env.ARCHIVE_SEARCH_SCREENSHOTS}/${phone ? 320 : 1100}-archive.png`,
+        });
+    }
     assert(
       !calls.some((c) =>
         [
@@ -502,17 +583,11 @@ async function verifyArchive(browser, phone) {
         ].includes(c.method),
       ),
     );
-    await input.press("Home");
-    await input.press("ArrowDown");
-    assert(
-      (
-        await dialog
-          .getByRole("option", { selected: true })
-          .getAttribute("aria-label")
-      ).includes(sessions[1].id),
-    );
     const beforeId = calls.length;
     await input.fill(target.id.toUpperCase());
+    await moreArchive.waitFor();
+    if (phone) await moreArchive.tap();
+    else await moreArchive.press("Enter");
     await results
       .locator("mark")
       .getByText(target.id, { exact: true })
@@ -523,7 +598,7 @@ async function verifyArchive(browser, phone) {
         .slice(beforeId)
         .filter((c) => c.params?.archived)
         .map((c) => c.params.cursor),
-      [null, "archive:100"],
+      [null, ...[100, 200, 300, 400, 500].map((i) => `archive:${i}`)],
     );
     await input.press("Enter");
     await page.waitForURL(
