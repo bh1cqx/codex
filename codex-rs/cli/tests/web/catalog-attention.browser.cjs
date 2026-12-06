@@ -32,6 +32,7 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
     })),
     peers = new Set(),
     pending = new Map(),
+    historyCalls = [],
     responses = [];
   const pendingPrompt = {
     id: "which-regions",
@@ -54,7 +55,17 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
         {
           id: `turn-${r.id}`,
           status: r.status.type === "active" ? "inProgress" : "completed",
-          items: r.id === idle && asyncQuestion ? [pendingPrompt] : [],
+          items:
+            r.id === idle && asyncQuestion
+              ? [
+                  pendingPrompt,
+                  {
+                    id: "progress",
+                    type: "agentMessage",
+                    text: "Checking the remaining reports.",
+                  },
+                ]
+              : [],
         },
       ],
     ]),
@@ -87,6 +98,15 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
       peer.onClose(() => peers.delete(peer));
     }
     const send = (result) => peer.send(JSON.stringify({ id, result }));
+    if (
+      [
+        "thread/read",
+        "thread/resume",
+        "thread/turns/list",
+        "thread/items/list",
+      ].includes(method)
+    )
+      historyCalls.push(method);
     if (!method) {
       const threadId = pending.get(id);
       if (!threadId) return false;
@@ -162,7 +182,7 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
     } else return false;
     return true;
   });
-  return { setup, status, request, responses };
+  return { setup, status, request, responses, historyCalls };
 }
 const row = (p, id) => p.locator(`.session-row[data-thread-id="${id}"]`);
 async function state(p, id, kind) {
@@ -363,8 +383,38 @@ async function unresolvedAsync(browser) {
     await p.reload();
     await state(p, idle, "input");
     assert(!new URL(p.url()).searchParams.has("thread"));
+    const owner = row(p, idle);
+    const preview = owner.locator(".snippet-line").filter({
+      has: p.getByText("Question", { exact: true }),
+    });
+    await assert.doesNotReject(
+      preview.getByText(/Which regions should the report include/).waitFor(),
+      "An unanswered question should be visible in the session list",
+    );
+    const calls = [...host.historyCalls];
+    const query = p.locator("#query");
+    await query.fill("period");
+    await preview
+      .locator("mark")
+      .getByText("period", { exact: true })
+      .waitFor();
+    assert.equal(await p.locator(".session-row").count(), 1);
+    await query.fill("");
+    await p.keyboard.press("Control+k");
+    const finder = p.locator("#navigator[open]");
+    await finder.getByRole("combobox").fill("period");
+    const match = finder.getByRole("option").filter({ hasText: names[3] });
+    await match.locator("mark").getByText("period", { exact: true }).waitFor();
+    await p.keyboard.press("Escape");
+    assert.deepEqual(host.historyCalls, calls);
+    assert(!new URL(p.url()).searchParams.has("thread"));
     await other.goto(`${origin}/?thread=${idle}#token=field`);
     await other.locator('#thread-status .pill[data-status="idle"]').waitFor();
+    await query.fill("regions");
+    await preview
+      .locator("mark")
+      .getByText("regions", { exact: true })
+      .waitFor();
     const feedback = other
       .locator(".feedback-request")
       .filter({ hasText: "Which regions" });
@@ -378,9 +428,13 @@ async function unresolvedAsync(browser) {
       .locator(".question-answer")
       .getByText("Both regions", { exact: true })
       .waitFor();
+    await owner.waitFor({ state: "detached" });
+    assert.equal(await query.inputValue(), "regions");
+    await query.fill("");
     await state(p, idle, "input");
     await p.reload();
     await state(p, idle, "input");
+    await preview.getByText(/Which period should it cover/).waitFor();
     const remaining = other
       .locator(".feedback-request")
       .filter({ hasText: "Which period" });
@@ -389,6 +443,7 @@ async function unresolvedAsync(browser) {
       .getByRole("button", { name: "Submit answer", exact: true })
       .click();
     await state(p, idle, "idle");
+    await preview.waitFor({ state: "detached" });
     await p.reload();
     await state(p, idle, "idle");
   } finally {
