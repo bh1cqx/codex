@@ -1,8 +1,9 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
-const ids = [1, 2, 3].map(
-  (i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+const ids = Array.from(
+  { length: 25 },
+  (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
 );
 
 async function verify(browser, phone) {
@@ -167,6 +168,82 @@ async function verify(browser, phone) {
     await tap(choice("None"));
     await menu.waitFor({ state: "hidden" });
     assert.deepEqual(writes.at(-1), { [ids[0]]: null, [ids[1]]: null });
+    await tap(page.locator("#clear-session-selection"));
+    const filterMenu = page.getByRole("menu", { name: "Session color filter" });
+    const savedColors = { ...colors };
+    for (const opener of ["toolbar", "row", "moved-focus"]) {
+      colors = Object.fromEntries(ids.map((id) => [id, "blue"]));
+      push();
+      await tap(page.locator("#filter-color"));
+      await tap(filterMenu.getByRole("menuitemradio", { name: "Blue" }));
+      await row(2).getByRole("img", { name: "Session color: blue" }).waitFor();
+      if (
+        (await page
+          .locator("#select-sessions")
+          .getAttribute("aria-pressed")) !== "true"
+      )
+        await tap(page.locator("#select-sessions"));
+      await tap(row(15));
+      await tap(row(16));
+      await page.waitForFunction(
+        () =>
+          document.querySelectorAll(".session-row[data-selected]").length === 2,
+      );
+      await row(16).evaluate((n) => n.scrollIntoView({ block: "center" }));
+      if (opener === "row") await open(15);
+      else if (phone) await page.locator("#selection-actions").tap();
+      else await page.locator("#selection-actions").press("Enter");
+      hold = true;
+      finish = undefined;
+      const waiting = choice("Rose");
+      if (phone) await waiting.tap();
+      else await waiting.press("Enter");
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('#row-menu button[data-color="rose"]')
+            ?.getAttribute("aria-disabled") === "true",
+      );
+      assert.equal(typeof finish, "function");
+      if (opener === "moved-focus") await page.locator("#query").focus();
+      finish();
+      hold = false;
+      await menu.waitFor({ state: "hidden" });
+      await row(15).waitFor({ state: "detached" });
+      assert.equal(await page.locator(".session-row").count(), ids.length - 2);
+      assert.deepEqual(writes.at(-1), { [ids[15]]: "rose", [ids[16]]: "rose" });
+      if (opener === "moved-focus")
+        assert(await hasFocus(page.locator("#query")));
+      else {
+        const valid = await page.evaluate(
+          ({ opener, survivor }) => {
+            const focused = document.activeElement;
+            const toolbarFallback = focused.matches(
+              "#select-sessions, #session-selection-bar button",
+            );
+            const remainingRow = focused
+              ?.closest(".session-entry")
+              ?.querySelector(".session-row");
+            const focusedRow = remainingRow?.dataset.threadId === survivor;
+            const expected =
+              opener === "toolbar" ? toolbarFallback || focusedRow : focusedRow;
+            const box = focused.getBoundingClientRect();
+            const hit = document.elementFromPoint(
+              box.x + box.width / 2,
+              box.y + box.height / 2,
+            );
+            return expected && !focused.disabled && focused.contains(hit);
+          },
+          { opener, survivor: ids[17] },
+        );
+        assert(
+          valid,
+          "Bulk color changes must return focus to a visible control",
+        );
+      }
+    }
+    colors = savedColors;
+    push();
     await page.goto(`${origin}/?thread=${ids[2]}&view=session#token=test`);
     const header = page.locator("#thread-actions");
     menu = headerMenu;

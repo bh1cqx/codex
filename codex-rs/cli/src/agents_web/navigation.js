@@ -1183,6 +1183,7 @@ export function installRowMenu(
     openTmux,
     selection,
     selectionTrigger,
+    selectionFallback,
     captureSelection,
     colorOptions,
     menu = byId("row-menu"),
@@ -1294,8 +1295,9 @@ export function installRowMenu(
     if (!id) return;
     const row = currentRow();
     let trigger = triggerFor(row);
-    if (toolbarIds && (trigger.disabled || !trigger.getClientRects().length))
-      trigger = byId("select-sessions");
+    const lostToolbar =
+      toolbarIds && (trigger.disabled || !trigger.getClientRects().length);
+    if (lostToolbar) trigger = selectionFallback?.() || byId("select-sessions");
     setExpanded(row, false);
     id = null;
     triggerBox = null;
@@ -1305,7 +1307,8 @@ export function installRowMenu(
     colors?.group.remove();
     colors = null;
     menu.hidden = true;
-    if (restore) (trigger || fallbackFocus).focus({ preventScroll: true });
+    if (restore)
+      (trigger || fallbackFocus).focus({ preventScroll: !lostToolbar });
   }
   function dismissIfMoved(row, restoreFocus, resized = false) {
     if (!triggerBox) return false;
