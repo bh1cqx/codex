@@ -1,0 +1,238 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+async function verify(browser, phone) {
+  const viewer = await browser.newPage({
+    viewport: { width: phone ? 320 : 1280, height: 800 },
+    hasTouch: phone,
+    isMobile: phone,
+  });
+  const editor = await browser.newPage();
+  viewer.setDefaultTimeout(9000);
+  editor.setDefaultTimeout(5000);
+  const [first, choice, next, last, created] = [
+    "Sketch",
+    "Field notes",
+    "Design brief",
+    "Review",
+    "New study",
+  ].map((name, i) => ({
+    name,
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    cwd: "/studio",
+    updatedAt: i === 4 ? 200 : 100 - i,
+    status: { type: "idle" },
+    historyMode: "paginated",
+    canAcceptDirectInput: true,
+  }));
+  const rows = [first, choice, next, last];
+  const opens = [];
+  let socket, load, nextPoll;
+  const initial = new Promise((resolve) => (load = resolve));
+  function setup(page) {
+    return fixture([], ({ id, method, params, peer }) => {
+      const reply = (result) => peer.send(JSON.stringify({ id, result }));
+      const notify = (method, params) =>
+        socket.send(JSON.stringify({ method, params }));
+      const thread = rows.find((t) => t.id === params?.threadId);
+      if (method === "thread/list") {
+        const main =
+          !params.archived && !params.sectionId && !params.sourceKinds?.length;
+        if (page === viewer && main) {
+          socket = peer;
+          initial.then(() => {
+            reply({ data: rows, nextCursor: null });
+            nextPoll?.();
+            nextPoll = null;
+          });
+        } else reply({ data: main ? rows : [], nextCursor: null });
+      } else if (method === "thread/read" || method === "thread/resume") {
+        if (page === viewer && method === "thread/resume")
+          opens.push(params.threadId);
+        reply({ thread, initialTurnsPage: { data: [], nextCursor: null } });
+      } else if (page === editor && method === "thread/start") {
+        rows.unshift(created);
+        reply({ thread: created });
+      } else if (page === editor && method === "thread/name/set") {
+        thread.name = params.name;
+        reply({});
+        notify("thread/name/updated", {
+          threadId: thread.id,
+          threadName: thread.name,
+        });
+      } else if (page === editor && method === "thread/archive") {
+        assert(thread, "Archive must target an existing session");
+        rows.splice(rows.indexOf(thread), 1);
+        reply({});
+        notify("thread/archived", { threadId: thread.id });
+      } else return false;
+      return true;
+    })(page);
+  }
+  const finder = viewer.locator("#navigator[open]");
+  const input = finder.getByRole("combobox");
+  const options = finder.getByRole("option");
+  const option = (thread) => options.filter({ hasText: thread.name });
+  const active = options.and(viewer.locator('[aria-selected="true"]'));
+  async function check(thread) {
+    const expected = rows.map((r) => r.name);
+    await viewer.waitForFunction((titles) => {
+      const shown = [
+        ...document.querySelectorAll(".session-row .row-title bdi"),
+      ];
+      return (
+        shown.length === titles.length &&
+        shown.every((el, i) => el.textContent === titles[i])
+      );
+    }, expected);
+    assert.deepEqual(
+      await options.locator("strong").allTextContents(),
+      expected,
+      "The open Finder differs from the session list",
+    );
+    assert.equal(await active.locator("strong").innerText(), thread.name);
+    assert.equal(
+      await input.getAttribute("aria-activedescendant"),
+      await active.getAttribute("id"),
+    );
+  }
+  const confirm = (name) =>
+    editor
+      .locator("#dialog-actions")
+      .getByRole("button", { name, exact: true })
+      .click();
+  async function edit(thread, action, name) {
+    const row = editor.locator(`.session-row[data-thread-id="${thread.id}"]`);
+    await row.click({ button: "right" });
+    await editor.getByRole("menuitem", { name: action, exact: true }).click();
+    if (name) await editor.locator("#dialog-body input").fill(name);
+    await confirm(name ? "Save name" : action);
+    if (name) await row.getByText(name, { exact: true }).first().waitFor();
+    else await row.waitFor({ state: "detached" });
+  }
+  try {
+    await Promise.all([setup(viewer), setup(editor)]);
+    await Promise.all([
+      viewer.goto(`${origin}/#token=test`),
+      editor.goto(`${origin}/#token=test`),
+    ]);
+    if (phone) await viewer.locator("#switch-session").tap();
+    else await viewer.keyboard.press("Control+k");
+    await input.waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await options.count(), 0);
+    load();
+    await option(first).waitFor();
+    await input.press("ArrowDown");
+    await check(choice);
+    const held = await active.elementHandle();
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Catalog poll timed out")),
+        9000,
+      );
+      nextPoll = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    await viewer.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    assert(
+      await held.evaluate((el) => el.isConnected),
+      "An unchanged catalog poll replaced the selected option",
+    );
+
+    await editor.locator("#new-session").click();
+    await confirm("Create session");
+    await editor.locator("#workspace.reading").waitFor();
+    await editor.locator("#back").click();
+    await viewer
+      .locator(`.session-row[data-thread-id="${created.id}"]`)
+      .waitFor();
+    await check(choice);
+    assert(
+      await held.evaluate(
+        (el) => el.isConnected && el.getAttribute("aria-selected") === "true",
+      ),
+    );
+    await edit(choice, "Rename", "Color study");
+    await check(choice);
+    await edit(first, "Rename", "Sketchbook");
+    await check(choice);
+    await edit(last, "Archive");
+    await check(choice);
+
+    const removed = await active.elementHandle();
+    const box = await active.boundingBox();
+    // Hold the next paint so input still targets the just-archived option.
+    await viewer.evaluate(() => {
+      const schedule = window.requestAnimationFrame.bind(window);
+      const frames = [];
+      window.requestAnimationFrame = (callback) => frames.push(callback);
+      window.hasFinderFrame = () => frames.length > 0;
+      window.releaseFinderFrames = () => {
+        window.requestAnimationFrame = schedule;
+        frames.forEach(schedule);
+      };
+    });
+    await edit(choice, "Archive");
+    await viewer.waitForFunction(() => window.hasFinderFrame(), null, {
+      polling: 10,
+    });
+    if (phone)
+      await viewer.touchscreen.tap(
+        box.x + box.width / 2,
+        box.y + box.height / 2,
+      );
+    else await viewer.keyboard.press("Enter");
+    await viewer.evaluate(() => window.releaseFinderFrames());
+    assert(
+      await finder.isVisible(),
+      "Activating an archived option closed the Finder",
+    );
+    assert.deepEqual(
+      opens,
+      [],
+      "Activating an archived option resumed a session",
+    );
+    await check(next);
+    assert(await removed.evaluate((el) => !el.isConnected));
+    await removed.evaluate((el) => el.click());
+    await edit(next, "Archive");
+    await check(first);
+    assert.deepEqual(opens, []);
+    if (phone) await option(first).tap();
+    else await input.press("Enter");
+    await viewer.locator("#conversation-title").getByText(first.name).waitFor();
+    assert.deepEqual(opens, [first.id]);
+  } finally {
+    await Promise.all([viewer.close(), editor.close()]);
+  }
+}
+
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const phone of [false, true]) {
+      try {
+        await verify(browser, phone);
+      } catch (error) {
+        console.error(phone ? "320px touch" : "1280px desktop", error);
+        process.exitCode = 1;
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
