@@ -5,6 +5,7 @@ import {
   isStreamRetry,
   itemLifecycle,
   recency,
+  sessionTime,
   SESSION_COLORS,
 } from "./daemon.js";
 
@@ -2320,11 +2321,7 @@ export function installNavigator({
   }
 
   function sessionTimestamp(thread, byCreation) {
-    const seconds = byCreation ? thread.createdAt : recency(thread);
-    return Number.isSafeInteger(seconds) &&
-      Number.isFinite(new Date(seconds * 1000).getTime())
-      ? seconds
-      : null;
+    return byCreation ? sessionTime(thread.createdAt) : recency(thread);
   }
 
   function orderSessionMatches(rows, byCreation) {
@@ -2525,6 +2522,13 @@ export function installNavigator({
       merged.projectId = membership.projectId;
       for (const key of ["model", "modelProvider"])
         if (Object.hasOwn(membership, key)) merged[key] = membership[key];
+      // Prefer native activity from either snapshot over unrelated legacy updates.
+      for (const key of ["recencyAt", "updatedAt"]) {
+        const latest = sessionTime(membership[key]);
+        if (latest !== null)
+          merged[key] = Math.max(latest, sessionTime(thread[key]) ?? latest);
+      }
+      merged.createdAt = sessionTime(membership.createdAt) ?? thread.createdAt;
     }
     if (known?.thread.gitInfo?.branch && !thread.gitInfo?.branch)
       merged.gitInfo = {
@@ -2556,13 +2560,16 @@ export function installNavigator({
   }
 
   function refreshMetadataMatches(search) {
+    const exact = search.exactId && client.catalogSessionById(search.exactId);
     const local = localSessionMatches(
       search.query.toLowerCase(),
       search.match,
-      null,
-      false,
+      search.exactId,
+      exact,
     );
     const rows = new Map(local.map((row) => [row.id, row]));
+    if (search.remoteExact && !exact)
+      rows.set(search.exactId, search.remoteExact);
     const catalog = new Map(
       client.state.threads.map((thread) => [thread.id, thread]),
     );
@@ -2590,6 +2597,7 @@ export function installNavigator({
             search.match,
             search.exactId,
           );
+          search.remoteExact = target;
           const rows = [
             target,
             ...matches.filter((row) => row.id !== target.id),
@@ -3300,12 +3308,12 @@ export function installNavigator({
       rememberVisit();
       if (!dialog.open) return;
       const search = sessionSearch;
-      if (search?.saved && !search.exactId && activeSessionSearch(search)) {
+      if (search?.saved && activeSessionSearch(search)) {
         const revised =
           search.metadataRevision !== client.state.catalogMetadataRevision;
         if (revised || search.catalog !== client.state.threads) {
           search.catalog = client.state.threads;
-          client.loadProjectNames();
+          if (!search.exactId) client.loadProjectNames();
         }
         if (revised) {
           search.metadataRevision = client.state.catalogMetadataRevision;

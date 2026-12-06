@@ -265,6 +265,8 @@ async function verifySort(browser, phone) {
     d = thread("D", 1, 6),
     e = thread("E", 17, 20),
     undated = thread("Undated");
+  a.id = "abcd0000-0000-4000-8000-000000000001";
+  let savedA = { ...a };
   let pending,
     legacy = false;
   const calls = [];
@@ -299,7 +301,7 @@ async function verifySort(browser, phone) {
           else reply(hits(e, b), "created-next");
         } else if (params.cursor)
           pending = () => reply(hits(thread("Obsolete", 30, 30)));
-        else reply(hits(c, a, d, undated), "recent-next");
+        else reply(hits(c, savedA, d, undated), "recent-next");
       } else return false;
       return true;
     })(page);
@@ -389,6 +391,35 @@ async function verifySort(browser, phone) {
       ["created_at", undefined],
       ["recency_at", undefined],
     ]);
+    const refresh = () =>
+      page.locator("#refresh").evaluate((button) => button.click());
+    const firstTimestamp = (day) =>
+      page.waitForFunction(
+        (iso) =>
+          document.querySelector("#navigator-list time")?.dateTime === iso,
+        new Date(stamp(day) * 1000).toISOString(),
+      );
+    const lookupCount = calls.length;
+    a.recencyAt = stamp(15);
+    b.recencyAt = undefined;
+    b.updatedAt = stamp(11);
+    await refresh();
+    await ordering(["A", "B", "C", "D", "Undated"]);
+    assert.equal(await chosen().innerText(), "Report C");
+    assert.equal(calls.length, lookupCount);
+    savedA.recencyAt = stamp(18);
+    await search.fill("report a");
+    await firstTimestamp(18);
+    savedA = { ...a, recencyAt: undefined, updatedAt: stamp(24) };
+    await search.fill("report");
+    await ordering(["A", "B", "C", "D", "Undated"]);
+    await firstTimestamp(15);
+    await search.fill(a.id);
+    await results.first().getByText(`Exact ID · ${a.id}`).waitFor();
+    a.recencyAt = stamp(21);
+    await refresh();
+    await firstTimestamp(21);
+    assert.equal(await chosen().innerText(), "Report A");
     await box.locator("#navigator-archive").click();
     assert(await sort.isVisible());
     await page.keyboard.press("Escape");
