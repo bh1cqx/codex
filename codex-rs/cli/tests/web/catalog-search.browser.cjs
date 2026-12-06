@@ -11,6 +11,7 @@ const threads = Array.from({ length: 60 }, (_, i) => ({
   id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
   name: `Export batch ${i + 1}`,
   cwd: "/workspace/atlas",
+  source: "cli",
   updatedAt: 1700000000 - i,
   status: { type: "idle" },
   historyMode: "paginated",
@@ -29,11 +30,24 @@ function catalog(searches, resumes) {
       peer.send(JSON.stringify({ id, result }));
       return true;
     };
+    if (method === "web/preferences/get")
+      return send({
+        colorScheme: "system",
+        palette: "github",
+        sessionColors: Object.fromEntries(
+          ids.slice(0, 3).map((id) => [id, "blue"]),
+        ),
+      });
     if (method === "thread/list") {
       const rows =
         params.sectionId || params.archived || params.sourceKinds?.length
           ? []
-          : threads;
+          : threads.filter(
+              (t) =>
+                (!params.cwd || params.cwd === t.cwd) &&
+                (!params.includedThreadIds ||
+                  params.includedThreadIds.includes(t.id)),
+            );
       const offset = Number(params.cursor || 0),
         end = offset + params.limit;
       return send({
@@ -229,6 +243,101 @@ async function verifyPickerPaging(page, searches, resumes) {
     .getByText(title, { exact: true })
     .waitFor();
   assert.deepEqual(resumes.slice(beforeOpen), [chosen.id]);
+}
+
+async function verifyScopedEscape(page, query, phone) {
+  const row = page.locator(`#session-entry-${ids[1]}`);
+  if (phone) await row.locator(".row-more").tap();
+  else await row.locator(".session-row").press("Shift+F10");
+  await page
+    .getByRole("menuitem", { name: "Filter to this directory" })
+    .click();
+  await page.locator("#filter-color").click();
+  await page.getByRole("menuitemradio", { name: "Blue", exact: true }).click();
+  assert.equal(await query.inputValue(), "Review results");
+  const count = page.locator("#catalog-match-count");
+  await count.getByText("1 match", { exact: true }).waitFor();
+  await query.focus();
+  await verifyImeKeys(query);
+  assert(
+    await query.evaluate((el) => {
+      const press = (init, handled = false) => {
+        const event = new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        if (handled) event.preventDefault();
+        return el.dispatchEvent(event);
+      };
+      return (
+        ["shiftKey", "ctrlKey", "altKey", "metaKey"].every((key) =>
+          press({ [key]: true }),
+        ) &&
+        !press({}, true) &&
+        el.value === "Review results"
+      );
+    }),
+  );
+  for (const value of ["Review results", "   "]) {
+    await query.fill(value);
+    await query.evaluate((el) => {
+      el.observedQuery = null;
+      el.closest("#catalog").addEventListener(
+        "input",
+        (event) => {
+          el.observedQuery = event.target.value;
+        },
+        { once: true },
+      );
+    });
+    await query.press("Escape");
+    assert.equal(
+      await query.inputValue(),
+      "",
+      "Escape should clear the catalog search",
+    );
+    assert.equal(await query.evaluate((el) => el.observedQuery), "");
+    assert(await query.evaluate((el) => el === document.activeElement));
+  }
+  assert(
+    await query.evaluate((el) =>
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    ),
+  );
+  assert(await count.isHidden());
+  assert.equal(await page.locator("#grouping").inputValue(), "project");
+  assert.equal(
+    await page
+      .locator('#filters [data-filter="idle"]')
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  assert(await page.locator("#clear-directory").isVisible());
+  assert.match(
+    await page.locator("#filter-color").getAttribute("aria-label"),
+    /blue/i,
+  );
+  assert.deepEqual(
+    await page
+      .locator(".session-row")
+      .evaluateAll((rows) => rows.map((r) => r.dataset.threadId).sort()),
+    ids.slice(0, 2),
+  );
+  assert.equal(
+    await page.evaluate(
+      (id) => sessionStorage.getItem(`codex-draft:${id}`),
+      ids[1],
+    ),
+    "Unsent review",
+  );
 }
 
 async function verify(browser, width) {
@@ -432,12 +541,14 @@ async function verify(browser, width) {
       .filter({ hasText: "Review results" })
       .waitFor();
     assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
+    await page.locator("#message:enabled").fill("Unsent review");
     await page.locator("#back").click();
     await page.waitForFunction(
       (id) => document.activeElement?.dataset.threadId === id,
       ids[1],
     );
     assert.equal(await query.inputValue(), "Review results");
+    await verifyScopedEscape(page, query, phone);
     assert.deepEqual(errors, []);
     await verifyPickerPaging(page, searches, resumes);
   } finally {
@@ -451,7 +562,7 @@ if (require.main === module)
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
-      for (const width of [1280, 320]) await verify(browser, width);
+      for (const width of [1360, 320]) await verify(browser, width);
     } finally {
       await browser.close();
     }
