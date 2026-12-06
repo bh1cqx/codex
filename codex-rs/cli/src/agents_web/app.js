@@ -238,6 +238,7 @@ const client = createAgentClient({
       $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
       savedFilterOwner = null;
+      lastAppliedViewName = null;
       filterOwnerCheck = null;
       savedViewFailure = null;
       unverifiedDirectory = "";
@@ -532,7 +533,7 @@ let catalogDirectory = "";
 let pendingDirectoryFilter = "";
 const recentDirectoryFilters = new Map();
 let catalogColor = "";
-let savedFilterOwner, filterOwnerCheck, savedViewFailure;
+let savedFilterOwner, filterOwnerCheck, savedViewFailure, lastAppliedViewName;
 let unverifiedDirectory = "";
 let selected;
 let renderedThread;
@@ -3024,6 +3025,7 @@ function rememberCatalogView() {
         draftsWithAttachments,
         directory: catalogDirectory,
         filterOwner: savedFilterOwner,
+        lastAppliedViewName,
         recentDirectoryIds: [...recentDirectoryFilters.keys()],
         color: catalogColor,
         query: validQuery ? query : "",
@@ -3064,6 +3066,8 @@ function restoreCatalogView() {
       /^[a-f0-9]{64}$/.test(view.filterOwner)
         ? view.filterOwner
         : null;
+    if (savedFilterOwner && typeof view.lastAppliedViewName === "string")
+      lastAppliedViewName = view.lastAppliedViewName;
     if (!savedFilterOwner) unverifiedDirectory = catalogDirectory;
     if (Array.isArray(view.recentDirectoryIds)) {
       for (const id of view.recentDirectoryIds.slice(0, RECENT_DIRECTORY_LIMIT))
@@ -3560,6 +3564,7 @@ function syncFilterOwner(owner) {
     filter = "all";
     $("query").value = "";
     if (changed) {
+      lastAppliedViewName = null;
       recentDirectoryFilters.clear();
       collapsedCatalogGroups.clear();
       collapsedFilteredGroups.clear();
@@ -10077,6 +10082,8 @@ $("saved-views").onclick = () => {
     scope.title = describe(current);
     scope.textContent = describe(current, directories);
     list.replaceChildren();
+    const hasQuery = Boolean($("query").value.trim());
+    let currentChoice;
     for (const view of views) {
       const row = el("div", "saved-view-row");
       const pick = button("", "directory-choice", () => run("apply", view));
@@ -10084,8 +10091,11 @@ $("saved-views").onclick = () => {
       pick.setAttribute("aria-label", view.name);
       pick.setAttribute("aria-description", description);
       pick.title = description;
-      if (!$("query").value.trim() && sameViewFilters(current, view))
+      if (!hasQuery && sameViewFilters(current, view)) {
         pick.setAttribute("aria-current", "true");
+        if (!currentChoice || view.name === lastAppliedViewName)
+          currentChoice = pick;
+      }
       let marker = icon("bookmark");
       if (SESSION_COLORS.includes(view.color)) {
         marker = el("span", "session-color-swatch");
@@ -10104,6 +10114,7 @@ $("saved-views").onclick = () => {
       row.append(pick, remove);
       list.append(row);
     }
+    return currentChoice;
   }
   async function run(action, view) {
     if (busy || !attached()) return;
@@ -10134,7 +10145,12 @@ $("saved-views").onclick = () => {
       owner = result.owner;
       if (syncFilterOwner(owner)) renderCatalog();
       current = currentFilters();
-      showViews(result.views);
+      if (
+        lastAppliedViewName &&
+        !result.views.some((v) => v.name === lastAppliedViewName)
+      )
+        lastAppliedViewName = null;
+      const currentChoice = showViews(result.views);
       const savedIndex =
         action === "save" || action === "apply"
           ? result.views.findIndex((v) => v.name === view.name)
@@ -10143,7 +10159,10 @@ $("saved-views").onclick = () => {
         savedIndex >= 0
           ? savedIndex
           : Math.max(0, Math.min(previous, list.childElementCount - 1));
-      focusAfter = list.children[index]?.firstElementChild || name;
+      focusAfter =
+        (action === "list" && currentChoice) ||
+        list.children[index]?.firstElementChild ||
+        name;
       if (action === "apply") {
         const latest = result.views.find((item) => item.name === view.name);
         if (!latest) throw new Error("This saved view was removed.");
@@ -10157,6 +10176,7 @@ $("saved-views").onclick = () => {
         draftsWithAttachments = view.draftsWithAttachments;
         checkClearedDrafts = false;
         $("query").value = "";
+        lastAppliedViewName = latest.name;
         modal.close();
         renderCatalog();
         $("saved-views").focus({ preventScroll: true });
