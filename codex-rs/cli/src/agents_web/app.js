@@ -1788,6 +1788,17 @@ function actionsFor(id) {
   const thread = sessionById(id);
   if (!thread) return [];
   const copy = { key: "copy", label: "Copy ID", icon: "copy-id" };
+  const links = [copyLinkAction];
+  if (
+    catalogOwner === state.catalogAccount &&
+    state.threads.includes(thread) &&
+    sessionIdPattern.test(id)
+  )
+    links.unshift({
+      key: "open-tab",
+      label: "Open in new tab",
+      icon: "pop-out",
+    });
   const directory =
     thread.cwd && thread.cwd !== catalogDirectory
       ? [
@@ -1799,7 +1810,7 @@ function actionsFor(id) {
         ]
       : [];
   if (state.connection !== "connected")
-    return [...directory, copyLinkAction, copy];
+    return [...directory, ...links, copy];
   return [
     ...(canEditDraft(id)
       ? [{ key: "edit-draft", label: "Edit draft", icon: "edit-name" }]
@@ -1835,7 +1846,7 @@ function actionsFor(id) {
     ...(thread.cwd
       ? [{ key: "create", label: "New session here…", icon: "folder" }]
       : []),
-    copyLinkAction,
+    ...links,
     copy,
     { key: "archive", label: "Archive", icon: "archive-box" },
   ];
@@ -1889,6 +1900,11 @@ async function runRowAction(id, key, revision) {
   }
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
+  if (key === "open-tab") {
+    const url = sessionUrl(id);
+    url.searchParams.set("view", "session");
+    return openPrivateTab(url);
+  }
   if (key === "filter-directory") {
     client.narrowCatalogSearch(thread.cwd, $("query").value.trim());
     return selectDirectory(thread.cwd);
