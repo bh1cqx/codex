@@ -328,19 +328,35 @@ function byteSize(size) {
   return `${(size / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-// The host supplies at most 4 MiB of encoded raster input before base64 expansion.
-function rasterUrl(data) {
-  const value = data.dataUrl;
+export function rasterMime(header) {
+  if (header.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (header.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (/^GIF8[79]a/.test(header)) return "image/gif";
+  if (header.startsWith("RIFF") && header.slice(8, 12) === "WEBP")
+    return "image/webp";
+  return null;
+}
+
+// Limit inline raster data to 4 MiB before base64 expansion.
+export function rasterUrl(value) {
   if (
     typeof value !== "string" ||
     value.length > Math.ceil((4 * 1024 ** 2) / 3) * 4 + 32
   )
     return null;
-  return /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(
-    value,
+  if (
+    !/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(
+      value,
+    )
   )
-    ? value
-    : null;
+    return null;
+  const start = value.indexOf(",") + 1;
+  const length = value.length - start;
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  if (length < 16 || length % 4 || (length / 4) * 3 - padding > 4 * 1024 ** 2)
+    return null;
+  const mime = rasterMime(atob(value.slice(start, start + 16)));
+  return mime && value.startsWith(`data:${mime};`) ? value : null;
 }
 
 let activeInlineImage;
@@ -388,7 +404,7 @@ export function inlineImagePreview(link, alt, read) {
         { signal: job.signal },
       );
       if (job.signal.aborted || !ref.isConnected) return;
-      const url = data.kind === "image" && rasterUrl(data);
+      const url = data.kind === "image" && rasterUrl(data.dataUrl);
       if (!url) throw new Error("Inline preview unavailable for this file.");
       const image = node("img");
       image.alt = alt;
@@ -725,7 +741,7 @@ export function installFilePreview({
         "preview-empty",
         "Download this file to open it in a compatible application.",
       );
-      const url = data.kind === "image" && rasterUrl(data);
+      const url = data.kind === "image" && rasterUrl(data.dataUrl);
       if (url) {
         const fallback = body;
         const image = node("img", "preview-image");
