@@ -11,19 +11,22 @@ const guide = `${cwd}/notes/guide.md`;
 const data = `${cwd}/samples/counts & totals.csv`;
 const outside = "/sample/reports/unchanged.md";
 const folder = `${cwd}/notes`;
+const plainMarkdown = `${folder}/prose.md`;
 const texts = new Map([
   [
     guide,
-    "# Report guide\n\n" +
+    "# Report guide\n\n## Coast\n\n### Checklist\n\n```md\n### Not a heading\n```\n\n" +
       "Review each region before comparing the figures. The second column gives this week's total for the region.\n\n".repeat(
         12,
       ) +
       "Compare [sample counts](../samples/counts%20%26%20totals.csv:2:1-3:7) with the [public guide](https://example.org/guide).\n\n" +
+      "## Forest\n\n### Checklist\n\n" +
       "The appendix lists the same figures in alphabetical order.\n\n".repeat(
         20,
       ),
   ],
   [data, "region,count\nnorth,12\nsouth,8\n"],
+  [plainMarkdown, "An introduction without headings.\n"],
   [outside, "# Published report\n\nThe recorded sample has **20 rows**."],
 ]);
 const turn = {
@@ -107,7 +110,10 @@ async function serve(context, origin, tickets) {
           kind: "directory",
           size: null,
           truncated: false,
-          entries: [{ name: "guide.md", kind: "file" }],
+          entries: ["guide.md", "prose.md"].map((name) => ({
+            name,
+            kind: "file",
+          })),
         },
       });
     if (text === undefined)
@@ -322,6 +328,82 @@ async function verify(browser, width, capture = async () => {}) {
     });
     await heading.waitFor();
     await capture(page, "markdown");
+    const goTo = dialog.getByRole("button", {
+      name: "Go to line or heading",
+      exact: true,
+    });
+    assert(
+      await goTo.isVisible(),
+      "A rendered Markdown file should offer heading navigation",
+    );
+    const picker = dialog.getByRole("combobox", {
+      name: "Heading",
+      exact: true,
+    });
+    const line = dialog.getByLabel("Line or range", { exact: true });
+    const openGo = () => (mobile ? goTo.tap() : goTo.press("Enter"));
+    const originalUrl = page.url();
+    const headingReads = [];
+    const observeRead = (req) => {
+      if (new URL(req.url()).pathname === "/local-file/preview")
+        headingReads.push(req.url());
+    };
+    page.on("request", observeRead);
+    await openGo();
+    await open(dialog.getByRole("button", { name: "Line", exact: true }));
+    assert((await line.isVisible()) && (await picker.isHidden()));
+    await open(dialog.getByRole("button", { name: "Headings", exact: true }));
+    const choices = await picker.locator("option").allTextContents();
+    assert.equal(choices.filter((s) => s.includes("Checklist")).length, 2);
+    assert(choices.some((s) => s.includes("Coast") && s.includes("Checklist")));
+    assert(!choices.some((s) => s.includes("Not a heading")));
+    const forest = choices.find(
+      (s) => s.includes("Forest") && s.includes("Checklist"),
+    );
+    assert(forest);
+    assert(
+      forest.startsWith("Checklist") &&
+        forest.indexOf("Forest") < forest.indexOf("Report guide"),
+    );
+    await picker.selectOption({ label: forest });
+    await capture(page, "headings");
+    await open(dialog.getByRole("button", { name: "Cancel", exact: true }));
+    assert.equal(page.url(), originalUrl);
+    assert(await goTo.evaluate((node) => node === document.activeElement));
+    await openGo();
+    await picker.selectOption({ label: forest });
+    const go = dialog.getByRole("button", { name: "Go", exact: true });
+    if (mobile) await go.tap();
+    else await go.press("Enter");
+    await page.waitForURL(
+      (url) => url.searchParams.get("anchor") === "checklist-1",
+    );
+    const targetHeading = body
+      .getByRole("heading", { name: "Checklist", exact: true })
+      .nth(1);
+    assert(
+      await targetHeading.evaluate((node) => {
+        const r = node.getBoundingClientRect(),
+          pane = node.closest("#file-preview-content").getBoundingClientRect();
+        return r.top >= pane.top - 1 && r.bottom <= pane.bottom + 1;
+      }),
+    );
+    assert.equal(
+      await dialog
+        .locator("#file-preview-rendered")
+        .getAttribute("aria-pressed"),
+      "true",
+    );
+    await page.goBack();
+    await page.waitForURL(originalUrl);
+    page.off("request", observeRead);
+    assert.deepEqual(headingReads, []);
+    for (const shortcut of ["Control+g", "Meta+g"]) {
+      await goTo.press(shortcut);
+      await line.waitFor();
+      assert(await line.evaluate((node) => node === document.activeElement));
+      await line.press("Escape");
+    }
     const bounds = await dialog.boundingBox();
     assert(
       Math.abs(bounds.x) < 1 &&
@@ -408,6 +490,11 @@ async function verify(browser, width, capture = async () => {}) {
       .first()
       .waitFor();
     const target = body.locator("[data-line-target]").first();
+    assert(
+      await dialog
+        .getByRole("button", { name: "Go to line", exact: true })
+        .isVisible(),
+    );
     assert(await target.isVisible());
     assert.equal(await target.textContent(), "north,12\nsouth,8");
     await capture(page, "source");
@@ -454,6 +541,17 @@ async function verify(browser, width, capture = async () => {}) {
     const entry = body.getByRole("link", { name: /^guide\.md\b/ });
     await entry.waitFor();
     await capture(page, "directory");
+    await open(body.getByRole("link", { name: /^prose\.md\b/ }));
+    await body.getByText("An introduction without headings.").waitFor();
+    const lineOnly = dialog.getByRole("button", {
+      name: "Go to line",
+      exact: true,
+    });
+    await open(lineOnly);
+    assert((await line.isVisible()) && (await picker.isHidden()));
+    await line.press("Escape");
+    await page.goBack();
+    await entry.waitFor();
     assert.equal(
       new URL(await entry.getAttribute("href"), origin).searchParams.get(
         "file",

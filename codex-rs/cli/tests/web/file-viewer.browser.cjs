@@ -194,7 +194,7 @@ async function inspect(browser, width) {
     );
     assert(!(await page.locator("#file-preview-notice").isVisible()));
     const reads = await page.evaluate(() => window.reads.length);
-    await goTo.click();
+    await page.keyboard.press("Control+g");
     const lineInput = view.getByLabel("Line or range", { exact: true });
     for (const invalid of ["2-1", "0", "1-999"]) {
       await lineInput.fill(invalid);

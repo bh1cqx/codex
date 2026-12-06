@@ -94,13 +94,26 @@
   white-space: nowrap;
 }
 #file-preview-line-form {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
   padding: 4px clamp(8px, 2.8vw, 36px);
   border-bottom: 1px solid var(--line);
-  font-size: 13px;
+  font-size: var(--other-font-size, 13px);
+}
+#file-preview-heading-select {
+  flex: 1 1 16rem;
+  min-width: 0;
+  width: auto;
+  min-height: 32px;
+  padding-block: 3px;
+  font: inherit;
+  color: var(--ink);
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
 }
 #file-preview-line-input {
   min-width: 0;
@@ -128,8 +141,9 @@
     display: inline;
     font-family: var(--mono);
   }
-  #file-preview-line-input {
-    font-size: 16px;
+  #file-preview-line-input,
+  #file-preview-heading-select {
+    font-size: max(16px, var(--other-font-size, 16px));
   }
 }
 #file-preview button:not(.copy-code),
@@ -146,22 +160,26 @@
   color: var(--link);
   padding-inline: 5px;
 }
-#file-preview-modes {
+#file-preview-modes,
+#file-preview-goto-mode {
   display: inline-flex;
   border: 1px solid var(--line);
   border-radius: 6px;
   overflow: hidden;
 }
-#file-preview-modes button {
+#file-preview-modes button,
+#file-preview-goto-mode button {
   padding-inline: 9px;
   color: var(--muted);
 }
-#file-preview-modes [aria-pressed="true"] {
+#file-preview-modes [aria-pressed="true"],
+#file-preview-goto-mode [aria-pressed="true"] {
   background: var(--catalog-selected);
   color: var(--ink);
   box-shadow: inset 0 -2px var(--accent);
 }
-#file-preview-modes :focus-visible {
+#file-preview-modes :focus-visible,
+#file-preview-goto-mode :focus-visible {
   outline-offset: -2px;
 }
 #file-preview-problem,
@@ -341,6 +359,7 @@
 }
 @media (pointer: coarse), (max-width: 760px) {
   #file-preview button:not(.copy-code),
+  #file-preview-heading-select,
   #file-preview-up,
   .preview-entries a {
     min-height: 44px;

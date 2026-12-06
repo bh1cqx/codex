@@ -142,16 +142,18 @@ function markLines(code, offsets, line) {
   return mark;
 }
 
-function headingFor(root, anchor) {
-  const name = anchor.replace(/^#/, "").toLowerCase();
+function previewHeadings(root) {
+  const headings = [];
+  const parents = [];
+  const counts = new Map();
   const used = new Set();
   const suffix = new Map();
   for (const heading of root.querySelectorAll(
     "[data-markdown-level],h1,h2,h3,h4,h5,h6",
   )) {
-    const base = heading.textContent
+    const title = heading.textContent.trim();
+    const base = title
       .toLowerCase()
-      .trim()
       .replace(/[^\p{L}\p{N}\p{M}_\s-]/gu, "")
       .replace(/\s/g, "-");
     let slug = base;
@@ -161,9 +163,28 @@ function headingFor(root, anchor) {
       suffix.set(base, i);
     }
     used.add(slug);
-    if (slug === name || heading.id === anchor) return heading;
+    const level = Number(
+      heading.dataset.markdownLevel || heading.tagName.slice(1),
+    );
+    parents.length = level - 1;
+    parents.push(title);
+    const ancestors = parents.slice(0, -1).filter(Boolean).reverse();
+    const context = ancestors.length ? ` — ${ancestors.join(" ‹ ")}` : "";
+    const label = title + context;
+    const occurrence = (counts.get(label) || 0) + 1;
+    counts.set(label, occurrence);
+    headings.push({
+      // The empty slug needs a nonempty value in the preview URL.
+      anchor: slug || "#",
+      label,
+      title,
+      context,
+      occurrence,
+      node: heading,
+    });
   }
-  return null;
+  for (const item of headings) item.count = counts.get(item.label);
+  return headings;
 }
 
 function samePreview(a, b) {
@@ -413,8 +434,39 @@ export function installFilePreview({
 
   const goTo = $("goto"),
     lineForm = $("line-form"),
-    lineInput = $("line-input");
-  function setLineForm(open, restoreFocus = false) {
+    lineInput = $("line-input"),
+    headingSelect = $("heading-select"),
+    goMode = $("goto-mode");
+  let headings = [];
+
+  function lineMode(isLine) {
+    $("line-label").hidden = lineInput.hidden = !isLine;
+    $("heading-label").hidden = headingSelect.hidden = isLine;
+    $("goto-line").setAttribute("aria-pressed", String(isLine));
+    $("goto-heading").setAttribute("aria-pressed", String(!isLine));
+    $("line-submit").disabled = !isLine && !headingSelect.value;
+    $("line-error").textContent = "";
+    lineInput.removeAttribute("aria-invalid");
+    if (isLine) {
+      lineInput.focus();
+      lineInput.select();
+    } else headingSelect.focus();
+  }
+  function fillHeadings(selected) {
+    const options = document.createDocumentFragment();
+    options.append(new Option("Choose a heading", ""));
+    for (const item of headings) {
+      const optionText =
+        item.count > 1
+          ? `${item.title} (${item.occurrence} of ${item.count})${item.context}`
+          : item.label;
+      options.append(new Option(optionText, item.anchor));
+    }
+    headingSelect.replaceChildren(options);
+    headingSelect.value = selected?.anchor ?? "";
+    $("line-submit").disabled = !headingSelect.hidden && !selected;
+  }
+  function setLineForm(open, restoreFocus = false, numeric = true) {
     lineForm.hidden = !open;
     goTo.setAttribute("aria-expanded", String(open));
     $("line-error").textContent = "";
@@ -423,15 +475,36 @@ export function installFilePreview({
       lineInput.value = current?.line
         ? [current.line, current.endLine].filter(Boolean).join("–")
         : "";
-      lineInput.focus();
-      lineInput.select();
+      goMode.hidden = !headings.length;
+      if (headings.length)
+        fillHeadings(headings.find((h) => h.anchor === current?.anchor));
+      lineMode(numeric || !headings.length);
     } else if (restoreFocus) goTo.focus({ preventScroll: true });
   }
-  goTo.onclick = () => setLineForm(lineForm.hidden);
+  goTo.onclick = () => setLineForm(lineForm.hidden, false, false);
+  $("goto-line").onclick = () => lineMode(true);
+  $("goto-heading").onclick = () => lineMode(false);
+  headingSelect.onchange = () => {
+    $("line-submit").disabled = !headingSelect.value;
+    $("line-error").textContent = "";
+  };
   $("line-cancel").onclick = () => setLineForm(false, true);
   lineForm.onsubmit = (event) => {
     event.preventDefault();
     if (source?.kind !== "text") return;
+    if (!headingSelect.hidden) {
+      const entry = headings.find((h) => h.anchor === headingSelect.value);
+      if (!entry) return;
+      setLineForm(false, true);
+      if (current.anchor === entry.anchor) {
+        entry.node.scrollIntoView({ block: "center", inline: "nearest" });
+      } else
+        navigate({
+          ...childTarget(current, current.path),
+          anchor: entry.anchor,
+        });
+      return;
+    }
     const match = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(lineInput.value.trim());
     const line = Number(match?.[1]),
       end = Number(match?.[2] ?? line);
@@ -608,6 +681,8 @@ export function installFilePreview({
   }
   function render(restore) {
     if (!source || !current) return;
+    const previousHeading =
+      !lineForm.hidden && headings.find((h) => h.anchor === headingSelect.value);
     const data = source;
     const target = sourceTarget();
     syncWorktree();
@@ -662,11 +737,6 @@ export function installFilePreview({
       }
     } else if (markdown && mode === "rendered") {
       body = renderMarkdown(data.text, target);
-      if (current.anchor) {
-        destination = headingFor(body, current.anchor);
-        if (!destination)
-          notes.push("The linked heading is outside this preview.");
-      }
       if (!data.text) body = node("p", "preview-empty", "This file is empty.");
     } else {
       body = node("pre", "preview-source");
@@ -696,6 +766,38 @@ export function installFilePreview({
     )
       updateMarkdownChildren(previous, body);
     else pane.replaceChildren(body);
+    headings = markdown && mode === "rendered" ? previewHeadings(pane) : [];
+    if (markdown && mode === "rendered" && current.anchor) {
+      const anchor = current.anchor.replace(/^#/, "").toLowerCase() || "#";
+      destination = headings.find(
+        (h) => h.anchor === anchor || h.node.id === current.anchor,
+      )?.node;
+      if (!destination)
+        notes.push("The linked heading is outside this preview.");
+    }
+    const goLabel = headings.length ? "Go to line or heading" : "Go to line";
+    goTo.setAttribute("aria-label", goLabel);
+    goTo.title = goLabel;
+    goTo.querySelector(".line-shortcut-label").textContent = headings.length
+      ? "Go to…"
+      : "Go to line";
+    if (!lineForm.hidden) {
+      goMode.hidden = !headings.length;
+      if (headings.length) {
+        const selected =
+          previousHeading &&
+          headings.find(
+            (h) =>
+              h.label === previousHeading.label &&
+              h.count === previousHeading.count &&
+              (h.count === 1 || h.node === previousHeading.node),
+          );
+        fillHeadings(selected);
+        if (previousHeading && !selected)
+          $("line-error").textContent =
+            "Headings changed. Choose a heading again.";
+      } else if (!headingSelect.hidden) lineMode(true);
+    }
     notice(notes.join(" "));
     if (restore) restore();
     else {
@@ -712,6 +814,7 @@ export function installFilePreview({
       current?.anchor !== target.anchor;
     if (panel.open && sameFile) {
       if (changedPosition) {
+        setLineForm(false);
         current = { ...target };
         if (target.line) mode = "source";
         else if (target.anchor) mode = "rendered";
@@ -725,6 +828,8 @@ export function installFilePreview({
     const job = new AbortController();
     controller = job;
     setLineForm(false);
+    headings = [];
+    headingSelect.replaceChildren();
     goTo.hidden = true;
     closeMenu();
     current = { ...target };
@@ -778,6 +883,8 @@ export function installFilePreview({
         if (job.signal.aborted || !panel.open || pending) return;
         if (source) resume = readingPlace(pane, false);
         source = null;
+        headings = [];
+        headingSelect.replaceChildren();
         notice();
         setLineForm(false);
         syncWorktree();
@@ -808,6 +915,8 @@ export function installFilePreview({
     closeMenu();
     display.reset();
     current = source = controller = refresh = resume = null;
+    headings = [];
+    headingSelect.replaceChildren();
     syncWorktree();
     pane.replaceChildren();
     pane.removeAttribute("aria-busy");
