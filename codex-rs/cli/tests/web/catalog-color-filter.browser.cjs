@@ -221,6 +221,53 @@ async function verify(browser, touch, indexed) {
     );
     await choose("Blue");
     await expectIds([0, 1, 2]);
+    if (indexed) {
+      const menu = page.getByRole("menu", { name: "Session color filter" });
+      const focused = (n) => n.evaluate((el) => el === document.activeElement);
+      await hit(trigger);
+      assert(await focused(pick("Blue")));
+      await page.keyboard.press("r");
+      assert(await focused(pick("Rose")));
+      assert.equal(await pick("Blue").getAttribute("aria-checked"), "true");
+      await page.keyboard.press("/");
+      assert(await focused(query));
+      assert(
+        await menu.isHidden(),
+        "The color menu should close when Search takes focus",
+      );
+      assert(
+        !(await trigger.evaluate((el) =>
+          el.popoverTargetElement.matches(":popover-open"),
+        )),
+      );
+      await page.keyboard.type("Review 0");
+      await expectIds([0]);
+      const result = page.locator(`.session-row[data-thread-id="${ids[0]}"]`);
+      assert(
+        await result.evaluate((el) => {
+          const b = el.getBoundingClientRect();
+          return el.contains(
+            document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2),
+          );
+        }),
+      );
+      await hit(result);
+      await page.waitForURL((url) => url.searchParams.get("thread") === ids[0]);
+      await hit(page.locator("#back"));
+      assert.equal(await query.inputValue(), "Review 0");
+      await query.fill("");
+      await expectIds([0, 1, 2]);
+      await hit(trigger);
+      assert.equal(await pick("Blue").getAttribute("aria-checked"), "true");
+      await hit(trigger);
+      assert(await menu.isHidden());
+      await hit(trigger);
+      await hit(query);
+      assert(await menu.isHidden());
+      await hit(trigger);
+      await page.keyboard.press("Tab");
+      assert(await menu.isHidden());
+    }
     assert.equal(await count("all"), "3");
     assert.equal(await count("attention"), "2");
     assert.equal(
