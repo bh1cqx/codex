@@ -265,6 +265,7 @@ const client = createAgentClient({
     }
     state = next;
     if (!diffWindow && selected !== next.selectedId) {
+      catalogReturnInteraction = null;
       selected = next.selectedId;
       messageBox.value = readDraft(selected);
       composerState();
@@ -536,6 +537,7 @@ let selected;
 let renderedThread;
 let catalogReturn;
 let pendingCatalogReturn;
+let catalogReturnInteraction;
 let previousTurns, previousHooks, previousCheckpointAccess;
 let previousRequests;
 let previousQuestions;
@@ -3230,6 +3232,7 @@ function rememberCatalogRow(id) {
 function restoreCatalogRow(id) {
   const saved = catalogReturn;
   catalogReturn = null;
+  if (catalogReturnInteraction) return;
   if (
     saved?.id === id &&
     !saved.order &&
@@ -3355,8 +3358,16 @@ for (const type of [
         event.target === $("catalog-title") ||
         (pendingCatalogReturn?.focusedId &&
           event.target.dataset?.threadId === pendingCatalogReturn.focusedId);
-      if (event.type !== "focusin" || !internalFocus)
+      if (event.type !== "focusin" || !internalFocus) {
         pendingCatalogReturn = null;
+        // The split view can accept input before the return to the catalog is painted.
+        if (renderedThread && state?.selectedId === null) {
+          const scroll =
+            (type === "wheel" || type === "touchstart") &&
+            $("catalog").contains(event.target);
+          catalogReturnInteraction = scroll ? "scroll" : "control";
+        }
+      }
     },
     { capture: true, passive: true },
   );
@@ -3401,6 +3412,24 @@ function positionCatalogRow(target, y) {
     top;
   if (Math.abs(delta) > 0.5) catalog.scrollTop += delta;
   return delta;
+}
+
+function catalogScrollAnchor() {
+  const catalog = $("catalog");
+  if (!catalog.scrollTop) return;
+  const bounds = catalog.getBoundingClientRect();
+  const rows = $("session-list").querySelectorAll(":scope > li:not([hidden])");
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (rows[middle].getBoundingClientRect().top < bounds.top) low = middle + 1;
+    else high = middle;
+  }
+  const row = rows[low];
+  if (!row) return;
+  const top = row.getBoundingClientRect().top;
+  if (top < bounds.bottom) return { row, y: top - bounds.top };
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner;
@@ -10951,6 +10980,10 @@ function render() {
     $("dialog").close();
   else if ($("dialog").open) refreshDialog?.();
   else refreshDialog = null;
+  const scrollAnchor =
+    changedThread && !detail && catalogReturnInteraction === "scroll"
+      ? catalogScrollAnchor()
+      : null;
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
   placeSessionTitle();
@@ -10978,6 +11011,8 @@ function render() {
       if (document.activeElement !== messageBox)
         $("conversation-title").focus({ preventScroll: true });
     } else if (returning && !sessionWindow) {
+      if (scrollAnchor?.row.isConnected && !scrollAnchor.row.hidden)
+        positionCatalogRow(scrollAnchor.row, scrollAnchor.y);
       restoreCatalogRow(previousId);
     }
     previousTurns = previousRequests = previousFirst = undefined;
