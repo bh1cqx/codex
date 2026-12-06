@@ -252,18 +252,35 @@ export function questionProjection(turns) {
   return { sources, fallbacks };
 }
 
+export function validRequestQuestions(questions) {
+  return (
+    Array.isArray(questions) &&
+    questions.every(
+      (q) =>
+        typeof q?.id === "string" &&
+        q.id.trim() &&
+        typeof q.question === "string" &&
+        (q.options == null ||
+          (Array.isArray(q.options) &&
+            q.options.every((option) => typeof option?.label === "string"))),
+    )
+  );
+}
+
 // A live request supplies the question IDs and secret flags its later output omits.
 export function observeQuestion(request, turns) {
   const { id: requestId, params } = request;
-  if (!params.turnId || !params.itemId || !Array.isArray(params.questions))
+  if (
+    !params?.turnId ||
+    !params.itemId ||
+    !validRequestQuestions(params.questions)
+  )
     return null;
-  const questions = params.questions
-    .filter((q) => typeof q.id === "string" && typeof q.question === "string")
-    .map((q) => ({
-      id: q.id,
-      prompt: q.question,
-      secret: q.isSecret !== undefined && q.isSecret !== false,
-    }));
+  const questions = params.questions.map((q) => ({
+    id: q.id,
+    prompt: q.question,
+    secret: q.isSecret !== undefined && q.isSecret !== false,
+  }));
   if (!questions.length) return null;
   return {
     requestId,

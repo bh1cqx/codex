@@ -30,7 +30,7 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
       updatedAt: 1780056000 - i * 70,
       canAcceptDirectInput: true,
     })),
-    peers = new Set(),
+    peers = new Map(),
     pending = new Map(),
     historyCalls = [],
     responses = [];
@@ -70,9 +70,10 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
       ],
     ]),
   );
-  const notify = (method, params, request) => {
-    for (const peer of peers)
-      peer.send(JSON.stringify({ method, params, id: request }));
+  const notify = (method, params, request, owner) => {
+    for (const [peer, selected] of peers)
+      if (!owner || owner === selected)
+        peer.send(JSON.stringify({ method, params, id: request }));
   };
   const status = (id, flag) => {
     const row = records.find((r) => r.id === id);
@@ -90,11 +91,12 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
         ...params,
       },
       requestId,
+      threadId,
     );
   };
   const setup = fixture(ids, ({ peer, id, method, params, response }) => {
     if (!peers.has(peer)) {
-      peers.add(peer);
+      peers.set(peer, null);
       peer.onClose(() => peers.delete(peer));
     }
     const send = (result) => peer.send(JSON.stringify({ id, result }));
@@ -112,7 +114,12 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
       if (!threadId) return false;
       responses.push({ threadId, response });
       pending.delete(id);
-      notify("serverRequest/resolved", { threadId, requestId: id });
+      notify(
+        "serverRequest/resolved",
+        { threadId, requestId: id },
+        undefined,
+        threadId,
+      );
       status(threadId, null);
     } else if (method === "web/preferences/get")
       send({ palette: theme, colorScheme: scheme });
@@ -170,7 +177,11 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
         threadId: idle,
         status: { type: "idle" },
       });
+    } else if (method === "thread/unsubscribe") {
+      if (peers.get(peer) === params.threadId) peers.set(peer, null);
+      send({});
     } else if (method === "thread/resume" || method === "thread/read") {
+      if (method === "thread/resume") peers.set(peer, params.threadId);
       const thread = records.find((r) => r.id === params.threadId);
       send({
         thread,
@@ -316,6 +327,10 @@ async function review(browser, width, capture = async () => {}) {
       assert.equal((await cue(p, question)).railColor, qCue.railColor);
       await row(p, approval).hover();
       assert.equal((await cue(p, approval)).railColor, aCue.railColor);
+      await p.locator("#back").click();
+      await p.waitForFunction(
+        () => !new URL(location.href).searchParams.has("thread"),
+      );
     }
     await p.locator('#filters [data-filter="attention"]').click();
     await row(p, question).waitFor();
@@ -335,13 +350,49 @@ async function review(browser, width, capture = async () => {}) {
             { label: "Summary", description: "Compare the totals." },
           ],
         },
+        {
+          id: "cutoff",
+          header: "Schedule",
+          question: "When should the cutoff apply?",
+          options: [
+            { label: "Noon", description: "Use twelve o’clock." },
+            { label: "Evening", description: "Use the end of the day." },
+          ],
+        },
       ],
     });
     const fc = q.locator(".feedback-request");
+    const preview = row(q, question).locator(".row-question");
+    await assert.doesNotReject(
+      preview.getByText(/Which report format should we use/).waitFor(),
+      "A selected session must show its delivered blocking prompt in the catalog",
+    );
+    assert.equal(await row(p, question).locator(".row-question").count(), 0);
+    const calls = [...host.historyCalls];
+    await q.locator("#query").fill("cutoff");
+    await preview
+      .locator("mark")
+      .getByText("cutoff", { exact: true })
+      .waitFor();
+    await q.locator("#query").fill("");
+    await q.keyboard.press("Control+k");
+    const finder = q.locator("#navigator[open]");
+    await finder.getByRole("combobox").fill("cutoff");
+    await finder
+      .getByRole("option")
+      .filter({ hasText: names[0] })
+      .locator("mark")
+      .getByText("cutoff", { exact: true })
+      .waitFor();
+    await q.keyboard.press("Escape");
+    assert.deepEqual(host.historyCalls, calls);
     await fc.getByRole("radio", { name: /Table/ }).check();
+    await fc.getByRole("button", { name: "Next", exact: true }).click();
+    await fc.getByRole("radio", { name: /Noon/ }).check();
     await fc
-      .getByRole("button", { name: "Submit answer", exact: true })
+      .getByRole("button", { name: "Submit answers", exact: true })
       .click();
+    await preview.waitFor({ state: "detached" });
     await row(p, question).waitFor({ state: "hidden" });
     await state(p, approval, "approval");
     host.request(approval, 502, "item/commandExecution/requestApproval", {

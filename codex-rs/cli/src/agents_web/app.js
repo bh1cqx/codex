@@ -3994,7 +3994,7 @@ function renderCatalog() {
     const projectName = match ? client.projectName(thread.projectId) : "";
     const question =
       match || (key === "input" && filter !== "drafts")
-        ? sessionQuestion(thread, match)
+        ? sessionQuestion(thread, match, state)
         : undefined;
     if (
       match &&

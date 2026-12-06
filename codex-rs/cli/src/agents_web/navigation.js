@@ -1623,8 +1623,14 @@ export function sessionSearchPattern(query) {
     : null;
 }
 
-export function sessionQuestion(thread, match) {
-  if (!thread.hasPendingAsyncQuestion || !canAcceptCatalogInput(thread)) return;
+export function sessionQuestion(thread, match, state) {
+  if (!canAcceptCatalogInput(thread)) return;
+  const live = state.selectedId === thread.id && state.activeQuestionTitles;
+  if (live?.length) {
+    const question = match ? live.find((title) => match.test(title)) : live[0];
+    if (question) return question;
+  }
+  if (!thread.hasPendingAsyncQuestion) return;
   const titles = thread.pendingQuestionTitles;
   return match ? titles?.find((title) => match.test(title)) : titles?.[0];
 }
@@ -2736,7 +2742,7 @@ export function installNavigator({
 
   function matchingSessionField(thread, match, projectName) {
     if (!match) return;
-    const question = sessionQuestion(thread, match);
+    const question = sessionQuestion(thread, match, client.state);
     if (question)
       return {
         label: "Question",
@@ -2950,7 +2956,7 @@ export function installNavigator({
       .filter(
         (thread) =>
           !query ||
-          sessionQuestion(thread, match) ||
+          sessionQuestion(thread, match, client.state) ||
           sessionSearchFields(
             thread,
             client.projectName(thread.projectId),

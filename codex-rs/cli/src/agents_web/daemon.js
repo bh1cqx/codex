@@ -8,6 +8,7 @@ import {
   finishQuestion,
   isQuestionOutput,
   observeQuestion,
+  validRequestQuestions,
   submitQuestion,
   parseQuestionReply,
 } from "./questions.js";
@@ -989,6 +990,7 @@ export function createAgentClient({
     activeTurnId: null,
     requests: [],
     observedQuestions: [],
+    activeQuestionTitles: null,
     submittedQuestions: new Set(),
     unconfirmedQuestions: new Set(),
     queued: [],
@@ -1009,6 +1011,36 @@ export function createAgentClient({
       if (delivery.threadId === threadId) sendingQuestions.delete(token);
   }
   const changed = () => {
+    if (!singleThreadId) {
+      let titles = null;
+      if (
+        state.requests.length &&
+        state.connection === "connected" &&
+        state.activeTurnId &&
+        state.thread &&
+        state.thread.id === state.selectedId &&
+        canAcceptCatalogInput(state.thread)
+      ) {
+        for (const request of state.requests) {
+          const { threadId, turnId, itemId, questions } = request.params;
+          if (
+            request.method !== "item/tool/requestUserInput" ||
+            threadId !== state.selectedId ||
+            turnId !== state.activeTurnId ||
+            typeof itemId !== "string" ||
+            !itemId.trim()
+          )
+            continue;
+          for (const q of questions ?? []) {
+            if (q.question.trim()) (titles ??= []).push(q.question);
+          }
+        }
+      }
+      if (questionTitlesChanged(state.activeQuestionTitles, titles)) {
+        state.activeQuestionTitles = titles;
+        state.catalogMetadataRevision++;
+      }
+    }
     state.submittedQuestions =
       submissions.get(state.selectedId) ?? emptySubmissions;
     state.unconfirmedQuestions =
@@ -6420,7 +6452,9 @@ export function createAgentClient({
       clearGoal();
       state.autoAnswer = null;
       state.requests = state.requests.filter(
-        (r) => r.method !== ELICITATION_REQUEST,
+        (r) =>
+          r.method !== ELICITATION_REQUEST &&
+          r.method !== "item/tool/requestUserInput",
       );
       state.observedQuestions = [];
       state.historyTurn = null;
@@ -6932,6 +6966,10 @@ export function createAgentClient({
       if (
         !filePreviewOnly &&
         QUESTIONS.has(message.method) &&
+        message.params?.threadId &&
+        (message.method !== "item/tool/requestUserInput" ||
+          message.params.questions == null ||
+          validRequestQuestions(message.params.questions)) &&
         (message.method !== ELICITATION_REQUEST ||
           supportedElicitation(message.params)) &&
         !state.sessionUnavailable &&
