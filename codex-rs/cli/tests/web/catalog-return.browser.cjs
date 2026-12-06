@@ -12,7 +12,7 @@ async function check(browser, phone) {
     const page = await context.newPage();
     const threads = Array.from({ length: 130 }, (_, i) => ({
       id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
-      name: `Weekly report ${i + 1}`,
+      name: `${i >= 80 ? "Older " : ""}Weekly report ${i + 1}`,
       cwd: "/projects/reports",
       source: "cli",
       status: { type: "active", activeFlags: [] },
@@ -30,6 +30,8 @@ async function check(browser, phone) {
         socket = peer;
         let result;
         if (method === "initialize") result = { userAgent: "fixture/0.174.0" };
+        else if (method === "web/catalogViews/owner")
+          result = { owner: "a".repeat(64) };
         else if (method === "thread/loaded/list")
           result = { data: loadedId ? [loadedId] : [], nextCursor: null };
         else if (method === "thread/list") {
@@ -39,6 +41,10 @@ async function check(browser, phone) {
               : threads.filter(
                   (t) =>
                     !archived.has(t.id) &&
+                    (!params.searchTerm ||
+                      t.name
+                        .toLowerCase()
+                        .includes(params.searchTerm.toLowerCase())) &&
                     (!params.includedThreadIds ||
                       params.includedThreadIds.includes(t.id)),
                 );
@@ -208,6 +214,52 @@ async function check(browser, phone) {
       back = page.locator("#back");
     const query = page.locator("#query"),
       grouping = page.locator("#grouping");
+    for (const [term, target, pages] of [
+      ["Older", 83, 1],
+      ["Older", 113, 2],
+      [threads[91].id, 91, 1],
+    ]) {
+      await query.fill("");
+      await query.fill(term);
+      const lookup = page.locator("#catalog-lookup");
+      for (let i = 0; i < pages; i++) {
+        if (i)
+          await lookup
+            .getByText("More title matches", { exact: true })
+            .waitFor();
+        if (phone) await lookup.tap();
+        else await lookup.press("Enter");
+      }
+      await row(target).waitFor();
+      const matches = page.locator("#session-list .session-row");
+      const resultIds = await matches.evaluateAll((rows) =>
+        rows.map((r) => r.dataset.threadId),
+      );
+      const top = await open(target);
+      await page.reload();
+      await page
+        .getByRole("heading", { name: threads[target].name, exact: true })
+        .waitFor();
+      if (pages === 2) await page.goBack();
+      else if (phone) await back.tap();
+      else await back.press("Enter");
+      await assert.doesNotReject(
+        page.waitForFunction(
+          ([id, expected]) =>
+            document.activeElement?.dataset.threadId === id &&
+            JSON.stringify(
+              [...document.querySelectorAll("#session-list .session-row")].map(
+                (r) => r.dataset.threadId,
+              ),
+            ) === JSON.stringify(expected),
+          [threads[target].id, resultIds],
+          { timeout: 6000 },
+        ),
+        "Back after reload must restore the explicit lookup results and focus",
+      );
+      assert.equal(await query.inputValue(), term);
+      await returned(row(target), top);
+    }
     await query.fill("Weekly");
     await grouping.selectOption("directory");
     for (const [i, viaHistory] of [
