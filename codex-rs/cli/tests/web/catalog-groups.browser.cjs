@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
-function catalog(sidebar, unread = [], wakes = {}) {
+function catalog(sidebar, unread = [], wakes = {}, preferences = {}) {
   const defs = [
     ["Atlas notes", "idle", "atlas", "Core"],
     ["Atlas rollout", "active", "atlas", "Core"],
@@ -73,7 +73,10 @@ function catalog(sidebar, unread = [], wakes = {}) {
           peer.send(JSON.stringify({ id, result: { wakes } }));
           return true;
         }
-        if (sidebar && method === "web/preferences/get") {
+        if (
+          (sidebar || Object.keys(preferences).length) &&
+          method === "web/preferences/get"
+        ) {
           peer.send(
             JSON.stringify({
               id,
@@ -81,6 +84,7 @@ function catalog(sidebar, unread = [], wakes = {}) {
                 colorScheme: "dark",
                 palette: "codex",
                 sessionListWidth: sidebar,
+                ...preferences,
               },
             }),
           );
@@ -664,6 +668,89 @@ async function verifySplitRowNames(browser) {
     await p.close();
   }
 }
+async function verifyRowDirectories(browser, split) {
+  const page = await browser.newPage({
+    viewport: { width: split ? 1024 : 320, height: 820 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  const host = catalog(
+    split ? 240 : undefined,
+    [],
+    {},
+    {
+      mobileFontSizes: { other: 24 },
+      desktopFontSizes: { other: 24 },
+    },
+  );
+  host.pinned.clear();
+  const [west, east, waiting] = host.threads;
+  for (const [thread, checkout] of [
+    [west, "west"],
+    [east, "east"],
+    [waiting, "north"],
+  ]) {
+    thread.name =
+      "Reconcile the weekly invoice exports for regional warehouses";
+    thread.cwd = `/work/checkouts/customer-billing/${checkout}/service`;
+    thread.updatedAt = Date.UTC(2025, 8, 25) / 1000;
+  }
+  waiting.status = { type: "active", activeFlags: ["waitingOnUserInput"] };
+  try {
+    await host.setup(page);
+    await page.goto(
+      `${origin}/?${split ? `thread=${host.threads[3].id}` : ""}#token=test`,
+    );
+    const entry = (thread) => page.locator(`#session-entry-${thread.id}`);
+    await entry(west).waitFor();
+    assert.equal(await page.locator("#grouping").inputValue(), "recent");
+    await page.waitForFunction(
+      () =>
+        getComputedStyle(document.querySelector(".row-project")).fontSize ===
+        "24px",
+    );
+    if (split) await page.locator("#query").fill("customer-billing");
+    for (const [thread, checkout] of [
+      [west, "west"],
+      [east, "east"],
+      [waiting, "north"],
+    ]) {
+      const field = entry(thread).locator(
+        split ? ".row-project mark" : ".row-project bdi",
+      );
+      await field.scrollIntoViewIfNeeded();
+      const segment = split ? "customer-billing" : `${checkout}/service`;
+      const shown = await field.evaluate((element, text) => {
+        const node = element.firstChild,
+          start = node.textContent.indexOf(text);
+        if (start < 0) return false;
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + text.length);
+        const field = element.closest(".row-project");
+        const bounds = field.getBoundingClientRect(),
+          rects = [...range.getClientRects()];
+        return (
+          rects.length > 0 &&
+          rects.every(
+            (r) =>
+              r.width > 0 &&
+              r.left >= bounds.left - 1 &&
+              r.right <= bounds.right + 1 &&
+              [r.left + 1, r.right - 1].every((x) =>
+                field.contains(
+                  document.elementFromPoint(x, r.top + r.height / 2),
+                ),
+              ),
+          )
+        );
+      }, segment);
+      assert(shown, `The directory label should visibly show ${segment}`);
+    }
+  } finally {
+    await page.close();
+  }
+}
 async function verifyFilters(browser, width, sidebar = 0) {
   const touch = width < 761,
     ctx = await browser.newContext({
@@ -966,6 +1053,7 @@ if (require.main === module)
     );
     try {
       await verifySplitRowNames(b);
+      for (const split of [false, true]) await verifyRowDirectories(b, split);
       await checkLargeFilterCounts(b);
       await verifyUnchangedRefresh(b);
       for (const touch of [false, true]) {

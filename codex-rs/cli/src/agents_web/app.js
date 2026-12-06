@@ -10038,6 +10038,22 @@ function dialog(title, body, buttons, account = null) {
   }
 }
 let appearanceDraft;
+const directoryList = $("session-list");
+let directoryListWidth = 0;
+function fitDirectoryLabels() {
+  if (!directoryListWidth) return;
+  const fontSize = parseFloat(getComputedStyle(directoryList).fontSize);
+  // Allow for both row buttons and enough text to distinguish checkout paths.
+  directoryList.toggleAttribute(
+    "data-stacked-directory",
+    directoryListWidth < 96 + 16 * fontSize,
+  );
+}
+new ResizeObserver(([entry]) => {
+  if (directoryListWidth === entry.contentRect.width) return;
+  directoryListWidth = entry.contentRect.width;
+  fitDirectoryLabels();
+}).observe(directoryList);
 function applyTextSizes(preferences, draft) {
   const { style } = document.documentElement;
   for (const device of ["desktop", "mobile"]) {
@@ -10050,8 +10066,10 @@ function applyTextSizes(preferences, draft) {
           : preferences[key]?.[role];
       const property = `--${device}-${role}-font-size`;
       const value = size == null ? "" : `${size}px`;
-      if (style.getPropertyValue(property) !== value)
+      if (style.getPropertyValue(property) !== value) {
         style.setProperty(property, value);
+        if (device === "mobile" && role === "other") fitDirectoryLabels();
+      }
     }
   }
 }
