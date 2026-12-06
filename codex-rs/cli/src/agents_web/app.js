@@ -2284,15 +2284,8 @@ const {
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
   jumpToTurn,
   turnOutline,
-  restorePrompt(id, text) {
-    if (state?.selectedId !== id || messageBox.disabled || messageBox.readOnly)
-      return;
-    const field = $("message");
-    field.value = text;
-    field.setSelectionRange(text.length, text.length);
-    field.focus();
-    field.dispatchEvent(new Event("input"));
-  },
+  readComposerSelection,
+  restorePrompt,
 });
 window.addEventListener("popstate", () => {
   decisionInbox.close(false);
@@ -7309,6 +7302,7 @@ function updateDraftCatalog(id, hadDraft, excerptChanged = false) {
 }
 function writeDraft(id, text) {
   if (!id) return;
+  if (recallEdit && id === selected) clearRecallEdit();
   const hadDraft = hasDraft(id);
   const showExcerpt = filter === "drafts" || catalogMatch;
   const before = showExcerpt && draftExcerpt(readDraft(id));
@@ -7408,6 +7402,82 @@ const sideCommands = new Set([
   "status",
 ]);
 const messageBox = $("message");
+const undoRecall = $("undo-recall");
+let recallEdit;
+
+function readComposerSelection() {
+  return {
+    text: messageBox.value,
+    start: messageBox.selectionStart,
+    end: messageBox.selectionEnd,
+    direction: messageBox.selectionDirection,
+  };
+}
+function restorePrompt(id, text, opening) {
+  if (!recallWritable(id)) return;
+  text = text.replace(/\r\n?/g, "\n");
+  const before =
+    opening.text === messageBox.value ? opening : readComposerSelection();
+  if (text === before.text) {
+    messageBox.focus({ preventScroll: true });
+    messageBox.setSelectionRange(text.length, text.length);
+    return;
+  }
+  const visit = client.sessionVisit(id, { allowOffline: true });
+  applyRecallEdit({ visit, before, text }, false);
+}
+function recallWritable(id) {
+  const available = client.historyAvailability(id);
+  return (
+    (available === "online" || available === "offline") &&
+    state.thread?.canAcceptDirectInput !== false &&
+    !messageBox.disabled &&
+    !messageBox.readOnly &&
+    !sending.has(id)
+  );
+}
+function clearRecallEdit() {
+  recallEdit = null;
+  undoRecall.hidden = true;
+}
+function applyRecallEdit(edit, undo) {
+  const { before, text } = edit;
+  messageBox.value = undo ? before.text : text;
+  messageBox.focus({ preventScroll: true });
+  if (undo)
+    messageBox.setSelectionRange(before.start, before.end, before.direction);
+  else messageBox.setSelectionRange(text.length, text.length);
+  messageBox.dispatchEvent(new Event("input"));
+  edit.undone = undo;
+  recallEdit = edit;
+  undoRecall.textContent = undo ? "Redo recall" : "Undo recall";
+  undoRecall.hidden = false;
+}
+function stepRecallEdit(undo) {
+  if (!recallEdit || recallEdit.undone === undo) return false;
+  if (
+    !recallEdit.visit() ||
+    !recallWritable(selected) ||
+    messageBox.value !== (undo ? recallEdit.text : recallEdit.before.text)
+  ) {
+    clearRecallEdit();
+    return false;
+  }
+  applyRecallEdit(recallEdit, undo);
+  return true;
+}
+undoRecall.onclick = () => stepRecallEdit(!recallEdit?.undone);
+messageBox.addEventListener("beforeinput", (event) => {
+  if (!event.cancelable || event.defaultPrevented || isCompositionKey(event))
+    return;
+  const undo = event.inputType === "historyUndo";
+  if (
+    recallEdit &&
+    (undo || event.inputType === "historyRedo") &&
+    stepComposerHistory(event.target, undo)
+  )
+    event.preventDefault();
+});
 let pickerKey = "",
   dismissedPicker = "",
   manualCommands = false;
@@ -8740,21 +8810,36 @@ function restoreRemovedAttachment() {
   messageBox.focus({ preventScroll: true });
 }
 undoAttachment.onclick = restoreRemovedAttachment;
-$("composer").addEventListener("keydown", (event) => {
+function stepComposerHistory(target, undo) {
   if (
-    (event.target === messageBox || event.target === undoAttachment) &&
-    (event.metaKey || event.ctrlKey) &&
-    !event.altKey &&
-    !event.shiftKey &&
-    !isCompositionKey(event) &&
-    event.key.toLowerCase() === "z" &&
+    undo &&
+    (target === messageBox || target === undoAttachment) &&
     canUndoAttachment() &&
     removedAttachment.keyboard &&
     !undoAttachment.disabled
   ) {
-    event.preventDefault();
     restoreRemovedAttachment();
+    return true;
   }
+  return (
+    (target === messageBox || target === undoRecall) && stepRecallEdit(undo)
+  );
+}
+$("composer").addEventListener("keydown", (event) => {
+  if (
+    event.defaultPrevented ||
+    isCompositionKey(event) ||
+    event.altKey ||
+    !(event.metaKey || event.ctrlKey)
+  )
+    return;
+  const key = event.key.toLowerCase();
+  const undo = key === "z" && !event.shiftKey;
+  const redo =
+    (key === "z" && event.shiftKey) ||
+    (key === "y" && event.ctrlKey && !event.metaKey && !event.shiftKey);
+  if ((undo || redo) && stepComposerHistory(event.target, undo))
+    event.preventDefault();
 });
 function attachmentsFor(id) {
   return attachmentDrafts.get(id);
@@ -9106,6 +9191,8 @@ function composerState() {
   $("message").disabled =
     readOnly || !state.selectedId || (sideSelected() && !state.thread);
   messageBox.readOnly = sending.get(state.selectedId) === "retained";
+  if (recallEdit && (!recallEdit.visit() || !recallWritable(selected)))
+    clearRecallEdit();
   messageBox.placeholder = sideSelected()
     ? "Message side conversation…"
     : "Message Codex…";
@@ -9299,6 +9386,7 @@ $("composer").onsubmit = async (event) => {
   event.preventDefault();
   const queue = event.submitter === $("queue-message");
   if ($("send").disabled || (queue && $("queue-message").disabled)) return;
+  if (recallEdit) clearRecallEdit();
   const id = state.selectedId;
   const text = messageBox.value;
   const command =

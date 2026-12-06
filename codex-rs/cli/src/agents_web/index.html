@@ -1069,8 +1069,16 @@
               <p id="picker-empty" role="status" hidden></p>
             </div>
             <ul id="attachments" aria-label="Message attachments" hidden></ul>
-            <button id="undo-attachment" type="button" hidden>
+            <button
+              id="undo-attachment"
+              class="composer-undo"
+              type="button"
+              hidden
+            >
               Undo removal
+            </button>
+            <button id="undo-recall" class="composer-undo" type="button" hidden>
+              Undo recall
             </button>
             <input
               type="file"
