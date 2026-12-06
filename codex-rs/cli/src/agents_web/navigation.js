@@ -1691,6 +1691,7 @@ export function installNavigator({
   sessionWindow,
   openThread,
   threadTitle,
+  reconcile,
   pill,
   sessionGroup,
   restorePrompt,
@@ -1755,10 +1756,12 @@ export function installNavigator({
   function updateHeader() {
     const previous =
       mode === "sessions" && !scope && !catalogLinkScope && previousSession();
-    previousButton.hidden = !previous;
-    previousButton.title = previous ? threadTitle(previous) : "";
-    inboxButton.hidden =
+    if (previousButton.hidden !== !previous) previousButton.hidden = !previous;
+    const title = previous ? threadTitle(previous) : "";
+    if (previousButton.title !== title) previousButton.title = title;
+    const hideInbox =
       mode !== "sessions" || scope !== "attention" || !openDecisionInbox;
+    if (inboxButton.hidden !== hideInbox) inboxButton.hidden = hideInbox;
   }
   previousButton.onclick = () => {
     const previous = previousSession();
@@ -1776,6 +1779,8 @@ export function installNavigator({
     searchCursor,
     localSearch,
     lookup = 0;
+  let refreshLocalSessions, highlightedOption;
+  let renderedLocalSessions = false;
   const seenSearchCursors = new Set();
   const projectedItems = new Map();
   let ownerVisit;
@@ -1789,7 +1794,7 @@ export function installNavigator({
     (!ownerVisit || ownerVisit()) &&
     sourceAccount === client.state.catalogAccount &&
     dialog.open &&
-    client.state.selectedId === sourceThreadId;
+    (Boolean(refreshLocalSessions) || client.state.selectedId === sourceThreadId);
   let archiveCursor = null;
   const archiveCursors = new Set();
   let preferredArchiveId;
@@ -1812,24 +1817,28 @@ export function installNavigator({
       sessionSearch.restoreId = null;
       sessionSearch.userSelected = true;
     }
-    const old = list.children[selected];
-    byId(`navigator-option-${selected}`)?.setAttribute(
-      "aria-selected",
-      "false",
-    );
-    const oldButton = old?.querySelector(".find-in-result");
-    if (oldButton) oldButton.tabIndex = -1;
     selected = Math.min(Math.max(index, 0), list.children.length - 1);
     const row = list.children[selected];
-    const active = byId(`navigator-option-${selected}`);
+    const active = row?.matches(".navigator-option")
+      ? row
+      : row?.querySelector(".navigator-option");
+    if (highlightedOption !== active) {
+      highlightedOption?.setAttribute("aria-selected", "false");
+      const oldButton = highlightedOption
+        ?.closest('[role="row"]')
+        ?.querySelector(".find-in-result");
+      if (oldButton) oldButton.tabIndex = -1;
+      highlightedOption = active;
+      active?.setAttribute("aria-selected", "true");
+      const button = row?.querySelector(".find-in-result");
+      if (button) button.tabIndex = 0;
+    }
     if (!active) {
       keyboardTarget.removeAttribute("aria-activedescendant");
       return;
     }
-    const button = row.querySelector(".find-in-result");
-    if (button) button.tabIndex = 0;
-    active.setAttribute("aria-selected", "true");
-    keyboardTarget.setAttribute("aria-activedescendant", active.id);
+    if (keyboardTarget.getAttribute("aria-activedescendant") !== active.id)
+      keyboardTarget.setAttribute("aria-activedescendant", active.id);
     if (scroll) active.scrollIntoView({ block: "nearest" });
   }
 
@@ -1903,6 +1912,11 @@ export function installNavigator({
       }
       return;
     }
+    if (refreshLocalSessions) {
+      // A catalog notification can remove the clicked row before the next paint.
+      refreshLocalSessions();
+      if (!matches.some((row) => row.id === item.id)) return;
+    }
     dialog.close();
     if (mode === "sessions") openThread(item.id);
     else if (mode === "recall") restorePrompt(sourceThreadId, item.text);
@@ -1956,13 +1970,28 @@ export function installNavigator({
   }
 
   function draw(rows, message, previous = matches?.[selected]?.id) {
+    const local = Boolean(refreshLocalSessions);
+    let next = rows.findIndex((row) => row.id === previous);
+    if (local && next < 0 && previous && rows.length) {
+      const positions = new Map(rows.map((row, i) => [row.id, i]));
+      const neighbor =
+        matches.slice(selected + 1).find((row) => positions.has(row.id)) ??
+        matches.slice(0, selected).findLast((row) => positions.has(row.id));
+      next = positions.get(neighbor?.id) ?? Math.min(selected, rows.length - 1);
+    }
+    next = Math.max(0, next);
     let keepInView = false;
     const old = list.children[selected];
+    const focused = document.activeElement;
+    const focusedOption =
+      local && list.contains(focused) && focused.matches(".navigator-option");
     if (
       old &&
-      catalogLinkScope &&
-      sessionSearch?.userSelected &&
-      document.activeElement === list
+      ((local &&
+        renderedLocalSessions &&
+        previous &&
+        (next !== selected || rows[next]?.id !== previous)) ||
+        (catalogLinkScope && sessionSearch?.userSelected && focused === list))
     ) {
       const option = old.getBoundingClientRect();
       const bounds = list.getBoundingClientRect();
@@ -1973,14 +2002,18 @@ export function installNavigator({
     matches = rows;
     const search = sessionSearch;
     const hasFindActions = rows.some((row) => row.findInSession);
-    input.setAttribute("aria-haspopup", hasFindActions ? "grid" : "listbox");
-    list.setAttribute("role", hasFindActions ? "grid" : "listbox");
-    const elements = rows.map((row, index) => {
+    const role = hasFindActions ? "grid" : "listbox";
+    if (input.getAttribute("aria-haspopup") !== role)
+      input.setAttribute("aria-haspopup", role);
+    if (list.getAttribute("role") !== role) list.setAttribute("role", role);
+    const buildOption = (row, index) => {
       const option = document.createElement("button");
       option.type = "button";
       option.tabIndex = -1;
       option.className = "navigator-option";
-      option.id = `navigator-option-${index}`;
+      option.id = local
+        ? `navigator-session-${row.id}`
+        : `navigator-option-${index}`;
       option.setAttribute("role", hasFindActions ? "gridcell" : "option");
       option.setAttribute("aria-selected", "false");
       const name = document.createElement("span");
@@ -2082,7 +2115,10 @@ export function installNavigator({
         );
       }
       option.onclick = () => {
-        if (matches[index] === row) choose(index);
+        if (local) {
+          if (option.parentNode === list)
+            choose(matches.findIndex((match) => match.id === row.id));
+        } else if (matches[index] === row) choose(index);
       };
       if (!hasFindActions) return option;
       const wrapper = document.createElement("div");
@@ -2106,23 +2142,47 @@ export function installNavigator({
       cell.append(find);
       wrapper.append(cell);
       return wrapper;
-    });
-    list.replaceChildren(...elements);
-    highlight(
-      Math.max(
-        0,
-        rows.findIndex((row) => row.id === previous),
-      ),
-      keepInView,
-    );
+    };
+    if (local) {
+      if (!renderedLocalSessions) list.replaceChildren();
+      reconcile(
+        list,
+        rows.map((row, index) => ({
+          key: row.id,
+          version: [
+            row.title,
+            row.detail,
+            JSON.stringify(row.matchedField),
+            row.timestamp,
+            row.id === client.state.mainId,
+          ],
+          build: () => buildOption(row, index),
+          update(option) {
+            const previous = option.lastElementChild;
+            const current = pill(row.thread, previous);
+            if (current !== previous && !previous.isEqualNode(current))
+              previous.replaceWith(current);
+          },
+        })),
+      );
+    } else {
+      if (renderedLocalSessions) reconcile(list, []);
+      list.replaceChildren(...rows.map(buildOption));
+    }
+    renderedLocalSessions = local;
+    highlight(next, keepInView);
+    if (focusedOption && !list.contains(document.activeElement))
+      (focused.isConnected ? focused : keyboardTarget).focus({
+        preventScroll: true,
+      });
     if (focusedFind) {
       const target = list.querySelector(
         `.find-in-result[data-session="${CSS.escape(focusedFind)}"]`,
       );
       (target ?? input).focus({ preventScroll: true });
     }
-    empty.textContent = message;
-    empty.hidden = !message;
+    if (empty.textContent !== message) empty.textContent = message;
+    if (empty.hidden !== !message) empty.hidden = !message;
   }
 
   function previewText(item, turn) {
@@ -2676,6 +2736,7 @@ export function installNavigator({
     const current = ++generation;
     clearTimeout(timer);
     sessionSearch = null;
+    refreshLocalSessions = null;
     more.disabled = false;
     updateHeader();
     const term = input.value.trim();
@@ -2825,27 +2886,38 @@ export function installNavigator({
     }
     const match = sessionSearchPattern(term);
     const exactId = exactSessionId(query);
+    if (scope || !query) {
+      refreshLocalSessions = (notice = note) => {
+        note = notice;
+        updateHeader();
+        if (match && !exactId) client.loadProjectNames();
+        const confirmed = exactId && client.catalogSessionById(exactId);
+        const rows = localSessionMatches(query, match, exactId, confirmed);
+        const hideMore = Boolean(query) || !client.state.hasMoreThreads;
+        const focusMore = document.activeElement === more;
+        if (more.hidden !== hideMore) more.hidden = hideMore;
+        if (focusMore && hideMore)
+          keyboardTarget.focus({ preventScroll: true });
+        draw(
+          exactId ? orderSessionMatches(rows, byCreation) : rows,
+          note ||
+            (rows.length
+              ? ""
+              : scope
+                ? "No matching sessions in the loaded list."
+                : "No sessions loaded."),
+        );
+      };
+      return refreshLocalSessions();
+    }
     const confirmed = exactId && client.catalogSessionById(exactId);
     if (match && !exactId) client.loadProjectNames();
     const local = localSessionMatches(query, match, exactId, confirmed);
-    if (scope) {
-      draw(
-        exactId ? orderSessionMatches(local, byCreation) : local,
-        local.length ? "" : "No matching sessions in the loaded list.",
-      );
-      return;
-    }
     draw(
-      query ? orderSessionMatches(local, byCreation) : local,
-      note ||
-        (local.length
-          ? ""
-          : query
-            ? "Searching sessions…"
-            : "No sessions loaded."),
+      orderSessionMatches(local, byCreation),
+      note || (local.length ? "" : "Searching sessions…"),
       restoreId,
     );
-    if (!query) return;
     const search = (sessionSearch = {
       generation: current,
       query: term,
@@ -3120,8 +3192,9 @@ export function installNavigator({
       return findSessions(sessionSearch);
     }
     const n = generation;
-    const focusedArchivePage =
-      mode === "archived" && document.activeElement === more;
+    const focusedPage =
+      (mode === "archived" || refreshLocalSessions) &&
+      document.activeElement === more;
     more.disabled = true;
     try {
       if (mode === "messages" && !localSearch && searchCursor) {
@@ -3135,17 +3208,23 @@ export function installNavigator({
       await (mode !== "sessions"
         ? client.loadOlderTurns()
         : client.loadMoreThreads());
-      if (current(n)) update();
+      if (current(n)) {
+        if (refreshLocalSessions) refreshLocalSessions("");
+        else update();
+      }
     } catch (error) {
       if (current(n)) {
-        empty.textContent = error.message;
-        empty.hidden = false;
+        if (refreshLocalSessions) refreshLocalSessions(error.message);
+        else {
+          empty.textContent = error.message;
+          empty.hidden = false;
+        }
       }
     } finally {
       if (current(n)) {
         more.disabled = false;
         if (
-          focusedArchivePage &&
+          focusedPage &&
           (document.activeElement === document.body ||
             document.activeElement === more)
         )
@@ -3160,6 +3239,7 @@ export function installNavigator({
     clearTimeout(timer);
     projectedItems.clear();
     sessionSearch = null;
+    refreshLocalSessions = null;
   });
   document.addEventListener("keydown", (event) => {
     if (
@@ -3307,6 +3387,7 @@ export function installNavigator({
     refreshScopedSessions() {
       rememberVisit();
       if (!dialog.open) return;
+      if (refreshLocalSessions) return refreshLocalSessions();
       const search = sessionSearch;
       if (search?.saved && activeSessionSearch(search)) {
         const revised =
@@ -3321,11 +3402,10 @@ export function installNavigator({
         }
       }
       if (
-        (scope &&
-          (!sessionSearch?.link ||
-            (!sessionSearch.link.links &&
-              sessionSearch.inScope !== linkInScope(sessionSearch.link)))) ||
-        (mode === "sessions" && !input.value.trim() && !matches.length)
+        scope &&
+        search?.link &&
+        !search.link.links &&
+        search.inScope !== linkInScope(search.link)
       )
         update();
     },
