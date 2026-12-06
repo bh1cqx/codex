@@ -1772,6 +1772,7 @@ function neighboringPin(id, step) {
 }
 let movingPins = null;
 let catalogNavigation = 0;
+let browsingCatalogByScroll = false;
 async function movePin(id, target, placement) {
   if (
     !target ||
@@ -1960,19 +1961,7 @@ async function runRowAction(id, key, revision) {
         neighboringPin(id, up ? -1 : 1),
         up ? "before" : "after",
       );
-      if (follow && moved) {
-        const reveal = () => {
-          if (navigation !== catalogNavigation) return;
-          const handle = pin();
-          if (handle && handle === document.activeElement)
-            positionCatalogRow(handle);
-        };
-        requestAnimationFrame(() => {
-          reveal();
-          // Offscreen rows can acquire their measured heights after the scroll.
-          requestAnimationFrame(reveal);
-        });
-      }
+      if (follow && moved) revealCatalogFocus(pin, { navigation });
     } else if (key === "copy-link") {
       await copySessionLink(id);
     } else if (key === "copy-directory") {
@@ -3458,6 +3447,7 @@ for (const type of [
   "pointerdown",
   "wheel",
   "touchstart",
+  "touchmove",
   "keydown",
   "input",
   "focusin",
@@ -3465,11 +3455,21 @@ for (const type of [
   document.addEventListener(
     type,
     (event) => {
+      const inCatalog = $("catalog").contains(event.target);
+      const scrolling = type === "wheel" || type === "touchmove";
+      if (inCatalog && scrolling) browsingCatalogByScroll = true;
+      else if (type === "keydown" && (event.key === "Tab" || inCatalog))
+        browsingCatalogByScroll = false;
+      else if (type === "pointerdown" && inCatalog)
+        browsingCatalogByScroll = event.target === $("catalog");
       if (
         type !== "focusin" &&
-        !(type === "keydown" && event.altKey &&
-          (event.key === "ArrowUp" || event.key === "ArrowDown")) &&
-        $("catalog").contains(event.target)
+        !(
+          type === "keydown" &&
+          event.altKey &&
+          (event.key === "ArrowUp" || event.key === "ArrowDown")
+        ) &&
+        inCatalog
       )
         catalogNavigation++;
       const internalFocus =
@@ -3480,9 +3480,7 @@ for (const type of [
         pendingCatalogReturn = null;
         // The split view can accept input before the return to the catalog is painted.
         if (renderedThread && state?.selectedId === null) {
-          const scroll =
-            (type === "wheel" || type === "touchstart") &&
-            $("catalog").contains(event.target);
+          const scroll = (scrolling || type === "touchstart") && inCatalog;
           catalogReturnInteraction = scroll ? "scroll" : "control";
         }
       }
@@ -3529,6 +3527,41 @@ function positionCatalogRow(target, y) {
   const delta = offset - top;
   if (Math.abs(delta) > 0.5) catalog.scrollTop += delta;
   return delta;
+}
+
+function catalogControlInView(control) {
+  const box = control.getBoundingClientRect();
+  const view = $("catalog").getBoundingClientRect();
+  return (
+    box.width > 0 &&
+    box.height > 0 &&
+    box.bottom > view.top &&
+    box.top < view.bottom &&
+    box.right > view.left &&
+    box.left < view.right
+  );
+}
+
+function revealCatalogFocus(
+  getControl,
+  { navigation = catalogNavigation, center = false },
+) {
+  const reveal = () => {
+    if (navigation !== catalogNavigation) return;
+    const control = getControl();
+    if (control && control === document.activeElement)
+      positionCatalogRow(
+        control,
+        center
+          ? ($("catalog").clientHeight - control.offsetHeight) / 2
+          : undefined,
+      );
+  };
+  requestAnimationFrame(() => {
+    reveal();
+    // Offscreen rows can acquire their measured heights after the scroll.
+    requestAnimationFrame(reveal);
+  });
 }
 
 function catalogScrollAnchor() {
@@ -3921,15 +3954,21 @@ function renderCatalog() {
     if (ownedFocus) $("catalog-title").focus({ preventScroll: true });
   }
   const focused = document.activeElement;
-  const entry = focused?.closest(".session-entry");
-  const control = focused?.matches(".row-more")
+  const menuTrigger = rowMenu.focusedTrigger;
+  const trigger = menuTrigger || focused;
+  const entry = trigger?.closest(".session-entry");
+  const control = trigger?.matches(".row-more")
     ? ".row-more"
-    : focused?.matches(".row-pin")
+    : trigger?.matches(".row-pin")
       ? ".row-pin"
-      : null;
-  const focusedId =
-    rowMenu.focusedRowId ||
-    entry?.querySelector(".session-row")?.dataset.threadId;
+      : ".session-row";
+  const focusedId = entry?.querySelector(".session-row")?.dataset.threadId;
+  const followFocus =
+    focusedId &&
+    !browsingCatalogByScroll &&
+    !entry.hasAttribute("data-pinned") &&
+    (menuTrigger || trigger.matches(":focus-visible")) &&
+    catalogControlInView(trigger);
   const previous = renderedLists.get(list);
   const heading = focused
     ?.closest(".group-row")
@@ -3949,20 +3988,36 @@ function renderCatalog() {
   syncSelectionActions(sessionSelection.count);
   syncPinReorder();
   if (focusedId) {
-    const updated = $(`session-entry-${focusedId}`);
-    if (updated?.hidden) {
-      list
-        .querySelector(
+    const getControl = (updated = $(`session-entry-${focusedId}`)) => {
+      if (updated?.hidden)
+        return list.querySelector(
           `.group-toggle[aria-controls~="${CSS.escape(updated.id)}"]`,
-        )
-        ?.focus({ preventScroll: true });
-    } else if (!updated) {
-      const next =
+        );
+      if (updated)
+        return (
+          updated.querySelector(control) || updated.querySelector(".session-row")
+        );
+      return (
         adjacentCatalogRow(list, previous.keys(), focusedId) ||
-        activeCatalogFilter();
-      next?.focus({ preventScroll: true });
-    } else if (control && !entry.isConnected) {
-      updated.querySelector(control).focus({ preventScroll: true });
+        activeCatalogFilter()
+      );
+    };
+    const updated = $(`session-entry-${focusedId}`);
+    const target = getControl(updated);
+    if (
+      (!updated || updated.hidden || (!menuTrigger && !entry.isConnected)) &&
+      target !== document.activeElement
+    )
+      target?.focus({ preventScroll: true });
+    if (
+      followFocus &&
+      !updated?.hasAttribute("data-pinned") &&
+      list.contains(target) &&
+      !catalogControlInView(target)
+    ) {
+      if (menuTrigger && updated && !updated.hidden) rowMenu.dismiss(true);
+      if (target === document.activeElement)
+        revealCatalogFocus(getControl, { center: true });
     }
   } else if (heading && !heading.isConnected) {
     const current = list.querySelector(

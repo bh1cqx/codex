@@ -1511,9 +1511,9 @@ export function installRowMenu(
   return {
     sync,
     dismiss,
-    get focusedRowId() {
+    get focusedTrigger() {
       return !toolbarIds && id && menu.contains(document.activeElement)
-        ? id
+        ? triggerFor(currentRow())
         : null;
     },
   };

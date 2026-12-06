@@ -138,7 +138,112 @@ async function verifyActivityTime(browser, phone) {
   }
 }
 
-async function verify(browser, phone) {
+async function verifyLiveMoves({ page, phone, ids, threads, socket, row, more, focusOn }) {
+  await page.locator("#grouping").selectOption("status");
+  const target = 22;
+  const query = page.locator("#query");
+  const selected = row(12);
+  const opener = phone ? more(target) : row(target);
+  const change = async (working, index = target) => {
+    const status = working
+      ? { type: "active", activeFlags: [] }
+      : { type: "idle" };
+    threads[index].status = status;
+    socket.send(
+      JSON.stringify({
+        method: "thread/status/changed",
+        params: { threadId: ids[index], status },
+      }),
+    );
+    const label = working ? "working" : "idle";
+    await row(index).locator(`.pill[data-status="${label}"]`)
+      .waitFor({ state: "attached" });
+  };
+  const visibleFocus = (selector, within = `#session-entry-${ids[target]}`) =>
+    assert.doesNotReject(
+      page.waitForFunction(
+        (selector) => {
+          const el = document.querySelector(selector);
+          if (!el || el !== document.activeElement) return false;
+          const box = el.getBoundingClientRect();
+          const pane = document
+            .getElementById("catalog").getBoundingClientRect();
+          return box.top >= pane.top - 1 && box.bottom <= pane.bottom + 1;
+        },
+        `${within} ${selector}`,
+        { timeout: 4000 },
+      ),
+      "The live move must keep the focused session visible",
+    );
+  const focusTarget = async () => {
+    await query.focus();
+    await page.keyboard.press("ArrowDown");
+    for (let i = 0; i <= threads.length; i++) {
+      const focused = await page.evaluate(
+        () => document.activeElement?.dataset.threadId,
+      );
+      if (focused === ids[target]) break;
+      await page.keyboard.press("ArrowDown");
+    }
+    await focusOn(row(target));
+  };
+  await selected.click({ modifiers: ["Control"] });
+  await focusTarget();
+  await change(true);
+  await visibleFocus(".session-row");
+  await change(false);
+  await visibleFocus(".session-row");
+  assert.equal(await selected.getAttribute("aria-pressed"), "true");
+
+  await change(true, 5);
+  const groupSelector = '.group-toggle[data-group="working"]';
+  const working = page.locator(groupSelector);
+  await working.click();
+  await focusTarget();
+  await change(true);
+  await row(target).waitFor({ state: "hidden" });
+  await visibleFocus(groupSelector, "#session-list");
+  await page.keyboard.press("Enter");
+  await row(target).waitFor();
+  assert.equal(await working.getAttribute("aria-expanded"), "true");
+  await change(false);
+  await focusTarget();
+
+  if (phone) await opener.tap();
+  else await page.keyboard.press("Shift+F10");
+  const menu = page.locator("#row-menu");
+  await menu.waitFor();
+  await change(true);
+  await menu.waitFor({ state: "hidden" });
+  await visibleFocus(phone ? ".row-more" : ".session-row");
+
+  await query.focus();
+  await change(false);
+  await focusOn(query);
+  await focusTarget();
+  const offscreen = () => row(target).evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const pane = document.getElementById("catalog").getBoundingClientRect();
+    return box.bottom <= pane.top || box.top >= pane.bottom;
+  });
+  await page.locator("#catalog").evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight;
+  });
+  assert(await offscreen(), "The user scrolled away from the focused row");
+  await change(true);
+  await focusOn(row(target));
+  assert(
+    await offscreen(),
+    "A live move must respect prior scrolling",
+  );
+  await page.keyboard.press("Enter");
+  await page
+    .getByRole("heading", { name: threads[target].name, exact: true })
+    .waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("thread"), ids[target]);
+}
+
+async function verify(browser, phone, liveMoves = false) {
   const context = await browser.newContext({
     viewport: { width: phone ? 320 : 1280, height: 800 },
     isMobile: phone,
@@ -148,7 +253,7 @@ async function verify(browser, phone) {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     const ids = Array.from(
-      { length: 12 },
+      { length: liveMoves ? 40 : 12 },
       (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
     );
     const threads = ids.map((id, i) => ({
@@ -170,7 +275,9 @@ async function verify(browser, phone) {
     await fixture(ids, ({ id, method, params, peer }) => {
       socket = peer;
       let result;
-      if (method === "thread/list")
+      if (method === "thread/loaded/list" && liveMoves)
+        result = { data: ids, nextCursor: null };
+      else if (method === "thread/list")
         result = {
           data:
             params.archived || params.sourceKinds?.length
@@ -208,6 +315,13 @@ async function verify(browser, phone) {
     const focusOn = async (locator) =>
       assert(await locator.evaluate((el) => el === document.activeElement));
     await page.goto(origin + "/#token=test");
+    if (liveMoves) {
+      await row(ids.length - 1).waitFor();
+      await verifyLiveMoves({
+        page, phone, ids, threads, socket, row, more, focusOn,
+      });
+      return;
+    }
     await row(11).waitFor();
     const filter = page.locator(
       phone ? "#more-filters" : '[data-filter="unread"]',
@@ -366,6 +480,7 @@ if (require.main === module)
     ).launch();
     try {
       for (const phone of [false, true]) {
+        await verify(browser, phone, true);
         await verifyActivityTime(browser, phone);
         await verify(browser, phone);
       }
