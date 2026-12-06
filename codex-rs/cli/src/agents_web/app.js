@@ -4777,16 +4777,16 @@ function toolCode(value, language, className = "") {
   highlightToolText(pre, pretty(value) ?? "", language);
   return pre;
 }
-function mcpText(text) {
+function toolResultText(text) {
   const paragraph = el("p", "tool-result-text", text);
   paragraph.dir = "auto";
   return paragraph;
 }
-function mcpMedia({ type, mimeType, data }) {
+function toolResultMedia(type, mimeType, data) {
   const mime =
     typeof mimeType === "string" ? mimeType.trim().toLowerCase() : "";
   const label = `Returned ${type}${mime ? ` (${mime})` : ""}`;
-  const fallback = mcpText(label);
+  const fallback = toolResultText(label);
   if (type !== "image" || !mime || typeof data !== "string") return fallback;
   const prefix = `data:${mime};base64,`;
   if (data.slice(0, 5).toLowerCase() === "data:") {
@@ -4803,16 +4803,42 @@ function mcpMedia({ type, mimeType, data }) {
   image.src = src;
   return image;
 }
+function appendDynamicResult(body, blocks, failed) {
+  const output = document.createDocumentFragment();
+  for (const block of blocks ?? []) {
+    let extra;
+    if (block?.type === "inputText" && typeof block.text === "string") {
+      const { type, text, ...fields } = block;
+      output.append(toolResultText(text));
+      extra = fields;
+    } else if (block?.type === "inputImage" || block?.type === "inputAudio") {
+      const media = block.type === "inputImage" ? "image" : "audio";
+      const { type, [`${media}Url`]: url, ...fields } = block;
+      const mime =
+        typeof url === "string" &&
+        /^data:([\w.+-]+\/[\w.+-]+);base64,/i.exec(url)?.[1];
+      output.append(toolResultMedia(media, mime, url));
+      extra = fields;
+    } else output.append(toolCode(block));
+    if (extra && Object.keys(extra).length) output.append(toolCode(extra));
+  }
+  if (
+    !output.childElementCount ||
+    (failed && !output.querySelector("img") && !output.textContent.trim())
+  )
+    output.append(toolResultText(failed ? "No error details." : "No output."));
+  body.append(output);
+}
 function appendMcpResult(body, { content, structuredContent, ...details }) {
   for (const block of content) {
     let extra;
     if (block?.type === "text" && typeof block.text === "string") {
       const { type, text, ...fields } = block;
-      body.append(mcpText(text));
+      body.append(toolResultText(text));
       extra = fields;
     } else if (block?.type === "image" || block?.type === "audio") {
       const { type, mimeType, data, ...fields } = block;
-      body.append(mcpMedia({ type, mimeType, data }));
+      body.append(toolResultMedia(type, mimeType, data));
       extra = fields;
     } else if (
       block?.type === "resource" &&
@@ -4824,7 +4850,7 @@ function appendMcpResult(body, { content, structuredContent, ...details }) {
       body.append(
         el("div", "tool-field", blob == null ? "Resource" : "Binary resource"),
       );
-      if (typeof text === "string") body.append(mcpText(text));
+      if (typeof text === "string") body.append(toolResultText(text));
       else if (text != null) properties.text = text;
       extra = { ...fields, resource: properties };
     } else {
@@ -4867,23 +4893,26 @@ function toolContent(item) {
       body.append(el("pre", "command-output", item.aggregatedOutput));
   } else if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
     const result = item.error ?? item.result ?? item.contentItems;
+    const dynamic = item.type === "dynamicToolCall";
+    const failed = Boolean(item.error) || toolOutcome(item) === "failed";
     if (item.arguments != null) {
       body.append(el("div", "tool-field", "Input"), toolCode(item.arguments));
     }
-    if (result != null) {
-      body.append(
-        el(
-          "div",
-          "tool-field",
-          item.error || item.result?.isError ? "Error" : "Output",
-        ),
-      );
+    if (result != null || (dynamic && failed)) {
+      body.append(el("div", "tool-field", failed ? "Error" : "Output"));
       if (
         item.type === "mcpToolCall" &&
         !item.error &&
         Array.isArray(result.content)
       )
         appendMcpResult(body, result);
+      else if (
+        dynamic &&
+        item.error == null &&
+        item.result == null &&
+        (result == null || Array.isArray(result))
+      )
+        appendDynamicResult(body, result, failed);
       else body.append(toolCode(result));
     }
   } else {
