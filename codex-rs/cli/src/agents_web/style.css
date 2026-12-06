@@ -1670,6 +1670,16 @@ kbd {
   color: var(--ink);
   font-weight: 540;
 }
+.snippet .row-question {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.snippet .row-question b {
+  color: var(--request-ink, var(--input));
+}
 .snippet-line b {
   color: var(--ink);
   font-size: var(--other-font-size, 12px);

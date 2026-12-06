@@ -77,6 +77,7 @@ import {
   isCompositionKey,
   scrollByPage,
   sessionSearchFields,
+  sessionQuestion,
   sessionSearchPattern,
   pastedSessionLink,
   linkedSessionLabels,
@@ -2885,6 +2886,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     previous.model === search.model &&
     previous.provider === search.provider &&
     previous.savedMatch === savedMatch &&
+    previous.question === search.question &&
     sameRowVersion(previous.draftPreview, draftPreview) &&
     previous.attachmentName === attachmentName &&
     previous.attachmentCount === attachmentCount
@@ -2908,6 +2910,14 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   );
   const snippet = node.querySelector(".snippet");
   snippet.replaceChildren();
+  if (search.question) {
+    const line = el("span", "snippet-line row-question");
+    const text = el("bdi");
+    markCatalogMatch(text, search.question, match, true);
+    line.append(el("b", "", "Question"), " ", text);
+    line.title = search.question;
+    snippet.append(line);
+  }
   let contextMatch = false;
   for (const [label, text] of match
     ? sessionSearchFields(thread, search.projectName)
@@ -2954,7 +2964,9 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   ]) {
     if (
       !text ||
-      ((filter === "drafts" || operation || contextMatch) && !match?.test(text))
+      ((filter === "drafts" || operation || contextMatch || search.question) &&
+        !match?.test(text)) ||
+      (search.question && text === search.question)
     )
       continue;
     const line = el(
@@ -3980,8 +3992,13 @@ function renderCatalog() {
           ? "title"
           : null;
     const projectName = match ? client.projectName(thread.projectId) : "";
+    const question =
+      match || (key === "input" && filter !== "drafts")
+        ? sessionQuestion(thread, match)
+        : undefined;
     if (
       match &&
+      !question &&
       !savedMatch &&
       !Array.isArray(draftPreview) &&
       !sessionSearchFields(thread, projectName).some(
@@ -4003,6 +4020,7 @@ function renderCatalog() {
     const color = colors?.[thread.id];
     const search = {
       match,
+      question,
       projectName,
       model: match && thread.model,
       provider: match && thread.modelProvider,
