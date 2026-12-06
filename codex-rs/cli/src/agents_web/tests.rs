@@ -805,11 +805,46 @@ fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -
     for (name, value) in [
         ("currentAccountOnly", json!(false)),
         ("cursor", json!({"offset":25})),
-        ("archived", json!(true)),
     ] {
         let mut invalid = p.clone();
         invalid[name] = value;
         assert!(client_message(&request(invalid), &mut tab, "/workspace").is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn archived_session_search_requires_current_account_and_named_sources() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let request = |p: &Value| json!({"id":5,"method":"thread/search","params":p}).to_string();
+    let params = json!({
+        "archived": true,
+        "currentAccountOnly": true,
+        "sourceKinds": ["cli", "vscode", "exec", "appServer", "subAgent"],
+        "searchTerm": "garden",
+        "sortKey": "recency_at",
+        "limit": 25,
+        "cursor": "opaque+/=next"
+    });
+    let Some(BrowserRequest::Forward(wire)) =
+        client_message(&request(&params), &mut tab, "/workspace").map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a forwarded archived search")
+    };
+    assert_eq!(serde_json::from_str::<Value>(&wire)?["params"], params);
+    for (name, value) in [
+        ("currentAccountOnly", Value::Null),
+        ("currentAccountOnly", json!(false)),
+        ("sourceKinds", Value::Null),
+        ("sourceKinds", json!([])),
+        ("sourceKinds", json!(["cli", "unknown"])),
+        ("sourceKinds", json!("cli")),
+        ("archived", json!("true")),
+        ("includeAttachedThreads", json!(true)),
+    ] {
+        let mut invalid = params.clone();
+        invalid[name] = value;
+        assert!(client_message(&request(&invalid), &mut tab, "/workspace").is_err());
     }
     Ok(())
 }

@@ -2030,6 +2030,19 @@ fn client_message(
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))
 }
 
+fn archive_search_sources(params: &serde_json::Value) -> bool {
+    let Some(sources) = params["sourceKinds"].as_array() else {
+        return false;
+    };
+    !sources.is_empty()
+        && sources.iter().all(|source| {
+            matches!(
+                source.as_str(),
+                Some("cli" | "vscode" | "exec" | "appServer" | "subAgent")
+            )
+        })
+}
+
 fn allow_client_request(req: &JSONRPCRequest) -> bool {
     let fields: &[&str] = match req.method.as_str() {
         "thread/list" | "thread/loaded/list" | "thread/turns/list" | "thread/items/list"
@@ -2141,12 +2154,15 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
                         .is_some_and(|s| !s.trim().is_empty())
                     && (p["cursor"].is_null()
                         || p["cursor"].as_str().is_some_and(|s| !s.is_empty()))
+                    && p.get("archived")
+                        .is_none_or(|archived| *archived == true && archive_search_sources(p))
             }) =>
         {
             &[
                 "searchTerm",
                 "currentAccountOnly",
                 "sourceKinds",
+                "archived",
                 "limit",
                 "sortKey",
                 "cursor",

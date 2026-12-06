@@ -2767,7 +2767,46 @@ export function createAgentClient({
     }
   }
 
-  function archiveListPage(page, id) {
+  async function savedSearchPage({ searchTerm, cursor, sortKey }, archived) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    const peer = socket,
+      account = catalogAccount;
+    const { data, nextCursor } = await request("thread/search", {
+      searchTerm,
+      ...(cursor !== null && { cursor }),
+      ...(archived && { archived: true }),
+      currentAccountOnly: true,
+      sourceKinds: NAMED_SOURCES,
+      sortKey,
+      limit: THREAD_PAGE,
+    });
+    if (
+      peer !== socket ||
+      account !== catalogAccount ||
+      state.connection !== "connected"
+    )
+      throw new Error("The session catalog changed during search.");
+    if (
+      nextCursor != null &&
+      (typeof nextCursor !== "string" || !nextCursor.length)
+    )
+      throw new Error("Codex returned an invalid session search cursor.");
+    if (!Array.isArray(data) || (archived && data.length > THREAD_PAGE))
+      throw new Error("Codex returned an invalid session search page.");
+    return {
+      data: data
+        .filter((hit) =>
+          archived
+            ? archivedRow(hit?.thread) && typeof hit.snippet === "string"
+            : hit?.thread && visibleThread(hit.thread),
+        )
+        .map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet })),
+      nextCursor: nextCursor ?? null,
+    };
+  }
+
+  function archivePage(page, id) {
+    if (page.searchTerm !== undefined) return savedSearchPage(page, true);
     return request("thread/list", {
       ...page,
       archived: true,
@@ -2779,19 +2818,14 @@ export function createAgentClient({
     });
   }
 
-  async function listArchived(
-    cursor = null,
-    limit = THREAD_PAGE,
-    sortKey = "recency_at",
-  ) {
+  async function loadArchivePage(origin) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     const peer = socket,
       account = catalogAccount;
-    const origin = { cursor, limit, sortKey };
     const removed = new Set();
     archiveListings.add(removed);
     try {
-      const page = await archiveListPage(origin);
+      const page = await archivePage(origin);
       if (
         !archiveListings.has(removed) ||
         peer !== socket ||
@@ -2834,11 +2868,11 @@ export function createAgentClient({
       const indexed = verifyLoadedMembership && acceptsListIds;
       // Older daemons ignore includedThreadIds. Recheck the page that supplied the row.
       const page = indexed
-        ? await archiveListPage(
+        ? await archivePage(
             { cursor: null, limit: 1, sortKey: "recency_at" },
             threadId,
           )
-        : await archiveListPage(visit.page);
+        : await archivePage(visit.page);
       checkVisit();
       if (
         !Array.isArray(page?.data) ||
@@ -7324,7 +7358,18 @@ export function createAgentClient({
     closeProjectSessions() {
       projectListing = null;
     },
-    listArchived,
+    listArchived(cursor = null, limit = THREAD_PAGE, sortKey = "recency_at") {
+      return loadArchivePage({ cursor, limit, sortKey });
+    },
+    async searchArchivedMessages(
+      searchTerm,
+      cursor = null,
+      sortKey = "recency_at",
+    ) {
+      if (typeof searchTerm !== "string" || !searchTerm.trim())
+        throw new Error("Enter words to search saved messages.");
+      return loadArchivePage({ cursor, sortKey, searchTerm });
+    },
     closeArchived,
     hasArchivedSession: (id) => archiveOrigins.has(id),
     readArchivedPage,
@@ -7336,38 +7381,8 @@ export function createAgentClient({
       historyChanged = true;
       refresh().catch(report);
     },
-    async searchSessions(searchTerm, cursor = null, sortKey = "recency_at") {
-      if (singleThreadId) throw new Error(fixedWindow);
-      const peer = socket,
-        account = catalogAccount;
-      const { data, nextCursor } = await request("thread/search", {
-        searchTerm,
-        ...(cursor !== null && { cursor }),
-        currentAccountOnly: true,
-        sourceKinds: ["cli", "vscode", "exec", "appServer", "subAgent"],
-        sortKey,
-        limit: THREAD_PAGE,
-      });
-      if (
-        peer !== socket ||
-        account !== catalogAccount ||
-        state.connection !== "connected"
-      )
-        throw new Error("The session catalog changed during search.");
-      if (
-        nextCursor != null &&
-        (typeof nextCursor !== "string" || !nextCursor.length)
-      )
-        throw new Error("Codex returned an invalid session search cursor.");
-      return {
-        data: data
-          .filter(({ thread }) => visibleThread(thread))
-          .map(({ thread, snippet }) => ({
-            ...thread,
-            searchSnippet: snippet,
-          })),
-        nextCursor: nextCursor ?? null,
-      };
+    searchSessions(searchTerm, cursor = null, sortKey = "recency_at") {
+      return savedSearchPage({ cursor, sortKey, searchTerm }, false);
     },
     async listTmuxSessions() {
       const { sessions } = await request("web/tmux/list", {});
