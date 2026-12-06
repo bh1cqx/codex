@@ -49,6 +49,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::Ipv4Addr;
@@ -896,10 +897,13 @@ async fn relay(
             done = async { goal_change.as_mut().expect("pending goal change").await }, if goal_change.is_some() => {
                 goal_change = None;
                 let (id, owner, generation, result) = done?;
-                let message = match result {
-                    Ok(value) if generation == tab.selection_generation && goal_actions::writable(&tab, &owner) => json!({"id":id,"result":value}).to_string(),
-                    Ok(_) => rpc_error(Some(&id), -32000, goal_actions::SELECT),
-                    Err(error) => rpc_error(Some(&id), -32000, &error.to_string()),
+                let message = if generation == tab.selection_generation && goal_actions::writable(&tab, &owner) {
+                    match result {
+                        Ok(value) => json!({"id":id,"result":value}).to_string(),
+                        Err(error) => rpc_error(Some(&id), -32000, &error.to_string()),
+                    }
+                } else {
+                    rpc_error(Some(&id), -32000, goal_actions::SELECT)
                 };
                 browser.send(BrowserMessage::text(message)).await?;
             }
@@ -995,7 +999,7 @@ async fn relay(
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"The temporary side conversation disconnected."}}).to_string())).await?;
                         }
                         let closed=json!({"method":"thread/closed","params":{"threadId":temp.id}}).to_string();
-                        if forward_daemon(&closed,&mut tab) {browser.send(BrowserMessage::text(closed)).await?;}
+                        if let Some(message) = browser_daemon_message(&closed, &mut tab) {browser.send(BrowserMessage::text(message.into_owned())).await?;}
                     }
                 }
             }
@@ -1041,8 +1045,11 @@ async fn relay(
                     let projects_before = tab.catalog_projects_generation;
                     if let Some(response) = tab.terminal_response(&text).or_else(|| tab.goal_response(&text)) {
                         browser.send(BrowserMessage::text(response)).await?;
-                    } else if forward_daemon(&text, &mut tab) {
-                        let bytes = axum::body::Bytes::from(text);
+                    } else if let Some(message) = browser_daemon_message(&text, &mut tab) {
+                        let bytes = match message {
+                            Cow::Borrowed(_) => axum::body::Bytes::from(text),
+                            Cow::Owned(projected) => axum::body::Bytes::from(projected),
+                        };
                         browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
                     }
                     if projects_before != tab.catalog_projects_generation && let Some(lookup) = project_lookup.take() {
@@ -2375,6 +2382,7 @@ impl BrowserTab {
         match goal {
             Some(goal) if goal.as_ref().is_none_or(|g| g.thread_id == owner) => {
                 let can_manage = goal_actions::writable(self, &owner);
+                let goal = goal.map(goal_actions::browser_goal);
                 Some(json!({"id":id,"result":{"goal":goal,"canManage":can_manage}}).to_string())
             }
             _ => Some(rpc_error(Some(&id), -32603, "Session goal unavailable.")),
@@ -2783,40 +2791,49 @@ fn workspace_routing_ready(params: &serde_json::Value) -> bool {
     params["reason"].as_str() == Some("workspaceRoutingReady")
 }
 
-fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
-    let Ok(envelope) = serde_json::from_str::<DaemonEnvelope>(text) else {
-        return false;
-    };
+fn browser_daemon_message<'a>(text: &'a str, tab: &mut BrowserTab) -> Option<Cow<'a, str>> {
+    let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
     tab.catalog_membership.observe(&envelope, text);
     tab.observe_directory(&envelope, text);
     match (envelope.method, envelope.id) {
         (Some("fs/changed" | "web/filePreview/changed" | "web/filePreview/watchEnded"), _) => {
-            return false;
+            return None;
         }
         (Some("thread/goal/updated"), None) => {
-            return serde_json::from_str::<WithParams<ThreadGoalUpdatedNotification>>(text)
-                .is_ok_and(|n| {
-                    n.params.goal.thread_id == n.params.thread_id
-                        && tab.goal_owner.as_ref() == Some(&n.params.thread_id)
-                        && tab.readable_thread(&n.params.thread_id).is_some()
-                });
+            let note = serde_json::from_str::<WithParams<ThreadGoalUpdatedNotification>>(text)
+                .ok()?
+                .params;
+            if note.goal.thread_id != note.thread_id
+                || tab.goal_owner.as_ref() != Some(&note.thread_id)
+                || tab.readable_thread(&note.thread_id).is_none()
+            {
+                return None;
+            }
+            if let Some(budget) = goal_actions::large_browser_budget(note.goal.token_budget) {
+                let mut wire: serde_json::Value = serde_json::from_str(text).ok()?;
+                wire["params"]["goal"]["tokenBudget"] = json!(budget);
+                return Some(Cow::Owned(wire.to_string()));
+            }
         }
         (Some("thread/goal/cleared"), None) => {
-            return serde_json::from_str::<WithParams<ThreadGoalClearedNotification>>(text)
-                .is_ok_and(|n| {
-                    tab.goal_owner.as_ref() == Some(&n.params.thread_id)
-                        && tab.readable_thread(&n.params.thread_id).is_some()
-                });
+            let note = serde_json::from_str::<WithParams<ThreadGoalClearedNotification>>(text)
+                .ok()?
+                .params;
+            if tab.goal_owner.as_ref() != Some(&note.thread_id)
+                || tab.readable_thread(&note.thread_id).is_none()
+            {
+                return None;
+            }
         }
         (Some("mcpServer/elicitation/request"), Some(id)) => {
             let Some(rule) = ReplyRule::for_elicitation(text, tab) else {
-                return false;
+                return None;
             };
             tab.pending.insert(id, rule);
         }
         (Some("item/commandExecution/requestApproval"), Some(id)) => {
             let Some(rule) = ReplyRule::for_command(text) else {
-                return false;
+                return None;
             };
             tab.pending.insert(id, rule);
         }
@@ -2830,7 +2847,7 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
         ) => {
             tab.pending.insert(id, ReplyRule::Ordinary);
         }
-        (Some(_), Some(_)) => return false,
+        (Some(_), Some(_)) => return None,
         (
             Some(
                 "project/changed"
@@ -2868,7 +2885,12 @@ fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
         }
         _ => (),
     }
-    true
+    Some(Cow::Borrowed(text))
+}
+
+// Temporary side conversations forward their allowed frames unchanged.
+fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
+    browser_daemon_message(text, tab).is_some()
 }
 
 #[cfg(test)]
