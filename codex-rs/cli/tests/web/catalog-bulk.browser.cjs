@@ -169,6 +169,13 @@ function host(catalogIds = ids, loaded = []) {
             } else act();
             break;
           }
+          case "thread/unarchive": {
+            const target = params.threadId;
+            assert(archived.delete(target));
+            send({ thread: records.find((record) => record.id === target) });
+            notify("thread/unarchived", { threadId: target });
+            break;
+          }
           case "web/tmux/list": {
             const answer = () =>
               send({
@@ -963,6 +970,25 @@ async function review(browser, mobile, capture = async () => {}) {
       [a, b, c],
     );
     await expectSelection(p, [b]);
+    const routeBeforeUndo = p.url();
+    const readsBeforeUndo = req("thread/resume").length;
+    await click(
+      errors.getByRole("button", { name: "Undo archive", exact: true }),
+    );
+    await row(p, a).waitFor();
+    await row(p, c).waitFor();
+    await expectSelection(p, [b]);
+    assert.deepEqual(
+      req("thread/unarchive").map((r) => r.threadId),
+      [a, c],
+    );
+    assert.equal(p.url(), routeBeforeUndo);
+    assert.equal(req("thread/resume").length, readsBeforeUndo);
+    for (const id of [a, c]) await pick(id);
+    await open(b);
+    await click(item(p, "Archive"));
+    await click(confirm);
+    await errors.waitFor();
     api.failArchive(null);
     await click(
       errors.getByRole("button", { name: "Retry failed", exact: true }),
@@ -972,7 +998,17 @@ async function review(browser, mobile, capture = async () => {}) {
     await expectSelection(p, []);
     assert.deepEqual(
       req("thread/archive").map((m) => m.threadId),
-      [a, b, c, b],
+      [a, b, c, a, b, c, b],
+    );
+    const undo = p.locator("#archive-notice").getByRole("button", {
+      name: "Undo archive",
+      exact: true,
+    });
+    await click(undo);
+    for (const id of [a, b, c]) await row(p, id).waitFor();
+    assert.deepEqual(
+      req("thread/unarchive").slice(2).map((r) => r.threadId),
+      [a, c, b],
     );
     assert(!new URL(p.url()).searchParams.has("thread"));
     await row(p, d).waitFor();

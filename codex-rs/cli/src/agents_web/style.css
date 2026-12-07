@@ -1398,6 +1398,30 @@ kbd {
   white-space: nowrap;
   overflow: hidden;
 }
+#archive-notice {
+  position: sticky;
+  inset-block-end: var(--filter-jump-inset);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 8px auto 0;
+  padding: 4px 6px 4px 10px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--soft-shadow);
+  font-size: var(--other-font-size, 13px);
+}
+#archive-notice button {
+  flex: none;
+}
+#archive-notice-text {
+  overflow-wrap: anywhere;
+}
 #row-feedback {
   position: fixed;
   z-index: 6;
