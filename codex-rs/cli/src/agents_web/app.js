@@ -2779,6 +2779,13 @@ $("refresh").onclick = (event) =>
   busy(event.currentTarget, () => client.refresh());
 const moreSessions = $("more-sessions");
 const retryCatalog = $("retry-catalog");
+function catalogPageEntries() {
+  return Array.from(
+    $("session-list").querySelectorAll(
+      ".group-toggle:not(:disabled), .session-entry:not([hidden]):not([inert]) .session-row:not(:disabled)",
+    ),
+  );
+}
 function catalogPageAction(link = pastedSessionLink($("query").value.trim())) {
   if (state.connection !== "connected") return null;
   if (state.catalogStatus === "error" || client.catalogFilterStatus === "retry")
@@ -2836,11 +2843,7 @@ moreSessions.onclick = retryCatalog.onclick = async (event) => {
     )
       return;
     renderCatalog();
-    const entries = [
-      ...$("session-list").querySelectorAll(
-        ".group-toggle, .session-entry:not([hidden]) .session-row",
-      ),
-    ];
+    const entries = catalogPageEntries();
     const next = entries.find(
       ({ dataset }) => dataset.threadId && !known.has(dataset.threadId),
     );
@@ -2860,6 +2863,7 @@ $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
 $("query").oninput = renderCatalog;
 const catalogLookup = $("catalog-lookup");
+let pendingTitlePage;
 const titleSearchStates = {
   loading: {
     label: "Searching titles…",
@@ -2905,7 +2909,7 @@ const idLookupStates = {
     empty: "This daemon can only find IDs in loaded sessions.",
   },
 };
-catalogLookup.onclick = () => {
+catalogLookup.onclick = async () => {
   if (
     catalogLookup.hidden ||
     catalogLookup.getAttribute("aria-disabled") === "true"
@@ -2930,7 +2934,48 @@ catalogLookup.onclick = () => {
       );
     });
   void checkFilterOwner(true);
-  void loadCatalogLookup(query, link);
+  const search = client.catalogSearch;
+  if (
+    search?.kind !== "title" ||
+    search.status !== "more" ||
+    search.query !== query
+  )
+    return loadCatalogLookup(query, link);
+
+  catalogLookup.focus({ preventScroll: true });
+  pendingTitlePage = search;
+  const scope = catalogReturnScope();
+  const scroll = $("catalog").scrollTop;
+  const known = new Set(search.ids);
+  for (const { dataset } of catalogPageEntries()) known.add(dataset.threadId);
+  try {
+    await loadCatalogLookup(query, link);
+    if (pendingTitlePage !== search) return;
+  } finally {
+    if (pendingTitlePage === search) pendingTitlePage = null;
+  }
+  if (
+    search !== client.catalogSearch ||
+    !["more", "done"].includes(search.status) ||
+    scope !== catalogReturnScope() ||
+    document.activeElement !== catalogLookup ||
+    $("catalog").scrollTop !== scroll
+  )
+    return;
+  renderCatalog();
+  const next = catalogPageEntries().find(
+    ({ dataset }) =>
+      search.ids.has(dataset.threadId) && !known.has(dataset.threadId),
+  );
+  if (next) {
+    next.focus({ preventScroll: true });
+    next.scrollIntoView({
+      block: "center",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    revealCatalogFocus(() => next, { center: true });
+  }
 };
 function loadCatalogLookup(query, link) {
   if (link) return client.searchCatalogLink(query, link);
@@ -4524,6 +4569,8 @@ for (const type of [
   document.addEventListener(
     type,
     (event) => {
+      if (pendingTitlePage && (type === "focusin" || event.isTrusted))
+        pendingTitlePage = null;
       if (pendingLinkedTab && (type === "focusin" || event.isTrusted))
         pendingLinkedTab.restoreResultFocus = false;
       if (type !== "focusin" && event.isTrusted) {
