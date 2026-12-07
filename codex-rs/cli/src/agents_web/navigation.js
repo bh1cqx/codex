@@ -1701,9 +1701,12 @@ export function sessionLinkStatus(status, side) {
   }
 }
 
-export function sessionSearchPattern(query) {
+export function sessionSearchPattern(query, { global = false } = {}) {
   return query
-    ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu")
+    ? new RegExp(
+        query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        global ? "giu" : "iu",
+      )
     : null;
 }
 
@@ -2813,10 +2816,7 @@ export function installNavigator({
         projectedItems.set(key, null);
         return null;
       }
-      const pattern = new RegExp(
-        query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-        "giu",
-      );
+      const pattern = sessionSearchPattern(query, { global: true });
       projected = { text, matches: text.matchAll(pattern), occurrence: 0 };
       projectedItems.set(key, projected);
     }

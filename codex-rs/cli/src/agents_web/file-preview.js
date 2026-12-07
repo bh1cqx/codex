@@ -1,6 +1,10 @@
 import { highlightToolText } from "./tool-syntax.js";
 import { installViewerDisplay } from "./viewer-display.js";
-import { isCompositionKey, placeContextMenu } from "./navigation.js";
+import {
+  isCompositionKey,
+  placeContextMenu,
+  sessionSearchPattern,
+} from "./navigation.js";
 
 const languages = {
   md: ["Markdown", "markdown"],
@@ -242,6 +246,61 @@ function samePreview(a, b) {
             entry?.kind === b.entries[i]?.kind,
         )))
   );
+}
+
+// Preserve inline formatting boundaries but keep separate paragraphs, cells and code blocks apart.
+function previewSearchText(pane) {
+  const parts = [];
+  let text = "",
+    previousBlock;
+  const walker = document.createTreeWalker(
+    pane,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode(node) {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        return node.matches(
+          "button, [hidden], [aria-hidden=true], .code-header, .worktree-diff-link, .markdown-image-display",
+        )
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_SKIP;
+      },
+    },
+  );
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (!node.length) continue;
+    const block = node.parentElement.closest(
+      "p, blockquote, li, pre, th, td, h1, h2, h3, h4, h5, h6",
+    );
+    if (block !== previousBlock && parts.length) text += "\n";
+    parts.push({ node, start: text.length });
+    text += node.data;
+    previousBlock = block;
+  }
+  return { text, parts };
+}
+
+function showPreviewMatch(range, pane) {
+  // Source scrolls in the pane. Fenced code and tables can have their own scrollers.
+  let el = range.startContainer.parentElement;
+  while (el) {
+    if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
+      const text = range.getClientRects()[0],
+        box = el.getBoundingClientRect();
+      if (text) {
+        const left = box.left + el.clientLeft,
+          top = box.top + el.clientTop;
+        if (text.left < left || text.right > left + el.clientWidth)
+          el.scrollLeft +=
+            text.left - left - Math.max(0, (el.clientWidth - text.width) / 2);
+        if (text.top < top || text.bottom > top + el.clientHeight)
+          el.scrollTop += text.top - top - (el.clientHeight - text.height) / 2;
+      }
+    }
+    if (el === pane) break;
+    el = el.parentElement;
+  }
 }
 
 // The same text can move to a different node when Markdown or syntax colors change.
@@ -496,6 +555,98 @@ export function installFilePreview({
     headingSelect = $("heading-select"),
     goMode = $("goto-mode");
   let headings = [];
+  const find = $("find"),
+    findForm = $("find-form"),
+    query = $("query");
+  let searchBody,
+    offsets = [],
+    matchIndex = 0;
+
+  function paintFind(reveal) {
+    const total = offsets.length;
+    const where = source?.truncated ? " in preview" : "";
+    $("find-count").textContent = query.value
+      ? (total ? `${matchIndex + 1} of ${total}` : "No matches") + where
+      : "";
+    $("prev").disabled = $("next").disabled = !total;
+    if (!total) {
+      CSS.highlights?.delete("file-preview-find");
+      return;
+    }
+    const start = offsets[matchIndex],
+      end = start + query.value.length;
+    const first = searchBody.parts.findLast((p) => p.start <= start);
+    const last = searchBody.parts.findLast((p) => p.start < end);
+    const range = new Range();
+    range.setStart(first.node, start - first.start);
+    range.setEnd(last.node, end - last.start);
+    if (CSS.highlights)
+      CSS.highlights.set("file-preview-find", new Highlight(range));
+    if (reveal) showPreviewMatch(range, pane);
+  }
+
+  function searchPreview(reveal) {
+    offsets = [];
+    if (query.value) {
+      searchBody ??= previewSearchText(pane);
+      const pattern = sessionSearchPattern(query.value, { global: true });
+      for (const match of searchBody.text.matchAll(pattern))
+        offsets.push(match.index);
+    }
+    matchIndex = Math.max(0, Math.min(matchIndex, offsets.length - 1));
+    paintFind(reveal);
+  }
+
+  function setFind(open, restoreFocus = false) {
+    if (!open && findForm.hidden) return;
+    findForm.hidden = !open;
+    find.setAttribute("aria-expanded", String(open));
+    if (open) {
+      setLineForm(false);
+      query.focus();
+      query.select();
+      $("prev").disabled = $("next").disabled = !offsets.length;
+    } else {
+      searchBody = null;
+      query.value = "";
+      searchPreview(false);
+      if (restoreFocus) find.focus({ preventScroll: true });
+    }
+  }
+  function hideFind() {
+    find.hidden = true;
+    setFind(false);
+  }
+  function keepPreviewFocus() {
+    const active = document.activeElement;
+    if (
+      panel.open &&
+      (active === document.body ||
+        (panel.contains(active) && !active.getClientRects().length))
+    )
+      pane.focus({ preventScroll: true });
+  }
+  function stepFind(delta) {
+    if (!offsets.length) return;
+    matchIndex = (matchIndex + delta + offsets.length) % offsets.length;
+    paintFind(true);
+  }
+  find.onclick = () => setFind(findForm.hidden);
+  $("find-close").onclick = () => setFind(false, true);
+  query.oninput = () => {
+    matchIndex = 0;
+    searchPreview(true);
+  };
+  query.onkeydown = (event) => {
+    if (event.key !== "Enter" || isCompositionKey(event)) return;
+    event.preventDefault();
+    stepFind(event.shiftKey ? -1 : 1);
+  };
+  $("prev").onclick = () => stepFind(-1);
+  findForm.onsubmit = (event) => {
+    event.preventDefault();
+    stepFind(1);
+  };
 
   function lineMode(isLine) {
     $("line-label").hidden = lineInput.hidden = !isLine;
@@ -530,6 +681,7 @@ export function installFilePreview({
     $("line-error").textContent = "";
     lineInput.removeAttribute("aria-invalid");
     if (open) {
+      setFind(false);
       lineInput.value = current?.line
         ? [current.line, current.endLine].filter(Boolean).join("–")
         : "";
@@ -594,7 +746,28 @@ export function installFilePreview({
       render();
     else navigate(target);
   };
+  document.addEventListener("keydown", (event) => {
+    if (
+      panel.open &&
+      (event.target === document.body || panel.contains(event.target)) &&
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "f" &&
+      !find.hidden &&
+      !isCompositionKey(event)
+    ) {
+      event.preventDefault();
+      setFind(true);
+    }
+  });
   panel.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !findForm.hidden && !isCompositionKey(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      setFind(false, true);
+      return;
+    }
     if (
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
@@ -754,6 +927,8 @@ export function installFilePreview({
     showLocation(target);
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && syntax === "markdown";
+    if (data.kind === "text" && data.text) find.hidden = false;
+    else hideFind();
     goTo.hidden = data.kind !== "text" || !data.text;
     if (goTo.hidden && !lineForm.hidden) setLineForm(false);
     const notes = [];
@@ -872,6 +1047,11 @@ export function installFilePreview({
       pane.scroll(0, 0);
       destination?.scrollIntoView({ block: "center", inline: "nearest" });
     }
+    keepPreviewFocus();
+    const refreshFind = () => {
+      searchBody = null;
+      if (!findForm.hidden) searchPreview(!restore);
+    };
     if (position.lineHash !== undefined) {
       const shown = pane.firstElementChild;
       return verifiedPreviewLineSpan(data, position)
@@ -889,8 +1069,10 @@ export function installFilePreview({
             if (!restore)
               mark.scrollIntoView({ block: "center", inline: "nearest" });
           }
+          refreshFind();
         });
     }
+    refreshFind();
   }
   async function show(target, force = false) {
     const sameFile =
@@ -905,6 +1087,7 @@ export function installFilePreview({
     if (panel.open && sameFile) {
       let rendered;
       if (changedPosition) {
+        setFind(false);
         setLineForm(false);
         current = { ...target };
         if (target.line) mode = "source";
@@ -925,6 +1108,7 @@ export function installFilePreview({
     closeMenu();
     current = { ...target };
     source = resume = null;
+    hideFind();
     mode = target.line ? "source" : "rendered";
     syncWorktree();
     const name = target.path.replace(/\/+$/, "").split("/").at(-1) || "/";
@@ -942,7 +1126,7 @@ export function installFilePreview({
       display.sync();
       panel.showModal();
       $("close").focus({ preventScroll: true });
-    }
+    } else keepPreviewFocus();
     let reading = false,
       pending = false;
     async function reread() {
@@ -974,6 +1158,7 @@ export function installFilePreview({
         if (job.signal.aborted || !panel.open || pending) return;
         if (source) resume = readingPlace(pane, false);
         source = null;
+        hideFind();
         headings = [];
         headingSelect.replaceChildren();
         notice(current.lineHash === undefined ? "" : diffSelectionNotice);
@@ -983,6 +1168,7 @@ export function installFilePreview({
         $("meta").textContent = "";
         pane.replaceChildren();
         problem(error?.message || "Could not open this file.", true);
+        keepPreviewFocus();
       } finally {
         reading = false;
         if (!job.signal.aborted && panel.open) {
@@ -1002,6 +1188,7 @@ export function installFilePreview({
   }
   function close() {
     controller?.abort();
+    setFind(false);
     setLineForm(false);
     closeMenu();
     display.reset();
@@ -1105,7 +1292,10 @@ export function installFilePreview({
     },
     true,
   );
-  window.addEventListener("popstate", currentMenuAnchor);
+  window.addEventListener("popstate", () => {
+    currentMenuAnchor();
+    if (panel.open) requestAnimationFrame(keepPreviewFocus);
+  });
   window.addEventListener("resize", fitMenu);
   window.visualViewport?.addEventListener("resize", fitMenu);
   window.visualViewport?.addEventListener("scroll", fitMenu);
@@ -1116,6 +1306,7 @@ export function installFilePreview({
   panel.oncancel = (e) => {
     e.preventDefault();
     if (!menu.hidden) closeMenu(true);
+    else if (!findForm.hidden) setFind(false, true);
     else if (!lineForm.hidden) setLineForm(false, true);
     else onClose();
   };
