@@ -2939,6 +2939,9 @@ export function installNavigator({
             "aria-label",
             [row.title, row.detail, branch?.title].filter(Boolean).join(", "),
           );
+        } else if (row.timeRange) {
+          const { start, end } = row.timeRange;
+          appendSavedExcerpt(detail, row.detail, matchAt(row.detail, start, end, false));
         } else if (row.snippetMatch) {
           option.setAttribute("aria-description", row.detail);
           appendSavedExcerpt(detail, row.detail, row.snippetMatch);
@@ -3092,6 +3095,8 @@ export function installNavigator({
             row.thread?.gitInfo?.branch,
             row.range?.start,
             row.range?.end,
+            row.timeRange?.start,
+            row.timeRange?.end,
             JSON.stringify(row.matchedField || row.snippetMatch),
             hasActions,
             row.findInSession,
