@@ -69,6 +69,8 @@ import {
   installNavigator,
   loadedMessageMatch,
   messageExcerpt,
+  recordedBranchBadge,
+  recordedGitBranch,
   resourceBytes,
   installResourceMonitor,
   installRowMenu,
@@ -2942,11 +2944,6 @@ function linkedSessionRow(query, link, title, detail) {
   item.append(row);
   return item;
 }
-function recordedGitBranch(gitInfo) {
-  const branch = gitInfo?.branch;
-  if (typeof branch === "string" && branch.trim() && branch !== "HEAD")
-    return branch;
-}
 function sessionRow(
   thread,
   branchName,
@@ -3003,12 +3000,7 @@ function sessionRow(
   labels.append(title);
   if (branchName) {
     const checkout = el("span", "row-checkout");
-    const branch = el("span", "row-branch");
-    branch.title = `Recorded Git branch: ${branchName}`;
-    branch.setAttribute("role", "img");
-    branch.setAttribute("aria-label", branch.title);
-    branch.append(el("bdi", "branch-name", branchName));
-    checkout.append(project, branch);
+    checkout.append(project, recordedBranchBadge(branchName));
     labels.append(checkout);
   } else labels.append(project);
   identity.append(labels);

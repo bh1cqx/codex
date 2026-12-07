@@ -1669,6 +1669,12 @@ kbd {
   display: contents;
 }
 .row-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+  max-width: 100%;
+}
+.session-entry:not(.show-row-branch) .row-branch {
   display: none;
 }
 .show-row-branch .row-labels {
@@ -1681,9 +1687,6 @@ kbd {
   min-width: 0;
 }
 .show-row-branch .row-branch {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25em;
   max-width: max(55%, calc(100% - 12ch));
 }
 .row-checkout:has(mark),

@@ -260,6 +260,15 @@
   flex: 1;
   min-width: 0;
 }
+.option-checkout {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65em;
+}
+.option-checkout > .row-branch {
+  flex: none;
+  max-width: 55%;
+}
 .navigator-option strong,
 .navigator-option small {
   display: block;
@@ -305,8 +314,7 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.archive-directory,
-.project-directory {
+.option-directory {
   direction: rtl;
   text-align: left;
 }
@@ -500,6 +508,13 @@
   }
 }
 @media (max-width: 480px) {
+  .option-checkout {
+    flex-wrap: wrap;
+    row-gap: 1px;
+  }
+  .option-checkout > .row-branch {
+    max-width: 100%;
+  }
   .archive-result {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: auto auto minmax(44px, auto);
