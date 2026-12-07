@@ -1929,7 +1929,7 @@ async fn catalog_views_reopen_for_another_account_during_a_pending_lookup() -> a
     browser.send(request(4, "web/catalogViews/owner")).await?;
     assert_eq!(
         next(&mut browser).await?,
-        json!({"id":4,"result":{"owner":expected}})
+        json!({"id":4,"result":{"owner":expected,"accountPrincipal":true}})
     );
     browser.close(None).await?;
     daemon.await??;

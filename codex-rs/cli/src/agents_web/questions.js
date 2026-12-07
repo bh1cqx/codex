@@ -434,6 +434,7 @@ function numberFieldError(raw, field) {
 function formField(key, field, required) {
   const row = element("div", "mcp-form-field");
   const label = element("label", "question-prompt", field.title || key);
+  row.dataset.questionPrompt = field.title || key;
   const multiple = field.type === "array";
   const choices = multiple ? field.items : field;
   const options =
@@ -623,6 +624,7 @@ export function elicitationForm(p, send) {
 
 function feedbackField(question, index, saved) {
   const field = element("fieldset", "feedback-field");
+  field.dataset.questionPrompt = question.prompt;
   const prompt = element("legend", "question-prompt", question.prompt);
   const required = element("span", "question-required", "*");
   required.setAttribute("aria-hidden", "true");
@@ -649,7 +651,10 @@ function feedbackField(question, index, saved) {
     : (question.choices ?? []).map((o) => choice(o.label, o.description));
   let other, input;
   if (!choices.length || question.allowOther) {
-    if (choices.length) other = choice("Other");
+    if (choices.length) {
+      other = choice("Other");
+      other.dataset.otherAnswer = "";
+    }
     input = element("input", "answer-field");
     input.type = question.secret ? "password" : "text";
     input.autocomplete = "off";
