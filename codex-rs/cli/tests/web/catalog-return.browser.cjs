@@ -259,9 +259,94 @@ async function check(browser, phone) {
       );
       assert.equal(await query.inputValue(), term);
       await returned(row(target), top);
+      // Refresh an explicit lookup while the list itself is open.
+      if (pages === 1) {
+        await row(target).press("Home");
+        await page.waitForFunction(() => document.getElementById("catalog").scrollTop === 0);
+      }
+      await page.reload();
+      const sameMatches = () =>
+        page.waitForFunction(
+          (ids) =>
+            JSON.stringify(
+              [...document.querySelectorAll("#session-list .session-row")].map(
+                (node) => node.dataset.threadId,
+              ),
+            ) === JSON.stringify(ids),
+          resultIds,
+          { timeout: 6000 },
+        );
+      await sameMatches();
+      assert.equal(await query.inputValue(), term);
+      if (pages === 1) {
+        assert.equal(await page.locator("#catalog").evaluate((node) => node.scrollTop), 0);
+      } else {
+        const originalSocket = socket;
+        const initialDocument = await page.evaluateHandle(() => document);
+        originalSocket.close({ code: 1001, reason: "Reconnect" });
+        await page.waitForFunction(
+          () => document.querySelector("#connection").dataset.state === "disconnected",
+        );
+        await page.waitForFunction(
+          () => document.querySelector("#connection").dataset.state === "connected",
+        );
+        await sameMatches();
+        assert.notEqual(socket, originalSocket);
+        assert(await initialDocument.evaluate((previous) => previous === document));
+        await initialDocument.dispose();
+      }
+      assert(await page.evaluate(() => !document.activeElement?.closest(".session-row")));
     }
     await query.fill("Weekly");
     await grouping.selectOption("directory");
+    for (const [index, gateway] of [
+      [8, false],
+      [54, false],
+      [54, true],
+    ]) {
+      while (!(await row(index).count())) {
+        const count = await page.locator("#session-list .session-row").count();
+        await more.click();
+        await page.waitForFunction(
+          (count) =>
+            document.querySelectorAll("#session-list .session-row").length > count,
+          count,
+        );
+      }
+      const target = row(index);
+      await target.locator(".snippet-line.agent").waitFor();
+      await center(target);
+      pageLimits.length = 0;
+      const [, anchor] = await Promise.all([
+        page.waitForNavigation(),
+        page.evaluate((gateway) => {
+          const top = document.getElementById("catalog").getBoundingClientRect().top;
+          const rows = document.querySelectorAll(".session-entry:not([hidden]) .session-row");
+          const row = [...rows].find((node) => node.getBoundingClientRect().top >= top);
+          const position = { id: row.dataset.threadId, y: row.getBoundingClientRect().top - top };
+          if (gateway) {
+            const proceed = window.dispatchEvent(
+              new Event("codex:before-reconnect-reload", { cancelable: true }),
+            );
+            if (proceed) location.replace(location.href);
+          } else location.reload();
+          return position;
+        }, gateway),
+      ]);
+      await page.waitForFunction(
+        ({ id, y }) => {
+          const row = document.getElementById(`session-entry-${id}`)?.querySelector(".session-row");
+          const top = document.getElementById("catalog").getBoundingClientRect().top;
+          return row && Math.abs(row.getBoundingClientRect().top - top - y) <= 2;
+        },
+        anchor,
+        { timeout: 7000 },
+      );
+      assert.equal(await query.inputValue(), "Weekly");
+      assert.equal(await grouping.inputValue(), "directory");
+      assert(await page.evaluate(() => !document.activeElement?.closest("#session-list")));
+      assert(Math.max(...pageLimits) <= (index < 25 ? 25 : 75));
+    }
     for (const [i, viaHistory] of [
       [7, false],
       [38, true],
@@ -569,6 +654,145 @@ async function check(browser, phone) {
     await context.close();
   }
 }
+async function checkImmediateDeparture(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1120, height: 750 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  const threads = Array.from({ length: 90 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    name: `Ledger ${i + 1}`,
+    cwd: "/studio/ledger",
+    status: { type: "idle" },
+    updatedAt: 1700000000 - i,
+    canAcceptDirectInput: true,
+    historyMode: "paginated",
+  }));
+  const pageLimits = [];
+  try {
+    await fixture([], ({ id, method, params, peer: socket }) => {
+      let result;
+      if (method === "web/catalogViews/owner")
+        result = { owner: "a".repeat(64) };
+      else if (method === "web/preferences/get")
+        result = {
+          colorScheme: "light",
+          palette: "github",
+          mobileFontSizes: { other: 24 },
+        };
+      else if (method === "thread/list") {
+        const list =
+          params.archived || params.sectionId || params.sourceKinds?.length
+            ? []
+            : threads;
+        const start = Number(params.cursor ?? 0),
+          end = start + params.limit;
+        if (list.length) pageLimits.push(end);
+        result = {
+          data: list.slice(start, end),
+          nextCursor: end < list.length ? String(end) : null,
+        };
+      } else return false;
+      socket.send(JSON.stringify({ id, result }));
+      return true;
+    })(page);
+    const list = page.locator("#session-list .session-row");
+    const nextPage = page.locator("#more-sessions:not([aria-disabled])");
+    const target = threads[53].id;
+    for (const how of ["reload", "gateway", "top", "browser reload"]) {
+      await page.goto(`${origin}/?case=${how}#token=fixture`);
+      await list.first().waitFor();
+      for (const required of [50, 75]) {
+        if ((await list.count()) >= required) continue;
+        await nextPage.waitFor();
+        await nextPage.evaluate((n) => n.click());
+        await page.waitForFunction(
+          (n) =>
+            document.querySelectorAll("#session-list .session-row").length >= n,
+          required,
+        );
+      }
+      // Deliver the prior scroll before changing position and navigating in one task.
+      await list.nth(7).evaluate((row) => row.scrollIntoView({ block: "start" }));
+      await page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+      pageLimits.length = 0;
+      if (how === "browser reload") {
+        await list.nth(53).evaluate((row) => {
+          const catalog = document.getElementById("catalog");
+          catalog.scrollTop += row.getBoundingClientRect().top - catalog.getBoundingClientRect().top - 8;
+          // A geometry change after beforeunload must not overwrite the reader's visible row.
+          window.addEventListener("beforeunload", () => {
+            catalog.scrollTop += 60;
+            catalog.dispatchEvent(new Event("scroll"));
+          }, { once: true });
+        });
+        await page.reload();
+      } else await Promise.all([
+        page.waitForNavigation(),
+        page.evaluate(
+          ({ how, id }) => {
+            const c = document.getElementById("catalog");
+            if (how === "top") c.scrollTop = 0;
+            else {
+              const node = document.querySelector(
+                `.session-row[data-thread-id="${id}"]`,
+              );
+              c.scrollTop +=
+                node.getBoundingClientRect().top -
+                c.getBoundingClientRect().top -
+                8;
+            }
+            if (how === "gateway") {
+              const proceed = window.dispatchEvent(
+                new Event("codex:before-reconnect-reload", { cancelable: true }),
+              );
+              if (proceed) location.replace("/?rotation=fixture#token=fixture");
+            } else location.reload();
+          },
+          { how, id: target },
+        ),
+      ]);
+      await list.first().waitFor();
+      if (how === "top") {
+        await page.waitForTimeout(180);
+        assert.equal(
+          await page.locator("#catalog").evaluate((n) => n.scrollTop),
+          0,
+        );
+        assert(pageLimits.every((n) => n <= 25));
+      } else {
+        await page.waitForFunction(
+          (id) => {
+            const c = document.getElementById("catalog");
+            const node = document.querySelector(
+              `.session-row[data-thread-id="${id}"]`,
+            );
+            return (
+              node &&
+              Math.abs(
+                node.getBoundingClientRect().top -
+                  c.getBoundingClientRect().top -
+                  8,
+              ) <= 2
+            );
+          },
+          target,
+          { timeout: 4500 },
+        );
+        assert(pageLimits.every((n) => n <= 75));
+      }
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch(
@@ -577,7 +801,10 @@ async function check(browser, phone) {
       : {},
   );
   try {
-    for (const phone of [false, true]) await check(browser, phone);
+    for (const phone of [false, true]) {
+      await check(browser, phone);
+      await checkImmediateDeparture(browser, phone);
+    }
   } finally {
     await browser.close();
   }

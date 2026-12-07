@@ -284,7 +284,12 @@ const client = createAgentClient({
   },
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
-  beforeDisconnect: (current) => reconnectInputs.capture(current),
+  beforeDisconnect(current) {
+    captureCatalogPosition();
+    if (!current.selectedId && lastCatalogPosition?.scope === catalogReturnScope())
+      reloadCatalogPosition = true;
+    reconnectInputs.capture(current);
+  },
   onConnected() {
     reconnectInputs.connected(state);
     void checkWebUpdate();
@@ -330,6 +335,9 @@ const client = createAgentClient({
       pendingDirectoryFilter = "";
       catalogReturn = null;
       pendingCatalogReturn = null;
+      reloadCatalogPosition = false;
+      lastCatalogPosition = null;
+      $("catalog").scrollTop = 0;
       if (history.state?.catalogReturn) {
         const entry = { ...history.state };
         delete entry.catalogReturn;
@@ -644,6 +652,11 @@ let selected;
 let renderedThread;
 let catalogReturn;
 let pendingCatalogReturn;
+let reloadCatalogPosition = false;
+let lastCatalogPosition;
+let catalogDeparture;
+let departingCatalogPosition;
+let catalogViewHidden = false;
 let catalogReturnInteraction;
 let previousTurns,
   previousHooks,
@@ -3427,19 +3440,42 @@ function catalogGroupFolds(query = $("query").value.trim()) {
 let previousCatalogQuery = null;
 let catalogMatch = null;
 const catalogViewKey = "codex-web-catalog-view";
-function rememberCatalogView() {
+let gatewayCatalogReload;
+window.addEventListener("codex:before-reconnect-reload", (event) => {
+  if (!event.cancelable || sessionWindow || state?.selectedId) return;
+  captureCatalogPosition();
+  // Later listeners can cancel the gateway's replacement to protect unsaved work.
+  queueMicrotask(() => {
+    gatewayCatalogReload = event.defaultPrevented
+      ? undefined
+      : window.navigation?.currentEntry?.id;
+  });
+});
+function rememberCatalogView(bookmark = lastCatalogPosition) {
   if (sessionWindow) return;
   try {
     const query = $("query").value;
     const validQuery = !pastedSessionLink(query.trim())?.error;
+    const position =
+      !state?.selectedId &&
+      bookmark?.owner === savedFilterOwner &&
+      bookmark?.scope === catalogReturnScope()
+        ? bookmark
+        : undefined;
     sessionStorage.setItem(
       catalogViewKey,
       JSON.stringify({
+        position,
+        gatewayReload: gatewayCatalogReload,
         grouping: catalogGrouping,
         filter,
         draftsWithAttachments,
         directory: catalogDirectory,
-        filterOwner: savedFilterOwner,
+        filterOwner:
+          position || catalogFoldScope(query) || lastAppliedViewName ||
+          recentDirectoryFilters.size || collapsedCatalogGroups.size || catalogGrouping !== "recent"
+            ? savedFilterOwner
+            : undefined,
         lastAppliedViewName,
         recentDirectoryIds: [...recentDirectoryFilters.keys()],
         color: catalogColor,
@@ -3459,12 +3495,43 @@ function restoreCatalogView() {
   if (sessionWindow) return;
   try {
     const type = performance.getEntriesByType("navigation")[0]?.type;
-    if (type !== "reload" && type !== "back_forward") {
+    const view = JSON.parse(sessionStorage.getItem(catalogViewKey));
+    if (!view) return;
+    const activation = window.navigation?.activation;
+    const gatewayReload =
+      !launchThread &&
+      typeof view.gatewayReload === "string" &&
+      activation?.navigationType === "replace" &&
+      activation.from?.id === view.gatewayReload;
+    if (type !== "reload" && type !== "back_forward" && !gatewayReload) {
       sessionStorage.removeItem(catalogViewKey);
       return;
     }
-    const view = JSON.parse(sessionStorage.getItem(catalogViewKey));
-    if (!view) return;
+    const position = view.position;
+    const lookup = validCatalogLookup(position?.lookup, view.query);
+    const hasRow =
+      sessionIdPattern.test(position?.id) &&
+      Number.isFinite(position.top) &&
+      position.top >= 0 &&
+      Number.isSafeInteger(position.limit) &&
+      position.limit >= THREAD_PAGE &&
+      position.limit % THREAD_PAGE === 0 &&
+      [position.before, position.after].every(
+        (id) => id === undefined || sessionIdPattern.test(id),
+      );
+    if (
+      (type === "reload" || gatewayReload) &&
+      !launchThread &&
+      typeof position?.scope === "string" &&
+      /^[a-f0-9]{64}$/.test(position.owner) &&
+      (hasRow || (position.id === undefined && lookup?.owner === position.owner))
+    ) {
+      lastCatalogPosition = {
+        ...position,
+        lookup: lookup?.owner === position.owner ? lookup : null,
+      };
+      reloadCatalogPosition = true;
+    }
     if (
       [...groupingSelect.options].some(
         (o) => !o.disabled && o.value === view.grouping,
@@ -3520,6 +3587,34 @@ function restoreCatalogView() {
   }
 }
 restoreCatalogView();
+// A reload can start before the browser delivers the last scroll event.
+$("catalog").addEventListener("scroll", captureCatalogPosition, { passive: true });
+window.navigation?.addEventListener("navigate", (event) => {
+  catalogDeparture = undefined;
+  if (
+    event.navigationType === "reload" ||
+    (event.navigationType === "replace" && !event.destination.sameDocument)
+  ) {
+    captureCatalogPosition();
+    catalogDeparture = event;
+  }
+});
+if (!sessionWindow) {
+  // A browser-initiated reload can skip the Navigation API's navigate event.
+  window.addEventListener(
+    "beforeunload",
+    () => {
+      captureCatalogPosition();
+      departingCatalogPosition = lastCatalogPosition ?? null;
+    },
+    { passive: true },
+  );
+  window.addEventListener("pageshow", () => {
+    catalogViewHidden = false;
+    departingCatalogPosition = undefined;
+    catalogDeparture = undefined;
+  });
+}
 function qualifyProjectGroups(groups) {
   const byName = new Map();
   for (const group of groups.values()) {
@@ -3782,6 +3877,89 @@ function catalogReturnScope() {
     draftsWithAttachments,
   ]);
 }
+function visibleSession(entry, direction) {
+  while (entry && (entry.hidden || !entry.classList.contains("session-entry")))
+    entry = entry[direction];
+  return entry?.querySelector(".session-row[data-thread-id]");
+}
+function catalogLookupBookmark() {
+  const search = client.catalogSearch;
+  if (!search?.ids.size || search.query !== $("query").value.trim()) return;
+  return {
+    kind: search.kind,
+    limit: search.kind === "title" ? Math.max(THREAD_PAGE, search.limit) : 1,
+  };
+}
+function validCatalogLookup(lookup, term) {
+  if (!lookup || typeof term !== "string" || !term.trim()) return null;
+  const query = term.trim();
+  const link = pastedSessionLink(query);
+  const kind = link ? "link" : exactSessionId(query) ? "id" : "title";
+  return !link?.error &&
+    !link?.links &&
+    lookup.kind === kind &&
+    /^[a-f0-9]{64}$/.test(lookup.owner) &&
+    (kind === "title"
+      ? Number.isSafeInteger(lookup.limit) &&
+        lookup.limit >= THREAD_PAGE &&
+        lookup.limit % THREAD_PAGE === 0
+      : lookup.limit === 1)
+    ? lookup
+    : null;
+}
+function captureCatalogPosition() {
+  // Teardown can scroll a still-connected list after the navigation starts.
+  if (
+    (catalogDeparture &&
+      !catalogDeparture.defaultPrevented &&
+      !catalogDeparture.signal.aborted) ||
+    document.hidden ||
+    sessionWindow ||
+    state?.connection !== "connected" ||
+    state.selectedId ||
+    reloadCatalogPosition ||
+    pendingCatalogReturn?.scrollOnly
+  )
+    return;
+  const catalog = $("catalog");
+  if (!catalog.clientHeight || $("dialog").open) return;
+  const lookup = catalogLookupBookmark();
+  if (!catalog.scrollTop && !lookup) {
+    lastCatalogPosition = null;
+    return;
+  }
+  const scope = catalogReturnScope();
+  if (!scope) return;
+  if (!savedFilterOwner) {
+    if (!filterOwnerCheck) checkFilterOwner(true);
+    return;
+  }
+  const position = { scope, owner: savedFilterOwner };
+  if (lookup) position.lookup = { ...lookup, owner: savedFilterOwner };
+  if (!catalog.scrollTop) {
+    lastCatalogPosition = position;
+    return;
+  }
+  const bounds = catalog.getBoundingClientRect();
+  const anchor = catalogScrollAnchor();
+  if (!anchor) return;
+  const row = visibleSession(anchor.row, "nextElementSibling");
+  if (!row) return;
+  const top = row.getBoundingClientRect().top - bounds.top;
+  if (top < 0 || top >= catalog.clientHeight) return;
+  const entry = row.closest(".session-entry");
+  lastCatalogPosition = {
+    ...position,
+    id: row.dataset.threadId,
+    top,
+    limit: client.catalogPageLimit,
+    before: visibleSession(entry.previousElementSibling, "previousElementSibling")
+      ?.dataset.threadId,
+    after: visibleSession(entry.nextElementSibling, "nextElementSibling")
+      ?.dataset.threadId,
+  };
+}
+
 function rememberCatalogRow(id) {
   const catalog = $("catalog");
   const row = $(`session-entry-${id}`)?.querySelector(".session-row");
@@ -3811,12 +3989,8 @@ function rememberCatalogRow(id) {
       after: visible[index + 1]?.dataset.threadId,
     },
   };
-  const search = client.catalogSearch;
-  if (saved.bookmark && search?.ids.size && filterOwnerCheck) {
-    const lookup = {
-      kind: search.kind,
-      limit: search.kind === "title" ? Math.max(THREAD_PAGE, search.limit) : 1,
-    };
+  const lookup = catalogLookupBookmark();
+  if (saved.bookmark && lookup && filterOwnerCheck) {
     const check = filterOwnerCheck;
     const remember = (owner) => {
       if (check !== filterOwnerCheck || !/^[a-f0-9]{64}$/.test(owner)) return;
@@ -3849,10 +4023,6 @@ function restoreCatalogRow(id) {
     typeof saved.scope === "string" &&
     saved.scope === catalogReturnScope()
   ) {
-    const query = $("query").value.trim();
-    const link = pastedSessionLink(query);
-    const kind = link ? "link" : exactSessionId(query) ? "id" : "title";
-    const lookup = saved.lookup;
     pendingCatalogReturn = {
       id,
       top: saved.top,
@@ -3861,19 +4031,7 @@ function restoreCatalogRow(id) {
       after: saved.after,
       scope: saved.scope,
       account: state.catalogAccount,
-      lookup:
-        query &&
-        !link?.error &&
-        !link?.links &&
-        lookup?.kind === kind &&
-        /^[a-f0-9]{64}$/.test(lookup.owner) &&
-        (kind === "title"
-          ? Number.isSafeInteger(lookup.limit) &&
-            lookup.limit >= THREAD_PAGE &&
-            lookup.limit % THREAD_PAGE === 0
-          : lookup.limit === 1)
-          ? lookup
-          : null,
+      lookup: validCatalogLookup(saved.lookup, $("query").value),
     };
     $("catalog-title").focus({ preventScroll: true });
     resumeCatalogReturn();
@@ -3962,6 +4120,10 @@ function resumeCatalogReturn() {
     void restoreCatalogLookup(saved);
     return;
   }
+  if (!saved.id) {
+    pendingCatalogReturn = null;
+    return;
+  }
   const entry = $(`session-entry-${saved.id}`);
   const nearby = [saved.before, saved.after].every(
     (id) => !id || $(`session-entry-${id}`),
@@ -3989,11 +4151,14 @@ function resumeCatalogReturn() {
     return;
   }
   saved.loading = true;
-  const target = focusCatalogRow(saved.id, {
-    ...saved,
-    order: [saved.before, saved.id, saved.after].filter(Boolean),
-  });
+  const order = [saved.before, saved.id, saved.after].filter(Boolean);
+  const target = saved.scrollOnly
+    ? [saved.id, saved.after, saved.before]
+        .map((id) => id && $(`session-entry-${id}`))
+        .find((row) => row && !row.hidden)?.querySelector(".session-row")
+    : focusCatalogRow(saved.id, { ...saved, order });
   if (!target?.matches(".session-row")) {
+    if (saved.scrollOnly) lastCatalogPosition = null;
     pendingCatalogReturn = null;
     return;
   }
@@ -4009,14 +4174,15 @@ function settleCatalogReturn(saved) {
   const settle = () => {
     if (pendingCatalogReturn !== saved) return;
     saved.frame = 0;
-    const focused = document.activeElement;
+    const target = saved.scrollOnly
+      ? $(`session-entry-${saved.focusedId}`)?.querySelector(".session-row")
+      : document.activeElement;
     if (
-      (focused?.dataset.threadId || focused?.dataset.linkTarget) ===
-        saved.focusedId &&
+      (target?.dataset.threadId || target?.dataset.linkTarget) === saved.focusedId &&
       !state.selectedId &&
       saved.scope === catalogReturnScope()
     ) {
-      const delta = positionCatalogRow(focused, saved.top);
+      const delta = positionCatalogRow(target, saved.top);
       if (client.catalogPreviewsPending) return;
       quietFrames = Math.abs(delta) <= 1 ? quietFrames + 1 : 0;
       if (quietFrames < 4 && ++frames < 30) {
@@ -4025,6 +4191,7 @@ function settleCatalogReturn(saved) {
       }
     }
     pendingCatalogReturn = null;
+    if (saved.scrollOnly) captureCatalogPosition();
   };
   saved.frame = requestAnimationFrame(settle);
 }
@@ -4077,7 +4244,10 @@ for (const type of [
             event.target.dataset?.linkTarget) ===
             pendingCatalogReturn.focusedId);
       if (event.type !== "focusin" || !internalFocus) {
+        const canceledRestore = reloadCatalogPosition || pendingCatalogReturn?.scrollOnly;
         pendingCatalogReturn = null;
+        reloadCatalogPosition = false;
+        if (canceledRestore) captureCatalogPosition();
         // The split view can accept input before the return to the catalog is painted.
         if (renderedThread && state?.selectedId === null) {
           const scroll = (scrolling || type === "touchstart") && inCatalog;
@@ -4164,11 +4334,14 @@ function revealCatalogFocus(
   });
 }
 
+let visibleCatalogEntries;
 function catalogScrollAnchor() {
   const catalog = $("catalog");
   if (!catalog.scrollTop) return;
   const bounds = catalog.getBoundingClientRect();
-  const rows = $("session-list").querySelectorAll(":scope > li:not([hidden])");
+  const rows = (visibleCatalogEntries ??= $("session-list").querySelectorAll(
+    ":scope > li:not([hidden])",
+  ));
   let low = 0;
   let high = rows.length;
   while (low < high) {
@@ -4220,11 +4393,28 @@ function syncFilterOwner(owner) {
     unverifiedDirectory && unverifiedDirectory === catalogDirectory;
   savedFilterOwner = owner;
   unverifiedDirectory = "";
+  if (reloadCatalogPosition) {
+    if (
+      owner === lastCatalogPosition.owner &&
+      !state.selectedId &&
+      lastCatalogPosition.scope === catalogReturnScope()
+    ) {
+      pendingCatalogReturn = {
+        ...lastCatalogPosition,
+        scrollOnly: true,
+        account: state.catalogAccount,
+      };
+      schedule();
+    } else lastCatalogPosition = null;
+    reloadCatalogPosition = false;
+  }
   if (changed || unknown) {
     catalogColor = catalogDirectory = pendingDirectoryFilter = "";
     filter = "all";
     $("query").value = "";
     if (changed) {
+      lastCatalogPosition = null;
+      $("catalog").scrollTop = 0;
       lastAppliedViewName = null;
       recentDirectoryFilters.clear();
       collapsedCatalogGroups.clear();
@@ -4254,6 +4444,8 @@ function checkFilterOwner(force = false) {
     (result) => {
       if (request !== filterOwnerCheck) return;
       if (syncFilterOwner(result?.owner)) renderCatalog();
+      if (!pendingCatalogReturn && $("catalog").scrollTop)
+        captureCatalogPosition();
       return result?.owner;
     },
     () => {},
@@ -4631,6 +4823,7 @@ function renderCatalog() {
       exactId,
     ),
   );
+  visibleCatalogEntries = undefined;
   refreshCatalogTimes();
   const noGroupChoice = catalogGroupChoices.length < 2;
   const groupAction = $("choose-catalog-group");
@@ -11679,6 +11872,7 @@ function installReconnectInputs() {
 }
 
 function openPreferences() {
+  captureCatalogPosition();
   const node = $("dialog");
   const body =
     $("appearance-options").content.firstElementChild.cloneNode(true);
@@ -13839,7 +14033,7 @@ document.addEventListener("visibilitychange", () => {
   if (!sessionWindow) refreshCatalogTimes();
   if (document.hidden) {
     attemptedRead = null;
-    rememberCatalogView();
+    if (!catalogViewHidden) rememberCatalogView();
   } else checkViewedResult();
   if (!diffWindow) renderTurnStatus();
   if (
@@ -13853,7 +14047,9 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("pagehide", (event) => {
-  rememberCatalogView();
+  // Some browsers dispatch visibilitychange after the final pagehide save.
+  catalogViewHidden = true;
+  rememberCatalogView(departingCatalogPosition);
   attachmentDrafts.flushEvicted();
   clearTimeout(catalogClock);
   clearInterval(turnClock);
