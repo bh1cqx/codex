@@ -312,6 +312,23 @@ async function endpoints(browser, phone) {
       .locator('meta[name="codex-pinned-section"]')
       .getAttribute("content");
     await actions(last);
+    const oldRow = await row(p, last).elementHandle();
+    await entry(p, pins.at(-3)).evaluate((above) => {
+      document.getElementById("catalog").style.overflowAnchor = "none";
+      above.style.paddingBottom = "22px";
+    });
+    source.rename(last, "Updated monthly report");
+    await row(p, last)
+      .locator(".row-title bdi")
+      .getByText("Updated monthly report", { exact: true })
+      .waitFor();
+    assert(!(await oldRow.evaluate((node) => node.isConnected)));
+    assert(await menu.isVisible(), "A visible pin should keep its menu through layout");
+    assert.equal(
+      await menu.getAttribute("aria-label"),
+      "Actions for Updated monthly report",
+    );
+
     assert.equal(await bottom.count(), 0);
     await choose(top);
     await order(p, [last, ...pins.slice(0, -1)]);
