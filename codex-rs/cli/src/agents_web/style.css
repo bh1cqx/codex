@@ -1762,6 +1762,40 @@ kbd {
   direction: rtl;
   text-align: left;
 }
+/* Give a shared checkout's distinguishing suffix the space before its prefix. */
+.row-project.directory-parts {
+  display: flex;
+  direction: ltr;
+  min-width: 0;
+}
+.directory-prefix {
+  unicode-bidi: isolate;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+}
+.directory-parts > bdi {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* When several sibling names have two distinguishing parts, make room for both. */
+.directory-two-ends {
+  display: flex;
+  direction: ltr;
+}
+.directory-start,
+.directory-end {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.directory-end {
+  flex-shrink: 0;
+  max-width: calc(100% - min(65%, 8ch));
+}
 .row-failed-interaction {
   display: grid;
   min-width: 0;
@@ -1803,6 +1837,13 @@ kbd {
 .snippet .row-operation {
   color: var(--ink);
   font-weight: 540;
+}
+.snippet .directory-match {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .snippet .row-question {
   display: -webkit-box;
