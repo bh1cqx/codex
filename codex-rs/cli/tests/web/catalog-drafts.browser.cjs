@@ -106,11 +106,10 @@ async function check(browser, mobile) {
     const preview = row(page, ids[0]).locator(".snippet");
     await preview.getByText(history, { exact: true }).waitFor();
     assert(!(await preview.textContent()).includes(firstLine));
-    const selectDrafts = async () => {
-      const button = page.locator('[data-filter="drafts"]');
-      if (await button.isVisible()) await button.click();
-      else await page.locator("#more-filters").selectOption("drafts");
-    };
+    const selectDrafts = () =>
+      mobile
+        ? page.locator("#more-filters").selectOption("drafts")
+        : page.locator('[data-filter="drafts"]').click();
     const clear = page.getByRole("button", {
       name: "Clear filters and search",
     });

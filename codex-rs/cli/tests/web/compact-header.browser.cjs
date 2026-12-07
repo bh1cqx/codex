@@ -398,6 +398,63 @@ async function catalogHeader(browser) {
     await page.close();
   }
 }
+async function desktopCatalogHeader(browser) {
+  const page = await browser.newPage({ viewport: { width: 761, height: 760 } });
+  try {
+    await fixture([id], ({ id, method, peer }) => {
+      if (method !== "web/preferences/get") return false;
+      const result = {
+        colorScheme: "system",
+        palette: "github",
+        desktopFontSizes: { other: 24 },
+      };
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(page);
+    await page.goto(`${origin}/#token=test`);
+    await page.locator('#connection[data-state="connected"]').waitFor();
+    const preferences = page.getByRole("button", {
+      name: "Preferences",
+      exact: true,
+    });
+    const search = page.getByRole("button", {
+      name: "Switch sessions",
+      exact: true,
+    });
+    await page.waitForFunction(
+      () =>
+        getComputedStyle(document.getElementById("preferences")).fontSize === "24px",
+    );
+    for (const width of [761, 1100, 1500, 800]) {
+      await page.setViewportSize({ width, height: 760 });
+      const bar = await page.locator(".appbar").boundingBox();
+      assert(
+        bar.height <= 45,
+        `Catalog actions must share one line at ${width}px`,
+      );
+      if (width === 1500) {
+        for (const label of [preferences.locator("span"), search.locator("kbd")]) {
+          const visible = await label.evaluate((node) => {
+            const rect = node.getBoundingClientRect();
+            const button = node.closest("button").getBoundingClientRect();
+            return rect.width > 0 && rect.top >= button.top && rect.bottom <= button.bottom;
+          });
+          assert(visible, "The wide header shows action labels and the keyboard shortcut");
+        }
+      }
+    }
+    await search.focus();
+    await page.keyboard.press("Tab");
+    assert(await preferences.evaluate((node) => document.activeElement === node));
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog", { name: "Preferences", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+k");
+    await page.locator("#navigator[open]").waitFor();
+  } finally {
+    await page.close();
+  }
+}
 async function scheduledHeader(browser, width, other, tomorrow) {
   const page = await browser.newPage({
     viewport: { width, height: 640 },
@@ -516,6 +573,7 @@ if (require.main === module)
     );
     try {
       await catalogHeader(b);
+      await desktopCatalogHeader(b);
       for (const w of [320, 390, 430, 1280]) await verify(b, w);
       await verify(b, 320, true);
       await scheduledHeader(b, 390, 14, false);
