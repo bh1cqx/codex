@@ -237,7 +237,7 @@ In either worktree comparison, select an added or context line and choose **Open
 
 With eight or more registered checkouts, **Source** opens a searchable list. Type part of a branch or directory name, then tap a checkout or use the arrow keys and Enter. **Current** marks the checkout you are reviewing.
 
-In **Preferences → Diff and file previews**, set **Wrap lines** and **Font size** separately for Desktop and Mobile. New installations start at 14 px with wrapping off on desktop and 12 px with wrapping on on mobile. A previously saved wrap choice applies to both devices until you change it. In a diff or file preview, the **Wrap lines** button at the top overrides the default until you close that viewer. The button also works in a popped-out window.
+In **Preferences → Diff and file previews**, set **Wrap lines** and **Font size** separately for Desktop and Mobile. New installations start at 14 px with wrapping off on desktop and 12 px with wrapping on on mobile. A previously saved wrap choice applies to both devices until you change it. In a diff or file preview, the **Wrap lines** button at the top overrides the default until you close that viewer. In a text file or Markdown code block, switching wrapping keeps your place in the passage. The button also works in a popped-out window.
 
 On a phone, tap the file count to search or switch files. **Diff options** contains the layout and **Pop out**. Tap a line to reveal **Ask Codex about this**. Escape dismisses an open menu first, then the diff.
 
