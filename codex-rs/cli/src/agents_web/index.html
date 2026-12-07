@@ -1656,6 +1656,17 @@
             </select>
           </label>
           <button
+            type="button"
+            id="diff-find"
+            class="secondary"
+            aria-expanded="false"
+            aria-controls="diff-find-form"
+            title="Find in changes (Ctrl+F or ⌘F)"
+          >
+            <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
+            Find in changes
+          </button>
+          <button
             id="diff-fold-all"
             class="secondary"
             type="button"
@@ -1698,6 +1709,52 @@
           </button>
         </div>
       </div>
+      <form
+        id="diff-find-form"
+        role="search"
+        aria-label="Find in changes"
+        hidden
+      >
+        <input
+          id="diff-find-query"
+          type="text"
+          class="answer-field"
+          aria-label="Find in changes"
+          placeholder="Find in changes"
+          autocomplete="off"
+          spellcheck="false"
+          enterkeyhint="next"
+          dir="auto"
+        />
+        <span id="diff-find-count" role="status"></span>
+        <button
+          type="button"
+          id="diff-find-prev"
+          class="secondary"
+          aria-label="Previous match"
+          title="Previous match"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
+        </button>
+        <button
+          type="submit"
+          id="diff-find-next"
+          class="secondary"
+          aria-label="Next match"
+          title="Next match"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#arrow-down" /></svg>
+        </button>
+        <button
+          type="button"
+          id="diff-find-close"
+          class="secondary"
+          aria-label="Close find"
+          title="Close find"
+        >
+          ×
+        </button>
+      </form>
       <div id="diff-git-source-info" hidden>
         <p id="diff-git-info" dir="auto"></p>
         <p id="diff-git-warnings" role="status" hidden></p>

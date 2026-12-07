@@ -1,0 +1,182 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const id = "00000000-0000-4000-8000-000000000101";
+const paths = ["rules/accounts.ts", "rules/ledger.ts", "rules/shipping.ts"];
+const needle = "Ledger.+[X]";
+function patch(path, before, after) {
+  return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -12 +30 @@\n-${before}\n+${after}\n`;
+}
+const latest = {
+  id: "recent",
+  status: "completed",
+  items: [],
+  diff:
+    patch(paths[0], "old()", "ready()") +
+    patch(paths[1], `check${needle}()`, "validate()") +
+    patch(paths[2], "old()", `check${needle.toUpperCase()}()`),
+};
+const older = {
+  id: "earlier",
+  status: "completed",
+  items: [],
+  diff: patch("old.ts", "legacy()", `check${needle}()`),
+};
+async function check(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 390 : 1200, height: 800 },
+    hasTouch: phone,
+    isMobile: phone,
+  });
+  page.setDefaultTimeout(6000);
+  const panel = page.locator("#diff-panel[open]"),
+    query = panel.locator("#diff-find-query");
+  const act = (node) => (phone ? node.tap() : node.click());
+  const options = async () => {
+    const menu = page.locator("#diff-options-toggle");
+    if (
+      (await menu.isVisible()) &&
+      (await menu.getAttribute("aria-expanded")) !== "true"
+    )
+      await act(menu);
+  };
+  let deliverEarlier, historyRequested;
+  const historyRequest = new Promise((resolve) => {
+    historyRequested = resolve;
+  });
+  const reads = [];
+  const row = {
+    id,
+    name: "Shipment review",
+    cwd: "/work/reports",
+    status: { type: "idle" },
+    canAcceptDirectInput: true,
+  };
+  try {
+    await fixture([id], ({ method, params, id: seq, peer }) => {
+      const send = (result) => peer.send(JSON.stringify({ id: seq, result }));
+      if (method === "thread/resume" || method === "thread/read")
+        send({
+          thread: row,
+          initialTurnsPage: { data: [latest], nextCursor: "older" },
+        });
+      else if (method === "thread/turns/list" && params.cursor === "older") {
+        reads.push(method);
+        deliverEarlier = () => send({ data: [older], nextCursor: null });
+        historyRequested();
+      } else if (method === "web/preferences/get")
+        send({
+          diffLayout: phone ? "unified" : "split",
+          palette: "github",
+          colorScheme: "light",
+        });
+      else return false;
+      return true;
+    })(page);
+    await page.goto(
+      `${origin}/?thread=${id}&diff=&turn=recent&scope=turn#token=test`,
+    );
+    const group = (f) =>
+      panel
+        .locator(".diff-file")
+        .filter({ has: page.getByRole("button", { name: f, exact: true }) });
+    await group(paths[2]).waitFor();
+    await historyRequest;
+    await act(group(paths[1]).getByRole("checkbox"));
+    await act(
+      group(paths[2]).getByRole("button", { name: paths[2], exact: true }),
+    );
+    const choose = async (f) => {
+      const t = page.locator("#diff-files-toggle");
+      if (
+        (await t.isVisible()) &&
+        (await t.getAttribute("aria-expanded")) !== "true"
+      )
+        await act(t);
+      await act(panel.locator(`button[data-path="${f}"]`));
+    };
+    await choose(paths[0]);
+    async function show() {
+      if (phone) {
+        await options();
+        await act(
+          panel.getByRole("button", { name: "Find in changes", exact: true }),
+        );
+      } else await page.keyboard.press("Control+f");
+      await query.waitFor();
+    }
+    await show();
+    await query.fill(needle.toLowerCase());
+    async function hit(file, text, side, line, ordinal) {
+      await page.waitForFunction(
+        ({ file, text, side, line, ordinal }) => {
+          const range = CSS.highlights.get("diff-find")?.values().next().value,
+            el = range?.startContainer?.parentElement;
+          const row = el?.closest(".diff-code");
+          return (
+            range?.toString() === text &&
+            row?.dataset[side] === String(line) &&
+            el.closest(".diff-file")?.querySelector(".diff-file-toggle")
+              ?.title === file &&
+            document.getElementById("diff-find-count").textContent === ordinal
+          );
+        },
+        { file, text, side, line, ordinal },
+      );
+      assert(await query.evaluate((n) => n === document.activeElement));
+    }
+    await hit(paths[1], needle, "oldLine", 12, "1 of 2");
+    assert.equal(await group(paths[1]).getByRole("checkbox").isChecked(), true);
+    await query.press("Enter");
+    await hit(paths[2], needle.toUpperCase(), "newLine", 30, "2 of 2");
+    await query.press("Shift+Enter");
+    await hit(paths[1], needle, "oldLine", 12, "1 of 2");
+    assert.equal(new URL(page.url()).searchParams.get("turn"), "recent");
+    assert.equal(new URL(page.url()).searchParams.get("scope"), "turn");
+    assert.equal(reads.length, 1);
+    await query.fill("LedgerZSX");
+    await panel.getByText("No matches", { exact: true }).waitFor();
+    await query.press("Escape");
+    await query.waitFor({ state: "hidden" });
+    assert(await panel.isVisible());
+    await choose(paths[0]);
+    await show();
+    assert.equal(await query.inputValue(), "");
+    await query.press("Escape");
+    const menu = page.locator("#diff-files-toggle");
+    if (
+      (await menu.isVisible()) &&
+      (await menu.getAttribute("aria-expanded")) !== "true"
+    )
+      await act(menu);
+    await act(page.locator("#diff-all"));
+    await show();
+    await query.fill(needle.toUpperCase());
+    await panel
+      .getByText("1 of 2 in loaded changes", { exact: true })
+      .waitFor();
+    assert.equal(reads.length, 1);
+    deliverEarlier();
+    await page.waitForFunction(() =>
+      / of 3$/.test(document.querySelector("#diff-find-count").textContent),
+    );
+    assert.equal(reads.length, 1);
+    assert.equal(new URL(page.url()).searchParams.has("query"), false);
+  } finally {
+    await page.close();
+  }
+}
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const phone of [false, true]) await check(browser, phone);
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

@@ -1,5 +1,5 @@
 import { highlightToolText } from "./tool-syntax.js";
-import { installViewerDisplay } from "./viewer-display.js";
+import { installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 import {
   isCompositionKey,
   placeContextMenu,
@@ -279,28 +279,6 @@ function previewSearchText(pane) {
     previousBlock = block;
   }
   return { text, parts };
-}
-
-function showPreviewMatch(range, pane) {
-  // Source scrolls in the pane. Fenced code and tables can have their own scrollers.
-  let el = range.startContainer.parentElement;
-  while (el) {
-    if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
-      const text = range.getClientRects()[0],
-        box = el.getBoundingClientRect();
-      if (text) {
-        const left = box.left + el.clientLeft,
-          top = box.top + el.clientTop;
-        if (text.left < left || text.right > left + el.clientWidth)
-          el.scrollLeft +=
-            text.left - left - Math.max(0, (el.clientWidth - text.width) / 2);
-        if (text.top < top || text.bottom > top + el.clientHeight)
-          el.scrollTop += text.top - top - (el.clientHeight - text.height) / 2;
-      }
-    }
-    if (el === pane) break;
-    el = el.parentElement;
-  }
 }
 
 function caretAt(x, y) {
@@ -716,7 +694,7 @@ export function installFilePreview({
     range.setEnd(last.node, end - last.start);
     if (CSS.highlights)
       CSS.highlights.set("file-preview-find", new Highlight(range));
-    if (reveal) showPreviewMatch(range, pane);
+    if (reveal) revealViewerRange(range, pane);
   }
 
   function searchPreview(reveal) {

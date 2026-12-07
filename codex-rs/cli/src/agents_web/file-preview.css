@@ -93,6 +93,7 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+#diff-find-form,
 #file-preview-find-form,
 #file-preview-line-form {
   flex: none;
@@ -104,30 +105,46 @@
   border-bottom: 1px solid var(--line);
   font-size: var(--other-font-size, 13px);
 }
+#diff-find-query,
 #file-preview-query {
   flex: 1 1 12em;
   min-width: 0;
   font: inherit;
 }
+#diff-find-count,
 #file-preview-find-count {
   flex: 1 1 5em;
   min-width: 0;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+#diff-find-form button,
 #file-preview-find-form button,
 #file-preview-find {
   min-width: 44px;
 }
+::highlight(diff-find),
 ::highlight(file-preview-find) {
   background-color: var(--accent);
   color: var(--on-accent);
   text-decoration: underline;
 }
 @media (forced-colors: active) {
+  ::highlight(diff-find),
   ::highlight(file-preview-find) {
     background-color: Highlight;
     color: HighlightText;
+  }
+}
+#diff-find-count {
+  overflow-wrap: anywhere;
+}
+#diff-find-form button {
+  min-height: 36px;
+}
+@media (pointer: coarse) {
+  #diff-find-form button {
+    min-height: 44px;
   }
 }
 #file-preview-heading-select {
@@ -158,9 +175,11 @@
   display: none;
 }
 @media (max-width: 640px) {
+  #diff-find-form,
   #file-preview-find-form {
     column-gap: 4px;
   }
+  #diff-find-query,
   #file-preview-query {
     flex-basis: 100%;
   }
