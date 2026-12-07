@@ -1522,11 +1522,30 @@ export function installRowMenu(
     if (restore)
       (trigger || fallbackFocus).focus({ preventScroll: !lostToolbar });
   }
+  function capturePinnedPosition() {
+    if (!pinnedAnchor || !triggerBox) return;
+    const box = triggerFor(currentRow())?.getBoundingClientRect();
+    if (
+      box &&
+      Math.abs(box.top - triggerBox.top) < 1 &&
+      Math.abs(box.left - triggerBox.left) < 1
+    )
+      return { anchor: pinnedAnchor, top: scrollRoot.scrollTop };
+  }
+  function finishPinnedLayout(before) {
+    if (
+      before &&
+      pinnedAnchor === before.anchor &&
+      scrollRoot.scrollTop !== before.top
+    )
+      dismissIfMoved(currentRow(), true, false, false, true);
+  }
   function dismissIfMoved(
     row,
     restoreFocus,
     resized = false,
     followLayout = false,
+    layoutScroll = false,
   ) {
     if (!triggerBox) return false;
     const box = triggerFor(row)?.getBoundingClientRect();
@@ -1555,7 +1574,7 @@ export function installRowMenu(
       entry?.hasAttribute("data-pinned") &&
       pinnedAnchor.before === entry.previousElementSibling?.id &&
       pinnedAnchor.after === entry.nextElementSibling?.id &&
-      Math.abs(contentTop - pinnedAnchor.contentTop) >= 1;
+      (layoutScroll || Math.abs(contentTop - pinnedAnchor.contentTop) >= 1);
     if (
       visible &&
       (resized || !moved || (followLayout && sameKeyboardAnchor) || pinLayout)
@@ -1679,6 +1698,10 @@ export function installRowMenu(
     menu.hidden = false;
     sync();
     if (menu.hidden) return false;
+    const items = menu.querySelectorAll(menuChoices);
+    items[event.key === "ArrowUp" ? items.length - 1 : 0].focus({
+      preventScroll: true,
+    });
     triggerBox = triggerFor(row).getBoundingClientRect();
     if (
       !fromToolbar &&
@@ -1700,10 +1723,6 @@ export function installRowMenu(
           }
         : null;
     place();
-    const items = menu.querySelectorAll(menuChoices);
-    items[event.key === "ArrowUp" ? items.length - 1 : 0].focus({
-      preventScroll: true,
-    });
     desktopInput = event.pointerType
       ? event.pointerType === "mouse"
       : matchMedia("(hover: hover) and (pointer: fine)").matches;
@@ -1774,6 +1793,8 @@ export function installRowMenu(
   return {
     sync,
     dismiss,
+    capturePinnedPosition,
+    finishPinnedLayout,
     get focusedTrigger() {
       return !toolbarIds && id && menu.contains(document.activeElement)
         ? triggerFor(currentRow())

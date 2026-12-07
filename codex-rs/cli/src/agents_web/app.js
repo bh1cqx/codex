@@ -5404,6 +5404,7 @@ function renderCatalog() {
     catalogControlInView(focused);
   const browseScroll = browse ? $("catalog").scrollTop : null;
   catalogOwner = state.catalogAccount;
+  const pinBeforeLayout = rowMenu.capturePinnedPosition();
   reconcile(
     list,
     catalogEntries(
@@ -5415,6 +5416,7 @@ function renderCatalog() {
   );
   visibleCatalogEntries = undefined;
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
+  rowMenu.finishPinnedLayout(pinBeforeLayout);
   refreshCatalogTimes();
   const noGroupChoice = catalogGroupChoices.length < 2;
   const groupAction = $("choose-catalog-group");

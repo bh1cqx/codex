@@ -21,6 +21,7 @@ async function verify(browser, touch, largeText = false) {
     }));
     const ids = rows.map((row) => row.id);
     let failPage = false;
+    let recovery;
     await fixture(ids, ({ method, params, id, peer }) => {
       let result;
       if (method === "web/preferences/get")
@@ -61,7 +62,9 @@ async function verify(browser, touch, largeText = false) {
           readStates: {},
         };
       } else return false;
-      peer.send(JSON.stringify({ id, result }));
+      const send = () => peer.send(JSON.stringify({ id, result }));
+      if (recovery && method === "thread/list") recovery.promise.then(send);
+      else send();
       return true;
     })(page);
     await page.goto(origin + "/#token=test");
@@ -142,8 +145,12 @@ async function verify(browser, touch, largeText = false) {
     await hit(more);
     await retry.waitFor();
     await checkHits(retry);
+    // A foreground refresh can also recover the catalog while Retry is still on screen.
+    recovery = Promise.withResolvers();
     failPage = false;
     await hit(retry);
+    recovery.resolve();
+    recovery = null;
     await more.waitFor();
     await goDown(0.5);
     await hit(jump);
