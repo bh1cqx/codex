@@ -243,6 +243,7 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    switchReadingPosition(next);
     if (pendingTurnLink) {
       pendingTurnLink.account ??= next.catalogAccount;
       if (pendingTurnLink.account !== next.catalogAccount)
@@ -664,6 +665,7 @@ function updateUrl(id, replace = false, side = null, turn = null) {
 }
 let linkActivation = 0;
 function openThread(id, push = true, side = null, turn = null) {
+  if (turn) cancelReadingPosition();
   linkActivation++;
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
   pendingCatalogReturn = null;
@@ -3819,7 +3821,18 @@ for (const type of [
   document.addEventListener(
     type,
     (event) => {
-      if (type !== "focusin" && event.isTrusted) pendingTurnLink = null;
+      if (type !== "focusin" && event.isTrusted) {
+        settleLatest = false;
+        pendingTurnLink = null;
+        if (pendingReading) {
+          const control = event.target.closest?.("#continue-reading, #jump");
+          const tabbing =
+            pendingReading.paused &&
+            type === "keydown" &&
+            (event.key === "Tab" || event.key === "Shift");
+          if (!control && !tabbing) cancelReadingPosition();
+        }
+      }
       const inCatalog = $("catalog").contains(event.target);
       const scrolling = type === "wheel" || type === "touchmove";
       if (inCatalog && scrolling) browsingCatalogByScroll = true;
@@ -6113,6 +6126,7 @@ const MOBILE_TAIL_SLACK_PX = 16;
 let lastFollowedTop = 0;
 let lastFollowedHeight = 0;
 let lastViewportHeight = 0;
+let settleLatest = false;
 
 function alignHistoryBottom() {
   if (!followingLatest || touchingHistory || !scroller.clientHeight) return;
@@ -6142,8 +6156,11 @@ function clearHistoryInput() {
 }
 // A nested scroller or a selection can consume the input without scrolling the transcript.
 function expectHistoryScroll(event) {
+  if (pendingReading?.paused && event.key === "Tab") return;
+  if (event.target === $("continue-reading")) return;
   if (event.target.closest("input, textarea, select, [contenteditable=true]"))
     return;
+  cancelReadingPosition();
   if (openingUnread?.id === state.selectedId) openingUnread = null;
   if (!followingLatest || !mobileActivityLayout.matches) return;
   cancelAnimationFrame(historyInputFrame);
@@ -6396,6 +6413,7 @@ function highlightSearchHit(
   return found;
 }
 async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
+  cancelReadingPosition();
   const visit = ++historyNavigation;
   const active = () =>
     state.selectedId === id && visit === historyNavigation && valid();
@@ -6522,6 +6540,7 @@ async function restoreTurnReturn(position) {
 }
 async function openFirstUnread(id, receipt) {
   if (!receipt?.firstUnread) return;
+  cancelReadingPosition();
   const pending = { id, position: receipt.firstUnread };
   openingUnread = pending;
   try {
@@ -6589,6 +6608,7 @@ function checkViewedResult() {
     const receipt = thread?.readState;
     if (
       openingUnread?.id === state.selectedId ||
+      pendingReading ||
       (pendingTurnLink &&
         pendingTurnLink.owner === state.selectedId &&
         pendingTurnLink.turn !== state.turns.at(-1)?.id) ||
@@ -6646,12 +6666,18 @@ scroller.onscroll = () => {
   const top = scroller.scrollTop;
   const gap = scroller.scrollHeight - scroller.clientHeight - top;
   // A linked turn can briefly sit at the bottom before the rest of history arrives.
-  if (gap <= 1 && !pendingTurnLink) {
+  if (gap <= 1 && !pendingTurnLink && !pendingReading) {
     followingLatest = true;
     lastFollowedTop = top;
     lastViewportHeight = scroller.clientHeight;
     lastFollowedHeight = scroller.scrollHeight;
   } else if (followingLatest && top !== lastFollowedTop) {
+    // WebKit can move the transcript again as the focused reading controls disappear.
+    if (settleLatest) {
+      settleLatest = false;
+      alignHistoryBottom();
+      return;
+    }
     // Mobile browsers can clamp scrollTop between two layouts before ResizeObserver runs.
     const layoutShift =
       mobileActivityLayout.matches &&
@@ -6672,6 +6698,8 @@ window.addEventListener("blur", () => {
 });
 document.addEventListener("close", checkViewedResult, true);
 $("jump").onclick = () => {
+  settleLatest = Boolean(pendingReading?.paused);
+  cancelReadingPosition();
   historyNavigation++;
   pendingTurnLink = null;
   const url = new URL(location.href);
@@ -7418,6 +7446,198 @@ function historyReadingAnchor() {
   }
 }
 
+// Keep lightweight reading positions for the 32 most recent transcripts in this tab.
+const readingPositions = new Map();
+const readingPagesPerBatch = 8;
+let readingOwner, pendingReading;
+
+function cancelReadingPosition() {
+  if (!pendingReading) return;
+  readingPositions.delete(pendingReading.owner.key);
+  pendingReading = null;
+  $("continue-reading").hidden = true;
+}
+
+function saveReadingPosition(owner) {
+  if (
+    !owner.saved ||
+    renderedThread !== owner.id ||
+    pendingReading ||
+    !scroller.clientHeight ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  if (followingLatest) {
+    readingPositions.delete(owner.key);
+    return;
+  }
+  const anchor = historyReadingAnchor();
+  if (!anchor) return;
+  let marker = anchor.row.closest("#messages > *");
+  while (marker && !marker.dataset.turnStart)
+    marker = marker.previousElementSibling;
+  const turn = anchor.row.dataset.turnId ?? marker?.dataset.turnStart;
+  if (!turn) return;
+  readingPositions.delete(owner.key);
+  readingPositions.set(owner.key, {
+    turn,
+    item: anchor.row.dataset.itemId,
+    disclosure: anchor.row.dataset.disclosureKey,
+    expanded: anchor.row.open,
+    recap: anchor.row.classList.contains("turn-recap"),
+    inset: anchor.top - scroller.getBoundingClientRect().top,
+  });
+  if (readingPositions.size > 32)
+    readingPositions.delete(readingPositions.keys().next().value);
+}
+
+function switchReadingPosition(next) {
+  if (fileWindow || diffWindow) return;
+  const { catalogAccount: account, mainId: main, selectedId: id } = next;
+  if (
+    !readingOwner ||
+    readingOwner.account !== account ||
+    readingOwner.main !== main ||
+    readingOwner.id !== id
+  ) {
+    if (readingOwner?.account !== account) readingPositions.clear();
+    else saveReadingPosition(readingOwner);
+    $("continue-reading").hidden = true;
+    const key = JSON.stringify([main, id]);
+    readingOwner = { account, main, id, key, saved: false };
+    const saved = readingPositions.get(key);
+    const route = new URLSearchParams(location.search);
+    pendingReading =
+      saved &&
+      !pendingTurnLink &&
+      openingUnread?.id !== id &&
+      !route.has("file") &&
+      !route.has("diff")
+        ? { saved, owner: readingOwner }
+        : null;
+  }
+  if (next.thread?.id === id && id) {
+    readingOwner.saved =
+      !next.thread.ephemeral &&
+      !next.sessionUnavailable &&
+      (id === main || next.sideStorage === "attached");
+    if (!readingOwner.saved) cancelReadingPosition();
+  } else if (!next.loadingThread && !next.thread) cancelReadingPosition();
+}
+
+async function restoreReadingPosition() {
+  const pending = pendingReading;
+  if (!pending) return;
+  if (
+    pendingTurnLink ||
+    openingUnread ||
+    document.querySelector("dialog[open]")
+  ) {
+    cancelReadingPosition();
+    return;
+  }
+  if (
+    pending.started ||
+    pending.paused ||
+    !readingOwner.saved ||
+    !canLinkTurn() ||
+    state.loadingThread
+  )
+    return;
+  pending.started = true;
+  const { saved, owner } = pending;
+  const messages = $("messages");
+  const visit = client.sessionVisit(owner.id, { allowOffline: true });
+  const current = () => pendingReading === pending && visit();
+  try {
+    const start = `[data-turn-start="${CSS.escape(saved.turn)}"]`;
+    if (!messages.querySelector(start)) await client.initialHistory;
+    if (!current()) return;
+    // Read contiguous history so the turns immediately after the saved one remain reachable.
+    for (
+      let page = 0;
+      !state.turns.some((turn) => turn.id === saved.turn);
+      page++
+    ) {
+      if (
+        !state.hasOlderTurns ||
+        client.historyAvailability(owner.id) !== "online"
+      )
+        return;
+      if (page === readingPagesPerBatch) {
+        pending.paused = true;
+        $("jump").hidden = false;
+        $("continue-reading").hidden = false;
+        return;
+      }
+      try {
+        await client.loadOlderTurns(undefined, current);
+      } catch {
+        return;
+      }
+      if (!current()) return;
+      await new Promise(requestAnimationFrame);
+      if (!current()) return;
+    }
+    followingLatest = false;
+    renderHistory(false);
+    let dest;
+    if (saved.item)
+      dest = messages.querySelector(
+        `[data-turn-id="${CSS.escape(saved.turn)}"][data-item-id="${CSS.escape(saved.item)}"]`,
+      );
+    if (!dest && saved.disclosure)
+      dest = messages.querySelector(
+        `[data-disclosure-key="${CSS.escape(saved.disclosure)}"]`,
+      );
+    if (!dest && saved.recap)
+      dest = messages.querySelector(
+        `.turn-recap[data-turn-id="${CSS.escape(saved.turn)}"]`,
+      );
+    if (dest?.matches("details") && saved.expanded !== undefined) {
+      const group = dest.closest(".activity-group");
+      if (group && group !== dest) {
+        groupChoices.set(group.dataset.disclosureKey, true);
+        group.open = true;
+      }
+      (group === dest ? groupChoices : toolChoices).set(
+        saved.disclosure,
+        saved.expanded,
+      );
+      dest.open = saved.expanded;
+      if (dest.open) dest.ensureBody?.();
+    }
+    const row = dest?.getClientRects().length
+      ? dest
+      : messages.querySelector(start);
+    if (!row) return;
+    scroller.scrollTop +=
+      row.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top -
+      (row === dest ? saved.inset : 0);
+    $("jump").hidden = false;
+    pendingReading = null;
+  } finally {
+    if (pendingReading === pending && !pending.paused) {
+      pendingReading = null;
+      if (visit()) {
+        readingPositions.delete(owner.key);
+        followingLatest = true;
+        alignHistoryBottom();
+      }
+    }
+  }
+}
+
+$("continue-reading").onclick = () => {
+  const pending = pendingReading;
+  if (!pending?.paused) return;
+  pending.paused = pending.started = false;
+  $("continue-reading").hidden = true;
+  $("conversation-title").focus({ preventScroll: true });
+  void restoreReadingPosition();
+};
+
 function restoreHistoryReadingAnchor(anchor) {
   if (!anchor) return false;
   let { row } = anchor;
@@ -7629,6 +7849,7 @@ function renderHistory(changedThread) {
   if (changedThread)
     followingLatest =
       openingUnread?.id !== state.selectedId &&
+      !pendingReading &&
       pendingTurnLink?.owner !== state.selectedId;
   const anchor = !followingLatest && historyReadingAnchor();
   const first = state.turns[0]?.id;
@@ -12202,7 +12423,10 @@ function render() {
   checkSearchOwner();
   const id = state.selectedId;
   const changedThread = renderedThread !== id;
-  if (changedThread) detailsToggle.setAttribute("aria-expanded", "false");
+  if (changedThread) {
+    settleLatest = false;
+    detailsToggle.setAttribute("aria-expanded", "false");
+  }
   $("messages").inert =
     state.loadingThread && client.historyAvailability(id) !== "offline";
   syncWorktreeOwner();
@@ -12424,6 +12648,7 @@ function render() {
     renderChildAgents(reset);
     renderSessionContext();
     renderHistory(reset);
+    restoreReadingPosition();
     followTurnLink();
     checkViewedResult();
   }

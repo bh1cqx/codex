@@ -4120,11 +4120,19 @@ pre {
   width: 15px;
   height: 15px;
 }
-.jump {
+.history-jumps {
   position: absolute;
+  inset-inline: 8px;
   bottom: calc(100% + 2px);
-  left: 50%;
-  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 8px;
+  pointer-events: none;
+}
+.history-jumps > .jump {
+  max-width: 100%;
+  pointer-events: auto;
   box-shadow: var(--soft-shadow);
 }
 .notice {

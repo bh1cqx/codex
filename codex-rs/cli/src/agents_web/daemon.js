@@ -1833,7 +1833,7 @@ export function createAgentClient({
       changed();
     }
   }
-  let olderCursor, olderRequest;
+  let olderCursor, olderRequest, initialHistory;
   const visitedHistoryCursors = new Set();
   let details = new Map();
   let previewQueue = [];
@@ -5579,7 +5579,7 @@ export function createAgentClient({
     permissionCatalog = null;
     openingSettings = null;
     olderCursor = null;
-    olderRequest = null;
+    olderRequest = initialHistory = null;
     visitedHistoryCursors.clear();
     Object.assign(state, {
       threadLoadError: null,
@@ -5773,11 +5773,18 @@ export function createAgentClient({
           const remaining = HISTORY.limit - page.data.length;
           if (olderCursor && remaining > 0) {
             const cursor = olderCursor;
-            scheduleHistory(() => {
-              if (current() && olderCursor === cursor && !olderRequest)
-                loadOlderTurns(remaining).catch((error) => {
-                  if (current()) report(error);
-                });
+            initialHistory = new Promise((done) => {
+              scheduleHistory(() => {
+                const hydration =
+                  current() && olderCursor === cursor
+                    ? loadOlderTurns(remaining)
+                    : Promise.resolve();
+                hydration
+                  .catch((error) => {
+                    if (current()) report(error);
+                  })
+                  .then(done);
+              });
             });
           }
         }
@@ -6501,21 +6508,31 @@ export function createAgentClient({
     return operation.job;
   }
 
-  function loadOlderTurns(limit = HISTORY.limit) {
-    if (olderRequest) return olderRequest;
+  function loadOlderTurns(limit = HISTORY.limit, isCurrent) {
+    if (olderRequest) {
+      // A manual page request can adopt an in-flight reading-position page.
+      if (!isCurrent) olderRequest.isCurrent = null;
+      return olderRequest.promise;
+    }
     if (!olderCursor || state.connection !== "connected")
       return Promise.resolve();
     const generation = selection;
     const peer = socket;
     const cursor = olderCursor;
-    const job = request("thread/turns/list", {
+    const job = { isCurrent };
+    job.promise = request("thread/turns/list", {
       threadId: state.selectedId,
       cursor,
       ...HISTORY,
       limit,
     })
       .then((page) => {
-        if (generation !== selection || peer !== socket) return;
+        if (
+          generation !== selection ||
+          peer !== socket ||
+          job.isCurrent?.() === false
+        )
+          return;
         if (
           page.nextCursor &&
           (page.nextCursor === cursor ||
@@ -6543,7 +6560,7 @@ export function createAgentClient({
         if (olderRequest === job) olderRequest = null;
       });
     olderRequest = job;
-    return job;
+    return job.promise;
   }
 
   function hasLoadedHistory(threadId) {
@@ -8177,6 +8194,9 @@ export function createAgentClient({
     listSideChats,
     archiveSideConversation,
     loadOlderTurns,
+    get initialHistory() {
+      return initialHistory;
+    },
     locateStart,
     historyAvailability,
     supportsIndexedHistory,
