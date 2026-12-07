@@ -307,11 +307,132 @@ async function check(browser, mobile) {
   }
 }
 
+async function checkDraftPlacement(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 800, height: 830 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    let socket;
+    const title = "مراجعة الإصدار";
+    const thread = {
+      id: ids[0],
+      name: title,
+      cwd: "/work/team/active/nested/releases",
+      updatedAt: 1700000000,
+      status: { type: "idle" },
+      source: "cli",
+      canAcceptDirectInput: true,
+    };
+    const preferences = {
+      palette: "github",
+      colorScheme: "light",
+      desktopFontSizes: { other: 24 },
+      mobileFontSizes: { other: 24 },
+      sessionColors: { [thread.id]: "teal" },
+    };
+    await fixture([], ({ peer, id, method, params }) => {
+      socket = peer;
+      let result;
+      if (method === "web/preferences/get") result = preferences;
+      else if (method === "thread/list") {
+        result = {
+          data:
+            params.archived || (params.sourceKinds?.length && !params.sectionId)
+              ? []
+              : [thread],
+          nextCursor: null,
+        };
+      } else if (method === "thread/resume" || method === "thread/read") {
+        result = { thread, initialTurnsPage: { data: [], nextCursor: null } };
+      } else return false;
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(page);
+    const session = row(page, thread.id);
+    const chip = session.locator(".draft-marker");
+    await page.goto(`${origin}/#token=test`);
+    await session.waitFor();
+    const date = await session.locator(".row-time").getAttribute("datetime");
+    await session.press("Enter");
+    const editor = page.locator("#message:enabled");
+    await editor.fill("Prepare the release");
+    await page.locator("#back").click();
+    await draftCount(page, 1);
+    await chip.waitFor();
+    assert.equal(await chip.count(), 1);
+    assert.equal(
+      await session.locator(".row-time").getAttribute("datetime"),
+      date,
+    );
+    const name = session.locator(".row-title bdi");
+    assert.equal(
+      await name.evaluate((n) => getComputedStyle(n).direction),
+      "rtl",
+    );
+    const accessibleName = (await session.ariaSnapshot()).split("\n")[0];
+    assert(accessibleName.includes(title));
+    assert.equal((accessibleName.match(/\bDraft\b/g) || []).length, 1);
+    if (mobile) {
+      assert(
+        await chip.evaluate((n) => {
+          const text = n.parentElement.querySelector("bdi");
+          return (
+            text.getBoundingClientRect().bottom <=
+            n.getBoundingClientRect().top + 1
+          );
+        }),
+      );
+    } else {
+      const atDate = session.locator(".row-time-with-draft > .draft-marker");
+      await atDate.waitFor({ timeout: 4000 });
+      assert(
+        await atDate.evaluate((n) => {
+          const date = n.previousElementSibling.getBoundingClientRect();
+          return date.bottom <= n.getBoundingClientRect().top + 1;
+        }),
+      );
+      const original = await session.elementHandle();
+      await session.press("Shift+F10");
+      const menuItem = page.getByRole("menuitem", {
+        name: "Edit draft",
+        exact: true,
+      });
+      await menuItem.focus();
+      await page.setViewportSize({ width: 1440, height: 830 });
+      await session.locator(".row-title > .draft-marker").waitFor();
+      assert(await original.evaluate((n) => n.isConnected));
+      assert(await menuItem.evaluate((n) => n === document.activeElement));
+      await page.keyboard.press("Escape");
+      await page.setViewportSize({ width: 800, height: 830 });
+      await atDate.waitFor();
+      socket.send(
+        JSON.stringify({
+          method: "web/preferences/changed",
+          params: { ...preferences, desktopFontSizes: { other: 15 } },
+        }),
+      );
+      await session.locator(".row-title > .draft-marker").waitFor();
+    }
+    await session.press("Enter");
+    assert.equal(await editor.inputValue(), "Prepare the release");
+    await editor.fill("");
+    await page.locator("#back").click();
+    await draftCount(page, 0);
+    assert.equal(await chip.count(), 0);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await checkDraftPlacement(browser, false);
+    await checkDraftPlacement(browser, true);
     await check(browser, false);
     await check(browser, true);
   } finally {
