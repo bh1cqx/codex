@@ -26,7 +26,10 @@ const turn = (id, text) => ({
   ],
 });
 const latest = turn("recent", "İstanbul neutral answer. Later i.");
-const older = turn("older", "Cerulean paper. Another CERULEAN match.");
+const older = turn(
+  "older",
+  'Cerulean paper. Another CERULEAN match. :codex-followup[Inspect sample]{prompt="check the private notes"} A third cerULEan match.',
+);
 async function check(browser, phone) {
   const p = await browser.newPage({
     viewport: { width: phone ? 320 : 1360, height: 820 },
@@ -74,22 +77,31 @@ async function check(browser, phone) {
             pending = complete;
             hold = false;
           } else complete();
+        } else if (method === "thread/items/read") {
+          send({ data: [{ turnId: older.id, item: older.items[0] }] });
         } else if (method === "thread/searchOccurrences") {
           if (params.threadId === first.id) {
             send({ data: [], nextCursor: null });
             return true;
           }
-          const hit = (last) => ({
-            turnId: older.id,
-            itemId: older.items[0].id,
-            snippet: older.items[0].text,
-            snippetMatchRange: { start: last ? 24 : 0, end: last ? 32 : 8 },
-            turnCursor: "owner-bound-anchor",
-          });
+          const index = params.cursor === "third" ? 2 : params.cursor ? 1 : 0;
+          const message = older.items[0];
+          const match = [...message.text.matchAll(/cerulean/gi)][index];
           const respond = () =>
             send({
-              data: [hit(!!params.cursor)],
-              nextCursor: params.cursor ? null : "next-occurrence",
+              data: [
+                {
+                  turnId: older.id,
+                  itemId: message.id,
+                  snippet: message.text,
+                  snippetMatchRange: {
+                    start: match.index,
+                    end: match.index + match[0].length,
+                  },
+                  turnCursor: "owner-bound-anchor",
+                },
+              ],
+              nextCursor: ["second", "third", null][index],
             });
           if (holdOccurrence) {
             pending = respond;
@@ -228,6 +240,8 @@ async function check(browser, phone) {
       cursor: null,
       limit: 25,
     });
+    const author = chooser.locator("#navigator-author select");
+    await author.selectOption("agentMessage");
     await press(
       chooser.getByRole("button", { name: "More matches", exact: true }),
     );
@@ -256,6 +270,37 @@ async function check(browser, phone) {
           q.params.limit === 1,
       ),
     );
+    const searches = occurrences().length;
+    const authorReads = () =>
+      calls.filter((q) => q.method === "thread/items/read").length;
+    const reads = authorReads();
+    await press(p.locator("#find-prompt"));
+    assert.equal(await search.inputValue(), needle);
+    assert.equal(await author.inputValue(), "agentMessage");
+    assert.equal(await options.count(), 2);
+    assert(!(await options.nth(1).textContent()).includes("private notes"));
+    assert.equal(await options.nth(1).getAttribute("aria-selected"), "true");
+    assert.equal(occurrences().length, searches);
+    assert.equal(authorReads(), reads);
+    await press(
+      chooser.getByRole("button", { name: "More matches", exact: true }),
+    );
+    await options.nth(2).waitFor();
+    assert.equal(occurrences().at(-1).params.cursor, "third");
+    assert.equal(await options.nth(2).locator("mark").textContent(), "cerULEan");
+    assert(!(await options.nth(2).textContent()).includes("private notes"));
+    await press(options.nth(2));
+    await chooser.waitFor({ state: "hidden" });
+    await press(p.locator("#find-prompt"));
+    assert.equal(await options.nth(2).getAttribute("aria-selected"), "true");
+    await search.pressSequentially("fresh");
+    assert.equal(await search.inputValue(), "fresh");
+    await search.fill("");
+    await search.press("Escape");
+    await press(p.locator("#find-prompt"));
+    assert.equal(await search.inputValue(), "");
+    assert.equal(await author.inputValue(), "all");
+    await search.press("Escape");
     await press(p.locator("#back"));
     await p.locator("#workspace:not(.reading)").waitFor();
     assert.equal(await query.inputValue(), needle);
@@ -352,6 +397,23 @@ async function check(browser, phone) {
     if (await p.evaluate(() => !!CSS.highlights))
       assert.deepEqual(offlineRanges, ["İ"]);
     assert.equal(occurrences().length, scopedReads);
+    await p.waitForFunction(
+      () => document.getElementById("connection").dataset.state === "connected",
+    );
+    await press(p.locator("#find-prompt"));
+    await search.fill(needle);
+    await options.first().waitFor();
+    await press(options.first());
+    await chooser.waitFor({ state: "hidden" });
+    await press(p.locator("#find-prompt"));
+    assert.equal(await search.inputValue(), needle);
+    const readsBeforeReconnect = occurrences().length;
+    await savedPeer.close();
+    await chooser.waitFor({ state: "hidden" });
+    await p.waitForFunction(
+      () => document.getElementById("connection").dataset.state === "connected",
+    );
+    assert.equal(occurrences().length, readsBeforeReconnect);
     assert.equal(calls.filter((q) => q.method === "turn/start").length, 0);
   } finally {
     await p.close();
