@@ -1805,6 +1805,20 @@
         <span id="file-preview-meta"></span>
         <button
           type="button"
+          id="file-preview-find"
+          class="secondary"
+          aria-label="Find in file"
+          title="Find in file"
+          aria-keyshortcuts="Control+f Meta+f"
+          aria-controls="file-preview-find-form"
+          aria-expanded="false"
+          hidden
+        >
+          <svg class="icon" aria-hidden="true"><use href="#search"></use></svg>
+          <span>Find</span>
+        </button>
+        <button
+          type="button"
           id="file-preview-goto"
           class="secondary"
           aria-label="Go to line"
@@ -1858,6 +1872,56 @@
           ><span>Pop out</span>
         </button>
       </div>
+      <form
+        id="file-preview-find-form"
+        role="search"
+        aria-label="Find in file"
+        hidden
+      >
+        <input
+          id="file-preview-query"
+          type="text"
+          class="answer-field"
+          aria-label="Find in file"
+          placeholder="Find in file"
+          autocomplete="off"
+          spellcheck="false"
+          enterkeyhint="next"
+          dir="auto"
+        />
+        <span id="file-preview-find-count" role="status"></span>
+        <button
+          type="button"
+          id="file-preview-prev"
+          class="secondary"
+          aria-label="Previous match"
+          title="Previous match"
+        >
+          <svg class="icon" aria-hidden="true">
+            <use href="#arrow-up"></use>
+          </svg>
+        </button>
+        <button
+          type="submit"
+          id="file-preview-next"
+          class="secondary"
+          aria-label="Next match"
+          title="Next match"
+        >
+          <svg class="icon" aria-hidden="true">
+            <use href="#arrow-down"></use>
+          </svg>
+        </button>
+        <button
+          type="button"
+          id="file-preview-find-close"
+          class="secondary"
+          aria-label="Close find"
+          title="Close find"
+        >
+          ×
+        </button>
+      </form>
       <form id="file-preview-line-form" hidden>
         <div id="file-preview-goto-mode" role="group" aria-label="Go to" hidden>
           <button
