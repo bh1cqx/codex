@@ -13,6 +13,43 @@ import {
 
 const byId = (id) => document.getElementById(id);
 
+const shortDate = { month: "short", day: "numeric" };
+let monthDay, monthDayYear, clockMinutes, clockSeconds;
+
+export function resetLocalTimeFormats() {
+  monthDay = monthDayYear = clockMinutes = clockSeconds = undefined;
+}
+
+export function localDateLabel(date, today) {
+  const format =
+    date.getFullYear() === today.getFullYear()
+      ? (monthDay ??= new Intl.DateTimeFormat(undefined, shortDate))
+      : (monthDayYear ??= new Intl.DateTimeFormat(undefined, {
+          ...shortDate,
+          year: "numeric",
+        }));
+  return format.format(date);
+}
+
+export function localTimeLabel(
+  date,
+  today = new Date(Date.now()),
+  seconds = false,
+) {
+  const format = seconds
+    ? (clockSeconds ??= new Intl.DateTimeFormat(undefined, {
+        timeStyle: "medium",
+      }))
+    : (clockMinutes ??= new Intl.DateTimeFormat(undefined, {
+        hour: "numeric",
+        minute: "2-digit",
+      }));
+  const clock = format.format(date);
+  return date.toDateString() === today.toDateString()
+    ? clock
+    : `${localDateLabel(date, today)} · ${clock}`;
+}
+
 export function isCompositionKey(event) {
   // Key code 229 also covers keystrokes just outside the composition events.
   return event.isComposing || event.keyCode === 229;
@@ -2749,6 +2786,7 @@ export function installNavigator({
         option.classList.add("group-option");
         option.id = `navigator-group-${++groupOptionId}`;
       } else {
+        if (mode === "outline") option.classList.add("outline-option");
         option.id = keyedMode
           ? `navigator-${local ? "session" : "turn"}-${row.id}`
           : `navigator-option-${index}`;
@@ -2764,6 +2802,7 @@ export function installNavigator({
       const branch = branchName ? recordedBranchBadge(branchName) : null;
       const title = document.createElement("strong");
       title.dir = "auto";
+      if (row.timeInTitle) title.className = "outline-clock";
       if (row.titleMatch) {
         title.title = row.title;
         appendSavedExcerpt(title, row.title, row.titleMatch);
@@ -4577,7 +4616,7 @@ export function installNavigator({
     },
     showLinkedSessions: (query, matches) =>
       show("sessions", "", query, matches),
-    checkSearchOwner() {
+    checkSearchOwner(calendarChanged) {
       if (!dialog.open) {
         if (archivePreview) closeArchivePreview(false);
         return;
@@ -4618,7 +4657,8 @@ export function installNavigator({
         (historyAvailability === "online" ||
           historyAvailability === "offline") &&
         !more.disabled &&
-        (outlineRecent !== client.state.turns ||
+        (calendarChanged ||
+          outlineRecent !== client.state.turns ||
           outlineEarlier !== client.state.historyTurn)
       )
         drawOutline();
@@ -4905,14 +4945,17 @@ export function installResourceMonitor(button, showDetails) {
     wrapper.replaceChildren(...list.map((c) => c.node));
     return list;
   }
-  function updateDetail() {
+  function updateTime() {
     resourceText(
       note,
       samples.length
         ? "Past 3 minutes · Updated " +
-            new Date(samples.at(-1).atMs).toLocaleTimeString()
+            localTimeLabel(new Date(samples.at(-1).atMs), undefined, true)
         : "Resource readings unavailable.",
     );
+  }
+  function updateDetail() {
+    updateTime();
     for (const card of cards) card.update(samples, interval);
   }
   function update(data, enabled = true, preferredMounts) {
@@ -4969,5 +5012,5 @@ export function installResourceMonitor(button, showDetails) {
     showDetails(detail);
     if (detail.parentElement) detail.parentElement.scrollTop = 0;
   };
-  return { update };
+  return { update, updateTime };
 }
