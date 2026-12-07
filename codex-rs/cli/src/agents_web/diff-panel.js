@@ -6,8 +6,8 @@ import {
 } from "./diff-patch.js";
 import { resolveLocalLink, worktreeDiff } from "./diff.js";
 import { previewLineHash } from "./file-preview.js";
-import { isCompositionKey } from "./navigation.js";
-import { installViewerDisplay } from "./viewer-display.js";
+import { isCompositionKey, sessionSearchPattern } from "./navigation.js";
+import { installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
 const RENDERED_PATCH_LINES = 4000;
@@ -439,6 +439,7 @@ export function installDiffPanel({
       .catch(() => {});
   }
   function resetReviewOwner() {
+    clearFind();
     bookmarks.reset();
     reviewScopes.clear();
     filesByPath.clear();
@@ -694,6 +695,7 @@ export function installDiffPanel({
           throw Error("The host returned an unexpected worktree review.");
         const baseline = JSON.stringify([review.baseLabel, review.baseOid]);
         if (gitBaseline !== baseline) {
+          if (gitBaseline !== undefined) clearFind();
           gitBaseline = baseline;
           viewed.clear();
           restoring = new WeakSet();
@@ -755,6 +757,7 @@ export function installDiffPanel({
               else defer(card);
             }
             restoreAnchor(details, anchor);
+            if (!findForm.hidden) paintFind(false);
           },
           { root: details, rootMargin: "125% 0px" },
         )
@@ -1032,6 +1035,216 @@ export function installDiffPanel({
       sync();
     }
   }
+  const find = $("diff-find"),
+    findForm = $("diff-find-form"),
+    findQuery = $("diff-find-query"),
+    findCount = $("diff-find-count"),
+    findPrev = $("diff-find-prev"),
+    findNext = $("diff-find-next");
+  let findHits = [],
+    findIndex = -1,
+    findDiff,
+    painted,
+    incompleteFind = false,
+    limitedFind = false;
+  const maxFindHits = 1000;
+
+  function clearFind() {
+    findForm.hidden = true;
+    find.setAttribute("aria-expanded", "false");
+    findQuery.value = "";
+    findHits = [];
+    findIndex = -1;
+    findDiff = painted = undefined;
+    CSS.highlights?.delete("diff-find");
+  }
+  function openFind() {
+    panel.dispatchEvent(new Event("diffcontextchange"));
+    findForm.hidden = false;
+    find.setAttribute("aria-expanded", "true");
+    findQuery.focus();
+    findQuery.select();
+    paintFind(false);
+  }
+  function closeFind() {
+    clearFind();
+    (find.getClientRects().length ? find : $("diff-options-toggle")).focus({
+      preventScroll: true,
+    });
+  }
+  function collectFind() {
+    const old = findHits[findIndex];
+    findDiff = diff;
+    findHits = [];
+    incompleteFind = limitedFind = false;
+    const pattern = sessionSearchPattern(findQuery.value, { global: true });
+    if (pattern && diff) {
+      // Only a typed query scans patches. Stop at a bounded number of locations.
+      search: for (const path of [
+        ...diff.files.map((file) => file.path),
+        ...(diff.other.length ? [null] : []),
+      ]) {
+        for (const model of filesByPath.get(path).models) {
+          const { text, lines } = model.patch;
+          if (
+            !text ||
+            model.kind === "binary" ||
+            (!lines &&
+              /^(?:Binary files .* differ|GIT binary patch|File content omitted:)/m.test(
+                text,
+              ))
+          ) {
+            incompleteFind = true;
+            continue;
+          }
+          const raw = !lines;
+          const source = lines ?? [{ text }];
+          for (const [lineIndex, line] of source.entries()) {
+            for (const match of line.text.matchAll(pattern)) {
+              if (findHits.length === maxFindHits) {
+                limitedFind = true;
+                break search;
+              }
+              findHits.push({
+                path,
+                model,
+                lineIndex,
+                raw,
+                offset: match.index,
+                length: match[0].length,
+              });
+            }
+          }
+        }
+      }
+    }
+    findIndex = Math.max(
+      0,
+      findHits.findIndex(
+        (item) =>
+          old &&
+          item.model === old.model &&
+          item.lineIndex === old.lineIndex &&
+          item.offset === old.offset,
+      ),
+    );
+  }
+  function paintFind(reveal) {
+    if (findForm.hidden) return;
+    if (findDiff !== diff) collectFind();
+    const hit = findHits[findIndex];
+    findPrev.disabled = findNext.disabled = !hit;
+    const partial =
+      !reviewComplete || incompleteFind || gitReview?.warnings.length;
+    const where = partial ? " in loaded changes" : "";
+    const total = limitedFind ? `${maxFindHits}+` : findHits.length;
+    const caption = findQuery.value
+      ? (hit ? `${findIndex + 1} of ${total}` : "No matches") + where
+      : "";
+    setText(findCount, caption);
+    const sourceLine = hit?.model.patch.lines?.[hit.lineIndex];
+    const position =
+      sourceLine?.newLine != null
+        ? `after line ${sourceLine.newLine}`
+        : sourceLine?.oldLine != null
+          ? `before line ${sourceLine.oldLine}`
+          : "";
+    const description = hit
+      ? [caption, hit.path ?? "Other changes", position]
+          .filter(Boolean)
+          .join(", ")
+      : caption;
+    if (findCount.getAttribute("aria-label") !== description)
+      findCount.setAttribute("aria-label", description);
+    if (!hit) {
+      CSS.highlights?.delete("diff-find");
+      painted = undefined;
+      return;
+    }
+    const { path, model } = hit;
+    if (reveal) {
+      if (reference !== null && reference !== path) select(path);
+      if (folded.delete(path)) redraw();
+    }
+    const card = groups.get(path)?.cards.get(model.key);
+    if (card && reveal) mount(card, true);
+    const block = card?.block;
+    if (painted?.hit === hit && painted.block === block && !reveal) return;
+    CSS.highlights?.delete("diff-find");
+    painted = { hit, block };
+    if (!block) return;
+    const line = hit.raw
+      ? block
+      : block.querySelector(
+          `[data-patch-line="${hit.lineIndex}"] .diff-line-text`,
+        );
+    if (!line) return;
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    const range = new Range();
+    let start = hit.offset,
+      end = start + hit.length;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (start >= 0 && start < node.length) range.setStart(node, start);
+      if (end <= node.length) {
+        range.setEnd(node, end);
+        if (CSS.highlights)
+          CSS.highlights.set("diff-find", new Highlight(range));
+        if (reveal) revealViewerRange(range, details);
+        break;
+      }
+      start -= node.length;
+      end -= node.length;
+    }
+  }
+  function stepFind(delta) {
+    if (!findHits.length) return;
+    findIndex = (findIndex + delta + findHits.length) % findHits.length;
+    paintFind(true);
+  }
+  find.onclick = () => (findForm.hidden ? openFind() : closeFind());
+  $("diff-find-close").onclick = closeFind;
+  findQuery.oninput = () => {
+    findIndex = -1;
+    collectFind();
+    paintFind(true);
+  };
+  findQuery.onkeydown = (event) => {
+    if (event.key !== "Enter" || isCompositionKey(event)) return;
+    event.preventDefault();
+    stepFind(event.shiftKey ? -1 : 1);
+  };
+  findPrev.onclick = () => stepFind(-1);
+  findForm.onsubmit = (event) => {
+    event.preventDefault();
+    stepFind(1);
+  };
+  document.addEventListener("keydown", (event) => {
+    if (
+      !panel.open ||
+      (event.target !== document.body && !panel.contains(event.target)) ||
+      event.defaultPrevented ||
+      isCompositionKey(event)
+    )
+      return;
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "f"
+    ) {
+      event.preventDefault();
+      openFind();
+    } else if (
+      event.key === "Escape" &&
+      !findForm.hidden &&
+      !panel.dataset.mobileMenu
+    ) {
+      event.preventDefault();
+      closeFind();
+    }
+  });
+
   layout.onchange = () => saveDisplay({ diffLayout: layout.value });
   filter.oninput = filterFiles;
   filter.onkeydown = (event) => {
@@ -1178,6 +1391,7 @@ export function installDiffPanel({
   }
   function close() {
     if (!panel.open) return;
+    clearFind();
     clearOpaqueViewed();
     if (picker.open) picker.close();
     clearPick();
@@ -1236,6 +1450,7 @@ export function installDiffPanel({
         ? turn
         : null;
     if (reviewThread !== state.selectedId || reviewScope !== scopedTurn) {
+      clearFind();
       clearOpaqueViewed();
       if (reviewThread === state.selectedId) {
         for (const path of filesByPath.keys())
@@ -2020,6 +2235,7 @@ export function installDiffPanel({
       ask.disabled =
         asking || !onAsk || state.thread?.canAcceptDirectInput === false;
     restoreAnchor(details, anchor);
+    if (!findForm.hidden) paintFind(false);
   }
   return { show, sync, close, resetReviewOwner };
 }

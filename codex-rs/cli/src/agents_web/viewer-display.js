@@ -1,5 +1,27 @@
 import { DEFAULT_VIEWER } from "./daemon.js";
 
+export function revealViewerRange(range, pane) {
+  // Source scrolls in the pane. Fenced code and tables can have their own scrollers.
+  let el = range.startContainer.parentElement;
+  while (el) {
+    if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
+      const text = range.getClientRects()[0],
+        box = el.getBoundingClientRect();
+      if (text) {
+        const left = box.left + el.clientLeft,
+          top = box.top + el.clientTop;
+        if (text.left < left || text.right > left + el.clientWidth)
+          el.scrollLeft +=
+            text.left - left - Math.max(0, (el.clientWidth - text.width) / 2);
+        if (text.top < top || text.bottom > top + el.clientHeight)
+          el.scrollTop += text.top - top - (el.clientHeight - text.height) / 2;
+      }
+    }
+    if (el === pane) break;
+    el = el.parentElement;
+  }
+}
+
 export function installViewerDisplay(
   panel,
   button,
