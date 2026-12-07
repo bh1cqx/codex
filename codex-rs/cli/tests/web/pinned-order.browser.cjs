@@ -270,6 +270,133 @@ async function keyboardVisibility(browser, mobile) {
     await p.close();
   }
 }
+async function endpoints(browser, phone) {
+  const catalog = sessionIds(49),
+    pins = catalog.slice(0, -1),
+    source = host(catalog);
+  const p = await browser.newPage({
+    viewport: { width: phone ? 320 : 1280, height: 800 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  p.setDefaultTimeout(5000);
+  const first = pins[0],
+    last = pins.at(-1),
+    menu = p.locator("#row-menu");
+  const actions = async (id) => {
+    const trigger = phone ? entry(p, id).locator(".row-more") : row(p, id);
+    await trigger.evaluate((n) => n.scrollIntoView({ block: "center" }));
+    await p.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+        ),
+    );
+    if (phone) await trigger.tap();
+    else await trigger.press("Shift+F10");
+    await menu.waitFor();
+  };
+  const action = (name) => menu.getByRole("menuitem", { name, exact: true });
+  const top = action("Move to top of Pinned"),
+    bottom = action("Move to bottom of Pinned");
+  const choose = (loc) => (phone ? loc.tap() : loc.press("Enter"));
+  try {
+    await source.setup(p);
+    await p.goto(
+      origin + "/" + (phone ? "" : "?thread=" + catalog.at(-1)) + "#token=test",
+    );
+    await order(p, pins);
+    const section = await p
+      .locator('meta[name="codex-pinned-section"]')
+      .getAttribute("content");
+    await actions(last);
+    assert.equal(await bottom.count(), 0);
+    await choose(top);
+    await order(p, [last, ...pins.slice(0, -1)]);
+    assert.deepEqual(source.writes, [
+      { threadId: last, sectionId: section, beforeThreadId: first },
+    ]);
+    const focus = phone ? entry(p, last).locator(".row-more") : row(p, last);
+    await p.waitForFunction((id) => {
+      const n = document.activeElement,
+        b = n.getBoundingClientRect(),
+        v = document.getElementById("catalog").getBoundingClientRect();
+      return (
+        n.closest(".session-entry")?.id === "session-entry-" + id &&
+        b.top >= v.top - 1 &&
+        b.bottom <= v.bottom + 1
+      );
+    }, last);
+    assert(await focus.evaluate((n) => n === document.activeElement));
+    await actions(last);
+    assert.equal(await top.count(), 0);
+    await choose(bottom);
+    await order(p, pins);
+    assert.deepEqual(source.writes.at(-1), {
+      threadId: last,
+      sectionId: section,
+    });
+    await p.waitForFunction(() => {
+      const el = document.activeElement,
+        r = el.getBoundingClientRect();
+      return el.contains(
+        document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+      );
+    });
+    await actions(pins[1]);
+    assert.equal(await top.count(), 0);
+    assert(await action("Move up in Pinned").isVisible());
+    await p.keyboard.press("Escape");
+    // The first filtered match can still have pinned sessions above and below it.
+    source.rename(pins[15], "My narrow match one");
+    source.rename(pins[20], "My narrow match two");
+    await p.locator("#query").fill("My narrow match");
+    await order(p, [pins[15], pins[20]]);
+    await actions(pins[20]);
+    assert(await action("Move up in Pinned").isVisible());
+    assert(await top.isVisible());
+    await p.keyboard.press("Escape");
+    await p.locator("#query").fill("My narrow match two");
+    await order(p, [pins[20]]);
+    await actions(pins[20]);
+    assert((await top.isVisible()) && (await bottom.isVisible()));
+    assert.equal(await action("Move up in Pinned").count(), 0);
+    await choose(top);
+    await menu.waitFor({ state: "hidden" });
+    await p.locator("#query").fill("");
+    await order(p, [pins[20], ...pins.filter((id) => id !== pins[20])]);
+    assert.deepEqual(source.writes.at(-1), {
+      threadId: pins[20],
+      sectionId: section,
+      beforeThreadId: first,
+    });
+    await actions(pins[20]);
+    const sent = source.holdMove();
+    await choose(bottom);
+    const confirm = await sent;
+    const other = p.locator(phone ? "#query" : "#message");
+    await other.focus();
+    confirm();
+    await order(p, [...pins.filter((id) => id !== pins[20]), pins[20]]);
+    assert(await other.evaluate((n) => n === document.activeElement));
+    assert.equal(source.writes.length, 4);
+    await p.locator("#select-sessions").click();
+    await (phone ? row(p, pins[1]).tap() : row(p, pins[1]).click());
+    await (phone ? row(p, pins[2]).tap() : row(p, pins[2]).click());
+    await (phone
+      ? entry(p, pins[2]).locator(".row-more").tap()
+      : entry(p, pins[2]).locator(".row-more").click());
+    await menu.waitFor();
+    assert.equal(await top.count(), 0);
+    assert.equal(await bottom.count(), 0);
+    assert.equal(source.writes.length, 4);
+  } finally {
+    await p.close();
+  }
+}
+
 async function verify(browser, width) {
   const mobile = width < 600,
     source = host(),
@@ -384,7 +511,10 @@ if (require.main === module)
         : {},
     );
     try {
-      for (const mobile of [false, true]) await keyboardVisibility(b, mobile);
+      for (const mobile of [false, true]) {
+        await keyboardVisibility(b, mobile);
+        await endpoints(b, mobile);
+      }
       for (const width of [1280, 320, 390]) await verify(b, width);
     } finally {
       await b.close();

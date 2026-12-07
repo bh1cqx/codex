@@ -3181,7 +3181,8 @@ export function createAgentClient({
       if (account !== catalogAccount)
         throw new Error("The session catalog changed. Refresh the list.");
       if (page.data.length && !page.readStates) missingReceipts = true;
-      for (const row of page.data.filter(visibleThread))
+      // Merge pin positions before hiding side or temporary sessions from the catalog.
+      for (const row of pinned ? page.data : page.data.filter(visibleThread))
         rows.push({
           ...row,
           readState: readReceipt(page.readStates?.[row.id]),
@@ -3234,6 +3235,50 @@ export function createAgentClient({
     };
   }
 
+  // Some daemons ignore includedThreadIds. Read a one-row page at each custom pin’s
+  // known position; skip intervening pins in larger pages and verify the same order.
+  async function customPinCursors(interactive, missing, params, current) {
+    const positions = new Map(interactive.map((row, i) => [row.id, i]));
+    const cursors = new Map(),
+      seen = new Set();
+    let cursor = null,
+      index = 0;
+    for (const row of missing) {
+      const target = positions.get(row.id);
+      while (index <= target) {
+        const limit = index === target ? 1 : Math.min(100, target - index);
+        const page = await request("thread/list", {
+          ...params,
+          sourceKinds: [],
+          sortDirection: "asc",
+          cursor,
+          limit,
+        });
+        if (
+          !current() ||
+          !Array.isArray(page.data) ||
+          page.data.length !== limit ||
+          page.data.some((pin, i) => pin.id !== interactive[index + i]?.id)
+        )
+          throw new Error(PINS_CHANGED);
+        if (index === target) {
+          if (typeof page.backwardsCursor !== "string" || !page.backwardsCursor)
+            throw new Error(PINS_CHANGED);
+          cursors.set(row.id, page.backwardsCursor);
+        }
+        index += limit;
+        cursor = page.nextCursor;
+        if (
+          index < interactive.length &&
+          (typeof cursor !== "string" || !cursor || seen.has(cursor))
+        )
+          throw new Error(PINS_CHANGED);
+        seen.add(cursor);
+      }
+    }
+    return cursors;
+  }
+
   async function listPins() {
     if (!pinnedSectionId) return [];
     const [combined, interactive] = await Promise.all([
@@ -3255,43 +3300,67 @@ export function createAgentClient({
     )
       throw new Error(PINS_CHANGED);
     const missing = interactive.rows.filter((row) => !ids.has(row.id));
-    if (!missing.length) return combined.rows;
+    if (!missing.length) return combined.rows.filter(visibleThread);
     if (combined.rows.every((row) => interactiveIds.has(row.id)))
-      return interactive.rows;
+      return interactive.rows.filter(visibleThread);
 
     // Custom interactive sources have no explicit sourceKinds variant. Their native reverse
     // cursor finds the preceding combined-source pin without interpreting the opaque rank.
     const after = new Map();
-    const peer = socket;
+    const peer = socket,
+      account = catalogAccount,
+      revision = pinRevision;
+    const current = () =>
+      socket === peer && catalogAccount === account && pinRevision === revision;
+    const params = {
+      sectionId: pinnedSectionId,
+      sortKey: "section_position",
+      modelProviders: [],
+      currentAccountOnly: true,
+      useStateDbOnly: true,
+      limit: 1,
+    };
+    let cursors;
     for (const row of missing) {
-      const params = {
-        sectionId: pinnedSectionId,
-        sortKey: "section_position",
-        modelProviders: [],
-        currentAccountOnly: true,
-        useStateDbOnly: true,
-        limit: 1,
-      };
-      const page = await request("thread/list", {
-        ...params,
-        sourceKinds: [],
-        includedThreadIds: [row.id],
-        sortDirection: "asc",
-      });
-      if (
-        socket !== peer ||
-        page.data?.[0]?.id !== row.id ||
-        !page.backwardsCursor
-      )
-        throw new Error(PINS_CHANGED);
+      let cursor = cursors?.get(row.id);
+      if (!cursor) {
+        const page = await request("thread/list", {
+          ...params,
+          sourceKinds: [],
+          includedThreadIds: [row.id],
+          sortDirection: "asc",
+        });
+        if (!current()) throw new Error(PINS_CHANGED);
+        if (
+          page.data?.length === 1 &&
+          page.data[0].id === row.id &&
+          typeof page.backwardsCursor === "string" &&
+          page.backwardsCursor
+        )
+          cursor = page.backwardsCursor;
+        else {
+          cursors = await customPinCursors(
+            interactive.rows,
+            missing,
+            params,
+            current,
+          );
+          cursor = cursors.get(row.id);
+        }
+      }
       const previous = await request("thread/list", {
         ...params,
         sourceKinds: NAMED_SOURCES,
         sortDirection: "desc",
-        cursor: page.backwardsCursor,
+        cursor,
       });
-      const id = previous.data[0]?.id ?? null;
-      if (socket !== peer || (id && !ids.has(id)))
+      const id = previous.data?.[0]?.id ?? null;
+      if (
+        !current() ||
+        !Array.isArray(previous.data) ||
+        previous.data.length > 1 ||
+        (previous.data.length && !ids.has(id))
+      )
         throw new Error(PINS_CHANGED);
       if (!after.has(id)) after.set(id, []);
       after.get(id).push(row);
@@ -3299,7 +3368,7 @@ export function createAgentClient({
     return [
       ...(after.get(null) ?? []),
       ...combined.rows.flatMap((row) => [row, ...(after.get(row.id) ?? [])]),
-    ];
+    ].filter(visibleThread);
   }
 
   async function listIdPage(ids, peer, sourceKinds, directory, read = request) {
@@ -6189,29 +6258,41 @@ export function createAgentClient({
       notify("thread/section/changed", { threadId, sectionId }, true);
   }
 
+  function pinnedEndpoints(threadId) {
+    if (!socket || catalogPeer !== socket || !pinOrder.includes(threadId))
+      return {};
+    return { first: pinOrder[0], last: pinOrder.at(-1) };
+  }
+
   async function movePinned(threadId, targetId, placement) {
+    const endpoint = placement === "top" || placement === "bottom";
     if (
       singleThreadId ||
       !pinnedSectionId ||
       state.connection !== "connected" ||
       !threadId ||
-      !targetId ||
-      !["before", "after"].includes(placement)
+      (!endpoint && (!targetId || !["before", "after"].includes(placement)))
     )
-      throw new Error("Select two pinned sessions to reorder.");
-    if (threadId === targetId) return false;
+      throw new Error("Select pinned sessions to reorder.");
+    if (!endpoint && threadId === targetId) return false;
     const peer = socket,
+      account = catalogAccount,
       revision = pinRevision;
     const pins = (await listPins()).map((row) => row.id);
     if (
       socket !== peer ||
+      account !== catalogAccount ||
       revision !== pinRevision ||
       !pins.includes(threadId) ||
-      !pins.includes(targetId)
+      (!endpoint && !pins.includes(targetId))
     )
       throw new Error(PINS_CHANGED);
     const others = pins.filter((id) => id !== threadId);
-    const index = others.indexOf(targetId) + Number(placement === "after");
+    const index = endpoint
+      ? placement === "top"
+        ? 0
+        : others.length
+      : others.indexOf(targetId) + Number(placement === "after");
     if (pins.indexOf(threadId) === index) return false;
     const beforeThreadId = others[index];
     await request("thread/section/move", {
@@ -6219,7 +6300,7 @@ export function createAgentClient({
       sectionId: pinnedSectionId,
       ...(beforeThreadId && { beforeThreadId }),
     });
-    if (socket !== peer)
+    if (socket !== peer || account !== catalogAccount)
       throw new Error("Reconnect to confirm the pinned order.");
     pinRevision++;
     await refresh(true);
@@ -8273,6 +8354,7 @@ export function createAgentClient({
     renameSession,
     setPinned,
     movePinned,
+    pinnedEndpoints,
     archiveSession,
     start() {
       if (!running) {

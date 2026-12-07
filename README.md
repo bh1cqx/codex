@@ -91,7 +91,7 @@ In the picker, **Page Down** and **Page Up** move the highlight one visible page
 
 If the session list fails to load, choose **Retry loading sessions** in the picker to retry the same page. You can still browse previously loaded sessions while the daemon reconnects.
 
-Drag a filled pin up or down to reorder **Pinned**. Release at the line above or below another pinned session. You can also focus the pin and press **Alt+Up** or **Alt+Down**, or choose **Move up in Pinned** or **Move down in Pinned** from the row’s **•••** menu. A click or tap on the pin still unpins it. The shared daemon saves the order.
+Drag a filled pin up or down to reorder **Pinned**. Release at the line above or below another pinned session. You can also focus the pin and press **Alt+Up** or **Alt+Down**, or choose **Move up in Pinned** or **Move down in Pinned** from the row’s **•••** menu. To move farther in one step, choose **Move to top of Pinned** or **Move to bottom of Pinned** from the row menu. These destinations use the full pinned list even when a filter hides other sessions. A click or tap on the pin still unpins it. The shared daemon saves the order.
 
 Use `/side` or its alias `/btw` to ask a question with the main conversation as background. For example, `/btw What does the retry limit count?` sends the question to the side chat while the main turn continues. The side transcript begins with its own messages. **Back to main** returns to your original conversation and draft.
 

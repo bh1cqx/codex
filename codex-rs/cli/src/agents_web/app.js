@@ -1917,22 +1917,60 @@ function editDraft(id) {
   if (state.selectedId === id && !messageBox.disabled && !messageBox.readOnly)
     focusDraftEnd();
 }
-function neighboringPin(id, step) {
-  const pins = Array.from(
+function visiblePinIds() {
+  return Array.from(
     $("session-list").querySelectorAll(
       ".session-entry[data-pinned]:not([hidden]) .session-row",
     ),
     (row) => row.dataset.threadId,
   );
+}
+function neighboringPin(id, step) {
+  const pins = visiblePinIds();
   const index = pins.indexOf(id);
   return index === -1 ? null : pins[index + step];
 }
+function pinMoveActions(id) {
+  const pins = visiblePinIds(),
+    index = pins.indexOf(id);
+  if (index < 0) return [];
+  const above = pins[index - 1],
+    below = pins[index + 1];
+  const { first, last } = client.pinnedEndpoints(id);
+  const actions = [];
+  if (above)
+    actions.push({
+      key: "pin-up",
+      label: "Move up in Pinned",
+      icon: "arrow-up",
+    });
+  if (below)
+    actions.push({
+      key: "pin-down",
+      label: "Move down in Pinned",
+      icon: "arrow-down",
+    });
+  if (first && first !== id && first !== above)
+    actions.push({
+      key: "pin-top",
+      label: "Move to top of Pinned",
+      icon: "arrow-up",
+    });
+  if (last && last !== id && last !== below)
+    actions.push({
+      key: "pin-bottom",
+      label: "Move to bottom of Pinned",
+      icon: "arrow-down",
+    });
+  return actions;
+}
+
 let movingPins = null;
 let catalogNavigation = 0;
 let browsingCatalogByScroll = false;
 async function movePin(id, target, placement) {
   if (
-    !target ||
+    (!target && placement !== "top" && placement !== "bottom") ||
     movingPins ||
     pendingPins.has(id) ||
     pendingPins.has(target) ||
@@ -1940,13 +1978,14 @@ async function movePin(id, target, placement) {
   )
     return;
   movingPins = [id, target];
+  const account = state.catalogAccount;
   try {
     if (await client.movePinned(id, target, placement)) {
       rowFeedback("Pinned order updated");
       return true;
     }
   } catch (error) {
-    showError(error);
+    if (state.catalogAccount === account) showError(error);
   } finally {
     movingPins = null;
   }
@@ -2012,12 +2051,7 @@ function actionsFor(id) {
       : []),
     ...(thread.readState ? [catalogReadAction(thread.readState)] : []),
     { key: "pin", label: thread.isPinned ? "Unpin" : "Pin", icon: "pin" },
-    ...(thread.isPinned && neighboringPin(id, -1)
-      ? [{ key: "pin-up", label: "Move up in Pinned", icon: "arrow-up" }]
-      : []),
-    ...(thread.isPinned && neighboringPin(id, 1)
-      ? [{ key: "pin-down", label: "Move down in Pinned", icon: "arrow-down" }]
-      : []),
+    ...(listed && thread.isPinned ? pinMoveActions(id) : []),
     { key: "rename", label: "Rename", icon: "edit-name" },
     ...directory,
     ...(thread.projectId
@@ -2109,18 +2143,25 @@ async function runRowAction(id, key, revision) {
       } finally {
         pendingPins.delete(id);
       }
-    } else if (key === "pin-up" || key === "pin-down") {
-      const up = key === "pin-up";
-      const pin = () =>
-        $(`session-entry-${id}`)?.querySelector(".row-pin[aria-pressed=true]");
+    } else if (["pin-up", "pin-down", "pin-top", "pin-bottom"].includes(key)) {
+      const endpoint = key === "pin-top" || key === "pin-bottom";
+      const up = key === "pin-up" || key === "pin-top";
+      const selector = endpoint
+        ? [".row-pin", ".row-more", ".session-row"].find((s) =>
+            document.activeElement.matches(s),
+          )
+        : ".row-pin";
+      const control = () =>
+        selector && $(`session-entry-${id}`)?.querySelector(selector);
       const navigation = catalogNavigation;
-      const follow = document.activeElement === pin();
+      const follow = document.activeElement === control();
       const moved = await movePin(
         id,
-        neighboringPin(id, up ? -1 : 1),
-        up ? "before" : "after",
+        endpoint ? null : neighboringPin(id, up ? -1 : 1),
+        endpoint ? (up ? "top" : "bottom") : up ? "before" : "after",
       );
-      if (follow && moved) revealCatalogFocus(pin, { navigation });
+      if (follow && moved)
+        revealCatalogFocus(control, { navigation, center: endpoint });
     } else if (key === "copy-link") {
       await copySessionLink(id);
     } else if (key === "copy-directory") {
