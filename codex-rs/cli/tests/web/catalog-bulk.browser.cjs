@@ -38,6 +38,7 @@ function host(catalogIds = ids, loaded = []) {
   const notify = (method, params) => {
     for (const peer of peers) peer.send(JSON.stringify({ method, params }));
   };
+  let owner = "a".repeat(64), principal = true, ownerReply;
   let archiveFailure = null,
     held = null,
     listTmuxAfter = null,
@@ -66,6 +67,21 @@ function host(catalogIds = ids, loaded = []) {
       archived.add(id);
       notify("thread/archived", { threadId: id });
     },
+    reconnect(nextOwner = owner, accountPrincipal = true) {
+      owner = nextOwner;
+      principal = accountPrincipal;
+      for (const peer of peers) peer.close();
+    },
+    holdOwnerCheck() {
+      let ready, release;
+      const started = new Promise((resolve) => (ready = resolve));
+      const held = new Promise((resolve) => (release = resolve));
+      ownerReply = (reply) => {
+        ready();
+        held.then(reply);
+      };
+      return { started, release };
+    },
     disconnect() {
       offline = true;
       for (const peer of peers) peer.close();
@@ -85,6 +101,15 @@ function host(catalogIds = ids, loaded = []) {
           peer.send(JSON.stringify({ id, error: { code: -32000, message } }));
         requests.push({ method, params });
         switch (method) {
+          case "web/catalogViews/owner": {
+            const reply = () => send({ owner, ...(principal !== null && { accountPrincipal: principal }) });
+            if (ownerReply) {
+              const hold = ownerReply;
+              ownerReply = null;
+              hold(reply);
+            } else reply();
+            break;
+          }
           case "thread/loaded/list":
             send({ data: loaded, nextCursor: null });
             break;
@@ -204,6 +229,140 @@ function mockClipboard() {
     },
   });
 }
+async function reconnectSelection(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1280, height: 900 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const api = host([a, b, c, d]);
+    await api.setup(page);
+    await page.goto(origin + "/#token=test");
+    await row(page, d).waitFor();
+    const queries = () =>
+      api.requests.filter((r) => r.method === "web/catalogViews/owner").length;
+    assert.equal(queries(), 0);
+    if (mobile) await page.locator("#select-sessions").tap();
+    for (const id of [b, c]) {
+      if (mobile) await row(page, id).tap();
+      else await row(page, id).click({ modifiers: ["Meta"] });
+    }
+    await expectSelection(page, [b, c]);
+    const actions = page.locator("#selection-actions");
+    await actions.focus();
+    for (const outcome of ["same", "changed", "new selection"]) {
+      const check = api.holdOwnerCheck();
+      api.reconnect((outcome === "changed" ? "b" : "a").repeat(64));
+      await page.waitForFunction(
+        () =>
+          document
+            .getElementById("selection-actions")
+            .getAttribute("aria-disabled") === "true",
+      );
+      await check.started;
+      assert.match(await actions.getAttribute("title"), /Checking the account/);
+      await actions.press("Enter");
+      assert(await page.locator("#row-menu").isHidden());
+      assert(await actions.evaluate((el) => el === document.activeElement));
+      if (outcome === "new selection") {
+        await page.locator("#clear-session-selection").click();
+        await page.locator("#select-sessions").click();
+        await row(page, d).click();
+        await expectSelection(page, [d]);
+        assert.equal(await actions.getAttribute("aria-disabled"), "true");
+      }
+      check.release();
+      if (outcome === "same") {
+        await page.waitForFunction(
+          () =>
+            !document
+              .getElementById("selection-actions")
+              .hasAttribute("aria-disabled"),
+        );
+        await expectSelection(page, [b, c]);
+        assert(await actions.evaluate((el) => el === document.activeElement));
+      } else if (outcome === "changed") {
+        await expectSelection(page, []);
+        const notice = page.locator("#row-feedback");
+        assert.match(await notice.textContent(), /selections cleared/);
+        const bounds = await notice.boundingBox();
+        assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width);
+        assert(await actions.isDisabled());
+        await page.locator("#select-sessions").click();
+        await row(page, b).click();
+        await row(page, c).click();
+        await actions.focus();
+      } else {
+        await expectSelection(page, [d]);
+        await page.waitForFunction(
+          () =>
+            !document
+              .getElementById("selection-actions")
+              .hasAttribute("aria-disabled"),
+        );
+        assert(await page.locator("#row-menu").isHidden());
+      }
+    }
+    await row(page, b).click();
+    const pending = api.holdOwnerCheck();
+    api.reconnect("b".repeat(64));
+    await pending.started;
+    await row(page, c).click();
+    await expectSelection(page, [b, c, d]);
+    const returning = api.holdOwnerCheck();
+    api.reconnect("a".repeat(64));
+    await returning.started;
+    pending.release();
+    assert.equal(await actions.getAttribute("aria-disabled"), "true");
+    returning.release();
+    await page.waitForFunction(
+      () =>
+        !document
+          .getElementById("selection-actions")
+          .hasAttribute("aria-disabled"),
+    );
+    await expectSelection(page, [b, d]);
+    await page.locator("#clear-session-selection").click();
+    const offline = api.holdOwnerCheck();
+    api.reconnect("b".repeat(64));
+    await page.locator('#connection[data-state="disconnected"]').waitFor();
+    await page.locator("#select-sessions").click();
+    await row(page, a).click();
+    await row(page, c).click();
+    await offline.started;
+    assert.equal(await actions.getAttribute("aria-disabled"), "true");
+    await actions.press("Enter");
+    assert(await page.locator("#row-menu").isHidden());
+    offline.release();
+    await expectSelection(page, []);
+    for (const principal of [false, null]) {
+      await page.locator("#select-sessions").click();
+      await row(page, b).click();
+      await row(page, d).click();
+      await expectSelection(page, [b, d]);
+      const weakOwner = api.holdOwnerCheck();
+      api.reconnect("b".repeat(64), principal);
+      await weakOwner.started;
+      await row(page, c).click();
+      await expectSelection(page, [b, c, d]);
+      weakOwner.release();
+      await expectSelection(page, [c]);
+      await page.locator("#clear-session-selection").click();
+    }
+    assert.equal(queries(), 9);
+    assert(
+      !api.requests.some((r) =>
+        ["thread/archive", "thread/section/move", "web/tmux/open"].includes(
+          r.method,
+        ),
+      ),
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 async function selectionWork(browser, mobile) {
   const p = await browser.newPage({
     viewport: { width: mobile ? 320 : 1360, height: 810 },
@@ -827,6 +986,7 @@ if (require.main === module)
       b = await engine.launch();
     try {
       for (const mobile of [false, true]) {
+        await reconnectSelection(b, mobile);
         await selectionWork(b, mobile);
         await copyDirectory(b, mobile);
         await review(b, mobile);
