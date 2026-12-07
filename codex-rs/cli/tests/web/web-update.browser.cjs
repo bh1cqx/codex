@@ -11,13 +11,32 @@ async function verify(browser, width) {
     hasTouch: width === 320,
   });
   p.setDefaultTimeout(6500);
-  let hold, delayed, finishSend;
+  let hold,
+    delayed,
+    finishSend,
+    ownerPending,
+    ownerObserved,
+    releaseOwner;
   let revision = old,
     peer,
     heads = 0,
     docs = 0;
   await fixture([id], ({ peer: socket, method, id: requestId }) => {
     peer = socket;
+    if (method === "web/catalogViews/owner") {
+      const reply = () =>
+        socket.send(
+          JSON.stringify({
+            id: requestId,
+            result: { owner: "c".repeat(64), accountPrincipal: true },
+          }),
+        );
+      if (ownerObserved) {
+        releaseOwner = reply;
+        ownerObserved();
+      } else reply();
+      return true;
+    }
     if (method === "turn/start") {
       finishSend = () =>
         socket.send(
@@ -122,10 +141,23 @@ async function verify(browser, width) {
     const form = p.locator("#dialog");
     const palette = form.locator('select[name="palette"]');
     await palette.selectOption("nord");
+    ownerPending = new Promise((resolve) => {
+      ownerObserved = resolve;
+    });
     hold = new Promise((resolve) => {
       delayed = resolve;
     });
     await cycle(updated);
+    await form
+      .getByRole("status")
+      .filter({ hasText: "Checking the account" })
+      .waitFor();
+    assert.equal(await palette.isVisible(), false);
+    await Promise.race([ownerPending, p.waitForTimeout(6500)]);
+    assert(releaseOwner, "The host received the Preferences owner check");
+    ownerObserved = undefined;
+    releaseOwner();
+    await form.locator('select[name="palette"]:enabled:visible').waitFor();
     await palette.focus();
     assert(await palette.evaluate((field) => field === document.activeElement));
     delayed();

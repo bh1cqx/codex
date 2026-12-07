@@ -292,7 +292,10 @@ const client = createAgentClient({
   },
   onConnected() {
     reconnectInputs.connected(state);
+    $("discard-pending-preferences")?.remove();
     void checkWebUpdate();
+    preferenceEditor?.reconnected();
+    void restorePendingPreferences();
   },
   connect: () =>
     new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]),
@@ -325,6 +328,8 @@ const client = createAgentClient({
     )
       $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      pendingPreferences = null;
+      if (preferenceEditor) $("dialog").close();
       savedFilterOwner = null;
       lastAppliedViewName = null;
       filterOwnerCheck = null;
@@ -4237,6 +4242,12 @@ for (const type of [
         inCatalog
       )
         catalogNavigation++;
+      if (
+        (reloadCatalogPosition || pendingCatalogReturn?.scrollOnly) &&
+        preferenceEditor?.restored &&
+        $("dialog").contains(event.target)
+      )
+        return;
       const internalFocus =
         event.target === $("catalog-title") ||
         (pendingCatalogReturn?.focusedId &&
@@ -11871,7 +11882,133 @@ function installReconnectInputs() {
   };
 }
 
-function openPreferences() {
+const pendingPreferencesKey = "codex-pending-preferences";
+let preferenceEditor;
+let editorOpenedSinceLoad = false;
+let pendingPreferences = (() => {
+  try {
+    const raw = sessionStorage.getItem(pendingPreferencesKey);
+    sessionStorage.removeItem(pendingPreferencesKey);
+    if (!raw) return null;
+    const value = JSON.parse(raw);
+    const activation = window.navigation?.activation;
+    if (
+      activation?.navigationType !== "replace" ||
+      typeof value?.entry !== "string" ||
+      activation.from?.id !== value.entry ||
+      typeof value.visit !== "string" ||
+      !/^[a-f0-9]{64}$/.test(value.owner) ||
+      !value.draft ||
+      Array.isArray(value.draft) ||
+      typeof value.draft !== "object"
+    )
+      return null;
+    return value;
+  } catch {
+    return null;
+  }
+})();
+function preferenceVisit() {
+  const location = new URL(window.location.href);
+  return JSON.stringify([
+    location.pathname,
+    ...["view", "thread", "side", "file", "diff", "focusTurn"].map((key) =>
+      location.searchParams.get(key),
+    ),
+  ]);
+}
+let preferenceRestoreAttempt = 0;
+async function restorePendingPreferences() {
+  const saved = pendingPreferences;
+  if (
+    !saved ||
+    fileWindow ||
+    diffWindow ||
+    (sessionWindow && !$("session-preferences"))
+  )
+    return;
+  const attempt = ++preferenceRestoreAttempt,
+    account = state.catalogAccount;
+  const current = () =>
+    attempt === preferenceRestoreAttempt &&
+    pendingPreferences === saved &&
+    state.connection === "connected" &&
+    state.catalogAccount === account;
+  const sameVisit = () =>
+    saved.visit === preferenceVisit() &&
+    !editorOpenedSinceLoad &&
+    !document.querySelector("dialog[open]");
+  try {
+    const identity = await client.catalogViewOwner();
+    if (!current()) return;
+    if (
+      !saved.principal ||
+      identity.accountPrincipal !== true ||
+      identity.owner !== saved.owner ||
+      !sameVisit()
+    ) {
+      pendingPreferences = null;
+      return;
+    }
+    await client.loadPreferences();
+    if (!current()) return;
+    pendingPreferences = null;
+    if (sameVisit()) openPreferences(saved);
+  } catch (error) {
+    if (current() && !error.connectionClosed) pendingPreferences = null;
+  }
+}
+window.addEventListener("codex:before-reconnect-reload", (event) => {
+  if (
+    !event.cancelable ||
+    event.defaultPrevented ||
+    state?.connection === "connected"
+  )
+    return;
+  const saved = preferenceEditor
+    ? preferenceEditor.snapshot()
+    : pendingPreferences?.visit === preferenceVisit() && !editorOpenedSinceLoad
+      ? pendingPreferences
+      : null;
+  if (!saved) return;
+  try {
+    if (!saved.principal || !/^[a-f0-9]{64}$/.test(saved.owner))
+      throw new Error();
+    const entry = window.navigation?.currentEntry?.id;
+    if (!entry) throw new Error();
+    const raw = JSON.stringify({ ...saved, entry });
+    sessionStorage.setItem(pendingPreferencesKey, raw);
+    queueMicrotask(() => {
+      if (event.defaultPrevented) {
+        try {
+          if (sessionStorage.getItem(pendingPreferencesKey) === raw)
+            sessionStorage.removeItem(pendingPreferencesKey);
+        } catch {}
+      }
+    });
+  } catch {
+    event.preventDefault();
+    if (preferenceEditor) {
+      preferenceEditor.hold();
+      preferenceEditor.sync();
+    } else if (!$("discard-pending-preferences")) {
+      const discard = button(
+        "Discard unsaved preferences and reconnect",
+        "secondary",
+        () => {
+          pendingPreferences = null;
+          discard.remove();
+          window.dispatchEvent(new Event("codex:retry-reconnect"));
+        },
+      );
+      discard.id = "discard-pending-preferences";
+      $("workspace").before(discard);
+      discard.focus();
+    }
+  }
+});
+function openPreferences(initial) {
+  editorOpenedSinceLoad = true;
   captureCatalogPosition();
   const node = $("dialog");
   const body =
@@ -11906,6 +12043,7 @@ function openPreferences() {
     for (let px = MIN_FONT_SIZE; px <= MAX_FONT_SIZE; px++)
       select.add(new Option(`${px} px`, String(px)));
   const fields = body.querySelectorAll("fieldset");
+  const groups = body.querySelectorAll(":scope > fieldset, :scope > details");
   const headerRows = body.querySelector("#header-preferences tbody");
   const volumes = body.querySelector("#resource-volumes");
   const volumeChoices = body.querySelector("#resource-volume-choices");
@@ -11932,7 +12070,10 @@ function openPreferences() {
   const status = body.querySelector("[role=status]");
   const error = body.querySelector("[role=alert]");
   const cancel = button("Cancel", "secondary", () => node.close());
-  const retry = button("Retry", "secondary", load);
+  const retry = button("Retry", "secondary", () => {
+    if (checkingOwner) identifyEditor();
+    else void load();
+  });
   const reload = button("Reload for update", "secondary", () => {
     if (sending.size) {
       return showError(
@@ -11992,6 +12133,93 @@ function openPreferences() {
   const save = el("button", "primary", "Save");
   save.type = "submit";
   const draft = {};
+  if (initial?.draft) {
+    const names = new Set(
+      [...controls, ...fontControls, ...headerControls].map(
+        (control) => control.name,
+      ),
+    );
+    names.add("resourceMounts");
+    for (const [key, value] of Object.entries(initial.draft))
+      if (names.has(key)) draft[key] = value;
+  }
+  let previousOwner = initial?.owner,
+    principal = initial?.principal === true,
+    ownerIsPrincipal = initial?.principal === true,
+    checkingOwner = false,
+    ownerUnavailable = false,
+    identityRequest = 0,
+    held = false;
+  let attemptedSave = initial?.unconfirmedSave ? structuredClone(draft) : null;
+  const editableVisit = preferenceVisit();
+  const account = state?.catalogAccount;
+  const editor = {
+    restored: Boolean(initial?.draft),
+    snapshot: () =>
+      node.open &&
+      body.isConnected &&
+      preferenceVisit() === editableVisit &&
+      (Object.keys(draft).length || attemptedSave)
+        ? {
+            owner: previousOwner,
+            visit: editableVisit,
+            principal,
+            draft: attemptedSave ?? draft,
+            unconfirmedSave: Boolean(attemptedSave),
+            headerOpen: body.querySelector("#header-preferences")?.open,
+          }
+        : null,
+    hold: () => {
+      held = true;
+    },
+    sync,
+    reconnected() {
+      held = false;
+      if (Object.keys(draft).length || attemptedSave) checkingOwner = true;
+      if (!checkingOwner || previousOwner) identifyEditor();
+      else principal = false;
+      sync();
+    },
+  };
+  preferenceEditor = editor;
+  function identifyEditor() {
+    const attempt = ++identityRequest;
+    const current = () =>
+      attempt === identityRequest &&
+      preferenceEditor === editor &&
+      state.catalogAccount === account &&
+      state.connection === "connected";
+    principal = false;
+    ownerUnavailable = false;
+    if (checkingOwner) sync();
+    void client
+      .catalogViewOwner()
+      .then(({ owner, accountPrincipal }) => {
+        if (!current()) return;
+        if (!/^[a-f0-9]{64}$/.test(owner)) throw new Error();
+        if (
+          previousOwner &&
+          (previousOwner !== owner ||
+            ownerIsPrincipal !== (accountPrincipal === true))
+        ) {
+          node.close();
+          return;
+        }
+        previousOwner = owner;
+        principal = accountPrincipal === true;
+        ownerIsPrincipal = principal;
+        checkingOwner = false;
+        sync();
+      })
+      .catch((err) => {
+        if (!current() || err.connectionClosed) return;
+        ownerUnavailable = true;
+        sync();
+      });
+  }
+  identifyEditor();
+  if (initial?.headerOpen)
+    body.querySelector("#header-preferences").open = true;
   let working = "",
     failure = "";
 
@@ -11999,6 +12227,30 @@ function openPreferences() {
     const current = state?.preferences;
     const online = state?.connection === "connected";
     const loadError = state?.preferencesError;
+    for (const group of groups) group.hidden = checkingOwner;
+    cancel.textContent = checkingOwner ? "Discard edits" : "Cancel";
+    retry.textContent = checkingOwner ? "Retry account check" : "Retry";
+    if (checkingOwner) {
+      save.disabled = true;
+      cancel.disabled = false;
+      retry.hidden = !previousOwner || !ownerUnavailable;
+      retry.disabled = !online;
+      reload.hidden = true;
+      status.textContent = !previousOwner
+        ? "These edits are still in this tab. The original account could not be identified. Discard the edits to start again."
+        : !online
+          ? "Waiting to reconnect before showing unsaved preferences."
+          : ownerUnavailable
+            ? "These edits are still in this tab. Retry the account check to restore them."
+            : "Checking the account before restoring unsaved preferences…";
+      error.textContent =
+        held && !online ? "Discard these preferences to reconnect." : "";
+      appearanceDraft = undefined;
+      applyTheme(current);
+      applyInstallationName(current?.installationName);
+      renderHeader(current);
+      return;
+    }
     const disabled = !online || !current || Boolean(working || loadError);
     for (const group of fields) group.disabled = disabled;
     for (const control of controls) {
@@ -12093,9 +12345,16 @@ function openPreferences() {
           ? "Connect to the host to change preferences."
           : working === "loading" || (!current && !loadError)
             ? "Loading preferences…"
-            : "";
+            : attemptedSave
+              ? Object.keys(draft).length
+                ? "The previous save was not confirmed. Review the proposed changes before saving again."
+                : "The host already has these settings."
+              : "";
     if (status.textContent !== message) status.textContent = message;
-    const reason = failure || (!working && loadError) || "";
+    const reason =
+      held && !online
+        ? "This browser could not preserve your unsaved preferences. Cancel to discard them and reconnect."
+        : failure || (!working && loadError) || "";
     if (error.textContent !== reason) error.textContent = reason;
     reload.hidden = !webUpdateAvailable;
     reload.disabled = Boolean(
@@ -12123,6 +12382,7 @@ function openPreferences() {
     }
   }
   body.oninput = ({ target }) => {
+    attemptedSave = null;
     if (target.dataset.fontRole) {
       (draft[target.name] ??= {})[target.dataset.fontRole] = target.value
         ? Number(target.value)
@@ -12150,12 +12410,15 @@ function openPreferences() {
     event.preventDefault();
     if (save.disabled) return;
     working = "saving";
+    attemptedSave = structuredClone(draft);
     failure = "";
     sync();
     try {
-      await client.updatePreferences({ ...draft });
+      await client.updatePreferences(attemptedSave);
+      attemptedSave = null;
       if (body.isConnected) node.close();
     } catch (err) {
+      if (!err.connectionClosed) attemptedSave = null;
       failure = err.message;
     } finally {
       working = "";
@@ -12163,13 +12426,18 @@ function openPreferences() {
     }
   };
   const preventPendingCancel = (event) => {
-    if (working === "saving") event.preventDefault();
+    if (working === "saving" || checkingOwner) event.preventDefault();
   };
   node.addEventListener("cancel", preventPendingCancel);
   node.addEventListener(
     "close",
     () => {
       node.removeEventListener("cancel", preventPendingCancel);
+      if (preferenceEditor === editor) preferenceEditor = null;
+      try {
+        sessionStorage.removeItem(pendingPreferencesKey);
+      } catch {}
+      if (held) window.dispatchEvent(new Event("codex:retry-reconnect"));
       appearanceDraft = undefined;
       applyTheme(state?.preferences);
       applyInstallationName(state?.preferences?.installationName);

@@ -95,6 +95,8 @@ If the session list fails to load, choose **Retry loading sessions** in the pick
 
 In a popped-out conversation or saved side chat, open **Session actions** (•••) and choose **Preferences**. A dot on **Preferences**, or on **Session actions** in a popped-out window, means a different web console version is available. Choose **Reload for update** when you’re ready. Reload keeps saved message drafts. If a message is still sending or an unsaved answer or attachment would be lost, the console explains what to do before reloading.
 
+If the host restarts while you’re editing Preferences, the same tab can reopen your edits after verifying your account. If you already chose **Save**, the editor checks the host’s settings before offering another save. When the account check fails, **Retry account check** lets you return to your edits under the original account. If the browser could not identify the original account, **Discard edits** lets you start again.
+
 After a brief disconnect, the console can restore an unfinished answer when it verifies the same account and question. **Review saved answers** lets you copy an answer that needs manual re-entry.
 
 If the host needs to reload a tab to reconnect, **Review unsaved work** lets you copy an unfinished answer or save an image that exists only in that tab. Choose **Keep this tab open** to return to it later, or **Discard and reconnect** when you have what you need. If delivery was unconfirmed, check the conversation before sending the message again.
