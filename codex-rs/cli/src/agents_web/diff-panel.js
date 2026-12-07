@@ -766,15 +766,17 @@ export function installDiffPanel({
             marker.getBoundingClientRect().top - top - lastMarkerOffset,
           ) < 1));
     if (!stillAtHunk) {
+      let previousCard, bounds, start;
       const first = hunks.findIndex(({ card, index }) => {
-        const heading = card.node.closest(".diff-file").firstElementChild;
-        const start = top + heading.getBoundingClientRect().height;
-        if (!card.block) {
-          const bounds = card.node.getBoundingClientRect();
-          if (bounds.top >= start) return true;
-          if (bounds.bottom <= start) return false;
-          mount(card, true);
+        if (card !== previousCard) {
+          previousCard = card;
+          const heading = card.node.closest(".diff-file").firstElementChild;
+          start = top + heading.getBoundingClientRect().height;
+          bounds = card.node.getBoundingClientRect();
         }
+        if (bounds.bottom <= start) return false;
+        if (bounds.top >= start) return true;
+        if (!card.block) mount(card, true);
         return card.markers[index].getBoundingClientRect().top >= start;
       });
       const boundary = first < 0 ? hunks.length : first;
