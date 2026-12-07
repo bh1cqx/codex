@@ -2878,7 +2878,7 @@ const {
   sessionWindow,
   openThread,
   newProjectSession: (id, label) => editDialog("create", null, { id, label }),
-  openDecisionInbox: () => openDecisionInbox(true),
+  openDecisionInbox: (query) => openDecisionInbox(true, query),
   threadTitle,
   reconcile,
   catalogGroupChoices: () => catalogGroupChoices,
@@ -7274,6 +7274,8 @@ const decisionInbox = installDecisionInbox({
   getState: () => state,
   catalogStatus,
   threadTitle,
+  sessionQuestion,
+  sessionSearchPattern,
   approvalTitle,
   renderRequest,
   renderAsyncQuestions,
@@ -7325,11 +7327,11 @@ const inboxDecisionCheck = $("inbox-decision-check");
 let decisionCheckOrigin;
 let decisionQuery;
 let globalDecisionInbox = false;
-function openDecisionInbox(global) {
+function openDecisionInbox(global, query) {
   if (sessionWindow) return;
   client.stopDecisionCheck();
   globalDecisionInbox = global;
-  decisionInbox.open(global ? undefined : matchesCatalogScope);
+  decisionInbox.open(global ? undefined : matchesCatalogScope, query);
   syncDecisionChecks();
 }
 function syncDecisionChecks() {
@@ -7402,7 +7404,8 @@ for (const panel of [catalogDecisionCheck, inboxDecisionCheck]) {
     }
   };
 }
-$("open-decision-inbox").onclick = () => openDecisionInbox(false);
+$("open-decision-inbox").onclick = () =>
+  openDecisionInbox(false, $("query").value);
 const scroller = $("history");
 let followingLatest = true;
 let touchingHistory = false;

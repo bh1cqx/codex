@@ -68,6 +68,149 @@ async function focusAfterRemoval(browser, width) {
   }
 }
 
+async function filterInbox(browser, width) {
+  const host = sample("aurora", "dark", true);
+  const page = await browser.newPage({
+    viewport: { width, height: 820 },
+    isMobile: width < 600,
+    hasTouch: width < 600,
+  });
+  try {
+    await host.setup(page);
+    const [requestOwner, approval, , recordedOwner] = ids;
+    const entry = (id) => page.locator(`[data-inbox-thread="${id}"]`);
+    const input = page.getByRole("searchbox", {
+      name: "Filter inbox sessions",
+    });
+    const inbox = page.locator("#decision-inbox");
+    const forms = inbox.getByRole("form", { name: "Question", exact: true });
+    await page.goto(origin + "/#token=sample");
+    await page
+      .locator(`.session-row[data-thread-id="${recordedOwner}"]`)
+      .getByText(/Which regions/)
+      .waitFor();
+    host.status(requestOwner, "waitingOnUserInput");
+    host.status(approval, "waitingOnApproval");
+    await page.locator("[data-filter=attention]").click();
+    await page.locator("#query").fill("Which period");
+    await page.locator("#open-decision-inbox").click();
+    assert.equal(await input.inputValue(), "Which period");
+    await entry(recordedOwner)
+      .getByText("Which period should it cover?")
+      .waitFor();
+    assert.equal(await inbox.locator(".inbox-entry").count(), 1);
+    await input.fill("approval");
+    await entry(approval).waitFor();
+    assert.equal(await inbox.locator(".inbox-entry").count(), 1);
+    await input.fill("Unknown report queue");
+    await inbox
+      .getByText("No matching decisions in the sessions shown.")
+      .waitFor();
+    assert(!host.historyCalls.includes("thread/resume"));
+    await input.fill("Choose a report");
+    await entry(requestOwner).click();
+    await inbox
+      .getByText("Waiting for a confirmed request from this session.")
+      .waitFor();
+    host.request(requestOwner, 819, "item/tool/requestUserInput", {
+      questions: [
+        {
+          id: "format",
+          question: "Which delivery channel?",
+          options: [],
+          isOther: true,
+        },
+      ],
+    });
+    const draft = forms.getByRole("textbox", {
+      name: "Which delivery channel?",
+    });
+    await draft.fill("Local unsent choice");
+    if (width < 600) await page.locator("#inbox-back").click();
+    await input.fill("delivery channel");
+    await entry(requestOwner).getByText("Which delivery channel?").waitFor();
+    host.status(approval, null);
+    await input.fill("no eligible owner");
+    await inbox
+      .getByText("No matching decisions in the sessions shown.")
+      .waitFor();
+    await input.fill("delivery channel");
+    await entry(requestOwner).click();
+    assert.equal(await draft.inputValue(), "Local unsent choice");
+    assert.equal(
+      host.historyCalls.filter((m) => m === "thread/resume").length,
+      1,
+    );
+    assert.deepEqual(host.responses, []);
+    await page.locator("#inbox-close").click();
+    assert.equal(await page.locator("#inbox-query").inputValue(), "");
+    assert.equal(await page.locator("#query").inputValue(), "Which period");
+  } finally {
+    await page.close();
+  }
+}
+
+async function heldInboxEntry(browser) {
+  const host = sample();
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 820 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  try {
+    const page = await context.newPage();
+    const touch = await context.newCDPSession(page);
+    await host.setup(page);
+    await page.goto(origin + "/#token=sample");
+    const [first, held, next, other] = ids;
+    for (const id of [first, held, next, other])
+      host.status(id, "waitingOnUserInput");
+    await page.locator("[data-filter=attention]").tap();
+    await page.locator("#open-decision-inbox").tap();
+    const entry = (id) => page.locator(`[data-inbox-thread="${id}"]`);
+    await entry(held).waitFor();
+    for (const removed of [held, other]) {
+      const box = await entry(held).boundingBox();
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+      host.status(removed, null);
+      await page.waitForFunction(
+        () =>
+          document.querySelector("#inbox-list .inbox-session") &&
+          document.querySelector("#inbox-count").textContent.startsWith("3 "),
+      );
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      if (removed === held) {
+        await entry(held).waitFor({ state: "hidden" });
+        assert.equal(
+          await page.locator("#decision-inbox").getAttribute("data-pane"),
+          "list",
+        );
+        assert(!host.historyCalls.includes("thread/resume"));
+        host.status(held, "waitingOnUserInput");
+        await entry(held).waitFor();
+      } else {
+        await page
+          .locator("#inbox-owner")
+          .getByText("Approve the report check")
+          .waitFor();
+        assert.equal(
+          host.historyCalls.filter((m) => m === "thread/resume").length,
+          1,
+        );
+      }
+    }
+    assert.deepEqual(host.responses, []);
+  } finally {
+    await context.close();
+  }
+}
+
 async function check(browser, width) {
   const host = sample("aurora", "dark", true);
   const [q, a, other, async, failed] = ids;
@@ -412,7 +555,9 @@ async function check(browser, width) {
     for (const w of [1280, 320]) {
       await check(b, w);
       await focusAfterRemoval(b, w);
+      await filterInbox(b, w);
     }
+    if (!process.argv.includes("--webkit")) await heldInboxEntry(b);
   } finally {
     await b.close();
   }

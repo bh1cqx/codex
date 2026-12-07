@@ -874,6 +874,8 @@ export function installDecisionInbox({
   getState,
   catalogStatus,
   threadTitle,
+  sessionQuestion,
+  sessionSearchPattern,
   approvalTitle,
   renderRequest,
   renderAsyncQuestions,
@@ -890,7 +892,8 @@ export function installDecisionInbox({
   const panel = $("dialog"),
     list = $("list"),
     body = $("decisions"),
-    picker = $("choice");
+    picker = $("choice"),
+    filter = $("query");
   let selected,
     original,
     opener,
@@ -908,7 +911,7 @@ export function installDecisionInbox({
   let projectionInputs, projected, fetchCheckpoint, cardEvidence;
   const edits = new Map();
   let inScope;
-  let draftOwner, pickerItems;
+  let draftOwner, pickerItems, pressed, releaseTimer;
   const titleFor = (row) => threadTitle(row);
   const isDecision = (kind) => kind === "input" || kind === "approval";
   const setText = (el, text) => {
@@ -1087,22 +1090,42 @@ export function installDecisionInbox({
     if (picker.value !== key) picker.value = key;
   }
   function updateList(s) {
-    const candidates = s.threads
-      .filter((row) => !inScope || inScope(row))
-      .map((row) => ({ row, kind: catalogStatus(row)[0] }))
-      .filter(({ kind }) => isDecision(kind) || kind === "error");
+    const query = filter.value.trim();
+    const match = sessionSearchPattern(query);
+    const candidates = [];
+    for (const row of s.threads) {
+      if (inScope && !inScope(row)) continue;
+      const [kind, label] = catalogStatus(row);
+      if (!isDecision(kind) && kind !== "error") continue;
+      const title = titleFor(row);
+      const question = match && sessionQuestion(row, match, s);
+      if (
+        match &&
+        !question &&
+        ![title, row.cwd, label].some((text) => text && match.test(text))
+      )
+        continue;
+      candidates.push({ row, kind, label, title, question });
+    }
     rows = candidates;
     const decisions = candidates.filter(({ kind }) => isDecision(kind));
     const errors = candidates.filter(({ kind }) => kind === "error");
     const version = JSON.stringify([
       selected?.id,
-      candidates.map(({ row, kind }) => [row.id, kind, titleFor(row), row.cwd]),
+      query,
+      candidates.map(({ row, kind, title, question }) => [
+        row.id,
+        kind,
+        title,
+        row.cwd,
+        question,
+      ]),
     ]);
     setText(
       $("count"),
-      `${decisions.length} ${decisions.length === 1 ? "session awaiting a decision" : "sessions awaiting decisions"}`,
+      `${decisions.length} ${decisions.length === 1 ? "session awaiting a decision" : "sessions awaiting decisions"}${query ? " shown" : ""}`,
     );
-    if (version === listVersion) return;
+    if (pressed || version === listVersion) return;
     listVersion = version;
     const focused = document.activeElement;
     const focusId = list.contains(focused) && focused.dataset.inboxThread;
@@ -1122,14 +1145,16 @@ export function installDecisionInbox({
           element(
             "p",
             "inbox-empty",
-            name === "Errors"
-              ? "No errors."
-              : "No decisions found in the sessions shown.",
+            query
+              ? `No matching ${name.toLowerCase()} in the sessions shown.`
+              : name === "Errors"
+                ? "No errors."
+                : "No decisions found in the sessions shown.",
           ),
         );
         continue;
       }
-      for (const { row, kind } of group) {
+      for (const { row, kind, label, title, question } of group) {
         const button = element("button", "inbox-entry");
         button.type = "button";
         button.dataset.inboxThread = row.id;
@@ -1138,22 +1163,16 @@ export function installDecisionInbox({
         if (selected?.id === row.id)
           button.setAttribute("aria-current", "true");
         button.append(
-          element("strong", "inbox-session", titleFor(row)),
-          element(
-            "span",
-            "inbox-kind",
-            kind === "approval"
-              ? "Approval"
-              : kind === "input"
-                ? "Needs input"
-                : "Error",
-          ),
+          element("strong", "inbox-session", title),
+          element("span", "inbox-kind", label),
         );
         if (row.cwd) {
           const cwd = element("bdi", "inbox-cwd", row.cwd);
           cwd.title = row.cwd;
           button.append(cwd);
         }
+        if (question)
+          button.append(element("span", "inbox-question", question));
         fragment.append(button);
       }
     }
@@ -1384,11 +1403,12 @@ export function installDecisionInbox({
     )
       checkEarlier();
   }
-  function open(matchesSession) {
+  function open(matchesSession, query = "") {
     if (panel.open) return;
     const s = getState();
     if (!s) return;
     inScope = matchesSession;
+    filter.value = query;
     original = {
       id: s.mainId,
       side: s.selectedId !== s.mainId ? s.selectedId : null,
@@ -1425,6 +1445,9 @@ export function installDecisionInbox({
     picker.replaceChildren();
     body.replaceChildren();
     list.replaceChildren();
+    filter.value = "";
+    pressed = null;
+    clearTimeout(releaseTimer);
     panel.close();
     if (restore && wasSelected && current.selectedId === wasSelected && from)
       restoreOwner(from.id, from.side);
@@ -1442,9 +1465,44 @@ export function installDecisionInbox({
       });
     opener = null;
   }
-  list.onclick = (e) => {
-    const id = e.target.closest("[data-inbox-thread]")?.dataset.inboxThread;
-    if (id) selectRow(getState().threads.find((row) => row.id === id));
+  filter.oninput = sync;
+  function releaseEntry() {
+    if (!pressed) return;
+    pressed = null;
+    clearTimeout(releaseTimer);
+    sync();
+  }
+  const entryId = (target) =>
+    target.closest("[data-inbox-thread]")?.dataset.inboxThread;
+  list.addEventListener("pointerdown", (event) => {
+    if (event.isPrimary && event.button === 0) {
+      clearTimeout(releaseTimer);
+      pressed = entryId(event.target);
+    }
+  });
+  document.addEventListener(
+    "pointerup",
+    (event) => {
+      if (!pressed || !event.isPrimary) return;
+      if (!list.contains(event.target)) releaseEntry();
+      // A touch can dispatch its compatibility click after a zero-delay timer.
+      else if (event.pointerType !== "touch")
+        releaseTimer = setTimeout(releaseEntry, 0);
+    },
+    true,
+  );
+  document.addEventListener("pointercancel", releaseEntry, true);
+  list.addEventListener("keydown", releaseEntry);
+  list.onclick = (event) => {
+    const id = entryId(event.target);
+    const original = pressed;
+    releaseEntry();
+    if (
+      !id ||
+      ((event.detail || event.pointerType) && original && original !== id)
+    )
+      return;
+    selectRow(rows.find(({ row }) => row.id === id)?.row);
   };
   picker.onchange = () =>
     selectDecision(choices.find((c) => c.key === picker.value));
