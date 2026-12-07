@@ -560,21 +560,41 @@ async function recoverQueued(browser) {
     await draft.waitFor();
     assert.equal(await input(p).inputValue(), "Unsent draft for main");
     assert.deepEqual(api.sends, [], "Showing a recovered draft must not send");
+    // Restore before the next paint, so the first keystroke can submit the draft immediately.
     await draft
       .getByRole("button", { name: "Use in side chat", exact: true })
-      .click();
-    await route(p, other, temp);
-    await p.waitForFunction(() =>
-      document
-        .getElementById("message")
-        .value.includes("Queued temporary-side draft"),
+      .evaluate((button) => {
+        const schedule = window.requestAnimationFrame.bind(window);
+        const frames = [];
+        window.requestAnimationFrame = (callback) =>
+          schedule((time) => {
+            if (window.restorePaint) frames.push(callback);
+            else callback(time);
+          });
+        window.restorePaint = () => {
+          window.restorePaint = null;
+          window.requestAnimationFrame = schedule;
+          frames.splice(0).forEach(schedule);
+        };
+        button.click();
+      });
+    await p.waitForFunction(
+      () =>
+        document.getElementById("message").value ===
+        "Queued temporary-side draft",
+      undefined,
+      { polling: 10 },
     );
+    assert.equal(new URL(p.url()).searchParams.get("side"), temp);
+    assert(await input(p).isEnabled());
+    assert(await p.locator("#send").isEnabled());
     assert.deepEqual(
       api.sends,
       [],
       "Restoring a draft leaves delivery to the user",
     );
     await input(p).press("Control+Enter");
+    await p.evaluate(() => window.restorePaint());
     await body(p, "Reply to Queued temporary-side draft");
     assert.deepEqual(api.sends, [
       { tid: temp, text: "Queued temporary-side draft" },
