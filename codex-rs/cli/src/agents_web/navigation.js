@@ -1061,6 +1061,10 @@ export function installHeaderActions({
     trigger.disabled = !thread;
     for (const item of items) {
       const action = item.dataset.action;
+      if (action === "preferences") {
+        item.hidden = !sessionWindow;
+        continue;
+      }
       if (action === "child-agents") {
         item.hidden =
           !thread || sessionWindow || linkOnly() || !canFindChildAgents(thread.id);

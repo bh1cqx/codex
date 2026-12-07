@@ -318,12 +318,76 @@ async function verify(browser, width) {
     await p.close();
   }
 }
+async function verifyDetachedSession(browser, olderPage = false) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 760 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  let revision = updated;
+  let peer;
+  await fixture([id], (request) => {
+    peer = request.peer;
+    return false;
+  })(page);
+  await page.route(`${origin}/style.css`, (route) =>
+    route.request().method() === "HEAD"
+      ? route.fulfill({ headers: { "X-Codex-Web-Revision": revision } })
+      : route.fallback(),
+  );
+  await page.addInitScript(({ loaded, olderPage }) => {
+    document.addEventListener("readystatechange", () => {
+      document.querySelector('meta[name="codex-web-revision"]').content =
+        loaded;
+      if (olderPage) document.getElementById("session-preferences")?.remove();
+    });
+  }, { loaded: old, olderPage });
+  try {
+    await page.goto(`${origin}/?view=session&thread=${id}#token=fixture`);
+    if (olderPage) {
+      await page.locator("#message:enabled").waitFor();
+      await page.getByRole("button", { name: "Session actions", exact: true }).tap();
+      assert.equal(await page.locator("#thread-actions[data-web-update]").count(), 0);
+      return;
+    }
+    const trigger = page.getByRole("button", {
+      name: "Session actions · Web console update available",
+      exact: true,
+    });
+    await trigger.tap();
+    await page
+      .getByRole("menuitem", {
+        name: "Preferences · Update available",
+        exact: true,
+      })
+      .tap();
+    await page
+      .getByRole("button", { name: "Reload for update", exact: true })
+      .waitFor();
+    await page.keyboard.press("Escape");
+    assert(await trigger.evaluate((n) => n === document.activeElement));
+    revision = old;
+    await peer.close({ code: 1001, reason: "Original UI restored" });
+    const unchanged = page.getByRole("button", {
+      name: "Session actions",
+      exact: true,
+    });
+    await unchanged.tap();
+    await page
+      .getByRole("menuitem", { name: "Preferences…", exact: true })
+      .waitFor();
+  } finally {
+    await page.close();
+  }
+}
 if (require.main === module)
   (async () => {
     const e = process.argv.includes("--webkit") ? webkit : chromium;
     const b = await e.launch();
     try {
       for (const width of [320, 1240]) await verify(b, width);
+      await verifyDetachedSession(b);
+      await verifyDetachedSession(b, true);
     } finally {
       await b.close();
     }
