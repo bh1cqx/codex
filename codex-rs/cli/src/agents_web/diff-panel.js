@@ -128,8 +128,222 @@ function restoreAnchor(pane, anchor) {
   if (Math.abs(delta) >= 1) pane.scrollTop += delta;
 }
 
+function identifiablePatch({ patch, kind }) {
+  if (patch.lines && (patch.added || patch.removed)) return true;
+  const text = patch.text;
+  if (!text) return false;
+  // A full blob pair identifies omitted bodies. An abbreviated ID or a delta alone does not.
+  const ids =
+    /^index ([0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64})(?: [0-7]{6})?\r?$/m.exec(
+      text,
+    );
+  if (ids && ids[1].length === ids[2].length) {
+    const noOld = /^0+$/.test(ids[1]),
+      noNew = /^0+$/.test(ids[2]);
+    if (
+      (!noOld && !noNew) ||
+      (kind === "add" && !noNew) ||
+      (kind === "delete" && !noOld)
+    )
+      return true;
+  }
+  // The host can supply complete raw text beyond the syntax renderer's size limit.
+  if (kind === "add" && /^(?:\+[^\n]*(?:\n|$))+$/.test(text)) return true;
+  if (kind === "delete" && /^(?:-[^\n]*(?:\n|$))+$/.test(text)) return true;
+  return false;
+}
+
+function diffReviewBookmarks(readOwner) {
+  const key = "codex-web-viewed-diffs";
+  const limit = 512;
+  const hash = /^[0-9a-f]{64}$/;
+  let marks = new Map();
+  let persistedOwner,
+    ownerRead,
+    generation = {},
+    replacement;
+  try {
+    const raw = sessionStorage.getItem(key);
+    const saved = raw?.length <= limit * 256 && JSON.parse(raw);
+    const activation = window.navigation?.activation;
+    if (
+      saved?.entry &&
+      saved.entry === activation?.from?.id &&
+      (activation.navigationType === "reload" ||
+        (activation.navigationType === "replace" && saved.replacement)) &&
+      /^(?:account|provider):[0-9a-f]{64}$/.test(saved.owner) &&
+      Array.isArray(saved.marks) &&
+      saved.marks.length <= limit &&
+      saved.marks.every(
+        (m) =>
+          Array.isArray(m) && m.length === 3 && m.every((s) => hash.test(s)),
+      )
+    ) {
+      marks = new Map(
+        saved.marks.map(([scope, key, value]) => [key, { scope, value }]),
+      );
+      persistedOwner = saved.owner;
+    }
+    if (raw && !persistedOwner) sessionStorage.removeItem(key);
+  } catch {}
+
+  function persist() {
+    try {
+      const entry = window.navigation?.currentEntry?.id;
+      if (entry && persistedOwner && marks.size) {
+        sessionStorage.setItem(
+          key,
+          JSON.stringify({
+            entry,
+            owner: persistedOwner,
+            marks: [...marks].map(([key, { scope, value }]) => [
+              scope,
+              key,
+              value,
+            ]),
+            replacement: replacement === entry,
+          }),
+        );
+      } else sessionStorage.removeItem(key);
+    } catch {
+      try {
+        sessionStorage.removeItem(key);
+      } catch {}
+    }
+  }
+  function reset() {
+    generation = {};
+    ownerRead = null;
+    if (!persistedOwner) {
+      marks.clear();
+      persistedOwner = null;
+      persist();
+    }
+  }
+  function identify() {
+    if (!ownerRead) {
+      const current = generation;
+      ownerRead = Promise.resolve()
+        .then(readOwner)
+        .catch(() => null)
+        .then((v) => {
+          if (current !== generation) return;
+          // Provider-scoped identities can recover review hints for patches this tab already displays.
+          const verified =
+            typeof v?.accountPrincipal === "boolean" && hash.test(v.owner)
+              ? `${v.accountPrincipal ? "account" : "provider"}:${v.owner}`
+              : null;
+          if (persistedOwner && persistedOwner !== verified) marks.clear();
+          persistedOwner = verified;
+          persist();
+        });
+    }
+    return ownerRead;
+  }
+  let lastScope, lastScopeHash;
+  function scopeHash(scope) {
+    if (scope !== lastScope) {
+      lastScope = scope;
+      lastScopeHash = previewLineHash(scope);
+    }
+    return lastScopeHash;
+  }
+  function fileKey(scope, path, record) {
+    return (record.bookmarkKey ??= previewLineHash(
+      JSON.stringify([scope, path]),
+    ));
+  }
+  function signature(record) {
+    return (record.bookmarkSignature ??= previewLineHash(
+      JSON.stringify(
+        record.models.map((m) => [
+          m.turnId,
+          m.kind,
+          m.oldPath,
+          m.newPath,
+          m.patch.text,
+        ]),
+      ),
+    ));
+  }
+  window.addEventListener("pagehide", persist);
+  window.addEventListener("codex:before-reconnect-reload", (event) => {
+    queueMicrotask(() => {
+      replacement =
+        event.cancelable && !event.defaultPrevented
+          ? window.navigation?.currentEntry?.id
+          : null;
+    });
+  });
+  return {
+    get any() {
+      return marks.size > 0;
+    },
+    reset,
+    async prune(scope, records, current) {
+      if (!marks.size) return;
+      const epoch = generation;
+      const target = await scopeHash(scope);
+      if (epoch !== generation || !current()) return;
+      const entries = [...marks].filter(([, item]) => item.scope === target);
+      if (!entries.length) return;
+      const present = new Set(
+        await Promise.all(
+          records.map(([path, record]) => fileKey(scope, path, record)),
+        ),
+      );
+      if (epoch !== generation || !current()) return;
+      let removed = false;
+      for (const [key, entry] of entries) {
+        if (!present.has(key) && marks.get(key) === entry) {
+          marks.delete(key);
+          removed = true;
+        }
+      }
+      if (removed && persistedOwner) persist();
+    },
+    async match(scope, path, record, current, complete) {
+      const epoch = generation;
+      await identify();
+      if (epoch !== generation || !current() || !marks.size) return false;
+      const key = await fileKey(scope, path, record);
+      const expected = marks.get(key);
+      if (!expected || !current()) return false;
+      const value = record.identifiable ? await signature(record) : null;
+      if (epoch !== generation || !current() || marks.get(key) !== expected)
+        return false;
+      if (value === expected.value) return true;
+      if (complete) {
+        marks.delete(key);
+        if (persistedOwner) persist();
+      }
+      return false;
+    },
+    async set(scope, path, record, checked, current) {
+      const epoch = generation;
+      const eligible = checked && record.identifiable;
+      if (!eligible && !marks.size) return;
+      const identity = eligible ? identify() : null;
+      const [key, value, group] = await Promise.all([
+        fileKey(scope, path, record),
+        eligible ? signature(record) : null,
+        eligible ? scopeHash(scope) : null,
+      ]);
+      if (epoch !== generation || !current()) return;
+      if (marks.delete(key) && persistedOwner) persist();
+      if (!value) return;
+      await identity;
+      if (epoch !== generation || !current()) return;
+      marks.set(key, { scope: group, value });
+      if (marks.size > limit) marks.delete(marks.keys().next().value);
+      if (persistedOwner) persist();
+    },
+  };
+}
+
 export function installDiffPanel({
   getState,
+  readReviewOwner,
   getDiff,
   resolveDiffFile,
   savePreferences,
@@ -167,6 +381,73 @@ export function installDiffPanel({
     groups = new Map(),
     remainingPaths = new Set();
   const reviewScopes = new Map();
+  const bookmarks = diffReviewBookmarks(readReviewOwner);
+  let reviewKey,
+    gitBaseline,
+    restoring = new WeakSet(),
+    edits = new Map();
+  let reviewConfirmed = false,
+    reviewComplete = false;
+  function remember(path, record, checked) {
+    if (path === null || !record) return;
+    const key = reviewKey + "\n" + path;
+    const edit = {};
+    const pending = edits;
+    pending.set(key, edit);
+    record.bookmarkEdit = edit;
+    restoring.add(record);
+    void bookmarks
+      .set(reviewKey, path, record, checked, () => pending.get(key) === edit)
+      .catch(() => {})
+      .finally(() => {
+        if (pending.get(key) === edit) pending.delete(key);
+      });
+  }
+  let reviewFrame;
+  function paintReview() {
+    if (reviewFrame) return;
+    reviewFrame = requestAnimationFrame(() => {
+      reviewFrame = 0;
+      if (panel.open) redraw();
+    });
+  }
+  function restore(path, record) {
+    if (
+      !bookmarks.any ||
+      path === null ||
+      restoring.has(record) ||
+      viewed.has(path)
+    )
+      return;
+    const scope = reviewKey;
+    const visit = restoring;
+    const choice = record.bookmarkEdit;
+    visit.add(record);
+    const current = () =>
+      panel.open &&
+      restoring === visit &&
+      reviewKey === scope &&
+      filesByPath.get(path) === record &&
+      record.bookmarkEdit === choice;
+    void bookmarks
+      .match(scope, path, record, current, reviewComplete)
+      .then((matches) => {
+        if (!matches || !current()) return;
+        viewed.add(path);
+        paintReview();
+      })
+      .catch(() => {});
+  }
+  function resetReviewOwner() {
+    bookmarks.reset();
+    reviewScopes.clear();
+    filesByPath.clear();
+    viewed.clear();
+    folded.clear();
+    restoring = new WeakSet();
+    edits = new Map();
+    lastTurns = diff = undefined;
+  }
   const layout = $("diff-layout"),
     filter = $("diff-filter"),
     foldAll = $("diff-fold-all");
@@ -411,6 +692,21 @@ export function installDiffPanel({
           !Array.isArray(review.warnings)
         )
           throw Error("The host returned an unexpected worktree review.");
+        const baseline = JSON.stringify([review.baseLabel, review.baseOid]);
+        if (gitBaseline !== baseline) {
+          gitBaseline = baseline;
+          viewed.clear();
+          restoring = new WeakSet();
+          filesByPath.clear();
+        } else clearOpaqueViewed();
+        reviewKey = JSON.stringify([
+          getState().mainId,
+          threadId,
+          "worktree",
+          root,
+          mode,
+          baseline,
+        ]);
         gitReview = review;
         gitModel = worktreeDiff(review.diff, root);
       })
@@ -855,11 +1151,21 @@ export function installDiffPanel({
     sync();
   };
 
+  function clearOpaqueViewed() {
+    for (const path of viewed) {
+      if (filesByPath.get(path)?.identifiable === false) {
+        viewed.delete(path);
+        folded.delete(path);
+      }
+    }
+  }
   function close() {
     if (!panel.open) return;
+    clearOpaqueViewed();
     if (picker.open) picker.close();
     clearPick();
     job = null;
+    restoring = new WeakSet();
     threadId = null;
     git = null;
     resetGit();
@@ -913,12 +1219,22 @@ export function installDiffPanel({
         ? turn
         : null;
     if (reviewThread !== state.selectedId || reviewScope !== scopedTurn) {
+      clearOpaqueViewed();
       if (reviewThread === state.selectedId) {
         for (const path of filesByPath.keys())
           if (!viewed.has(path)) filesByPath.delete(path);
-        reviewScopes.set(reviewScope, { filesByPath, folded, viewed });
+        reviewScopes.set(reviewScope, {
+          filesByPath,
+          folded,
+          viewed,
+          gitBaseline,
+        });
+        if (reviewScopes.size > 8)
+          reviewScopes.delete(reviewScopes.keys().next().value);
       } else reviewScopes.clear();
-      ({ filesByPath, folded, viewed } = reviewScopes.get(scopedTurn) ?? {
+      ({ filesByPath, folded, viewed, gitBaseline } = reviewScopes.get(
+        scopedTurn,
+      ) ?? {
         filesByPath: new Map(),
         folded: new Set(),
         viewed: new Set(),
@@ -927,6 +1243,13 @@ export function installDiffPanel({
       observer?.disconnect();
       reviewThread = state.selectedId;
       reviewScope = scopedTurn;
+      reviewKey = JSON.stringify([
+        state.mainId,
+        reviewThread,
+        git ? "worktree" : "session",
+        scopedTurn,
+      ]);
+      restoring = new WeakSet();
       lastTurns = diff = undefined;
       job = null;
       failure = "";
@@ -1027,10 +1350,14 @@ export function installDiffPanel({
     const file = {
       models,
       byKey,
+      identifiable: models.length > 0 && models.every(identifiablePatch),
       counts: countable ? { added, removed, partial } : null,
     };
     filesByPath.set(path, file);
-    if (viewed.delete(path)) folded.delete(path);
+    if (viewed.delete(path) || (before && edits.has(reviewKey + "\n" + path))) {
+      folded.delete(path);
+      remember(path, file, false);
+    }
     return file;
   }
 
@@ -1055,6 +1382,7 @@ export function installDiffPanel({
     const index = files.findIndex((f) => f.path === path);
     if (index < 0) return;
     viewed.add(path);
+    remember(path, filesByPath.get(path), true);
     folded.add(path);
     remainingPaths.delete(path);
     const next =
@@ -1250,6 +1578,7 @@ export function installDiffPanel({
         label.append(check, "Viewed");
         header.append(label);
         check.onchange = () => {
+          remember(path, filesByPath.get(path), check.checked);
           if (check.checked) {
             viewed.add(path);
             folded.add(path);
@@ -1423,7 +1752,21 @@ export function installDiffPanel({
       Boolean(state.preferencesError) ||
       state.connection !== "connected";
     if (!saving) layout.value = mode;
-    const changed = !diff || lastTurns !== input || lastCwd !== cwd;
+    const complete =
+      confirmed &&
+      (git
+        ? Boolean(gitReview)
+        : !state.hasOlderTurns ||
+          (turnScope && state.turns.some((turn) => turn.id === turnId)));
+    const changed =
+      !diff ||
+      lastTurns !== input ||
+      lastCwd !== cwd ||
+      confirmed !== reviewConfirmed ||
+      complete !== reviewComplete;
+    if (complete && !reviewComplete) restoring = new WeakSet();
+    reviewConfirmed = confirmed;
+    reviewComplete = complete;
     const anchor =
       changed && lastSelection === reference && !pendingJump
         ? readingAnchor(details, picked?.rows)
@@ -1445,6 +1788,7 @@ export function installDiffPanel({
         ...(other.length ? [{ path: null, patches: other }] : []),
       ]) {
         const record = collect(file.path, file.patches);
+        if (confirmed) restore(file.path, record);
         if (record.counts) {
           added += record.counts.added;
           removed += record.counts.removed;
@@ -1456,11 +1800,24 @@ export function installDiffPanel({
       for (const path of new Set([...filesByPath.keys(), ...folded]))
         if ((!git || gitReview) && !present.has(path)) {
           release(groups.get(path));
+          if (viewed.delete(path) || (complete && bookmarks.any))
+            remember(path, filesByPath.get(path), false);
           filesByPath.delete(path);
           folded.delete(path);
-          viewed.delete(path);
           groups.delete(path);
         }
+      if (complete && (!git || !gitReview.warnings.length) && bookmarks.any) {
+        const visit = restoring,
+          snapshot = diff;
+        const records = files.map(({ path }) => [path, filesByPath.get(path)]);
+        void bookmarks
+          .prune(
+            reviewKey,
+            records,
+            () => panel.open && diff === snapshot && visit === restoring,
+          )
+          .catch(() => {});
+      }
       stats(
         $("diff-total-stats"),
         countable ? { added, removed, partial } : null,
@@ -1647,5 +2004,5 @@ export function installDiffPanel({
         asking || !onAsk || state.thread?.canAcceptDirectInput === false;
     restoreAnchor(details, anchor);
   }
-  return { show, sync, close };
+  return { show, sync, close, resetReviewOwner };
 }

@@ -243,6 +243,7 @@ async function checkWebUpdate() {
   }
 }
 
+let diffReviewAccount;
 const reconnectInputs = installReconnectInputs();
 const client = createAgentClient({
   singleThreadId,
@@ -285,6 +286,7 @@ const client = createAgentClient({
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   beforeDisconnect(current) {
+    diffPanel.resetReviewOwner();
     pendingLinkedTab?.finish();
     if (reconnectSelectionOwner) {
       // This socket never verified the owner of newly checked rows.
@@ -325,6 +327,10 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    if (diffReviewAccount !== next.catalogAccount) {
+      if (diffReviewAccount !== undefined) diffPanel.resetReviewOwner();
+      diffReviewAccount = next.catalogAccount;
+    }
     reconnectInputs.visit(next);
     switchReadingPosition(next);
     if (pendingTurnLink) {
@@ -1905,6 +1911,7 @@ function askAboutDiff({
 
 const diffPanel = installDiffPanel({
   getState: () => state,
+  readReviewOwner: () => client.catalogViewOwner(),
   getDiff: currentDiff,
   resolveDiffFile,
   savePreferences: (patch) => client.updatePreferences(patch),
