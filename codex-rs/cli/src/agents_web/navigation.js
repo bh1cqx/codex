@@ -1044,7 +1044,7 @@ export function installHeaderActions({
   const menu = byId("thread-actions-menu");
   const items = [...menu.querySelectorAll("[data-action]")];
   const pin = menu.querySelector('[data-action="pin"]');
-  let openedFor, colors, pressedPointer, releaseTimer;
+  let openedFor, colors, pressedPointer, press, releaseTimer;
   function dismiss(restoreFocus = false) {
     if (menu.hidden) return;
     clearTimeout(releaseTimer);
@@ -1058,6 +1058,7 @@ export function installHeaderActions({
   }
   function sync() {
     const thread = getThread();
+    const focused = menu.hidden ? null : document.activeElement;
     trigger.disabled = !thread;
     for (const item of items) {
       const action = item.dataset.action;
@@ -1105,6 +1106,24 @@ export function installHeaderActions({
     const label = thread?.isPinned ? "Unpin" : "Pin";
     if (pin.textContent !== label) pin.textContent = label;
     colors?.sync();
+    if (
+      !menu.hidden &&
+      menu.contains(focused) &&
+      (focused.hidden || focused.disabled)
+    ) {
+      const choices = [...menu.querySelectorAll(menuChoices)];
+      const target =
+        choices.findLast(
+          (item) =>
+            focused.compareDocumentPosition(item) &
+            Node.DOCUMENT_POSITION_PRECEDING,
+        ) ?? choices[0];
+      if (target) {
+        target.focus({ preventScroll: true });
+        showMenuChoice(menu, target);
+        if (press?.choice === focused) press.focus = target;
+      } else dismiss(true);
+    }
   }
   function fitMenu() {
     if (menu.hidden) return;
@@ -1173,6 +1192,29 @@ export function installHeaderActions({
     document.addEventListener(
       name,
       (event) => {
+        if (name === "pointerdown" && event.isPrimary && event.button === 0) {
+          press =
+            !menu.hidden && menu.contains(event.target)
+              ? { choice: event.target.closest("button") }
+              : null;
+        } else if (name === "click") {
+          // A touch click can land on a different command after a live update.
+          const original = press;
+          press = null;
+          if (
+            original &&
+            (event.detail || event.pointerType) &&
+            (menu.hidden || event.target.closest("button") !== original.choice)
+          ) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (!menu.hidden && original.focus?.matches(menuChoices)) {
+              original.focus.focus({ preventScroll: true });
+              showMenuChoice(menu, original.focus);
+            }
+            return;
+          }
+        } else if (name === "keydown") press = null;
         if (menu.hidden) return;
         if (name === "focusin") {
           // Keep the clicked item available through a pointer's focus changes.
