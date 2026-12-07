@@ -35,6 +35,7 @@ async function verify(browser, phone) {
     items,
     itemsView: "full",
     status: "completed",
+    startedAt: target.createdAt,
   });
   const history = new Map([
     [
@@ -160,6 +161,40 @@ async function verify(browser, phone) {
     });
     await preview.getByText(response, { exact: true }).waitFor();
     await preview.getByText(prompt, { exact: true }).waitFor();
+    if (browser.browserType() === chromium) {
+      const cdp = await page.context().newCDPSession(page);
+      const instant = new Date(target.createdAt * 1000).toISOString();
+      const methods = requests.length;
+      for (const timezoneId of ["America/Los_Angeles", "Asia/Tokyo"]) {
+        await cdp.send("Emulation.setTimezoneOverride", { timezoneId });
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await page.waitForFunction((at) => {
+          const expected = new Intl.DateTimeFormat(undefined, {
+            dateStyle: "medium",
+            timeStyle: "medium",
+          }).format(new Date(at));
+          const turn = document.querySelector("#archive-preview-history time");
+          const row = document.querySelector(
+            "#navigator-list .archive-option[aria-selected=true]",
+          );
+          return (
+            turn?.dateTime === at &&
+            turn.textContent === expected &&
+            row?.querySelector("time")?.textContent === expected &&
+            row.getAttribute("aria-label").includes(`Created ${expected}`)
+          );
+        }, instant);
+      }
+      assert.deepEqual(
+        requests.slice(methods).filter(
+          ({ method, params }) =>
+            method === "thread/turns/list" ||
+            (method === "thread/list" && params.archived),
+        ),
+        [],
+        "Refreshing local dates keeps the loaded preview",
+      );
+    }
     for (const [text, speaker] of [
       [prompt, /^(You|User)$/],
       [response, /^Codex$/],

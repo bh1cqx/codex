@@ -2171,13 +2171,6 @@ export function installNavigator({
   const input = byId("navigator-search");
   const list = byId("navigator-list");
   const sortButton = byId("navigator-sort");
-  const searchDate = new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-  });
-  const archiveDateTime = new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "medium",
-  });
   const more = byId("navigator-more");
   const retry = byId("navigator-retry");
   const empty = byId("navigator-empty");
@@ -2187,6 +2180,18 @@ export function installNavigator({
   const previewHistory = byId("archive-preview-history");
   const previewMore = byId("archive-preview-more");
   const previewStatus = byId("archive-preview-status");
+  let searchDate, archiveDateTime;
+  function refreshFinderDates() {
+    searchDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+    archiveDateTime = new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "medium",
+    });
+    for (const container of [list, previewHistory])
+      for (const time of container.querySelectorAll("time[datetime]"))
+        time.refreshClock();
+  }
+  refreshFinderDates();
   const createInProject = byId("navigator-create-project-session");
   const titles = {
     sessions: "Switch sessions",
@@ -2677,7 +2682,10 @@ export function installNavigator({
       if (Number.isFinite(date.getTime())) {
         const time = document.createElement("time");
         time.dateTime = date.toISOString();
-        time.textContent = archiveDateTime.format(date);
+        time.refreshClock = () => {
+          time.textContent = archiveDateTime.format(date);
+        };
+        time.refreshClock();
         group.prepend(time);
       }
     }
@@ -2968,19 +2976,38 @@ export function installNavigator({
         facts.className = "option-facts";
         option.append(facts);
       }
-      let timeDescription;
+      function setArchiveLabel(timeDescription) {
+        option.setAttribute(
+          "aria-label",
+          [
+            `${searchingArchiveMessages ? "Preview" : "Restore and open"} ${row.title}`,
+            row.detail,
+            branch?.title,
+            row.matchedField &&
+              `${row.matchedField.label} ${row.matchedField.text}`,
+            timeDescription,
+            `Session ID ${row.id}`,
+          ]
+            .filter(Boolean)
+            .join(", "),
+        );
+      }
       if (row.timestamp != null) {
         const date = new Date(row.timestamp * 1000);
         const time = document.createElement("time");
+        const sortLabel = sortButton.textContent;
         time.className = "item-time";
         time.dateTime = date.toISOString();
-        time.title = `${sortButton.textContent}: ${date.toLocaleString()}`;
-        if (mode === "archived") {
-          time.textContent = archiveDateTime.format(date);
-          timeDescription = `${sortButton.textContent} ${time.textContent}`;
-        } else time.textContent = searchDate.format(date);
+        time.refreshClock = () => {
+          time.title = `${sortLabel}: ${date.toLocaleString()}`;
+          time.textContent = (archived ? archiveDateTime : searchDate).format(
+            date,
+          );
+          if (archived) setArchiveLabel(`${sortLabel} ${time.textContent}`);
+        };
+        time.refreshClock();
         facts.append(time);
-      }
+      } else if (archived) setArchiveLabel();
       if (
         (mode === "sessions" || mode === "project") &&
         (row.link
@@ -3010,20 +3037,6 @@ export function installNavigator({
           option.dataset.session = row.id;
           option.setAttribute("aria-haspopup", "dialog");
         }
-        option.setAttribute(
-          "aria-label",
-          [
-            `${searchingArchiveMessages ? "Preview" : "Restore and open"} ${row.title}`,
-            row.detail,
-            branch?.title,
-            row.matchedField &&
-              `${row.matchedField.label} ${row.matchedField.text}`,
-            timeDescription,
-            `Session ID ${row.id}`,
-          ]
-            .filter(Boolean)
-            .join(", "),
-        );
       }
       option.onclick = () => {
         if (keyedMode) {
@@ -4756,6 +4769,7 @@ export function installNavigator({
     rows[target].focus();
   });
   return {
+    refreshFinderDates,
     showGroupChooser: (key) => show("groups", key),
     refreshGroupChoices() {
       if (mode !== "groups" || !dialog.open) return;

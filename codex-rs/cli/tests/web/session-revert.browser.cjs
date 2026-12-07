@@ -37,6 +37,7 @@ async function verify(browser, width) {
     sampleTurn(2, "Checkpoint question"),
     sampleTurn(3, "Latest question"),
   ];
+  turns[1].startedAt = Date.UTC(2026, 6, 2, 6, 30) / 1000;
   turns[1].items.splice(
     1,
     0,
@@ -218,6 +219,25 @@ async function verify(browser, width) {
       [turnId(3), turnId(2), turnId(1)],
     );
     await picker.selectOption(turnId(2));
+    if (browser.browserType() === chromium) {
+      const cdp = touch ?? (await ctx.newCDPSession(page));
+      for (const timezoneId of ["America/Los_Angeles", "Asia/Tokyo"]) {
+        await cdp.send("Emulation.setTimezoneOverride", { timezoneId });
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await page.waitForFunction(
+          ({ id, at }) => {
+            const choice =
+              document.querySelector("#checkpoint-turn")?.selectedOptions[0];
+            return (
+              choice?.value === id &&
+              choice.textContent.includes(new Date(at * 1000).toLocaleString())
+            );
+          },
+          { id: turnId(2), at: turns[1].startedAt },
+        );
+      }
+      assert.equal(calls.length, 0);
+    }
     await hit(page.getByRole("button", { name: "Continue", exact: true }));
     await dialog.waitFor();
     assert(

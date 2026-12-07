@@ -622,6 +622,8 @@ function syncCalendar() {
   const changed =
     calendarStart !== undefined &&
     (calendarStart !== start || calendarFormat !== format);
+  if (calendarFormat !== undefined && calendarFormat !== format)
+    refreshFinderDates();
   calendarStart = start;
   calendarEnd = new Date(now).setHours(24, 0, 0, 0);
   calendarFormat = format;
@@ -2870,6 +2872,7 @@ const {
   showLinkedSessions,
   showProjectSessions,
   checkSearchOwner,
+  refreshFinderDates,
 } = installNavigator({
   client,
   sessionWindow,
@@ -14405,12 +14408,17 @@ function showCheckpointDialog(turnId) {
     });
     $("dialog-form").onsubmit = (event) => event.preventDefault();
     dialog("Choose a checkpoint", body, [cancel, next], account);
-    let listed, earlierTurn;
+    let listed, earlierTurn, listedFormat;
     refreshDialog = () => {
       if (!scope.valid()) return modal.close();
-      if (listed !== state.turns || earlierTurn !== state.historyTurn) {
+      if (
+        listed !== state.turns ||
+        earlierTurn !== state.historyTurn ||
+        listedFormat !== calendarFormat
+      ) {
         listed = state.turns;
         earlierTurn = state.historyTurn;
+        listedFormat = calendarFormat;
         fill();
       }
       next.disabled = !field.value;
