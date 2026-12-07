@@ -1034,6 +1034,23 @@ export function installDiffPanel({
   }
   layout.onchange = () => saveDisplay({ diffLayout: layout.value });
   filter.oninput = filterFiles;
+  filter.onkeydown = (event) => {
+    if (
+      event.defaultPrevented ||
+      isCompositionKey(event) ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey ||
+      !["Enter", "ArrowDown"].includes(event.key)
+    )
+      return;
+    const first = list.querySelector("li:not([hidden]) > button[data-path]");
+    if (!first || (event.key === "Enter" && !filter.value.trim())) return;
+    event.preventDefault();
+    if (event.key === "ArrowDown") first.focus();
+    else if (!event.repeat) first.click();
+  };
   function patchViewportTop() {
     return (
       details.getBoundingClientRect().top +

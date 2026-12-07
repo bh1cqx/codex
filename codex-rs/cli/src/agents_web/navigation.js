@@ -43,7 +43,8 @@ export function installDiffNavigation() {
     files: byId("diff-files-toggle"),
     options: byId("diff-options-toggle"),
   };
-  let active;
+  let active,
+    openingWithSlash = false;
 
   function close(restoreFocus = false) {
     if (!active) return;
@@ -54,6 +55,9 @@ export function installDiffNavigation() {
     if (restoreFocus && panel.open) button.focus({ preventScroll: true });
   }
   for (const [name, button] of Object.entries(buttons)) {
+    button.onkeydown = (event) => {
+      if (event.key === "Enter" && event.repeat) event.preventDefault();
+    };
     button.onclick = (event) => {
       const wasOpen = active === name;
       close();
@@ -67,6 +71,36 @@ export function installDiffNavigation() {
         });
     };
   }
+  panel.addEventListener("keydown", (event) => {
+    if (
+      event.key !== "/" ||
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      isCompositionKey(event) ||
+      event.target.closest("dialog") !== panel
+    )
+      return;
+    if (event.repeat) {
+      if (openingWithSlash && event.target === byId("diff-filter"))
+        event.preventDefault();
+      return;
+    }
+    openingWithSlash = false;
+    if (event.target.closest("input,textarea,select,[contenteditable=true]"))
+      return;
+    event.preventDefault();
+    openingWithSlash = true;
+    if (phone.matches && active !== "files") buttons.files.click();
+    byId("diff-filter").focus({ preventScroll: true });
+  });
+  window.addEventListener("keyup", (event) => {
+    if (event.key === "/" || event.code === "Slash") openingWithSlash = false;
+  });
+  window.addEventListener("blur", () => {
+    openingWithSlash = false;
+  });
   panel.addEventListener("pointerdown", (event) => {
     if (!active) return;
     const button = buttons[active];
@@ -85,10 +119,36 @@ export function installDiffNavigation() {
   );
   panel.addEventListener("diffcontextchange", () => close(true));
   panel.addEventListener("close", () => close());
+  function toggleFor(control) {
+    return Object.values(buttons).find((button) =>
+      byId(button.getAttribute("aria-controls")).contains(control),
+    );
+  }
+  // A browser can blur a control hidden by the media query before notifying resize().
+  panel.addEventListener("focusout", (event) => {
+    if (
+      panel.open &&
+      phone.matches &&
+      !event.relatedTarget &&
+      !event.target.getClientRects().length
+    )
+      toggleFor(event.target)?.focus({ preventScroll: true });
+  });
   function resize() {
-    close();
-    if (phone.matches) byId("diff-options").append(popout);
-    else byId("diff-close").before(popout);
+    const focused = document.activeElement;
+    const owner = toggleFor(focused);
+    let restore;
+    if (phone.matches) {
+      byId("diff-options").append(popout);
+      if (focused === popout)
+        restore = active === "options" ? popout : buttons.options;
+      else if (!active) restore = owner;
+    } else {
+      close();
+      byId("diff-close").before(popout);
+      if (focused === popout) restore = popout;
+    }
+    if (panel.open) restore?.focus({ preventScroll: true });
   }
   phone.addEventListener("change", resize);
   resize();
