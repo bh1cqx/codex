@@ -3794,12 +3794,21 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   )
     return;
   node.catalogSearch = search;
-  if (match || previous?.match) {
-    const badge = node.querySelector(".session-row > .pill");
+  if (
+    match ||
+    previous?.match ||
+    (previous && previous.statusText !== search.statusText)
+  ) {
+    const row = node.querySelector(".session-row");
+    const displayStatus = catalogStatus(thread);
+    const [kind] = displayStatus;
+    if (kind === "input" || kind === "approval") row.dataset.attention = kind;
+    else delete row.dataset.attention;
+    const badge = row.querySelector(":scope > .pill");
     const current = pill(
       thread,
       badge,
-      catalogStatus(thread),
+      displayStatus,
       match?.test(search.statusText) ? match : undefined,
     );
     if (current !== badge) badge.replaceWith(current);
@@ -5516,7 +5525,7 @@ function renderCatalog(calendarChanged = false) {
           thread.lastMessage,
           lastActive,
           operation,
-          label,
+          grouping === "status" && !thread.isPinned && group,
           lastTurnFailed,
           JSON.stringify(upcomingWake(thread)),
           thread.id === state.mainId,
