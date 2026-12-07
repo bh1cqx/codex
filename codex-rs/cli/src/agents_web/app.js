@@ -3317,8 +3317,9 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     } else line.textContent = "Saved title matched";
     snippet.prepend(line);
   }
-  if (!snippet.childNodes.length)
-    snippet.append(el("span", "snippet-line empty-snippet", "—"));
+  const empty = !snippet.childNodes.length;
+  node.classList.toggle("no-preview", empty && !failure);
+  if (empty) snippet.append(el("span", "snippet-line empty-snippet", "—"));
 }
 function statusGroup(key) {
   return ["approval", "input", "error"].includes(key) ? "attention" : key;
