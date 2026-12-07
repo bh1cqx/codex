@@ -2317,6 +2317,70 @@ function rowFeedback(text) {
     notice.hidden = true;
   }, 2200);
 }
+let displayedArchive;
+function renderArchiveNotice() {
+  displayedArchive = client.recentArchive;
+  const notice = $("archive-notice");
+  if (!displayedArchive) {
+    if (!notice.hidden) {
+      notice.hidden = true;
+      $("archive-notice-text").textContent = "";
+    }
+    return;
+  }
+  if (notice.hidden) notice.hidden = false;
+  const { ids, restoring, error } = displayedArchive;
+  const count = `${ids.size} session${ids.size === 1 ? "" : "s"}`;
+  const text = restoring
+    ? "Restoring sessions…"
+    : error
+      ? `${count} still archived. ${error}`
+      : `Archived ${count}`;
+  if ($("archive-notice-text").textContent !== text)
+    $("archive-notice-text").textContent = text;
+  const undo = $("undo-archive");
+  if (undo.getAttribute("aria-disabled") !== String(restoring)) {
+    undo.setAttribute("aria-disabled", String(restoring));
+    $("dismiss-archive").disabled = restoring;
+  }
+}
+async function undoCatalogArchive(archive, control) {
+  if (!archive || client.recentArchive !== archive || archive.restoring) return;
+  const connection = batchConnection;
+  const [first] = archive.ids.keys();
+  const follow = document.activeElement === control;
+  const restored = await client.undoArchive(archive);
+  if (
+    restored == null ||
+    connection !== batchConnection ||
+    (client.recentArchive && client.recentArchive !== archive)
+  )
+    return;
+  renderArchiveNotice();
+  if (archive.ids.size) return;
+  rowFeedback(
+    restored
+      ? `Restored ${restored} session${restored === 1 ? "" : "s"}`
+      : "These sessions are no longer archived.",
+  );
+  if (
+    follow &&
+    (document.activeElement === control ||
+      document.activeElement === document.body)
+  )
+    (
+      $(`session-entry-${first}`)?.querySelector(".session-row") ??
+      $("catalog-title")
+    ).focus({ preventScroll: true });
+}
+$("undo-archive").onclick = (event) =>
+  void undoCatalogArchive(displayedArchive, event.currentTarget);
+$("dismiss-archive").onclick = () => {
+  if (!displayedArchive || displayedArchive !== client.recentArchive) return;
+  if (document.activeElement === $("dismiss-archive"))
+    $("catalog-title").focus({ preventScroll: true });
+  client.dismissArchive(displayedArchive);
+};
 async function runRowAction(id, key, revision) {
   if (key === "mark-read" || key === "mark-unread") {
     const type = key === "mark-read" ? "read" : "unread";
@@ -2411,7 +2475,7 @@ function archiveSelection(ids) {
     el(
       "p",
       "",
-      "These sessions and any sessions they spawned will leave the session list.",
+      "These sessions and any sessions they spawned will leave the session list. Restoring a session also restores previously archived sessions it spawned.",
     ),
   );
   const list = el("ul", "batch-sessions");
@@ -2528,6 +2592,7 @@ async function runBatch(ids, action, names, options = {}) {
       action,
       destination,
       receipts,
+      options.previousArchive,
     );
     if (account !== state.catalogAccount || connection !== batchConnection) return;
     const done = result.succeeded.length;
@@ -2541,8 +2606,9 @@ async function runBatch(ids, action, names, options = {}) {
       "tmux": `Opened ${count} in tmux ${destinationName}`,
     }[action];
     const summary = `${outcome}${result.skipped.length ? ` · ${result.skipped.length} skipped` : ""}${result.failed.length ? ` · ${result.failed.length} failed` : ""}`;
+    const archive = action === "archive" && client.recentArchive;
     if (!result.failed.length) {
-      rowFeedback(summary);
+      if (!archive || result.skipped.length) rowFeedback(summary);
       return;
     }
     const body = el("div");
@@ -2557,7 +2623,16 @@ async function runBatch(ids, action, names, options = {}) {
       .map((f) => f.id);
     const retry = button("Retry failed", "primary", () => {
       close();
-      if (connection === batchConnection) void runBatch(retryIds, action, names, options);
+      if (connection === batchConnection)
+        void runBatch(retryIds, action, names, {
+          ...options,
+          previousArchive: archive,
+        });
+    });
+    const undo = button("Undo archive", "secondary", () => {
+      if (!archive || archive !== client.recentArchive) return;
+      close();
+      void undoCatalogArchive(archive, undo);
     });
     function showFailures() {
       if (account !== state.catalogAccount || connection !== batchConnection) return;
@@ -2572,10 +2647,17 @@ async function runBatch(ids, action, names, options = {}) {
         body,
         [
           button("Close", "secondary", close),
+          ...(archive ? [undo] : []),
           ...(retryIds.length ? [retry] : []),
         ],
         account,
       );
+      if (archive) {
+        refreshDialog = () => {
+          undo.hidden = client.recentArchive !== archive;
+        };
+        refreshDialog();
+      }
     }
     showFailures();
   } catch (error) {
@@ -14052,7 +14134,7 @@ function editDialog(mode, target = state?.thread, project) {
       "",
       sideArchive
         ? `Archive “${sideTitle(target)}” and any sessions it spawned? It will leave this session’s side-chat list.`
-        : `Archive “${threadTitle(target)}” and its spawned child sessions? They will leave the session list.`,
+        : `Archive “${threadTitle(target)}” and its spawned child sessions? They will leave the session list. Restoring a session also restores previously archived sessions it spawned.`,
     );
   } else {
     body = el(
@@ -14972,6 +15054,7 @@ function showWindowStatus(message) {
 function render() {
   frame = 0;
   if (!state) return;
+  renderArchiveNotice();
   const calendarChanged = !fileWindow && !diffWindow && syncCalendar();
   checkSearchOwner(calendarChanged);
   const id = state.selectedId;
