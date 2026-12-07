@@ -137,7 +137,7 @@ async function check(browser, mobile) {
     await draftCount(page, 1);
     await preview.getByText(history, { exact: true }).waitFor();
     const heading = page.locator("#session-preview-heading");
-    if (!mobile) assert.equal(await heading.innerText(), "Last interaction");
+    if (!mobile) assert.equal(await heading.innerText(), "Preview");
     await selectDrafts();
     await preview
       .getByText(history, { exact: true })
