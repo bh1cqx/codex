@@ -466,10 +466,19 @@ function timeElement(seconds, cls, text, label) {
 }
 const drafts = new Map();
 const draftPrefix = "codex-draft:";
+const draftOrderKey = "codex-draft-edit-order";
+const draftEdits = new Map();
+let editSequence = 0;
+let draftOrderUnsaved = false;
 try {
   for (const key of Object.keys(sessionStorage))
     if (key.startsWith(draftPrefix))
       drafts.set(key.slice(draftPrefix.length), null);
+  const order = JSON.parse(sessionStorage.getItem(draftOrderKey) || "[]");
+  if (Array.isArray(order))
+    for (const id of order)
+      if (typeof id === "string" && sessionIdPattern.test(id))
+        draftEdits.set(id, ++editSequence);
 } catch {
   // Drafts still work in memory when tab storage is unavailable.
 }
@@ -1758,6 +1767,7 @@ function askAboutDiff({
         "This window could not save the selection to its draft. Select fewer lines or copy the selection.",
       );
     }
+    recordDraftEdit(threadId, true);
     const url = new URL(location.href);
     url.searchParams.set("view", "session");
     for (const name of [
@@ -3425,6 +3435,11 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
     section.rows.push(row);
     if (needsResponse) section.waiting++;
   }
+  if (filter === "drafts" && grouping === "recent" && draftEdits.size)
+    groups.get("recent")?.rows.sort(
+      (left, right) =>
+        (draftEdits.get(right.key) ?? 0) - (draftEdits.get(left.key) ?? 0),
+    );
   if (grouping === "project") qualifyProjectGroups(groups);
   const showHeadings = grouping !== "recent" || groups.has("pinned");
   const order = Object.keys(groupNames);
@@ -8207,12 +8222,34 @@ function updateDraftCatalog(id, hadDraft, excerptChanged = false) {
   catalogOptions = null;
   schedule();
 }
+function recordDraftEdit(id, present) {
+  const moved = present ? draftEdits.get(id) !== editSequence : draftEdits.has(id);
+  if (!moved && !draftOrderUnsaved) return false;
+  if (moved) {
+    draftEdits.delete(id);
+    if (present) draftEdits.set(id, ++editSequence);
+  }
+  try {
+    if (draftEdits.size)
+      sessionStorage.setItem(
+        draftOrderKey,
+        JSON.stringify([...draftEdits.keys()]),
+      );
+    else sessionStorage.removeItem(draftOrderKey);
+    draftOrderUnsaved = false;
+  } catch {
+    // Retry a failed order write on the next edit without evicting stored draft attachments.
+    draftOrderUnsaved = true;
+  }
+  return moved;
+}
 function writeDraft(id, text) {
   if (!id) return;
   if (recallEdit && id === selected) clearRecallEdit();
   const hadDraft = hasDraft(id);
   const showExcerpt = filter === "drafts" || catalogMatch;
-  const before = showExcerpt && draftExcerpt(readDraft(id));
+  const previous = readDraft(id);
+  const before = showExcerpt && draftExcerpt(previous);
   if (text) drafts.set(id, text);
   else drafts.delete(id);
   try {
@@ -8221,10 +8258,12 @@ function writeDraft(id, text) {
   } catch {
     // The in-memory draft remains available when tab storage is full or disabled.
   }
+  const reordered = text !== previous && recordDraftEdit(id, hasDraft(id));
   updateDraftCatalog(
     id,
     hadDraft,
-    showExcerpt && !sameRowVersion(before, draftExcerpt(text)),
+    (filter === "drafts" && reordered) ||
+      (showExcerpt && !sameRowVersion(before, draftExcerpt(text))),
   );
 }
 function readDraft(id) {
@@ -9803,10 +9842,15 @@ $("composer").addEventListener("keydown", (event) => {
 function attachmentsFor(id) {
   return attachmentDrafts.get(id);
 }
-function setAttachments(id, attachments) {
+function setAttachments(id, attachments, recordEdit = true) {
   const hadDraft = hasDraft(id);
   const hadAttachments = attachmentDrafts.has(id);
+  const previous = attachmentDrafts.get(id);
   attachmentDrafts.set(id, attachments);
+  if (previous !== attachmentDrafts.get(id)) {
+    const present = hasDraft(id);
+    if (recordEdit || !present) recordDraftEdit(id, present);
+  }
   if (hadAttachments !== attachmentDrafts.has(id)) attachmentSessionIds = null;
   updateDraftCatalog(id, hadDraft, filter === "drafts");
   if (state?.selectedId === id) composerState();
@@ -9917,6 +9961,7 @@ function addImages(files, replacementId) {
       setAttachments(
         id,
         attachmentsFor(id).map((image) => (image === entry ? loaded : image)),
+        false,
       );
     } catch (error) {
       if (removedAttachment?.image === entry) {
@@ -9930,6 +9975,7 @@ function addImages(files, replacementId) {
           attachmentsFor(id).flatMap((image) =>
             image !== entry ? [image] : replacement ? [replacement] : [],
           ),
+          false,
         );
         if (selected === id) showError(error);
       }

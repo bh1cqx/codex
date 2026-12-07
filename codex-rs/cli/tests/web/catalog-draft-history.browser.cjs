@@ -275,6 +275,201 @@ async function check(browser, touch, indexed) {
   }
 }
 
+async function recentEdits(browser, touch) {
+  const page = await browser.newPage({
+    viewport: { width: touch ? 390 : 1360, height: 800 },
+    isMobile: touch,
+    hasTouch: touch,
+  });
+  page.setDefaultTimeout(5000);
+  const [pinned, legacy, typed, attached] = rows
+    .slice(0, 4)
+    .map((row, i) => ({ ...row, name: "Same title", updatedAt: 400 - i }));
+  const catalog = [pinned, legacy, typed, attached];
+  let owner = catalog,
+    peer,
+    sent = 0;
+  const order = async (...expected) => {
+    await page.waitForFunction(
+      (ids) =>
+        [...document.querySelectorAll("#session-list .session-row")]
+          .map((r) => r.dataset.threadId)
+          .join() === ids.join(),
+      expected.map((t) => t.id),
+    );
+  };
+  try {
+    await fixture(
+      catalog.map((t) => t.id),
+      ({ peer: socket, method, id, params }) => {
+        peer = socket;
+        const reply = (result) => peer.send(JSON.stringify({ id, result }));
+        if (method === "initialize") reply({ userAgent: "codex/0.174.0" });
+        else if (method === "thread/list")
+          reply({
+            data:
+              params.archived || params.sourceKinds?.length
+                ? []
+                : params.sectionId
+                  ? owner.filter((t) => t === pinned)
+                  : owner.filter(
+                      (t) =>
+                        !params.includedThreadIds ||
+                        params.includedThreadIds.includes(t.id),
+                    ),
+            nextCursor: null,
+          });
+        else if (method === "web/preferences/get")
+          reply({ palette: "github", sessionListWidth: 240 });
+        else if (method === "thread/resume" || method === "thread/read")
+          reply({
+            thread: owner.find((t) => t.id === params.threadId),
+            initialTurnsPage: { data: [], nextCursor: null },
+          });
+        else {
+          if (method === "turn/start") sent++;
+          return false;
+        }
+        return true;
+      },
+    )(page);
+    await page.goto(origin + "/#token=fixture");
+    const row = (t) => page.locator(`.session-row[data-thread-id="${t.id}"]`),
+      field = page.locator("#message"),
+      back = page.locator("#back");
+    const hit = (loc) => (touch ? loc.tap() : loc.click());
+    async function status(key) {
+      const button = page.locator(`#filters [data-filter="${key}"]`);
+      if ((await button.getAttribute("aria-pressed")) === "true") return;
+      if (await button.isVisible()) await hit(button);
+      else await page.locator("#more-filters").selectOption(key);
+    }
+    await page.evaluate(
+      (ids) =>
+        ids.forEach((id) =>
+          sessionStorage.setItem(`codex-draft:${id}`, "Same first line"),
+        ),
+      [pinned.id, legacy.id, typed.id],
+    );
+    await page.reload();
+    await order(...catalog);
+    const date = await row(typed).locator(".row-time").getAttribute("datetime");
+    await status("drafts");
+    await order(pinned, legacy, typed);
+    if (touch) {
+      await hit(row(typed));
+      await field.tap();
+    } else await row(typed).press("Enter");
+    await page.evaluate(() => {
+      const save = Storage.prototype.setItem;
+      let failOnce = true;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === "codex-draft-edit-order" && failOnce) {
+          failOnce = false;
+          throw new DOMException("Test quota", "QuotaExceededError");
+        }
+        return save.call(this, key, value);
+      };
+    });
+    await field.press("End");
+    await field.press("Shift+Enter");
+    await page.keyboard.type("Edited second line");
+    if (!touch) {
+      await order(pinned, typed, legacy);
+      assert(await field.evaluate((n) => n === document.activeElement));
+    }
+    await hit(back);
+    await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+    await order(pinned, typed, legacy);
+    assert.equal(
+      await row(typed).locator(".row-time").getAttribute("datetime"),
+      date,
+    );
+    await page.reload();
+    await order(pinned, typed, legacy);
+    await status("all");
+    await order(...catalog);
+    await hit(row(attached));
+    await page.evaluate(() => {
+      const read = FileReader.prototype.readAsDataURL;
+      FileReader.prototype.readAsDataURL = function (blob) {
+        window.finishDraftRead = () => read.call(this, blob);
+      };
+    });
+    await page.locator("#image-files").setInputFiles({
+      name: fileName,
+      mimeType: "image/png",
+      buffer: Buffer.from(bytes, "base64"),
+    });
+    await page
+      .getByRole("button", { name: `Remove ${fileName}`, exact: true })
+      .waitFor();
+    await hit(back);
+    await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+    await status("drafts");
+    await order(pinned, attached, typed, legacy);
+    await hit(row(typed));
+    await field.waitFor();
+    await page.waitForFunction(
+      () => !document.getElementById("message").disabled,
+    );
+    await field.fill((await field.inputValue()) + "!");
+    await hit(back);
+    await order(pinned, typed, attached, legacy);
+    await page.evaluate(() => window.finishDraftRead());
+    await hit(row(attached));
+    await page.locator("#attachments img").waitFor();
+    await hit(back);
+    await order(pinned, typed, attached, legacy);
+    await hit(row(attached));
+    const remove = page.getByRole("button", {
+      name: `Remove ${fileName}`,
+      exact: true,
+    });
+    await hit(remove);
+    await hit(
+      page.getByRole("button", {
+        name: `Undo removal of ${fileName}`,
+        exact: true,
+      }),
+    );
+    await remove.waitFor();
+    await hit(back);
+    await order(pinned, attached, typed, legacy);
+    await page.reload();
+    await order(pinned, attached, typed, legacy);
+    await page.locator("#grouping").selectOption("directory");
+    await order(...catalog);
+    await page.locator("#grouping").selectOption("recent");
+    await order(pinned, attached, typed, legacy);
+    await hit(row(typed));
+    await field.evaluate((n) =>
+      n.dispatchEvent(new Event("input", { bubbles: true })),
+    );
+    await hit(back);
+    await order(pinned, attached, typed, legacy);
+    await hit(row(attached));
+    await hit(
+      page.getByRole("button", { name: `Remove ${fileName}`, exact: true }),
+    );
+    await hit(back);
+    await order(pinned, typed, legacy);
+    owner = [legacy];
+    peer.send(
+      JSON.stringify({
+        method: "account/updated",
+        params: { authMode: "chatgpt" },
+      }),
+    );
+    await order(legacy);
+    await status("drafts");
+    await order(legacy);
+    assert.equal(sent, 0);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
@@ -282,6 +477,7 @@ async function check(browser, touch, indexed) {
   try {
     for (const touch of [false, true])
       for (const indexed of [true, false]) await check(browser, touch, indexed);
+    for (const touch of [false, true]) await recentEdits(browser, touch);
   } finally {
     await browser.close();
   }
