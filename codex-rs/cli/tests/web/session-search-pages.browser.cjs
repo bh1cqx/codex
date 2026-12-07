@@ -15,6 +15,8 @@ async function verify(browser, phone) {
   const prefix = "مرحبا " + "notebook ".repeat(7);
   const snippet = `${prefix}İstanbul çeşme: blue ink.`;
   const requests = [];
+  const savedIds = new Map(),
+    canceled = [];
   let retry = false,
     delayed,
     accountReply,
@@ -50,9 +52,21 @@ async function verify(browser, phone) {
         else send();
         return true;
       }
+      if (method === "initialize") {
+        peer.send(
+          JSON.stringify({ id, result: { userAgent: "codex/0.174.0" } }),
+        );
+        return true;
+      }
+      if (method === "thread/search/cancel") {
+        canceled.push(params.requestId);
+        peer.send(JSON.stringify({ id, result: {} }));
+        return true;
+      }
       if (method !== "thread/search") return false;
       socket = peer;
       requests.push(params);
+      savedIds.set(params.searchTerm, id);
       assert.equal(params.currentAccountOnly, true);
       assert.equal(params.limit, 25);
       const send = (data, nextCursor = null) =>
@@ -138,6 +152,7 @@ async function verify(browser, phone) {
       .locator("mark")
       .waitFor();
     assert(delayed);
+    assert(canceled.includes(savedIds.get("wait")));
     delayed();
     assert(!(await results.filter({ hasText: "obsolete" }).count()));
     await input.fill("account");
@@ -204,6 +219,7 @@ async function verify(browser, phone) {
     });
     await archived.locator("mark").waitFor();
     assert.equal(await archived.locator("mark").textContent(), exactQuery);
+    assert(canceled.includes(savedIds.get(exactQuery)));
     oldActive();
     const settle = () =>
       page.evaluate(
@@ -229,7 +245,20 @@ async function verify(browser, phone) {
     assert.equal(await results.count(), 1);
     assert.match(await results.innerText(), /Fixture replacement/);
     assert.equal(activations, 0);
+    await toggle();
+    pendingArchive = null;
+    const archivedMessages = new Promise((resolve) => {
+      pendingActive = resolve;
+    });
+    await input.fill(raw);
+    await dialog.locator("#navigator-archive-messages").click();
+    const oldMessages = await archivedMessages;
+    assert.equal(requests.at(-1).archived, true);
     await input.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await settle();
+    assert(canceled.includes(savedIds.get(exactQuery)));
+    oldMessages();
     await page.locator("#switch-session").click();
     assert.equal(await input.inputValue(), "");
     assert.equal(await archive.getAttribute("aria-pressed"), "false");

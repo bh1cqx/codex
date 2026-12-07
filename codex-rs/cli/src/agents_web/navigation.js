@@ -2172,6 +2172,7 @@ export function installNavigator({
     // Keep Escape available while the requested conversation attaches.
     const handoff = ++generation;
     clearTimeout(timer);
+    client.cancelSavedSearches();
     sessionSearch = null;
     sourceThreadId = row.id;
     dialog.setAttribute("aria-busy", "true");
@@ -2231,6 +2232,7 @@ export function installNavigator({
   function closeArchivePreview(restoreFocus = true) {
     const visit = archivePreview;
     archivePreview = null;
+    visit?.controller.abort();
     if (previewPanel.open) previewPanel.close();
     previewHistory.replaceChildren();
     byId("archive-preview-title").textContent = "";
@@ -2340,7 +2342,12 @@ export function installNavigator({
     previewMore.setAttribute("aria-disabled", "true");
     const top = previewHistory.scrollTop;
     try {
-      const page = await client.readArchivedPage(visit.id, cursor, valid);
+      const page = await client.readArchivedPage(
+        visit.id,
+        cursor,
+        valid,
+        visit.controller.signal,
+      );
       if (!valid()) return;
       let first;
       for (const turn of page.turns) {
@@ -2412,6 +2419,7 @@ export function installNavigator({
     preferredArchiveId = null;
     highlight(index);
     archivePreview = {
+      controller: new AbortController(),
       id: row.id,
       opener,
       match: searchingArchiveMessages
@@ -3334,6 +3342,7 @@ export function installNavigator({
     if (archivePreview) closeArchivePreview(false);
     const current = ++generation;
     clearTimeout(timer);
+    client.cancelSavedSearches();
     sessionSearch = null;
     projectPage = null;
     refreshLocalSessions = null;
@@ -4106,6 +4115,7 @@ export function installNavigator({
     generation++;
     clearTimeout(timer);
     projectedItems.clear();
+    client.cancelSavedSearches();
     sessionSearch = null;
     projectPage = null;
     refreshLocalSessions = null;
