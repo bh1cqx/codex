@@ -323,7 +323,10 @@ async function review(browser, mobile) {
     if (mobile) await p.locator("#diff-files-toggle").click();
     const nextH = p.getByRole("button", { name: "Next hunk", exact: true }),
       prevH = p.getByRole("button", { name: "Previous hunk", exact: true });
-    await block.focus();
+    await block.evaluate((el) => {
+      document.getElementById("diff-details").scrollTop = 0;
+      el.focus({ preventScroll: true });
+    });
     await p.keyboard.press("n");
     await p.waitForFunction(() =>
       document.activeElement?.classList.contains("diff-hunk-start"),
@@ -701,6 +704,88 @@ async function loadedFiles(browser) {
     await ctx.close();
   }
 }
+async function reviewHunkNavigation(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1360, height: mobile ? 720 : 860 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const host = mock();
+    await host.setup(page);
+    await page.goto(`${origin}/?thread=${id}#token=test`);
+    await page.locator("#show-diff").click();
+    const pane = page.locator("#diff-details");
+    const markers = patch(page, source).locator(".diff-hunk-start");
+    const hunks = Array.from({ length: 6 }, (_, i) => {
+      const line = 100 + 70 * i;
+      return [
+        `@@ -${line},55 +${line},55 @@ block ${i + 1}`,
+        "-old",
+        "+new",
+        ...Array(54).fill(" unchanged"),
+      ].join("\n");
+    });
+    host.replaceFiles([file(source, hunks.join("\n") + "\n")], "");
+    await markers.nth(5).waitFor({ state: "attached" });
+    async function placeUnderHeader(index) {
+      const covered = await markers.nth(index).evaluate((marker) => {
+        const pane = document.getElementById("diff-details");
+        const bounds = pane.getBoundingClientRect();
+        const header = marker.closest(".diff-file").firstElementChild;
+        const inset = parseFloat(getComputedStyle(pane).paddingTop);
+        pane.scrollTop +=
+          marker.getBoundingClientRect().top -
+          bounds.top -
+          inset -
+          header.offsetHeight / 3;
+        const hit = document.elementFromPoint(
+          bounds.left + bounds.width / 2,
+          marker.getBoundingClientRect().top + 1,
+        );
+        return header.contains(hit);
+      });
+      assert(covered, "The sticky filename should cover this hunk");
+    }
+    async function move(direction, keyboard, expected) {
+      if (keyboard) {
+        await pane.focus();
+        await page.keyboard.press(direction === "next" ? "n" : "p");
+      } else {
+        const button = page.locator(`#diff-${direction}-hunk`);
+        if (mobile) await button.tap();
+        else await button.click();
+      }
+      const landed = await markers.nth(expected).evaluate((marker) => {
+        const rect = marker.getBoundingClientRect();
+        const view = document
+          .getElementById("diff-details")
+          .getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          view.left + view.width / 2,
+          rect.top + 1,
+        );
+        return marker === document.activeElement && marker.contains(hit);
+      });
+      assert(landed, `${direction} should focus readable hunk ${expected + 1}`);
+    }
+    await placeUnderHeader(2);
+    await move("next", false, 3);
+    await placeUnderHeader(2);
+    await move("prev", true, 2);
+    await move("prev", false, 1);
+    const inserted = "@@ -1 +1 @@ inserted\n-old\n+new\n";
+    host.replaceFiles([file(source, inserted + hunks.join("\n") + "\n")], "");
+    await markers.nth(6).waitFor({ state: "attached" });
+    await move("next", true, 3);
+    await placeUnderHeader(6);
+    await move("next", true, 0);
+    await move("prev", false, 6);
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const engine = process.argv.includes("--webkit") ? webkit : chromium;
@@ -711,6 +796,7 @@ if (require.main === module)
     );
     try {
       for (const mobile of [false, true]) {
+        await reviewHunkNavigation(b, mobile);
         if (engine === chromium) await review(b, mobile);
         await reviewQueue(b, mobile);
       }

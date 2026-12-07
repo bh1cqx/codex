@@ -196,6 +196,7 @@ export function installDiffPanel({
     hunks = [],
     hunkIndex = -1,
     lastScroll,
+    lastMarkerOffset,
     saving = false;
   const source = $("diff-source"),
     compare = $("diff-compare");
@@ -737,43 +738,56 @@ export function installDiffPanel({
   }
   layout.onchange = () => saveDisplay({ diffLayout: layout.value });
   filter.oninput = filterFiles;
-  function jump(node) {
-    const heading = node.closest(".diff-file")?.firstElementChild;
-    details.scrollTop +=
-      node.getBoundingClientRect().top -
-      details.getBoundingClientRect().top -
-      (heading?.offsetHeight ?? 0);
+  function patchViewportTop() {
+    return (
+      details.getBoundingClientRect().top +
+      details.clientTop +
+      parseFloat(getComputedStyle(details).paddingTop)
+    );
+  }
+  function jump(node, top = patchViewportTop()) {
+    const heading = node.closest(".diff-file").firstElementChild;
+    const start = top + heading.getBoundingClientRect().height;
+    details.scrollTop = Math.floor(
+      details.scrollTop + node.getBoundingClientRect().top - start,
+    );
   }
   function moveHunk(direction) {
     if (!hunks.length) return;
-    const current = hunks[hunkIndex];
-    const currentMarker = current?.card.markers?.[current.index];
-    const pane = details.getBoundingClientRect(),
-      marker = currentMarker?.getBoundingClientRect();
-    if (
-      lastScroll !== details.scrollTop &&
-      (!marker || marker.bottom <= pane.top || marker.top >= pane.bottom)
-    ) {
-      const top = details.getBoundingClientRect().top;
+    const top = patchViewportTop();
+    const previous = hunks[hunkIndex];
+    const marker = previous?.card.markers?.[previous.index];
+    // Mounting deferred patches can change scrollTop without moving the hunk on screen.
+    const stillAtHunk =
+      lastScroll !== undefined &&
+      (lastScroll === details.scrollTop ||
+        (marker &&
+          Math.abs(
+            marker.getBoundingClientRect().top - top - lastMarkerOffset,
+          ) < 1));
+    if (!stillAtHunk) {
       const first = hunks.findIndex(({ card, index }) => {
+        const heading = card.node.closest(".diff-file").firstElementChild;
+        const start = top + heading.getBoundingClientRect().height;
         if (!card.block) {
-          const r = card.node.getBoundingClientRect();
-          if (r.bottom >= top && r.top < top) mount(card, true);
+          const bounds = card.node.getBoundingClientRect();
+          if (bounds.top >= start) return true;
+          if (bounds.bottom <= start) return false;
+          mount(card, true);
         }
-        return (
-          (card.markers?.[index] || card.node).getBoundingClientRect().top >=
-          top
-        );
+        return card.markers[index].getBoundingClientRect().top >= start;
       });
-      hunkIndex = first < 0 ? hunks.length : first - (direction > 0 ? 1 : 0);
-    }
-    hunkIndex = (hunkIndex + direction + hunks.length) % hunks.length;
+      const boundary = first < 0 ? hunks.length : first;
+      hunkIndex = direction > 0 ? boundary : boundary - 1;
+    } else hunkIndex += direction;
+    hunkIndex = (hunkIndex + hunks.length) % hunks.length;
     const { card, index } = hunks[hunkIndex];
     mount(card, true);
     const target = card.markers[index];
-    jump(target);
+    jump(target, top);
     target.focus({ preventScroll: true });
     lastScroll = details.scrollTop;
+    lastMarkerOffset = target.getBoundingClientRect().top - top;
   }
   $("diff-prev-hunk").onclick = () => moveHunk(-1);
   $("diff-next-hunk").onclick = () => moveHunk(1);
@@ -995,8 +1009,8 @@ export function installDiffPanel({
             patch: parsePatch(patch.text, patch.kind),
           };
       if (!same) {
-        model.hunkCount =
-          model.patch.lines?.filter((line) => line.type === "hunk").length || 0;
+        model.hunks =
+          model.patch.lines?.filter((line) => line.type === "hunk") ?? [];
         model.lineCount = model.patch.lines?.length ?? 0;
       }
       byKey.set(key, model);
@@ -1527,14 +1541,15 @@ export function installDiffPanel({
         const group = groups.get(path);
         if (group.changes.hidden) continue;
         for (const model of filesByPath.get(path).models) {
-          for (let index = 0; index < model.hunkCount; index++)
-            hunks.push({ card: group.cards.get(model.key), index });
+          const card = group.cards.get(model.key);
+          for (const [index, line] of model.hunks.entries())
+            hunks.push({ card, index, header: line.text });
         }
       }
       hunkIndex = hunks.findIndex(
         (entry) =>
           previousHunk?.card === entry.card &&
-          previousHunk.index === entry.index,
+          previousHunk.header === entry.header,
       );
       if (hunkIndex < 0) lastScroll = undefined;
       $("diff-prev-hunk").disabled = $("diff-next-hunk").disabled =
