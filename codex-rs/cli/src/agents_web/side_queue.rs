@@ -44,6 +44,32 @@ impl Queue {
         Ok(json!({"queuedSubmission":entry}))
     }
 
+    fn edit(&mut self, edit: &super::super::queue_edit::Edit) -> anyhow::Result<()> {
+        let (index, (entry, size)) = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find(|(_, (entry, _))| entry["id"] == edit.queued_submission_id)
+            .context(super::super::queue_edit::CHANGED)?;
+        ensure!(
+            index != 0 || !self.starting,
+            "The first queued message is already starting."
+        );
+        let new_input = edit.replacement(entry)?["input"].take();
+        let bytes = serde_json::to_vec(&new_input)?.len();
+        let old = serde_json::to_vec(&entry["input"])?.len();
+        let new_size = size.saturating_sub(old) + bytes;
+        let new_total = self.bytes - *size + new_size;
+        ensure!(
+            new_total <= 16 * 1024 * 1024,
+            "The temporary side queue is full."
+        );
+        entry["input"] = new_input;
+        *size = new_size;
+        self.bytes = new_total;
+        Ok(())
+    }
+
     fn reorder(&mut self, ids: &[String]) -> anyhow::Result<()> {
         let positions: HashMap<&str, usize> = ids
             .iter()
@@ -101,6 +127,33 @@ impl Queue {
 }
 
 impl Temporary {
+    pub(in crate::agents_web) async fn edit_queued(
+        &mut self,
+        edit: super::super::queue_edit::Edit,
+        id: &RequestId,
+        browser: &mut WebSocket,
+    ) -> anyhow::Result<()> {
+        let reply = if self.visible && !self.overflow && edit.thread == self.id {
+            self.queue.edit(&edit)
+        } else {
+            Err(anyhow::anyhow!(
+                "Open this temporary side conversation to edit its queue."
+            ))
+        };
+        let accepted = reply.is_ok();
+        let frame = match reply {
+            Ok(()) => json!({"id":id,"result":{"updated":true}}),
+            Err(error) => json!({"id":id,"error":{"code":-32602,"message":error.to_string()}}),
+        };
+        browser
+            .send(BrowserMessage::text(frame.to_string()))
+            .await?;
+        if accepted {
+            self.queue_changed(browser).await?;
+        }
+        Ok(())
+    }
+
     pub(in crate::agents_web) async fn forget_queue(
         &self,
         browser: &mut WebSocket,
@@ -256,6 +309,44 @@ mod tests {
         q.reorder(&reversed)?;
         assert_eq!(q.entries[0], previous[2]);
         assert!(q.page().get("webStartingId").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn edit_preserves_siblings_and_refuses_a_started_or_changed_temporary_entry()
+    -> anyhow::Result<()> {
+        let thread = ThreadId::new();
+        let head = ThreadId::new().to_string();
+        let next = ThreadId::new().to_string();
+        let before = json!([{"type":"text","text":"old","text_elements":[]}]);
+        let mut queue = Queue::default();
+        for id in [&head, &next] {
+            let p = json!({"threadId":thread,"clientUserMessageId":id,"input":before});
+            queue.add(&p, p.to_string().len())?;
+        }
+        let edit = |id, replacement: &str| {
+            serde_json::from_value(
+                json!({"threadId":thread,"queuedSubmissionId":id,"expectedInput":before,"texts":[replacement]}),
+            )
+        };
+        let original_bytes = queue.bytes;
+        let first = queue.entries[0].clone();
+        queue.starting = true;
+        assert!(queue.edit(&edit(&head, "not sent")?).is_err());
+        assert!(
+            queue
+                .edit(&edit(&next, &"x".repeat(16 * 1024 * 1024))?)
+                .is_err()
+        );
+        assert_eq!(queue.bytes, original_bytes);
+        queue.edit(&edit(&next, "corrected")?)?;
+        assert_eq!(queue.entries[0], first);
+        assert_eq!(queue.entries[1].0["id"], next);
+        assert_eq!(queue.entries[1].0["clientUserMessageId"], next);
+        assert_eq!(queue.entries[1].0["input"][0]["text"], "corrected");
+        assert!(queue.edit(&edit(&next, "stale")?).is_err());
+        assert!(queue.remove(&json!(next))?);
+        assert_eq!(queue.bytes, first.1);
         Ok(())
     }
 

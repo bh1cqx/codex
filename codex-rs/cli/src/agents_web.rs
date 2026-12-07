@@ -119,6 +119,9 @@ mod preferences;
 #[path = "agents_web/resources.rs"]
 mod resources;
 
+#[path = "agents_web/queue_edit.rs"]
+mod queue_edit;
+
 #[path = "agents_web/session_revert.rs"]
 mod session_revert;
 
@@ -164,6 +167,7 @@ struct WebState {
     downloads: local_files::Downloads,
     side_locks: ThreadLocks,
     revert_locks: ThreadLocks,
+    queue_edit_locks: ThreadLocks,
     goal_locks: ThreadLocks,
     answers: async_replies::Claims,
     auto_answers: answer_choices::Store,
@@ -214,6 +218,7 @@ impl WebState {
             downloads: local_files::Downloads::default(),
             side_locks: ThreadLocks::default(),
             revert_locks: ThreadLocks::default(),
+            queue_edit_locks: ThreadLocks::default(),
             goal_locks: ThreadLocks::default(),
             answers: async_replies::Claims::default(),
             auto_answers: answer_choices::Store::new(codex_home),
@@ -510,6 +515,8 @@ async fn relay(
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
     let mut outgoing_answers = HashMap::new();
+    let mut queue_checks = tokio::task::JoinSet::new();
+    let mut queue_write = None;
     let mut account_generation = 0_u64;
     let mut side_job = None;
     let mut temporary: Option<side::Temporary> = None;
@@ -732,6 +739,23 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A goal change is already in progress."))).await?;
                         }
                     }
+                    Ok(Some(BrowserRequest::QueueEdit(id, edit))) => {
+                        if let Some(side) = temporary.as_mut().filter(|side| side.id == edit.thread) {
+                            side.edit_queued(edit, &id, &mut browser).await?;
+                            continue;
+                        }
+                        let guard = state.queue_edit_locks.for_thread(edit.thread).try_lock_owned();
+                        if let Ok(guard) = guard && queue_checks.is_empty() && queue_write.is_none() {
+                            let socket = state.socket.clone();
+                            let scope = (tab.selection_generation, account_generation, tab.checkpoint_activity);
+                            queue_checks.spawn(async move {
+                                let prepared = edit.prepare(&socket).await;
+                                (id, edit, scope, prepared, guard)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(auto_answer_control::error(&id, "A queued message is already being edited."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::Revert(id, request))) => {
                         let guard = state.revert_locks.for_thread(request.thread).try_lock_owned();
                         if let Ok(guard) = guard && revert_checks.is_empty() && reverting.is_none() {
@@ -947,6 +971,23 @@ async fn relay(
                 };
                 browser.send(BrowserMessage::text(message)).await?;
             }
+            Some(done) = queue_checks.join_next(), if !queue_checks.is_empty() => {
+                let (id, edit, scope, prepared, guard) = done?;
+                match prepared {
+                    Ok((peer, params)) if scope == (tab.selection_generation, account_generation, tab.checkpoint_activity) && edit.selected(&tab) => {
+                        queue_write = Some(tokio::spawn(async move {
+                            let _guard = guard;
+                            queue_edit::save(peer, params, &id).await
+                        }));
+                    }
+                    Ok(_) => browser.send(BrowserMessage::text(auto_answer_control::error(&id, queue_edit::CHANGED))).await?,
+                    Err(error) => browser.send(BrowserMessage::text(auto_answer_control::error(&id, &error.to_string()))).await?,
+                }
+            }
+            done = async { queue_write.as_mut().expect("pending queue edit").await }, if queue_write.is_some() => {
+                queue_write = None;
+                browser.send(BrowserMessage::text(done?)).await?;
+            }
             Some(done) = revert_checks.join_next(), if !revert_checks.is_empty() => {
                 let (id, request, scope, activity, peer, guard) = done?;
                 match peer {
@@ -1140,6 +1181,7 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 }
 
 enum BrowserRequest {
+    QueueEdit(RequestId, queue_edit::Edit),
     Goal(RequestId, goal_actions::Change),
     Revert(RequestId, session_revert::Request),
     FilePreview(RequestId, local_files::watch::Request),
@@ -2043,6 +2085,11 @@ fn client_message(
                 -32602,
                 "Open the session before searching its messages.",
             ));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/queue/edit" => {
+            let edit = queue_edit::Edit::parse(req, tab)
+                .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
+            return Ok(Some(BrowserRequest::QueueEdit(req.id.clone(), edit)));
         }
         JSONRPCMessage::Request(req) if !allow_client_request(req) => {
             return Err(rpc_error(

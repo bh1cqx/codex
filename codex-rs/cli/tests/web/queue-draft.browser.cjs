@@ -34,6 +34,7 @@ function queueHost() {
     ]),
     peers = new Set(),
     unavailableQueues = new Set(),
+    edits = [],
     deletions = [],
     added = [],
     turns = [];
@@ -49,6 +50,7 @@ function queueHost() {
   return {
     rows,
     deletions,
+    edits,
     added,
     turns,
     unavailableQueues,
@@ -61,7 +63,22 @@ function queueHost() {
       const tid = params?.threadId;
       const result = (value) =>
         peer.send(JSON.stringify({ id, result: value }));
-      if (method === "thread/resume") {
+      if (method === "initialize") {
+        result({ userAgent: "codex/0.174.0" });
+      } else if (method === "web/queue/edit") {
+        const entry = rows
+          .get(tid)
+          .find((row) => row.id === params.queuedSubmissionId);
+        assert.deepEqual(entry.input, params.expectedInput);
+        edits.push(() => {
+          let i = 0;
+          for (const part of entry.input)
+            if (part.type === "text" && !part.text_elements?.length)
+              part.text = params.texts[i++];
+          result({ updated: true });
+          changed(tid);
+        });
+      } else if (method === "thread/resume") {
         result({
           thread: {
             id: tid,
@@ -200,6 +217,55 @@ async function run(browser, mobile) {
     await p.goto(`${origin}/?thread=${first}#token=test`);
     await showQueue(p);
     const click = (n) => (mobile ? n.tap() : n.click());
+    await composer(p).fill("An existing first draft");
+    const source = h.rows.get(first)[0];
+    const untouched = structuredClone(source.input);
+    const locked = {
+      ...text("formatted reference"),
+      text_elements: [{ byteRange: { start: 0, end: 9 } }],
+    };
+    source.input.push(locked);
+    h.changed(first);
+    const activate = (loc) => (mobile ? loc.tap() : loc.press("Enter"));
+    const labels = p.locator("#queued-list li > span");
+    await labels.filter({ hasText: "formatted reference" }).waitFor();
+    const edit = p.getByRole("button", { name: /^Edit queued message/ });
+    await activate(edit);
+    const editor = p.getByRole("dialog", { name: "Edit queued message" });
+    await editor.waitFor();
+    const fields = editor.getByRole("textbox");
+    assert.equal(await fields.count(), 3);
+    assert.equal(await fields.first().inputValue(), firstPart);
+    await fields.first().fill("Correct the sample summary.");
+    await activate(editor.getByRole("button", { name: "Save changes" }));
+    await fields.first().press("End");
+    await p.keyboard.type(" a later change");
+    assert.equal(await fields.first().inputValue(), "Correct the sample summary.");
+    assert.deepEqual(
+      await fields.evaluateAll((items) => items.map((field) => field.readOnly)),
+      [true, true, true],
+    );
+    assert(await editor.getByRole("button", { name: "Cancel" }).isEnabled());
+    assert.equal(h.edits.length, 1);
+    h.edits[0]();
+    await editor.waitFor({ state: "hidden" });
+    assert.deepEqual(source.input.slice(1), [...untouched.slice(1), locked]);
+    await value(p, "An existing first draft");
+    assert.equal(h.deletions.length, 0);
+    await labels.filter({ hasText: "Correct the sample summary." }).waitFor();
+
+    await activate(edit);
+    await fields.first().fill("My corrections");
+    source.input = [text("Another editor’s correction"), ...source.input.slice(1)];
+    h.changed(first);
+    await editor.getByRole("status").getByText(/already started/).waitFor();
+    assert(await editor.getByRole("button", { name: "Save changes" }).isDisabled());
+    assert.equal(await fields.first().inputValue(), "My corrections");
+    await activate(editor.getByRole("button", { name: "Cancel" }));
+    source.input = untouched;
+    h.changed(first);
+    await composer(p).fill("");
+    await p.getByRole("button", { name: /^Remove queued message/ }).waitFor();
     const remove = () =>
       p
         .locator("#queued-list")

@@ -385,6 +385,18 @@ export function recency(thread) {
   return sessionTime(thread.recencyAt ?? thread.updatedAt);
 }
 
+export function editableQueueText(part) {
+  return (
+    part?.type === "text" &&
+    typeof part.text === "string" &&
+    (part.text_elements === undefined ||
+      (Array.isArray(part.text_elements) && !part.text_elements.length)) &&
+    Object.keys(part).every((key) =>
+      ["type", "text", "text_elements"].includes(key),
+    )
+  );
+}
+
 function byRecency(left, right) {
   return (
     (recency(right) ?? -Infinity) - (recency(left) ?? -Infinity) ||
@@ -1822,6 +1834,94 @@ export function createAgentClient({
     }
   }
 
+  function editQueued(threadId, item) {
+    const current = sessionVisit(threadId);
+    if (
+      !daemonVersionAtLeast(daemonVersion, 170) ||
+      !Array.isArray(item?.input) ||
+      state.queueStartingId === item.id ||
+      state.thread?.canAcceptDirectInput !== true ||
+      !current() ||
+      state.loadingThread ||
+      state.sessionUnavailable ||
+      state.thread.id !== threadId
+    )
+      return null;
+    const input = item.input;
+    const revision = JSON.stringify(input);
+    let lastInput = input;
+    let unchanged = true;
+    const original = input.filter(editableQueueText).map((part) => part.text);
+    if (!original.length) return null;
+    const present = () => {
+      if (
+        !current() ||
+        state.thread?.canAcceptDirectInput !== true ||
+        state.loadingThread ||
+        state.sessionUnavailable ||
+        state.queueStartingId === item.id
+      )
+        return false;
+      const live = state.queued.find((entry) => entry.id === item.id)?.input;
+      if (live !== lastInput) {
+        lastInput = live;
+        unchanged = JSON.stringify(live) === revision;
+      }
+      return unchanged;
+    };
+    return {
+      current,
+      present,
+      original,
+      input,
+      async save(texts, onConfirmed) {
+        if (!present())
+          throw new Error(
+            "This queued message changed or has already started. Reopen it to edit the current text.",
+          );
+        const backup = temporaryDrafts.get(item.id);
+        const corrected = backup && { ...backup, text: texts.join("\n\n") };
+        if (
+          corrected &&
+          onSideDraft({ ...corrected, status: "queued" }) === false
+        ) {
+          onSideDraft({ ...backup, status: "queued" });
+          throw new Error(
+            "There is not enough draft storage for this edit. Shorten it and reopen the message.",
+          );
+        }
+        if (corrected) temporaryDrafts.set(item.id, corrected);
+        let updated;
+        try {
+          updated = await request("web/queue/edit", {
+            threadId,
+            queuedSubmissionId: item.id,
+            expectedInput: input,
+            texts,
+          });
+        } catch (error) {
+          if (
+            corrected &&
+            !error.connectionClosed &&
+            temporaryDrafts.get(item.id) === corrected
+          ) {
+            temporaryDrafts.set(item.id, backup);
+            onSideDraft({ ...backup, status: "queued" });
+          }
+          throw error;
+        }
+        if (current()) {
+          if (updated?.updated !== true)
+            throw new Error(
+              "Codex could not confirm the edit. Check this session’s queue before trying again.",
+            );
+          onConfirmed();
+          await refreshQueue(threadId);
+        }
+      },
+    };
+  }
+
   async function moveQueued(threadId, expected, fromId, toId, direction) {
     const generation = selection;
     const account = catalogAccount;
@@ -1984,7 +2084,7 @@ export function createAgentClient({
       try {
         const message = JSON.stringify({ id, method, params });
         if (
-          Array.isArray(params?.input) &&
+          (Array.isArray(params?.input) || method === "web/queue/edit") &&
           new Blob([message]).size > MAX_WEB_FRAME_BYTES
         ) {
           throw new Error(
@@ -8886,6 +8986,8 @@ export function createAgentClient({
     send: (text, attachments, id) => deliver(text, false, attachments, id),
     queue: (text, attachments, id) => deliver(text, true, attachments, id),
     moveQueued,
+    editQueued,
+    canEditQueued: () => daemonVersionAtLeast(daemonVersion, 170),
     async removeQueued(
       queuedSubmissionId,
       expectedThreadId = state.selectedId,

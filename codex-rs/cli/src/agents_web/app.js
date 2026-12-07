@@ -2,6 +2,7 @@ import {
   activityOrder,
   itemLifecycle,
   canAcceptCatalogInput,
+  editableQueueText,
   catalogOperationLabel,
   checkpointPrompt,
   commandSummary,
@@ -14967,6 +14968,111 @@ async function moveQueuedToDraft(threadId, queuedSubmissionId) {
   }
 }
 
+function editQueuedMessage(threadId, item) {
+  const edit = client.editQueued(threadId, item);
+  if (!edit?.present()) return;
+  const body = el("div", "queue-editor");
+  const fields = [];
+  let retainedContent = false;
+  for (const part of edit.input) {
+    if (editableQueueText(part)) {
+      const label = el(
+        "label",
+        "",
+        edit.original.length > 1
+          ? `Message text ${fields.length + 1}`
+          : "Message text",
+      );
+      const field = el("textarea", "answer-field");
+      field.value = part.text;
+      field.rows = 3;
+      fields.push(field);
+      label.append(field);
+      body.append(label);
+    } else {
+      retainedContent ||= part.type !== "text" || Boolean(part.text);
+      const label =
+        part.type === "text" ? "Formatted text" : readableType(part.type);
+      const name = label.charAt(0).toUpperCase() + label.slice(1);
+      body.append(
+        el("p", "", `${name} retained${part.name ? ` · ${part.name}` : ""}`),
+      );
+    }
+  }
+  const status = el("p", "dialog-error");
+  status.setAttribute("role", "status");
+  status.hidden = true;
+  body.append(status);
+  const close = () => $("dialog").close();
+  const cancel = button("Cancel", "secondary", close);
+  const save = el("button", "primary", "Save changes");
+  save.type = "submit";
+  let saving = false,
+    confirmed = false,
+    rejected = false;
+  const sync = () => {
+    if (!edit.current()) {
+      close();
+      if (saving && !confirmed && state.connection !== "connected")
+        showError(
+          new Error(
+            "Connection lost before the edit was confirmed. Check the queue after reconnecting.",
+          ),
+        );
+      return;
+    }
+    const present = edit.present();
+    for (const field of fields) field.readOnly = saving || rejected || !present;
+    if (!saving && !rejected && !present) {
+      status.textContent =
+        "This queued message changed or has already started. Reopen it to edit the current text.";
+      status.hidden = false;
+    }
+    save.disabled =
+      saving ||
+      rejected ||
+      !present ||
+      (!retainedContent && !fields.some((f) => f.value.trim())) ||
+      fields.every((f, i) => f.value === edit.original[i]);
+  };
+  for (const field of fields) field.oninput = sync;
+  $("dialog-form").onsubmit = async (event) => {
+    event.preventDefault();
+    sync();
+    if (save.disabled || !edit.current()) return;
+    saving = true;
+    sync();
+    try {
+      await edit.save(
+        fields.map((field) => field.value),
+        () => {
+          confirmed = true;
+        },
+      );
+      if (body.parentElement === $("dialog-body") && edit.current()) close();
+    } catch (error) {
+      if (
+        error.connectionClosed &&
+        !confirmed &&
+        body.parentElement === $("dialog-body")
+      ) {
+        sync();
+        return;
+      }
+      if (body.parentElement !== $("dialog-body") || !edit.current()) return;
+      rejected = true;
+      status.textContent = error.message;
+      status.hidden = false;
+    } finally {
+      saving = false;
+    }
+  };
+  dialog("Edit queued message", body, [cancel, save], state.catalogAccount);
+  refreshDialog = sync;
+  sync();
+  fields[0].focus();
+}
+
 function renderQueue() {
   const threadId = state.selectedId;
   const account = state.catalogAccount;
@@ -15015,6 +15121,9 @@ function renderQueue() {
             move.append(icon(symbol));
             row.append(move);
           }
+          const edit = button("Edit", "secondary queue-edit");
+          edit.setAttribute("aria-label", `Edit queued message ${preview.slice(0, 80)}`);
+          row.append(edit);
           const remove = button("Remove", "secondary", (event) =>
             busy(event.currentTarget, () =>
               moveQueuedToDraft(threadId, item.id),
@@ -15029,6 +15138,17 @@ function renderQueue() {
           return row;
         },
         update(row) {
+          const edit = row.querySelector(".queue-edit");
+          edit.hidden =
+            !writable ||
+            state.thread?.canAcceptDirectInput !== true ||
+            !client.canEditQueued() ||
+            !input.some(editableQueueText);
+          edit.disabled = state.queueStartingId === item.id;
+          edit.onclick = () => {
+            if (account === state.catalogAccount && threadId === state.selectedId)
+              editQueuedMessage(threadId, item);
+          };
           for (const move of row.querySelectorAll(".queue-move")) {
             const step = move.dataset.direction === "earlier" ? -1 : 1;
             const target = queued[index + step];
