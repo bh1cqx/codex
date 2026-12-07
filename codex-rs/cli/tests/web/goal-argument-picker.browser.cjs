@@ -105,6 +105,12 @@ async function check(browser, phone) {
       }, expected);
     };
     const sub = () => (phone ? activate(send) : editor.press("Enter"));
+    const allOptions = (...transitions) => [
+      ...transitions,
+      "budget",
+      "edit",
+      "clear",
+    ];
     const before = reads.length;
     const usageKey = "codex-web-command-usage";
     const previousUsage = await p.evaluate(
@@ -130,7 +136,7 @@ async function check(browser, phone) {
     });
     await checkOptions([]);
     await editor.fill("/goal ");
-    await checkOptions(["pause", "budget", "clear"]);
+    await checkOptions(allOptions("pause"));
     assert.equal(
       await picker.locator("#picker-title").innerText(),
       "Goal actions",
@@ -179,7 +185,7 @@ async function check(browser, phone) {
     assert.deepEqual(writes, []);
     assert(await dialog.isHidden());
     await editor.fill("/goal ");
-    await checkOptions(["pause", "budget", "clear"]);
+    await checkOptions(allOptions("pause"));
     await sub();
     await frame(p);
     assert.deepEqual(writes, []);
@@ -208,7 +214,7 @@ async function check(browser, phone) {
     assert.equal(await editor.inputValue(), "/goal p");
     assert.deepEqual(writes, []);
     await editor.fill("/goal ");
-    await checkOptions(["resume", "budget", "clear"]);
+    await checkOptions(allOptions("resume"));
     await editor.fill("/goal r");
     await checkOptions(["resume"]);
     await editor.press("Tab");
@@ -237,9 +243,11 @@ async function check(browser, phone) {
     await dialog.getByRole("button", { name: "Cancel" }).click();
     replace("complete");
     await editor.fill("/goal ");
-    await checkOptions(["budget", "clear"]);
+    await checkOptions(allOptions());
     await editor.fill("/goal ed");
-    await checkOptions([]);
+    await checkOptions(["edit"]);
+    await editor.press("Tab");
+    assert.equal(await editor.inputValue(), "/goal edit");
     await editor.fill("/goal b ");
     await checkOptions([]);
     await editor.fill("/goal BUDGET");
