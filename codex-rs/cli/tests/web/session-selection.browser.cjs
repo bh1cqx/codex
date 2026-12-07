@@ -50,6 +50,7 @@ async function check(browser, touch) {
             };
             pin.className = "row-pin";
             pin.textContent = "Pin";
+            pin.onclick = () => (window.pinned = id);
             more.className = "row-more";
             more.textContent = "Actions";
             more.onclick = () =>
@@ -154,6 +155,29 @@ async function check(browser, touch) {
     await expect([], false, []);
     await page.evaluate(() => paint(["a", "b", "c", "d", "e"], ["c"]));
     if (touch) {
+      if (browser.browserType() === chromium) {
+        const input = await ctx.newCDPSession(page);
+        for (const selector of [".session-row", ".row-pin", ".row-more"]) {
+          const control = row("a").locator("..").locator(selector);
+          const { x, y, width, height } = await control.boundingBox();
+          await input.send("Input.dispatchTouchEvent", {
+            type: "touchStart",
+            touchPoints: [{ x: x + width / 2, y: y + height / 2 }],
+          });
+          await page.evaluate(() => paint(["b", "d", "e"]));
+          await input.send("Input.dispatchTouchEvent", {
+            type: "touchEnd",
+            touchPoints: [],
+          });
+          await page.evaluate(
+            () => new Promise((done) => requestAnimationFrame(done)),
+          );
+          await expect([], false, []);
+          assert(await page.evaluate(() => !window.pinned && !window.menu));
+          await page.evaluate(() => paint(["a", "b", "c", "d", "e"], ["c"]));
+        }
+        await input.detach();
+      }
       await row("a").tap();
       await page.locator("#select").tap();
       await expect([], true, ["a"]);
