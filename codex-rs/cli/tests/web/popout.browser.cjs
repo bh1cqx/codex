@@ -138,9 +138,24 @@ async function verify(b) {
       "Rename",
       "Copy session link",
       "Background commands",
+      "Preferences…",
     ]);
     assert.equal(await child.locator("dialog[open]").count(), 0);
+    await actions
+      .getByRole("menuitem", { name: "Preferences…", exact: true })
+      .press("Enter");
+    const preferences = child.getByRole("dialog", {
+      name: "Preferences",
+      exact: true,
+    });
+    await preferences.waitFor();
     await child.keyboard.press("Escape");
+    await preferences.waitFor({ state: "hidden" });
+    assert(
+      await child
+        .locator("#thread-actions")
+        .evaluate((n) => n === document.activeElement),
+    );
     await actions.waitFor({ state: "hidden" });
     assert.equal(await box.inputValue(), "");
     await box.fill("Keep my separate draft");

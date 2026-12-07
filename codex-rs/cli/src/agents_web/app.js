@@ -200,7 +200,13 @@ let webUpdateAvailable = false;
 let webUpdateCheck = 0;
 
 async function checkWebUpdate() {
-  if (sessionWindow || !/^[a-f0-9]{64}$/.test(loadedWebRevision))
+  const sessionPreferences = $("session-preferences");
+  if (
+    fileWindow ||
+    diffWindow ||
+    (sessionWindow && !sessionPreferences) ||
+    !/^[a-f0-9]{64}$/.test(loadedWebRevision)
+  )
     return;
   const check = ++webUpdateCheck;
   try {
@@ -217,15 +223,20 @@ async function checkWebUpdate() {
       /^[a-f0-9]{64}$/.test(latest) && latest !== loadedWebRevision;
     if (webUpdateAvailable === available) return;
     webUpdateAvailable = available;
-    const preferences = $("preferences");
-    preferences.toggleAttribute("data-web-update", available);
-    preferences.title = available
-      ? "Preferences · Web console update available"
-      : "Preferences";
-    preferences.setAttribute("aria-label", preferences.title);
-    $("web-update-status").textContent = available
-      ? "Web console update available in Preferences."
-      : "";
+    const control = $(sessionWindow ? "thread-actions" : "preferences");
+    const label = sessionWindow ? "Session actions" : "Preferences";
+    control.toggleAttribute("data-web-update", available);
+    control.title = available ? `${label} · Web console update available` : label;
+    control.setAttribute("aria-label", control.title);
+    if (sessionWindow) {
+      sessionPreferences.textContent = available
+        ? "Preferences · Update available"
+        : "Preferences…";
+    }
+    const announcement = sessionWindow
+      ? "Web console update available in Session actions, Preferences."
+      : "Web console update available in Preferences.";
+    $("web-update-status").textContent = available ? announcement : "";
     schedule();
   } catch {
     // Static and older hosts can omit the asset revision.
@@ -13357,6 +13368,8 @@ const syncHeaderActions = installHeaderActions({
         thread.id,
         action === "agent-parent" ? "parent" : "source",
       );
+    } else if (action === "preferences") {
+      openPreferences();
     } else if (action === "background-commands") {
       showBackgroundCommands();
     } else if (action === "fork") {

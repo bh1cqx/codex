@@ -76,10 +76,10 @@
     font: var(--other-font-size, 11px) var(--mono);
   }
 }
-#preferences[data-web-update] {
+:is(#preferences, #thread-actions)[data-web-update] {
   position: relative;
 }
-#preferences[data-web-update]::after {
+:is(#preferences, #thread-actions)[data-web-update]::after {
   content: "";
   position: absolute;
   inset-block-start: 4px;
@@ -87,7 +87,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--on-bar);
+  background: currentColor;
 }
 .bar-preferences {
   display: inline-flex;

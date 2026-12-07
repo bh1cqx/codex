@@ -91,7 +91,7 @@ In the picker, **Page Down** and **Page Up** move the highlight one visible page
 
 If the session list fails to load, choose **Retry loading sessions** in the picker to retry the same page. You can still browse previously loaded sessions while the daemon reconnects.
 
-A dot on **Preferences** in the main window means a different web console version is available. Choose **Reload for update** when you’re ready. Reload keeps saved message drafts. If a message is still sending or an unsaved answer or attachment would be lost, the console explains what to do before reloading.
+In a popped-out conversation or saved side chat, open **Session actions** (•••) and choose **Preferences**. A dot on **Preferences**, or on **Session actions** in a popped-out window, means a different web console version is available. Choose **Reload for update** when you’re ready. Reload keeps saved message drafts. If a message is still sending or an unsaved answer or attachment would be lost, the console explains what to do before reloading.
 
 After a brief disconnect, the console can restore an unfinished answer when it verifies the same account and question. **Review saved answers** lets you copy an answer that needs manual re-entry.
 
