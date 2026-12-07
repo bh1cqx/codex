@@ -7536,11 +7536,14 @@ function outlineEntry(turn, questions, query, started) {
       ...messageExcerpt(text, hit.start, hit.end - hit.start, 8),
     };
   }
-  if (opening !== undefined) return;
+  const timeRange = loadedMessageMatch(started, query);
+  if (opening !== undefined)
+    return timeRange ? { title: opening, timeRange } : undefined;
   const retry = turn.items?.some(isStreamRetry);
   const title = retry ? "Retrying response" : `Turn ${started || turn.id}`;
   const range = loadedMessageMatch(title, query);
   if (!query || range) return { title, range, timeInTitle: !retry && !!started };
+  if (timeRange) return { title, timeRange };
 }
 function turnOutline(query = "") {
   const { turns, questions } = historyWithQuestions();
