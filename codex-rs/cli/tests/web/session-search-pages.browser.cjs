@@ -436,6 +436,19 @@ async function verifySort(browser, phone) {
     await ordering(["A", "B", "C", "D", "Undated"]);
     assert.equal(await chosen().innerText(), "Report C");
     assert.equal(calls.length, lookupCount);
+    // A keyboard choice on the first page supersedes the offscreen result.
+    legacy = false;
+    await hit(sort);
+    await ordering(["E", "B", "A"]);
+    await search.press(
+      (await chosen().innerText()) === "Report E" ? "ArrowDown" : "ArrowUp",
+    );
+    const choice = await chosen().innerText();
+    await hit(more);
+    await ordering(["E", "B", "C", "A", "Undated"]);
+    assert.equal(await chosen().innerText(), choice);
+    await hit(sort);
+    await ordering(["A", "B", "C", "D", "Undated"]);
     savedA.recencyAt = stamp(18);
     await search.fill("report a");
     await firstTimestamp(18);
