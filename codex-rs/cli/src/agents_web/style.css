@@ -1079,13 +1079,27 @@ kbd {
   font: var(--other-font-size, 11px) var(--mono);
 }
 .session-index {
-  --columns: minmax(0, 1.05fr) minmax(0, 1.25fr)
-    minmax(calc(7.5 * var(--other-font-size, 12px)), 0.29fr) 100px;
+  --catalog-gap: 14px;
+  --catalog-time-width: calc(7.5 * var(--other-font-size, 12px));
+  --catalog-status-width: max(
+    100px,
+    calc(4.75 * var(--other-font-size, 12px) + 28px)
+  );
+  --columns: minmax(var(--catalog-title-min, 0px), 1.05fr) minmax(0, 1.25fr)
+    minmax(var(--catalog-time-width), 0.29fr) var(--catalog-status-width);
   overflow: clip;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--surface);
   box-shadow: var(--soft-shadow);
+}
+/* Preserve the original title share on narrow tables; the preview yields the extra badge width. */
+@container (max-width: 64em) {
+  .session-index {
+    --catalog-title-min: calc(
+      (100% - 3 * var(--catalog-gap) - var(--catalog-time-width) - 100px) * 1.05 / 2.3
+    );
+  }
 }
 #session-list {
   list-style: none;
@@ -1097,7 +1111,7 @@ kbd {
   display: grid;
   grid-template-columns: var(--columns);
   align-items: center;
-  gap: 14px;
+  gap: var(--catalog-gap);
   padding: 0 14px;
 }
 .column-labels {
@@ -1106,6 +1120,9 @@ kbd {
   background: var(--subtle);
   color: var(--muted);
   font: var(--other-font-size, 11px) var(--mono);
+}
+#session-preview-heading {
+  overflow-wrap: anywhere;
 }
 #session-list li + li {
   border-top: 1px solid var(--line);

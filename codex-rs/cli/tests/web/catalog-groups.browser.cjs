@@ -638,6 +638,65 @@ async function checkLargeFilterCounts(browser) {
     await page.close();
   }
 }
+async function verifyStatusLabels(browser) {
+  const page = await browser.newPage({ viewport: { width: 800, height: 830 } });
+  try {
+    const wakes = {};
+    const host = catalog(360, [], wakes, { desktopFontSizes: { other: 24 } });
+    const [pinned, working, input, approval, scheduled] = host.threads;
+    input.status = { type: "active", activeFlags: ["waitingOnUserInput"] };
+    approval.status = { type: "active", activeFlags: ["waitingOnApproval"] };
+    await host.setup(page);
+    await page.goto(origin + "/#token=test");
+    const entry = (thread) => page.locator(`#session-entry-${thread.id}`);
+    async function check(thread) {
+      const row = entry(thread);
+      const badge = row.locator(".pill");
+      await badge.evaluate((node) => node.scrollIntoView({ block: "center" }));
+      const fits = await badge.evaluate((node) => {
+        const bounds = node.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(node);
+        return [...text.getClientRects()].every((r) => {
+          if (!r.width) return true;
+          const y = r.top + r.height / 2;
+          return (
+            r.left >= bounds.left - 1 &&
+            r.right <= bounds.right + 1 &&
+            [r.left + 1, r.right - 1].every((x) =>
+              node.contains(document.elementFromPoint(x, y)),
+            )
+          );
+        });
+      });
+      assert(fits, `${await badge.innerText()} should fit inside its badge`);
+      const aligned = await row.evaluate((entry) => {
+        const headings = document.querySelector(".column-labels").children;
+        return [
+          [entry.querySelector(".row-time"), headings[2]],
+          [entry.querySelector(".pill"), headings[3]],
+        ].every(([cell, heading]) => {
+          const left = cell.getBoundingClientRect().left;
+          return Math.abs(left - heading.getBoundingClientRect().left) <= 1;
+        });
+      });
+      assert(aligned, "Last active and Status should line up with their headings");
+      const more = row.locator(".row-more");
+      await more.click();
+      await page.getByRole("menu").getByRole("menuitem").first().waitFor();
+      await page.keyboard.press("Escape");
+    }
+    await entry(working).waitFor();
+    for (const thread of [pinned, working, input, approval]) await check(thread);
+    wakes[scheduled.id] = { atMs: Date.now() + 90 * 86400000, check: true };
+    await page.locator("#refresh").click();
+    await entry(scheduled).locator(".pill.scheduled").waitFor();
+    await check(scheduled);
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifySplitRowNames(browser) {
   const p = await browser.newPage({
     viewport: { width: 1024, height: 850 },
@@ -1125,6 +1184,7 @@ if (require.main === module)
         : {},
     );
     try {
+      await verifyStatusLabels(b);
       await verifySplitRowNames(b);
       for (const split of [false, true]) await verifyRowDirectories(b, split);
       await checkLargeFilterCounts(b);
