@@ -170,10 +170,21 @@ export function installDiffPanel({
   const layout = $("diff-layout"),
     filter = $("diff-filter"),
     foldAll = $("diff-fold-all");
+  const wrap = $("diff-wrap");
+  wrap.addEventListener("mousedown", (event) => {
+    if (event.button === 0 && selectionTouches(details)) {
+      event.preventDefault();
+      wrap.focus({ preventScroll: true });
+    }
+  });
   const reading = installViewerDisplay(
     panel,
-    $("diff-wrap"),
+    wrap,
     () => getState()?.preferences,
+    () => {
+      const anchor = readingAnchor(details);
+      return () => restoreAnchor(details, anchor);
+    },
   );
   const wide = matchMedia("(min-width: 900px)");
   let filesByPath = new Map(),
