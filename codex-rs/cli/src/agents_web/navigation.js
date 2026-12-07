@@ -978,6 +978,7 @@ export function installStatusFilters() {
     return option;
   });
   const phone = matchMedia("(max-width: 480px)");
+  const optionSizing = CSS.supports("field-sizing", "content");
   let active = "all",
     eligible = [],
     signature;
@@ -1044,8 +1045,10 @@ export function installStatusFilters() {
   function sync(filter, draftAvailable, counts, draftHint) {
     const next = JSON.stringify([filter, draftAvailable, counts, draftHint]);
     if (signature === next) return;
+    let refit = signature === undefined || active !== filter;
     signature = next;
     active = filter;
+    const previousEligible = eligible;
     eligible = buttons.filter(
       ({ dataset: { filter: key } }) =>
         (key !== "drafts" || draftAvailable) &&
@@ -1055,14 +1058,29 @@ export function installStatusFilters() {
       const key = button.dataset.filter;
       const value = String(counts[key]);
       const count = button.querySelector(".count");
-      if (count.textContent !== value) count.textContent = value;
-      button.setAttribute("aria-pressed", String(key === filter));
+      const previous = count.textContent;
+      if (previous !== value) {
+        // Badges use monospace digits. The selected overflow option uses the UI font.
+        refit ||=
+          previous.length !== value.length ||
+          more.value === key ||
+          (!more.hidden && !optionSizing);
+        count.textContent = value;
+      }
+      const pressed = String(key === filter);
+      if (button.getAttribute("aria-pressed") !== pressed)
+        button.setAttribute("aria-pressed", pressed);
       const option = options[index];
       const label = `${button.firstChild.textContent.trim()} ${value}`;
       if (option.textContent !== label) option.textContent = label;
       if (key === "drafts") button.title = option.title = draftHint;
     }
-    fit();
+    if (
+      refit ||
+      previousEligible.length !== eligible.length ||
+      eligible.some((button, i) => previousEligible[i] !== button)
+    )
+      fit();
   }
   return {
     sync,
