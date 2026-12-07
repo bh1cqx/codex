@@ -473,37 +473,68 @@ function hasFailedLastTurn(thread, statusKey) {
     thread.latestTurn?.status === "failed"
   );
 }
-function pill(thread, previous, [key, label] = status(thread)) {
+function scheduledStatus(wake, today = new Date(Date.now())) {
+  const when = new Date(wake.atMs);
+  const clock = when.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const label = `${wake.check ? "Checks" : "Wakes"} at ${clock}`;
+  const date =
+    when.toDateString() === today.toDateString()
+      ? ""
+      : ` · ${localDateLabel(when, today)}`;
+  return { when, label, date };
+}
+function catalogStatusText(thread, [key, label] = catalogStatus(thread)) {
+  const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
+  if (!wake) return label;
+  const scheduled = scheduledStatus(wake);
+  return scheduled.label + scheduled.date;
+}
+function pill(thread, previous, [key, label] = status(thread), match) {
   const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
   if (
     !wake &&
     previous?.dataset.status === key &&
+    previous.statusMatch === match &&
     !previous.classList.contains("scheduled")
   )
     return previous;
   const node = el("span", "pill", label);
   node.dataset.status = key;
+  node.statusMatch = match;
   if (wake) {
     node.classList.add("scheduled");
-    const when = new Date(wake.atMs);
     node.refreshClock = (today) => {
-      const clock = when.toLocaleTimeString(undefined, {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hourCycle: "h23",
-      });
-      node.textContent = `${wake.check ? "Checks" : "Wakes"} at ${clock}`;
-      if (when.toDateString() !== today.toDateString())
-        node.append(
-          el("span", "wake-date", ` · ${localDateLabel(when, today)}`),
-        );
-      node.title = `${label} · ${wake.unit} · ${when.toLocaleString(undefined, { timeZoneName: "short" })}`;
+      const scheduled = scheduledStatus(wake, today);
+      node.textContent = scheduled.label;
+      if (scheduled.date) node.append(el("span", "wake-date", scheduled.date));
+      node.title = `${label} · ${wake.unit} · ${scheduled.when.toLocaleString(undefined, { timeZoneName: "short" })}`;
       node.setAttribute("aria-label", `${label}. ${node.textContent}`);
+      markStatusMatch(node, match);
     };
     node.refreshClock(new Date(Date.now()));
-  }
+  } else markStatusMatch(node, match);
   return node;
+}
+function markStatusMatch(node, match) {
+  const hit = match?.exec(node.textContent);
+  if (!hit) return;
+  // The date in a scheduled badge has its own nonwrapping span.
+  const first = node.firstChild;
+  const point = (offset) =>
+    offset > first.length
+      ? [node.lastElementChild.firstChild, offset - first.length]
+      : [first, offset];
+  const range = document.createRange();
+  range.setStart(...point(hit.index));
+  range.setEnd(...point(hit.index + hit[0].length));
+  const mark = el("mark");
+  mark.append(range.extractContents());
+  range.insertNode(mark);
 }
 function upcomingWake(thread) {
   const kind = thread?.status?.type;
@@ -2779,8 +2810,10 @@ const {
     positionCatalogRow(heading, top);
     revealCatalogFocus(getHeading, { top });
   },
-  pill: (thread, previous) => pill(thread, previous, catalogStatus(thread)),
+  pill: (thread, previous, match) =>
+    pill(thread, previous, catalogStatus(thread), match),
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
+  statusText: catalogStatusText,
   jumpToTurn,
   turnOutline,
   readComposerSelection,
@@ -2959,7 +2992,7 @@ moreSessions.onclick = retryCatalog.onclick = async (event) => {
 };
 $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
-$("query").oninput = renderCatalog;
+$("query").oninput = () => renderCatalog();
 const catalogLookup = $("catalog-lookup");
 let pendingTitlePage;
 const titleSearchStates = {
@@ -3537,6 +3570,23 @@ function linkedSessionRow(query, link, title, detail) {
   item.append(row);
   return item;
 }
+function currentCatalogResult(row) {
+  const search = row.closest(".session-entry")?.catalogSearch;
+  if (!search?.match?.test(search.statusText)) return row;
+  if (catalogOwner !== state.catalogAccount) return null;
+  const thread = sessionById(row.dataset.threadId);
+  if (!frame && thread && search.match.test(catalogStatusText(thread)))
+    return row;
+  // A status-only result can disappear between a notification and its paint.
+  catalogOptions = null;
+  renderCatalog();
+  const entry = document.getElementById(
+    `session-entry-${row.dataset.threadId}`,
+  );
+  return entry && !entry.closest("[hidden], [inert]")
+    ? entry.querySelector(".session-row[data-thread-id]")
+    : null;
+}
 function sessionRow(
   thread,
   branchName,
@@ -3556,7 +3606,9 @@ function sessionRow(
       !client.catalogSessionById(thread.id)
     )
       return;
-    if (!sessionSelection.activate(event, thread.id)) return;
+    const current = currentCatalogResult(row);
+    if (!current || !sessionSelection.activate(event, thread.id, current))
+      return;
     if (!event.detail && filter === "drafts" && canEditDraft(thread.id))
       editDraft(thread.id);
     else openThread(thread.id);
@@ -3648,6 +3700,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     previous.directoryLabel === search.directoryLabel &&
     previous.model === search.model &&
     previous.provider === search.provider &&
+    previous.statusText === search.statusText &&
     previous.savedMatch === savedMatch &&
     previous.question === search.question &&
     sameRowVersion(previous.draftPreview, draftPreview) &&
@@ -3656,6 +3709,16 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   )
     return;
   node.catalogSearch = search;
+  if (match || previous?.match) {
+    const badge = node.querySelector(".session-row > .pill");
+    const current = pill(
+      thread,
+      badge,
+      catalogStatus(thread),
+      match?.test(search.statusText) ? match : undefined,
+    );
+    if (current !== badge) badge.replaceWith(current);
+  }
   if (search.branch)
     node.classList.toggle("show-row-branch", !match?.test(search.branch));
   const failure = node.querySelector(".row-last-failure");
@@ -4928,7 +4991,8 @@ $("session-list").addEventListener("auxclick", (event) => {
   const row = event.target.closest("button.session-row[data-thread-id]");
   if (!row || row.disabled || row.closest("[hidden], [inert]")) return;
   event.preventDefault();
-  void runRowAction(row.dataset.threadId, "open-tab");
+  if (currentCatalogResult(row))
+    void runRowAction(row.dataset.threadId, "open-tab");
 });
 $("session-list").addEventListener("click", (event) => {
   const toggle = event.target.closest(".group-toggle");
@@ -5051,7 +5115,7 @@ function checkFilterOwner(force = false) {
   filterOwnerCheck = request;
   return request;
 }
-function renderCatalog() {
+function renderCatalog(calendarChanged = false) {
   if (!state) return;
   if (pendingLinkedTab && pendingLinkedTab.scope !== catalogReturnScope())
     pendingLinkedTab.finish();
@@ -5167,7 +5231,7 @@ function renderCatalog() {
     : "";
   clearDirectory.title = `Show all directories · ${directoryPathText(catalogDirectory)}`;
   clearDirectory.setAttribute("aria-label", clearDirectory.title);
-  refreshScopedSessions();
+  refreshScopedSessions(selectedStatus, calendarChanged);
   catalogThreads = threads;
   catalogOptions = options;
   catalogColors = colors;
@@ -5255,6 +5319,7 @@ function renderCatalog() {
           ? "title"
           : null;
     const projectName = match ? client.projectName(thread.projectId) : "";
+    const statusText = match ? catalogStatusText(thread, displayStatus) : label;
     const question =
       match || (key === "input" && filter !== "drafts")
         ? sessionQuestion(thread, match, state)
@@ -5264,7 +5329,7 @@ function renderCatalog() {
       !question &&
       !savedMatch &&
       !Array.isArray(draftPreview) &&
-      !sessionSearchFields(thread, projectName).some(
+      !sessionSearchFields(thread, projectName, statusText).some(
         ([, text]) => typeof text === "string" && match.test(text),
       ) &&
       ![
@@ -5293,6 +5358,7 @@ function renderCatalog() {
           thread.lastMessage,
       ),
       directoryLabel: rowDirectorySuffixes.get(thread.cwd),
+      statusText,
       branch,
       question,
       projectName,
@@ -14974,7 +15040,7 @@ function render() {
     }
     $("session-window-empty").hidden = detail;
   } else {
-    renderCatalog();
+    renderCatalog(calendarChanged);
     rowMenu.sync(returningToCatalog);
     resumeCatalogReturn();
     restoreCheckedSessions();

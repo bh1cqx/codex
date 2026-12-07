@@ -2006,12 +2006,13 @@ export function recordedBranchBadge(branchName) {
   return badge;
 }
 
-export function sessionSearchFields(thread, projectName) {
+export function sessionSearchFields(thread, projectName, statusText) {
   return [
     ["Branch", recordedGitBranch(thread.gitInfo)],
     ["Project", projectName],
     ["Model", thread.model],
     ["Provider", thread.modelProvider],
+    ["Status", statusText],
   ];
 }
 
@@ -2160,6 +2161,7 @@ export function installNavigator({
   reconcile,
   pill,
   sessionGroup,
+  statusText,
   readComposerSelection,
   restorePrompt,
   jumpToTurn,
@@ -2256,6 +2258,75 @@ export function installNavigator({
     localSearch,
     lookup = 0;
   let refreshLocalSessions, highlightedOption;
+  let heldSessionResult, releasedTouchResult;
+  function resultKey(target) {
+    const button = target.closest?.(
+      ".navigator-option, .navigator-result-action",
+    );
+    return button?.id || button?.dataset.session;
+  }
+  document.addEventListener(
+    "pointerdown",
+    () => {
+      releasedTouchResult = null;
+    },
+    true,
+  );
+  list.addEventListener(
+    "click",
+    (event) => {
+      const original = releasedTouchResult;
+      releasedTouchResult = null;
+      if (
+        original &&
+        (event.detail || event.pointerType) &&
+        original !== resultKey(event.target)
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    },
+    true,
+  );
+  function releaseSessionResult() {
+    const held = heldSessionResult;
+    if (!held) return;
+    heldSessionResult = null;
+    held.listeners.abort();
+    if (held.changed && activeSessionSearch(held.search))
+      refreshMetadataMatches(held.search);
+  }
+  list.addEventListener("pointerdown", (event) => {
+    const key = resultKey(event.target);
+    if (event.button !== 0 || !event.isPrimary || !sessionSearch?.saved || !key)
+      return;
+    heldSessionResult?.listeners.abort();
+    const listeners = new AbortController();
+    const held = (heldSessionResult = { search: sessionSearch, listeners });
+    const options = { capture: true, signal: listeners.signal };
+    document.addEventListener(
+      "pointerup",
+      (up) => {
+        if (up.pointerId !== event.pointerId) return;
+        // A compatibility click can land after the touch ends and the results move.
+        if (up.pointerType === "touch") releasedTouchResult = key;
+        setTimeout(() => {
+          if (heldSessionResult === held) releaseSessionResult();
+        }, 0);
+      },
+      options,
+    );
+    document.addEventListener(
+      "pointercancel",
+      (cancel) => {
+        if (cancel.pointerId === event.pointerId) releaseSessionResult();
+      },
+      options,
+    );
+    list.addEventListener("click", releaseSessionResult, {
+      signal: listeners.signal,
+    });
+  });
   let renderedKeyedMode;
   let groupOptionId = 0;
   const seenSearchCursors = new Set();
@@ -2292,17 +2363,20 @@ export function installNavigator({
     generation = 0,
     timer;
 
-  function highlight(index, scroll = false) {
-    if (scroll && projectPage) {
+  function moveHighlight(index) {
+    if (projectPage) {
       projectPage.chooseAgain = false;
       lookup++;
     }
-    if (scroll && mode === "archived" && matches?.length)
-      preferredArchiveId = null;
-    if (scroll && sessionSearch) {
+    if (mode === "archived" && matches?.length) preferredArchiveId = null;
+    if (sessionSearch) {
       sessionSearch.restoreId = null;
       sessionSearch.userSelected = true;
     }
+    highlight(index, true);
+  }
+
+  function highlight(index, scroll = false) {
     selected = Math.min(Math.max(index, 0), list.children.length - 1);
     const row = list.children[selected];
     const active = row?.matches(".navigator-option")
@@ -2427,6 +2501,10 @@ export function installNavigator({
     if (refreshLocalSessions) {
       // A catalog notification can remove the clicked row before the next paint.
       refreshLocalSessions();
+      if (!matches.some((row) => row.id === item.id)) return;
+    } else if (sessionSearch?.saved) {
+      if (!activeSessionSearch(sessionSearch)) return;
+      refreshMetadataMatches(sessionSearch, true);
       if (!matches.some((row) => row.id === item.id)) return;
     }
     dialog.close();
@@ -2732,13 +2810,13 @@ export function installNavigator({
 
   function draw(rows, message, previous = matches?.[selected]?.id) {
     const local = Boolean(refreshLocalSessions);
-    const keyedMode = local
-      ? "sessions"
-      : mode === "outline" || mode === "groups"
-        ? mode
-        : null;
+    const savedSearch = sessionSearch?.saved && sessionSearch;
+    const sessions = local || Boolean(savedSearch);
+    const keyedMode =
+      savedSearch ||
+      (sessions || mode === "outline" || mode === "groups" ? mode : null);
     let next = rows.findIndex((row) => row.id === previous);
-    if (local && next < 0 && previous && rows.length) {
+    if (sessions && next < 0 && previous && rows.length) {
       const positions = new Map(rows.map((row, i) => [row.id, i]));
       const neighbor =
         matches.slice(selected + 1).find((row) => positions.has(row.id)) ??
@@ -2750,14 +2828,14 @@ export function installNavigator({
     const old = list.children[selected];
     const focused = document.activeElement;
     const focusedOption =
-      (local || mode === "groups") &&
+      (sessions || mode === "groups") &&
       list.contains(focused) &&
       focused.matches(".navigator-option");
     if (
       old &&
       ((keyedMode &&
         keyedMode === renderedKeyedMode &&
-        (local || mode === "groups") &&
+        (sessions || mode === "groups") &&
         previous &&
         (next !== selected || rows[next]?.id !== previous)) ||
         (catalogLinkScope && sessionSearch?.userSelected && focused === list))
@@ -2788,7 +2866,7 @@ export function installNavigator({
       } else {
         if (mode === "outline") option.classList.add("outline-option");
         option.id = keyedMode
-          ? `navigator-${local ? "session" : "turn"}-${row.id}`
+          ? `navigator-${sessions ? "session" : "turn"}-${row.id}`
           : `navigator-option-${index}`;
       }
       option.setAttribute("role", hasActions ? "gridcell" : "option");
@@ -2912,7 +2990,7 @@ export function installNavigator({
         facts.append(here);
       }
       if (row.thread && !archived && !row.link?.side)
-        facts.append(pill(row.thread));
+        facts.append(pill(row.thread, undefined, row.statusMatch));
       if (mode === "archived") {
         option.classList.add("archive-option");
         const identity = document.createElement("small");
@@ -2946,7 +3024,7 @@ export function installNavigator({
       }
       option.onclick = () => {
         if (keyedMode) {
-          if (option.parentNode === list)
+          if (list.contains(option))
             choose(matches.findIndex((match) => match.id === row.id));
         } else if (matches[index] === row) choose(index, option);
       };
@@ -2977,7 +3055,11 @@ export function installNavigator({
         find.classList.add("find-in-result");
         find.textContent = "Find matches";
         find.title = `Find matches in ${row.title}`;
-        find.onclick = () => findInResult(row, search);
+        find.onclick = () => {
+          if (!list.contains(find)) return;
+          const current = matches.find((match) => match.id === row.id);
+          if (current?.findInSession) findInResult(current, search);
+        };
       }
       find.setAttribute("aria-label", find.title);
       find.setAttribute(
@@ -2987,7 +3069,12 @@ export function installNavigator({
           .join(" · "),
       );
       find.dataset.session = row.id;
-      find.onfocus = () => highlight(index);
+      find.onfocus = () =>
+        highlight(
+          savedSearch
+            ? matches.findIndex((match) => match.id === row.id)
+            : index,
+        );
       cell.append(find);
       wrapper.append(cell);
       return wrapper;
@@ -3006,14 +3093,18 @@ export function installNavigator({
             row.range?.start,
             row.range?.end,
             JSON.stringify(row.matchedField || row.snippetMatch),
+            hasActions,
+            row.findInSession,
             row.timestamp,
             row.id === client.state.mainId,
           ],
           build: () => buildOption(row, index),
-          update(option) {
-            if (!local) return;
-            const previous = option.lastElementChild;
-            const current = pill(row.thread, previous);
+          update(node) {
+            if (!sessions) return;
+            const previous = hasActions
+              ? node.querySelector(".pill")
+              : node.lastElementChild;
+            const current = pill(row.thread, previous, row.statusMatch);
             if (current !== previous && !previous.isEqualNode(current))
               previous.replaceWith(current);
           },
@@ -3202,7 +3293,7 @@ export function installNavigator({
     }
   }
 
-  function sessionEntry(thread, match, exactId, snippetPattern) {
+  function sessionEntry(thread, match, exactId, snippetPattern, status) {
     const exact = thread.id === exactId;
     const snippet =
       typeof thread.searchSnippet === "string" ? thread.searchSnippet : "";
@@ -3219,6 +3310,7 @@ export function installNavigator({
           match,
           client.projectName(thread.projectId),
         ),
+      statusMatch: !exact && status && match?.test(status) ? match : undefined,
       snippetMatch: !exact && catalogMatch(snippet, snippetPattern, true),
       thread,
     };
@@ -3425,6 +3517,7 @@ export function installNavigator({
           sessionSearchFields(
             thread,
             client.projectName(thread.projectId),
+            statusText(thread),
           ).some(([, text]) => typeof text === "string" && match.test(text)) ||
           [
             threadTitle(thread),
@@ -3434,7 +3527,15 @@ export function installNavigator({
             thread.lastMessage,
           ].some((value) => value?.toLowerCase().includes(query)),
       )
-      .map((thread) => sessionEntry(thread, match, exactId));
+      .map((thread) =>
+        sessionEntry(
+          thread,
+          match,
+          exactId,
+          undefined,
+          match && statusText(thread),
+        ),
+      );
   }
 
   function savedSessionEntry(search, thread, known, catalog) {
@@ -3443,6 +3544,9 @@ export function installNavigator({
     const membership = catalog.get(thread.id);
     if (membership) {
       merged.projectId = membership.projectId;
+      merged.status = membership.status;
+      merged.hasPendingAsyncQuestion = membership.hasPendingAsyncQuestion;
+      merged.canAcceptDirectInput = membership.canAcceptDirectInput;
       for (const key of ["model", "modelProvider"])
         if (Object.hasOwn(membership, key)) merged[key] = membership[key];
       if (
@@ -3459,14 +3563,25 @@ export function installNavigator({
       merged.createdAt = sessionTime(membership.createdAt) ?? thread.createdAt;
     }
     return {
-      ...sessionEntry(merged, search.match, null, search.snippetPattern),
+      ...sessionEntry(
+        merged,
+        search.match,
+        null,
+        search.snippetPattern,
+        membership && statusText(membership),
+      ),
       findInSession:
         typeof thread.searchSnippet === "string" &&
         Boolean(thread.searchSnippet.trim()),
     };
   }
 
-  function drawSessionMatches(search, rows) {
+  function drawSessionMatches(search, rows, activating) {
+    // Keep the pressed result under the pointer until click chooses its session.
+    if (!activating && heldSessionResult?.search === search) {
+      heldSessionResult.changed = true;
+      return;
+    }
     let notice = search.notice;
     if (!notice && !rows.size) {
       if (!search.finished) notice = "Searching sessions…";
@@ -3482,7 +3597,7 @@ export function installNavigator({
     );
   }
 
-  function refreshMetadataMatches(search) {
+  function refreshMetadataMatches(search, activating = false) {
     const exact = search.exactId && client.catalogSessionById(search.exactId);
     const local = localSessionMatches(
       search.query.toLowerCase(),
@@ -3498,7 +3613,7 @@ export function installNavigator({
     );
     for (const [id, thread] of search.saved)
       rows.set(id, savedSessionEntry(search, thread, rows.get(id), catalog));
-    drawSessionMatches(search, rows);
+    drawSessionMatches(search, rows, activating);
   }
 
   async function findSessions(search) {
@@ -3636,6 +3751,7 @@ export function installNavigator({
     const current = ++generation;
     clearTimeout(timer);
     client.cancelSavedSearches();
+    releaseSessionResult();
     sessionSearch = null;
     projectPage = null;
     refreshLocalSessions = null;
@@ -3875,12 +3991,6 @@ export function installNavigator({
     }
     const confirmed = exactId && client.catalogSessionById(exactId);
     if (match && !exactId) client.loadProjectNames();
-    const local = localSessionMatches(query, match, exactId, confirmed);
-    draw(
-      orderSessionMatches(local, byCreation),
-      note || (local.length ? "" : "Searching sessions…"),
-      restoreId,
-    );
     const search = (sessionSearch = {
       generation: current,
       query: term,
@@ -3900,6 +4010,12 @@ export function installNavigator({
       seen: new Set(),
       account: client.state.catalogAccount,
     });
+    const local = localSessionMatches(query, match, exactId, confirmed);
+    draw(
+      orderSessionMatches(local, byCreation),
+      note || (local.length ? "" : "Searching sessions…"),
+      restoreId,
+    );
     if (client.state.connection !== "connected") {
       draw(local, "Reconnect to search older sessions.");
       return;
@@ -4188,7 +4304,7 @@ export function installNavigator({
           : scope
             ? "Filter these sessions"
             : sessions
-              ? "Search sessions and conversations"
+              ? "Search titles, text, or status"
               : mode === "outline"
                 ? "Filter turns"
                 : mode === "messages"
@@ -4285,7 +4401,7 @@ export function installNavigator({
       : titles.sessions;
     input.placeholder = archived
       ? "Search archived sessions"
-      : "Search sessions and conversations";
+      : "Search titles, text, or status";
     matches = [];
     update();
     input.focus();
@@ -4351,20 +4467,20 @@ export function installNavigator({
       event.preventDefault();
       const step = event.key === "PageDown" ? 1 : -1;
       const next = scrollByPage(list, selected, step, (i) => list.children[i]);
-      if (next !== selected) highlight(next, true);
+      if (next !== selected) moveHighlight(next);
       else highlightedOption?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Escape") {
       event.preventDefault();
       dialog.close();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      highlight(selected + (event.key === "ArrowDown" ? 1 : -1), true);
+      moveHighlight(selected + (event.key === "ArrowDown" ? 1 : -1));
     } else if (
       event.target === list &&
       (event.key === "Home" || event.key === "End")
     ) {
       event.preventDefault();
-      highlight(event.key === "Home" ? 0 : matches.length - 1, true);
+      moveHighlight(event.key === "Home" ? 0 : matches.length - 1);
     } else if (
       event.key === "Enter" ||
       (event.target === list && event.key === " ")
@@ -4456,6 +4572,7 @@ export function installNavigator({
   };
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    releaseSessionResult();
     if (
       mode === "groups" &&
       (document.activeElement === document.body ||
@@ -4663,7 +4780,7 @@ export function installNavigator({
       )
         drawOutline();
     },
-    refreshScopedSessions() {
+    refreshScopedSessions(selectedStatus, calendarChanged) {
       rememberVisit();
       if (!dialog.open) return;
       if (refreshLocalSessions) return refreshLocalSessions();
@@ -4671,13 +4788,15 @@ export function installNavigator({
       if (search?.saved && activeSessionSearch(search)) {
         const revised =
           search.metadataRevision !== client.state.catalogMetadataRevision;
-        if (revised || search.catalog !== client.state.threads) {
+        const rowsChanged = search.catalog !== client.state.threads;
+        const statusChanged = search.selectedStatus !== selectedStatus;
+        if (revised || rowsChanged || statusChanged || calendarChanged) {
           search.catalog = client.state.threads;
-          if (!search.exactId) client.loadProjectNames();
-        }
-        if (revised) {
+          search.selectedStatus = selectedStatus;
           search.metadataRevision = client.state.catalogMetadataRevision;
-          refreshMetadataMatches(search);
+          if (!search.exactId && (revised || rowsChanged))
+            client.loadProjectNames();
+          if (revised || !search.exactId) refreshMetadataMatches(search);
         }
       }
       if (

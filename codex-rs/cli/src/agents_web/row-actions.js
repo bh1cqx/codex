@@ -165,11 +165,11 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
     );
     setSelection(additive ? new Set([...selected, ...ids]) : ids);
   }
-  function activate(event, id) {
+  function activate(event, id, currentRow = event.currentTarget) {
     const row = visibleRow(id);
     if (
       !row ||
-      row !== event.currentTarget ||
+      row !== currentRow ||
       event.defaultPrevented ||
       event.altKey ||
       event.button > 0
