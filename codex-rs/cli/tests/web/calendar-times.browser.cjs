@@ -21,7 +21,12 @@ const turns = samples.map(([id, minutes]) => {
       id: "u-" + id,
       content: [{ type: "text", text: "Review " + id }],
     });
-  items.push({ type: "agentMessage", id: "a-" + id, text: "Measured " + id });
+  items.push({
+    type: "agentMessage",
+    id: "a-" + id,
+    text: "Measured " + id,
+    ...(id === "archive" && { phase: "commentary" }),
+  });
   return {
     id,
     items,
@@ -110,6 +115,24 @@ async function check(browser, phone) {
     const stamp = (id) =>
       p.locator(`#messages [data-item-id="${id}"] time[datetime]`);
     await stamp("a-ledger").waitFor();
+    if (phone) {
+      const byline = stamp("a-archive").locator("..");
+      const { lines, width, height } = await byline.evaluate((header) => {
+        const range = document.createRange();
+        range.selectNodeContents(header.querySelector("time"));
+        const button = header
+          .querySelector(".message-copy")
+          .getBoundingClientRect();
+        return {
+          lines: new Set([...range.getClientRects()].map((line) => line.top))
+            .size,
+          width: button.width,
+          height: button.height,
+        };
+      });
+      assert(lines > 0 && lines <= 2, "Dated commentary fits in two lines");
+      assert(width >= 44 && height >= 44, "Copy keeps its full touch target");
+    }
     const sidebar = p.locator("#context-outline");
     if (!phone) await sidebar.locator("summary").click();
     const open = p.locator("#open-turn-outline");

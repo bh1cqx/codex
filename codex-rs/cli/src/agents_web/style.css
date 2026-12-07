@@ -3177,8 +3177,21 @@ kbd {
 }
 @media (pointer: coarse) {
   .byline :is(.message-copy, .message-revert) {
-    width: 44px;
+    min-inline-size: 44px;
     height: 44px;
+  }
+}
+@container conversation (max-width: 480px) and style(--other-font-size) {
+  .message .byline {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .byline > time {
+    order: 1;
+    text-wrap: balance;
+  }
+  .message.user .byline > time {
+    text-align: end;
   }
 }
 .speaker {
