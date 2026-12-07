@@ -106,6 +106,9 @@ mod elicitation;
 #[path = "agents_web/goal_actions.rs"]
 mod goal_actions;
 
+#[path = "agents_web/goal_objective.rs"]
+mod goal_objective;
+
 #[path = "agents_web/local_files.rs"]
 mod local_files;
 
@@ -709,10 +712,10 @@ async fn relay(
                         let guard = state.goal_locks.for_thread(change.thread).try_lock_owned();
                         if let Ok(guard) = guard && goal_checks.is_empty() && goal_change.is_none() {
                             let socket = state.socket.clone();
-                            let generation = tab.selection_generation;
+                            let scope = (tab.selection_generation, account_generation);
+                            let owner = change.thread.to_string();
                             goal_checks.spawn(async move {
-                                let peer = change.prepare(&socket).await;
-                                (id, change, generation, peer, guard)
+                                (id, owner, scope, change.prepare(&socket).await, guard)
                             });
                         } else {
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A goal change is already in progress."))).await?;
@@ -908,13 +911,12 @@ async fn relay(
                 browser.send(BrowserMessage::text(reply)).await?;
             }
             Some(done) = goal_checks.join_next(), if !goal_checks.is_empty() => {
-                let (id, change, generation, peer, guard) = done?;
-                let owner = change.thread.to_string();
-                match peer {
-                    Ok(peer) if generation == tab.selection_generation && goal_actions::writable(&tab, &owner) => {
+                let (id, owner, scope, prepared, guard) = done?;
+                match prepared {
+                    Ok(operation) if scope == (tab.selection_generation, account_generation) && goal_actions::writable(&tab, &owner) => {
                         goal_change = Some(tokio::spawn(async move {
                             let _guard = guard;
-                            (id, owner, generation, change.apply(peer).await)
+                            (id, owner, scope, operation.apply().await)
                         }));
                     }
                     Ok(_) => browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, goal_actions::SELECT))).await?,
@@ -923,8 +925,8 @@ async fn relay(
             }
             done = async { goal_change.as_mut().expect("pending goal change").await }, if goal_change.is_some() => {
                 goal_change = None;
-                let (id, owner, generation, result) = done?;
-                let message = if generation == tab.selection_generation && goal_actions::writable(&tab, &owner) {
+                let (id, owner, scope, result) = done?;
+                let message = if scope == (tab.selection_generation, account_generation) && goal_actions::writable(&tab, &owner) {
                     match result {
                         Ok(value) => json!({"id":id,"result":value}).to_string(),
                         Err(error) => rpc_error(Some(&id), -32000, &error.to_string()),

@@ -3,6 +3,8 @@ use super::DaemonError;
 use super::DaemonRpc;
 use super::auto_answer_control::check_membership;
 use super::catalog_membership::AccountLookup;
+use super::goal_objective;
+use super::goal_objective::PreparedObjective;
 use anyhow::Context;
 use anyhow::ensure;
 use codex_app_server_protocol::ThreadGoal;
@@ -10,9 +12,12 @@ use codex_app_server_protocol::ThreadGoalStatus;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::validate_thread_goal_objective;
+use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -77,6 +82,12 @@ enum Action {
     Pause(Expected),
     Resume(Expected),
     Delete(Expected),
+    ReadObjective(Expected),
+    EditObjective {
+        expected: Expected,
+        text: String,
+        revision: String,
+    },
     EditBudget {
         expected: Expected,
         original: Option<i64>,
@@ -91,6 +102,17 @@ pub(super) struct Change {
     just_created: bool,
     cwd: PathBuf,
     action: Action,
+}
+
+pub(super) enum Prepared {
+    Read(Value),
+    Write {
+        peer: DaemonRpc,
+        thread: ThreadId,
+        method: &'static str,
+        params: Value,
+        objective: Option<PreparedObjective>,
+    },
 }
 
 pub(super) fn writable(tab: &BrowserTab, id: &str) -> bool {
@@ -112,7 +134,13 @@ impl Change {
             .and_then(Value::as_object)
             .ok_or(invalid)?;
         let budget = params.get("tokenBudget");
-        if params.len() != 3 + usize::from(budget.is_some()) {
+        let kind = params.get("action").and_then(Value::as_str);
+        let fields = if kind == Some("editObjective") {
+            5
+        } else {
+            3 + usize::from(budget.is_some())
+        };
+        if params.len() != fields {
             return Err(invalid);
         }
         let id = params
@@ -130,7 +158,7 @@ impl Change {
             serde_json::from_value::<Expected>(params.get("expected").ok_or(invalid)?.clone())
                 .map_err(|_| invalid)
         };
-        let action = match params.get("action").and_then(Value::as_str) {
+        let action = match kind {
             Some("create") => {
                 let objective = params
                     .get("objective")
@@ -147,6 +175,30 @@ impl Change {
             Some("pause") if budget.is_none() => Action::Pause(expected()?),
             Some("resume") if budget.is_none() => Action::Resume(expected()?),
             Some("delete") if budget.is_none() => Action::Delete(expected()?),
+            Some("readObjective") if budget.is_none() => Action::ReadObjective(expected()?),
+            Some("editObjective") => {
+                let text = params
+                    .get("objective")
+                    .and_then(Value::as_str)
+                    .ok_or(invalid)?;
+                if text.trim().is_empty() || text.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
+                    return Err("Enter an objective within the editor’s character limit.");
+                }
+                let revision = params
+                    .get("revision")
+                    .and_then(Value::as_str)
+                    .filter(|s| {
+                        s.len() == 64
+                            && s.bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    .ok_or(invalid)?;
+                Action::EditObjective {
+                    expected: expected()?,
+                    text: text.to_owned(),
+                    revision: revision.to_owned(),
+                }
+            }
             Some(kind @ ("editBudget" | "resumeWithBudget")) => {
                 let mut prior = params.get("expected").cloned().ok_or(invalid)?;
                 let original = prior
@@ -196,7 +248,9 @@ impl Change {
             {
                 e
             }
-            Action::Delete(e) => e,
+            Action::Delete(e)
+            | Action::ReadObjective(e)
+            | Action::EditObjective { expected: e, .. } => e,
             Action::EditBudget {
                 expected, original, ..
             } if *original == goal.token_budget => expected,
@@ -208,9 +262,9 @@ impl Change {
             && goal.status == expected.status
     }
 
-    pub async fn prepare(&self, socket: &Path) -> anyhow::Result<DaemonRpc> {
-        let mut peer =
-            DaemonRpc::new_with_human_approval(socket, "codex_agents_web_goal", false).await?;
+    pub async fn prepare(mut self, socket: &Path) -> anyhow::Result<Prepared> {
+        let (mut peer, init) =
+            DaemonRpc::initialized(socket, "codex_agents_web_goal", false).await?;
         if !self.just_created {
             match peer.account_lookup {
                 AccountLookup::Indexed => {
@@ -227,6 +281,51 @@ impl Change {
                 }
             }
         }
+        let current = self.current(&mut peer).await?;
+        let mut objective = None;
+        if matches!(
+            self.action,
+            Action::ReadObjective(_) | Action::EditObjective { .. }
+        ) {
+            let home = init["codexHome"]
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute());
+            let saved = current.context(CHANGED)?.objective;
+            if let Action::EditObjective { revision, text, .. } = &mut self.action {
+                let text = std::mem::take(text);
+                let revision = std::mem::take(revision);
+                objective = Some(
+                    tokio::task::spawn_blocking(move || {
+                        prepare_edit(home.as_deref(), &saved, &text, &revision)
+                    })
+                    .await??,
+                );
+                self.current(&mut peer).await?;
+            } else {
+                let view = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                    let text = goal_objective::read_text(home.as_deref(), &saved)?;
+                    let revision = objective_revision(&text);
+                    Ok(json!({"objective":text,"revision":revision}))
+                })
+                .await??;
+                self.current(&mut peer).await?;
+                return Ok(Prepared::Read(view));
+            }
+        }
+        let (method, params) = self
+            .mutation(objective.as_ref().map(PreparedObjective::objective))
+            .context(CHANGED)?;
+        Ok(Prepared::Write {
+            peer,
+            thread: self.thread,
+            method,
+            params,
+            objective,
+        })
+    }
+
+    async fn current(&self, peer: &mut DaemonRpc) -> anyhow::Result<Option<ThreadGoal>> {
         let result = peer
             .call("thread/goal/get", json!({"threadId":self.thread}))
             .await
@@ -240,7 +339,7 @@ impl Change {
             resume: true,
             ..
         } = &self.action
-            && let Some(goal) = current
+            && let Some(goal) = &current
         {
             ensure!(
                 *limit > goal.tokens_used,
@@ -248,7 +347,7 @@ impl Change {
                 goal.tokens_used,
             );
         }
-        Ok(peer)
+        Ok(current)
     }
 
     async fn check_paged_membership(&self, peer: &mut DaemonRpc) -> anyhow::Result<()> {
@@ -297,7 +396,7 @@ impl Change {
         anyhow::bail!("This session is not in the active account’s saved session list.")
     }
 
-    fn mutation(&self) -> (&'static str, Value) {
+    fn mutation(&self, objective: Option<&str>) -> Option<(&'static str, Value)> {
         let mut params = json!({"threadId":self.thread,"origin":"user"});
         match &self.action {
             Action::Create {
@@ -312,7 +411,9 @@ impl Change {
             }
             Action::Pause(_) => params["status"] = json!("paused"),
             Action::Resume(_) => params["status"] = json!("active"),
-            Action::Delete(_) => return ("thread/goal/clear", params),
+            Action::Delete(_) => return Some(("thread/goal/clear", params)),
+            Action::ReadObjective(_) => return None,
+            Action::EditObjective { .. } => params["objective"] = json!(objective?),
             Action::EditBudget { budget, resume, .. } => {
                 params["tokenBudget"] = json!(budget);
                 if *resume {
@@ -320,26 +421,71 @@ impl Change {
                 }
             }
         }
-        ("thread/goal/set", params)
+        Some(("thread/goal/set", params))
     }
+}
 
-    pub async fn apply(&self, mut peer: DaemonRpc) -> anyhow::Result<Value> {
-        let (method, params) = self.mutation();
-        let result = peer.call(method, params).await.map_err(|error| {
-            if let Some(native) = error.downcast_ref::<DaemonError>() {
-                anyhow::Error::msg(native.message.clone())
-            } else {
-                error.context(
+fn objective_revision(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn prepare_edit(
+    home: Option<&Path>,
+    saved: &str,
+    text: &str,
+    revision: &str,
+) -> anyhow::Result<PreparedObjective> {
+    let original = goal_objective::read_text(home, saved)?;
+    ensure!(objective_revision(&original) == revision, CHANGED);
+    ensure!(text != original, "The objective is unchanged.");
+    let prepared = goal_objective::prepare_text(home, text)?;
+    ensure!(prepared.objective() != saved, "The objective is unchanged.");
+    // Another editor may change the old file while the new attachment is being written.
+    ensure!(goal_objective::read_text(home, saved)? == original, CHANGED);
+    Ok(prepared)
+}
+
+impl Prepared {
+    pub async fn apply(self) -> anyhow::Result<Value> {
+        let (mut peer, thread, method, params, mut objective) = match self {
+            Self::Read(value) => return Ok(value),
+            Self::Write {
+                peer,
+                thread,
+                method,
+                params,
+                objective,
+            } => (peer, thread, method, params, objective),
+        };
+        if let Some(file) = &mut objective {
+            file.retain_on_drop();
+        }
+        let result = match peer.call(method, params).await {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(native) = error.downcast_ref::<DaemonError>() {
+                    // An application error may follow a recorded user instruction referencing the file.
+                    if matches!(native.code, -32602 | -32601)
+                        && let Some(file) = objective
+                    {
+                        tokio::task::spawn_blocking(move || file.discard()).await??;
+                    }
+                    anyhow::bail!("{}", native.message);
+                }
+                return Err(error.context(
                     "Could not confirm the goal change. Check the current goal before trying again.",
-                )
+                ));
             }
-        })?;
-        if matches!(self.action, Action::Delete(_)) {
+        };
+        if method == "thread/goal/clear" {
             ensure!(result["cleared"] == true, CHANGED);
             return Ok(json!({"goal":null}));
         }
         let goal: ThreadGoal = serde_json::from_value(result["goal"].clone()).context(CHANGED)?;
-        ensure!(goal.thread_id == self.thread.to_string(), CHANGED);
+        ensure!(goal.thread_id == thread.to_string(), CHANGED);
+        if let Some(file) = objective {
+            ensure!(goal.objective == file.objective(), CHANGED);
+        }
         Ok(json!({"goal":browser_goal(goal)}))
     }
 }
@@ -375,6 +521,142 @@ mod tests {
     }
 
     #[test]
+    fn objective_edits_require_the_current_goal_and_change_only_its_text() {
+        let thread = ThreadId::new();
+        let mut tab = BrowserTab::default();
+        attach(&mut tab, thread, true, false);
+        for status in [
+            "active",
+            "paused",
+            "blocked",
+            "usageLimited",
+            "budgetLimited",
+            "complete",
+        ] {
+            let expected = json!({"objective":"Review","status":status,"createdAt":2});
+            let mut current = json!({"threadId":thread,"objective":"Review","status":status,
+                "createdAt":2,"updatedAt":20,"tokensUsed":900,"timeUsedSeconds":50,"tokenBudget":1000});
+            let read = json!({"threadId":thread,"action":"readObjective","expected":expected});
+            let edit = json!({"threadId":thread,"action":"editObjective","expected":expected,
+                "objective":"Review both files","revision":"a".repeat(64)});
+            for request in [&read, &edit] {
+                let Some(BrowserRequest::Goal(_, change)) =
+                    rpc(&mut tab, "web/goal/change", request.clone()).unwrap()
+                else {
+                    panic!("expected a scoped goal request")
+                };
+                assert!(change.matches(Some(&from_value(current.clone()).unwrap())));
+                assert!(!change.matches(None));
+                assert_eq!(change.mutation(None), None);
+                if request == &edit {
+                    assert_eq!(
+                        change.mutation(Some("Review both files")),
+                        Some((
+                            "thread/goal/set",
+                            json!({"threadId":thread,"origin":"user","objective":"Review both files"})
+                        ))
+                    );
+                }
+                let mut unexpected_budget = request.clone();
+                unexpected_budget["tokenBudget"] = json!("2");
+                assert!(rpc(&mut tab, "web/goal/change", unexpected_budget).is_err());
+            }
+            current["objective"] = json!("Another objective");
+            let Some(BrowserRequest::Goal(_, change)) =
+                rpc(&mut tab, "web/goal/change", edit.clone()).unwrap()
+            else {
+                panic!("expected a scoped goal edit")
+            };
+            assert!(!change.matches(Some(&from_value(current).unwrap())));
+            for (field, value) in [
+                ("objective", json!("  ")),
+                ("revision", json!("not a revision")),
+            ] {
+                let mut invalid = edit.clone();
+                invalid[field] = value;
+                assert!(rpc(&mut tab, "web/goal/change", invalid).is_err());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stale_or_unchanged_objective_never_reaches_native_set() -> anyhow::Result<()> {
+        use futures::SinkExt;
+        use futures::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let thread = ThreadId::new();
+        let expected = json!({"objective":"Review","status":"paused","createdAt":2});
+        for (input, revision, expected_error, expected_reads) in [
+            (
+                "  Review\n".to_owned(),
+                format!("{:x}", Sha256::digest("Review")),
+                "unchanged",
+                1,
+            ),
+            ("Updated".to_owned(), "a".repeat(64), CHANGED, 1),
+            (
+                "x".repeat(4001),
+                format!("{:x}", Sha256::digest("Review")),
+                CHANGED,
+                2,
+            ),
+        ] {
+            let mut tab = BrowserTab::default();
+            attach(&mut tab, thread, true, false);
+            let params = json!({"threadId":thread,"action":"editObjective","expected":expected,
+                "objective":input,"revision":revision});
+            let Some(BrowserRequest::Goal(_, change)) =
+                rpc(&mut tab, "web/goal/change", params).unwrap()
+            else {
+                panic!("expected an edit")
+            };
+            let home = tempfile::tempdir()?;
+            let directory = home.path().to_owned();
+            let socket = directory.join("goal.sock");
+            let listener = tokio::net::UnixListener::bind(&socket)?;
+            let fake = tokio::spawn(async move {
+                let (client, _) = listener.accept().await?;
+                let mut peer = tokio_tungstenite::accept_async(client).await?;
+                let mut reads = 0;
+                while let Some(Ok(Message::Text(text))) = peer.next().await {
+                    let q: Value = serde_json::from_str(&text)?;
+                    let result = match q["method"].as_str() {
+                        Some("initialize") => {
+                            json!({"userAgent":"fixture/0.174.0","codexHome":directory})
+                        }
+                        Some("initialized") => continue,
+                        Some("thread/list") => json!({"data":[{"id":thread}],"nextCursor":null}),
+                        Some("thread/goal/get") => {
+                            reads += 1;
+                            if reads == 1 {
+                                json!({"goal":{"threadId":thread,"objective":"Review","status":"paused",
+                                    "createdAt":2,"updatedAt":20,"tokensUsed":50,"timeUsedSeconds":2}})
+                            } else {
+                                json!({"goal":null})
+                            }
+                        }
+                        other => anyhow::bail!("unexpected method {other:?}"),
+                    };
+                    peer.send(Message::text(
+                        json!({"id":q["id"],"result":result}).to_string(),
+                    ))
+                    .await?;
+                }
+                anyhow::Ok(reads)
+            });
+            let prepared = change.prepare(&socket).await;
+            let error = prepared.err().context("expected the edit to be rejected")?;
+            assert!(error.to_string().contains(expected_error), "{error}");
+            assert_eq!(fake.await??, expected_reads);
+            let attachments = home.path().join("attachments");
+            assert!(!attachments.exists() || std::fs::read_dir(attachments)?.next().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn only_writable_saved_session_accepts_a_scoped_goal_change() {
         let thread = ThreadId::new();
         let mut tab = BrowserTab::default();
@@ -391,7 +673,7 @@ mod tests {
         };
         assert!(op.matches(None));
         assert_eq!(
-            op.mutation(),
+            op.mutation(None).unwrap(),
             (
                 "thread/goal/set",
                 json!({"threadId":thread,"origin":"user","objective":"Fix the list","status":"active"})
@@ -454,7 +736,7 @@ mod tests {
                     change.matches(Some(&from_value(current.clone()).unwrap())),
                     allowed
                 );
-                let (native, mut arguments) = change.mutation();
+                let (native, mut arguments) = change.mutation(None).unwrap();
                 assert_eq!(arguments["origin"], "user");
                 assert_eq!(arguments["threadId"], thread.to_string());
                 if action == "delete" {
@@ -511,7 +793,10 @@ mod tests {
                 else {
                     panic!("expected goal creation")
                 };
-                assert_eq!(change.mutation().1["tokenBudget"].as_i64(), Some(budget));
+                assert_eq!(
+                    change.mutation(None).unwrap().1["tokenBudget"].as_i64(),
+                    Some(budget)
+                );
             }
         }
         for bad in [
@@ -577,7 +862,7 @@ mod tests {
                     changed["tokenBudget"] = json!(22);
                     assert!(!change.matches(Some(&from_value(changed).unwrap())));
                     assert_eq!(
-                        change.mutation().1,
+                        change.mutation(None).unwrap().1,
                         json!({"threadId":thread,"origin":"user","tokenBudget":budget})
                     );
                 }
@@ -591,7 +876,7 @@ mod tests {
                     };
                     assert!(change.matches(Some(&from_value(current).unwrap())));
                     assert_eq!(
-                        change.mutation().1,
+                        change.mutation(None).unwrap().1,
                         json!({"threadId":thread,"origin":"user","tokenBudget":i64::MAX,"status":"active"})
                     );
                 } else {

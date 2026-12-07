@@ -1116,6 +1116,7 @@ export function createAgentClient({
   let goalWrite = null;
   let goalRetry;
   let goalIdentity = 0;
+  let goalObjectiveIdentity = 0;
   let goalManage = false;
   let goalsUnsupported = false;
   let receiptVersion = 0;
@@ -1410,6 +1411,7 @@ export function createAgentClient({
     clearTimeout(goalRetry);
     goalRevision++;
     goalIdentity++;
+    goalObjectiveIdentity++;
     goalOwner = null;
     goalRead = null;
     goalWrite = null;
@@ -1426,10 +1428,13 @@ export function createAgentClient({
     )
       return false;
     const previous = state.goal;
-    if (
+    const changedObjective =
       goal?.objective !== previous?.objective ||
       goal?.createdAt !== previous?.createdAt ||
-      goal?.status !== previous?.status ||
+      goal?.status !== previous?.status;
+    if (changedObjective) goalObjectiveIdentity++;
+    if (
+      changedObjective ||
       currentGoalBudget(goal?.tokenBudget) !==
         currentGoalBudget(previous?.tokenBudget)
     )
@@ -1493,6 +1498,7 @@ export function createAgentClient({
     const goal = state.goal;
     if (goal && !Number.isSafeInteger(goal.createdAt)) return null;
     const actions = goal ? ["delete"] : ["create"];
+    if (goal && GOAL_STATUSES.has(goal.status)) actions.unshift("editObjective");
     const oldBudget = currentGoalBudget(goal?.tokenBudget);
     if (goal && oldBudget !== undefined && GOAL_STATUSES.has(goal.status)) {
       actions.unshift("editBudget");
@@ -1502,6 +1508,7 @@ export function createAgentClient({
     else if (["paused", "blocked", "usageLimited"].includes(goal?.status))
       actions.unshift("resume");
     const identity = goalIdentity;
+    const objectiveIdentity = goalObjectiveIdentity;
     const visit = selection;
     const peer = socket;
     const account = catalogAccount;
@@ -1510,13 +1517,45 @@ export function createAgentClient({
       peer === socket &&
       account === catalogAccount &&
       threadId === goalOwner;
-    const valid = () => viewing() && identity === goalIdentity && attached();
+    const sameGoal = (action) =>
+      action === "editObjective"
+        ? objectiveIdentity === goalObjectiveIdentity
+        : identity === goalIdentity;
+    const valid = (action) => viewing() && sameGoal(action) && attached();
+    const expected = goal && {
+      objective: goal.objective,
+      status: goal.status,
+      createdAt: goal.createdAt,
+    };
     return {
       threadId,
       actions,
       valid,
-      async change(action, objective, tokenBudget = "") {
-        if (!valid() || !actions.includes(action) || state.goalSaving)
+      async readObjective() {
+        if (
+          !valid("editObjective") ||
+          !actions.includes("editObjective") ||
+          state.goalSaving
+        )
+          throw new Error("The goal changed. Open its actions again.");
+        const reply = await request("web/goal/change", {
+          threadId,
+          action: "readObjective",
+          expected,
+        });
+        if (!valid("editObjective"))
+          throw new Error("The goal changed. Open its actions again.");
+        if (
+          typeof reply?.objective !== "string" ||
+          !reply.objective.trim() ||
+          typeof reply.revision !== "string" ||
+          !reply.revision
+        )
+          throw new Error("Codex did not return the current objective.");
+        return { objective: reply.objective, revision: reply.revision };
+      },
+      async change(action, objective, tokenBudget = "", objectiveRevision) {
+        if (!valid(action) || !actions.includes(action) || state.goalSaving)
           throw new Error("The goal changed. Open its actions again.");
         const params = { threadId, action };
         const editBudget =
@@ -1534,9 +1573,15 @@ export function createAgentClient({
           params.objective = text;
           if (budget !== null) params.tokenBudget = budget;
         } else {
-          const { objective, status, createdAt } = goal;
-          params.expected = { objective, status, createdAt };
-          if (editBudget) {
+          params.expected = { ...expected };
+          if (action === "editObjective") {
+            if (typeof objective !== "string" || !objective.trim())
+              throw new Error("Enter a goal objective.");
+            if (typeof objectiveRevision !== "string" || !objectiveRevision)
+              throw new Error("Read the current objective before saving.");
+            params.objective = objective;
+            params.revision = objectiveRevision;
+          } else if (editBudget) {
             const used = goalTokenCount(state.goal.tokensUsed);
             if (
               action === "resumeWithBudget" &&
@@ -1554,7 +1599,7 @@ export function createAgentClient({
         changed();
         try {
           await request("web/goal/change", params, (reply) => {
-            if (goalWrite !== write || identity !== goalIdentity) return;
+            if (goalWrite !== write || !sameGoal(action)) return;
             const confirmed = reply?.goal;
             if (
               confirmed?.threadId === threadId &&
@@ -1568,6 +1613,11 @@ export function createAgentClient({
                 observed > (goalTokenCount(confirmed.tokensUsed) ?? -1n)
               )
                 confirmed.tokensUsed = state.goal.tokensUsed;
+              if (
+                action === "editObjective" &&
+                currentGoalBudget(state.goal.tokenBudget) !== oldBudget
+              )
+                confirmed.tokenBudget = state.goal.tokenBudget;
               for (const key of ["timeUsedSeconds", "updatedAt"])
                 if (
                   Number.isFinite(state.goal[key]) &&
