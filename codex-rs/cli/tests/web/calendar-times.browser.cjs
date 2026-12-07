@@ -202,9 +202,21 @@ async function check(browser, phone) {
       [],
       "Outline dates and times remain readable at 24px",
     );
-    if (phone) await options.filter({ hasText: "Review invoices" }).tap();
-    else await field.press("Escape");
+    const invoices = options.filter({ hasText: "Review invoices" });
+    const timestamp = await invoices.locator(".option-name small").innerText();
+    await field.fill(timestamp);
+    assert.equal(
+      await options.count(),
+      1,
+      "Filter by the displayed date and time",
+    );
+    assert.equal(await invoices.locator("small mark").innerText(), timestamp);
+    if (phone) await invoices.tap();
+    else await field.press("Enter");
     await finder.waitFor({ state: "hidden" });
+    await p
+      .locator('[data-turn-start="invoices"][data-catchup-target]')
+      .waitFor({ state: "attached" });
   } finally {
     await p.close();
   }
