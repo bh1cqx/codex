@@ -2942,7 +2942,19 @@ function linkedSessionRow(query, link, title, detail) {
   item.append(row);
   return item;
 }
-function sessionRow(thread, lastActive, displayStatus, color, lastTurnFailed) {
+function recordedGitBranch(gitInfo) {
+  const branch = gitInfo?.branch;
+  if (typeof branch === "string" && branch.trim() && branch !== "HEAD")
+    return branch;
+}
+function sessionRow(
+  thread,
+  branchName,
+  lastActive,
+  displayStatus,
+  color,
+  lastTurnFailed,
+) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
@@ -2988,7 +3000,17 @@ function sessionRow(thread, lastActive, displayStatus, color, lastTurnFailed) {
   const project = el("span", "row-project");
   project.title = thread.cwd || thread.id;
   project.append(el("bdi"));
-  labels.append(title, project);
+  labels.append(title);
+  if (branchName) {
+    const checkout = el("span", "row-checkout");
+    const branch = el("span", "row-branch");
+    branch.title = `Recorded Git branch: ${branchName}`;
+    branch.setAttribute("role", "img");
+    branch.setAttribute("aria-label", branch.title);
+    branch.append(el("bdi", "branch-name", branchName));
+    checkout.append(project, branch);
+    labels.append(checkout);
+  } else labels.append(project);
   identity.append(labels);
   const snippet = el("span", "snippet");
   let interaction = snippet;
@@ -3047,6 +3069,8 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   )
     return;
   node.catalogSearch = search;
+  if (search.branch)
+    node.classList.toggle("show-row-branch", !match?.test(search.branch));
   const failure = node.querySelector(".row-last-failure");
   const failureMatches =
     failure && markCatalogMatch(failure, failedTurnLabel, match);
@@ -4232,8 +4256,10 @@ function renderCatalog() {
       continue;
     const lastActive = recency(thread);
     const color = colors?.[thread.id];
+    const branch = recordedGitBranch(thread.gitInfo);
     const search = {
       match,
+      branch,
       question,
       projectName,
       model: match && thread.model,
@@ -4260,7 +4286,7 @@ function renderCatalog() {
           thread.preview,
           thread.agentNickname,
           thread.cwd,
-          thread.gitInfo?.branch,
+          branch,
           thread.latestPrompt,
           thread.lastMessage,
           lastActive,
@@ -4271,7 +4297,14 @@ function renderCatalog() {
           thread.id === state.mainId,
         ],
         build: () =>
-          sessionRow(thread, lastActive, displayStatus, color, lastTurnFailed),
+          sessionRow(
+            thread,
+            branch,
+            lastActive,
+            displayStatus,
+            color,
+            lastTurnFailed,
+          ),
         update(node, expanded = true) {
           node.toggleAttribute("hidden", !expanded);
           updateCatalogRowSearch(node, thread, operation, search);
@@ -8976,6 +9009,9 @@ function statusFacts(thread) {
   const usage = state.tokenUsage;
   const { used, size, percent } = contextWindow(usage);
   const effort = thread.reasoningEffort;
+  const gitInfo = Object.hasOwn(thread, "gitInfo")
+    ? thread.gitInfo
+    : client.catalogSessionById(thread.id)?.gitInfo;
   return {
     Overview: [
       ["Model", thread.model || "Unavailable"],
@@ -9004,6 +9040,7 @@ function statusFacts(thread) {
       ["Session", threadTitle(thread)],
       ["Thread ID", thread.id],
       ["Directory", thread.cwd],
+      ["Recorded Git branch", recordedGitBranch(gitInfo)],
       ["Provider", thread.modelProvider],
       ["Mode", thread.collaborationMode?.mode],
       ["Permissions", currentPermission().label],
