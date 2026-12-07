@@ -4180,6 +4180,8 @@ function pinStore() {
     ["c", "subAgent"],
     ["d", "vscode"],
     ["custom", "custom"],
+    ["second-custom", "custom"],
+    ["attached", "cli"],
   ]);
   const current = {
     pins: ["a", "b", "custom", "c", "d"],
@@ -4205,8 +4207,13 @@ function pinStore() {
       );
       if (!p.sourceKinds.length && current.reverseLegacy) ids.reverse();
       if (p.sourceKinds.length && current.duplicateRow) ids.push(ids[0]);
-      if (p.includedThreadIds)
+      if (p.includedThreadIds && !current.ignoreIds)
         ids = ids.filter((id) => p.includedThreadIds.includes(id));
+      if (ascending && p.cursor) {
+        const last = p.cursor.slice("forward-".length);
+        ids=ids.slice(ids.indexOf(last)+1);
+        if (current.changedPage) ids.reverse();
+      }
       if (!ascending) {
         const anchor = p.cursor?.slice("reverse-".length);
         assert(pins.includes(anchor));
@@ -4216,10 +4223,13 @@ function pinStore() {
       }
       const rows = ids
         .slice(0, p.limit)
-        .map((id) => row(id, 1, { source: sources.get(id) }));
+        .map((id) => row(id, 1, {
+          source: sources.get(id),
+          ...(id === "attached" && { attachedToThreadId: "a" }),
+        }));
       const reply = () =>
         peer.respond(q, {
-          ...page(rows),
+          ...page(rows, ascending && ids.length>p.limit ? `forward-${rows.at(-1).id}` : null),
           backwardsCursor: rows[0] ? `reverse-${rows[0].id}` : null,
         });
       if (current.hold && p.sourceKinds.includes("exec") && ascending) {
@@ -4296,6 +4306,66 @@ test("pinned moves use global source order, confirm relative placement, and skip
   peer.notify("thread/section/changed", { threadId: "a", sectionId: null });
   await until(() => order().length === 4);
   assert.deepEqual(order(), store.pins);
+});
+
+test("pin endpoints use the complete current order and never write after a stale preflight", async (t) => {
+  const store = pinStore();
+  const { client, peer } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(
+    () => client.state.threads.filter((t) => t.isPinned).length === 5,
+  );
+  assert.deepEqual(client.pinnedEndpoints("d"), { first: "a", last: "d" });
+  assert.deepEqual(client.pinnedEndpoints("outside"), {});
+  store.pins = ["custom", "a", "b", "c", "d"];
+  assert(await client.movePinned("d", null, "top"));
+  assert.deepEqual(store.moves, [
+    { threadId: "d", sectionId: "pins", beforeThreadId: "custom" },
+  ]);
+  assert.equal(await client.movePinned("d", null, "top"), false);
+  assert(await client.movePinned("d", null, "bottom"));
+  assert.deepEqual(store.moves.at(-1), { threadId: "d", sectionId: "pins" });
+  assert.equal(await client.movePinned("d", null, "bottom"), false);
+  store.pins = store.pins.filter((id) => id !== "d");
+  await assert.rejects(
+    client.movePinned("d", null, "top"),
+    /Pinned sessions changed/,
+  );
+  let ready;
+  store.hold = (release) => {
+    ready = release;
+  };
+  const pending = client.movePinned("b", null, "bottom");
+  await until(() => ready);
+  peer.notify("account/updated", { authMode: "chatgpt" });
+  ready();
+  await assert.rejects(pending, /catalog changed|Pinned sessions changed/i);
+  assert.equal(store.moves.length, 2);
+});
+
+test("pin order falls back to checked cursor pages when exact custom pin lookups are ignored", async (t) => {
+  const store = pinStore();
+  store.ignoreIds = true;
+  store.pins = ["a", "b", "attached", "custom", "c", "d", "second-custom"];
+  const { client } = await fixture(t, store.handle, {
+    pinnedSectionId: "pins",
+  });
+  await until(
+    () => client.state.threads.filter((r) => r.isPinned).length === 6,
+  );
+  const order = () =>
+    client.state.threads.filter((r) => r.isPinned).map((r) => r.id);
+  assert.deepEqual(order(), ["a", "b", "custom", "c", "d", "second-custom"]);
+  assert(await client.movePinned("c", null, "bottom"));
+  assert.deepEqual(order(), ["a", "b", "custom", "d", "second-custom", "c"]);
+  assert.deepEqual(store.moves, [{ threadId: "c", sectionId: "pins" }]);
+  store.changedPage = true;
+  await assert.rejects(
+    client.movePinned("c", null, "top"),
+    /Pinned sessions changed/,
+  );
+  assert.equal(store.moves.length, 1);
 });
 
 test("conflicting or duplicate pinned lists cannot drive a reorder", async (t) => {
