@@ -958,10 +958,14 @@ h1 {
   inset-block-end: var(--filter-jump-inset);
   z-index: 2;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   pointer-events: none;
 }
-#catalog-filter-jump {
+.catalog-jump-slot:has(#catalog-filter-jump[hidden]) #catalog-group-jump {
+  display: none;
+}
+.catalog-jump-slot > button {
   pointer-events: auto;
   margin: 0 6px 6px;
   padding-inline: 8px;
@@ -974,7 +978,7 @@ h1 {
   outline-offset: -3px;
 }
 @media (pointer: coarse) {
-  #catalog-filter-jump {
+  .catalog-jump-slot > button {
     min-height: 44px;
   }
 }
@@ -4415,7 +4419,8 @@ pre {
   }
 }
 #grouping {
-  max-width: 8em;
+  /* Fit the grouping names and native arrow without sizing the field to its jump action. */
+  max-width: calc(5.5em + 30px);
   padding: 0 4px;
   border: 1px solid var(--line);
   border-radius: 6px;
