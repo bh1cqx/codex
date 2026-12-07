@@ -2546,6 +2546,12 @@ $("more-filters").onchange = (event) => {
 if (!sessionWindow && !diffWindow && !fileWindow) {
   const catalog = $("catalog");
   const jump = $("catalog-filter-jump");
+  new ResizeObserver(([entry]) => {
+    catalog.style.setProperty(
+      "--filter-jump-height",
+      `${entry.contentRect.height}px`,
+    );
+  }).observe(jump.parentElement);
   const observer = new IntersectionObserver(
     (entries) => {
       const entry = entries.at(-1);
@@ -3736,14 +3742,13 @@ function positionCatalogRow(target, y) {
 function catalogControlInView(control) {
   const box = control.getBoundingClientRect();
   const view = $("catalog").getBoundingClientRect();
-  return (
-    box.width > 0 &&
-    box.height > 0 &&
-    box.bottom > view.top &&
-    box.top < view.bottom &&
-    box.right > view.left &&
-    box.left < view.right
-  );
+  const left = Math.max(box.left, view.left),
+    right = Math.min(box.right, view.right),
+    top = Math.max(box.top, view.top),
+    bottom = Math.min(box.bottom, view.bottom);
+  if (left >= right || top >= bottom) return false;
+  const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+  return hit !== null && !$("catalog-filter-jump").contains(hit);
 }
 
 function revealCatalogFocus(
