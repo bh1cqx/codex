@@ -119,6 +119,8 @@ When the list has multiple groups, choose **Jump to group…** in **Group sessio
 
 In the session list, click a group heading to collapse or expand it. Its count shows how many loaded sessions match your filter. Searching opens matching groups so you can find a session in a collapsed group. Clearing the search restores your layout. Reloading this tab also restores its directory, status filter, search, grouping and collapsed groups. A fresh tab opens the full session list.
 
+Choose **By day** to group loaded sessions by the local date they were last active. Pinned sessions stay at the top. Use **Jump to group…** and enter a date or **Yesterday** to go straight to that day.
+
 To reuse a combination of status, color, and working directory, choose **Saved views** beside **Sessions**, enter a name, and choose **Save view**. On a narrow screen, look for the bookmark icon. Use **Filter saved views** to find a view by name, status, color, or working directory. With a saved view focused, press `/` to filter and **Enter** to apply the first match. Choose a saved name to apply its filters and clear the search box. Your grouping stays in place. When you reopen the picker, it focuses the view that matches your filters. If several names match, it prefers the one you last applied in this tab. A saved **Drafts** view also remembers **With attachments**. The trash button removes a saved view.
 
 Views are available across browsers connected to the same Codex home. ChatGPT logins have separate views for each user and workspace. API-key logins share the home’s API-key views. External providers use the provider identity reported by the daemon.

@@ -4315,6 +4315,15 @@ function projectGroupLabel(name, suffix, visibleId) {
   return label;
 }
 
+function catalogDayLabel(date, today, yesterday) {
+  if (!date) return "Unknown date";
+  const label = localDateLabel(date, today);
+  if (date.toDateString() === today.toDateString()) return `Today · ${label}`;
+  if (date.toDateString() === yesterday.toDateString())
+    return `Yesterday · ${label}`;
+  return label;
+}
+
 function catalogEntries(
   visible,
   grouping,
@@ -4324,6 +4333,9 @@ function catalogEntries(
 ) {
   const choices = [];
   const groups = new Map();
+  const today = grouping === "day" ? new Date(Date.now()) : null;
+  const yesterday = today && new Date(today);
+  if (yesterday) yesterday.setDate(yesterday.getDate() - 1);
   let exact;
   for (const { thread, row, group, color, needsResponse } of visible) {
     if (thread.id === exactId) {
@@ -4331,13 +4343,18 @@ function catalogEntries(
       exact = row;
       continue;
     }
-    let label, key, swatch;
+    let label, key, swatch, lastActive;
     if (thread.isPinned) {
       key = "pinned";
       label = "Pinned";
     } else if (grouping === "recent") {
       key = "recent";
       label = "Recent";
+    } else if (grouping === "day") {
+      lastActive = recency(thread);
+      const date = lastActive == null ? null : new Date(lastActive * 1000);
+      key = `day/${date?.toDateString() ?? "unknown"}`;
+      label = groups.get(key)?.label ?? catalogDayLabel(date, today, yesterday);
     } else if (grouping === "status") {
       key = group;
       label = groupNames[key];
@@ -4362,6 +4379,7 @@ function catalogEntries(
       groups.set(key, {
         label,
         swatch,
+        lastActive,
         rows: [],
         waiting: 0,
         projectId: key.startsWith("project/") ? thread.projectId : null,
@@ -4384,6 +4402,8 @@ function catalogEntries(
       if (a === "pinned" || b === "color/none") return -1;
       if (b === "pinned" || a === "color/none") return 1;
       if (grouping === "status") return order.indexOf(a) - order.indexOf(b);
+      if (grouping === "day")
+        return (right.lastActive ?? -Infinity) - (left.lastActive ?? -Infinity);
       return (
         left.label.localeCompare(right.label) ||
         (left.suffix || "").localeCompare(right.suffix || "")

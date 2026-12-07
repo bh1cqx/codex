@@ -4824,6 +4824,10 @@ pre {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.group-toggle[data-group^="day/"] .group-label {
+  white-space: normal;
+  text-wrap: balance;
+}
 .project-group-label {
   display: flex;
   align-items: baseline;
@@ -4860,16 +4864,18 @@ pre {
   .project-label-compact-id {
     display: inline-block;
   }
-  .group-toggle:has(.project-group-label):has(.group-waiting:not(:empty)) {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    row-gap: 0;
-  }
-  .group-toggle:has(.project-group-label) .group-waiting:not(:empty) {
-    grid-column: 2 / -1;
-    grid-row: 2;
-    justify-self: start;
-    max-inline-size: 100%;
+  .group-toggle:is([data-group^="day/"], :has(.project-group-label)) {
+    &:has(.group-waiting:not(:empty)) {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      row-gap: 0;
+    }
+    & .group-waiting:not(:empty) {
+      grid-column: 2 / -1;
+      grid-row: 2;
+      justify-self: start;
+      max-inline-size: 100%;
+    }
   }
 }
 @container (max-width: 360px) {
