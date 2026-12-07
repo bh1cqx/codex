@@ -71,6 +71,8 @@ Run `ccx agents --web` and open the private URL printed in the terminal. From a 
 
 Select a session to see its history, follow the live reply, or send a message. A TUI attached to the same daemon and thread sees the same submitted conversation. Pin a row to keep it at the top across all groupings. Press Ctrl+K or ⌘K to switch sessions. In the composer, type `/` for commands or `$` for skills. Among matching commands, the picker prioritizes the ones you use most. It remembers the last 50 command names in this tab. While a turn is running, **Steer** sends input to that turn and **Queue** saves a follow-up in the daemon. Choose **Remove** on a queued message to append it and its attachments to that session’s draft. You can edit the message and queue it again.
 
+When you return to a saved conversation from the session list, Find a session, or browser Back, this tab remembers where you were reading. Scroll down to continue with the following turns. For long histories, **Continue to saved position** loads another batch of earlier turns. **Latest** takes you to the newest reply.
+
 Choose **New session** to use the launch directory, type a path, or pick a recent directory from the session list. To start another session in the same checkout, open a row’s **•••** menu and choose **New session here…**. Under **Advanced options**, choose **Reasoning summaries** to override the configured default for that session. Supported models accept **Auto**, **Concise**, **Detailed**, or **None**.
 
 When choosing a recent directory, press **Down** from the input to focus the first match. **Home** and **End** move to the first and last matches. **Page Up** and **Page Down** move through a long list a screen at a time. Press **Enter** to choose the focused path.
