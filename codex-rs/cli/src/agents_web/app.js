@@ -3380,6 +3380,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     previous &&
     previous.match === match &&
     previous.projectName === search.projectName &&
+    previous.directoryLabel === search.directoryLabel &&
     previous.model === search.model &&
     previous.provider === search.provider &&
     previous.savedMatch === savedMatch &&
@@ -3401,14 +3402,77 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     match,
     true,
   );
-  const pathMatches = markCatalogMatch(
-    node.querySelector(".row-project > bdi"),
-    thread.cwd || thread.id,
-    match,
-    true,
-  );
+  const project = node.querySelector(".row-project");
+  const path = project.lastElementChild;
+  const label = search.directoryLabel;
+  if (label !== previous?.directoryLabel) {
+    project.classList.toggle("directory-parts", Boolean(label));
+    if (label) {
+      const prefix = el(
+        "span",
+        "directory-prefix",
+        thread.cwd.slice(0, -label.suffix.length),
+      );
+      const accessible = el("span", "sr-only", thread.cwd);
+      prefix.setAttribute("aria-hidden", "true");
+      path.setAttribute("aria-hidden", "true");
+      project.replaceChildren(accessible, prefix, path);
+    } else {
+      path.removeAttribute("aria-hidden");
+      project.replaceChildren(path);
+    }
+  }
+  const rawPath = thread.cwd || thread.id;
+  const pathMatch = match?.exec(rawPath);
+  const inlinePathMatch =
+    !label ||
+    (pathMatch &&
+      label.display === label.suffix &&
+      pathMatch.index === rawPath.length - label.suffix.length &&
+      (!label.ending ||
+        pathMatch[0].length <= label.suffix.length - label.ending.length));
+  if (label?.ending) {
+    if (
+      label !== previous?.directoryLabel ||
+      !path.classList.contains("directory-two-ends")
+    ) {
+      path.replaceChildren(
+        el(
+          "span",
+          "directory-start",
+          label.display.slice(0, -label.ending.length),
+        ),
+        el("span", "directory-end", label.ending),
+      );
+      path.classList.add("directory-two-ends");
+    }
+    if (inlinePathMatch || previous?.match) {
+      markCatalogMatch(
+        path.firstElementChild,
+        label.display.slice(0, -label.ending.length),
+        inlinePathMatch ? match : null,
+      );
+    }
+  } else {
+    path.classList.remove("directory-two-ends");
+    markCatalogMatch(
+      path,
+      label?.display ?? rawPath,
+      inlinePathMatch ? match : null,
+      !label,
+    );
+  }
   const snippet = node.querySelector(".snippet");
   snippet.replaceChildren();
+  const pathExcerpt = pathMatch && !inlinePathMatch;
+  if (pathExcerpt) {
+    const line = el("span", "snippet-line directory-match");
+    line.title = rawPath;
+    const excerpt = el("bdi");
+    excerpt.append(el("mark", "", pathMatch[0]));
+    line.append(el("b", "", "Directory"), excerpt);
+    snippet.append(line);
+  }
   if (search.question) {
     const line = el("span", "snippet-line row-question");
     const text = el("bdi");
@@ -3417,7 +3481,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     line.title = search.question;
     snippet.append(line);
   }
-  let contextMatch = false;
+  let contextMatch = Boolean(pathExcerpt);
   for (const [label, text] of match
     ? sessionSearchFields(thread, search.projectName)
     : []) {
@@ -3486,7 +3550,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   if (
     savedMatch === "id" ||
     (!titleMatches &&
-      !pathMatches &&
+      !pathMatch &&
       !failureMatches &&
       match?.test(thread.id) &&
       !snippet.querySelector("mark"))
@@ -3502,7 +3566,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   if (
     savedMatch === "title" &&
     !titleMatches &&
-    !pathMatches &&
+    !pathMatch &&
     !failureMatches &&
     !snippet.querySelector("mark")
   ) {
@@ -4783,6 +4847,7 @@ function renderCatalog() {
     failed: 0,
     drafts: 0,
   };
+  catalogDirectoryLabels();
   const visible = [];
   const moreToCheck = filterStatus
     ? filterStatus !== "done"
@@ -4876,6 +4941,7 @@ function renderCatalog() {
     const branch = recordedGitBranch(thread.gitInfo);
     const search = {
       match,
+      directoryLabel: rowDirectorySuffixes.get(thread.cwd),
       branch,
       question,
       projectName,
@@ -12635,37 +12701,56 @@ function openPreferences(initial) {
   refreshDialog = sync;
 }
 $("preferences").onclick = openPreferences;
-let directoryThreads, directoryNames;
+let directoryThreads,
+  directoryNames,
+  rowDirectorySuffixes,
+  recentDirectoryNames;
+function catalogDirectoryLabels() {
+  if (directoryThreads === state.threads) return directoryNames;
+  const paths = new Set();
+  for (const { cwd } of state.threads) if (cwd) paths.add(cwd);
+  directoryThreads = state.threads;
+  recentDirectoryNames = undefined;
+  if (
+    directoryNames?.size !== paths.size ||
+    ![...paths].every((path) => directoryNames.has(path))
+  ) {
+    directoryNames = directoryLabels(paths);
+    rowDirectorySuffixes = distinctiveDirectorySuffixes(directoryNames);
+  }
+  return directoryNames;
+}
 function catalogDirectories() {
-  if (state.threads === directoryThreads) return directoryNames;
-  const directories = new Map();
+  const labels = catalogDirectoryLabels();
+  if (recentDirectoryNames) return recentDirectoryNames;
+  const activity = new Map();
   for (const thread of state.threads) {
     const { cwd } = thread;
     if (cwd)
-      directories.set(
+      activity.set(
         cwd,
-        Math.max(
-          directories.get(cwd) ?? -Infinity,
-          recency(thread) ?? -Infinity,
-        ),
+        Math.max(activity.get(cwd) ?? -Infinity, recency(thread) ?? -Infinity),
       );
   }
-  const paths = [...directories.keys()].sort(
-    (a, b) => directories.get(b) - directories.get(a) || a.localeCompare(b),
+  const paths = [...labels.keys()].sort(
+    (a, b) => activity.get(b) - activity.get(a) || a.localeCompare(b),
   );
-  directoryThreads = state.threads;
-  directoryNames = directoryLabels(paths);
-  return directoryNames;
+  recentDirectoryNames = new Map(paths.map((path) => [path, labels.get(path)]));
+  return recentDirectoryNames;
+}
+function directorySeparator(path) {
+  return /^(?:[a-z]:[/\\]|\\\\)/i.test(path) ? "\\" : "/";
 }
 // Use just enough of the path to distinguish checkouts with the same name.
 function directoryLabels(paths) {
   const counts = new Map();
   const suffixes = new Map();
   for (const path of paths) {
-    const separator = /^(?:[a-z]:\\|\\\\)/i.test(path) ? "\\" : "/";
+    const separator = directorySeparator(path);
     const candidates = [];
     let suffix = "";
-    for (const part of path.split(separator).filter(Boolean).reverse()) {
+    const parts = path.split(separator === "\\" ? /[/\\]/ : "/");
+    for (const part of parts.filter(Boolean).reverse()) {
       suffix = suffix ? `${part}${separator}${suffix}` : part;
       candidates.push(suffix);
       counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
@@ -12678,6 +12763,87 @@ function directoryLabels(paths) {
       suffixes.find((suffix) => counts.get(suffix) === 1) ?? path,
     ]),
   );
+}
+let directoryGraphemes;
+function sharedDirectoryPrefix(name, other = "") {
+  if (name === other) return 0;
+  let end = 0;
+  while (end < name.length && name[end] === other[end]) end++;
+  if (!end || end === name.length) return end;
+  if (typeof Intl.Segmenter !== "function")
+    return name.slice(0, end).search(/[^ ._-]*$/u);
+  directoryGraphemes ??= new Intl.Segmenter();
+  return directoryGraphemes.segment(name).containing(end).index;
+}
+function directoryWordStart(name, difference) {
+  const boundary = name.slice(0, difference).search(/[^ ._-]*$/u);
+  // Keep a nearby word boundary. Long unbroken names start at the differing grapheme.
+  return difference < name.length && difference - boundary <= 4
+    ? boundary
+    : difference;
+}
+function distinctiveDirectorySuffixes(labels) {
+  const siblings = new Map(),
+    suffixes = new Map();
+  for (const [path, label] of labels) {
+    const separator = directorySeparator(path),
+      at = label.indexOf(separator);
+    if (at === -1) continue;
+    // Keep the original separators when locating a suffix from its normalized label.
+    const parts = [
+      ...path.matchAll(separator === "\\" ? /[^/\\]+/g : /[^/]+/g),
+    ];
+    const first = parts.at(-label.split(separator).filter(Boolean).length);
+    if (!first) continue;
+    const tail = label.slice(at);
+    if (!siblings.has(tail)) siblings.set(tail, []);
+    siblings.get(tail).push({ path, component: first[0], start: first.index });
+  }
+  for (const group of siblings.values()) {
+    if (group.length === 1) group[0].offset = 0;
+    else {
+      group.sort((a, b) =>
+        a.component < b.component ? -1 : a.component > b.component ? 1 : 0,
+      );
+      const projected = new Set();
+      let ambiguous = false;
+      for (const [index, row] of group.entries()) {
+        const difference = Math.max(
+          sharedDirectoryPrefix(row.component, group[index - 1]?.component),
+          sharedDirectoryPrefix(row.component, group[index + 1]?.component),
+        );
+        row.offset = directoryWordStart(row.component, difference);
+        const text = row.component.slice(row.offset);
+        if (projected.has(text)) ambiguous = true;
+        projected.add(text);
+        row.detail = row.offset;
+      }
+      if (ambiguous) {
+        // Removing the same common prefix preserves differences between all siblings.
+        const difference = sharedDirectoryPrefix(
+          group[0].component,
+          group.at(-1).component,
+        );
+        const offset = directoryWordStart(group[0].component, difference);
+        for (const row of group) row.offset = offset;
+      }
+    }
+    for (const row of group) {
+      const suffix = row.path.slice(row.start + row.offset);
+      const display = directoryPathText(suffix, row.path);
+      // Beyond six characters the inner variant can be clipped even in a short phone label.
+      const ending =
+        row.detail - row.offset > 6
+          ? row.path.slice(row.start + row.detail)
+          : undefined;
+      suffixes.set(row.path, {
+        suffix,
+        display,
+        ending: ending && display === suffix ? ending : undefined,
+      });
+    }
+  }
+  return suffixes;
 }
 function directoryPathText(text, path = text) {
   // POSIX filenames can contain backslashes, control characters, and trailing spaces.

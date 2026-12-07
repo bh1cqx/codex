@@ -860,7 +860,7 @@ async function verifyRowDirectories(browser, split) {
       [waiting, "north"],
     ]) {
       const field = entry(thread).locator(
-        split ? ".row-project mark" : ".row-project bdi",
+        split ? ".directory-match mark" : ".row-project bdi",
       );
       await field.scrollIntoViewIfNeeded();
       const segment = split ? "customer-billing" : `${checkout}/service`;
@@ -871,7 +871,7 @@ async function verifyRowDirectories(browser, split) {
         const range = document.createRange();
         range.setStart(node, start);
         range.setEnd(node, start + text.length);
-        const field = element.closest(".row-project");
+        const field = element.closest(".row-project, .directory-match");
         const bounds = field.getBoundingClientRect(),
           rects = [...range.getClientRects()];
         return (
