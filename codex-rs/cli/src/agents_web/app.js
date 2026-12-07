@@ -4810,7 +4810,7 @@ function resumeCatalogReturn() {
 }
 
 function settleCatalogReturn(saved) {
-  // Slow previews can resize rows well after paging. Resume on render without refocusing.
+  // Align resized rows before paint. Once previews finish, wait for the layout to settle.
   if (saved.frame) return;
   let frames = 0,
     quietFrames = 0;
@@ -4836,7 +4836,7 @@ function settleCatalogReturn(saved) {
     pendingCatalogReturn = null;
     if (saved.scrollOnly) captureCatalogPosition();
   };
-  saved.frame = requestAnimationFrame(settle);
+  settle();
 }
 
 for (const type of [
