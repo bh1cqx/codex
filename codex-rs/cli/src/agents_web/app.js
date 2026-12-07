@@ -2050,6 +2050,9 @@ function actionsFor(id) {
         ]
       : []),
     ...(thread.readState ? [catalogReadAction(thread.readState)] : []),
+    ...(listed && client.canFindChildAgents(id)
+      ? [{ key: "child-agents", label: "Find child agents", icon: "search" }]
+      : []),
     { key: "pin", label: thread.isPinned ? "Unpin" : "Pin", icon: "pin" },
     ...(listed && thread.isPinned ? pinMoveActions(id) : []),
     { key: "rename", label: "Rename", icon: "edit-name" },
@@ -2122,6 +2125,7 @@ async function runRowAction(id, key, revision) {
   }
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
+  if (key === "child-agents") return findChildAgents(id);
   if (key === "open-tab") {
     const url = sessionUrl(id);
     url.searchParams.set("view", "session");
@@ -7145,17 +7149,33 @@ function childItems(turn) {
   return items;
 }
 
-function childAgentRows(parent, turns, threads) {
+function childAgentRows(parent, turns, threads, saved) {
   const children = new Map();
   const parentId = parent.id.toLowerCase();
   const spawn = (thread) => thread?.source?.subAgent?.thread_spawn;
-  const owner = (thread) =>
-    (thread?.parentThreadId ?? spawn(thread)?.parent_thread_id)?.toLowerCase();
+  const owner = (thread) => {
+    const direct = thread?.parentThreadId,
+      nested = spawn(thread)?.parent_thread_id;
+    const id = direct ?? nested;
+    return typeof id === "string" && (nested == null || nested === id)
+      ? id.toLowerCase()
+      : null;
+  };
   const ownParent = owner(parent),
     parentPath = spawn(parent)?.agent_path;
-  const known = new Map(
-    threads.map((thread) => [thread.id.toLowerCase(), thread]),
-  );
+  const known = new Map(saved?.rows);
+  for (const thread of threads) {
+    const id = thread.id.toLowerCase(),
+      savedRow = known.get(id);
+    if (savedRow) {
+      const status =
+        (savedRow.status?.[activityOrder] ?? 0) >
+        (thread.status?.[activityOrder] ?? 0)
+          ? savedRow.status
+          : (thread.status ?? savedRow.status);
+      known.set(id, { ...savedRow, ...thread, status });
+    } else known.set(id, thread);
+  }
 
   function register(rawId, path, direct) {
     if (
@@ -7166,7 +7186,19 @@ function childAgentRows(parent, turns, threads) {
     const id = rawId.toLowerCase(),
       thread = known.get(id),
       from = owner(thread);
-    if (id === parentId || id === ownParent || (from && from !== parentId))
+    if (
+      id === parentId ||
+      id === ownParent ||
+      saved?.removed.has(id) ||
+      (thread?.parentThreadId != null &&
+        spawn(thread)?.parent_thread_id != null &&
+        !from) ||
+      thread?.attachedToThreadId ||
+      thread?.ephemeral ||
+      thread?.forkedFromId ||
+      thread?.archived ||
+      (from && from !== parentId)
+    )
       return;
     if (path && !from) {
       const prefix = path.slice(0, path.lastIndexOf("/"));
@@ -7197,7 +7229,7 @@ function childAgentRows(parent, turns, threads) {
     child.event = item;
     child.status = status;
   }
-  for (const thread of threads) {
+  for (const thread of known.values()) {
     if (owner(thread) === parentId) register(thread.id, null, true);
   }
   for (const turn of turns) {
@@ -7271,7 +7303,39 @@ function childAgentRows(parent, turns, threads) {
     });
 }
 
-let childSession, childTurns, childThreads;
+let childSession,
+  childTurns,
+  childThreads,
+  savedChildren,
+  renderedChildren,
+  childRowsRevision;
+
+async function findChildAgents(id) {
+  if (sessionWindow || !client.canFindChildAgents(id)) return;
+  const account = state.catalogAccount;
+  if (state.mainId !== id || state.selectedId !== id) {
+    const opened = openThread(id),
+      activation = linkActivation;
+    await opened;
+    if (activation !== linkActivation) return;
+  }
+  if (
+    account !== state.catalogAccount ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  const visit = client.beginChildAgents(id);
+  if (!visit) return;
+  savedChildren = visit;
+  const load = visit.read();
+  render();
+  const panel = $("child-agents");
+  panel.open = true;
+  $("child-agents-summary").focus();
+  await load;
+}
+
+$("child-agents-more").onclick = () => savedChildren?.read();
 const goalStatuses = new Map(
   Object.entries({
     active: "Active",
@@ -7349,23 +7413,55 @@ function renderChildAgents(reset) {
   if (!parent || parent.id !== state.selectedId) {
     panel.hidden = true;
     panel.open = false;
-    childSession = undefined;
+    childSession = renderedChildren = savedChildren = undefined;
     return;
   }
+  if (savedChildren && !savedChildren.current()) savedChildren = null;
   const changed = reset || parent.id !== childSession;
-  if (!changed && childTurns === state.turns && childThreads === state.threads)
+  if (
+    !changed &&
+    childTurns === state.turns &&
+    childThreads === state.threads &&
+    renderedChildren === savedChildren &&
+    childRowsRevision === savedChildren?.revision
+  )
     return;
+  renderedChildren = savedChildren;
+  childRowsRevision = savedChildren?.revision;
   if (changed) panel.open = false;
   childSession = parent.id;
   childTurns = state.turns;
   childThreads = state.threads;
-  const rows = childAgentRows(parent, state.turns, state.threads);
-  panel.hidden = !rows.length;
+  const rows = childAgentRows(
+    parent,
+    state.turns,
+    state.threads,
+    savedChildren,
+  );
+  panel.hidden = !rows.length && !savedChildren;
+  const notice = $("child-agents-status"),
+    more = $("child-agents-more");
+  const message = savedChildren?.loading
+    ? "Finding child agents…"
+    : savedChildren?.error ||
+      (savedChildren?.started && !rows.length && !savedChildren.cursor
+        ? "No saved child agents found."
+        : "");
+  if (notice.textContent !== message) notice.textContent = message;
+  notice.hidden = !message;
+  const hadFocus = document.activeElement === more;
+  more.hidden =
+    !savedChildren || (!savedChildren.cursor && !savedChildren.error);
+  more.textContent = savedChildren?.error ? "Retry" : "Load more child agents";
+  more.setAttribute("aria-disabled", String(Boolean(savedChildren?.loading)));
+  if (hadFocus && more.hidden)
+    $("child-agents-summary").focus({ preventScroll: true });
   const counts = new Map();
   for (const { status } of rows)
     counts.set(status, (counts.get(status) || 0) + 1);
-  $("child-progress").textContent =
-    `${counts.get("Completed") || 0} of ${rows.length} ${rows.length === 1 ? "agent" : "agents"} completed`;
+  $("child-progress").textContent = rows.length
+    ? `${counts.get("Completed") || 0} of ${rows.length} ${rows.length === 1 ? "agent" : "agents"} completed`
+    : "Child agents";
   const outcomes = $("child-outcomes");
   outcomes.textContent = childProblems
     .filter((s) => counts.has(s))
@@ -7387,6 +7483,14 @@ function renderChildAgents(reset) {
           url.searchParams.set("thread", id);
           name.href = url.href;
           name.onclick = (event) => {
+            if (
+              state.selectedId !== childSession ||
+              (savedChildren &&
+                (!savedChildren.current() || savedChildren.removed.has(id)))
+            ) {
+              event.preventDefault();
+              return;
+            }
             if (
               event.button ||
               event.ctrlKey ||
@@ -12366,6 +12470,7 @@ $("auto-answer-active").onclick = (event) => {
 const syncHeaderActions = installHeaderActions({
   colorOptions,
   getSessionOrigin: client.sessionOrigin,
+  canFindChildAgents: client.canFindChildAgents,
   getAutoAnswer: selectedAutoAnswer,
   getGoalLabel: () =>
     client.goalScope() && (state.goal ? "Manage goal" : "Create goal…"),
@@ -12387,6 +12492,8 @@ const syncHeaderActions = installHeaderActions({
         state.mainId ?? thread.id,
         sideSelected() ? thread.id : null,
       );
+    } else if (action === "child-agents") {
+      void findChildAgents(thread.id);
     } else if (action === "fork-source" || action === "agent-parent") {
       visitSessionOrigin(
         item,
@@ -12756,6 +12863,7 @@ function render() {
   }
   renderGoal();
   if (!detail) {
+    if (savedChildren) renderChildAgents(true);
     setTabTitle("Agents");
     return;
   }

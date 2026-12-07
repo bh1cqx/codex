@@ -171,6 +171,8 @@ On desktop, select **Pop out** in the conversation header to open that session i
 
 Choose **Fork through this turn** beside a completed turn to start a new session that includes its answer. To revisit the conversation a saved fork came from, open the fork in the main window and choose **Session actions → Open source session**. Browser Back returns to the fork and its draft.
 
+Choose **Find child agents** in a saved session’s row menu or **Session actions** to see the agents it started, including agents from older turns. Open a result to read its conversation, or choose **Load more child agents** for another page.
+
 From a spawned agent’s conversation, choose **Session actions → Open parent session** to open the session that started it. Read-only agents also have an **Open parent** button beside the composer. Browser Back returns to the agent you were reading.
 
 Choose the chain-link button in a turn recap to **Copy link to this turn**. For a running turn, look beside its opening prompt. Opening the link takes you to that exchange in its main session or saved side conversation. You can also paste the link in **Search sessions** or **Find a session**.

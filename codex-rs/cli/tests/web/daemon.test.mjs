@@ -124,6 +124,62 @@ function projectFixture(t, version, respond) {
   });
 }
 
+test("child agent pages belong to the readable parent and the account that requested them", async (t) => {
+  const parent = projectRow(21),
+    other = projectRow(22),
+    child = projectRow(23, 1, {
+      threadSource: "subagent",
+      source: null,
+      parentThreadId: parent.id,
+    });
+  const queries = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/list" && q.params.parentThreadId)
+      queries.push(q);
+    else if (q.method === "thread/list")
+      p.respond(
+        q,
+        page(
+          q.params.sectionId || q.params.sourceKinds.length
+            ? []
+            : [parent, other],
+        ),
+      );
+    else if (q.method === "thread/resume")
+      p.respond(q, { thread: parent, initialTurnsPage: page() });
+    else return false;
+    return true;
+  });
+  await until(() => client.canFindChildAgents(parent.id));
+  assert.equal(client.beginChildAgents(parent.id), null);
+  await client.openThread(parent.id);
+  const visit = client.beginChildAgents(parent.id),
+    first = visit.read();
+  peer.respond(queries[0], page([child], "cursor"));
+  await first;
+  assert.equal(visit.rows.get(child.id).id, child.id);
+  const next = visit.read();
+  peer.notify("thread/archived", { threadId: child.id });
+  peer.respond(queries[1], page([child], "cursor"));
+  await next;
+  assert.equal(visit.rows.size, 0);
+  assert.match(visit.error, /invalid child agent page/);
+  const retry = visit.read();
+  assert.equal(queries[2].params.cursor, "cursor");
+  peer.notify("account/updated", { authMode: "chatgpt" });
+  peer.respond(queries[2], page([child]));
+  await retry;
+  assert.equal(visit.current(), false);
+  assert.equal(visit.rows.size, 0);
+  const old = await fixture(t, (p, q) => {
+    if (q.method !== "initialize") return false;
+    p.respond(q, { userAgent: "codex/0.167.0" });
+    return true;
+  });
+  assert.equal(old.client.canFindChildAgents(parent.id), false);
+});
+
 test("project paging merges bounded source pages by native activity and retries the original cursor", async (t) => {
   const queries = [];
   let fail = true;

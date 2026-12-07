@@ -1031,6 +1031,7 @@ export function installCatalogColorFilter(onChange) {
 export function installHeaderActions({
   getThread,
   getSessionOrigin,
+  canFindChildAgents,
   getAutoAnswer,
   getGoalLabel,
   canRevert,
@@ -1060,6 +1061,11 @@ export function installHeaderActions({
     trigger.disabled = !thread;
     for (const item of items) {
       const action = item.dataset.action;
+      if (action === "child-agents") {
+        item.hidden =
+          !thread || sessionWindow || linkOnly() || !canFindChildAgents(thread.id);
+        continue;
+      }
       if (action === "fork-source" || action === "agent-parent") {
         item.hidden =
           !thread ||
