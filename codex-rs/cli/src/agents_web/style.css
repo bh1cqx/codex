@@ -1631,6 +1631,40 @@ kbd {
   flex: none;
   margin-inline-end: 0.2em;
 }
+@media (forced-colors: active) {
+  :is(.row-title, .conversation-title-row) > .session-color-swatch {
+    inline-size: auto;
+    block-size: auto;
+    padding-inline: 0.3em;
+    border-color: currentColor;
+    background: Canvas;
+    color: CanvasText;
+    font: 600 var(--other-font-size, 11px) / 1.35 var(--mono);
+    letter-spacing: normal;
+    text-transform: capitalize;
+  }
+  :is(.row-title, .conversation-title-row) > .session-color-swatch::before {
+    content: attr(data-color);
+  }
+}
+@media (max-width: 480px) and (forced-colors: active) {
+  .appbar > .conversation-title-row:has(> #conversation-color:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title edit" "color edit";
+    row-gap: 0;
+    & > .title-stack {
+      grid-area: title;
+    }
+    & > #conversation-color {
+      grid-area: color;
+      justify-self: start;
+    }
+    & > #rename-title {
+      grid-area: edit;
+    }
+  }
+}
 .row-project {
   direction: rtl;
   text-align: left;
@@ -4413,6 +4447,21 @@ pre {
 }
 #filter-color:has(.session-color-swatch:not([hidden])) .icon {
   display: none;
+}
+@media (forced-colors: active) {
+  #filter-color[data-active] {
+    width: auto;
+    min-width: 44px;
+    padding-inline: 5px;
+    font-size: var(--other-font-size, 12px);
+    white-space: nowrap;
+  }
+  #filter-color[data-active] > :is(.icon, .session-color-swatch) {
+    display: none;
+  }
+  #filter-color[data-active]::after {
+    content: attr(data-color-label);
+  }
 }
 #catalog-color-menu {
   inset: auto;
