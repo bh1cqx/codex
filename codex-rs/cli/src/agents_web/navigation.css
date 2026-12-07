@@ -1216,6 +1216,12 @@
 .outline-turn small {
   color: var(--muted);
 }
+.outline-option .option-name small,
+.outline-option .outline-clock,
+.outline-turn .outline-clock {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 ::highlight(conversation-find) {
   background-color: var(--selected);

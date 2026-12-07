@@ -1,0 +1,224 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const epoch = Date.UTC(2027, 0, 1, 7, 59);
+const day = 24 * 60;
+const normalize = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+const shortDate = { month: "short", day: "numeric" };
+const samples = [
+  ["archive", -370 * day],
+  ["notes", -2 * day],
+  ["invoices", -day],
+  ["ledger", -20],
+  ["daily", 21 * 60],
+];
+const turns = samples.map(([id, minutes]) => {
+  const items = [];
+  if (id !== "notes")
+    items.push({
+      type: "userMessage",
+      id: "u-" + id,
+      content: [{ type: "text", text: "Review " + id }],
+    });
+  items.push({ type: "agentMessage", id: "a-" + id, text: "Measured " + id });
+  return {
+    id,
+    items,
+    startedAt: (epoch + minutes * 60_000) / 1000,
+    status: "completed",
+  };
+});
+const receiptTime = epoch + 3 * 60_000;
+turns[3].items.at(-1).startedAtMs = receiptTime;
+const threads = turns.map(({ id, startedAt }, i) => ({
+  id: `00000000-0000-4000-8000-${String(i + 800).padStart(12, "0")}`,
+  name: "Review " + id,
+  cwd: "/studio",
+  updatedAt: startedAt,
+  status: { type: "idle" },
+  historyMode: "paginated",
+  canAcceptDirectInput: true,
+}));
+
+function verifyClock(actual, at, now, zone) {
+  const format = (date, options) =>
+    new Intl.DateTimeFormat("en-US", { timeZone: zone, ...options }).format(
+      date,
+    );
+  const today =
+    format(at, { ...shortDate, year: "numeric" }) ===
+    format(now, { ...shortDate, year: "numeric" });
+  const year = format(at, { year: "numeric" });
+  const time = normalize(format(at, { hour: "numeric", minute: "2-digit" }));
+  const text = normalize(actual);
+  assert(
+    text.includes(time) && text.indexOf(time) === text.lastIndexOf(time),
+    `Expected the clock ${time} once in ${actual}`,
+  );
+  assert.equal(
+    text.includes(normalize(format(at, shortDate))),
+    !today,
+    `Date in ${actual}`,
+  );
+  assert.equal(
+    text.includes(year),
+    year !== format(now, { year: "numeric" }),
+    `Year in ${actual}`,
+  );
+}
+
+async function check(browser, phone) {
+  const zone = phone ? "Asia/Tokyo" : "America/Los_Angeles";
+  const before = phone ? Date.UTC(2027, 0, 1, 14, 59) : epoch;
+  const p = await browser.newPage({
+    viewport: { width: phone ? 320 : 1512, height: 880 },
+    isMobile: phone,
+    hasTouch: phone,
+    locale: "en-US",
+    timezoneId: zone,
+  });
+  try {
+    await p.clock.install({ time: new Date(before) });
+    await fixture([], ({ peer, id, method, params }) => {
+      let result;
+      if (method === "web/preferences/get")
+        result = {
+          palette: "github",
+          colorScheme: "light",
+          desktopFontSizes: { other: 24 },
+          mobileFontSizes: { other: 24 },
+        };
+      else if (method === "thread/list")
+        result = {
+          data:
+            params.sectionId || params.archived || params.sourceKinds?.length
+              ? []
+              : threads,
+          nextCursor: null,
+        };
+      else if (method === "thread/read" || method === "thread/resume")
+        result = {
+          thread: threads[3],
+          initialTurnsPage: { data: turns.toReversed(), nextCursor: null },
+        };
+      else return false;
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(p);
+    await p.goto(`${origin}/?thread=${threads[3].id}#token=fixture`);
+    const stamp = (id) =>
+      p.locator(`#messages [data-item-id="${id}"] time[datetime]`);
+    await stamp("a-ledger").waitFor();
+    const sidebar = p.locator("#context-outline");
+    if (!phone) await sidebar.locator("summary").click();
+    const open = p.locator("#open-turn-outline");
+    await (phone ? open.tap() : open.click());
+    const finder = p.locator("#navigator[open]"),
+      field = finder.getByRole("combobox");
+    const options = finder.locator(".navigator-option");
+    await options.filter({ hasText: "Review ledger" }).waitFor();
+    for (const now of [before, before + 125_000]) {
+      if (now !== before) {
+        await p.clock.fastForward(now - before);
+        await p.evaluate(
+          () =>
+            new Promise((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(done)),
+            ),
+        );
+      }
+      for (const [i, turn] of turns.entries()) {
+        const at = turn.startedAt * 1000,
+          name =
+            turn.id === "notes" ? /^Turn/ : new RegExp("Review " + turn.id);
+        for (const list of phone
+          ? [options]
+          : [options, sidebar.locator("button")])
+          verifyClock(
+            await list.filter({ hasText: name }).textContent(),
+            at,
+            now,
+            zone,
+          );
+        const first = turn.items[0];
+        verifyClock(await stamp(first.id).textContent(), at, now, zone);
+        const rowTime = p.locator(
+          `.session-row[data-thread-id="${threads[i].id}"] .row-time`,
+        );
+        const date = (value, options) =>
+          new Intl.DateTimeFormat("en-US", {
+            timeZone: zone,
+            ...options,
+          }).format(value);
+        if (
+          date(at, { ...shortDate, year: "numeric" }) !==
+          date(now, { ...shortDate, year: "numeric" })
+        ) {
+          const year =
+            date(at, { year: "numeric" }) === date(now, { year: "numeric" })
+              ? {}
+              : { year: "numeric" };
+          assert.equal(
+            normalize(await rowTime.textContent()),
+            normalize(date(at, { ...shortDate, ...year })),
+          );
+        } else assert.match(await rowTime.textContent(), /ago|Just now/);
+      }
+      verifyClock(
+        await stamp("a-ledger").textContent(),
+        receiptTime,
+        now,
+        zone,
+      );
+      assert.equal(
+        await stamp("a-ledger").getAttribute("datetime"),
+        new Date(receiptTime).toISOString(),
+      );
+      assert(await field.evaluate((n) => n === document.activeElement));
+    }
+    const clipped = await p.evaluate(() => {
+      const labels = document.querySelectorAll(
+        "#navigator-list .outline-option small, #navigator-list .outline-clock, #context-outline-list .outline-clock",
+      );
+      if (!labels.length) return ["No visible calendar labels"];
+      return [...labels]
+        .filter((label) => {
+          if (!label.checkVisibility()) return false;
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          const bounds = label.getBoundingClientRect();
+          return [...range.getClientRects()].some(
+            (box) =>
+              box.left < bounds.left - 1 ||
+              box.right > bounds.right + 1 ||
+              box.bottom > bounds.bottom + 1,
+          );
+        })
+        .map((label) => label.textContent);
+    });
+    assert.deepEqual(
+      clipped,
+      [],
+      "Outline dates and times remain readable at 24px",
+    );
+    if (phone) await options.filter({ hasText: "Review invoices" }).tap();
+    else await field.press("Escape");
+    await finder.waitFor({ state: "hidden" });
+  } finally {
+    await p.close();
+  }
+}
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const phone of [false, true]) await check(browser, phone);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

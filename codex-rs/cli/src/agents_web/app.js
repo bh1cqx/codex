@@ -24,6 +24,7 @@ import {
   SESSION_COLORS,
   reasoningPreview,
   recency,
+  sessionTime,
 } from "./daemon.js";
 import {
   proseFileRanges,
@@ -68,10 +69,13 @@ import {
   installDiffNavigation,
   installHeaderActions,
   installNavigator,
+  localDateLabel,
+  localTimeLabel,
   loadedMessageMatch,
   messageExcerpt,
   recordedBranchBadge,
   recordedGitBranch,
+  resetLocalTimeFormats,
   resourceBytes,
   installResourceMonitor,
   installRowMenu,
@@ -482,21 +486,22 @@ function pill(thread, previous, [key, label] = status(thread)) {
   if (wake) {
     node.classList.add("scheduled");
     const when = new Date(wake.atMs);
-    const today = when.toDateString() === new Date().toDateString();
-    const clock = when.toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hourCycle: "h23",
-    });
-    const date = today
-      ? ""
-      : ` · ${when.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(when.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) })}`;
-    const action = wake.check ? "Checks" : "Wakes";
-    node.textContent = `${action} at ${clock}`;
-    if (date) node.append(el("span", "wake-date", date));
-    node.title = `${label} · ${wake.unit} · ${when.toLocaleString(undefined, { timeZoneName: "short" })}`;
-    node.setAttribute("aria-label", `${label}. ${node.textContent}`);
+    node.refreshClock = (today) => {
+      const clock = when.toLocaleTimeString(undefined, {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      });
+      node.textContent = `${wake.check ? "Checks" : "Wakes"} at ${clock}`;
+      if (when.toDateString() !== today.toDateString())
+        node.append(
+          el("span", "wake-date", ` · ${localDateLabel(when, today)}`),
+        );
+      node.title = `${label} · ${wake.unit} · ${when.toLocaleString(undefined, { timeZoneName: "short" })}`;
+      node.setAttribute("aria-label", `${label}. ${node.textContent}`);
+    };
+    node.refreshClock(new Date(Date.now()));
   }
   return node;
 }
@@ -507,42 +512,40 @@ function upcomingWake(thread) {
   return wake?.atMs > Date.now() ? wake : null;
 }
 let catalogClock, lastCatalogTick;
-function refreshCatalogTimes() {
+function refreshCatalogTimes(calendarChanged = false) {
   clearTimeout(catalogClock);
   if (document.hidden) return;
   const now = Date.now();
-  const year = new Date(now).getFullYear();
-  const options = { month: "short", day: "numeric" };
-  let shortDate, fullDate;
+  const today = new Date(now);
+  const day = today.toDateString();
   let next = Infinity;
   for (const time of $("session-list").querySelectorAll(
     ".row-time[datetime]",
   )) {
-    if (now >= (time.nextLabelAt ?? -Infinity) || now < lastCatalogTick) {
+    if (
+      calendarChanged ||
+      now >= (time.nextLabelAt ?? -Infinity) ||
+      now < lastCatalogTick
+    ) {
       const at = Date.parse(time.dateTime);
-      const age = Math.max(0, now - at);
+      const date = new Date(at);
       let text;
-      if (age < 86_400_000) {
+      if (date.toDateString() === day) {
+        const age = Math.max(0, now - at);
         const hourly = age >= 3_600_000;
         const unit = hourly ? 3_600_000 : 60_000;
         const count = Math.floor(age / unit);
         text = count ? `${count}${hourly ? "h" : "m"} ago` : "Just now";
         time.nextLabelAt = at + (count + 1) * unit;
       } else {
-        const date = new Date(at);
-        const thisYear = date.getFullYear() === year;
-        const format = thisYear
-          ? (shortDate ??= new Intl.DateTimeFormat(undefined, options))
-          : (fullDate ??= new Intl.DateTimeFormat(undefined, {
-              ...options,
-              year: "numeric",
-            }));
-        text = format.format(date);
-        time.nextLabelAt = thisYear
-          ? new Date(year + 1, 0, 1).getTime()
-          : Infinity;
+        text = localDateLabel(date, today);
+        time.nextLabelAt = Infinity;
       }
       if (time.textContent !== text) time.textContent = text;
+      if (calendarChanged) {
+        time.title = `Last active ${date.toLocaleString()}`;
+        time.setAttribute("aria-label", time.title);
+      }
     }
     next = Math.min(next, time.nextLabelAt);
   }
@@ -555,15 +558,62 @@ function refreshCatalogTimes() {
 }
 function timeElement(seconds, cls, text, label) {
   const time = el("time", cls, text);
-  if (seconds != null) {
+  if (Number.isFinite(seconds)) {
     const date = new Date(seconds * 1000);
+    if (!Number.isFinite(date.getTime())) return time;
     time.dateTime = date.toISOString();
+    if (text == null) time.textContent = localTimeLabel(date);
     time.title = label
       ? `${label} ${date.toLocaleString()}`
       : date.toLocaleString();
     if (label) time.setAttribute("aria-label", time.title);
   }
   return time;
+}
+
+let calendarStart, calendarEnd, calendarFormat, calendarTimer;
+function stopCalendarTimer() {
+  clearTimeout(calendarTimer);
+  calendarTimer = undefined;
+}
+function resumeCalendar() {
+  stopCalendarTimer();
+  if (!document.hidden) schedule();
+}
+function syncCalendar() {
+  if (document.hidden) return false;
+  const now = Date.now();
+  if (calendarTimer && now >= calendarStart && now < calendarEnd) return false;
+  const today = new Date(now);
+  const start = new Date(now).setHours(0, 0, 0, 0);
+  const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions();
+  const format = `${locale}/${timeZone}`;
+  const changed =
+    calendarStart !== undefined &&
+    (calendarStart !== start || calendarFormat !== format);
+  calendarStart = start;
+  calendarEnd = new Date(now).setHours(24, 0, 0, 0);
+  calendarFormat = format;
+  stopCalendarTimer();
+  calendarTimer = setTimeout(resumeCalendar, calendarEnd - now);
+  if (changed) {
+    resetLocalTimeFormats();
+    const anchor = !followingLatest && historyReadingAnchor();
+    for (const time of $("messages").querySelectorAll("time[datetime]")) {
+      const date = new Date(time.dateTime);
+      const text = localTimeLabel(date, today);
+      if (time.textContent !== text) time.textContent = text;
+      const title = date.toLocaleString();
+      if (time.title !== title) time.title = title;
+    }
+    if (anchor) restoreHistoryReadingAnchor(anchor);
+    for (const node of document.querySelectorAll(".pill.scheduled"))
+      node.refreshClock(today);
+    if (!sessionWindow) refreshCatalogTimes(true);
+    if ($("resource-details")?.isConnected) resourceMonitor.updateTime();
+    contextTurns = catalogOptions = lastHeaderProfile = undefined;
+  }
+  return changed;
 }
 const drafts = new Map();
 const reconnectOwners = new Map();
@@ -3314,18 +3364,21 @@ function catalogOperation(thread, status, selectedTool) {
     text = selectedTool && catalogOperationLabel(selectedTool);
   }
   if (!text || turn?.status !== "inProgress") return null;
+  const now = Date.now();
   const start = turn.startedAt,
-    valid = Number.isFinite(start) && start > 0 && start * 1000 <= Date.now();
+    valid = Number.isFinite(start) && start > 0 && start * 1000 <= now;
   if (!valid) return text;
-  const minutes = Math.floor((Date.now() / 1000 - start) / 60);
+  const when = new Date(start * 1000);
+  const today = new Date(now);
+  if (when.toDateString() !== today.toDateString())
+    return `${text} · turn started ${localTimeLabel(when, today)}`;
+  const minutes = Math.floor((now / 1000 - start) / 60);
   const age =
     minutes < 1
       ? "just now"
       : minutes < 60
         ? `${minutes}m ago`
-        : minutes < 1440
-          ? `${Math.floor(minutes / 60)}h ago`
-          : `${Math.floor(minutes / 1440)}d ago`;
+        : `${Math.floor(minutes / 60)}h ago`;
   return `${text} · turn started ${age}`;
 }
 function markCatalogMatch(parent, text, match, excerpt = false) {
@@ -6533,18 +6586,10 @@ function renderItem(
     );
     if (item.phase === "commentary")
       byline.append(el("span", "item-time", "Update"));
-    const seconds = item.startedAtMs ? item.startedAtMs / 1000 : turn.startedAt;
-    if (seconds)
-      byline.append(
-        timeElement(
-          seconds,
-          "item-time",
-          new Date(seconds * 1000).toLocaleTimeString(undefined, {
-            hour: "numeric",
-            minute: "2-digit",
-          }),
-        ),
-      );
+    const seconds = Number.isFinite(item.startedAtMs)
+      ? item.startedAtMs / 1000
+      : sessionTime(turn.startedAt);
+    if (seconds != null) byline.append(timeElement(seconds, "item-time"));
     article.append(byline);
     if (questions) {
       if (!user && !isAsyncQuestionOnly(item))
@@ -7389,7 +7434,7 @@ function* outlinePrompts(turn, questions) {
     }
   }
 }
-function outlineEntry(turn, questions, query) {
+function outlineEntry(turn, questions, query, started) {
   let opening;
   for (const [item, text] of outlinePrompts(turn, questions)) {
     if (!text) continue;
@@ -7412,20 +7457,25 @@ function outlineEntry(turn, questions, query) {
     };
   }
   if (opening !== undefined) return;
-  const title =
-    (turn.items?.some(isStreamRetry) ? "Retrying response" : "") ||
-    `Turn ${turn.startedAt ? new Date(turn.startedAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : turn.id}`;
+  const retry = turn.items?.some(isStreamRetry);
+  const title = retry ? "Retrying response" : `Turn ${started || turn.id}`;
   const range = loadedMessageMatch(title, query);
-  if (!query || range) return { title, range };
+  if (!query || range) return { title, range, timeInTitle: !retry && !!started };
 }
 function turnOutline(query = "") {
   const { turns, questions } = historyWithQuestions();
   const first = firstUnreadFor(state.selectedId);
+  const today = new Date(Date.now());
   return turns
     .flatMap((turn, index) => {
-      const entry = outlineEntry(turn, questions, query);
+      const started =
+        sessionTime(turn.startedAt) == null
+          ? ""
+          : localTimeLabel(new Date(turn.startedAt * 1000), today);
+      const entry = outlineEntry(turn, questions, query, started);
       if (!entry) return [];
       const meta = [
+        !entry.timeInTitle && started,
         turn.status === "inProgress"
           ? "Working"
           : turn.status === "failed"
@@ -8937,7 +8987,7 @@ function renderOutline() {
         const link = button("", "outline-turn", () =>
           jumpToTurn(state.selectedId, row).catch(showError),
         );
-        link.append(el("span", "", row.title));
+        link.append(el("span", row.timeInTitle ? "outline-clock" : "", row.title));
         if (row.detail) link.append(el("small", "", row.detail));
         return link;
       },
@@ -10094,13 +10144,13 @@ const compactTokens = new Intl.NumberFormat(undefined, {
   maximumSignificantDigits: 3,
 });
 const exactTokens = new Intl.NumberFormat();
-const quotaResets = new Intl.DateTimeFormat(undefined, {
+const quotaResetFields = {
   month: "short",
   day: "numeric",
   hour: "numeric",
   minute: "2-digit",
   timeZoneName: "short",
-});
+};
 const quotaFields = [
   { key: "usage5h", node: $("usage-5h"), name: "5-hour limit", minutes: 300 },
   {
@@ -10151,6 +10201,7 @@ let lastHeaderProfile,
   visibleQuotas = [];
 function accountQuotas(rates) {
   const windows = [rates?.primary, rates?.secondary];
+  const year = new Date(Date.now()).getFullYear();
   return quotaFields.flatMap(({ key, name, minutes }) => {
     // The native status line recognizes durations within five percent of the named window.
     const value = windows.find(
@@ -10166,7 +10217,10 @@ function accountQuotas(rates) {
         remaining: `${Math.round(100 - value.usedPercent)}%`,
         reset:
           resets && !Number.isNaN(resets.getTime())
-            ? quotaResets.format(resets)
+            ? resets.toLocaleString(undefined, {
+                ...quotaResetFields,
+                ...(resets.getFullYear() !== year && { year: "numeric" }),
+              })
             : null,
       },
     ];
@@ -14785,7 +14839,8 @@ function showWindowStatus(message) {
 function render() {
   frame = 0;
   if (!state) return;
-  checkSearchOwner();
+  const calendarChanged = !fileWindow && !diffWindow && syncCalendar();
+  checkSearchOwner(calendarChanged);
   const id = state.selectedId;
   const changedThread = renderedThread !== id;
   if (changedThread) {
@@ -15055,6 +15110,7 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
   $("refresh").disabled = true;
 }
 document.addEventListener("visibilitychange", () => {
+  resumeCalendar();
   if (!sessionWindow) refreshCatalogTimes();
   if (document.hidden) {
     attemptedRead = null;
@@ -15077,8 +15133,14 @@ window.addEventListener("pagehide", (event) => {
   catalogViewHidden = true;
   rememberCatalogView(departingCatalogPosition);
   attachmentDrafts.flushEvicted();
+  stopCalendarTimer();
   clearTimeout(catalogClock);
   clearInterval(turnClock);
   turnClock = undefined;
   if (!event.persisted) client.close();
 });
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) resumeCalendar();
+});
+window.addEventListener("focus", resumeCalendar);
+window.addEventListener("languagechange", resumeCalendar);

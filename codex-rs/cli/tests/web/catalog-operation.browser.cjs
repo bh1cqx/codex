@@ -8,12 +8,16 @@ async function verify(browser, width) {
     viewport: { width, height: 820 },
     isMobile: width < 600,
     hasTouch: width < 600,
+    timezoneId: "UTC",
   });
   try {
     const p = await ctx.newPage();
     p.setDefaultTimeout(4500);
-    const now = Math.floor(Date.now() / 1000),
-      original = "/bin/bash -lc 'npm test -- --runInBand'";
+    const now = Date.UTC(2026, 0, 13, 12) / 1000;
+    await p.addInitScript((timestamp) => {
+      Date.now = () => timestamp;
+    }, now * 1000);
+    const original = "/bin/bash -lc 'npm test -- --runInBand'";
     const item = (id, command, status = "inProgress", extra = {}) => ({
       type: "commandExecution",
       id,

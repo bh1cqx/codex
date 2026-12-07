@@ -1176,7 +1176,7 @@ async function verifyUnchangedRefresh(browser) {
     await page.clock.setFixedTime(new Date("2027-01-01T08:01:00Z"));
     host.threads[2].name = "Revised title";
     await refresh();
-    assert.equal(await time(1).innerText(), "3m ago");
+    assert.equal(await time(1).innerText(), "Dec 31, 2026");
     assert.equal(await time(0).textContent(), "Dec 29, 2026");
     assert.equal(
       await entry(2).locator(".row-title").innerText(),
