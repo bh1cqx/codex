@@ -4281,6 +4281,8 @@ export function createAgentClient({
           ) ||
           old.model !== row.model ||
           old.modelProvider !== row.modelProvider ||
+          (old.gitInfo && old.gitInfo.branch) !==
+            (row.gitInfo && row.gitInfo.branch) ||
           old.projectId !== row.projectId ||
           recency(old) !== recency(row) ||
           sessionTime(old.createdAt) !== sessionTime(row.createdAt)

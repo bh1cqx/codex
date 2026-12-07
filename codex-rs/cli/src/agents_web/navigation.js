@@ -1719,9 +1719,28 @@ export function sessionQuestion(thread, match, state) {
   return match ? titles?.find((title) => match.test(title)) : titles?.[0];
 }
 
+export function recordedGitBranch(gitInfo) {
+  const branch = gitInfo?.branch;
+  if (typeof branch === "string" && branch.trim() && branch !== "HEAD")
+    return branch;
+}
+
+export function recordedBranchBadge(branchName) {
+  const badge = document.createElement("span");
+  badge.className = "row-branch";
+  badge.title = `Recorded Git branch: ${branchName}`;
+  badge.setAttribute("role", "img");
+  badge.setAttribute("aria-label", badge.title);
+  const name = document.createElement("bdi");
+  name.className = "branch-name";
+  name.textContent = branchName;
+  badge.append(name);
+  return badge;
+}
+
 export function sessionSearchFields(thread, projectName) {
   return [
-    ["Branch", thread.gitInfo?.branch],
+    ["Branch", recordedGitBranch(thread.gitInfo)],
     ["Project", projectName],
     ["Model", thread.model],
     ["Provider", thread.modelProvider],
@@ -2473,6 +2492,11 @@ export function installNavigator({
       option.setAttribute("aria-selected", "false");
       const name = document.createElement("span");
       name.className = "option-name";
+      const branchName =
+        !row.link?.side &&
+        row.matchedField?.label !== "Branch" &&
+        recordedGitBranch(row.thread?.gitInfo);
+      const branch = branchName ? recordedBranchBadge(branchName) : null;
       const title = document.createElement("strong");
       title.dir = "auto";
       if (row.titleMatch) {
@@ -2505,6 +2529,11 @@ export function installNavigator({
       ) {
         const detail = document.createElement("small");
         detail.dir = "auto";
+        const withBranch =
+          branch &&
+          row.detail === row.thread.cwd &&
+          !row.directoryMatch &&
+          !row.snippetMatch;
         if (row.link?.turn) {
           detail.className = "linked-turn-id";
           detail.title = row.detail;
@@ -2524,22 +2553,30 @@ export function installNavigator({
             `Turn ${row.link.turn} · `.length,
           );
           detail.append(context);
-          option.setAttribute("aria-label", `${row.title}, ${row.detail}`);
+          option.setAttribute(
+            "aria-label",
+            [row.title, row.detail, branch?.title].filter(Boolean).join(", "),
+          );
         } else if (row.snippetMatch) {
           option.setAttribute("aria-description", row.detail);
           appendSavedExcerpt(detail, row.detail, row.snippetMatch);
         } else if (row.directoryMatch) {
           appendSavedExcerpt(detail, row.detail, row.directoryMatch);
-        } else if (mode === "archived" || mode === "project") {
-          detail.className =
-            mode === "archived" ? "archive-directory" : "project-directory";
+        } else if (archived || mode === "project" || withBranch) {
+          detail.className = "option-directory";
           detail.title = row.detail;
           const path = document.createElement("bdi");
           path.textContent = row.detail;
           detail.append(path);
         } else detail.textContent = row.detail;
-        name.append(detail);
+        if (withBranch) {
+          const checkout = document.createElement("span");
+          checkout.className = "option-checkout";
+          checkout.append(detail, branch);
+          name.append(checkout);
+        } else name.append(detail);
       }
+      if (branch && !branch.parentNode) name.append(branch);
       option.append(name);
       const facts = row.findInSession ? document.createElement("span") : option;
       if (facts !== option) {
@@ -2570,7 +2607,8 @@ export function installNavigator({
         here.textContent = "Open here";
         facts.append(here);
       }
-      if (row.thread && !row.link?.side) facts.append(pill(row.thread));
+      if (row.thread && !archived && !row.link?.side)
+        facts.append(pill(row.thread));
       if (mode === "archived") {
         option.classList.add("archive-option");
         const identity = document.createElement("small");
@@ -2592,6 +2630,7 @@ export function installNavigator({
           [
             `${searchingArchiveMessages ? "Preview" : "Restore and open"} ${row.title}`,
             row.detail,
+            branch?.title,
             row.matchedField &&
               `${row.matchedField.label} ${row.matchedField.text}`,
             timeDescription,
@@ -2639,7 +2678,9 @@ export function installNavigator({
       find.setAttribute("aria-label", find.title);
       find.setAttribute(
         "aria-description",
-        archived ? `${row.detail ?? ""} · Session ID ${row.id}` : row.detail,
+        [row.detail, branch?.title, archived && `Session ID ${row.id}`]
+          .filter(Boolean)
+          .join(" · "),
       );
       find.dataset.session = row.id;
       find.onfocus = () => highlight(index);
@@ -2657,6 +2698,7 @@ export function installNavigator({
           version: [
             row.title,
             row.detail,
+            row.thread?.gitInfo?.branch,
             row.range?.start,
             row.range?.end,
             JSON.stringify(row.matchedField),
@@ -3096,12 +3138,17 @@ export function installNavigator({
 
   function savedSessionEntry(search, thread, known, catalog) {
     const merged = { ...known?.thread, ...thread };
-    // A saved search page can predate a project move or settings change.
+    // A saved search page can predate catalog metadata changes.
     const membership = catalog.get(thread.id);
     if (membership) {
       merged.projectId = membership.projectId;
       for (const key of ["model", "modelProvider"])
         if (Object.hasOwn(membership, key)) merged[key] = membership[key];
+      if (
+        membership.gitInfo === null ||
+        membership.gitInfo?.branch !== undefined
+      )
+        merged.gitInfo = membership.gitInfo;
       // Prefer native activity from either snapshot over unrelated legacy updates.
       for (const key of ["recencyAt", "updatedAt"]) {
         const latest = sessionTime(membership[key]);
@@ -3110,11 +3157,6 @@ export function installNavigator({
       }
       merged.createdAt = sessionTime(membership.createdAt) ?? thread.createdAt;
     }
-    if (known?.thread.gitInfo?.branch && !thread.gitInfo?.branch)
-      merged.gitInfo = {
-        ...merged.gitInfo,
-        branch: known.thread.gitInfo.branch,
-      };
     return {
       ...sessionEntry(merged, search.match, null, search.snippetPattern),
       findInSession:
@@ -3648,6 +3690,7 @@ export function installNavigator({
     const title = threadTitle(thread);
     const row = {
       id: thread.id,
+      thread,
       title,
       detail: thread.cwd,
       timestamp: sessionTimestamp(thread, byCreation),
