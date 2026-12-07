@@ -4918,14 +4918,14 @@ test("fork source lookup revalidates only the recorded parent under the same vis
     return true;
   });
   await until(() => client.state.catalogStatus === "ready");
-  assert.equal(client.forkSourceId(), null);
+  assert.equal(client.sessionOrigin("source"), null);
   await client.openThread(child.id);
-  assert.equal(client.forkSourceId(), parent.id);
-  assert.equal(await client.openForkSource(child.id), false);
-  const first = client.openForkSource(parent.id);
+  assert.equal(client.sessionOrigin("source"), parent.id);
+  assert.equal(await client.openSessionOrigin("source", child.id), false);
+  const first = client.openSessionOrigin("source", parent.id);
   await until(() => held);
   const stale = held;
-  const second = client.openForkSource(parent.id);
+  const second = client.openSessionOrigin("source", parent.id);
   await until(() => held !== stale);
   stale();
   held();
@@ -4943,7 +4943,7 @@ test("fork source lookup revalidates only the recorded parent under the same vis
     ),
   );
   held = null;
-  const abandoned = client.openForkSource(parent.id);
+  const abandoned = client.openSessionOrigin("source", parent.id);
   await until(() => held);
   const abandonedReply = held;
   await client.openThread(null);
@@ -4952,18 +4952,18 @@ test("fork source lookup revalidates only the recorded parent under the same vis
   assert.equal(client.state.selectedId, null);
   await client.openThread(child.id);
   held = null;
-  const removed = client.openForkSource(parent.id);
+  const removed = client.openSessionOrigin("source", parent.id);
   await until(() => held);
   peer.notify("thread/archived", { threadId: parent.id });
   held();
   await assert.rejects(removed, /unavailable in this account/);
   held = null;
-  const switched = client.openForkSource(parent.id);
+  const switched = client.openSessionOrigin("source", parent.id);
   await until(() => held);
   peer.notify("account/updated", {});
   held();
   assert.equal(await switched, false);
-  assert.equal(client.forkSourceId(), null);
+  assert.equal(client.sessionOrigin("source"), null);
   assert.equal(
     peer.messages.filter(
       (q) => q.method === "thread/resume" && q.params.threadId === parent.id,
@@ -5006,7 +5006,7 @@ test("legacy fork source lookup pages the current account without enlarging the 
   await until(() => client.state.catalogStatus === "ready");
   const before = client.state.threads;
   scanning = true;
-  assert(await client.openForkSource(parent.id));
+  assert(await client.openSessionOrigin("source", parent.id));
   assert.equal(client.state.thread.id, parent.id);
   assert.deepEqual(
     pages.map((p) => p.cursor),
@@ -5024,7 +5024,10 @@ test("legacy fork source lookup pages the current account without enlarging the 
   );
   await client.openThread(child.id);
   cyclic = true;
-  await assert.rejects(client.openForkSource(parent.id), /Could not verify/);
+  await assert.rejects(
+    client.openSessionOrigin("source", parent.id),
+    /Could not verify/,
+  );
 });
 
 test("opening a verified fork source keeps the fork until an eligible resume succeeds", async (t) => {
@@ -5084,7 +5087,7 @@ test("opening a verified fork source keeps the fork until an eligible resume suc
     held = null;
     let current = true;
     const initial = restores;
-    const opening = client.openForkSource(parent, () => current);
+    const opening = client.openSessionOrigin("source", parent, () => current);
     await until(() => held);
     assert.equal(client.state.thread.id, child);
     assert.equal(client.state.selectedId, child);
@@ -5117,7 +5120,7 @@ test("opening a verified fork source keeps the fork until an eligible resume suc
         client.state.thread.canAcceptDirectInput,
         childAccess === true,
       );
-      assert.equal(client.forkSourceId(), parent);
+      assert.equal(client.sessionOrigin("source"), parent);
       assert(
         !peer.messages.some(
           (q) => q.method === "thread/read" && q.params.threadId === parent,
@@ -5127,13 +5130,448 @@ test("opening a verified fork source keeps the fork until an eligible resume suc
   }
   await client.openThread(child);
   held = null;
-  const changedSource = client.openForkSource(parent);
+  const changedSource = client.openSessionOrigin("source", parent);
   await until(() => held);
   forkedFromId = null;
   held(true);
   await assert.rejects(changedSource, /Writer unavailable/);
-  assert.equal(client.forkSourceId(), null);
+  assert.equal(client.sessionOrigin("source"), null);
   assert.equal(client.state.thread.id, child);
+});
+
+const originIds = Array.from(
+  { length: 4 },
+  (_, n) => `a1660000-0000-4000-8000-${String(n + 1).padStart(12, "0")}`,
+);
+const [originRoot, originParent, originChild, originOther] = originIds;
+const unloadedAgent =
+  "cannot resume an unloaded multi-agent v2 sub-agent through its parent; resume the parent first, or use thread/read to inspect it";
+const originThread = (id, parent = null, fields = {}) =>
+  row(id, 1, {
+    source: parent
+      ? { subAgent: { thread_spawn: { parent_thread_id: parent, depth: 2 } } }
+      : "cli",
+    parentThreadId: parent,
+    sessionId: originRoot,
+    canAcceptDirectInput: true,
+    cwd: "/same",
+    name: "Same title",
+    ...fields,
+  });
+const originSnapshot = (thread) => ({
+  thread,
+  initialTurnsPage: page([turn("saved", [user("u", thread.id)])]),
+});
+
+test("agent parent provenance accepts only the native immediate relationship of a saved selected child", async (t) => {
+  let child;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize")
+      p.respond(q, { userAgent: "codex/0.174.0", codexHome: "/fixture" });
+    else if (q.method === "thread/resume") p.respond(q, originSnapshot(child));
+    else return;
+    return true;
+  });
+  const spawn = originThread(originChild, originParent).source;
+  for (const [fields, parent, source] of [
+    [{}, originParent, null],
+    [{ parentThreadId: null }, originParent, null],
+    [{ canAcceptDirectInput: false }, originParent, null],
+    [
+      { source: { subAgent: { thread_spawn: { depth: 2 } } } },
+      originParent,
+      null,
+    ],
+    [{ source: null, threadSource: "subagent" }, originParent, null],
+    [{ source: "cli" }, null, null],
+    [{ source: { custom: "subagent" } }, null, null],
+    [{ source: { subAgent: {} } }, null, null],
+    [{ parentThreadId: originRoot }, null, null],
+    [
+      {
+        parentThreadId: originParent.toUpperCase(),
+        source: { subAgent: { thread_spawn: {} } },
+      },
+      null,
+      null,
+    ],
+    [
+      {
+        parentThreadId: originChild,
+        source: {
+          subAgent: { thread_spawn: { parent_thread_id: originChild } },
+        },
+      },
+      null,
+      null,
+    ],
+    [
+      { source: { subAgent: { thread_spawn: { parent_thread_id: 45 } } } },
+      null,
+      null,
+    ],
+    [{ forkedFromId: originOther, source: "vscode" }, null, originOther],
+    [{ ephemeral: true }, null, null],
+    [{ archived: true }, null, null],
+    [{ path: "/fixture/archived_sessions/leaf.jsonl" }, null, null],
+    [{ threadSource: "tui_side_chat" }, null, null],
+    [{ source: spawn, threadSource: "subagent" }, originParent, null],
+  ]) {
+    child = originThread(originChild, originParent, fields);
+    await client.openThread(originChild);
+    assert.equal(
+      client.sessionOrigin("parent"),
+      parent,
+      JSON.stringify(fields),
+    );
+    assert.equal(client.sessionOrigin("source"), source);
+    assert.equal(
+      await client.openSessionOrigin("unknown", originParent),
+      false,
+    );
+  }
+  peer.notify("thread/archived", { threadId: originParent });
+  assert.equal(client.sessionOrigin("parent"), null);
+  peer.notify("thread/unarchived", { threadId: originParent });
+  assert.equal(client.sessionOrigin("parent"), originParent);
+  peer.notify("account/updated", {});
+  assert.equal(client.sessionOrigin("parent"), null);
+});
+
+test("legacy agent children keep read-only parent navigation and scope newly available actions to the same tab visit", async (t) => {
+  let direct = false,
+    cold = false;
+  const parent = originThread(originParent, originRoot);
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.145.0" });
+    else if (q.method === "thread/resume" || q.method === "thread/read") {
+      const id = q.params.threadId,
+        thread =
+          id === originChild
+            ? originThread(id, originParent, { canAcceptDirectInput: direct })
+            : id === originParent
+              ? parent
+              : originThread(id);
+      if (cold && q.method === "thread/resume" && id !== originRoot)
+        p.receive({
+          id: q.id,
+          error: { code: -32600, message: unloadedAgent },
+        });
+      else p.respond(q, originSnapshot(thread));
+    } else return;
+    return true;
+  });
+  await client.openThread(originChild);
+  await until(() => client.state.catalogStatus === "ready");
+  let mark = peer.messages.length;
+  assert(await client.openSessionOrigin("parent", originParent));
+  assert.equal(client.state.selectedId, originParent);
+  assert(
+    !peer.messages
+      .slice(mark)
+      .some(
+        (q) =>
+          q.method === "thread/list" ||
+          q.method === "web/agentParent/available",
+      ),
+  );
+  direct = true;
+  await client.openThread(originOther);
+  await client.openThread(originChild);
+  assert.equal(client.sessionOrigin("parent"), null);
+  await client.openThread(originParent);
+  await client.openThread(originChild);
+  assert.equal(client.sessionOrigin("parent"), originParent);
+  peer.notify("thread/archived", { threadId: originParent });
+  assert.equal(client.sessionOrigin("parent"), null);
+  cold = true;
+  await client.openThread(originChild);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  mark = peer.messages.length;
+  assert(await client.openSessionOrigin("parent", originParent));
+  assert.equal(client.state.thread.id, originParent);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  assert.equal(client.sessionOrigin("parent"), originRoot);
+  assert(
+    !peer.messages
+      .slice(mark)
+      .some(
+        (q) =>
+          q.method === "thread/list" ||
+          q.method === "web/agentParent/available",
+      ),
+  );
+});
+
+test("an origin action from a direct session URL waits for the initial catalog while its visit remains current", async (t) => {
+  for (const mode of ["ready", "failed", "leave", "account", "dismiss"])
+    await t.test(mode, async (t) => {
+      const child = originThread(originChild, originParent),
+        parent = originThread(originParent, originRoot);
+      let release,
+        waiting = true;
+      const { client, peer } = await fixture(t, (p, q) => {
+        if (q.method === "initialize")
+          p.respond(q, { userAgent: "codex/0.174.0" });
+        else if (
+          q.method === "thread/list" &&
+          !q.params.sectionId &&
+          !q.params.sourceKinds.length &&
+          !q.params.includedThreadIds &&
+          waiting
+        ) {
+          waiting = false;
+          release = () =>
+            mode === "failed"
+              ? p.receive({
+                  id: q.id,
+                  error: { code: -32000, message: "Catalog unavailable" },
+                })
+              : p.respond(q, page());
+        } else if (q.method === "thread/list" && q.params.includedThreadIds)
+          p.respond(q, page([parent]));
+        else if (q.method === "thread/resume")
+          p.respond(
+            q,
+            originSnapshot(q.params.threadId === originChild ? child : parent),
+          );
+        else return;
+        return true;
+      });
+      await client.openThread(originChild);
+      await until(() => release);
+      assert.equal(client.state.catalogStatus, "loading");
+      assert.equal(client.sessionOrigin("parent"), originParent);
+      let current = true;
+      const open = client.openSessionOrigin(
+        "parent",
+        originParent,
+        () => current,
+      );
+      await setImmediate();
+      assert(
+        !peer.messages.some(
+          (q) => q.method === "thread/list" && q.params.includedThreadIds,
+        ),
+      );
+      if (mode === "leave") await client.openThread(null);
+      if (mode === "account") peer.notify("account/updated", {});
+      if (mode === "dismiss") current = false;
+      if (mode === "leave" || mode === "account")
+        assert.equal(await open, false);
+      release();
+      if (mode === "failed") await assert.rejects(open, /Could not verify/);
+      else assert.equal(await open, mode === "ready");
+      assert.equal(
+        peer.messages.filter(
+          (q) =>
+            q.method === "thread/resume" && q.params.threadId === originParent,
+        ).length,
+        mode === "ready" ? 1 : 0,
+      );
+    });
+});
+
+test("a nested agent finds the immediate parent omitted by ordinary lists without changing the catalog", async (t) => {
+  for (const [version, indexed] of [
+    ["0.174.0", true],
+    ["0.170.0", false],
+    ["0.168.0", false],
+  ])
+    await t.test(version, async (t) => {
+      const child = originThread(originChild, originParent),
+        intermediate = originThread(originParent, originRoot, {
+          canAcceptDirectInput: false,
+        });
+      let scanning = false;
+      const { client, peer } = await fixture(t, (p, q) => {
+        if (q.method === "initialize")
+          p.respond(q, { userAgent: "codex/" + version });
+        else if (q.method === "thread/resume")
+          p.respond(
+            q,
+            originSnapshot(
+              q.params.threadId === originChild ? child : intermediate,
+            ),
+          );
+        else if (scanning && q.method === "thread/list") {
+          const nested = q.params.ancestorThreadId === originRoot;
+          const first = nested && !indexed && q.params.cursor === null;
+          p.respond(
+            q,
+            first ? page([child], "next") : page(nested ? [intermediate] : []),
+          );
+        } else return;
+        return true;
+      });
+      await client.openThread(originChild);
+      await until(() => client.state.catalogStatus === "ready");
+      const before = client.state.threads.map((t) => t.id);
+      scanning = true;
+      const mark = peer.messages.length;
+      assert(await client.openSessionOrigin("parent", originParent));
+      assert.equal(client.state.thread.id, originParent);
+      assert.equal(client.sessionOrigin("parent"), originRoot);
+      assert.equal(client.state.thread.canAcceptDirectInput, false);
+      assert.deepEqual(
+        client.state.threads.map((t) => t.id),
+        before,
+      );
+      const rel = peer.messages
+        .slice(mark)
+        .filter((q) => q.method === "thread/list" && q.params.ancestorThreadId);
+      assert.equal(rel.length, indexed ? 1 : 2);
+      assert(
+        rel.every(
+          (q) =>
+            q.params.currentAccountOnly &&
+            q.params.archived === false &&
+            q.params.ancestorThreadId === originRoot &&
+            q.params.sourceKinds.length === 1 &&
+            q.params.sourceKinds[0] === "subAgent",
+        ),
+      );
+      assert.deepEqual(
+        rel[0].params.includedThreadIds,
+        indexed ? [originParent] : undefined,
+      );
+      assert(
+        !peer.messages
+          .slice(mark)
+          .some(
+            (q) =>
+              q.method === "thread/resume" && q.params.threadId === originRoot,
+          ),
+      );
+    });
+});
+
+test("cold managed parents require a scoped hit before reading history and again before adoption", async (t) => {
+  const child = originThread(originChild, originParent, {
+      sessionId: originChild,
+    }),
+    parent = originThread(originParent, originRoot, {
+      canAcceptDirectInput: false,
+    });
+  let replies = [],
+    replyMode = "unloaded",
+    checks = 0,
+    held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.168.0" });
+    else if (q.method === "web/agentParent/available") {
+      assert.deepEqual(q.params, {
+        threadId: originChild,
+        parentThreadId: originParent,
+      });
+      checks++;
+      const v = replies.shift();
+      if (v === "hold") held = () => p.respond(q, { available: true });
+      else p.respond(q, { available: v });
+    } else if (
+      q.method === "thread/resume" &&
+      q.params.threadId === originChild
+    )
+      p.respond(q, originSnapshot(child));
+    else if (q.method === "thread/read" && q.params.threadId === originParent)
+      p.respond(q, originSnapshot(parent));
+    else if (q.method === "thread/resume" && q.params.threadId === originParent)
+      p.receive({
+        id: q.id,
+        error: {
+          code: -32600,
+          message: replyMode === "unloaded" ? unloadedAgent : replyMode,
+        },
+      });
+    else return;
+    return true;
+  });
+  await client.openThread(originChild);
+  await until(() => client.state.catalogStatus === "ready");
+  const history = (q) =>
+    q.method === "thread/read" && q.params.threadId === originParent;
+  for (const [allow, message, count, read] of [
+    [[false], "unloaded", 1, false],
+    [[true], "This session is archived.", 1, false],
+    [[true, false], "unloaded", 2, false],
+    [[true, true, false], "unloaded", 3, true],
+  ]) {
+    replies = [...allow];
+    replyMode = message;
+    checks = 0;
+    const mark = peer.messages.length;
+    await assert.rejects(client.openSessionOrigin("parent", originParent));
+    assert.equal(checks, count);
+    assert.equal(peer.messages.slice(mark).some(history), read);
+    assert.equal(client.state.thread.id, originChild);
+  }
+  replies = [true, true, "hold"];
+  checks = 0;
+  const abandoned = client.openSessionOrigin("parent", originParent);
+  await until(() => held);
+  peer.notify("account/updated", {});
+  held();
+  assert.equal(await abandoned, false);
+  assert.equal(client.state.thread.id, originChild);
+  await client.openThread(originChild);
+  await until(() => client.state.catalogStatus === "ready");
+  replies = [true, true, true];
+  assert(await client.openSessionOrigin("parent", originParent));
+  assert.equal(client.state.thread.id, originParent);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  assert.match(client.state.error, /Opened read-only/);
+});
+
+test("a read-only child restores its native selection after cancelling a verified parent resume", async (t) => {
+  let held,
+    reads = 0;
+  const child = originThread(originChild, originParent, {
+      sessionId: originChild,
+    }),
+    parent = originThread(originParent, originRoot, {
+      canAcceptDirectInput: false,
+    });
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/resume" && q.params.threadId === originChild)
+      p.receive({ id: q.id, error: { code: -32600, message: unloadedAgent } });
+    else if (q.method === "thread/read" && q.params.threadId === originChild) {
+      reads++;
+      p.respond(q, originSnapshot(child));
+    } else if (q.method === "thread/list" && q.params.includedThreadIds)
+      p.respond(q, page([parent]));
+    else if (q.method === "thread/resume" && q.params.threadId === originParent)
+      held = () => p.respond(q, originSnapshot(parent));
+    else return;
+    return true;
+  });
+  await client.openThread(originChild);
+  await until(() => client.state.catalogStatus === "ready");
+  const before = reads;
+  let current = true;
+  const open = client.openSessionOrigin("parent", originParent, () => current);
+  await until(() => held);
+  current = false;
+  held();
+  assert.equal(await open, false);
+  assert.equal(client.state.thread.id, originChild);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  assert.equal(reads, before + 1);
+  assert.equal(client.sessionOrigin("parent"), originParent);
+  const recent = peer.messages
+    .filter((q) => ["thread/resume", "thread/read"].includes(q.method))
+    .slice(-2)
+    .map((q) => [q.method, q.params.threadId]);
+  assert.deepEqual(recent, [
+    ["thread/resume", originChild],
+    ["thread/read", originChild],
+  ]);
+  held = null;
+  const retry = client.openSessionOrigin("parent", originParent);
+  await until(() => held);
+  held();
+  assert(await retry);
+  assert.equal(client.state.selectedId, originParent);
 });
 
 test("exact session IDs use scoped metadata from the named and interactive sources", async (t) => {
