@@ -2335,9 +2335,9 @@ export function installNavigator({
   });
   let renderedKeyedMode;
   let groupOptionId = 0;
-  const seenSearchCursors = new Set();
-  const projectedItems = new Map();
-  let ownerVisit;
+  let seenSearchCursors = new Set();
+  let projectedItems = new Map();
+  let messageReturn, messageHistory, ownerVisit;
   let recallSelection;
   let historyAvailability;
   let outlineRecent, outlineEarlier;
@@ -2429,7 +2429,10 @@ export function installNavigator({
           sourceThreadId,
           item,
           () => current(n) && token === lookup,
-          () => dialog.close(),
+          () => {
+            if (mode === "messages") rememberMessageSearch(item);
+            dialog.close();
+          },
         );
         if (!ok && current(n) && lookup === token) {
           empty.textContent = "This message or turn is no longer available.";
@@ -3193,7 +3196,52 @@ export function installNavigator({
     return rows.reverse();
   }
 
-  function loadedResults(query, message) {
+  function rememberMessageSearch(item) {
+    if (!input.value.trim() || availableHistory() !== "online") return;
+    let rows = matches;
+    const turn = client.state.historyTurn;
+    // Revealing an older turn can make full follow-up labels available for its saved excerpts.
+    if (!localSearch && turn?.id === item.turnId) {
+      const items = new Map();
+      for (const entry of turn.items) {
+        if (
+          entry.type === "agentMessage" &&
+          entry.text?.includes(":codex-followup[")
+        ) {
+          items.set(entry.id, entry);
+          projectedItems.delete(JSON.stringify([turn.id, entry.id]));
+        }
+      }
+      if (items.size)
+        rows = matches.flatMap((row) => {
+          const entry = row.turnId === turn.id && items.get(row.itemId);
+          if (!entry) return [row];
+          const parts = indexedItemPreview(
+            entry,
+            turn,
+            input.value.trim(),
+            row.occurrence,
+          );
+          return parts?.map((part) => ({ ...row, ...part })) ?? [row];
+        });
+    }
+    messageReturn = {
+      current: client.sessionVisit(sourceThreadId),
+      query: input.value,
+      author: author.value,
+      selected: item.id,
+      page: !localSearch && {
+        history: messageHistory,
+        rows,
+        cursor: searchCursor,
+        seen: seenSearchCursors,
+        projected: projectedItems,
+      },
+      notice: empty.textContent,
+    };
+  }
+
+  function loadedResults(query, message, selectedId) {
     localSearch = true;
     const rows = loadedMessages(query, author.value);
     const offline = historyAvailability === "offline";
@@ -3203,22 +3251,30 @@ export function installNavigator({
       message = rows.length
         ? "Offline · Showing loaded messages."
         : "Offline · No matches in loaded messages.";
-    draw(rows, message || (rows.length ? "" : "No matches in loaded turns."));
+    draw(
+      rows,
+      message || (rows.length ? "" : "No matches in loaded turns."),
+      selectedId,
+    );
   }
 
   // An indexed excerpt can start inside a hidden prompt. Use the complete local item when available.
-  function indexedPreview(hit, query) {
+  function indexedPreview(hit, query, occurrence) {
     const turn =
       client.state.historyTurn?.id === hit.turnId
         ? client.state.historyTurn
         : client.state.turns.find((entry) => entry.id === hit.turnId);
     const item = turn?.items?.find((entry) => entry.id === hit.itemId);
+    return indexedItemPreview(item, turn, query, occurrence);
+  }
+
+  function indexedItemPreview(item, turn, query, occurrence) {
     if (
       item?.type !== "agentMessage" ||
       !item.text?.includes(":codex-followup[")
     )
       return null;
-    const key = JSON.stringify([hit.turnId, hit.itemId]);
+    const key = JSON.stringify([turn.id, item.id]);
     let projected = projectedItems.get(key);
     if (projected === null) return null;
     if (!projected) {
@@ -3228,7 +3284,10 @@ export function installNavigator({
         return null;
       }
       const pattern = sessionSearchPattern(query, { global: true });
-      projected = { text, matches: text.matchAll(pattern), occurrence: 0 };
+      // A jump may load this item after its earlier occurrences were listed.
+      projected = { text, matches: text.matchAll(pattern), occurrence };
+      for (let i = 0; i < occurrence; i++)
+        if (projected.matches.next().done) break;
       projectedItems.set(key, projected);
     }
     const { value: match } = projected.matches.next();
@@ -3243,6 +3302,7 @@ export function installNavigator({
   }
 
   async function findMessages(n, query, cursor) {
+    if (!cursor) messageHistory = client.state.turns;
     try {
       const page = await client.searchMessages(
         sourceThreadId,
@@ -3264,7 +3324,7 @@ export function installNavigator({
         const key = JSON.stringify([hit.turnId, hit.itemId]);
         const occurrence = counts.get(key) || 0;
         counts.set(key, occurrence + 1);
-        const previews = indexedPreview(hit, query) ?? [
+        const previews = indexedPreview(hit, query, occurrence) ?? [
           {
             occurrence,
             title: hit.snippet,
@@ -3812,8 +3872,8 @@ export function installNavigator({
     if (mode === "messages") {
       searchCursor = null;
       localSearch = false;
-      seenSearchCursors.clear();
-      projectedItems.clear();
+      seenSearchCursors = new Set();
+      projectedItems = new Map();
       if (
         !query ||
         historyAvailability === "offline" ||
@@ -4279,6 +4339,15 @@ export function installNavigator({
       (next === "recall" && client.state.thread.canAcceptDirectInput === false)
     )
       return;
+    const saved =
+      next === "messages" &&
+      !query &&
+      !searchVisit &&
+      messageReturn?.current() &&
+      client.historyAvailability(client.state.selectedId) === "online"
+        ? messageReturn
+        : null;
+    messageReturn = null;
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
@@ -4286,18 +4355,18 @@ export function installNavigator({
     sourceAccount = client.state.catalogAccount;
     setSearchSort(false);
     byId("navigator-author").hidden = mode !== "messages";
-    author.value = "all";
+    author.value = saved?.author ?? "all";
     scope = mode === "groups" ? "" : filter;
     catalogLinkScope = initialLinkScope;
     sourceThreadId = client.state.selectedId;
     ownerVisit =
       next === "recall"
         ? client.sessionVisit(sourceThreadId, { allowOffline: true })
-        : searchVisit;
+        : (saved?.current ?? searchVisit);
     recallSelection = next === "recall" ? readComposerSelection() : null;
     matches = [];
     input.readOnly = false;
-    input.value = query;
+    input.value = saved?.query ?? query;
     const sessions = mode === "sessions";
     const choosingLink = Boolean(catalogLinkScope);
     keyboardTarget.removeAttribute("aria-activedescendant");
@@ -4338,8 +4407,25 @@ export function installNavigator({
       input.removeAttribute("aria-description");
     }
     dialog.showModal();
-    update("", initialGroup);
+    if (saved && (!saved.page || saved.page.history === client.state.turns)) {
+      ++generation;
+      historyAvailability = availableHistory();
+      more.disabled = false;
+      if (saved.page) {
+        const page = saved.page;
+        messageHistory = page.history;
+        searchCursor = page.cursor;
+        localSearch = false;
+        seenSearchCursors = page.seen;
+        projectedItems = page.projected;
+        more.hidden = !searchCursor;
+        more.textContent = "More matches";
+        draw(page.rows, "", saved.selected);
+      } else loadedResults(saved.query.trim(), saved.notice, saved.selected);
+      highlightedOption?.scrollIntoView({ block: "nearest" });
+    } else update("", initialGroup);
     keyboardTarget.focus();
+    if (saved) input.select();
     if (initialGroup && matches[selected]?.id === initialGroup)
       highlightedOption?.scrollIntoView({ block: "nearest" });
   }
@@ -4610,7 +4696,14 @@ export function installNavigator({
     dialog.removeAttribute("aria-busy");
     generation++;
     clearTimeout(timer);
-    projectedItems.clear();
+    if (mode === "messages") {
+      projectedItems = new Map();
+      seenSearchCursors = new Set();
+      messageHistory = null;
+      matches = [];
+      list.replaceChildren();
+      input.value = "";
+    }
     client.cancelSavedSearches();
     sessionSearch = null;
     projectPage = null;
@@ -4785,6 +4878,7 @@ export function installNavigator({
     showLinkedSessions: (query, matches) =>
       show("sessions", "", query, matches),
     checkSearchOwner(calendarChanged) {
+      if (messageReturn && !messageReturn.current()) messageReturn = null;
       if (!dialog.open) {
         if (archivePreview) closeArchivePreview(false);
         return;

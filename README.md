@@ -169,7 +169,7 @@ While the inbox is open, you can leave a partially answered question and return 
 
 A dot beside a session title means the daemon has an unread result. Viewing the end of the latest result in a focused conversation marks it read for the browser and TUI. From the session list, choose **Mark as read** to clear the dot or **Mark as unread** to flag a conversation to revisit. These actions are available when the daemon supplies a read receipt for the session. The **Unread** filter reflects changes from other windows and the TUI.
 
-Choose **Open at first unread** from a session’s menu to resume at the first unread turn. Inside a conversation, **Turn outline** jumps between loaded turns. Use **Search this conversation** to find your prompts and Codex replies and jump to a match. Paginated sessions support searching saved messages in earlier turns. Legacy sessions can search the turns you have loaded.
+Choose **Open at first unread** from a session’s menu to resume at the first unread turn. Inside a conversation, **Turn outline** jumps between loaded turns. Use **Search this conversation** to find your prompts and Codex replies and jump to a match. Reopen search to return to that occurrence, or type to replace the selected query. If the conversation changed, search starts again with the same words and author. Paginated sessions support searching saved messages in earlier turns. Legacy sessions can search the turns you have loaded.
 
 Messages and the turn outline show the local date beside the time for any day other than today. Dates outside the current year include the year. You can search the outline by the date or time shown.
 
