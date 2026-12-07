@@ -120,19 +120,23 @@ async function verify(browser, width) {
         await badge.getAttribute("title"),
         `Recorded Git branch: ${name}`,
       );
-      const accessible = await row(i).ariaSnapshot();
-      assert(
-        accessible.includes(name) && accessible.includes("Recorded Git branch"),
-      );
-      const visible = await badge.evaluate((node) => {
-        const box = node.getBoundingClientRect();
-        const row = node.closest(".session-row").getBoundingClientRect();
+      await page
+        .getByRole("button", { name: `Recorded Git branch: ${name}` })
+        .waitFor();
+      const visible = await page.evaluate((id) => {
+        const row = document.querySelector(
+          `.session-row[data-thread-id="${id}"]`,
+        );
+        const badge = row?.querySelector(".row-branch");
+        if (!badge) return false;
+        const box = badge.getBoundingClientRect();
+        const bounds = row.getBoundingClientRect();
         return (
           box.width > 0 &&
-          box.left >= row.left - 1 &&
-          box.right <= row.right + 1
+          box.left >= bounds.left - 1 &&
+          box.right <= bounds.right + 1
         );
-      });
+      }, ids[i]);
       assert(visible, `The recorded branch should fit in its ${width}px row`);
     }
     for (const i of [4, 8, 9])
@@ -206,6 +210,10 @@ async function verify(browser, width) {
     await search.fill(query);
     const matching = hit(threads[0].name);
     const reason = matching.locator("small").filter({ hasText: "Branch ·" });
+    assert.equal(
+      await matching.locator('[title^="Recorded Git branch:"]').count(),
+      0,
+    );
     await reason.locator("mark").waitFor();
     assert.equal(await reason.locator("mark").innerText(), token);
     assert.equal(await reason.getAttribute("title"), branch("renamed"));
@@ -243,6 +251,11 @@ async function verify(browser, width) {
         ["attention", 5],
       ]) {
         await tap(page.locator(`#session-activity [data-scope="${scope}"]`));
+        await hit(threads[i].name)
+          .locator(
+            `[title=${JSON.stringify(`Recorded Git branch: ${threads[i].gitInfo.branch}`)}]`,
+          )
+          .waitFor();
         await search.fill(query);
         assert.equal(
           await hit(threads[i].name).locator("mark").innerText(),
@@ -268,13 +281,184 @@ async function verify(browser, width) {
     await page.close();
   }
 }
+async function verifyUnfilteredPicker(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1360, height: 800 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  page.setDefaultTimeout(5000);
+  const title = "Same checkout report";
+  const prefix = `release/${"quarterly-reconciliation/".repeat(4)}`;
+  const sessions = ["north", "south", null, " ", "HEAD"].map((suffix, i) => ({
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    name: i < 2 ? title : `Other report ${i}`,
+    cwd: "/workspace/reports",
+    updatedAt: 1790000000 - i,
+    source: "cli",
+    gitInfo: { branch: i < 2 ? prefix + suffix : suffix },
+    status: { type: "idle" },
+    canAcceptDirectInput: true,
+  }));
+  const opened = [];
+  try {
+    await fixture([], ({ peer, id, method, params }) => {
+      const send = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+      else if (method === "web/preferences/get")
+        send({ palette: "github", mobileFontSizes: { other: 24 } });
+      else if (method === "thread/list")
+        send({
+          data:
+            params.archived || params.sectionId || params.sourceKinds?.length
+              ? []
+              : sessions,
+          nextCursor: null,
+        });
+      else if (method === "thread/search") {
+        send({
+          data: [
+            {
+              thread: {
+                ...sessions[0],
+                gitInfo: { branch: "old-index-value" },
+              },
+              snippet: "Saved matching report",
+            },
+          ],
+          nextCursor: null,
+        });
+      } else if (method === "thread/resume") {
+        opened.push(params.threadId);
+        send({
+          thread: sessions.find((session) => session.id === params.threadId),
+          initialTurnsPage: { data: [], nextCursor: null },
+        });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator(".session-row").first().waitFor();
+    const activate = (node) => (phone ? node.tap() : node.press("Enter"));
+    await activate(page.locator("#switch-session"));
+    const picker = page.locator("#navigator[open]"),
+      field = picker.getByRole("combobox");
+    const option = (session) =>
+      picker
+        .locator(".navigator-option")
+        .filter({ hasText: session.name })
+        .nth(session === sessions[1] ? 1 : 0);
+    for (const session of sessions.slice(0, 2)) {
+      const branch = session.gitInfo.branch;
+      const marker = option(session).locator(
+        `[title=${JSON.stringify(`Recorded Git branch: ${branch}`)}]`,
+      );
+      await assert.doesNotReject(
+        marker.waitFor(),
+        "The session picker should show the recorded branch with an empty search",
+      );
+      assert((await option(session).ariaSnapshot()).includes(branch));
+      assert((await option(session).innerText()).includes(session.cwd));
+      await marker.scrollIntoViewIfNeeded();
+      const suffixVisible = await marker.evaluate((label) => {
+        const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+        for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+          if (!text.data.includes("quarterly-reconciliation")) continue;
+          const range = document.createRange();
+          range.setStart(text, text.length - 5);
+          range.setEnd(text, text.length);
+          const box = range.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            [box.left + 1, box.right - 1].every((x) =>
+              label.contains(
+                document.elementFromPoint(x, box.top + box.height / 2),
+              ),
+            )
+          );
+        }
+        return false;
+      });
+      assert(
+        suffixVisible,
+        `Both ends of ${branch.slice(-5)} must be visibly painted`,
+      );
+    }
+    for (const session of sessions.slice(2))
+      assert.equal(
+        await option(session)
+          .locator('[title^="Recorded Git branch:"]')
+          .count(),
+        0,
+      );
+    await field.fill(title);
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll("#navigator-list .navigator-option")
+          .length === 2,
+    );
+    assert.equal(
+      await option(sessions[1])
+        .locator("[title^='Recorded Git branch:']")
+        .count(),
+      1,
+    );
+    const first = option(sessions[0]);
+    await first.getByText("Saved matching report", { exact: true }).waitFor();
+    const branchMarker = first.locator(".row-branch");
+    for (const branch of ["release/renamed", null]) {
+      sessions[0].gitInfo.branch = branch;
+      await page.locator("#refresh").evaluate((button) => button.click());
+      if (branch) {
+        await first
+          .locator(
+            `[title=${JSON.stringify(`Recorded Git branch: ${branch}`)}]`,
+          )
+          .waitFor();
+      } else {
+        await branchMarker.waitFor({ state: "detached" });
+      }
+      assert.equal(await field.inputValue(), title);
+      assert.equal(
+        await first.getByText("Saved matching report", { exact: true }).count(),
+        1,
+      );
+      assert(!(await first.ariaSnapshot()).includes("old-index-value"));
+    }
+    assert.deepEqual(opened, []);
+    if (phone) await option(sessions[1]).tap();
+    else {
+      await field.press("ArrowDown");
+      await page.waitForFunction(
+        (branch) =>
+          [
+            ...document.querySelectorAll(
+              '#navigator-list [aria-selected="true"] [title]',
+            ),
+          ].some((node) => node.title === `Recorded Git branch: ${branch}`),
+        sessions[1].gitInfo.branch,
+      );
+      await page.keyboard.press("Enter");
+    }
+    await page.waitForURL(
+      (url) => url.searchParams.get("thread") === sessions[1].id,
+    );
+    assert.deepEqual(opened, [sessions[1].id]);
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const browser = await (
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
-      for (const width of [1360, 320]) await verify(browser, width);
+      for (const width of [1360, 320]) {
+        await verifyUnfilteredPicker(browser, width === 320);
+        await verify(browser, width);
+      }
     } finally {
       await browser.close();
     }
