@@ -1,6 +1,6 @@
 // Isolated browser fixture using the same thread items and notifications as the daemon.
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const [root, parent, alpha, beta, gamma, sibling, saved, foreign] = Array.from(
@@ -436,12 +436,178 @@ async function verifyChildTurns(browser) {
     await page.close();
   }
 }
+async function verifySavedChildren(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 360 : 1100, height: 800 },
+    hasTouch: phone,
+    isMobile: phone,
+  });
+  page.setDefaultTimeout(5000);
+  const queries = [];
+  let fails = true,
+    held,
+    pageReply,
+    socket,
+    empty = false,
+    hold = false;
+  const child = (id, label, owner = parent) => ({
+    id,
+    name: label,
+    status: { type: "notLoaded" },
+    source: {
+      subAgent: {
+        thread_spawn: { parent_thread_id: owner, agent_path: `/root/${label}` },
+      },
+    },
+    parentThreadId: owner,
+  });
+  const hit = (el) => (phone ? el.tap() : el.click());
+  try {
+    await fixture([parent, root], ({ peer, id, method, params }) => {
+      socket = peer;
+      const reply = (data, nextCursor = null) =>
+        peer.send(JSON.stringify({ id, result: { data, nextCursor } }));
+      if (method === "initialize")
+        peer.send(
+          JSON.stringify({ id, result: { userAgent: "codex/0.174.0" } }),
+        );
+      else if (method === "thread/list" && params.parentThreadId) {
+        queries.push(params);
+        assert.equal(params.parentThreadId, parent);
+        assert.equal(params.currentAccountOnly, true);
+        assert.deepEqual(params.sourceKinds, ["subAgent"]);
+        if (hold) held = () => reply([child(gamma, "retired")]);
+        else if (empty) reply([]);
+        else if (!params.cursor)
+          reply(
+            [
+              child(alpha, "reviewer"),
+              child(gamma, "grandchild", alpha),
+              { ...child(sibling, "conflict"), parentThreadId: alpha },
+              { ...child(foreign, "fork"), forkedFromId: parent },
+              { ...child(saved, "side"), attachedToThreadId: parent },
+              { ...child(root, "temp"), ephemeral: true },
+            ],
+            "next-page",
+          );
+        else if (fails) {
+          fails = false;
+          peer.send(
+            JSON.stringify({
+              id,
+              error: { code: -32000, message: "Temporary lookup failure" },
+            }),
+          );
+        } else
+          pageReply = () =>
+            reply([child(alpha, "reviewer"), child(beta, "editor")]);
+      } else if (
+        method === "thread/list" &&
+        params.sourceKinds?.includes("subAgent") &&
+        !params.sectionId
+      ) {
+        reply([
+          { ...child(foreign, "wrong-family", root), parentThreadId: parent },
+        ]);
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(`${origin}/#token=test`);
+    const row = (id) => page.locator(`[data-thread-id="${id}"].session-row`);
+    const panel = page.locator("#child-agents"),
+      links = panel.getByRole("link"),
+      pager = panel.locator("#child-agents-more");
+    const find = page.getByRole("menuitem", {
+      name: "Find child agents",
+      exact: true,
+    });
+    const header = async () => {
+      await hit(page.locator("#thread-actions"));
+      await hit(find);
+    };
+    await row(parent).waitFor();
+    assert.equal(queries.length, 0);
+    await hit(
+      page
+        .locator(`[id="session-entry-${parent}"]`)
+        .getByRole("button", { name: /Actions for/ }),
+    );
+    await hit(find);
+    await links.filter({ hasText: "/root/reviewer" }).waitFor();
+    assert.equal(await links.count(), 1);
+    assert.equal(
+      await panel.locator(".child-status").first().innerText(),
+      "Saved",
+    );
+    assert.equal(await panel.evaluate((e) => e.open), true);
+    assert.equal(queries.length, 1);
+    await page.locator("#message").fill("Keep my parent draft");
+    await hit(pager);
+    await panel.getByText("Temporary lookup failure").waitFor();
+    await hit(pager);
+    await panel.getByText("Finding child agents…").waitFor();
+    const status = (id, value) =>
+      socket.send(
+        JSON.stringify({
+          method: "thread/status/changed",
+          params: { threadId: id, status: value },
+        }),
+      );
+    for (const id of [alpha, beta])
+      status(id, { type: "active", activeFlags: ["waitingOnApproval"] });
+    const badge = (id) =>
+      panel.locator(`[data-child-id="${id}"] .child-status`);
+    await badge(alpha).filter({ hasText: "Waiting for approval" }).waitFor();
+    pageReply();
+    await badge(beta).filter({ hasText: "Waiting for approval" }).waitFor();
+    assert.equal(await badge(alpha).textContent(), "Waiting for approval");
+    status(beta, { type: "systemError" });
+    await badge(beta).filter({ hasText: "Failed" }).waitFor();
+    await links.filter({ hasText: "/root/editor" }).waitFor();
+    assert.equal(await links.count(), 2);
+    assert.equal(await pager.isVisible(), false);
+    assert.deepEqual(
+      queries.map((q) => q.cursor),
+      [undefined, "next-page", "next-page"],
+    );
+    await hit(links.filter({ hasText: "/root/editor" }));
+    await page.waitForURL((u) => u.searchParams.get("thread") === beta);
+    await page.goBack();
+    await page.waitForFunction(
+      () => document.getElementById("message").value === "Keep my parent draft",
+    );
+    const notice = page.getByRole("button", { name: "Dismiss notice" });
+    if (await notice.isVisible()) await hit(notice);
+    empty = true;
+    await header();
+    await panel.getByText("No saved child agents found.").waitFor();
+    hold = true;
+    await header();
+    await panel.getByText("Finding child agents…").waitFor();
+    assert(held);
+    await page.goBack();
+    await row(root).waitFor();
+    await hit(row(root));
+    await page.waitForURL((u) => u.searchParams.get("thread") === root);
+    held();
+    await page.waitForFunction(
+      () => !document.getElementById("child-agents").open,
+    );
+    assert.equal(await page.getByText("/root/retired").count(), 0);
+  } finally {
+    await page.close();
+  }
+}
 if (require.main === module)
   (async () => {
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const browser = await engine.launch({
+      executablePath:
+        engine === chromium ? process.env.CHROMIUM_EXECUTABLE_PATH : undefined,
     });
     try {
+      for (const phone of [false, true])
+        await verifySavedChildren(browser, phone);
       await verifyChildTurns(browser);
       await verify(browser, false);
       await verify(browser, true);
