@@ -359,9 +359,30 @@ async function check(browser, phone) {
     await count(26);
     assert(!queries.some((p) => p.cursor));
     assert.equal(await row(sessions[1]).count(), 0);
+    const priorMatches = new Set(
+      await page
+        .locator("#session-list .session-row")
+        .evaluateAll((rows) => rows.map((r) => r.dataset.threadId)),
+    );
     await action(button("More title matches"));
     await count(29);
     await button("Titles searched").waitFor();
+    const firstNewId = (
+      await page
+        .locator("#session-list .session-entry:not([hidden]) .session-row")
+        .evaluateAll((rows) => rows.map((r) => r.dataset.threadId))
+    ).find((id) => !priorMatches.has(id));
+    const firstNew = page.locator(
+      `.session-row[data-thread-id="${firstNewId}"]`,
+    );
+    await firstNew.and(page.locator(":focus")).waitFor();
+    assert(
+      await firstNew.evaluate((r) => {
+        const box = r.getBoundingClientRect();
+        const view = r.closest("#catalog").getBoundingClientRect();
+        return box.top >= view.top && box.bottom <= view.bottom;
+      }),
+    );
     assert(queries.some((p) => p.searchTerm === term && p.cursor));
     await row(sessions[55]).locator(".row-title mark").waitFor();
     await row(sessions[0]).waitFor();
