@@ -118,18 +118,24 @@ fn identity(account: &Value, sessions: Option<&Value>) -> Option<String> {
     Some(format!("{:x}", Sha256::digest(key.as_bytes())))
 }
 
-pub(in super::super) async fn read_owner(peer: &mut DaemonRpc) -> anyhow::Result<String> {
+pub(in super::super) async fn read_owner_identity(
+    peer: &mut DaemonRpc,
+) -> anyhow::Result<(String, bool)> {
     let account = peer.call("account/read", json!({})).await?;
     if let Some(owner) = identity(&account, None) {
-        return Ok(owner);
+        return Ok((owner, account["account"]["type"] == "chatgpt"));
     }
     if account["account"]["type"] == "chatgpt" {
         let sessions = peer.call("accountSession/list", json!({})).await?;
         if let Some(owner) = identity(&account, Some(&sessions)) {
-            return Ok(owner);
+            return Ok((owner, true));
         }
     }
     anyhow::bail!("Could not identify the active account and workspace for auto-answer.")
+}
+
+pub(in super::super) async fn read_owner(peer: &mut DaemonRpc) -> anyhow::Result<String> {
+    Ok(read_owner_identity(peer).await?.0)
 }
 
 pub(in super::super) struct Store {

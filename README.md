@@ -91,7 +91,11 @@ In the picker, **Page Down** and **Page Up** move the highlight one visible page
 
 If the session list fails to load, choose **Retry loading sessions** in the picker to retry the same page. You can still browse previously loaded sessions while the daemon reconnects.
 
-A dot on **Preferences** in the main window means a newer web console is available. Choose **Reload for update** when you’re ready. Reload keeps saved message drafts. If a message is still sending or an unsaved answer or attachment would be lost, the console explains what to do before reloading.
+A dot on **Preferences** in the main window means a different web console version is available. Choose **Reload for update** when you’re ready. Reload keeps saved message drafts. If a message is still sending or an unsaved answer or attachment would be lost, the console explains what to do before reloading.
+
+After a brief disconnect, the console can restore an unfinished answer when it verifies the same account and question. **Review saved answers** lets you copy an answer that needs manual re-entry.
+
+If the host needs to reload a tab to reconnect, **Review unsaved work** lets you copy an unfinished answer or save an image that exists only in that tab. Choose **Keep this tab open** to return to it later, or **Discard and reconnect** when you have what you need. If delivery was unconfirmed, check the conversation before sending the message again.
 
 Drag a filled pin up or down to reorder **Pinned**. Release at the line above or below another pinned session. You can also focus the pin and press **Alt+Up** or **Alt+Down**, or choose **Move up in Pinned** or **Move down in Pinned** from the row’s **•••** menu. To move farther in one step, choose **Move to top of Pinned** or **Move to bottom of Pinned** from the row menu. These destinations use the full pinned list even when a filter hides other sessions. A click or tap on the pin still unpins it. The shared daemon saves the order.
 
