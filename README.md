@@ -145,7 +145,7 @@ When a saved conversation matches, **Find a session** highlights the matching wo
 
 Paste a full session ID and choose **Find by ID** to find an older session. Your filters still apply. The session marked **Exact ID** appears first. In the session switcher, conversations that mention the ID appear below it. Older daemons support ID matching for sessions already loaded in the list.
 
-Paste a link from **Copy session link** into the list and choose **Find linked session** or **Find linked side chat**. The result shows the destination and, for a side chat, its parent session. Open the result with a click, tap, or **Enter**. Paste a list from **Copy session links** and choose **Find linked sessions** to pick a conversation. The session switcher accepts the same links.
+Paste a link from **Copy session link** into the list and choose **Find linked session** or **Find linked side chat**. The result shows the destination and, for a side chat, its parent session. Open the result with a click, tap, or **Enter**. Middle-click the result to open it in a new tab after the host verifies the link. Paste a list from **Copy session links** and choose **Find linked sessions** to pick a conversation. The session switcher accepts the same links.
 
 **Search titles** finds older sessions across working directories by saved title or preview. Select a directory to narrow the search. Use the same capitalization as the saved text. Results appear in the list, and **More title matches** loads the next page. Typing searches locally. With no visible matches, **Enter** opens full-text search from the default list or searches titles in the selected directory. In **Drafts**, only the search button sends your query to the daemon.
 

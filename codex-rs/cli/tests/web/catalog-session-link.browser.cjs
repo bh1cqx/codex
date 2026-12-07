@@ -110,7 +110,7 @@ async function check(browser, phone) {
         send({ data: [], nextCursor: null });
       } else return app.handle(q);
       return true;
-    })(page);
+    })(page.context());
     const click = (n) => (phone ? n.tap() : n.click());
     const btn = (name) => page.getByRole("button", { name, exact: true });
     const catalog = page.locator("#catalog"),
@@ -154,7 +154,78 @@ async function check(browser, phone) {
     const sideLink = await copy("#side-row-menu");
     assert.equal(mainLink, `${origin}/?thread=${main.id}`);
     assert.equal(sideLink, `${mainLink}&side=${side.id}`);
+    if (!phone) {
+      await page.goto(origin + "/#token=test");
+      await mainEntry.waitFor();
+      const turnLink = sideLink + "&focusTurn=saved-side";
+      const row = catalog.locator(".linked-session-result");
+      async function reserve() {
+        await query.fill("");
+        await query.fill(turnLink);
+        await click(findSide);
+        await row.waitFor();
+        const checked = focusedLookups.length;
+        const waiting = new Promise((resolve) => {
+          hold = resolve;
+        });
+        const [tab, reply] = await Promise.all([
+          page.context().waitForEvent("page", { timeout: 5000 }),
+          waiting,
+          row.click({ button: "middle" }),
+        ]);
+        assert(focusedLookups.length > checked);
+        await tab.getByText("Checking session link…").waitFor();
+        assert.equal(tab.url(), "about:blank");
+        assert(await tab.evaluate(() => window.opener === null));
+        return { tab, reply };
+      }
+      const opened = await reserve();
+      assert.equal(await opened.tab.evaluate(() => sessionStorage.length), 0);
+      opened.reply();
+      await opened.tab
+        .locator("[data-catchup-target][data-linked-turn]")
+        .waitFor();
+      const target = new URL(opened.tab.url());
+      assert.deepEqual(Object.fromEntries(target.searchParams), {
+        thread: main.id,
+        side: side.id,
+        focusTurn: "saved-side",
+        view: "session",
+      });
+      assert.equal(await opened.tab.evaluate(() => document.referrer), "");
+      assert.equal(await query.inputValue(), turnLink);
+      assert.equal(new URL(page.url()).search, "");
+      assert(await row.evaluate((button) => button === document.activeElement));
+      await opened.tab.close();
+
+      const readerMoved = await reserve();
+      await query.focus();
+      readerMoved.reply();
+      await readerMoved.tab.locator("[data-linked-turn]").waitFor();
+      assert(await query.evaluate((input) => input === document.activeElement));
+      await readerMoved.tab.close();
+
+      const visits = resumptions().length;
+      const changed = await reserve();
+      await changed.tab.goto("about:blank#reading");
+      await query.fill("");
+      changed.reply();
+      await mainEntry.waitFor();
+      assert.equal(changed.tab.url(), "about:blank#reading");
+      await changed.tab.close();
+
+      const stale = await reserve();
+      const canceled = stale.tab.waitForEvent("close");
+      await query.fill(sideLink + "&focusTurn=another-turn");
+      await canceled;
+      stale.reply();
+      await mainEntry.waitFor({ state: "hidden" });
+      assert.equal(resumptions().length, visits);
+      await query.fill("");
+      await mainEntry.waitFor();
+    }
     fresh = false;
+    await page.goto("about:blank");
     await page.goto(origin + "/#token=test");
     await catalog.getByText(sessions[0].name, { exact: true }).waitFor();
     assert.equal(await mainEntry.count(), 0);

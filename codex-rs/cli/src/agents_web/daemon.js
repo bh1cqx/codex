@@ -8468,6 +8468,9 @@ export function createAgentClient({
     setCatalogFilter,
     narrowCatalogSearch,
     catalogSessionById,
+    get canVerifyCatalogLinks() {
+      return verifyLoadedMembership && acceptsListIds;
+    },
     canFindChildAgents,
     beginChildAgents,
     sessionOrigin,

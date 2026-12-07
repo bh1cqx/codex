@@ -285,6 +285,7 @@ const client = createAgentClient({
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   beforeDisconnect(current) {
+    pendingLinkedTab?.finish();
     if (reconnectSelectionOwner) {
       // This socket never verified the owner of newly checked rows.
       const unverified = new Set(
@@ -345,6 +346,7 @@ const client = createAgentClient({
     )
       $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      pendingLinkedTab?.finish();
       reconnectSelectionOwner = undefined;
       selectionOwner = null;
       reloadedSelection = null;
@@ -781,10 +783,12 @@ function updateUrl(id, replace = false, side = null, turn = null) {
   }
 }
 let linkActivation = 0;
+let pendingLinkedTab;
 function openThread(id, push = true, side = null, turn = null) {
   if (push) reloadedSelection = null;
   if (turn) cancelReadingPosition();
   linkActivation++;
+  pendingLinkedTab?.finish();
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
   pendingCatalogReturn = null;
   if (!sessionWindow && id && state?.mainId !== id) {
@@ -1542,12 +1546,15 @@ function openFileTab(target, popup = false) {
   url.searchParams.set("view", "file");
   openPrivateTab(url, popup);
 }
-function openPrivateTab(url, popup = false) {
+function privateTabHref(url) {
   // The loopback server grants access through the launch fragment. HTTPS tunnels bootstrap their own.
   if (url.protocol === "http:" && token)
     url.hash = new URLSearchParams({ token });
+  return url.href;
+}
+function openPrivateTab(url, popup = false) {
   window.open(
-    url.href,
+    privateTabHref(url),
     "_blank",
     popup
       ? "popup,noopener,noreferrer,width=920,height=760"
@@ -2722,6 +2729,7 @@ const {
   restorePrompt,
 });
 window.addEventListener("popstate", () => {
+  pendingLinkedTab?.finish();
   decisionInbox.close(false);
   $("dialog").close();
   const params = new URLSearchParams(location.search);
@@ -3236,26 +3244,109 @@ function draftMarker() {
   marker.title = "Unsent reply in this tab";
   return marker;
 }
+function reserveLinkedSessionTab(restoreResultFocus) {
+  // Keep the handle only while this neutral document still belongs to the gesture.
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) {
+    rowFeedback("Your browser blocked the new tab. Allow pop-ups for this site.");
+    return;
+  }
+  tab.opener = null;
+  const initial = tab.document;
+  // A script-opened auxiliary tab starts with a copy of the opener's session storage.
+  try {
+    initial.defaultView.sessionStorage.clear();
+  } catch {
+    // Storage can be unavailable under browser privacy settings.
+  }
+  initial.documentElement.lang = document.documentElement.lang;
+  initial.title = "Checking session link…";
+  initial.body.textContent = initial.title;
+  function stillWaiting() {
+    try {
+      return (
+        !tab.closed &&
+        tab.document === initial &&
+        tab.location.href === "about:blank"
+      );
+    } catch {
+      return false;
+    }
+  }
+  pendingLinkedTab = {
+    scope: catalogReturnScope(),
+    restoreResultFocus,
+    finish(url) {
+      if (pendingLinkedTab !== this) return;
+      pendingLinkedTab = null;
+      if (!stillWaiting()) return;
+      if (!url) {
+        tab.close();
+        return;
+      }
+      const anchor = initial.createElement("a");
+      anchor.rel = "noreferrer";
+      anchor.href = privateTabHref(url);
+      initial.body.append(anchor);
+      anchor.click();
+    },
+  };
+  return pendingLinkedTab;
+}
+
 function linkedSessionRow(query, link, title, detail) {
   const item = el("li", "session-entry");
   item.id = `session-entry-${link.main}`;
-  const row = button("", "session-row linked-session-result", async () => {
-    const attempt = ++linkActivation;
-    const target = link.side || link.main;
-    const result = await client.searchCatalogLink(query, link, true);
+  const row = button("", "session-row linked-session-result", activate);
+  row.onauxclick = activate;
+  async function activate(event) {
     if (
-      !result?.thread ||
-      attempt !== linkActivation ||
-      $("query").value.trim() !== query
+      event.defaultPrevented ||
+      row.disabled ||
+      row.closest("[inert], [hidden]") ||
+      !$("session-list").contains(row)
     )
       return;
-    renderCatalog();
-    if (
-      $("session-list").querySelector(".linked-session-result")?.dataset
-        .linkTarget === target
-    )
-      openThread(link.main, true, link.side, link.turn ?? null);
-  });
+    const separate = event.type === "auxclick";
+    if (separate && event.button !== 1) return;
+    pendingLinkedTab?.finish();
+    const attempt = ++linkActivation;
+    let reserved;
+    if (separate) {
+      event.preventDefault();
+      if (!client.canVerifyCatalogLinks) {
+        rowFeedback("This host cannot verify a session link for a new tab.");
+        return;
+      }
+      reserved = reserveLinkedSessionTab(document.activeElement === row);
+      if (!reserved) return;
+    }
+    try {
+      const result = await client.searchCatalogLink(query, link, true);
+      if (
+        result?.thread?.id !== link.main ||
+        attempt !== linkActivation ||
+        $("query").value.trim() !== query
+      )
+        return;
+      renderCatalog();
+      const visible = $("session-list").querySelector(".linked-session-result");
+      if (visible?.dataset.linkTarget !== (link.side || link.main)) return;
+      if (reserved) {
+        if (
+          pendingLinkedTab === reserved &&
+          reserved.restoreResultFocus &&
+          document.activeElement === document.body
+        )
+          visible.focus({ preventScroll: true });
+        const url = sessionUrl(link.main, link.side, link.turn);
+        url.searchParams.set("view", "session");
+        reserved.finish(url);
+      } else openThread(link.main, true, link.side, link.turn ?? null);
+    } finally {
+      reserved?.finish();
+    }
+  }
   row.dataset.linkTarget = link.side || link.main;
   const labels = el("span", "linked-result-labels");
   const name = el("strong", "", title);
@@ -4417,6 +4508,8 @@ for (const type of [
   document.addEventListener(
     type,
     (event) => {
+      if (pendingLinkedTab && (type === "focusin" || event.isTrusted))
+        pendingLinkedTab.restoreResultFocus = false;
       if (type !== "focusin" && event.isTrusted) {
         settleLatest = false;
         pendingTurnLink = null;
@@ -4712,6 +4805,8 @@ function checkFilterOwner(force = false) {
 }
 function renderCatalog() {
   if (!state) return;
+  if (pendingLinkedTab && pendingLinkedTab.scope !== catalogReturnScope())
+    pendingLinkedTab.finish();
   if (reloadedSelection && reloadedSelection.scope !== catalogReturnScope())
     reloadedSelection = null;
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
@@ -14667,6 +14762,7 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("pagehide", (event) => {
+  pendingLinkedTab?.finish();
   // Some browsers dispatch visibilitychange after the final pagehide save.
   catalogViewHidden = true;
   rememberCatalogView(departingCatalogPosition);
