@@ -1405,6 +1405,8 @@ kbd {
   bottom: max(16px, env(safe-area-inset-bottom));
   margin: auto;
   width: max-content;
+  max-width: calc(100% - 24px);
+  overflow-wrap: anywhere;
   padding: 7px 12px;
   color: var(--on-bar);
   background: var(--bar);
