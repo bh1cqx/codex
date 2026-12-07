@@ -2254,8 +2254,9 @@ export function installNavigator({
     }
   };
   inboxButton.onclick = () => {
+    const query = input.value;
     dialog.close();
-    openDecisionInbox?.();
+    openDecisionInbox?.(query);
   };
   const author = byId("navigator-author").querySelector("select");
   let sessionSearch,

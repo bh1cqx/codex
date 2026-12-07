@@ -1415,10 +1415,18 @@
         <button type="button" class="secondary">Check older sessions</button>
       </div>
       <div class="inbox-panels">
-        <section
-          id="inbox-list"
-          aria-label="Sessions needing attention"
-        ></section>
+        <div id="inbox-list-pane">
+          <input
+            id="inbox-query"
+            type="search"
+            class="answer-field"
+            aria-label="Filter inbox sessions"
+            placeholder="Filter inbox sessions"
+            aria-controls="inbox-list"
+            autocomplete="off"
+          />
+          <section id="inbox-list" aria-label="Sessions needing attention"></section>
+        </div>
         <section id="inbox-detail" aria-labelledby="inbox-owner">
           <h3 id="inbox-owner" tabindex="-1">Select a session</h3>
           <p id="inbox-location" dir="auto"></p>
