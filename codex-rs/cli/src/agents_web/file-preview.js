@@ -303,6 +303,115 @@ function showPreviewMatch(range, pane) {
   }
 }
 
+function caretAt(x, y) {
+  const point = document.caretPositionFromPoint?.(x, y);
+  if (!point) return document.caretRangeFromPoint?.(x, y);
+  const range = new Range();
+  range.setStart(point.offsetNode, point.offset);
+  range.collapse(true);
+  return range;
+}
+
+// Wrap changes the layout but leaves the text nodes in place.
+function wrapReadingPlace(pane, match, scrolledBlock) {
+  const viewport = pane.getBoundingClientRect();
+  if (!viewport.width || !viewport.height) return;
+  const selection = document.getSelection();
+  let range;
+  for (const candidate of [
+    !selection?.isCollapsed && selection?.getRangeAt(0),
+    match,
+  ]) {
+    if (!candidate || !pane.contains(candidate.startContainer)) continue;
+    const start = candidate.cloneRange();
+    start.collapse(true);
+    const rect = start.getBoundingClientRect();
+    if (
+      rect.height &&
+      start.startContainer.parentElement?.contains(
+        document.elementFromPoint(rect.left + 1, rect.top + rect.height / 2),
+      )
+    ) {
+      range = start;
+      break;
+    }
+  }
+  if (!range) {
+    let left = viewport.left,
+      right = viewport.right,
+      top = viewport.top,
+      bottom = viewport.bottom;
+    if (scrolledBlock && pane.contains(scrolledBlock)) {
+      const block = scrolledBlock.getBoundingClientRect();
+      if (
+        block.bottom > top &&
+        block.top < bottom &&
+        block.right > left &&
+        block.left < right
+      ) {
+        left = Math.max(left, block.left);
+        right = Math.min(right, block.right);
+        top = Math.max(top, block.top);
+        bottom = Math.min(bottom, block.bottom);
+      }
+    }
+    const x = left + Math.min(28, (right - left) / 2),
+      y = top + Math.min(24, (bottom - top) / 2);
+    range = caretAt(x, y);
+    let cell = document.elementFromPoint(x, y)?.closest(".rich th, .rich td");
+    if (cell && pane.contains(cell)) {
+      const row = cell.parentElement;
+      const bounds = row.getBoundingClientRect();
+      // Prefer the first complete row when the preceding one is clipped.
+      if (bounds.top < viewport.top && bounds.bottom < viewport.bottom) {
+        cell =
+          document.elementFromPoint(x, bounds.bottom + 2)?.closest("th, td") ??
+          cell;
+      }
+      const rect = cell.getBoundingClientRect();
+      range = caretAt(
+        Math.max(rect.left, viewport.left) + 4,
+        Math.max(rect.top, viewport.top) + 6,
+      );
+    }
+  }
+  if (
+    !range ||
+    range.startContainer.nodeType !== Node.TEXT_NODE ||
+    !pane.contains(range.startContainer)
+  )
+    return;
+  const caret = range.cloneRange();
+  caret.collapse(true);
+  const point = caret.getBoundingClientRect();
+  if (!point.height) return;
+  const positions = [];
+  for (let el = caret.startContainer.parentElement; el; el = el.parentElement) {
+    if (el === pane || el.matches(".rich pre, .rich table, .table-scroll")) {
+      const rect = el.getBoundingClientRect();
+      positions.push({
+        el,
+        x: point.left - rect.left,
+        y: point.top - rect.top,
+      });
+    }
+    if (el === pane) break;
+  }
+  return () => {
+    if (!pane.contains(caret.startContainer)) return;
+    for (const { el, x, y } of positions) {
+      const next = caret.getBoundingClientRect(),
+        rect = el.getBoundingClientRect();
+      const dy = next.top - rect.top - y,
+        dx = next.left - rect.left - x;
+      if (Math.abs(dy) >= 1 && el.scrollHeight > el.clientHeight)
+        el.scrollTop += dy;
+      if (Math.abs(dx) >= 1 && el.scrollWidth > el.clientWidth)
+        el.scrollLeft += dx;
+    }
+  };
+}
+
 // The same text can move to a different node when Markdown or syntax colors change.
 function readingPlace(pane, keepInteraction = true) {
   const left = pane.scrollLeft,
@@ -323,14 +432,7 @@ function readingPlace(pane, keepInteraction = true) {
   if (top) {
     const x = (rect.left + rect.right) / 2,
       scanY = rect.top + Math.min(24, rect.height / 2);
-    const position = document.caretPositionFromPoint?.(x, scanY);
-    const range = position
-      ? document.createRange()
-      : document.caretRangeFromPoint?.(x, scanY);
-    if (position) {
-      range.setStart(position.offsetNode, position.offset);
-      range.collapse(true);
-    }
+    const range = caretAt(x, scanY);
     if (range?.getBoundingClientRect().height) {
       visible = bookmark(range.startContainer, range.startOffset);
       y = range.getBoundingClientRect().top - rect.top;
@@ -545,8 +647,40 @@ export function installFilePreview({
   const panel = $(""),
     pane = $("content"),
     menu = $("menu");
-  const display = installViewerDisplay(panel, $("wrap"), getPreferences);
   let current, controller, source, mode, refresh, resume;
+  const nestedScroller = ".rich pre, .rich table, .table-scroll";
+  // Scrolling the outer pane returns the reading point to the visible document.
+  let scrolledBlock;
+  pane.addEventListener(
+    "scroll",
+    ({ target }) => {
+      scrolledBlock =
+        target !== pane && target.matches(nestedScroller) ? target : null;
+    },
+    { capture: true, passive: true },
+  );
+  const wrap = $("wrap");
+  wrap.addEventListener("mousedown", (event) => {
+    const selection = document.getSelection();
+    if (
+      event.button === 0 &&
+      selection &&
+      !selection.isCollapsed &&
+      pane.contains(selection.anchorNode) &&
+      pane.contains(selection.focusNode)
+    ) {
+      event.preventDefault();
+      wrap.focus({ preventScroll: true });
+    }
+  });
+  const display = installViewerDisplay(panel, wrap, getPreferences, () => {
+    if (source?.kind === "text")
+      return wrapReadingPlace(
+        pane,
+        CSS.highlights?.get("file-preview-find")?.values().next().value,
+        scrolledBlock,
+      );
+  });
   let opener, fileMenu;
 
   const goTo = $("goto"),
@@ -762,7 +896,11 @@ export function installFilePreview({
     }
   });
   panel.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !findForm.hidden && !isCompositionKey(event)) {
+    if (
+      event.key === "Escape" &&
+      !findForm.hidden &&
+      !isCompositionKey(event)
+    ) {
       event.preventDefault();
       event.stopPropagation();
       setFind(false, true);
@@ -1107,6 +1245,7 @@ export function installFilePreview({
     goTo.hidden = true;
     closeMenu();
     current = { ...target };
+    scrolledBlock = null;
     source = resume = null;
     hideFind();
     mode = target.line ? "source" : "rendered";
@@ -1191,6 +1330,7 @@ export function installFilePreview({
     setFind(false);
     setLineForm(false);
     closeMenu();
+    scrolledBlock = null;
     display.reset();
     current = source = controller = refresh = resume = null;
     headings = [];
