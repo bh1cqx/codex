@@ -76,6 +76,19 @@
     font: var(--other-font-size, 11px) var(--mono);
   }
 }
+#preferences[data-web-update] {
+  position: relative;
+}
+#preferences[data-web-update]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--on-bar);
+}
 .bar-preferences {
   display: inline-flex;
   align-items: center;
