@@ -8424,6 +8424,96 @@ test("batch tmux targets one immutable destination sequentially and only eligibl
   assert.equal(store.writes.length, 3);
 });
 
+test("archive Undo stops after a different restore, account change, or disconnect", async (t) => {
+  const store = catalogBatchStore();
+  let held;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") {
+      p.respond(q, { userAgent: "codex/0.174.0" });
+      return true;
+    }
+    if (q.method === "thread/list" && q.params.archived && held) {
+      held(q);
+      return true;
+    }
+    return store.handle(p, q);
+  });
+  await until(() => client.state.threads.length === 5);
+  await client.runSessionBatch(["alpha", "charlie"], "archive");
+  const first = client.recentArchive;
+  peer.notify("thread/unarchived", { threadId: "alpha" });
+  peer.notify("thread/archived", { threadId: "alpha" });
+  assert.deepEqual([...first.ids.keys()], ["charlie"]);
+  const check = Promise.withResolvers();
+  held = check.resolve;
+  const pending = client.undoArchive(first);
+  const request = await check.promise;
+  assert.deepEqual(request.params.includedThreadIds, ["charlie"]);
+  assert.equal(request.params.currentAccountOnly, true);
+  await client.undoArchive(first);
+  peer.notify("account/updated", { authMode: "apiKey" });
+  peer.respond(request, page([store.rows.get("charlie")]));
+  await pending;
+  assert.equal(client.recentArchive, null);
+  assert(!peer.messages.some((q) => q.method === "thread/unarchive"));
+
+  held = null;
+  await until(() => client.state.threads.some((row) => row.id === "bravo"));
+  await client.archiveSession("bravo");
+  const next = client.recentArchive;
+  assert(next);
+  peer.close();
+  await client.undoArchive(next);
+  assert.equal(client.recentArchive, null);
+  assert(!peer.messages.some((q) => q.method === "thread/unarchive"));
+});
+
+test("a delayed restore acknowledgement preserves a newer archive of the same session", async (t) => {
+  const store = catalogBatchStore();
+  const restoring = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  let holdRead = false;
+  const archived = { ...store.rows.get("bravo"), source: "cli" };
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/list" && q.params.archived) {
+      if (holdRead) read.resolve(q);
+      else p.respond(q, page([archived]));
+      return true;
+    }
+    if (q.method === "thread/unarchive") {
+      restoring.resolve(q);
+      return true;
+    }
+    return store.handle(p, q);
+  });
+  await until(() => client.state.threads.length === 5);
+  await client.archiveSession("bravo");
+  const first = client.recentArchive;
+  const pending = client.undoArchive(first);
+  const request = await restoring.promise;
+  store.archived.delete("bravo");
+  peer.notify("thread/unarchived", { threadId: "bravo" });
+  await client.refresh();
+  assert(client.state.threads.some((row) => row.id === "bravo"));
+  await client.archiveSession("bravo");
+  const second = client.recentArchive;
+  assert(second && second !== first && second.ids.has("bravo"));
+  await client.listArchived();
+  assert(client.hasArchivedSession("bravo"));
+  holdRead = true;
+  const listing = client.listArchived();
+  const pageRequest = await read.promise;
+  peer.respond(request, { thread: store.rows.get("bravo") });
+  await pending;
+  assert.equal(client.recentArchive, second);
+  assert(second.ids.has("bravo"));
+  assert(client.hasArchivedSession("bravo"));
+  peer.respond(pageRequest, page([archived]));
+  assert.deepEqual((await listing).data, [archived]);
+  holdRead = false;
+  await client.readArchivedPage("bravo");
+});
+
 test("a lost connection leaves one unconfirmed action, never dispatching remaining catalog IDs", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const store = catalogBatchStore();

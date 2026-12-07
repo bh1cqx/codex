@@ -1077,6 +1077,8 @@ export function createAgentClient({
   let listing, catalogPeer, sessionBatch;
   const projectNames = new Map();
   let projectLookup, projectListing;
+  let recentArchive;
+  const restoringArchives = new Set();
   const archiveOrigins = new Map();
   const archiveListings = new Set();
   let projectNamesUnsupported = false;
@@ -2995,9 +2997,16 @@ export function createAgentClient({
     archiveOrigins.clear();
   }
 
+  function invalidateArchiveRestores(id) {
+    for (const restore of restoringArchives)
+      if (restore.id === id) restoringArchives.delete(restore);
+  }
+
   function forgetArchived(id) {
+    invalidateArchiveRestores(id);
     for (const removed of archiveListings) removed.add(id);
-    if (archiveOrigins.delete(id)) changed();
+    const undoRemoved = recentArchive?.ids.delete(id);
+    if (archiveOrigins.delete(id) || undoRemoved) changed();
   }
 
   function archivedRow(row) {
@@ -3442,14 +3451,21 @@ export function createAgentClient({
     ].filter(visibleThread);
   }
 
-  async function listIdPage(ids, peer, sourceKinds, directory, read = request) {
+  async function listIdPage(
+    ids,
+    peer,
+    sourceKinds,
+    directory,
+    read = request,
+    archived = false,
+  ) {
     let page;
     try {
       page = await read("thread/list", {
         includedThreadIds: ids,
         sourceKinds,
         ...(directory && { cwd: directory }),
-        archived: false,
+        archived,
         limit: ids.length,
         modelProviders: [],
         currentAccountOnly: true,
@@ -6506,15 +6522,40 @@ export function createAgentClient({
     )
       return archiveSideConversation(state.mainId, id);
     guardTarget(id);
-    await archiveCatalogRow(id);
-    await refresh();
+    const archive = beginArchive();
+    try {
+      await archiveCatalogRow(id, archive);
+      await refresh();
+    } finally {
+      archive.ready = true;
+      changed();
+    }
   }
 
-  async function archiveCatalogRow(id) {
+  function beginArchive(previous) {
+    const ids =
+      previous && previous === recentArchive && !previous.restoring
+        ? previous.ids
+        : [];
+    recentArchive = { ids: new Map(ids), ready: false, restoring: false };
+    changed();
+    return recentArchive;
+  }
+
+  async function archiveCatalogRow(id, archive) {
     const peer = socket,
       account = catalogAccount;
-    await request("thread/archive", { threadId: id });
+    const row = state.threads.find((entry) => entry.id === id);
+    if (row && visibleThread(row) && row.threadSource !== "tui_side_chat")
+      archive.ids.set(id, listedSource(row, SOURCES[1]) ? SOURCES[1] : []);
+    try {
+      await request("thread/archive", { threadId: id });
+    } catch (error) {
+      archive.ids.delete(id);
+      throw error;
+    }
     if (peer !== socket || account !== catalogAccount) return;
+    invalidateArchiveRestores(id);
     listing?.archived.add(id);
     filterPage.checked.delete(id);
     removeCatalogSearchHit(id);
@@ -6529,7 +6570,13 @@ export function createAgentClient({
     return request("web/tmux/open", { threadId, sessionId });
   }
 
-  async function runSessionBatch(ids, action, tmuxSessionId, receipts) {
+  async function runSessionBatch(
+    ids,
+    action,
+    tmuxSessionId,
+    receipts,
+    previousArchive,
+  ) {
     if (singleThreadId) throw new Error(fixedWindow);
     if (sessionBatch) throw new Error("Another bulk action is in progress.");
     if (state.connection !== "connected" || !socket || catalogPeer !== socket)
@@ -6600,6 +6647,7 @@ export function createAgentClient({
       state.connection === "connected";
     const result = { succeeded: [], skipped: [], failed: [] };
     sessionBatch = batch;
+    const archive = action === "archive" && beginArchive(previousArchive);
     try {
       for (const id of batch.targets) {
         if (!current()) {
@@ -6670,7 +6718,7 @@ export function createAgentClient({
                   "This session is no longer available in the catalog.",
                 );
             }
-            await archiveCatalogRow(id);
+            await archiveCatalogRow(id, archive);
             requestedArchives.add(id);
           } else await openInTmux(id, tmuxSessionId);
           result.succeeded.push(id);
@@ -6700,6 +6748,79 @@ export function createAgentClient({
       return result;
     } finally {
       sessionBatch = null;
+      if (archive) {
+        archive.ready = true;
+        changed();
+      }
+    }
+  }
+
+  async function restoreSession(threadId, refreshList = true) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    const restore = { id: threadId };
+    restoringArchives.add(restore);
+    try {
+      await request("thread/unarchive", { threadId });
+      // Later lifecycle events already updated the picker and Undo.
+      if (!restoringArchives.has(restore)) return;
+      forgetArchived(threadId);
+      filterPage.checked.delete(threadId);
+      historyChanged = true;
+      if (refreshList) refresh().catch(report);
+    } finally {
+      restoringArchives.delete(restore);
+    }
+  }
+
+  async function undoArchive(archive) {
+    if (
+      !archive ||
+      archive !== recentArchive ||
+      !archive.ready ||
+      archive.restoring
+    )
+      return;
+    archive.restoring = true;
+    archive.error = "";
+    changed();
+    let restored = 0;
+    try {
+      for (const [id, sources] of archive.ids) {
+        if (archive !== recentArchive) return;
+        try {
+          if (verifyLoadedMembership && acceptsListIds) {
+            const page = await listIdPage([id], socket, sources, null, request, true);
+            if (archive !== recentArchive) return;
+            if (!archive.ids.has(id)) continue;
+            if (!page)
+              throw new Error("Codex could not verify this archived session.");
+            const [row] = page.data;
+            if (
+              !row ||
+              !visibleThread(row) ||
+              row.archived === false ||
+              row.threadSource === "tui_side_chat" ||
+              (row.source != null && !listedSource(row, sources))
+            ) {
+              archive.ids.delete(id);
+              continue;
+            }
+          }
+          await restoreSession(id, false);
+          restored++;
+        } catch (error) {
+          archive.error ||=
+            error.message || "The session could not be restored.";
+        }
+      }
+      if (restored && archive === recentArchive) {
+        if (listing) await listing.promise.catch(() => {});
+        if (archive === recentArchive) await refresh().catch(report);
+      }
+      return archive === recentArchive ? restored : null;
+    } finally {
+      archive.restoring = false;
+      if (archive === recentArchive) changed();
     }
   }
 
@@ -7229,6 +7350,8 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      recentArchive = null;
+      restoringArchives.clear();
       childAgentVisit = null;
       cancelSavedSearches();
       closeArchived();
@@ -7318,6 +7441,7 @@ export function createAgentClient({
     }
     if (method === "thread/unarchived" || method === "thread/deleted")
       forgetArchived(id);
+    else if (method === "thread/archived") invalidateArchiveRestores(id);
     if (method === "web/autoAnswer/changed") {
       applyAutoAnswer(p);
       return;
@@ -7837,6 +7961,8 @@ export function createAgentClient({
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
     socket = null;
+    recentArchive = null;
+    restoringArchives.clear();
     childAgentVisit = null;
     cancelSavedSearches();
     closeArchived();
@@ -8387,13 +8513,18 @@ export function createAgentClient({
     cancelSavedSearches,
     hasArchivedSession: (id) => archiveOrigins.has(id),
     readArchivedPage,
-    async restoreSession(threadId) {
-      if (singleThreadId) throw new Error(fixedWindow);
-      await request("thread/unarchive", { threadId });
-      forgetArchived(threadId);
-      filterPage.checked.delete(threadId);
-      historyChanged = true;
-      refresh().catch(report);
+    restoreSession,
+    undoArchive,
+    get recentArchive() {
+      return recentArchive?.ready &&
+        (recentArchive.ids.size || recentArchive.restoring)
+        ? recentArchive
+        : null;
+    },
+    dismissArchive(archive) {
+      if (!archive || archive !== recentArchive || archive.restoring) return;
+      recentArchive = null;
+      changed();
     },
     searchSessions(searchTerm, cursor = null, sortKey = "recency_at") {
       return savedSearchPage({ cursor, sortKey, searchTerm }, false);
