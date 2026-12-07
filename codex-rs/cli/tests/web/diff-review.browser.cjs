@@ -803,6 +803,141 @@ async function reviewHunkNavigation(browser, mobile) {
   }
 }
 
+async function filterFilesByKeyboard(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 390 : 1200, height: 800 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  if (mobile) {
+    await page.addInitScript(() => {
+      const match = window.matchMedia.bind(window);
+      window.matchMedia = (query) => {
+        const media = match(query);
+        if (query !== "(max-width: 640px)") return media;
+        const listen = media.addEventListener.bind(media);
+        media.addEventListener = (type, handler, options) => {
+          if (type !== "change") return listen(type, handler, options);
+          listen(
+            type,
+            (event) => {
+              if (event.matches) {
+                window.finishCompactResize = () => handler.call(media, event);
+              } else {
+                handler.call(media, event);
+              }
+            },
+            options,
+          );
+        };
+        return media;
+      };
+    });
+  }
+  try {
+    await mock().setup(page);
+    await page.goto(`${origin}/?thread=${id}&diff=#token=test`);
+    await group(page, source).waitFor();
+    const field = filter(page),
+      details = page.locator("#diff-details");
+    const currentFile = () => new URL(page.url()).searchParams.get("diff");
+    await details.focus();
+    await page.keyboard.down("/");
+    await page.locator("#diff-filter:focus").waitFor();
+    await page.keyboard.down("/");
+    await page.keyboard.up("/");
+    assert.equal(await field.inputValue(), "");
+    if (mobile)
+      assert.equal(
+        await page.locator("#diff-files-toggle").getAttribute("aria-expanded"),
+        "true",
+      );
+    await field.press("Enter");
+    assert.equal(currentFile(), "");
+    await field.fill("not-a-changed-file");
+    await field.press("Enter");
+    assert.equal(currentFile(), "");
+    await field.fill("config");
+    await field.press("/");
+    assert.equal(await field.inputValue(), "config/");
+    await field.press("ArrowDown");
+    assert(
+      await nav(page, config).evaluate((node) => node === document.activeElement),
+    );
+    await page.keyboard.press("/");
+    await page.locator("#diff-filter:focus").waitFor();
+    await page.keyboard.down("Enter");
+    await group(page, source).waitFor({ state: "hidden" });
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal(currentFile(), config);
+    if (mobile) {
+      assert.equal(
+        await page.locator("#diff-files-toggle").getAttribute("aria-expanded"),
+        "false",
+      );
+      await page.keyboard.press("Enter");
+      await page.locator("#diff-all:focus").waitFor();
+      await field.focus();
+      await page.setViewportSize({ width: 843, height: 390 });
+      await page.locator("#diff-files-toggle").waitFor({ state: "hidden" });
+      await page.waitForFunction(
+        () =>
+          !matchMedia("(max-width: 640px)").matches &&
+          document.getElementById("diff-files-toggle").getAttribute("aria-expanded") === "false",
+      );
+      await page.setViewportSize({ width: 390, height: 843 });
+      await page.locator("#diff-files-toggle:focus").waitFor({ timeout: 4500 });
+      await page.keyboard.press("/");
+      await page.locator("#diff-filter:focus").waitFor();
+      await page.waitForFunction(
+        () => typeof window.finishCompactResize === "function",
+      );
+      await page.evaluate(() => window.finishCompactResize());
+      assert.equal(
+        await page.evaluate(() => document.activeElement.id),
+        "diff-filter",
+      );
+      assert.equal(await field.inputValue(), "config/");
+
+      const popout = page.locator("#diff-popout");
+      await page.setViewportSize({ width: 843, height: 390 });
+      await page.locator("#diff-panel > header #diff-popout").waitFor();
+      await popout.focus();
+      await page.evaluate(() => {
+        window.finishCompactResize = null;
+      });
+      await page.setViewportSize({ width: 390, height: 843 });
+      await page.waitForFunction(
+        () => typeof window.finishCompactResize === "function",
+      );
+      await page.evaluate(() => window.finishCompactResize());
+      assert.equal(
+        await page.evaluate(() => document.activeElement.id),
+        "diff-options-toggle",
+      );
+      assert.equal(
+        await page.locator("#diff-options-toggle").getAttribute("aria-expanded"),
+        "false",
+      );
+      await page.keyboard.press("Enter");
+      await popout.focus();
+      await page.setViewportSize({ width: 843, height: 390 });
+      await page.locator("#diff-panel > header #diff-popout").waitFor();
+      assert.equal(
+        await page.evaluate(() => document.activeElement.id),
+        "diff-popout",
+      );
+    }
+    assert.equal(
+      await page.locator("#diff-review-progress").textContent(),
+      "0/3 viewed",
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const engine = process.argv.includes("--webkit") ? webkit : chromium;
@@ -814,6 +949,7 @@ if (require.main === module)
     try {
       for (const mobile of [false, true]) {
         await reviewHunkNavigation(b, mobile);
+        await filterFilesByKeyboard(b, mobile);
         if (engine === chromium) await review(b, mobile);
         await reviewQueue(b, mobile);
       }
