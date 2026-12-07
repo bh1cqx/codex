@@ -21,6 +21,10 @@ async function verify(browser, width) {
     ["Build checks", "/project", "idle", "fix/v22İzmirX7"],
     ["Documentation", "/project", "idle", null],
     ["Waiting for review", "/project", "active", branch("four")],
+    ["Review the same checkout", "/project", "idle", "release/inbox-redesign"],
+    ["Review the same checkout", "/project", "idle", "feature/touch-selection"],
+    ["Detached checkout", "/project", "idle", null],
+    ["Unnamed branch", "/project", "idle", "   "],
   ].map(([name, cwd, type, branch], i) => ({
     id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
     name,
@@ -32,6 +36,7 @@ async function verify(browser, width) {
     },
     ...(branch && { gitInfo: { branch } }),
   }));
+  threads[8].gitInfo = { sha: "a".repeat(40), branch: null };
   const ids = threads.map((thread) => thread.id);
   const errors = [],
     searches = [];
@@ -82,6 +87,11 @@ async function verify(browser, width) {
               : threads,
           nextCursor: null,
         });
+      } else if (method === "thread/resume" && params.threadId === ids[7]) {
+        send({
+          thread: { ...threads[7], gitInfo: null },
+          initialTurnsPage: { data: [], nextCursor: null },
+        });
       } else if (method === "thread/search") {
         searches.push(params.searchTerm);
         releaseSearch = () =>
@@ -102,6 +112,55 @@ async function verify(browser, width) {
     await page.goto(origin + "/#token=test");
     await row(0).waitFor();
     await row(5).locator('[data-status="input"]').waitFor();
+    for (const i of [6, 7]) {
+      const name = threads[i].gitInfo.branch;
+      const badge = row(i).locator(".row-branch");
+      await badge.waitFor();
+      assert.equal(
+        await badge.getAttribute("title"),
+        `Recorded Git branch: ${name}`,
+      );
+      const accessible = await row(i).ariaSnapshot();
+      assert(
+        accessible.includes(name) && accessible.includes("Recorded Git branch"),
+      );
+      const visible = await badge.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const row = node.closest(".session-row").getBoundingClientRect();
+        return (
+          box.width > 0 &&
+          box.left >= row.left - 1 &&
+          box.right <= row.right + 1
+        );
+      });
+      assert(visible, `The recorded branch should fit in its ${width}px row`);
+    }
+    for (const i of [4, 8, 9])
+      assert.equal(await row(i).locator(".row-branch").count(), 0);
+    await page.evaluate(() =>
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (value) => (window.copiedBranch = value) },
+      }),
+    );
+    for (const i of [6, 7]) {
+      await tap(row(i));
+      await page.locator("#message").fill("/status");
+      await page.locator("#message").press("Enter");
+      const status = page.getByRole("dialog", { name: "Session status" });
+      await tap(status.getByRole("tab", { name: "Details" }));
+      const copy = status.getByRole("button", {
+        name: "Copy Recorded Git branch",
+      });
+      if (i === 6) {
+        await tap(copy);
+        assert.equal(
+          await page.evaluate(() => window.copiedBranch),
+          threads[i].gitInfo.branch,
+        );
+      } else assert.equal(await copy.count(), 0);
+      await page.keyboard.press("Escape");
+      await tap(page.locator("#back"));
+    }
     assert.equal(
       await row(0).locator('.snippet-line[title^="feature/"]').count(),
       0,
@@ -110,6 +169,7 @@ async function verify(browser, width) {
     await count(4);
     const mark = row(0).locator(".snippet-line mark");
     assert.equal(await mark.innerText(), token);
+    assert(await row(0).locator(".row-branch").isHidden());
     assert(
       await wholeMatch(mark),
       `Catalog branch match clipped at ${width}px`,
@@ -199,6 +259,7 @@ async function verify(browser, width) {
     await input.fill("Release notes");
     await row(0).locator(".row-title mark").waitFor();
     assert.equal(await row(0).locator(".snippet-line mark").count(), 0);
+    assert.equal(await row(0).locator(".row-branch").count(), 0);
     assert.deepEqual(errors, []);
     console.log(
       `${width}px ${phone ? "touch" : "desktop"} branch search preserved filtered matches, live branch changes and saved search results.`,
