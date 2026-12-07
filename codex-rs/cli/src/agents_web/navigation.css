@@ -701,6 +701,11 @@
 .wake-date {
   white-space: nowrap;
 }
+@media (min-width: 761px) {
+  #workspace:not(.reading) .session-row :is(.pill, .wake-date) {
+    white-space: normal;
+  }
+}
 .catalog {
   container-type: inline-size;
 }
