@@ -194,10 +194,14 @@ async function verify(browser, touch) {
         "Unread 2",
       );
     host.readElsewhere(1);
-    host.readElsewhere(4);
     await page.locator("#list-empty").waitFor();
+    assert.equal(await unread.locator(".count").textContent(), "1");
+    host.readElsewhere(4);
+    await unread
+      .locator(".count")
+      .filter({ hasText: /^0$/ })
+      .waitFor({ state: "attached" });
     assert.equal(await unread.getAttribute("aria-pressed"), "true");
-    assert.equal(await unread.locator(".count").textContent(), "0");
     assert.equal(host.receiptWrites, 0);
     await page.locator("#query").fill("");
     await group.selectOption("recent");
