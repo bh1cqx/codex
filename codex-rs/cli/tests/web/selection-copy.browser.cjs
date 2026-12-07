@@ -472,6 +472,25 @@ async function touch(browser) {
     assert(rect.width >= 24 && rect.height >= 24);
     await copy.tap();
     await expectClipboard(p, rawReply);
+    const editor = p.locator("#message");
+    const draft = "Revise **this** draft";
+    await editor.fill(draft);
+    await editor.tap();
+    await p.keyboard.press("Control+a");
+    assert(await editor.evaluate((field) => document.activeElement === field));
+    assert(!(await menu(p).isVisible()));
+    await p.keyboard.press("Control+c");
+    await expectClipboard(p, draft);
+    await p.keyboard.press("Backspace");
+    assert.equal(await editor.inputValue(), "");
+    await editor.fill(draft);
+    await p.keyboard.press("Control+a");
+    await p.keyboard.press("Shift+F10");
+    await markdownItem(p).waitFor();
+    await p.keyboard.press("Escape");
+    await p.keyboard.type("Updated draft");
+    assert.equal(await editor.inputValue(), "Updated draft");
+    await editor.fill("");
     await selectText(line);
     const wraps = await p.evaluate(
       () =>

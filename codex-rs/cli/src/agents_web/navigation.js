@@ -327,7 +327,7 @@ export function installSelectionCopy({
   const diff = byId("diff-panel");
   const preview = byId("file-preview");
   const items = [...menu.querySelectorAll("button")];
-  let saved, opener;
+  let saved, opener, keyboardSelectAll;
 
   function selection(target) {
     const root =
@@ -457,6 +457,18 @@ export function installSelectionCopy({
     dismiss();
     const pick = selection(event.target);
     if (!pick) return;
+    // Touch Chromium requests a menu after the keyboard selects an editable field.
+    if (
+      pick.field &&
+      pick.field === keyboardSelectAll &&
+      !pick.field.readOnly &&
+      event.pointerType === "touch" &&
+      event.button === -1
+    ) {
+      keyboardSelectAll = null;
+      event.preventDefault();
+      return;
+    }
     const x = event.clientX,
       y = event.clientY;
     if (
@@ -547,6 +559,13 @@ export function installSelectionCopy({
     }
   });
   document.addEventListener("keydown", (event) => {
+    keyboardSelectAll =
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "a"
+        ? event.target
+        : null;
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
       return;
     const pick = selection(event.target);
@@ -582,6 +601,7 @@ export function installSelectionCopy({
     document.addEventListener(
       name,
       (event) => {
+        keyboardSelectAll = null;
         if (!menu.contains(event.target)) dismiss();
       },
       true,
