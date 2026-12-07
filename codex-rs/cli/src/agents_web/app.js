@@ -347,6 +347,7 @@ const client = createAgentClient({
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
       reconnectSelectionOwner = undefined;
       selectionOwner = null;
+      reloadedSelection = null;
       batchConnection++;
       pendingPreferences = null;
       if (preferenceEditor) $("dialog").close();
@@ -781,6 +782,7 @@ function updateUrl(id, replace = false, side = null, turn = null) {
 }
 let linkActivation = 0;
 function openThread(id, push = true, side = null, turn = null) {
+  if (push) reloadedSelection = null;
   if (turn) cancelReadingPosition();
   linkActivation++;
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
@@ -2339,7 +2341,72 @@ function archiveSelection(ids) {
 }
 let batchPending = false;
 let batchConnection = 0;
-let selectionOwner, reconnectSelectionOwner;
+let selectionOwner, reconnectSelectionOwner, reloadedSelection;
+const eligibleReloadSelection = (ids, mode) =>
+  ids.length > 1 || (mode && ids.length === 1);
+function catalogSelectionRoute() {
+  if (sessionWindow || location.pathname !== "/" || location.hash) return;
+  const params = new URLSearchParams(location.search);
+  for (const [name, value] of params) {
+    if (name === "open" && value === "1") continue;
+    if (
+      (name !== "thread" && name !== "side") ||
+      !sessionIdPattern.test(value) ||
+      params.getAll(name).length !== 1
+    )
+      return;
+  }
+  const thread = params.get("thread"),
+    side = params.get("side");
+  if (side && !thread) return;
+  return side ? `${thread}/${side}` : (thread ?? "catalog");
+}
+function bookmarkSelection() {
+  const entry = window.navigation?.currentEntry?.id;
+  if (!entry || !$("catalog").clientHeight) return;
+  const route = catalogSelectionRoute(),
+    scope = catalogReturnScope();
+  if (!route || !scope) return;
+  // A second reload can arrive while the new document is still checking the owner.
+  if (reloadedSelection?.scope === scope && reloadedSelection.route === route)
+    return { ...reloadedSelection, entry };
+  if (!sessionSelection.count) return;
+  const pending = reconnectSelectionOwner;
+  const owner = pending ? pending.owner : selectionOwner;
+  if (!owner) return;
+  const ids = sessionSelection.selectedIds.filter(
+    (id) => !pending || pending.ids.has(id),
+  );
+  if (eligibleReloadSelection(ids, sessionSelection.mode))
+    return { entry, route, owner, ids, mode: sessionSelection.mode, scope };
+}
+function restoreCheckedSessions() {
+  const saved = reloadedSelection;
+  if (!saved) return;
+  if (
+    saved.route !== catalogSelectionRoute() ||
+    saved.scope !== catalogReturnScope() ||
+    state.catalogStatus === "error" ||
+    client.catalogFilterStatus === "retry" ||
+    ["retry", "unsupported"].includes(client.catalogSearch?.status)
+  ) {
+    reloadedSelection = null;
+    return;
+  }
+  if (
+    state.connection !== "connected" ||
+    state.catalogStatus !== "ready" ||
+    selectionOwner !== saved.owner ||
+    reloadCatalogPosition ||
+    (pendingCatalogReturn?.scrollOnly && !pendingCatalogReturn.focusedId) ||
+    client.catalogFilterStatus === "loading" ||
+    client.catalogSearch?.status === "loading"
+  )
+    return;
+  reloadedSelection = null;
+  if ($("catalog").clientHeight)
+    sessionSelection.restore(saved.ids, saved.mode);
+}
 function waitingForSelectionOwner() {
   return reconnectSelectionOwner !== undefined && state?.connection === "connected";
 }
@@ -2442,6 +2509,7 @@ new ResizeObserver(() => {
 }).observe(selectionBar);
 const sessionSelection = installSessionSelection($("session-list"), {
   onChange(ids, mode) {
+    reloadedSelection = null;
     const count = ids.length;
     if (count && (mode || count > 1)) checkFilterOwner(true);
     if (count && (state.connection !== "connected" || state.catalogStatus !== "ready")) {
@@ -3488,7 +3556,7 @@ function catalogGroupFolds(query = $("query").value.trim()) {
 let previousCatalogQuery = null;
 let catalogMatch = null;
 const catalogViewKey = "codex-web-catalog-view";
-let gatewayCatalogReload;
+let gatewayCatalogReload, updateCatalogReload;
 window.addEventListener("codex:before-reconnect-reload", (event) => {
   if (!event.cancelable || sessionWindow || state?.selectedId) return;
   captureCatalogPosition();
@@ -3504,6 +3572,7 @@ function rememberCatalogView(bookmark = lastCatalogPosition) {
   try {
     const query = $("query").value;
     const validQuery = !pastedSessionLink(query.trim())?.error;
+    const selection = bookmarkSelection();
     const position =
       !state?.selectedId &&
       bookmark?.owner === savedFilterOwner &&
@@ -3514,7 +3583,9 @@ function rememberCatalogView(bookmark = lastCatalogPosition) {
       catalogViewKey,
       JSON.stringify({
         position,
+        selection,
         gatewayReload: gatewayCatalogReload,
+        updateReload: selection ? updateCatalogReload : undefined,
         grouping: catalogGrouping,
         filter,
         draftsWithAttachments,
@@ -3551,7 +3622,33 @@ function restoreCatalogView() {
       typeof view.gatewayReload === "string" &&
       activation?.navigationType === "replace" &&
       activation.from?.id === view.gatewayReload;
-    if (type !== "reload" && type !== "back_forward" && !gatewayReload) {
+    const selection = view.selection;
+    const selectionReload =
+      selection &&
+      typeof selection.entry === "string" &&
+      selection.entry === activation?.from?.id &&
+      (activation.navigationType === "reload" ||
+        (activation.navigationType === "replace" &&
+          (view.gatewayReload === selection.entry ||
+            view.updateReload === selection.entry))) &&
+      typeof selection.route === "string" &&
+      selection.route === catalogSelectionRoute() &&
+      typeof selection.scope === "string" &&
+      typeof selection.owner === "string" &&
+      /^[a-f0-9]{64}$/.test(selection.owner) &&
+      typeof selection.mode === "boolean" &&
+      Array.isArray(selection.ids) &&
+      eligibleReloadSelection(selection.ids, selection.mode) &&
+      selection.ids.every(
+        (id) => typeof id === "string" && sessionIdPattern.test(id),
+      );
+    if (selectionReload) reloadedSelection = selection;
+    if (
+      type !== "reload" &&
+      type !== "back_forward" &&
+      !gatewayReload &&
+      !selectionReload
+    ) {
       sessionStorage.removeItem(catalogViewKey);
       return;
     }
@@ -3568,7 +3665,7 @@ function restoreCatalogView() {
         (id) => id === undefined || sessionIdPattern.test(id),
       );
     if (
-      (type === "reload" || gatewayReload) &&
+      (type === "reload" || gatewayReload || selectionReload) &&
       !launchThread &&
       typeof position?.scope === "string" &&
       /^[a-f0-9]{64}$/.test(position.owner) &&
@@ -4441,6 +4538,11 @@ function matchesStatusFilter(group, unread, draft, failed) {
   );
 }
 function syncFilterOwner(owner, principal) {
+  if (
+    reloadedSelection &&
+    (owner !== reloadedSelection.owner || principal === false)
+  )
+    reloadedSelection = null;
   if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner)) {
     if (principal !== undefined) {
       selectionOwner = null;
@@ -4510,6 +4612,7 @@ function checkFilterOwner(force = false) {
     !(
       force ||
       reconnectSelectionOwner !== undefined ||
+      reloadedSelection ||
       savedFilterOwner ||
       catalogDirectory ||
       catalogColor ||
@@ -4521,12 +4624,16 @@ function checkFilterOwner(force = false) {
     (result) => {
       if (request !== filterOwnerCheck) return;
       if (syncFilterOwner(result?.owner, result?.accountPrincipal === true)) renderCatalog();
+      if (reloadedSelection) schedule();
       if (!pendingCatalogReturn && $("catalog").scrollTop)
         captureCatalogPosition();
       return result?.owner;
     },
     () => {
-      if (request === filterOwnerCheck) finishSelectionOwnerCheck();
+      if (request === filterOwnerCheck) {
+        reloadedSelection = null;
+        finishSelectionOwnerCheck();
+      }
     },
   );
   filterOwnerCheck = request;
@@ -4534,6 +4641,8 @@ function checkFilterOwner(force = false) {
 }
 function renderCatalog() {
   if (!state) return;
+  if (reloadedSelection && reloadedSelection.scope !== catalogReturnScope())
+    reloadedSelection = null;
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
     catalogDirectory = "";
     catalogColor = "";
@@ -12196,6 +12305,7 @@ function openPreferences(initial) {
         ),
       );
     }
+    updateCatalogReload = window.navigation?.currentEntry?.id;
     location.reload();
   });
   const save = el("button", "primary", "Save");
@@ -14234,6 +14344,7 @@ function render() {
     renderCatalog();
     rowMenu.sync(returningToCatalog);
     resumeCatalogReturn();
+    restoreCheckedSessions();
   }
   if (changedThread) {
     dismissSelectionMenu();
