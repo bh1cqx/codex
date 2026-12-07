@@ -4636,6 +4636,37 @@ export function installNavigator({
     )
       return;
     const fromQuery = event.target === catalogQuery;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const target = event.target;
+      const right = event.key === "ArrowRight";
+      if (target.matches(".group-toggle")) {
+        event.preventDefault();
+        if (event.repeat) return;
+        const expanded = target.getAttribute("aria-expanded") === "true";
+        if (right !== expanded) target.click();
+        else if (right) {
+          for (const id of target.getAttribute("aria-controls").split(" ")) {
+            const row = byId(id)?.querySelector(".session-row:not(:disabled)");
+            if (row && !row.closest("[hidden], [inert]")) {
+              row.focus();
+              break;
+            }
+          }
+        }
+      } else if (!right && target.matches(".session-row[data-thread-id]")) {
+        const entry = target.closest(".session-entry");
+        const heading =
+          entry &&
+          byId("session-list").querySelector(
+            `.group-toggle[aria-controls~="${CSS.escape(entry.id)}"]`,
+          );
+        if (heading) {
+          event.preventDefault();
+          heading.focus();
+        }
+      }
+      return;
+    }
     if (event.key === "Escape") {
       if (fromQuery && event.target.value) {
         event.preventDefault();

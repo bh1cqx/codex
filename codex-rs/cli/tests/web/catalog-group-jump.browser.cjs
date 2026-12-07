@@ -481,6 +481,56 @@ async function verify(browser, phone, split = false) {
     await page.close();
   }
 }
+async function groupArrowKeys(browser) {
+  const api = host();
+  const page = await browser.newPage();
+  try {
+    await api.setup(page);
+    await page.goto(`${origin}/#token=fixture`);
+    const list = page.locator("#session-list");
+    const groupName = `directory/${directory("east")}`;
+    const group = list.locator(`.group-toggle[data-group="${groupName}"]`);
+    await list.locator(".session-row").first().waitFor();
+    while ((await list.locator(".session-row").count()) < api.threads.length)
+      await page.locator("#more-sessions").click();
+    await page.locator("#grouping").selectOption("directory");
+    await group.waitFor();
+    await painted(page);
+    const row = (index) =>
+      list.locator(`.session-row[data-thread-id="${api.threads[index].id}"]`);
+    const focused = (node) =>
+      node.evaluate((element) => element === document.activeElement);
+    await row(31).focus();
+    await page.keyboard.down("ArrowLeft");
+    await page.keyboard.down("ArrowLeft");
+    await page.keyboard.up("ArrowLeft");
+    assert(await focused(group));
+    assert.equal(await group.getAttribute("aria-expanded"), "true");
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await group.getAttribute("aria-expanded"), "false");
+    assert(await row(31).isHidden());
+    await page.keyboard.down("ArrowRight");
+    await page.keyboard.down("ArrowRight");
+    await page.keyboard.up("ArrowRight");
+    assert.equal(await group.getAttribute("aria-expanded"), "true");
+    assert(await focused(group));
+    await page.keyboard.press("ArrowRight");
+    assert(await focused(row(16)));
+    // Native text editing and modified arrows keep their usual behavior.
+    const query = page.locator("#query");
+    await query.fill("Review");
+    await query.press("End");
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await query.evaluate((input) => input.selectionStart), 5);
+    await query.fill("");
+    await group.focus();
+    await group.press("Shift+ArrowLeft");
+    assert.equal(await group.getAttribute("aria-expanded"), "true");
+    assert(!api.calls.includes("thread/resume"));
+  } finally {
+    await page.close();
+  }
+}
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
@@ -489,6 +539,7 @@ async function verify(browser, phone, split = false) {
     await verify(browser, false);
     await verify(browser, false, true);
     await verify(browser, true);
+    await groupArrowKeys(browser);
   } finally {
     await browser.close();
   }
