@@ -211,7 +211,7 @@ Select text in a session or diff and right-click the selection. **Copy raw text*
 
 Choose **Copy** on a code or diff block to copy its contents. If the browser cannot write to the clipboard, it selects that block’s text in a dialog for manual copying.
 
-The current tool opens as it runs. Commands show highlighted shell input and live output. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
+The current tool opens as it runs. Commands show highlighted shell input and live output. The running command’s output follows its newest line. Scroll up to read earlier lines and scroll back to the bottom to resume following. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
 
 When a pre-tool check prevents execution, its activity row shows **Tool blocked** and the reported reason. Open the row to read the check’s feedback and diagnostics. **Check failed** means the check itself failed. A check with no reported turn appears under the session. The tab keeps recent checks it observes while connected. Reloading clears them because the daemon omits hook runs from saved turn history.
 

@@ -3143,6 +3143,13 @@ function reconcile(container, entries) {
     if (!sameVersion) {
       const node = build();
       if (record) {
+        if (
+          record.node.dataset.itemType === "commandExecution" &&
+          (group || node.dataset.itemType === "commandExecution")
+        ) {
+          if (record.node.open) rememberCommandOutput(record.node);
+          if (!group) node.outputPosition = record.node.outputPosition;
+        }
         if (record.node.contains(document.activeElement))
           restoreFocus = document.activeElement;
         if (!toolState && record.node.open && node.matches("details.tool"))
@@ -3165,6 +3172,8 @@ function reconcile(container, entries) {
       container.insertBefore(record.node, next);
       if (keepFocus && document.activeElement !== focused)
         focused.focus({ preventScroll: true });
+      if (record.node.open && record.node.outputPosition !== undefined)
+        restoreCommandOutput(record.node);
     }
     if (toolState) applyToolDisclosure(record.node, key, toolState);
     update?.(record.node);
@@ -6036,11 +6045,18 @@ function disclosure(kind, label, title, content, meta = "") {
   summary.append(icon("chevron"));
   details.append(summary);
   details.ensureBody = () => {
-    if (details.children.length === 1) details.append(content());
+    const created = details.children.length === 1;
+    if (created) details.append(content());
     if (details.latestCommandText !== undefined) {
       updateCommandOutput(details, details.latestCommandText);
       delete details.latestCommandText;
     }
+    if (
+      kind === "commandExecution" &&
+      (details.outputPosition !== undefined ||
+        (created && details.hasAttribute("data-live")))
+    )
+      restoreCommandOutput(details);
   };
   details.ontoggle = () => {
     if (details.open) details.ensureBody();
@@ -7631,13 +7647,44 @@ function latestExecutingTool(turn) {
   return latest;
 }
 
+function commandOutputPosition(pre) {
+  const selection = window.getSelection();
+  const atEnd =
+    pre.scrollHeight - pre.clientHeight - pre.scrollTop <= 1 &&
+    (selection?.isCollapsed !== false || !selection.containsNode(pre, true));
+  return atEnd ? null : pre.scrollTop;
+}
+function rememberCommandOutput(box) {
+  if (box.closest("details:not([open])")) return;
+  const pre = box.querySelector(".command-output");
+  if (pre?.clientHeight) box.outputPosition = commandOutputPosition(pre);
+}
+function restoreCommandOutput(box) {
+  if (box.closest("details:not([open])")) return;
+  const pre = box.querySelector(".command-output");
+  if (pre?.clientHeight) {
+    pre.scrollTop = box.outputPosition ?? pre.scrollHeight;
+    delete box.outputPosition;
+  }
+}
 function applyToolDisclosure(node, key, { live }) {
   node.dataset.disclosureKey = key;
-  node.toggleAttribute("data-live", live);
   const open = toolChoices.get(key) ?? live;
+  const command = node.dataset.itemType === "commandExecution";
+  if (
+    command &&
+    node.open &&
+    !open &&
+    node.hasAttribute("data-live") &&
+    node.outputPosition === undefined
+  )
+    rememberCommandOutput(node);
+  node.toggleAttribute("data-live", live);
   if (node.open !== open) {
     node.open = open;
-    if (open) node.ensureBody?.();
+    if (open) {
+      node.ensureBody?.();
+    }
   }
 }
 
@@ -7665,14 +7712,23 @@ function patchCommandOutput(node, old, item) {
 function updateCommandOutput(node, text) {
   const pre = node.querySelector(".command-output");
   if (!text) return pre?.remove();
+  const live =
+    node.hasAttribute("data-live") && !node.closest("details:not([open])");
   if (!pre) {
-    node.lastElementChild.append(el("pre", "command-output", text));
+    const output = el("pre", "command-output", text);
+    node.lastElementChild.append(output);
+    if (live) output.scrollTop = output.scrollHeight;
     return;
   }
+  const follow =
+    live &&
+    pre.clientHeight > 0 &&
+    commandOutputPosition(pre) === null;
   const output = pre.firstChild;
   if (output?.nodeType === Node.TEXT_NODE && text.startsWith(output.data))
     output.insertData(output.length, text.slice(output.length));
   else pre.textContent = text;
+  if (follow) pre.scrollTop = pre.scrollHeight;
 }
 
 $("messages").addEventListener("click", (event) => {
@@ -7685,6 +7741,24 @@ $("messages").addEventListener("click", (event) => {
     return;
   const box = summary.parentElement,
     key = box.dataset.disclosureKey;
+  if (box.matches(".activity-group")) {
+    const commands = box.querySelectorAll(
+      '.tool[data-item-type="commandExecution"][open]',
+    );
+    if (box.open) commands.forEach(rememberCommandOutput);
+    else
+      requestAnimationFrame(() => {
+        if (!box.open) return;
+        for (const command of commands)
+          if (
+            command.open &&
+            (command.hasAttribute("data-live") || command.outputPosition !== undefined)
+          )
+            restoreCommandOutput(command);
+      });
+  } else if (box.open && box.dataset.itemType === "commandExecution") {
+    rememberCommandOutput(box);
+  }
   if (key)
     (box.matches(".activity-group") ? groupChoices : toolChoices).set(
       key,

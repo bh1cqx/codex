@@ -1,6 +1,6 @@
 // Native app-server snapshots and notifications, isolated from local sessions.
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const id = "00000000-0000-4000-8000-000000000010";
@@ -63,6 +63,24 @@ async function run(browser, mobile) {
           params: { threadId: id, turnId: "live", ...params },
         }),
       );
+    const outputLines = (start, count) =>
+      Array.from({ length: count }, (_, i) => `Output ${start + i}\n`).join("");
+    const outputDelta = (itemId, delta) =>
+      notify("item/commandExecution/outputDelta", { itemId, delta });
+    const atOutputEnd = (itemId) =>
+      page.waitForFunction(
+        (id) => {
+          const pre = document.querySelector(
+            `[data-item-id="${id}"] .command-output`,
+          );
+          return (
+            pre?.clientHeight > 0 &&
+            pre.scrollHeight > pre.clientHeight &&
+            pre.scrollHeight - pre.clientHeight - pre.scrollTop <= 1
+          );
+        },
+        itemId,
+      );
     const start = (item) => notify("item/started", { item });
     const finish = (item) => notify("item/completed", { item });
     const row = (id) => page.locator(`#messages .tool[data-item-id="${id}"]`);
@@ -92,6 +110,12 @@ async function run(browser, mobile) {
     await page.goto(`${origin}/?thread=${id}#token=test`);
     await expectRow("a", true, true);
     await expectRow("old", false, false);
+    outputDelta("a", outputLines(1, 70));
+    await atOutputEnd("a");
+    const firstOutput = row("a").locator(".command-output");
+    await firstOutput.evaluate((pre) => {
+      pre.scrollTop = 80;
+    });
     await row("a")
       .locator(".command")
       .getByText("check a", { exact: true })
@@ -112,6 +136,21 @@ async function run(browser, mobile) {
       .locator(".command-output")
       .getByText("Second command output.")
       .waitFor();
+    const output = row("b").locator(".command-output");
+    outputDelta("b", outputLines(1, 80));
+    await atOutputEnd("b");
+    await output.evaluate((pre) => {
+      pre.scrollTop = 25;
+    });
+    outputDelta("b", outputLines(81, 8));
+    await output.getByText("Output 88", { exact: false }).waitFor();
+    assert.equal(await output.evaluate((pre) => pre.scrollTop), 25);
+    await output.evaluate((pre) => {
+      pre.scrollTop = pre.scrollHeight;
+    });
+    outputDelta("b", outputLines(89, 8));
+    await output.getByText("Output 96", { exact: false }).waitFor();
+    await atOutputEnd("b");
     await row("b")
       .locator(".command-output")
       .evaluate((output) => {
@@ -176,6 +215,7 @@ async function run(browser, mobile) {
     await expectRow("call", true, false);
     finish({ ...second, status: "completed", exitCode: 0 });
     await expectRow("a", true, true);
+    assert.equal(await firstOutput.evaluate((pre) => pre.scrollTop), 80);
     await expectRow("call", true, false);
     finish({ ...first, status: "completed", exitCode: 0 });
     await expectRow("a", false, false);
@@ -208,10 +248,14 @@ async function run(browser, mobile) {
     });
     await expectRow("unfinished", false, false);
     assert.equal(await page.locator("#messages .tool[data-live]").count(), 0);
-    const last = tool("returned", 50);
+    const last = {
+      ...tool("returned", 50),
+      aggregatedOutput: outputLines(1, 80),
+    };
     snapshot = { id: "live", status: "inProgress", items: [last] };
     peer.close();
     await expectRow("returned", true, true);
+    await atOutputEnd("returned");
     await row("returned").locator("summary").press("Enter");
     await expectRow("returned", false, true);
     peer.close();
@@ -223,9 +267,12 @@ async function run(browser, mobile) {
 }
 if (require.main === module)
   (async () => {
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-    });
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const browser = await engine.launch(
+      engine === chromium
+        ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH }
+        : {},
+    );
     try {
       await run(browser, false);
       await run(browser, true);
