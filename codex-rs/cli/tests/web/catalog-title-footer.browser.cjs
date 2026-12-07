@@ -1,0 +1,120 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const sessions = Array.from({ length: 153 }, (_, i) => ({
+  id: `00000000-1000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  name: i < 90 ? `Recent report ${i}` : `Cedar release ${i - 89}`,
+  cwd: "/studio",
+  source: "cli",
+  status: { type: "idle" },
+  ephemeral: false,
+  canAcceptDirectInput: true,
+  updatedAt: 1000 - i,
+}));
+
+sessions[31].gitInfo = { branch: "topic/local-search-only" };
+
+async function verify(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 390 : 1280, height: phone ? 844 : 820 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  page.setDefaultTimeout(5000);
+  const requests = [];
+  let waitPage;
+  await fixture([], ({ id, peer, method, params }) => {
+    const send = (result) => peer.send(JSON.stringify({ id, result }));
+    if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+    else if (method === "thread/list") {
+      const { searchTerm, cursor, limit } = params;
+      requests.push(params);
+      const hits =
+        params.archived || params.sectionId || params.sourceKinds?.length
+          ? []
+          : sessions.filter(
+              (s) =>
+                (!searchTerm || s.name.includes(searchTerm)) &&
+                (!params.includedThreadIds ||
+                  params.includedThreadIds.includes(s.id)),
+            );
+      const first = Number(cursor) || 0,
+        end = first + limit;
+      const answer = () =>
+        send({
+          data: hits.slice(first, end),
+          nextCursor: end < hits.length ? String(end) : null,
+        });
+      if (waitPage && searchTerm && cursor && !params.sourceKinds?.length) {
+        waitPage(answer);
+        waitPage = null;
+      } else answer();
+    } else return false;
+    return true;
+  })(page);
+  try {
+    const activate = (node) => (phone ? node.tap() : node.press("Enter"));
+    const query = page.locator("#query"),
+      footer = page.locator("#more-sessions");
+    const action = (name) => page.getByRole("button", { name, exact: true });
+    const row = (i) =>
+      page.locator(`.session-row[data-thread-id="${sessions[i].id}"]`);
+    await page.goto(`${origin}/#token=fixture`);
+    await row(0).waitFor();
+    await query.fill("Cedar");
+    await action("Load more sessions").waitFor();
+    await activate(action("Search titles"));
+    await row(114).waitFor();
+    await action("Load more title matches").waitFor();
+    const before = requests.length;
+    const waiting = new Promise((resolve) => {
+      waitPage = resolve;
+    });
+    await activate(footer);
+    const reply = await waiting;
+    await footer.and(page.locator('[aria-disabled="true"]')).waitFor();
+    assert(await footer.evaluate((n) => n === document.activeElement));
+    reply();
+    await row(115).and(page.locator(":focus")).waitFor();
+    assert(
+      requests
+        .slice(before)
+        .some((r) => r.searchTerm === "Cedar" && r.cursor === "25"),
+    );
+    assert(
+      !requests
+        .slice(before)
+        .some((r) => !r.searchTerm && !r.sectionId && !r.includedThreadIds),
+    );
+    await activate(footer);
+    await row(140).and(page.locator(":focus")).waitFor();
+    assert(await footer.isHidden());
+    await action("Titles searched").waitFor();
+    await query.fill("");
+    await action("Load more sessions").waitFor();
+    await query.fill("local-search-only");
+    await activate(action("Search titles"));
+    await action("Titles searched").waitFor();
+    await action("Load more sessions").waitFor();
+    assert.equal(await row(31).count(), 0);
+    await activate(footer);
+    await row(31).and(page.locator(":focus")).waitFor();
+    assert.equal(await query.inputValue(), "local-search-only");
+  } finally {
+    await page.close();
+  }
+}
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const phone of [false, true]) await verify(browser, phone);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
