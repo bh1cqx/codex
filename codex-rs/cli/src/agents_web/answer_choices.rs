@@ -11,6 +11,7 @@ mod store;
 pub(super) use store::Run;
 pub(super) use store::Store;
 pub(super) use store::read_owner;
+pub(super) use store::read_owner_identity;
 
 const DELEGATE: &str = "Auto-answer. Use your best judgment based on the current task, the available evidence, and my existing instructions. Ask me directly if you need new permission or information only I can provide.";
 const SOURCE: &str = "Auto-answer selected this preference. Apply it only within the current task and existing permissions.";

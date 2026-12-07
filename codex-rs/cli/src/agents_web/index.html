@@ -257,6 +257,16 @@
       </button>
       <span id="web-update-status" role="status" class="sr-only"></span>
     </header>
+    <button
+      id="reconnect-review"
+      class="secondary"
+      type="button"
+      aria-haspopup="dialog"
+      aria-controls="reconnect-inputs"
+      hidden
+    >
+      Review unsaved work
+    </button>
     <main id="workspace">
       <section id="catalog" class="catalog" aria-labelledby="catalog-title">
         <div class="catalog-inner">
@@ -2059,6 +2069,27 @@
         Copy path
       </button>
     </div>
+    <dialog
+      id="reconnect-inputs"
+      aria-labelledby="reconnect-title"
+      aria-describedby="reconnect-description"
+    >
+      <h2 id="reconnect-title" tabindex="-1">Save your work before reconnecting</h2>
+      <p id="reconnect-description">
+        The connection needs a fresh page. Keep a copy of anything you need from
+        this tab.
+      </p>
+      <div id="reconnect-items"></div>
+      <p id="reconnect-status" role="status"></p>
+      <div class="actions">
+        <button id="reconnect-later" type="button" class="secondary">
+          Keep this tab open
+        </button>
+        <button id="reconnect-proceed" type="button" class="primary">
+          Discard and reconnect
+        </button>
+      </div>
+    </dialog>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form id="dialog-form">
         <h2 id="dialog-title"></h2>

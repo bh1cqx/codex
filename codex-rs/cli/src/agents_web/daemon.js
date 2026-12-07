@@ -935,6 +935,7 @@ function accountQuotas(request, publish) {
 export function createAgentClient({
   connect,
   onConnected,
+  beforeDisconnect,
   onChange,
   pinnedSectionId,
   singleThreadId = null,
@@ -7804,6 +7805,7 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    if (state.connection === "connected") beforeDisconnect?.(state);
     previousAttachedId = unavailableParent = null;
     cancelOriginLookup();
     stopDecisionCheck(true);

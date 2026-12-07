@@ -73,15 +73,16 @@ export class TabAttachmentDrafts {
   isVolatile(file) {
     return !this.#saved.has(file.id);
   }
-  hasVolatileFiles() {
-    for (const files of this.#threads.values()) {
-      if (
-        Array.isArray(files) &&
-        files.some((file) => !file.missingInput && this.isVolatile(file))
-      )
-        return true;
+  *volatileFiles() {
+    for (const [thread, files] of this.#threads) {
+      if (!Array.isArray(files)) continue;
+      for (const file of files) {
+        if (!file.missingInput && this.isVolatile(file)) yield { thread, file };
+      }
     }
-    return false;
+  }
+  hasVolatileFiles() {
+    return !this.volatileFiles().next().done;
   }
   get(thread) {
     const draft = this.#threads.get(thread);

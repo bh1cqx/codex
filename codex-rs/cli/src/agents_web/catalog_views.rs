@@ -1,5 +1,5 @@
 use super::DaemonRpc;
-use super::answer_choices::read_owner;
+use super::answer_choices::read_owner_identity;
 use super::preferences::lock_for_update;
 use super::preferences::valid_session_color;
 use super::preferences::write_settings;
@@ -139,9 +139,12 @@ impl Operation {
         let mut peer =
             DaemonRpc::new_with_human_approval(socket, "codex_agents_web_saved_views", false)
                 .await?;
-        let owner = read_owner(&mut peer)
+        let (owner, account_principal) = read_owner_identity(&mut peer)
             .await
             .context("Could not identify the current account and workspace for saved views.")?;
+        if matches!(self, Self::Owner) {
+            return Ok(json!({"owner":owner,"accountPrincipal":account_principal}));
+        }
         tokio::task::spawn_blocking(move || self.store(&home, &owner, &write)).await?
     }
 

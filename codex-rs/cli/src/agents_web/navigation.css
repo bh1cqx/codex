@@ -1519,3 +1519,53 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+#reconnect-review {
+  flex: none;
+  align-self: center;
+  margin: 4px 8px;
+  max-width: calc(100% - 16px);
+}
+body:has(#reconnect-review:not([hidden])) .notice {
+  position: static;
+  order: -1;
+  flex: none;
+  align-self: center;
+  margin: 4px 8px;
+}
+#reconnect-inputs {
+  max-block-size: 86dvh;
+  max-inline-size: calc(100% - 20px);
+  padding: clamp(12px, 3vw, 24px);
+}
+#reconnect-items {
+  display: grid;
+  gap: 12px;
+  margin-block: 12px;
+}
+#reconnect-items section {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+#reconnect-items :is(strong, label, p) {
+  overflow-wrap: anywhere;
+}
+#reconnect-items :is(textarea, input) {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+#reconnect-items textarea {
+  resize: vertical;
+}
+#reconnect-items .secondary {
+  justify-self: start;
+  min-height: 44px;
+}
+#reconnect-inputs .actions {
+  flex-wrap: wrap;
+}

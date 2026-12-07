@@ -232,6 +232,7 @@ async function checkWebUpdate() {
   }
 }
 
+const reconnectInputs = installReconnectInputs();
 const client = createAgentClient({
   singleThreadId,
   filePreviewOnly,
@@ -272,7 +273,11 @@ const client = createAgentClient({
   },
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
-  onConnected: checkWebUpdate,
+  beforeDisconnect: (current) => reconnectInputs.capture(current),
+  onConnected() {
+    reconnectInputs.connected(state);
+    void checkWebUpdate();
+  },
   connect: () =>
     new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]),
   scheduleHistory(read) {
@@ -283,6 +288,7 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    reconnectInputs.visit(next);
     switchReadingPosition(next);
     if (pendingTurnLink) {
       pendingTurnLink.account ??= next.catalogAccount;
@@ -332,6 +338,7 @@ const client = createAgentClient({
         $("dialog").close();
     }
     state = next;
+    if (next?.thread?.id === next.selectedId && next.connection === "connected") rememberReconnectOwner(next.selectedId);
     if (!diffWindow && selected !== next.selectedId) {
       catalogReturnInteraction = null;
       selected = next.selectedId;
@@ -505,6 +512,17 @@ function timeElement(seconds, cls, text, label) {
   return time;
 }
 const drafts = new Map();
+const reconnectOwners = new Map();
+function rememberReconnectOwner(id) {
+  if (
+    id &&
+    state?.thread?.id === id &&
+    state.selectedId === id &&
+    state.connection === "connected"
+  )
+    reconnectOwners.set(id, state.thread.name || "saved session");
+}
+
 const draftPrefix = "codex-draft:";
 const draftOrderKey = "codex-draft-edit-order";
 const draftEdits = new Map();
@@ -6080,7 +6098,7 @@ function renderAsyncQuestions(
             choices: row.options?.map((label) => ({ label })),
             allowOther: true,
           };
-          return feedbackCard(
+          const card = feedbackCard(
             [question],
             ([answer]) =>
               allowed() &&
@@ -6093,6 +6111,9 @@ function renderAsyncQuestions(
                 !allowed() || questionAvailability(threadId, turnId),
             },
           );
+          card.dataset.responseOwner = threadId;
+          card.dataset.responseKey = JSON.stringify(["async", turnId, id, row.prompt, row.options ?? []]);
+          return card;
         },
       };
     }),
@@ -6165,6 +6186,24 @@ function renderUrlRequest(request, allowed) {
   return card;
 }
 function renderRequest(request, allowed = () => true, draft) {
+  const card = requestCard(request, allowed, draft);
+  card.dataset.responseOwner = request.params.threadId;
+  card.dataset.responseKey = JSON.stringify([
+    request.method,
+    request.params.turnId ?? null,
+    request.params.itemId ?? null,
+    request.id,
+    request.params.questions ?? null,
+    request.params.serverName ?? null,
+    request.params.environmentId ?? null,
+    request.params.mode ?? null,
+    request.params.message ?? null,
+    request.params.requestedSchema ?? null,
+  ]);
+  return card;
+}
+
+function requestCard(request, allowed, draft) {
   if (request.method === ELICITATION_REQUEST) {
     if (request.params.mode === "form")
       return elicitationForm(
@@ -8576,6 +8615,7 @@ function recordDraftEdit(id, present) {
 }
 function writeDraft(id, text) {
   if (!id) return;
+  if (text) rememberReconnectOwner(id);
   if (recallEdit && id === selected) clearRecallEdit();
   const hadDraft = hasDraft(id);
   const showExcerpt = filter === "drafts" || catalogMatch;
@@ -10187,6 +10227,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
 }
 
 const attachmentDrafts = new TabAttachmentDrafts(schedule);
+const pendingImageFiles = new WeakMap();
 let removedAttachment;
 const undoAttachment = $("undo-attachment");
 function canUndoAttachment() {
@@ -10248,6 +10289,7 @@ function attachmentsFor(id) {
   return attachmentDrafts.get(id);
 }
 function setAttachments(id, attachments, recordEdit = true) {
+  if (attachments.length) rememberReconnectOwner(id);
   const hadDraft = hasDraft(id);
   const hadAttachments = attachmentDrafts.has(id);
   const previous = attachmentDrafts.get(id);
@@ -10356,6 +10398,7 @@ function addImages(files, replacementId) {
     );
     return;
   }
+  batch.forEach((entry, index) => pendingImageFiles.set(entry, files[index]));
   setAttachments(id, next);
   batch.forEach(async (entry, index) => {
     try {
@@ -10727,6 +10770,7 @@ $("message").onkeydown = (event) => {
   }
 };
 async function deliverDraft(id, text, images, dispatch) {
+  rememberReconnectOwner(id);
   if (removedAttachment?.threadId === id) removedAttachment = null;
   const temporary = sideSelected() && state.sideStorage === "temporary";
   const key = crypto.randomUUID();
@@ -11121,6 +11165,508 @@ function applyInstallationName(value) {
   }
   setTabTitle();
 }
+function reconnectInventory(current) {
+  const items = new Map();
+  const add = (key, name, value, options = {}) => {
+    if (value) items.set(JSON.stringify(key), { name, value, ...options });
+  };
+  const addFile = (key, file) => {
+    const local = pendingImageFiles.get(file) ?? file.url ?? file.part?.url;
+    if (
+      local instanceof Blob ||
+      (typeof local === "string" && inlineImage.test(local))
+    )
+      add(key, file.name, local, { file: true });
+  };
+  const thread = current.selectedId;
+  const owns = (id) => id === thread || reconnectOwners.has(id);
+  for (const form of document.querySelectorAll("form[data-unsent-response]")) {
+    const owner = form.dataset.responseOwner;
+    if (!owner || owner !== thread) continue;
+    const parentDialog = form.closest("dialog");
+    if (parentDialog && !parentDialog.open) continue;
+    for (const [index, field] of Array.from(
+      form.querySelectorAll("input,select,textarea"),
+    ).entries()) {
+      const choice = field.type === "radio" || field.type === "checkbox";
+      if (choice && (!field.checked || field.hasAttribute("data-other-answer")))
+        continue;
+      const value =
+        field.tagName === "SELECT"
+          ? [...field.selectedOptions]
+              .filter((o) => o.value)
+              .map((o) => o.textContent)
+              .join("\n")
+          : field.value;
+      const label =
+        field.closest("[data-question-prompt]")?.dataset.questionPrompt ||
+        field.labels?.[0]?.textContent ||
+        "Unsubmitted answer";
+      add(["answer", owner, form.dataset.responseKey, index], label, value, {
+        secret: field.type === "password",
+        response: {
+          owner,
+          key: form.dataset.responseKey,
+          index,
+          type: field.type,
+          raw: field.multiple
+            ? [...field.selectedOptions].map((option) => option.value)
+            : field.value,
+        },
+      });
+    }
+  }
+  for (const [owner, text] of drafts) {
+    if (!text || !owns(owner)) continue;
+    let stored;
+    try {
+      stored = sessionStorage.getItem(`${draftPrefix}${owner}`);
+    } catch {
+      /* The draft is still in this tab. */
+    }
+    if (stored !== text)
+      add(
+        ["draft", owner],
+        owner === thread
+          ? "Unsent message"
+          : `Unsent message in ${reconnectOwners.get(owner) || "saved session"}`,
+        text,
+      );
+  }
+  const volatile =
+    attachmentDrafts.volatileFiles?.() ??
+    [...attachmentDrafts.keys()].flatMap((owner) =>
+      attachmentDrafts
+        .get(owner)
+        .filter(
+          (file) => !file.missingInput && attachmentDrafts.isVolatile(file),
+        )
+        .map((file) => ({ thread: owner, file })),
+    );
+  for (const { thread: owner, file } of volatile) {
+    if (owns(owner)) addFile(["attachment", owner, file.id], file);
+  }
+  for (const draft of draftDeliveries.values()) {
+    if (!["sending", "recover"].includes(draft.status) || !owns(draft.sideId))
+      continue;
+    add(
+      ["delivery", draft.id],
+      "Unconfirmed message",
+      draft.text || "Check the conversation before sending again.",
+      { delivery: true },
+    );
+    for (const file of draft.images)
+      addFile(["delivery-file", draft.id, file.id], file);
+  }
+  return items;
+}
+
+function installReconnectInputs() {
+  const dialog = $("reconnect-inputs"),
+    review = $("reconnect-review"),
+    rows = $("reconnect-items"),
+    status = $("reconnect-status");
+  if (!dialog || !review)
+    return { connected() {}, restore() {}, visit() {}, capture() {} };
+  const home = review.parentNode;
+  let scope,
+    saved,
+    reviewed,
+    discarded,
+    held = false;
+  let restoreAnswers, manualAnswers, manualScope;
+  let accountEpoch,
+    peerRevision = 0,
+    knownOwner,
+    capturedOwner,
+    knownPrincipal = false,
+    capturedPrincipal = false;
+  let checkingOwner = false;
+  function prepareOwner(current) {
+    if (
+      !current ||
+      current.connection !== "connected" ||
+      knownOwner ||
+      checkingOwner
+    )
+      return;
+    checkingOwner = true;
+    verifyOwner(current);
+  }
+  function verifyOwner(current) {
+    const revision = ++peerRevision;
+    const account = current.catalogAccount;
+    client
+      .catalogViewOwner()
+      .then(({ owner: value, accountPrincipal }) => {
+        if (
+          revision !== peerRevision ||
+          state?.catalogAccount !== account ||
+          state.connection !== "connected"
+        )
+          return;
+        checkingOwner = false;
+        knownOwner = /^[a-f0-9]{64}$/.test(value) ? value : null;
+        if (restoreAnswers && restoreAnswers.ownerKey !== knownOwner)
+          restoreAnswers = null;
+        if (restoreAnswers) {
+          if (accountPrincipal !== true || !restoreAnswers.verified) {
+            restoreAnswers.answers = restoreAnswers.answers.filter(
+              (item) => !item.secret,
+            );
+          }
+          const local = restoreAnswers.answers.filter(
+            (item) =>
+              item.secret ||
+              accountPrincipal !== true ||
+              !restoreAnswers.verified,
+          );
+          restoreAnswers.answers = restoreAnswers.answers.filter(
+            (item) => !local.includes(item),
+          );
+          if (local.length) {
+            manualAnswers = new Map(
+              local.map((item) => [
+                item.response.key + ":" + item.response.index,
+                item,
+              ]),
+            );
+            manualScope = owner(current);
+            review.hidden = false;
+            review.textContent = "Review saved answers";
+          }
+        }
+        knownPrincipal = accountPrincipal === true;
+        schedule();
+      })
+      .catch(() => {
+        if (revision === peerRevision) {
+          checkingOwner = false;
+          restoreAnswers = null;
+        }
+      });
+  }
+  const observeAnswer = (event) => {
+    const form =
+      event.target instanceof Element &&
+      event.target.closest("form[data-response-key]");
+    if (!form || !event.isTrusted) return;
+    if (restoreAnswers) {
+      restoreAnswers.answers = restoreAnswers.answers.filter(
+        ({ response }) =>
+          response.key !== form.dataset.responseKey ||
+          response.owner !== form.dataset.responseOwner,
+      );
+      if (!restoreAnswers.answers.length) restoreAnswers = null;
+    }
+    prepareOwner(state);
+  };
+  document.addEventListener("input", observeAnswer);
+  document.addEventListener("change", observeAnswer);
+  const owner = (current) =>
+    JSON.stringify([
+      current.catalogAccount,
+      current.mainId,
+      current.selectedId,
+    ]);
+  function clear() {
+    scope = saved = reviewed = discarded = null;
+    held = false;
+    if (dialog.open) dialog.close();
+    review.hidden = true;
+    review.textContent = "Review unsaved work";
+    manualAnswers = manualScope = null;
+    manualMode(false);
+    rows.replaceChildren();
+    status.textContent = "";
+    if (review.parentNode !== home) home.insertBefore(review, $("workspace"));
+  }
+  function placeReview() {
+    if (!held || dialog.open) return;
+    const parent =
+      document.activeElement?.closest("dialog[open]") ??
+      [...document.querySelectorAll("dialog[open]")].at(-1);
+    if (parent && review.parentNode !== parent) parent.prepend(review);
+    else if (!parent && review.parentNode !== home)
+      home.insertBefore(review, $("workspace"));
+  }
+  function manualMode(active) {
+    $("reconnect-title").textContent = active
+      ? "Previous answers kept in this tab"
+      : "Save your work before reconnecting";
+    $("reconnect-description").textContent = active
+      ? "The connection is back. These earlier answers are local copies. Review the current question before reusing one."
+      : "The connection needs a fresh page. Keep a copy of anything you need from this tab.";
+    $("reconnect-proceed").hidden = active;
+    $("reconnect-later").textContent = active ? "Close" : "Keep this tab open";
+  }
+  function revealFocus() {
+    if (!dialog.open) dialog.showModal();
+    $("reconnect-title").focus({ preventScroll: true });
+  }
+  function render(items) {
+    reviewed = new Map(items);
+    rows.replaceChildren();
+    status.textContent = "";
+    for (const item of items.values()) {
+      const row = el("section", "");
+      if (item.response) row.append(el("span", "question-role", "Question"));
+      const title = el("strong", "", item.name);
+      row.append(title);
+      if (item.file) {
+        row.append(
+          button("Save image", "secondary", () => {
+            const blob = item.value instanceof Blob;
+            const url = blob ? URL.createObjectURL(item.value) : item.value;
+            const a = el("a", "");
+            a.href = url;
+            a.download = item.name;
+            a.click();
+            if (blob) setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }),
+        );
+      } else {
+        const field = el(item.secret ? "input" : "textarea", "");
+        if (item.secret) field.type = "password";
+        else field.rows = 3;
+        field.value = item.value;
+        field.readOnly = true;
+        if (item.response) {
+          const answerLabel = el(
+            "label",
+            "question-role answer-role",
+            "Your answer",
+          );
+          field.id = `reconnect-answer-${rows.childElementCount}`;
+          title.id = field.id + "-question";
+          answerLabel.id = field.id + "-label";
+          answerLabel.htmlFor = field.id;
+          field.setAttribute(
+            "aria-labelledby",
+            `${answerLabel.id} ${title.id}`,
+          );
+          row.append(answerLabel);
+        } else field.setAttribute("aria-label", item.name);
+        row.append(field);
+        if (item.delivery)
+          row.append(
+            el(
+              "p",
+              "",
+              "Delivery is unconfirmed. Check the conversation before sending again.",
+            ),
+          );
+        row.append(
+          button("Copy text", "secondary", async () => {
+            try {
+              await navigator.clipboard.writeText(item.value);
+              status.textContent = "Text copied.";
+            } catch {
+              field.focus();
+              field.select();
+              status.textContent =
+                "Text selected. Use your device’s copy action.";
+            }
+          }),
+        );
+      }
+      rows.append(row);
+    }
+  }
+  function remaining() {
+    const items = new Map(saved);
+    for (const [k, v] of reconnectInventory(state)) items.set(k, v);
+    if (discarded)
+      for (const [k, v] of items) {
+        const old = discarded.get(k);
+        if (
+          old &&
+          old.value === v.value &&
+          old.secret === v.secret &&
+          old.name === v.name &&
+          old.file === v.file
+        )
+          items.delete(k);
+      }
+    return items;
+  }
+  window.addEventListener("codex:before-reconnect-reload", (event) => {
+    if (
+      !event.cancelable ||
+      !scope ||
+      !state ||
+      scope !== owner(state) ||
+      state.connection === "connected"
+    )
+      return;
+    const items = remaining();
+    if (!items.size) return;
+    event.preventDefault();
+    if (!held || discarded) {
+      held = true;
+      discarded = null;
+      render(remaining());
+      review.hidden = false;
+      revealFocus();
+    }
+  });
+  review.onclick = () => {
+    if (manualAnswers && state.connection === "connected") {
+      manualMode(true);
+      render(manualAnswers);
+      revealFocus();
+      return;
+    }
+    if (!remaining().size) {
+      window.dispatchEvent(new Event("codex:retry-reconnect"));
+      return;
+    }
+    review.textContent = "Review unsaved work";
+    render(remaining());
+    revealFocus();
+  };
+  $("reconnect-later").onclick = () => dialog.close();
+  dialog.addEventListener("close", () => {
+    if (held) {
+      discarded = null;
+      placeReview();
+      review.focus({ preventScroll: true });
+    }
+  });
+  document.addEventListener(
+    "toggle",
+    (event) => {
+      if (event.target instanceof HTMLDialogElement) placeReview();
+    },
+    true,
+  );
+  $("reconnect-proceed").onclick = () => {
+    if (!held || !reviewed || scope !== owner(state)) return;
+    discarded = reviewed;
+    status.textContent = "Checking the connection…";
+    window.dispatchEvent(new Event("codex:retry-reconnect"));
+  };
+  return {
+    connected(current) {
+      if (scope && scope === owner(current) && !discarded && capturedOwner) {
+        const answers = [...(saved?.values() ?? [])].filter(
+          (item) => item.response,
+        );
+        if (answers.length)
+          restoreAnswers = {
+            owner: scope,
+            ownerKey: capturedOwner,
+            verified: capturedPrincipal,
+            answers,
+          };
+      }
+      clear();
+      knownOwner = null;
+      checkingOwner = false;
+      if (restoreAnswers) prepareOwner(current);
+    },
+    restore(current) {
+      if (
+        !restoreAnswers ||
+        !knownOwner ||
+        restoreAnswers.ownerKey !== knownOwner ||
+        current.connection !== "connected" ||
+        current.loadingThread ||
+        current.thread?.id !== current.selectedId
+      )
+        return;
+      if (restoreAnswers.owner !== owner(current)) {
+        restoreAnswers = null;
+        return;
+      }
+      const forms = [...document.querySelectorAll("form[data-response-key]")];
+      const remaining = [];
+      for (const item of restoreAnswers.answers) {
+        const answer = item.response;
+        const form = forms.find(
+          (node) =>
+            node.dataset.responseOwner === answer.owner &&
+            node.dataset.responseKey === answer.key &&
+            (!node.closest("dialog") || node.closest("dialog").open),
+        );
+        if (!form) {
+          remaining.push(item);
+          continue;
+        }
+        const field = form.querySelectorAll("input, select, textarea")[
+          answer.index
+        ];
+        if (
+          !field ||
+          field.type !== answer.type ||
+          (field.closest("[data-question-prompt]")?.dataset.questionPrompt ||
+            field.labels?.[0]?.textContent ||
+            "Unsubmitted answer") !== item.name
+        )
+          continue;
+        if (field.type === "radio" || field.type === "checkbox") {
+          if (field.value !== answer.raw) continue;
+          field.checked = true;
+        } else if (field.multiple) {
+          for (const option of field.options)
+            option.selected = answer.raw.includes(option.value);
+        } else {
+          if (
+            field.type === "select-one" &&
+            ![...field.options].some(
+              (option) =>
+                option.value === answer.raw &&
+                option.textContent === item.value,
+            )
+          )
+            continue;
+          field.value = answer.raw;
+        }
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      restoreAnswers = remaining.length
+        ? { ...restoreAnswers, answers: remaining }
+        : null;
+    },
+    visit(current) {
+      if (accountEpoch !== current.catalogAccount) {
+        accountEpoch = current.catalogAccount;
+        knownOwner = capturedOwner = null;
+        if (manualAnswers) clear();
+        knownPrincipal = capturedPrincipal = false;
+        restoreAnswers = null;
+        reconnectOwners.clear();
+        checkingOwner = false;
+      }
+      const next = owner(current);
+      if (manualAnswers && manualScope !== next) clear();
+      if (restoreAnswers && restoreAnswers.owner !== next)
+        restoreAnswers = null;
+      if (scope && scope !== next) {
+        const wasHeld = held;
+        clear();
+        if (wasHeld && current.connection !== "connected") {
+          scope = next;
+          saved = new Map();
+          held = true;
+          review.textContent = "Reconnect this tab";
+          review.hidden = false;
+        }
+      }
+    },
+    capture(current) {
+      const preserved = manualScope === owner(current) ? manualAnswers : null;
+      clear();
+      peerRevision++;
+      checkingOwner = false;
+      capturedOwner = knownOwner;
+      capturedPrincipal = knownPrincipal;
+      scope = owner(current);
+      saved = new Map([...(preserved ?? []), ...reconnectInventory(current)]);
+    },
+  };
+}
+
 function openPreferences() {
   const node = $("dialog");
   const body =
@@ -13237,6 +13783,7 @@ function render() {
     renderChildAgents(reset);
     renderSessionContext();
     renderHistory(reset);
+    reconnectInputs.restore(state);
     restoreReadingPosition();
     followTurnLink();
     checkViewedResult();
