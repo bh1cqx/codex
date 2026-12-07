@@ -2779,6 +2779,12 @@ $("refresh").onclick = (event) =>
   busy(event.currentTarget, () => client.refresh());
 const moreSessions = $("more-sessions");
 const retryCatalog = $("retry-catalog");
+let footerTitlePage, ordinaryCatalogLoad;
+function syncMoreSessionsDisabled() {
+  if (ordinaryCatalogLoad || footerTitleSearch()?.status === "loading")
+    moreSessions.setAttribute("aria-disabled", "true");
+  else moreSessions.removeAttribute("aria-disabled");
+}
 function catalogPageEntries() {
   return Array.from(
     $("session-list").querySelectorAll(
@@ -2786,8 +2792,29 @@ function catalogPageEntries() {
     ),
   );
 }
+function footerTitleSearch() {
+  const search = client.catalogSearch;
+  if (
+    search?.kind !== "title" ||
+    search.query !== $("query").value.trim() ||
+    search.status === "unsupported" ||
+    (search.status === "done" && !search.ids.size)
+  )
+    return null;
+  return search;
+}
 function catalogPageAction(link = pastedSessionLink($("query").value.trim())) {
   if (state.connection !== "connected") return null;
+  const title = footerTitleSearch();
+  if (title) {
+    if (state.catalogStatus !== "ready") return null;
+    if (
+      footerTitlePage === title ||
+      ["more", "loading", "retry"].includes(title.status)
+    )
+      return moreSessions;
+    return null;
+  }
   if (state.catalogStatus === "error" || client.catalogFilterStatus === "retry")
     return retryCatalog;
   if (
@@ -2801,7 +2828,7 @@ function catalogPageAction(link = pastedSessionLink($("query").value.trim())) {
 }
 function syncCatalogPaging(link) {
   if (
-    moreSessions.hasAttribute("aria-disabled") ||
+    ordinaryCatalogLoad ||
     retryCatalog.hasAttribute("aria-disabled")
   )
     return;
@@ -2825,8 +2852,26 @@ moreSessions.onclick = retryCatalog.onclick = async (event) => {
     retryCatalog.hasAttribute("aria-disabled")
   )
     return;
+  const title = footerTitleSearch();
+  if (title) {
+    if (
+      control !== moreSessions ||
+      footerTitlePage === title ||
+      !["more", "retry"].includes(title.status)
+    )
+      return;
+    footerTitlePage = title;
+    try {
+      await continueTitleSearch(title, control);
+    } finally {
+      if (footerTitlePage === title) footerTitlePage = null;
+      syncCatalogPaging();
+    }
+    return;
+  }
   const account = state.catalogAccount;
   const known = new Set(state.threads.map((thread) => thread.id));
+  ordinaryCatalogLoad = control;
   control.setAttribute("aria-disabled", "true");
   control.focus({ preventScroll: true });
   try {
@@ -2854,7 +2899,9 @@ moreSessions.onclick = retryCatalog.onclick = async (event) => {
     if (state.catalogAccount === account) showError(error);
   } finally {
     if (state.catalogAccount === account) {
+      ordinaryCatalogLoad = null;
       control.removeAttribute("aria-disabled");
+      syncMoreSessionsDisabled();
       syncCatalogPaging();
     }
   }
@@ -2942,14 +2989,23 @@ catalogLookup.onclick = async () => {
   )
     return loadCatalogLookup(query, link);
 
-  catalogLookup.focus({ preventScroll: true });
+  return continueTitleSearch(search, catalogLookup);
+};
+async function continueTitleSearch(search, control) {
+  control.focus({ preventScroll: true });
+  if (control === moreSessions)
+    control.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: "instant",
+    });
   pendingTitlePage = search;
   const scope = catalogReturnScope();
   const scroll = $("catalog").scrollTop;
   const known = new Set(search.ids);
   for (const { dataset } of catalogPageEntries()) known.add(dataset.threadId);
   try {
-    await loadCatalogLookup(query, link);
+    await client.searchCatalogTitles(search.query);
     if (pendingTitlePage !== search) return;
   } finally {
     if (pendingTitlePage === search) pendingTitlePage = null;
@@ -2958,7 +3014,7 @@ catalogLookup.onclick = async () => {
     search !== client.catalogSearch ||
     !["more", "done"].includes(search.status) ||
     scope !== catalogReturnScope() ||
-    document.activeElement !== catalogLookup ||
+    document.activeElement !== control ||
     $("catalog").scrollTop !== scroll
   )
     return;
@@ -2975,8 +3031,10 @@ catalogLookup.onclick = async () => {
       behavior: "instant",
     });
     revealCatalogFocus(() => next, { center: true });
+  } else if (control === moreSessions && search.status === "done") {
+    catalogPageEntries().at(-1)?.focus({ preventScroll: true });
   }
-};
+}
 function loadCatalogLookup(query, link) {
   if (link) return client.searchCatalogLink(query, link);
   if (exactSessionId(query)) return client.searchCatalogById(query);
@@ -5200,6 +5258,7 @@ function renderCatalog() {
       document.activeElement === retryCatalog ||
       $("row-menu").contains(document.activeElement) ||
       selectionBar.contains(document.activeElement);
+    ordinaryCatalogLoad = null;
     moreSessions.removeAttribute("aria-disabled");
     retryCatalog.removeAttribute("aria-disabled");
     rowMenu.dismiss();
@@ -5326,14 +5385,22 @@ function renderCatalog() {
     else if (!followBrowse && $("catalog").scrollTop !== browseScroll)
       $("catalog").scrollTop = browseScroll;
   }
-  const moreLabel =
-    catalogDirectory && filterStatus === "more"
-      ? "Load more in this directory"
-      : filter === "drafts" && filterStatus === "more"
-        ? "Load more drafts"
-        : "Load more sessions";
+  const titlePage = footerTitleSearch();
+  let moreLabel = "Load more sessions";
+  if (titlePage) {
+    moreLabel =
+      titlePage.status === "retry"
+        ? "Retry loading title matches"
+        : titlePage.status === "loading"
+          ? "Loading title matches…"
+          : "Load more title matches";
+  } else if (filterStatus === "more") {
+    if (catalogDirectory) moreLabel = "Load more in this directory";
+    else if (filter === "drafts") moreLabel = "Load more drafts";
+  }
   if (moreSessions.textContent !== moreLabel)
     moreSessions.textContent = moreLabel;
+  syncMoreSessionsDisabled();
   $("select-all-sessions").textContent =
     client.hasMoreCatalogThreads ||
     filterStatus === "loading" ||
