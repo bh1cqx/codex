@@ -2171,11 +2171,27 @@
     </dialog>
     <template id="saved-view-options">
       <div class="saved-view-picker">
+        <input
+          class="answer-field"
+          type="search"
+          aria-label="Filter saved views"
+          placeholder="Filter saved views"
+          aria-controls="saved-view-list"
+          aria-keyshortcuts="/"
+          autocomplete="off"
+          spellcheck="false"
+          enterkeyhint="go"
+          hidden
+        />
         <div
+          id="saved-view-list"
           class="saved-view-list"
           role="group"
           aria-label="Choose a saved view"
         ></div>
+        <p class="saved-view-empty" role="status" hidden>
+          No matching saved views.
+        </p>
         <p class="saved-view-status" role="status">Loading saved views…</p>
         <div class="saved-view-save">
           <h3>Save current filters</h3>

@@ -6314,6 +6314,9 @@ dialog h2 {
   overflow: auto;
   overscroll-behavior: contain;
 }
+.saved-view-list:has(> :only-child) {
+  max-height: none;
+}
 .saved-view-list:empty,
 .saved-view-status:empty {
   display: none;
@@ -6376,27 +6379,27 @@ dialog h2 {
   margin-top: 17px;
   justify-content: end;
 }
-#dialog:has(.appearance, .new-session-options, .goal-dialog) {
+#dialog:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker) {
   padding: 0;
   overflow: hidden;
 }
-#dialog-form:has(.appearance, .new-session-options, .goal-dialog) {
+#dialog-form:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker) {
   display: flex;
   flex-direction: column;
   max-height: calc(85dvh - 2px);
 }
-#dialog-form:has(.appearance, .new-session-options, .goal-dialog) h2 {
+#dialog-form:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker) h2 {
   flex: none;
   margin: 0;
   padding: 14px 18px 8px;
 }
-#dialog-body:has(.appearance, .new-session-options, .goal-dialog) {
+#dialog-body:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker) {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 18px 10px;
 }
-#dialog-body:has(.appearance, .new-session-options, .goal-dialog)
+#dialog-body:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker)
   + #dialog-actions {
   flex: none;
   margin: 0;
