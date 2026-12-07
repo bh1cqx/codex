@@ -35,6 +35,75 @@ export function scrollByPage(scroller, index, step, rowAt) {
   return target;
 }
 
+export function catalogRowTop(row, catalog) {
+  return (
+    row.getBoundingClientRect().top -
+    catalog.getBoundingClientRect().top +
+    catalog.scrollTop
+  );
+}
+
+export function focusCatalogBoundary(list, target) {
+  const scroller = list.closest("#catalog") ?? document.scrollingElement;
+  target.focus({ preventScroll: true });
+  const interaction = new AbortController();
+  const events = { capture: true, passive: true, signal: interaction.signal };
+  const resize = new ResizeObserver(reveal);
+  let lastScroll, lastPosition;
+  function stop() {
+    resize.disconnect();
+    interaction.abort();
+  }
+  function scrolledAway() {
+    const scroll = scroller.scrollTop;
+    if (lastScroll === undefined || scroll === lastScroll) return false;
+    // A scroll larger than the row's layout shift belongs to the reader.
+    return (
+      scroll === 0 ||
+      Math.abs(scroll - lastScroll) >
+        Math.abs(catalogRowTop(target, scroller) - lastPosition) + 1
+    );
+  }
+  function reveal() {
+    if (
+      document.activeElement !== target ||
+      !list.contains(target) ||
+      scrolledAway()
+    ) {
+      stop();
+      return;
+    }
+    target.scrollIntoView({
+      block: "center",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    lastScroll = scroller.scrollTop;
+    lastPosition = catalogRowTop(target, scroller);
+  }
+  for (const type of [
+    "keydown",
+    "pointerdown",
+    "wheel",
+    "touchstart",
+    "focusin",
+  ]) {
+    document.addEventListener(type, stop, events);
+  }
+  scroller.addEventListener(
+    "scroll",
+    () => {
+      if (scrolledAway()) stop();
+    },
+    events,
+  );
+  // Offscreen rows and the floating filter buttons can resize after a long jump.
+  resize.observe(list);
+  const jumpButtons = list.parentElement.querySelector(".catalog-jump-slot");
+  if (jumpButtons) resize.observe(jumpButtons);
+  reveal();
+}
+
 export function installDiffNavigation() {
   const panel = byId("diff-panel");
   const phone = matchMedia("(max-width: 640px)");
@@ -4436,23 +4505,7 @@ export function installNavigator({
     const last = rows.length - 1;
     if (event.key === "End" || (fromQuery && step < 0)) {
       event.preventDefault();
-      const catalog = event.currentTarget;
-      const destination = rows[last];
-      const key = destination.matches(".group-toggle") ? "group" : "threadId";
-      destination.focus({ preventScroll: true });
-      const initialTop = catalog.scrollTop;
-      requestAnimationFrame(() => {
-        const active = document.activeElement;
-        if (
-          catalog.scrollTop === initialTop &&
-          list.contains(active) &&
-          active.dataset[key] === destination.dataset[key]
-        ) {
-          // Skipped rows above the destination can change height as the browser lays them out.
-          catalog.scrollTo({ top: catalog.scrollHeight, behavior: "instant" });
-          active.scrollIntoView({ block: "nearest", behavior: "instant" });
-        }
-      });
+      focusCatalogBoundary(list, rows[last]);
       return;
     }
     const target = paging
