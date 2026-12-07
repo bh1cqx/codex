@@ -1,0 +1,385 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const [main, side, other] = [1, 2, 3].map(
+  (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+);
+const copyLabel = "Copy link to this turn";
+const older = "turn 04/notes?tag=one&next#read+λ";
+const recent = "turn-42";
+const makeUrl = (turn, sideId) => {
+  const url = new URL(origin);
+  url.searchParams.set("thread", main);
+  if (sideId) url.searchParams.set("side", sideId);
+  if (turn) url.searchParams.set("focusTurn", turn);
+  return url;
+};
+
+function backend({ holdHeaders, temporary } = {}) {
+  const records = [main, side, other].map((id) => ({
+    id,
+    name: "Field report",
+    source: "cli",
+    cwd: "/workspace/reports",
+    updatedAt: 1800000000,
+    status: { type: "idle" },
+    historyMode: "paginated",
+    canAcceptDirectInput: true,
+    ...(id === side &&
+      (temporary
+        ? { ephemeral: true, forkedFromId: main }
+        : { attachedToThreadId: main, threadSource: "tui_side_chat" })),
+  }));
+  const all = Array.from({ length: 44 }, (_, i) =>
+    i === 3 ? older : `turn-${String(i + 1).padStart(2, "0")}`,
+  ).reverse();
+  const calls = [];
+  function pageOfTurns(threadId, params) {
+    const start = params.cursor
+      ? Number(params.cursor.slice("offset/".length))
+      : 0;
+    assert(!params.cursor || /^offset\/\d+$/.test(params.cursor));
+    const chosen = all.slice(start, start + params.limit);
+    return {
+      data: chosen.map((id) => ({
+        id,
+        status: "completed",
+        itemsView: params.itemsView,
+        durationMs: 2000,
+        items:
+          params.itemsView === "notLoaded"
+            ? []
+            : [
+                {
+                  id: `ask-${threadId}-${id}`,
+                  type: "userMessage",
+                  content: [
+                    {
+                      type: "text",
+                      text: `Question from ${threadId} for ${id}`,
+                    },
+                  ],
+                },
+                {
+                  id: `reply-${threadId}-${id}`,
+                  type: "agentMessage",
+                  phase: "final_answer",
+                  text: `Answer from ${threadId} for ${id}`,
+                },
+              ],
+      })),
+      nextCursor:
+        start + chosen.length < all.length
+          ? `offset/${start + chosen.length}`
+          : null,
+    };
+  }
+  return {
+    calls,
+    setup: fixture([], ({ peer, id, method, params }) => {
+      calls.push({ method, params });
+      const send = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+      else if (method === "thread/list")
+        send({
+          data:
+            params.archived ||
+            params.sectionId ||
+            (params.sourceKinds?.length && !params.sourceKinds.includes("cli"))
+              ? []
+              : records.filter(
+                  (t) =>
+                    t.id !== side &&
+                    (!params.includedThreadIds ||
+                      params.includedThreadIds.includes(t.id)),
+                ),
+          nextCursor: null,
+        });
+      else if (method === "thread/read" || method === "thread/resume") {
+        const thread = records.find((t) => t.id === params.threadId);
+        send({
+          thread,
+          initialTurnsPage: pageOfTurns(
+            thread.id,
+            params.initialTurnsPage || { itemsView: "full", limit: 8 },
+          ),
+        });
+      } else if (method === "thread/turns/list") {
+        const reply = () => send(pageOfTurns(params.threadId, params));
+        if (
+          holdHeaders &&
+          params.itemsView === "notLoaded" &&
+          params.limit === 32 &&
+          params.cursor
+        ) {
+          holdHeaders(reply);
+          holdHeaders = null;
+        } else reply();
+      } else if (method === "web/sideConversation/list")
+        send({
+          storage: temporary ? "temporary" : "attached",
+          chats: [{ id: side, name: "Field notes" }],
+        });
+      else if (method === "web/sideConversation/open")
+        send({ threadId: side, storage: temporary ? "temporary" : "attached" });
+      else if (method === "web/catalog/linkedSide")
+        send({
+          side:
+            params.threadId === main && params.sideThreadId === side
+              ? { id: side, name: "Field notes", attachedToThreadId: main }
+              : null,
+        });
+      else return false;
+      return true;
+    }),
+  };
+}
+
+const act = (node, phone) => (phone ? node.tap() : node.press("Enter"));
+const anchor = (page, turn) =>
+  page.locator(`[data-turn-start=${JSON.stringify(turn)}]`);
+async function focused(page, id, turn) {
+  await page.waitForFunction(
+    ({ id, turn }) => {
+      const el = document.activeElement;
+      const loc = new URL(location.href);
+      if (
+        el?.dataset.turnStart !== turn ||
+        (loc.searchParams.get("side") || loc.searchParams.get("thread")) !== id
+      )
+        return false;
+      const bounds = document.getElementById("history").getBoundingClientRect();
+      const first = document.querySelector(
+        `.message[data-turn-id="${CSS.escape(turn)}"]`,
+      );
+      if (!first || !el.hasAttribute("data-catchup-target")) return false;
+      const box = first.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + Math.min(box.height / 2, 12);
+      return (
+        box.top >= bounds.top - 1 &&
+        box.top + Math.min(box.height, 24) <= bounds.bottom &&
+        first.contains(document.elementFromPoint(x, y))
+      );
+    },
+    { id, turn },
+  );
+  await page
+    .getByText(`Question from ${id} for ${turn}`, { exact: true })
+    .waitFor();
+}
+async function copyFromTurn(page, threadId, turn, phone) {
+  const button = page
+    .locator(`.turn-recap[data-turn-id=${JSON.stringify(turn)}]`)
+    .getByRole("button", { name: copyLabel, exact: true });
+  await assert.doesNotReject(
+    button.waitFor(),
+    "A saved turn should offer Copy link to this turn",
+  );
+  await page.evaluate(() => delete window.copiedTurnUrl);
+  await act(button, phone);
+  await page.waitForFunction(() => typeof window.copiedTurnUrl === "string");
+  const url = new URL(await page.evaluate(() => window.copiedTurnUrl));
+  assert.equal(url.origin, origin);
+  assert.equal(url.pathname, "/");
+  assert.equal(url.hash, "");
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    thread: main,
+    ...(threadId === side && { side }),
+    focusTurn: turn,
+  });
+  return url.href;
+}
+async function run(browser, { phone, sideId } = {}) {
+  const context = await browser.newContext({
+    viewport: { width: phone ? 320 : 1360, height: 780 },
+    hasTouch: Boolean(phone),
+    isMobile: Boolean(phone),
+  });
+  context.setDefaultTimeout(5000);
+  try {
+    await context.addInitScript(() =>
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (text) => {
+            window.copiedTurnUrl = text;
+          },
+        },
+      }),
+    );
+    const page = await context.newPage();
+    const api = backend();
+    await api.setup(page);
+    const target = sideId || main;
+    await page.goto(makeUrl(null, sideId).href + "#token=fixture");
+    await anchor(page, recent).waitFor({ state: "attached" });
+    const url = await copyFromTurn(page, target, recent, phone);
+    assert.deepEqual(
+      [...new URL(page.url()).searchParams.keys()].sort(),
+      sideId ? ["side", "thread"] : ["thread"],
+    );
+    const fresh = await context.newPage();
+    const second = backend();
+    await second.setup(fresh);
+    await fresh.goto(origin + "/#token=fixture");
+    const query = fresh.locator("#query");
+    await query.fill(url);
+    const lookup = fresh.locator("#catalog-lookup");
+    await act(lookup, phone);
+    const result = fresh.locator(".linked-session-result");
+    await result.waitFor();
+    assert((await result.innerText()).includes(recent));
+    await act(result, phone);
+    await focused(fresh, target, recent);
+    const bookmarked = makeUrl(older, sideId);
+    await fresh.goto(bookmarked.href);
+    await focused(fresh, target, older);
+    const fetches = second.calls.filter(
+      ({ method, params }) =>
+        method === "thread/turns/list" && params.threadId === target,
+    );
+    assert(fetches.some(({ params }) => params.itemsView === "notLoaded"));
+    assert(
+      fetches.some(
+        ({ params }) => params.itemsView === "full" && params.limit === 1,
+      ),
+    );
+    const copied = await copyFromTurn(fresh, target, older, phone);
+    assert.equal(new URL(copied).searchParams.get("focusTurn"), older);
+    await fresh.goBack();
+    await focused(fresh, target, recent);
+    await fresh.goForward();
+    await focused(fresh, target, older);
+    assert(
+      !second.calls.some(({ method }) =>
+        ["turn/start", "turn/steer", "thread/fork", "thread/rollback"].includes(
+          method,
+        ),
+      ),
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+async function backToPlainSession(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 1360, height: 780 },
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    await backend().setup(page);
+    await page.goto(makeUrl(null).href + "#token=fixture");
+    await page
+      .getByText(`Question from ${main} for turn-37`, { exact: true })
+      .waitFor();
+    const history = page.locator("#history");
+    const position = () => history.evaluate((node) => node.scrollTop);
+    const end = await position();
+    const pane = await history.boundingBox();
+    await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 2);
+    await page.mouse.wheel(0, -460);
+    await page.waitForFunction(
+      (last) => document.getElementById("history").scrollTop < last - 300,
+      end,
+    );
+    await page.locator("#query").fill(makeUrl(older).href);
+    await page.locator("#catalog-lookup").press("Enter");
+    const result = page.locator(".linked-session-result");
+    await result.focus();
+    await result.evaluate((button) =>
+      button.addEventListener(
+        "click",
+        () => {
+          window.positionBeforeTurnLink =
+            document.getElementById("history").scrollTop;
+        },
+        { once: true, capture: true },
+      ),
+    );
+    await page.keyboard.press("Enter");
+    const middle = await page.evaluate(() => window.positionBeforeTurnLink);
+    assert(middle < end - 300);
+
+    await focused(page, main, older);
+    await page.goBack();
+    await page.waitForURL(
+      (url) =>
+        url.searchParams.get("thread") === main &&
+        !url.searchParams.has("focusTurn"),
+    );
+    await anchor(page, older).waitFor({ state: "detached" });
+    await page.waitForFunction((top) => {
+      const history = document.getElementById("history");
+      return (
+        !history.querySelector("[data-catchup-target]") &&
+        Math.abs(history.scrollTop - top) < 3
+      );
+    }, middle);
+    await page.goForward();
+    await focused(page, main, older);
+  } finally {
+    await page.close();
+  }
+}
+
+async function delayedTarget(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  try {
+    const held = Promise.withResolvers();
+    const api = backend({ holdHeaders: held.resolve });
+    await api.setup(page);
+    await page.goto(makeUrl(older).href + "#token=fixture");
+    const timeout = AbortSignal.timeout(5000);
+    const release = await Promise.race([
+      held.promise,
+      new Promise((_, reject) =>
+        timeout.addEventListener(
+          "abort",
+          () => reject(Error("No history request for the linked turn")),
+          { once: true },
+        ),
+      ),
+    ]);
+    const message = page.locator("#message");
+    await message.fill("I am editing this conversation.");
+    release();
+    const settled = () =>
+      page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+    await settled();
+    assert(await message.evaluate((node) => node === document.activeElement));
+    assert.equal(await message.inputValue(), "I am editing this conversation.");
+    assert(
+      !(await anchor(page, older).evaluateAll((nodes) =>
+        nodes.some((node) => node.hasAttribute("data-catchup-target")),
+      )),
+    );
+  } finally {
+    await page.close();
+  }
+}
+
+if (require.main === module)
+  (async () => {
+    const browser = await (
+      process.argv.includes("--webkit") ? webkit : chromium
+    ).launch();
+    try {
+      await run(browser);
+      await run(browser, { phone: true, sideId: side });
+      await delayedTarget(browser);
+      await backToPlainSession(browser);
+    } finally {
+      await browser.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });

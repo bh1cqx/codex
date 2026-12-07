@@ -82,6 +82,7 @@ import {
   pastedSessionLink,
   linkedSessionLabels,
   sessionLinkStatus,
+  validTurnLinkId,
 } from "./navigation.js";
 import {
   installPinReorder,
@@ -240,6 +241,18 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    if (pendingTurnLink) {
+      pendingTurnLink.account ??= next.catalogAccount;
+      if (pendingTurnLink.account !== next.catalogAccount)
+        pendingTurnLink = null;
+      else if (
+        pendingTurnLink.started &&
+        (next.connection !== "connected" || next.loadingThread)
+      )
+        pendingTurnLink = pendingTurnLink.turn
+          ? { ...pendingTurnLink, started: false }
+          : null;
+    }
     if (
       $("dialog").open &&
       $("dialog-body").querySelector(".saved-view-picker") &&
@@ -286,6 +299,7 @@ const client = createAgentClient({
   },
 });
 let state = null;
+let pendingTurnLink = transcriptTurnTarget(launchParams);
 let frame = 0;
 function schedule() {
   if (!frame) frame = requestAnimationFrame(render);
@@ -550,7 +564,11 @@ let renderedThread;
 let catalogReturn;
 let pendingCatalogReturn;
 let catalogReturnInteraction;
-let previousTurns, previousHooks, previousCheckpointAccess, previousForkAccess;
+let previousTurns,
+  previousHooks,
+  previousCheckpointAccess,
+  previousForkAccess,
+  previousTurnLinkAccess;
 let previousRequests;
 let previousQuestions;
 let previousSubmittedQuestions,
@@ -592,7 +610,27 @@ phoneHeader.addEventListener("change", () => {
 function sideSelected() {
   return Boolean(state?.mainId && state.selectedId !== state.mainId);
 }
-function updateUrl(id, replace = false, side = null) {
+function transcriptTurnTarget(params) {
+  const main = exactSessionId(params.get("thread"));
+  const side = params.has("side") ? exactSessionId(params.get("side")) : null;
+  const turn = params.get("focusTurn");
+  if (
+    !main ||
+    !validTurnLinkId(turn) ||
+    params.getAll("thread").length !== 1 ||
+    params.getAll("focusTurn").length !== 1 ||
+    (params.has("side") &&
+      (!side || side === main || params.getAll("side").length !== 1)) ||
+    (params.has("view") &&
+      (params.get("view") !== "session" ||
+        params.getAll("view").length !== 1)) ||
+    params.has("diff") ||
+    params.has("file")
+  )
+    return null;
+  return { main, owner: side ?? main, turn, account: state?.catalogAccount };
+}
+function updateUrl(id, replace = false, side = null, turn = null) {
   if (sessionWindow && id !== singleThreadId) return;
   const url = new URL(location.href);
   url.searchParams.delete("linked");
@@ -608,6 +646,9 @@ function updateUrl(id, replace = false, side = null) {
   url.searchParams.delete("worktree");
   url.searchParams.delete("compare");
   clearFileTarget(url);
+  if (id && validTurnLinkId(turn)) url.searchParams.set("focusTurn", turn);
+  else url.searchParams.delete("focusTurn");
+  pendingTurnLink = transcriptTurnTarget(url.searchParams);
   if (url.href !== location.href) {
     const bookmark =
       catalogReturn?.id === id &&
@@ -620,7 +661,7 @@ function updateUrl(id, replace = false, side = null) {
   }
 }
 let linkActivation = 0;
-function openThread(id, push = true, side = null) {
+function openThread(id, push = true, side = null, turn = null) {
   linkActivation++;
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
   pendingCatalogReturn = null;
@@ -629,15 +670,43 @@ function openThread(id, push = true, side = null) {
       ? rememberCatalogRow(id)
       : history.state?.catalogReturn;
   }
-  if (push) updateUrl(id, false, side);
+  const sameTurnOwner =
+    validTurnLinkId(turn) &&
+    state?.mainId === id &&
+    state.selectedId === (side ?? id) &&
+    canLinkTurn();
+  if (
+    sameTurnOwner &&
+    push &&
+    !new URLSearchParams(location.search).has("focusTurn")
+  ) {
+    const turnReturn = {
+      owner: state.selectedId,
+      account: state.catalogAccount,
+      top: scroller.scrollTop,
+      latest: followingLatest,
+      earlier: state.historyTurn?.id,
+    };
+    history.replaceState({ ...history.state, turnReturn }, "");
+  }
+  if (push) updateUrl(id, false, side, turn);
+  else
+    pendingTurnLink = transcriptTurnTarget(
+      new URLSearchParams(location.search),
+    );
+  if (sameTurnOwner) {
+    schedule();
+    return Promise.resolve();
+  }
   return client.openThread(id, side).catch(reportRouteError);
 }
 
-function sessionUrl(thread, side) {
+function sessionUrl(thread, side, turn = null) {
   const url = new URL(location.origin);
   url.pathname = location.pathname;
   url.searchParams.set("thread", thread);
   if (side) url.searchParams.set("side", side);
+  if (turn) url.searchParams.set("focusTurn", turn);
   return url;
 }
 function linkedThreadParam(params) {
@@ -696,6 +765,44 @@ function copySessionLink(thread, side) {
     "Session link copied",
     "Copy this session link",
   );
+}
+function canLinkTurn() {
+  const thread = state.thread;
+  return Boolean(
+    thread &&
+      thread.id === state.selectedId &&
+      !thread.ephemeral &&
+      exactSessionId(state.mainId) &&
+      exactSessionId(thread.id) &&
+      !state.sessionUnavailable &&
+      (!sideSelected() || state.sideStorage === "attached") &&
+      ["online", "offline"].includes(client.historyAvailability(thread.id)),
+  );
+}
+function turnLinkButton(turnId) {
+  const main = state.mainId,
+    owner = state.selectedId,
+    account = state.catalogAccount;
+  const current = () =>
+    action.isConnected &&
+    state.catalogAccount === account &&
+    state.mainId === main &&
+    state.selectedId === owner &&
+    canLinkTurn();
+  const action = button("", "turn-link", () => {
+    if (current())
+      void copyText(
+        sessionUrl(main, owner === main ? null : owner, turnId).href,
+        "Turn link copied",
+        "Copy this turn link",
+        false,
+        current,
+      );
+  });
+  action.title = "Copy link to this turn";
+  action.setAttribute("aria-label", action.title);
+  action.append(icon("link-icon"));
+  return action;
 }
 let copyAttempt = 0;
 async function copyText(
@@ -771,7 +878,14 @@ async function copyText(
 function popOut(targetView, path, turnId, scope = null, git = null) {
   const id = state?.selectedId;
   if (!id || diffWindow || (sessionWindow && targetView === "session")) return;
-  const url = sessionUrl(state.mainId ?? id, sideSelected() ? id : null);
+  const focus =
+    targetView === "session" &&
+    transcriptTurnTarget(new URLSearchParams(location.search));
+  const url = sessionUrl(
+    state.mainId ?? id,
+    sideSelected() ? id : null,
+    focus?.owner === id ? focus.turn : null,
+  );
   url.searchParams.set("view", targetView);
   if (targetView === "diff") {
     url.searchParams.set("diff", path ?? "");
@@ -1229,6 +1343,7 @@ function currentDiff(snapshot = state, turnId = null) {
 function diffUrl(path, turnId, scope = null, git = null) {
   const url = new URL(location.href);
   clearFileTarget(url);
+  url.searchParams.delete("focusTurn");
   url.searchParams.set("thread", state.mainId ?? state.selectedId);
   if (sideSelected()) url.searchParams.set("side", state.selectedId);
   else url.searchParams.delete("side");
@@ -1272,7 +1387,14 @@ function fileTarget(url) {
 function fileHref(target) {
   const url = new URL(location.href);
   clearFileTarget(url);
-  for (const key of ["diff", "scope", "turn", "worktree", "compare"])
+  for (const key of [
+    "diff",
+    "scope",
+    "turn",
+    "worktree",
+    "compare",
+    "focusTurn",
+  ])
     url.searchParams.delete(key);
   if (state?.mainId) {
     url.searchParams.set("thread", state.mainId);
@@ -1634,7 +1756,14 @@ function askAboutDiff({
     }
     const url = new URL(location.href);
     url.searchParams.set("view", "session");
-    for (const name of ["diff", "turn", "scope", "worktree", "compare"])
+    for (const name of [
+      "diff",
+      "turn",
+      "scope",
+      "worktree",
+      "compare",
+      "focusTurn",
+    ])
       url.searchParams.delete(name);
     url.hash = "message";
     location.replace(url);
@@ -2323,6 +2452,10 @@ window.addEventListener("popstate", () => {
   decisionInbox.close(false);
   $("dialog").close();
   const params = new URLSearchParams(location.search);
+  const leavingTurn =
+    pendingTurnLink ||
+    $("messages").querySelector("[data-catchup-target][data-linked-turn]");
+  pendingTurnLink = transcriptTurnTarget(params);
   const id = params.get("thread");
   const linked = !sessionWindow && linkedThreadParam(params);
   if (linked) {
@@ -2342,8 +2475,16 @@ window.addEventListener("popstate", () => {
     (params.get("side") ?? id) !== state?.selectedId
   )
     openThread(id, false, params.get("side"));
+  else if (
+    leavingTurn &&
+    !pendingTurnLink &&
+    !params.has("diff") &&
+    !params.has("file")
+  )
+    void restoreTurnReturn(history.state?.turnReturn);
   syncFileRoute();
   syncDiffRoute();
+  schedule();
 });
 $("back").onclick = () => openThread(null);
 $("refresh").onclick = (event) =>
@@ -2782,7 +2923,7 @@ function linkedSessionRow(query, link, title, detail) {
       $("session-list").querySelector(".linked-session-result")?.dataset
         .linkTarget === target
     )
-      openThread(link.main, true, link.side);
+      openThread(link.main, true, link.side, link.turn ?? null);
   });
   row.dataset.linkTarget = link.side || link.main;
   const labels = el("span", "linked-result-labels");
@@ -3662,6 +3803,7 @@ for (const type of [
   document.addEventListener(
     type,
     (event) => {
+      if (type !== "focusin" && event.isTrusted) pendingTurnLink = null;
       const inCatalog = $("catalog").contains(event.target);
       const scrolling = type === "wheel" || type === "touchmove";
       if (inCatalog && scrolling) browsingCatalogByScroll = true;
@@ -4030,6 +4172,7 @@ function renderCatalog() {
           thread,
           savedSearch.side,
           threadTitle,
+          link.turn,
         );
         visible.push({
           thread,
@@ -5280,6 +5423,7 @@ function renderItem(
   questions,
   liveProse = false,
   checkpoint = false,
+  linkTurn = false,
 ) {
   if (["userMessage", "agentMessage", "plan"].includes(item.type)) {
     const user = item.type === "userMessage";
@@ -5352,6 +5496,7 @@ function renderItem(
       action.append(icon("rewind"));
       byline.prepend(action);
     }
+    if (linkTurn) byline.prepend(turnLinkButton(turn.id));
     return article;
   }
   const command =
@@ -6246,6 +6391,18 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   if (!dest) return false;
   const target = highlightSearchHit(dest, point);
   close();
+  $("messages")
+    .querySelector("[data-catchup-target]")
+    ?.removeAttribute("data-catchup-target");
+  dest.toggleAttribute("data-catchup-target", true);
+  dest.toggleAttribute("data-linked-turn", Boolean(point.linked));
+  if (dest.classList.contains("history-turn-anchor")) {
+    dest.setAttribute("role", "group");
+    dest.setAttribute(
+      "aria-label",
+      point.linked ? "Linked turn" : "Start of turn",
+    );
+  }
   dest.tabIndex = -1;
   dest.focus({ preventScroll: true });
   dest.scrollIntoView({ block: point.itemId ? "center" : "start" });
@@ -6255,12 +6412,85 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
     if (text.height && (text.top < view.top || text.bottom > view.bottom))
       scroller.scrollTop += text.top - view.top - view.height / 2;
   }
-  $("messages")
-    .querySelector("[data-catchup-target]")
-    ?.removeAttribute("data-catchup-target");
-  dest.toggleAttribute("data-catchup-target", true);
   $("jump").hidden = false;
   return true;
+}
+function followTurnLink() {
+  const link = pendingTurnLink;
+  if (
+    !link ||
+    link.started ||
+    link.main !== state.mainId ||
+    link.owner !== state.selectedId ||
+    client.historyAvailability(link.owner) !== "online"
+  )
+    return;
+  if (!canLinkTurn() || document.querySelector("dialog[open]")) {
+    pendingTurnLink = null;
+    return;
+  }
+  link.started = true;
+  followingLatest = false;
+  const route = location.href,
+    visit = client.sessionVisit(link.owner);
+  const navigation = historyNavigation + 1;
+  const current = () =>
+    pendingTurnLink === link &&
+    route === location.href &&
+    visit() &&
+    historyNavigation === navigation &&
+    !document.querySelector("dialog[open]");
+  jumpToTurn(link.owner, { turnId: link.turn, linked: true }, current)
+    .then((found) => {
+      if (found || pendingTurnLink !== link) return;
+      if (current())
+        showError("This turn is no longer available in this conversation.");
+      pendingTurnLink = null;
+    })
+    .catch((error) => {
+      if (current()) showError(error);
+      if (pendingTurnLink === link) pendingTurnLink = null;
+    });
+}
+async function restoreTurnReturn(position) {
+  const owner = state.selectedId;
+  if (
+    !position ||
+    position.owner !== owner ||
+    position.account !== state.catalogAccount ||
+    !Number.isFinite(position.top) ||
+    !canLinkTurn()
+  )
+    return;
+  const target = {
+    main: state.mainId,
+    owner,
+    account: state.catalogAccount,
+    started: true,
+  };
+  pendingTurnLink = target;
+  const visit = client.sessionVisit(owner, { allowOffline: true });
+  const current = () => pendingTurnLink === target && visit();
+  try {
+    const restored =
+      position.earlier &&
+      (await client.locateTurn(owner, position.earlier, null, current));
+    if (!current()) return;
+    if (!restored) client.clearHistoryTurn();
+    const mark = $("messages").querySelector("[data-catchup-target]");
+    if (mark?.contains(document.activeElement))
+      $("conversation-title").focus({ preventScroll: true });
+    mark?.removeAttribute("data-catchup-target");
+    followingLatest = position.latest;
+    renderHistory(false);
+    if (followingLatest) alignHistoryBottom();
+    else scroller.scrollTop = position.top;
+    $("jump").hidden = followingLatest;
+  } catch (error) {
+    if (current()) showError(error);
+  } finally {
+    if (pendingTurnLink === target) pendingTurnLink = null;
+  }
 }
 async function openFirstUnread(id, receipt) {
   if (!receipt?.firstUnread) return;
@@ -6326,6 +6556,9 @@ function checkViewedResult() {
     const receipt = thread?.readState;
     if (
       openingUnread?.id === state.selectedId ||
+      (pendingTurnLink &&
+        pendingTurnLink.owner === state.selectedId &&
+        pendingTurnLink.turn !== state.turns.at(-1)?.id) ||
       !receipt?.firstUnread ||
       state.readConflictRevision === receipt.revision ||
       state.selectedId !== thread.id ||
@@ -6379,7 +6612,8 @@ scroller.onscroll = () => {
   if (!scroller.clientHeight) return;
   const top = scroller.scrollTop;
   const gap = scroller.scrollHeight - scroller.clientHeight - top;
-  if (gap <= 1) {
+  // A linked turn can briefly sit at the bottom before the rest of history arrives.
+  if (gap <= 1 && !pendingTurnLink) {
     followingLatest = true;
     lastFollowedTop = top;
     lastViewportHeight = scroller.clientHeight;
@@ -6406,6 +6640,12 @@ window.addEventListener("blur", () => {
 document.addEventListener("close", checkViewedResult, true);
 $("jump").onclick = () => {
   historyNavigation++;
+  pendingTurnLink = null;
+  const url = new URL(location.href);
+  if (url.searchParams.has("focusTurn")) {
+    url.searchParams.delete("focusTurn");
+    history.replaceState(history.state, "", url);
+  }
   CSS.highlights?.delete("conversation-find");
   openingUnread = null;
   client.clearHistoryTurn();
@@ -6996,9 +7236,14 @@ function openFailedTool(turnId, itemId) {
 }
 
 const recapCache = new WeakMap();
-function turnRecapEntry(turn, diff, canFork) {
+function turnRecapEntry(turn, diff, canFork, canLink) {
   const cached = recapCache.get(turn);
-  if (cached?.diff === diff && cached.canFork === canFork) return cached.entry;
+  if (
+    cached?.diff === diff &&
+    cached.canFork === canFork &&
+    cached.canLink === canLink
+  )
+    return cached.entry;
   let commands = 0,
     calls = 0;
   const failures = [];
@@ -7021,10 +7266,16 @@ function turnRecapEntry(turn, diff, canFork) {
   const files = diff.files.length;
   const hasChanges = Boolean(files || diff.other.length);
   const entry =
-    commands || calls || hasChanges || failures.length || elapsed || canFork
+    commands ||
+    calls ||
+    hasChanges ||
+    failures.length ||
+    elapsed ||
+    canFork ||
+    canLink
       ? {
           key: `recap/${turn.id}`,
-          version: [turn, canFork],
+          version: [turn, canFork, canLink],
           build: () =>
             renderRecap(turn, {
               commands,
@@ -7034,16 +7285,17 @@ function turnRecapEntry(turn, diff, canFork) {
               files,
               hasChanges,
               canFork,
+              canLink,
             }),
         }
       : null;
-  recapCache.set(turn, { diff, canFork, entry });
+  recapCache.set(turn, { diff, canFork, canLink, entry });
   return entry;
 }
 
 function renderRecap(
   turn,
-  { commands, calls, failures, elapsed, files, hasChanges, canFork },
+  { commands, calls, failures, elapsed, files, hasChanges, canFork, canLink },
 ) {
   const row = el("div", "turn-recap");
   row.dataset.turnId = turn.id;
@@ -7113,6 +7365,7 @@ function renderRecap(
     fork.prepend(icon("fork-icon"));
     row.append(fork);
   }
+  if (canLink) row.append(turnLinkButton(turn.id));
   return row;
 }
 
@@ -7299,6 +7552,7 @@ function renderHistory(changedThread) {
   const availability = questionAvailability(state.selectedId);
   const checkpoints = client.canRevert();
   const forkAccess = client.canForkThroughTurn();
+  const turnLinkAccess = canLinkTurn();
   if (changedThread) CSS.highlights?.delete("conversation-find");
   if (
     state.connection !== "connected" ||
@@ -7326,6 +7580,7 @@ function renderHistory(changedThread) {
     previousHooks === state.hookRuns &&
     previousCheckpointAccess === checkpoints &&
     previousForkAccess === forkAccess &&
+    previousTurnLinkAccess === turnLinkAccess &&
     previousHistoryTurn === state.historyTurn &&
     renderedUnread === unreadKey &&
     previousRequests === state.requests &&
@@ -7338,7 +7593,10 @@ function renderHistory(changedThread) {
     $("older").hidden === !canLoadEarlier
   )
     return;
-  if (changedThread) followingLatest = openingUnread?.id !== state.selectedId;
+  if (changedThread)
+    followingLatest =
+      openingUnread?.id !== state.selectedId &&
+      pendingTurnLink?.owner !== state.selectedId;
   const anchor = !followingLatest && historyReadingAnchor();
   const first = state.turns[0]?.id;
   const prepended =
@@ -7352,6 +7610,7 @@ function renderHistory(changedThread) {
   previousHooks = state.hookRuns;
   previousCheckpointAccess = checkpoints;
   previousForkAccess = forkAccess;
+  previousTurnLinkAccess = turnLinkAccess;
   previousHistoryTurn = state.historyTurn;
   renderedUnread = unreadKey;
   previousFirst = first;
@@ -7416,6 +7675,8 @@ function renderHistory(changedThread) {
     const finished = ["completed", "failed", "interrupted"].includes(
       turn.status,
     );
+    const canLink = turnLinkAccess && validTurnLinkId(turn.id);
+    let needsLiveLink = canLink && !finished;
     let finalIndex, finalItem;
     let activities = [];
     function flush() {
@@ -7491,6 +7752,7 @@ function renderHistory(changedThread) {
         });
       } else {
         const asyncRows = questions.sources.get(item);
+        const linkPrompt = needsLiveLink && item.type === "userMessage";
         const liveProse =
           !finished &&
           turn.id === state.activeTurnId &&
@@ -7511,9 +7773,25 @@ function renderHistory(changedThread) {
                 ? source
                 : [source, retryItem.clientId],
           build: () =>
-            renderItem(item, turn, rows, liveProse, item === checkpoint),
+            renderItem(
+              item,
+              turn,
+              rows,
+              liveProse,
+              item === checkpoint,
+              linkPrompt,
+            ),
         };
         if (item === checkpoint) entry.version = [item, "checkpoint"];
+        if (linkPrompt) {
+          needsLiveLink = false;
+          entry.version = [
+            item,
+            item === checkpoint,
+            "turn-link",
+            rows && JSON.stringify(rows),
+          ];
+        }
         if (item.type === "plan" && item.text?.includes(":codex-followup["))
           entry.version = [item, liveProse];
         if (item.type === "agentMessage") {
@@ -7588,11 +7866,18 @@ function renderHistory(changedThread) {
           ),
       });
     flush();
+    if (needsLiveLink)
+      entries.push({
+        key: `turn-link/${turn.id}`,
+        version: turn.id,
+        build: () => turnLinkButton(turn.id),
+      });
     if (finished && !retryError) {
       const recap = turnRecapEntry(
         turn,
         diffForTurn(turn, state.thread?.cwd),
         forkAccess && turn.status === "completed" && Boolean(turn.id),
+        canLink,
       );
       if (recap) {
         const slot = finalIndex ?? entries.length;
@@ -12102,6 +12387,7 @@ function render() {
     renderChildAgents(reset);
     renderSessionContext();
     renderHistory(reset);
+    followTurnLink();
     checkViewedResult();
   }
   renderQueue();

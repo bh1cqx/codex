@@ -4,6 +4,8 @@ import {
   catalogMatchParts,
   loadedMessageMatch,
   pastedSessionLink,
+  linkedSessionLabels,
+  validTurnLinkId,
   sessionSearchPattern,
 } from "../../src/agents_web/navigation.js";
 
@@ -147,5 +149,89 @@ test("copied destinations retain their order and mixed session-link text stays l
   assert.equal(
     parse("Read https://docs.example/guide?part=9 before the meeting"),
     null,
+  );
+});
+
+test("pasted turn links preserve opaque identifiers and distinguish destinations within one main or side", () => {
+  const page = new URL("https://console.example/agent/");
+  const main = "f1690000-0000-4000-a000-000000000001";
+  const side = "f1690000-0000-4000-a000-000000000002";
+  function link(turn, sideId = null) {
+    const url = new URL(page);
+    url.searchParams.set("thread", main);
+    if (sideId) url.searchParams.set("side", sideId);
+    if (turn != null) url.searchParams.set("focusTurn", turn);
+    return url.href;
+  }
+  const parse = (s) => pastedSessionLink(s, page);
+  const opaque = "turn: A + ?/#\\=§ % 🪴 ";
+  for (const turn of [
+    opaque,
+    "abc",
+    "ABC",
+    "🪴".repeat(512),
+    "a".repeat(512),
+  ]) {
+    assert(validTurnLinkId(turn));
+    assert.deepEqual(parse(link(turn)), { main, side: null, turn });
+    assert.deepEqual(parse(link(turn, side)), { main, side, turn });
+  }
+  for (const value of [
+    null,
+    undefined,
+    {},
+    true,
+    1,
+    "",
+    "   ",
+    "a\u0000b",
+    "a\u001fb",
+    "\u007f",
+    "a\u0085b",
+    "\u009f",
+    "\ud800",
+    "\udfff",
+    "🪴".repeat(513),
+    "a".repeat(513),
+  ])
+    assert.equal(validTurnLinkId(value), false);
+  const multi = [
+    link(opaque),
+    link(opaque, side),
+    link("A"),
+    link("a"),
+    link(null),
+    link("A"),
+    link(opaque),
+  ];
+  assert.deepEqual(parse(multi.join("\n")).links, [
+    { main, side: null, turn: opaque },
+    { main, side, turn: opaque },
+    { main, side: null, turn: "A" },
+    { main, side: null, turn: "a" },
+    { main, side: null },
+  ]);
+  for (const value of [
+    link(""),
+    link(" "),
+    link("a\rb"),
+    link("x".repeat(513)),
+    link("abc") + "&focusTurn=again",
+    link(null).replace("thread=", "focusTurn="),
+    link(opaque) + "&unknown=1",
+    link("abc") + "#token=fake",
+    link(opaque).replace("console.example", "other.example"),
+  ]) {
+    assert.equal(typeof parse(value)?.error, "string", value);
+    assert.equal(typeof parse(link("ok") + "\n" + value)?.error, "string");
+  }
+  const parent = { name: "Triage", cwd: "/sample" };
+  assert.deepEqual(
+    linkedSessionLabels(parent, null, (t) => t.name),
+    { title: "Triage", detail: "Linked session · /sample" },
+  );
+  assert.deepEqual(
+    linkedSessionLabels(parent, { name: "Review" }, (t) => t.name, opaque),
+    { title: "Review", detail: `Turn ${opaque} · Side chat · Triage` },
   );
 });

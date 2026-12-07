@@ -2945,6 +2945,22 @@ kbd {
   height: 1.1em;
   margin-inline-end: 0.35em;
 }
+.turn-link,
+.turn-recap .turn-link {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 28px;
+  min-block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+}
+.turn-link:is(:hover, :focus-visible) {
+  color: var(--accent);
+  background: var(--subtle);
+}
 .message.turn-final-answer {
   margin-top: 5px;
   padding-block: 7px;
@@ -2953,6 +2969,11 @@ kbd {
   .turn-recap :is(a, button) {
     min-height: 44px;
     padding-inline: 8px;
+  }
+  .turn-link,
+  .turn-recap .turn-link {
+    min-inline-size: 44px;
+    min-block-size: 44px;
   }
 }
 .byline {

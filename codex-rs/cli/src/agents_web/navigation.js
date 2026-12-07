@@ -1577,10 +1577,26 @@ export function installRowMenu(
 
 const sessionLinkStart = /(?:https?:[\\/]|[\\/]{2})/i;
 
+export function validTurnLinkId(id) {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= 1024 &&
+    Boolean(id.trim()) &&
+    !/[\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]/u.test(id) &&
+    (id.length <= 512 || [...id].length <= 512)
+  );
+}
+
+function linkedDestinationKey({ main, side, turn }) {
+  return JSON.stringify([main, side ?? null, turn ?? null]);
+}
+
 export function pastedSessionLink(text, page = location) {
   if (!sessionLinkStart.test(text)) return null;
   const invalid = {
-    error: "Paste only URLs from Copy session link or Copy session links.",
+    error:
+      "Paste only URLs from Copy session link, Copy session links, or Copy link to this turn.",
   };
   const parts = text.trim().split(/\s+/);
   const results = parts.map((part) => {
@@ -1595,7 +1611,7 @@ export function pastedSessionLink(text, page = location) {
   if (error) return error;
   if (results.length === 1) return results[0];
   const unique = new Map(
-    results.map((link) => [`${link.main}/${link.side ?? ""}`, link]),
+    results.map((link) => [linkedDestinationKey(link), link]),
   );
   return { links: [...unique.values()] };
 }
@@ -1605,7 +1621,9 @@ function parseSessionLink(text, page, invalid) {
   try {
     url = new URL(text, page.href);
   } catch {
-    return /[?&#](?:thread|side|token)(?:=|%3d)/i.test(text) ? invalid : null;
+    return /[?&#](?:thread|side|token|focusTurn)(?:=|%3d)/i.test(text)
+      ? invalid
+      : null;
   }
   const params = url.searchParams;
   if (
@@ -1616,7 +1634,10 @@ function parseSessionLink(text, page, invalid) {
   )
     return invalid;
   if (!params.has("thread") && !params.has("side")) {
-    return /[?&#](?:thread|side|token)(?:=|%3d)/i.test(text) ? invalid : null;
+    if (params.has("focusTurn")) return invalid;
+    return /[?&#](?:thread|side|token|focusTurn)(?:=|%3d)/i.test(text)
+      ? invalid
+      : null;
   }
   if (url.origin !== page.origin || url.pathname !== page.pathname)
     return { error: "This session link belongs to another installation." };
@@ -1626,30 +1647,41 @@ function parseSessionLink(text, page, invalid) {
     params.getAll("thread").length !== 1 ||
     params.getAll("side").length > 1 ||
     params.getAll("view").length > 1 ||
+    params.getAll("focusTurn").length > 1 ||
     (params.has("view") && params.get("view") !== "session") ||
-    [...params.keys()].some((key) => !["thread", "side", "view"].includes(key))
+    [...params.keys()].some(
+      (key) => !["thread", "side", "view", "focusTurn"].includes(key),
+    )
   )
     return invalid;
   const main = exactSessionId(params.get("thread")),
-    side = exactSessionId(params.get("side"));
+    side = exactSessionId(params.get("side")),
+    turn = params.get("focusTurn");
   return main &&
+    (turn === null || validTurnLinkId(turn)) &&
     main !== side &&
     main === params.get("thread").toLowerCase() &&
     (!params.has("side") || (side && side === params.get("side").toLowerCase()))
-    ? { main, side }
+    ? { main, side, ...(turn !== null && { turn }) }
     : invalid;
 }
 
-export function linkedSessionLabels(thread, side, threadTitle) {
+function shortTurnLabel(turn) {
+  const id = [...turn];
+  return id.length > 24
+    ? `${id.slice(0, 10).join("")}…${id.slice(-10).join("")}`
+    : turn;
+}
+
+export function linkedSessionLabels(thread, side, threadTitle, turn) {
   const parent = threadTitle(thread);
-  return side
-    ? { title: side.name || "Saved side chat", detail: `Side chat · ${parent}` }
-    : {
-        title: parent,
-        detail: thread.cwd
-          ? `Linked session · ${thread.cwd}`
-          : "Linked session",
-      };
+  const title = side ? side.name || "Saved side chat" : parent;
+  const detail = side
+    ? `Side chat · ${parent}`
+    : thread.cwd
+      ? `Linked session · ${thread.cwd}`
+      : "Linked session";
+  return { title, detail: turn ? `Turn ${turn} · ${detail}` : detail };
 }
 
 export function sessionLinkStatus(status, side) {
@@ -2473,7 +2505,27 @@ export function installNavigator({
       ) {
         const detail = document.createElement("small");
         detail.dir = "auto";
-        if (row.snippetMatch) {
+        if (row.link?.turn) {
+          detail.className = "linked-turn-id";
+          detail.title = row.detail;
+          const label = document.createElement("bdi");
+          label.textContent = `Turn ${row.turnLabel ?? row.link.turn}`;
+          detail.append(label);
+          if (row.turnLabel && row.turnLabel !== row.link.turn) {
+            const full = document.createElement("bdi");
+            full.className = "linked-turn-full";
+            full.setAttribute("aria-hidden", "true");
+            full.textContent = row.link.turn;
+            detail.append(full);
+          }
+          const context = document.createElement("span");
+          context.className = "linked-turn-context";
+          context.textContent = row.detail.slice(
+            `Turn ${row.link.turn} · `.length,
+          );
+          detail.append(context);
+          option.setAttribute("aria-label", `${row.title}, ${row.detail}`);
+        } else if (row.snippetMatch) {
           option.setAttribute("aria-description", row.detail);
           appendSavedExcerpt(detail, row.detail, row.snippetMatch);
         } else if (row.directoryMatch) {
@@ -2510,7 +2562,7 @@ export function installNavigator({
       if (
         (mode === "sessions" || mode === "project") &&
         (row.link
-          ? row.id === client.state.selectedId
+          ? (row.link.side || row.link.main) === client.state.selectedId
           : row.thread?.id === client.state.mainId)
       ) {
         const here = document.createElement("small");
@@ -2868,13 +2920,19 @@ export function installNavigator({
         (!catalogLinkScope || catalogLinkScope(parent)),
     );
   }
-  function bundleRow(link, result) {
+  function bundleRow(link, result, turnLabel) {
     if (!result.thread || !linkInScope(link, result.thread)) return null;
     return {
-      id: link.side || link.main,
+      id: link.turn ? linkedDestinationKey(link) : link.side || link.main,
       link,
+      turnLabel,
       thread: result.thread,
-      ...linkedSessionLabels(result.thread, result.side, threadTitle),
+      ...linkedSessionLabels(
+        result.thread,
+        result.side,
+        threadTitle,
+        link.turn,
+      ),
     };
   }
 
@@ -2892,15 +2950,16 @@ export function installNavigator({
         pending++;
         continue;
       }
-      const row = bundleRow(link, result);
+      const row = bundleRow(link, result, search.turnLabels.get(link));
       if (row) rows.push(row);
       else if (result.thread) filtered++;
       else if (result.status === "retry") retry++;
       else if (result.status === "unsupported") unavailable++;
       else missing++;
     }
+    const noun = links.some((link) => link.turn) ? "destination" : "session";
     const note = [
-      `${rows.length} of ${links.length} linked ${links.length === 1 ? "session" : "sessions"} found.`,
+      `${rows.length} of ${links.length} linked ${noun}${links.length === 1 ? "" : "s"} found.`,
       pending && `Checking ${pending} more…`,
       missing && `${missing} not found.`,
       filtered && `${filtered} outside the current filters.`,
@@ -2920,6 +2979,7 @@ export function installNavigator({
     const active = () => activeSessionSearch(search);
     const { links } = search.link;
     const pending = links.keys();
+    const memberships = new Map();
     let frame;
     search.loading = true;
     more.disabled = true;
@@ -2927,7 +2987,12 @@ export function installNavigator({
       for (const i of pending) {
         if (!active()) return;
         if (search.results[i] && search.results[i].status !== "retry") continue;
-        const result = await client.findSessionLink(links[i], "", active);
+        const link = links[i];
+        // Multiple turn links can share one session and saved-side membership check.
+        const key = `${link.main}/${link.side ?? ""}`;
+        if (!memberships.has(key))
+          memberships.set(key, client.findSessionLink(link, "", active));
+        const result = await memberships.get(key);
         if (!active()) return;
         search.results[i] = result;
         frame ??= requestAnimationFrame(() => {
@@ -2954,12 +3019,14 @@ export function installNavigator({
     const result = await client.findSessionLink(item.link, "", valid, true);
     if (!valid()) return;
     if (!bundleRow(item.link, result)) {
-      search.results[search.link.links.indexOf(item.link)] = result;
+      for (const [i, link] of search.link.links.entries())
+        if (link.main === item.link.main && link.side === item.link.side)
+          search.results[i] = result;
       drawBundle(search);
       return;
     }
     dialog.close();
-    openThread(item.link.main, true, item.link.side);
+    openThread(item.link.main, true, item.link.side, item.link.turn ?? null);
   }
 
   async function findLinkedSession(search, open = false) {
@@ -2977,19 +3044,22 @@ export function installNavigator({
       if (!activeSessionSearch(search)) return;
       more.hidden = status !== "retry";
       more.textContent = "Retry link lookup";
-      if (!thread || !linkInScope(link)) {
+      if (!thread || !linkInScope(link, thread)) {
         draw([], sessionLinkStatus(status));
       } else if (open) {
         dialog.close();
-        openThread(link.main, true, link.side);
+        openThread(link.main, true, link.side, link.turn ?? null);
       } else {
         draw(
           [
             {
-              id: link.side || link.main,
+              id: link.turn
+                ? linkedDestinationKey(link)
+                : link.side || link.main,
               link,
               thread,
-              ...linkedSessionLabels(thread, side, threadTitle),
+              turnLabel: link.turn && shortTurnLabel(link.turn),
+              ...linkedSessionLabels(thread, side, threadTitle, link.turn),
             },
           ],
           "",
@@ -3394,7 +3464,18 @@ export function installNavigator({
           account: client.state.catalogAccount,
           link,
           results,
+          turnLabels: new Map(),
         });
+        const labels = new Map();
+        for (const link of search.link.links) {
+          if (!link.turn) continue;
+          const short = shortTurnLabel(link.turn);
+          const key = JSON.stringify([link.main, link.side, short]);
+          const prior = labels.get(key);
+          if (prior) search.turnLabels.set(prior, prior.turn);
+          search.turnLabels.set(link, prior ? link.turn : short);
+          labels.set(key, link);
+        }
         drawBundle(search);
         if (results.some((result) => !result))
           timer = setTimeout(() => findBundle(search), 220);
