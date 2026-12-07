@@ -563,6 +563,12 @@ export function elicitationForm(p, send) {
   const fields = Object.entries(p.requestedSchema.properties).map(
     ([key, field]) => formField(key, field, required.has(key)),
   );
+  const values = () =>
+    [...form.querySelectorAll(".answer-field")].map((input) =>
+      input.multiple
+        ? [...input.selectedOptions].map((option) => option.value)
+        : input.value,
+    );
   const actions = element("div", "actions question-card-actions");
   const error = element("p", "question-card-error");
   error.setAttribute("role", "alert");
@@ -573,6 +579,7 @@ export function elicitationForm(p, send) {
     for (const b of actions.children) b.disabled = true;
     try {
       await send({ action, content, _meta: null });
+      form.removeAttribute("data-unsent-response");
     } catch (e) {
       error.textContent = e.message || "Could not send the response.";
     } finally {
@@ -605,6 +612,12 @@ export function elicitationForm(p, send) {
   const body = element("div", "mcp-form-fields");
   for (const field of fields) body.append(field.row);
   form.append(body, error, actions);
+  const original = JSON.stringify(values());
+  form.oninput = () =>
+    form.toggleAttribute(
+      "data-unsent-response",
+      JSON.stringify(values()) !== original,
+    );
   return form;
 }
 
@@ -758,7 +771,15 @@ export function feedbackCard(
     sync();
   };
   back.onclick = () => go(current - 1);
+  function noteDraft() {
+    form.toggleAttribute(
+      "data-unsent-response",
+      fields.some((field) => Boolean(field.value())),
+    );
+  }
+  noteDraft();
   form.oninput = () => {
+    noteDraft();
     if (draft) draft.fields = fields.map((item) => item.snapshot());
     error.textContent = "";
     sync();
@@ -774,6 +795,7 @@ export function feedbackCard(
     sync();
     try {
       await send(answers);
+      form.removeAttribute("data-unsent-response");
       if (draft) {
         delete draft.fields;
         delete draft.page;

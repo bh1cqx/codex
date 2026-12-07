@@ -57,6 +57,7 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_tungstenite::WebSocketStream;
@@ -289,11 +290,73 @@ fn routes(state: Arc<WebState>) -> Router {
         .with_state(state)
 }
 
+const INDEX_HTML: &str = include_str!("agents_web/index.html");
+const STYLESHEET: &str = concat!(
+    include_str!("agents_web/style.css"),
+    "\n",
+    include_str!("agents_web/navigation.css"),
+    "\n",
+    include_str!("agents_web/file-preview.css")
+);
+const UI_REVISION_HEADER: &str = "x-codex-web-revision";
+const JS_MODULES: &[(&str, &str)] = &[
+    (
+        "/file-citations.js",
+        include_str!("agents_web/file-citations.js"),
+    ),
+    (
+        "/file-preview.js",
+        include_str!("agents_web/file-preview.js"),
+    ),
+    (
+        "/attachment-drafts.js",
+        include_str!("agents_web/attachment-drafts.js"),
+    ),
+    (
+        "/viewer-display.js",
+        include_str!("agents_web/viewer-display.js"),
+    ),
+    ("/navigation.js", include_str!("agents_web/navigation.js")),
+    ("/row-actions.js", include_str!("agents_web/row-actions.js")),
+    ("/diff.js", include_str!("agents_web/diff.js")),
+    ("/diff-panel.js", include_str!("agents_web/diff-panel.js")),
+    ("/diff-patch.js", include_str!("agents_web/diff-patch.js")),
+    (
+        "/copy-markdown.js",
+        include_str!("agents_web/copy-markdown.js"),
+    ),
+    ("/tool-syntax.js", include_str!("agents_web/tool-syntax.js")),
+    ("/questions.js", include_str!("agents_web/questions.js")),
+    ("/app.js", include_str!("agents_web/app.js")),
+    ("/daemon.js", include_str!("agents_web/daemon.js")),
+];
+
+static UI_REVISION: LazyLock<String> = LazyLock::new(|| {
+    let mut modules = JS_MODULES.to_vec();
+    modules.sort_unstable_by_key(|(name, _)| *name);
+    let mut hash = Sha256::new();
+    for (name, body) in [
+        ("/", INDEX_HTML),
+        ("pinned-section", PINNED_THREAD_SECTION_ID),
+        ("/style.css", STYLESHEET),
+    ]
+    .into_iter()
+    .chain(modules)
+    {
+        for value in [name, body] {
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+    }
+    format!("{:x}", hash.finalize())
+});
+
 async fn static_asset(uri: http::Uri) -> Response {
-    let (mime, body) = match uri.path() {
+    match uri.path() {
         "/" => {
-            let mut html = include_str!("agents_web/index.html")
-                .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID);
+            let mut html = INDEX_HTML
+                .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID)
+                .replace("__CODEX_WEB_REVISION__", &UI_REVISION);
             let view = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
                 .find(|(name, _)| name == "view");
             let root = match view.as_ref().map(|(_, value)| value.as_ref()) {
@@ -305,77 +368,25 @@ async fn static_asset(uri: http::Uri) -> Response {
             if let Some(root) = root {
                 html = html.replacen("<html ", root, 1);
             }
-            return Html(html).into_response();
+            Html(html).into_response()
         }
         "/style.css" => (
-            "text/css; charset=utf-8",
-            concat!(
-                include_str!("agents_web/style.css"),
-                "\n",
-                include_str!("agents_web/navigation.css"),
-                "\n",
-                include_str!("agents_web/file-preview.css")
-            ),
-        ),
-        "/file-citations.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/file-citations.js"),
-        ),
-        "/file-preview.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/file-preview.js"),
-        ),
-        "/attachment-drafts.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/attachment-drafts.js"),
-        ),
-        "/viewer-display.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/viewer-display.js"),
-        ),
-        "/navigation.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/navigation.js"),
-        ),
-        "/row-actions.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/row-actions.js"),
-        ),
-        "/diff.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/diff.js"),
-        ),
-        "/diff-panel.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/diff-panel.js"),
-        ),
-        "/diff-patch.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/diff-patch.js"),
-        ),
-        "/copy-markdown.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/copy-markdown.js"),
-        ),
-        "/tool-syntax.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/tool-syntax.js"),
-        ),
-        "/questions.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/questions.js"),
-        ),
-        "/app.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/app.js"),
-        ),
-        "/daemon.js" => (
-            "text/javascript; charset=utf-8",
-            include_str!("agents_web/daemon.js"),
-        ),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    ([(header::CONTENT_TYPE, mime)], body).into_response()
+            [
+                ("content-type", "text/css; charset=utf-8"),
+                (UI_REVISION_HEADER, UI_REVISION.as_str()),
+            ],
+            STYLESHEET,
+        )
+            .into_response(),
+        path => match JS_MODULES.iter().find(|(name, _)| *name == path) {
+            Some((_, body)) => (
+                [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                *body,
+            )
+                .into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
+    }
 }
 
 async fn protect_origin(State(state): State<Arc<WebState>>, req: Request, next: Next) -> Response {

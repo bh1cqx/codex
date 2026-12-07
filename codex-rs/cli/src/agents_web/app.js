@@ -193,6 +193,45 @@ function previewWithoutHistory(params) {
 }
 const filePreviewOnly = previewWithoutHistory(launchParams);
 let backgroundCommandView;
+const loadedWebRevision = document.querySelector(
+  'meta[name="codex-web-revision"]',
+)?.content;
+let webUpdateAvailable = false;
+let webUpdateCheck = 0;
+
+async function checkWebUpdate() {
+  if (sessionWindow || !/^[a-f0-9]{64}$/.test(loadedWebRevision))
+    return;
+  const check = ++webUpdateCheck;
+  try {
+    const response = await fetch("/style.css", {
+      method: "HEAD",
+      cache: "no-store",
+      mode: "same-origin",
+      redirect: "error",
+    });
+    if (!response.ok) return;
+    const latest = response.headers.get("X-Codex-Web-Revision");
+    if (check !== webUpdateCheck || state?.connection !== "connected") return;
+    const available =
+      /^[a-f0-9]{64}$/.test(latest) && latest !== loadedWebRevision;
+    if (webUpdateAvailable === available) return;
+    webUpdateAvailable = available;
+    const preferences = $("preferences");
+    preferences.toggleAttribute("data-web-update", available);
+    preferences.title = available
+      ? "Preferences · Web console update available"
+      : "Preferences";
+    preferences.setAttribute("aria-label", preferences.title);
+    $("web-update-status").textContent = available
+      ? "Web console update available in Preferences."
+      : "";
+    schedule();
+  } catch {
+    // Static and older hosts can omit the asset revision.
+  }
+}
+
 const client = createAgentClient({
   singleThreadId,
   filePreviewOnly,
@@ -233,6 +272,7 @@ const client = createAgentClient({
   },
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
+  onConnected: checkWebUpdate,
   connect: () =>
     new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]),
   scheduleHistory(read) {
@@ -11142,6 +11182,62 @@ function openPreferences() {
   const error = body.querySelector("[role=alert]");
   const cancel = button("Cancel", "secondary", () => node.close());
   const retry = button("Retry", "secondary", load);
+  const reload = button("Reload for update", "secondary", () => {
+    if (sending.size) {
+      return showError(
+        new Error("Wait for the message to finish sending before reloading."),
+      );
+    }
+    if (document.querySelector("form[data-unsent-response]")) {
+      return showError(
+        new Error("Submit or clear the unfinished answer before reloading."),
+      );
+    }
+    try {
+      if (sessionStorage.getItem("codex-web-token") !== token) {
+        return showError(
+          new Error(
+            "This tab could not save its connection. Open the console from its launch link to update.",
+          ),
+        );
+      }
+      for (const [id, text] of drafts) {
+        if (
+          text !== null &&
+          sessionStorage.getItem(`${draftPrefix}${id}`) !== text
+        ) {
+          return showError(
+            new Error(
+              "Save or send the draft that only exists in this tab before reloading.",
+            ),
+          );
+        }
+      }
+    } catch {
+      return showError(
+        new Error(
+          "This tab could not verify its saved drafts. Keep it open to preserve them.",
+        ),
+      );
+    }
+    const hasVolatileFiles =
+      attachmentDrafts.hasVolatileFiles?.() ??
+      [...attachmentDrafts.keys()].some((id) =>
+        attachmentDrafts
+          .get(id)
+          .some(
+            (file) => !file.missingInput && attachmentDrafts.isVolatile(file),
+          ),
+      );
+    if (hasVolatileFiles) {
+      return showError(
+        new Error(
+          "Send or remove attachments that only exist in this tab before reloading.",
+        ),
+      );
+    }
+    location.reload();
+  });
   const save = el("button", "primary", "Save");
   save.type = "submit";
   const draft = {};
@@ -11250,6 +11346,12 @@ function openPreferences() {
     if (status.textContent !== message) status.textContent = message;
     const reason = failure || (!working && loadError) || "";
     if (error.textContent !== reason) error.textContent = reason;
+    reload.hidden = !webUpdateAvailable;
+    reload.disabled = Boolean(
+      working ||
+        Object.keys(draft).length ||
+        state?.sideStorage === "temporary",
+    );
     retry.hidden = !loadError;
     retry.disabled = !online || Boolean(working);
     save.disabled = disabled || !Object.keys(draft).length;
@@ -11325,7 +11427,7 @@ function openPreferences() {
     { once: true },
   );
   sync();
-  dialog("Preferences", body, [retry, cancel, save]);
+  dialog("Preferences", body, [reload, retry, cancel, save]);
   refreshDialog = sync;
 }
 $("preferences").onclick = openPreferences;

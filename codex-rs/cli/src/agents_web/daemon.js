@@ -934,6 +934,7 @@ function accountQuotas(request, publish) {
 
 export function createAgentClient({
   connect,
+  onConnected,
   onChange,
   pinnedSectionId,
   singleThreadId = null,
@@ -7929,6 +7930,7 @@ export function createAgentClient({
             : null;
         peer.send(JSON.stringify({ method: "initialized" }));
         state.connection = "connected";
+        onConnected?.();
         subscribeFilePreview();
         loadPreferences().catch(() => {});
         changed();

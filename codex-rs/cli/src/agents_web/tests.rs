@@ -9,6 +9,21 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 const TEST_TOKEN: &str = "browser-capability-in-tests";
 
 #[tokio::test]
+async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
+    let css = static_asset("/style.css".parse()?).await;
+    let revision = css.headers()[UI_REVISION_HEADER].to_str()?;
+    assert_eq!(revision.len(), 64);
+    assert!(revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let meta = format!(r#"name="codex-web-revision" content="{revision}""#);
+    for location in ["/", "/?view=session", "/?view=diff", "/?view=file"] {
+        let response = static_asset(location.parse()?).await;
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        assert!(std::str::from_utf8(&bytes)?.contains(&meta));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> {
     for (path, contents) in [
         (
