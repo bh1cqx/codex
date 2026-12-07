@@ -1,0 +1,555 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const [main, other] = [1, 2].map(
+  (i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+);
+const records = [main, other].map((id, i) => ({
+  id,
+  name: i ? "Other session" : "Reading session",
+  cwd: "/fixture",
+  source: "cli",
+  status: { type: "idle" },
+  historyMode: "paginated",
+  canAcceptDirectInput: true,
+}));
+const makeTurns = (count) =>
+  Array.from({ length: count }, (_, i) => ({
+    id: `turn-${count - i}`,
+    status: "completed",
+    items: [
+      {
+        id: `answer-${count - i}`,
+        type: "agentMessage",
+        phase: "final_answer",
+        text:
+          `Answer ${count - i}. ` +
+          "Read the paragraph before comparing the next section. ".repeat(20),
+      },
+    ],
+  }));
+const settle = (p) =>
+  p.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+async function verify(browser, phone, mode) {
+  const p = await browser.newPage({
+    viewport: {
+      width: phone ? (mode.startsWith("deep") ? 320 : 390) : 1280,
+      height: 800,
+    },
+    hasTouch: phone,
+    isMobile: phone,
+    reducedMotion: "reduce",
+  });
+  p.setDefaultTimeout(5000);
+  const count = mode.startsWith("deep") ? 160 : 40;
+  const turns = makeTurns(count);
+  const calls = [],
+    writes = [];
+  const delayedLookup = [
+    "scroll",
+    "latest",
+    "leave",
+    "removed",
+    "append",
+    "input",
+    "stale-account",
+    "manual",
+  ].includes(mode);
+  const held = Promise.withResolvers();
+  let peer,
+    visited = false,
+    away = false;
+  try {
+    await fixture([], ({ peer: socket, method, id, params }) => {
+      peer = socket;
+      const reply = (result) => peer.send(JSON.stringify({ id, result }));
+      calls.push({ method, params });
+      if (method === "initialize")
+        reply({
+          userAgent: "codex/" + (mode === "legacy" ? "0.170.0" : "0.174.0"),
+        });
+      else if (method === "web/preferences/get" && mode.startsWith("deep"))
+        reply({
+          colorScheme: "light",
+          palette: "github",
+          sessionListWidth: 880,
+          mobileFontSizes: { other: 24 },
+          desktopFontSizes: { other: 24 },
+        });
+      else if (method === "thread/list")
+        reply({
+          data:
+            params.archived || params.sectionId || params.sourceKinds?.length
+              ? []
+              : records,
+          nextCursor: null,
+        });
+      else if (method === "thread/resume" || method === "thread/read") {
+        const found = records.find((t) => t.id === params.threadId);
+        const thread =
+          mode === "legacy"
+            ? { ...found, historyMode: "legacy", canAcceptDirectInput: false }
+            : found;
+        if (method === "thread/resume" && thread.id === other) away = true;
+        const readState =
+          visited && thread.id === main
+            ? {
+                revision: "r2",
+                firstUnread: { type: "turn", turnId: `turn-${count}` },
+              }
+            : null;
+        reply({
+          thread,
+          readState,
+          initialTurnsPage: {
+            data: [
+              thread.id === main
+                ? turns[0]
+                : {
+                    ...turns[0],
+                    id: "other",
+                    items: [{ ...turns[0].items[0], id: "other-answer" }],
+                  },
+            ],
+            nextCursor: thread.id === main ? "1" : null,
+          },
+        });
+      } else if (method === "thread/turns/list") {
+        const start = Number(params.cursor || 0),
+          all = params.threadId === main ? turns : [];
+        let data = all.slice(start, start + params.limit);
+        if (mode === "removed" && away)
+          data = data.filter((t) => t.id !== "turn-8");
+        const send = () =>
+          reply({
+            data:
+              params.itemsView === "notLoaded"
+                ? data.map((t) => ({ ...t, items: [] }))
+                : data,
+            nextCursor:
+              start + params.limit < all.length
+                ? String(start + params.limit)
+                : null,
+          });
+        if (
+          visited &&
+          delayedLookup &&
+          params.threadId === main &&
+          params.itemsView === "full" &&
+          params.cursor === "8" &&
+          params.limit === 8
+        )
+          held.resolve(send);
+        else send();
+      } else if (method === "thread/readState/update") {
+        writes.push(params);
+        reply({ readState: { revision: "r3", firstUnread: null } });
+      } else return false;
+      return true;
+    })(p);
+    await p.goto(`${origin}/?thread=${main}#token=fixture`);
+    const hist = p.locator("#history"),
+      recent = p.locator(`[data-item-id="answer-${count - 7}"]`);
+    await recent.waitFor({ state: "attached" });
+    const tid =
+      delayedLookup || ["old", "deep", "deep-latest", "legacy"].includes(mode)
+        ? 8
+        : 36;
+    const anchor = p.locator(`[data-item-id="answer-${tid}"]`);
+    if (tid === 8) {
+      while (!(await anchor.count())) {
+        await p.locator("#older").click();
+        await settle(p);
+      }
+    }
+    async function inset() {
+      return anchor.evaluate(
+        (n) =>
+          n.getBoundingClientRect().top -
+          document.getElementById("history").getBoundingClientRect().top,
+      );
+    }
+    async function gap() {
+      return hist.evaluate(
+        (h) => h.scrollHeight - h.clientHeight - h.scrollTop,
+      );
+    }
+    if (mode !== "tail") {
+      await anchor.evaluate((n) => {
+        const h = document.getElementById("history");
+        h.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: -200, bubbles: true }),
+        );
+        h.scrollTop +=
+          n.getBoundingClientRect().top - h.getBoundingClientRect().top - 75;
+      });
+      await p.locator("#jump").waitFor();
+      await settle(p);
+    }
+    if (mode.startsWith("deep")) {
+      const latest = p.getByRole("button", { name: "Latest", exact: true });
+      assert(
+        await latest.evaluate((node) => {
+          const b = node.getBoundingClientRect(),
+            parent = node.closest(".composer-area").getBoundingClientRect();
+          return (
+            Math.abs(b.left + b.width / 2 - (parent.left + parent.width / 2)) <=
+              1 && b.height === 44
+          );
+        }),
+      );
+    }
+    const before = mode === "tail" ? 0 : await inset();
+    await p.locator("#switch-session").click();
+    await p.locator("#navigator-search").fill("Other session");
+    await p
+      .locator("#navigator-list .navigator-option")
+      .filter({ hasText: "Other session" })
+      .first()
+      .click();
+    await p
+      .locator('[data-item-id="other-answer"]')
+      .waitFor({ state: "attached" });
+    await settle(p);
+    visited = true;
+    if (mode === "account") {
+      peer.send(
+        JSON.stringify({
+          method: "account/updated",
+          params: { authMode: "chatgpt" },
+        }),
+      );
+      await settle(p);
+    }
+    const start = calls.length;
+    if (mode === "previous") {
+      await p.locator("#switch-session").click();
+      await p.locator("#navigator-previous").click();
+    } else if (mode === "list") {
+      await p.locator("#back").click();
+      await p.locator(`.session-row[data-thread-id="${main}"]`).click();
+    } else await p.goBack();
+    await recent.waitFor({ state: "attached" });
+    if (mode.startsWith("deep")) {
+      for (let batch = 1; batch <= 2; batch++) {
+        const more = p.getByRole("button", {
+          name: "Continue to saved position",
+        });
+        await more.waitFor();
+        assert.equal(
+          calls
+            .slice(start)
+            .filter(
+              ({ method, params }) =>
+                method === "thread/turns/list" &&
+                params.itemsView === "full" &&
+                params.limit === 8,
+            ).length,
+          8 * batch,
+        );
+        assert(
+          await more.evaluate((n) => {
+            const b = n.getBoundingClientRect();
+            return n.contains(
+              document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2),
+            );
+          }),
+        );
+        const latest = p.getByRole("button", { name: "Latest", exact: true });
+        assert.equal(
+          await more.evaluate((n) => getComputedStyle(n).fontSize),
+          "24px",
+        );
+        const [firstBox, lastBox] = await Promise.all([
+          more.boundingBox(),
+          latest.boundingBox(),
+        ]);
+        assert(firstBox.height >= 44 && lastBox.height >= 44);
+        assert(
+          firstBox.y + firstBox.height <= lastBox.y ||
+            firstBox.x + firstBox.width <= lastBox.x,
+        );
+        for (const control of [more, latest]) {
+          assert(
+            await control.evaluate((node) =>
+              [...node.childNodes]
+                .filter(
+                  (n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim(),
+                )
+                .every((text) => {
+                  const range = new Range();
+                  range.selectNodeContents(text);
+                  return [...range.getClientRects()]
+                    .filter((b) => b.width > 2)
+                    .every((b) =>
+                      [b.left + 1, b.right - 1].every((x) =>
+                        node.contains(
+                          document.elementFromPoint(x, b.top + b.height / 2),
+                        ),
+                      ),
+                    );
+                }),
+            ),
+          );
+        }
+        if (batch === 1) {
+          if (mode === "deep-latest") {
+            await p.locator("#message").focus();
+            for (
+              let i = 0;
+              i < 12 &&
+              !(await latest.evaluate((n) => n === document.activeElement));
+              i++
+            )
+              await p.keyboard.press("Shift+Tab");
+            assert(
+              await latest.evaluate((n) => n === document.activeElement),
+              "Tab backwards from the composer to Latest",
+            );
+            await p.keyboard.press("Shift+Tab");
+            assert(
+              await more.evaluate((n) => n === document.activeElement),
+              "Tab backwards from Latest to Continue",
+            );
+            await p.keyboard.press("Tab");
+          } else {
+            await p.locator("#messages button:visible").last().focus();
+            for (
+              let i = 0;
+              i < 12 &&
+              !(await more.evaluate((n) => n === document.activeElement));
+              i++
+            )
+              await p.keyboard.press("Tab");
+            assert(
+              await more.evaluate((n) => n === document.activeElement),
+              "Tab forward from the transcript to Continue",
+            );
+          }
+        }
+        assert(
+          await latest.evaluate((n) => {
+            const b = n.getBoundingClientRect();
+            return n.contains(
+              document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2),
+            );
+          }),
+        );
+        if (mode === "deep-latest") {
+          const reads = calls.length;
+          if (!phone) await p.keyboard.press("Enter");
+          else await latest.tap();
+          await settle(p);
+          assert(await more.isHidden());
+          await p.waitForFunction(() => {
+            const h = document.getElementById("history");
+            return h.scrollHeight - h.clientHeight - h.scrollTop <= 1;
+          });
+          assert.equal(
+            calls
+              .slice(reads)
+              .filter(({ method }) => method === "thread/turns/list").length,
+            0,
+          );
+          return;
+        }
+        if (!phone && batch === 1) await p.keyboard.press("Enter");
+        else await (phone ? more.tap() : more.click());
+      }
+    }
+    if (delayedLookup) {
+      const send = await held.promise;
+      assert.deepEqual(writes, []);
+      if (mode === "manual") {
+        await p.locator("#older").click();
+        send();
+        await p
+          .locator('[data-item-id="answer-32"]')
+          .waitFor({ state: "attached" });
+        assert.equal(await anchor.count(), 0);
+        assert.equal(
+          calls
+            .slice(start)
+            .filter(
+              ({ method, params }) =>
+                method === "thread/turns/list" &&
+                params.cursor === "8" &&
+                params.itemsView === "full",
+            ).length,
+          1,
+        );
+        return;
+      }
+      if (mode === "scroll" || mode === "latest") {
+        await hist.evaluate((h) => {
+          h.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -200, bubbles: true }),
+          );
+          h.scrollTop = (h.scrollHeight - h.clientHeight) / 2;
+        });
+        await p.locator("#jump").waitFor();
+        if (mode === "latest") await p.locator("#jump").click();
+      } else if (mode === "stale-account") {
+        peer.send(
+          JSON.stringify({
+            method: "account/updated",
+            params: { authMode: "chatgpt" },
+          }),
+        );
+      } else if (mode === "input") {
+        await p.locator("#message").fill("Keep writing here");
+      } else if (mode === "leave") {
+        await p.locator("#back").click();
+      } else if (mode === "append") {
+        const turn = {
+          ...turns[0],
+          id: "new-live-turn",
+          items: [{ ...turns[0].items[0], id: "new-live-answer" }],
+        };
+        peer.send(
+          JSON.stringify({
+            method: "turn/completed",
+            params: { threadId: main, turn },
+          }),
+        );
+        await p
+          .locator('[data-item-id="new-live-answer"]')
+          .waitFor({ state: "attached" });
+      }
+      await settle(p);
+      const scroll = await hist.evaluate((h) => h.scrollTop);
+      send();
+      await settle(p);
+      if (
+        ["scroll", "latest", "leave", "input", "stale-account"].includes(mode)
+      ) {
+        assert.equal(await anchor.count(), 0);
+        assert.equal(await p.locator('[data-turn-start="turn-32"]').count(), 0);
+        if (mode === "scroll")
+          assert.equal(await hist.evaluate((h) => h.scrollTop), scroll);
+        if (mode === "latest") assert(Math.abs(await gap()) <= 1);
+        if (mode === "leave")
+          assert(!new URL(p.url()).searchParams.has("thread"));
+        if (mode === "input") {
+          assert.equal(
+            await p.locator("#message").inputValue(),
+            "Keep writing here",
+          );
+          assert.ok(
+            await p
+              .locator("#message")
+              .evaluate((n) => n === document.activeElement),
+          );
+        }
+        return;
+      }
+      if (mode === "removed") {
+        await p.waitForFunction(() => {
+          const h = document.getElementById("history");
+          return h.scrollHeight - h.clientHeight - h.scrollTop <= 1;
+        });
+        assert.equal(await anchor.count(), 0);
+        assert(await p.locator("#notice").isHidden());
+        return;
+      }
+    }
+    if (mode === "tail" || mode === "account") {
+      await settle(p);
+      assert(Math.abs(await gap()) <= 1);
+    } else {
+      await p.waitForFunction(
+        ({ i, y }) => {
+          const el = document.querySelector(`[data-item-id="answer-${i}"]`);
+          return (
+            el &&
+            Math.abs(
+              el.getBoundingClientRect().top -
+                document.getElementById("history").getBoundingClientRect().top -
+                y,
+            ) <= 2
+          );
+        },
+        { i: tid, y: before },
+      );
+      assert.deepEqual(writes, []);
+      if (tid === 8) {
+        const ids = await p
+          .locator("#messages [data-turn-start]")
+          .evaluateAll((nodes) => nodes.map((n) => n.dataset.turnStart));
+        const at = ids.indexOf("turn-8");
+        assert.deepEqual(ids.slice(at, at + 3), [
+          "turn-8",
+          "turn-9",
+          "turn-10",
+        ]);
+        for (const i of [9, 10]) {
+          const next = p.locator(`[data-item-id="answer-${i}"]`);
+          await next.evaluate((n) => n.scrollIntoView({ block: "center" }));
+          assert(
+            await next.evaluate((n) => {
+              const h = document
+                  .getElementById("history")
+                  .getBoundingClientRect(),
+                b = n.getBoundingClientRect();
+              return b.top < h.bottom && b.bottom > h.top;
+            }),
+          );
+        }
+        assert.equal(await p.locator(".history-gap").count(), 0);
+      }
+    }
+    if (tid !== 8)
+      assert.equal(
+        calls
+          .slice(start)
+          .filter(
+            (c) =>
+              c.method === "thread/turns/list" &&
+              c.params.limit === 32 &&
+              c.params.itemsView === "notLoaded",
+          ).length,
+        0,
+      );
+  } finally {
+    await p.close();
+  }
+}
+(async () => {
+  const b = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const mobile of [false, true])
+      for (const scenario of [
+        "back",
+        "previous",
+        "list",
+        "old",
+        "deep",
+        "deep-latest",
+        "legacy",
+        "stale-account",
+        "manual",
+        "tail",
+        "account",
+        "scroll",
+        "latest",
+        "leave",
+        "removed",
+        "append",
+        "input",
+      ])
+        await verify(b, mobile, scenario);
+  } finally {
+    await b.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

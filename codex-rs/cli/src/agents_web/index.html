@@ -1068,9 +1068,20 @@
           </aside>
         </div>
         <div class="composer-area">
-          <button type="button" id="jump" class="jump" hidden>
-            <svg class="icon"><use href="#arrow-down" /></svg>Latest
-          </button>
+          <div class="history-jumps">
+            <button
+              type="button"
+              id="continue-reading"
+              class="jump"
+              aria-controls="history"
+              hidden
+            >
+              Continue to saved position
+            </button>
+            <button type="button" id="jump" class="jump" hidden>
+              <svg class="icon"><use href="#arrow-down" /></svg>Latest
+            </button>
+          </div>
           <div class="composer-meta reading-width">
             <div id="turn-status" hidden>
               <span id="turn-state-label" role="status"></span>
