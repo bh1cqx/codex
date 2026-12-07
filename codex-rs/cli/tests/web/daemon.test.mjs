@@ -3195,6 +3195,47 @@ async function catalogPreviewPages(t, ids) {
   };
 }
 
+test("filtered previews take the next available worker and share starts with hidden sessions", async (t) => {
+  const ids = Array.from({ length: 12 }, (_, i) => `session-${i}`);
+  const q = await catalogPreviewPages(t, ids);
+  await until(() => q.held.length === 3);
+  q.client.setCatalogPreviewPriority(new Set(ids.slice(7)));
+  q.client.setFocusedPreview(ids[11]);
+  function finish(id) {
+    const at = q.held.findIndex((call) => call.id === id && !call.cursor);
+    assert(at >= 0, id);
+    q.held
+      .splice(at, 1)[0]
+      .respond(
+        page([
+          { item: assistant("reply", "Ready") },
+          { item: user("prompt", "Check") },
+        ]),
+      );
+  }
+  finish(ids[0]);
+  await until(() => q.held.some((call) => call.id === ids[11]));
+  q.client.setFocusedPreview(null);
+  q.client.setCatalogPreviewPriority(new Set([ids[10], ids[11]]));
+  finish(ids[1]);
+  await until(() => q.held.some((call) => call.id === ids[3]));
+  finish(ids[2]);
+  await until(() => q.held.some((call) => call.id === ids[10]));
+  assert.deepEqual(q.turns.slice(0, 6), [
+    ids[0],
+    ids[1],
+    ids[2],
+    ids[11],
+    ids[3],
+    ids[10],
+  ]);
+  q.client.setCatalogPreviewPriority(null);
+  q.finishAll();
+  await until(() => q.client.state.threads.every((row) => row.latestPrompt));
+  assert.deepEqual([...q.turns].sort(), [...ids].sort());
+  assert.equal(q.peak, 3);
+});
+
 test("a short catalog row finishes while three long previews have more pages", async (t) => {
   const ids = ["long1", "long2", "long3", "short"],
     q = await catalogPreviewPages(t, ids);
@@ -3254,6 +3295,8 @@ test("queued long previews alternate with new sessions and stay bounded across r
   assert.deepEqual(q.turns, ids.slice(0, 6));
   const prior = q.held.splice(0);
   const checked = q.turns.length;
+  q.client.setCatalogPreviewPriority(new Set([ids.at(-1)]));
+  q.client.setFocusedPreview(ids.at(-2));
   q.changeOwner();
   await until(
     () =>
@@ -3263,6 +3306,7 @@ test("queued long previews alternate with new sessions and stay bounded across r
   assert.equal(q.turns.length, checked);
   prior.shift().reject();
   await until(() => q.turns.length > checked);
+  assert.equal(q.turns[checked], ids[0]);
   for (const old of prior)
     old.respond(page([{ item: user("old", "old owner prompt") }]));
   await until(

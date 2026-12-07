@@ -4230,12 +4230,19 @@ function projectGroupLabel(name, suffix, visibleId) {
   return label;
 }
 
-function catalogEntries(visible, grouping, collapsed, exactId) {
+function catalogEntries(
+  visible,
+  grouping,
+  collapsed,
+  exactId,
+  preferredPreviews,
+) {
   const choices = [];
   const groups = new Map();
   let exact;
   for (const { thread, row, group, color, needsResponse } of visible) {
     if (thread.id === exactId) {
+      preferredPreviews?.add(row.key);
       exact = row;
       continue;
     }
@@ -4301,10 +4308,10 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
       const { label: base, suffix, visibleId, rows, swatch, waiting, projectId } =
         section;
       const expanded = !showHeadings || !collapsed.has(key);
-      const entries = rows.map((row) => ({
-        ...row,
-        update: (node) => row.update(node, expanded),
-      }));
+      const entries = rows.map((row) => {
+        if (expanded) preferredPreviews?.add(row.key);
+        return { ...row, update: (node) => row.update(node, expanded) };
+      });
       if (!showHeadings) return entries;
       const directory = key.startsWith("directory/");
       const label = suffix ? `${base} · ${suffix}` : base;
@@ -4953,6 +4960,14 @@ function settlePreviewReadingRow(anchor) {
   });
 }
 
+$("session-list").addEventListener("focusin", (event) => {
+  client.setFocusedPreview(
+    event.target.closest(".session-row")?.dataset.threadId,
+  );
+});
+$("session-list").addEventListener("focusout", () =>
+  client.setFocusedPreview(null),
+);
 let visibleCatalogEntries;
 function catalogScrollAnchor() {
   const catalog = $("catalog");
@@ -5180,7 +5195,10 @@ function renderCatalog(calendarChanged = false) {
   const selectedOperation = state.thread
     ? catalogOperation(state.thread, selectedStatus, selectedTool)
     : null;
+  const catalogShown =
+    !document.hidden && !(phoneHeader.matches && state.selectedId);
   const options = JSON.stringify([
+    catalogShown,
     query,
     grouping,
     filter,
@@ -5523,19 +5541,18 @@ function renderCatalog(calendarChanged = false) {
     catalogControlInView(focused);
   const browseScroll = browse ? $("catalog").scrollTop : null;
   catalogOwner = state.catalogAccount;
-  const pinBeforeLayout = rowMenu.capturePinnedPosition();
-  reconcile(
-    list,
-    catalogEntries(
-      visible,
-      grouping,
-      catalogGroupFolds(query),
-      exactId,
-    ),
+  const folds = catalogGroupFolds(query);
+  const filtered = Boolean(
+    query || filter !== "all" || catalogColor || catalogDirectory,
   );
+  const preferred = catalogShown && (filtered || folds.size) ? new Set() : null;
+  const pinBeforeLayout = rowMenu.capturePinnedPosition();
+  reconcile(list, catalogEntries(visible, grouping, folds, exactId, preferred));
   visibleCatalogEntries = undefined;
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
   rowMenu.finishPinnedLayout(pinBeforeLayout);
+  client.setCatalogPreviewPriority(preferred);
+  if (!catalogShown) client.setFocusedPreview(null);
   refreshCatalogTimes();
   const noGroupChoice = catalogGroupChoices.length < 2;
   const groupAction = $("choose-catalog-group");
@@ -5705,9 +5722,6 @@ function renderCatalog(calendarChanged = false) {
   const empty = $("list-empty");
   empty.hidden = visible.length > 0;
   const reset = $("reset-catalog-filters");
-  const filtered = Boolean(
-    query || filter !== "all" || catalogColor || catalogDirectory,
-  );
   if (!filtered && document.activeElement === reset)
     activeCatalogFilter()?.focus({ preventScroll: true });
   reset.hidden = !filtered;
@@ -15177,7 +15191,15 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
 }
 document.addEventListener("visibilitychange", () => {
   resumeCalendar();
-  if (!sessionWindow) refreshCatalogTimes();
+  if (!sessionWindow) {
+    if (document.hidden) {
+      client.setCatalogPreviewPriority(null);
+      client.setFocusedPreview(null);
+    } else {
+      catalogOptions = null;
+    }
+    refreshCatalogTimes();
+  }
   if (document.hidden) {
     attemptedRead = null;
     if (!catalogViewHidden) rememberCatalogView();

@@ -1890,6 +1890,9 @@ export function createAgentClient({
   const visitedHistoryCursors = new Set();
   let details = new Map();
   let previewQueue = [];
+  let preferredPreviewIds,
+    focusedPreviewId,
+    preferFilteredPreview = true;
   const previewJobs = new Map();
   const previewContinuations = [];
   let preferNewPreview = true;
@@ -2432,6 +2435,8 @@ export function createAgentClient({
   function forgetPreviews() {
     details.clear();
     previewQueue = [];
+    preferredPreviewIds = focusedPreviewId = null;
+    preferFilteredPreview = true;
     for (const job of previewJobs.values()) job.stale = true;
     for (const resume of previewContinuations.splice(0)) resume();
     if (!socket) previewJobs.clear();
@@ -2591,13 +2596,27 @@ export function createAgentClient({
         previewJobs.size < MAX_PREVIEW_SCANS &&
         (preferNewPreview || !previewContinuations.length)
       ) {
-        const row = previewQueue.shift();
+        let index = -1;
+        if (preferFilteredPreview) {
+          if (focusedPreviewId)
+            index = previewQueue.findIndex(
+              (row) => row.id === focusedPreviewId,
+            );
+          if (index < 0 && preferredPreviewIds?.size)
+            index = previewQueue.findIndex((row) =>
+              preferredPreviewIds.has(row.id),
+            );
+        }
+        const row =
+          index > 0 ? previewQueue.splice(index, 1)[0] : previewQueue.shift();
         const pending = previewJobs.get(row.id);
         if (pending) {
           pending.recheck = true;
           continue;
         }
         if (!needsPreview(row)) continue;
+        // A promoted row yields the next start to the ordinary queue head.
+        preferFilteredPreview = index <= 0;
         preferNewPreview = false;
         startPreview(row);
       } else if (previewContinuations.length) {
@@ -8488,6 +8507,12 @@ export function createAgentClient({
     recentDirectoryRows,
     get catalogPageLimit() {
       return usesFilterPage() ? filterPage.limit : visible;
+    },
+    setCatalogPreviewPriority(ids) {
+      preferredPreviewIds = ids;
+    },
+    setFocusedPreview(id) {
+      focusedPreviewId = id;
     },
     get catalogPreviewsPending() {
       return previewJobs.size > 0 || previewQueue.length > 0;
