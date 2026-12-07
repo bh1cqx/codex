@@ -285,6 +285,23 @@ const client = createAgentClient({
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   beforeDisconnect(current) {
+    if (reconnectSelectionOwner) {
+      // This socket never verified the owner of newly checked rows.
+      const unverified = new Set(
+        sessionSelection.selectedIds.filter((id) => !reconnectSelectionOwner.ids.has(id)),
+      );
+      if (unverified.size) sessionSelection.discard(unverified);
+    } else if (sessionSelection.count) {
+      reconnectSelectionOwner = {
+        owner: selectionOwner,
+        ids: new Set(sessionSelection.selectedIds),
+      };
+    }
+    selectionOwner = null;
+    if (sessionSelection.count) rowMenu.dismiss(true);
+    batchConnection++;
+    if ($("dialog").open && $("dialog-body").querySelector(".batch-sessions"))
+      $("dialog").close();
     captureCatalogPosition();
     if (!current.selectedId && lastCatalogPosition?.scope === catalogReturnScope())
       reloadCatalogPosition = true;
@@ -328,6 +345,9 @@ const client = createAgentClient({
     )
       $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      reconnectSelectionOwner = undefined;
+      selectionOwner = null;
+      batchConnection++;
       pendingPreferences = null;
       if (preferenceEditor) $("dialog").close();
       savedFilterOwner = null;
@@ -2287,6 +2307,7 @@ function batchNames(ids) {
 }
 function archiveSelection(ids) {
   const names = batchNames(ids);
+  const connection = batchConnection;
   const body = el("div");
   body.append(
     el(
@@ -2304,7 +2325,7 @@ function archiveSelection(ids) {
   submit.type = "submit";
   $("dialog-form").onsubmit = (event) => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.disabled || connection !== batchConnection) return;
     close();
     void runBatch(ids, "archive", names);
   };
@@ -2317,15 +2338,27 @@ function archiveSelection(ids) {
   cancel.focus();
 }
 let batchPending = false;
+let batchConnection = 0;
+let selectionOwner, reconnectSelectionOwner;
+function waitingForSelectionOwner() {
+  return reconnectSelectionOwner !== undefined && state?.connection === "connected";
+}
 function syncSelectionActions(count) {
-  $("selection-actions").disabled = !count;
+  const trigger = $("selection-actions");
+  const checking = waitingForSelectionOwner();
+  trigger.disabled = !count;
+  trigger.title = checking ? "Checking the account for selected sessions" : "";
+  if (batchPending || checking)
+    trigger.setAttribute("aria-disabled", "true");
+  else trigger.removeAttribute("aria-disabled");
 }
 async function runBatch(ids, action, names, options = {}) {
   const { destination, destinationName, receipts } = options;
-  if (batchPending) return;
+  if (batchPending || waitingForSelectionOwner()) return;
   const account = state.catalogAccount;
+  const connection = batchConnection;
   batchPending = true;
-  $("selection-actions").setAttribute("aria-disabled", "true");
+  syncSelectionActions(sessionSelection.count);
   try {
     const result = await client.runSessionBatch(
       ids,
@@ -2333,7 +2366,7 @@ async function runBatch(ids, action, names, options = {}) {
       destination,
       receipts,
     );
-    if (account !== state.catalogAccount) return;
+    if (account !== state.catalogAccount || connection !== batchConnection) return;
     const done = result.succeeded.length;
     const count = `${done} session${done === 1 ? "" : "s"}`;
     const outcome = {
@@ -2361,10 +2394,10 @@ async function runBatch(ids, action, names, options = {}) {
       .map((f) => f.id);
     const retry = button("Retry failed", "primary", () => {
       close();
-      void runBatch(retryIds, action, names, options);
+      if (connection === batchConnection) void runBatch(retryIds, action, names, options);
     });
     function showFailures() {
-      if (account !== state.catalogAccount) return;
+      if (account !== state.catalogAccount || connection !== batchConnection) return;
       const open = document.querySelector("dialog[open]");
       if (open) {
         open.addEventListener("close", showFailures, { once: true });
@@ -2386,7 +2419,7 @@ async function runBatch(ids, action, names, options = {}) {
     rowFeedback(error.message);
   } finally {
     batchPending = false;
-    $("selection-actions").removeAttribute("aria-disabled");
+    syncSelectionActions(sessionSelection.count);
     schedule();
   }
 }
@@ -2410,6 +2443,16 @@ new ResizeObserver(() => {
 const sessionSelection = installSessionSelection($("session-list"), {
   onChange(ids, mode) {
     const count = ids.length;
+    if (count && (mode || count > 1)) checkFilterOwner(true);
+    if (count && (state.connection !== "connected" || state.catalogStatus !== "ready")) {
+      // Rows can still be checked while the catalog shows the old socket's data.
+      reconnectSelectionOwner ??= { owner: selectionOwner, ids: new Set() };
+      for (const id of ids) reconnectSelectionOwner.ids.add(id);
+    } else if (reconnectSelectionOwner) {
+      const current = new Set(ids);
+      for (const id of reconnectSelectionOwner.ids)
+        if (!current.has(id)) reconnectSelectionOwner.ids.delete(id);
+    }
     const hide = !mode && count < 2;
     const focused = document.activeElement;
     const returnFocus =
@@ -2474,7 +2517,7 @@ const rowMenu = installRowMenu($("session-list"), {
     );
   },
   actionsFor(id, receipts) {
-    if (batchPending) return [];
+    if (batchPending || waitingForSelectionOwner()) return [];
     if (sessionSelection.count < 2) return actionsFor(id);
     if (state.connection !== "connected") return [copyLinksAction];
     const selected = new Set(sessionSelection.selectedIds);
@@ -2496,7 +2539,7 @@ const rowMenu = installRowMenu($("session-list"), {
   },
   run(id, key, revision, receipts) {
     const ids = sessionSelection.selectedIds;
-    if (!ids.includes(id)) return;
+    if (!ids.includes(id) || waitingForSelectionOwner()) return;
     if (receipts && (key === "mark-read" || key === "mark-unread"))
       return runBatch(ids, key, batchNames(ids), { receipts });
     if (ids.length < 2) return runRowAction(id, key, revision);
@@ -2514,7 +2557,7 @@ const rowMenu = installRowMenu($("session-list"), {
   listTmux: () => client.listTmuxSessions(),
   async openTmux(threadId, sessionId, name) {
     const ids = sessionSelection.selectedIds;
-    if (!ids.includes(threadId)) return;
+    if (!ids.includes(threadId) || waitingForSelectionOwner()) return;
     if (ids.length > 1)
       return runBatch(ids, "tmux", batchNames(ids), {
         destination: sessionId,
@@ -4397,9 +4440,20 @@ function matchesStatusFilter(group, unread, draft, failed) {
     (filter === "drafts" && draft)
   );
 }
-function syncFilterOwner(owner) {
-  if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner)) return;
+function syncFilterOwner(owner, principal) {
+  if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner)) {
+    if (principal !== undefined) {
+      selectionOwner = null;
+      finishSelectionOwnerCheck();
+    }
+    return;
+  }
+  const selection = reconnectSelectionOwner;
   const changed = savedFilterOwner && savedFilterOwner !== owner;
+  if (principal !== undefined) {
+    selectionOwner = principal ? owner : null;
+    finishSelectionOwnerCheck(owner, principal);
+  } else if (changed) selectionOwner = null;
   const unknown =
     unverifiedDirectory && unverifiedDirectory === catalogDirectory;
   savedFilterOwner = owner;
@@ -4430,12 +4484,23 @@ function syncFilterOwner(owner) {
       recentDirectoryFilters.clear();
       collapsedCatalogGroups.clear();
       collapsedFilteredGroups.clear();
-      sessionSelection.clear();
+      if (!selection) sessionSelection.clear();
       savedViewFailure = null;
     }
     catalogOptions = null;
     return true;
   }
+}
+function finishSelectionOwnerCheck(owner, principal = false) {
+  const selection = reconnectSelectionOwner;
+  if (!selection) return;
+  reconnectSelectionOwner = undefined;
+  const before = sessionSelection.count;
+  if (!owner) sessionSelection.clear();
+  else if (!principal || owner !== selection.owner) sessionSelection.discard(selection.ids);
+  syncSelectionActions(sessionSelection.count);
+  if (sessionSelection.count < before)
+    rowFeedback("Previous session selections cleared after reconnect.");
 }
 function checkFilterOwner(force = false) {
   if (
@@ -4444,6 +4509,7 @@ function checkFilterOwner(force = false) {
     state.catalogStatus !== "ready" ||
     !(
       force ||
+      reconnectSelectionOwner !== undefined ||
       savedFilterOwner ||
       catalogDirectory ||
       catalogColor ||
@@ -4454,12 +4520,14 @@ function checkFilterOwner(force = false) {
   const request = client.catalogViewOwner().then(
     (result) => {
       if (request !== filterOwnerCheck) return;
-      if (syncFilterOwner(result?.owner)) renderCatalog();
+      if (syncFilterOwner(result?.owner, result?.accountPrincipal === true)) renderCatalog();
       if (!pendingCatalogReturn && $("catalog").scrollTop)
         captureCatalogPosition();
       return result?.owner;
     },
-    () => {},
+    () => {
+      if (request === filterOwnerCheck) finishSelectionOwnerCheck();
+    },
   );
   filterOwnerCheck = request;
   return request;

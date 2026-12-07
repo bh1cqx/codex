@@ -257,6 +257,14 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
     sync,
     clear,
     selectAll,
+    discard(ids) {
+      const keep = [...selected].filter((id) => !ids.has(id));
+      if (!keep.length) clear();
+      else {
+        if (ids.has(anchor)) anchor = null;
+        setSelection(keep);
+      }
+    },
     setMode,
     get selectedIds() {
       return [...selected].filter(visibleRow);
