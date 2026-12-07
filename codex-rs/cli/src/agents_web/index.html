@@ -763,6 +763,15 @@
                   type="button"
                   role="menuitem"
                   tabindex="-1"
+                  data-action="child-agents"
+                  hidden
+                >
+                  Find child agents
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
                   data-action="fork-source"
                   hidden
                 >
@@ -1003,6 +1012,10 @@
             <span id="child-outcomes"></span>
           </summary>
           <ul id="child-agent-list" aria-label="Child agents"></ul>
+          <p id="child-agents-status" role="status" hidden></p>
+          <button type="button" id="child-agents-more" class="secondary" hidden>
+            Load more child agents
+          </button>
         </details>
         <div class="conversation-body">
           <div

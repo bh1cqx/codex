@@ -2854,6 +2854,13 @@ kbd {
   border-inline-start: 1px solid var(--line);
   list-style: none;
 }
+#child-agents-status,
+#child-agents-more {
+  margin: 4px 0 6px 12px;
+}
+#child-agents-status {
+  color: var(--muted);
+}
 #child-agent-list li {
   display: flex;
   align-items: center;

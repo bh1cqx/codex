@@ -1070,7 +1070,7 @@ export function createAgentClient({
   let serial = 0;
   let nextActivityOrder = 0;
   const pending = new Map();
-  let savedSearchVisit;
+  let savedSearchVisit, childAgentVisit;
   let visible = THREAD_PAGE;
   let listing, catalogPeer, sessionBatch;
   const projectNames = new Map();
@@ -3552,6 +3552,123 @@ export function createAgentClient({
     );
   }
 
+  function attachedChildAgentParent(id) {
+    return (
+      state.mainId === id &&
+      state.selectedId === id &&
+      (subscription === id || frozenReceipt) &&
+      historyAvailability(id) === "online" &&
+      activeOriginSession(state.thread)
+    );
+  }
+
+  function canFindChildAgents(id) {
+    return Boolean(
+      !singleThreadId &&
+        !filePreviewOnly &&
+        state.connection === "connected" &&
+        daemonVersionAtLeast(daemonVersion, 168) &&
+        id &&
+        id === exactSessionId(id) &&
+        (attachedChildAgentParent(id) ||
+          activeOriginSession(catalogSessionById(id))),
+    );
+  }
+
+  function beginChildAgents(id) {
+    if (!canFindChildAgents(id) || !attachedChildAgentParent(id)) return null;
+    const current = sessionVisit(id);
+    const rows = new Map(),
+      removed = new Set(),
+      cursors = new Set();
+    const visit = {
+      rows,
+      removed,
+      revision: 0,
+      pendingStatuses: null,
+      loading: false,
+      started: false,
+      cursor: null,
+      error: "",
+      current: () =>
+        childAgentVisit === visit &&
+        current() &&
+        state.thread?.id === id &&
+        !state.sessionUnavailable &&
+        activeOriginSession(state.thread),
+      async read() {
+        if (
+          !visit.current() ||
+          visit.loading ||
+          (visit.started && !visit.cursor && !visit.error)
+        )
+          return;
+        visit.loading = true;
+        visit.pendingStatuses = new Map();
+        visit.revision++;
+        visit.error = "";
+        changed();
+        try {
+          const page = await request("thread/list", {
+            parentThreadId: id,
+            sourceKinds: ["subAgent"],
+            currentAccountOnly: true,
+            archived: false,
+            modelProviders: [],
+            useStateDbOnly: true,
+            limit: THREAD_PAGE,
+            ...(visit.cursor && { cursor: visit.cursor }),
+          });
+          if (!visit.current()) return;
+          const next = page?.nextCursor;
+          if (
+            !Array.isArray(page?.data) ||
+            page.data.length > THREAD_PAGE ||
+            (next != null &&
+              (typeof next !== "string" || !next.length || cursors.has(next)))
+          )
+            throw new Error("Codex returned an invalid child agent page.");
+          for (const row of page.data) {
+            const spawn = row?.source?.subAgent?.thread_spawn;
+            if (
+              !row?.id ||
+              row.id !== exactSessionId(row.id) ||
+              row.id === id ||
+              removed.has(row.id) ||
+              !activeOriginSession(row) ||
+              row.forkedFromId ||
+              (row.threadSource != null && row.threadSource !== "subagent") ||
+              (spawn != null &&
+                (typeof spawn !== "object" || Array.isArray(spawn))) ||
+              (!spawn &&
+                !(row.source == null && row.threadSource === "subagent")) ||
+              (row.parentThreadId != null && row.parentThreadId !== id) ||
+              (spawn?.parent_thread_id != null &&
+                spawn.parent_thread_id !== id) ||
+              (row.parentThreadId !== id && spawn?.parent_thread_id !== id)
+            )
+              continue;
+            const status = visit.pendingStatuses.get(row.id);
+            rows.set(row.id, status ? { ...row, status } : row);
+          }
+          visit.cursor = next ?? null;
+          if (next) cursors.add(next);
+        } catch (error) {
+          if (visit.current())
+            visit.error = error.message || "Child agents unavailable.";
+        } finally {
+          visit.started = true;
+          visit.loading = false;
+          visit.pendingStatuses = null;
+          visit.revision++;
+          if (visit.current()) changed();
+        }
+      },
+    };
+    childAgentVisit = visit;
+    return visit;
+  }
+
   function cancelOriginLookup() {
     originLookup?.abort();
     originLookup = null;
@@ -5669,6 +5786,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    childAgentVisit = null;
     previousAttachedId = unavailableParent = null;
     cancelOriginLookup();
     loadedHistoryAccount = null;
@@ -7040,6 +7158,7 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      childAgentVisit = null;
       cancelSavedSearches();
       closeArchived();
       projectListing = null;
@@ -7113,6 +7232,14 @@ export function createAgentClient({
     }
     const id = p.threadId;
     if (id && (method === "thread/archived" || method === "thread/deleted")) {
+      if (
+        childAgentVisit?.current() &&
+        (childAgentVisit.loading || childAgentVisit.rows.has(id))
+      ) {
+        childAgentVisit.removed.add(id);
+        childAgentVisit.rows.delete(id);
+        childAgentVisit.revision++;
+      }
       if (id === sessionOrigin("parent")) unavailableParent = id;
       if (id === previousAttachedId) previousAttachedId = null;
     } else if (method === "thread/unarchived" && id === unavailableParent) {
@@ -7356,6 +7483,14 @@ export function createAgentClient({
                     pinnedSectionId && p.sectionId === pinnedSectionId,
                   ),
                 };
+      if (fields.status && childAgentVisit?.current()) {
+        childAgentVisit.pendingStatuses?.set(id, fields.status);
+        const child = childAgentVisit.rows.get(id);
+        if (child) {
+          childAgentVisit.rows.set(id, { ...child, status: fields.status });
+          childAgentVisit.revision++;
+        }
+      }
       if (listing)
         listing.patches.set(id, { ...listing.patches.get(id), ...fields });
       updateRow(id, fields);
@@ -7630,6 +7765,7 @@ export function createAgentClient({
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
     socket = null;
+    childAgentVisit = null;
     cancelSavedSearches();
     closeArchived();
     resetProjectNames();
@@ -8278,6 +8414,8 @@ export function createAgentClient({
     setCatalogFilter,
     narrowCatalogSearch,
     catalogSessionById,
+    canFindChildAgents,
+    beginChildAgents,
     sessionOrigin,
     openSessionOrigin,
     findSessionById,
