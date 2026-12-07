@@ -4953,6 +4953,24 @@ pre {
     padding: 1px 5px;
   }
 }
+/* Compact lists wrap between excerpts when the two messages cannot fit on one line. */
+.paired-preview {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+.snippet.paired-preview > .snippet-line {
+  flex: 1 1 max-content;
+  max-inline-size: 100%;
+}
+@container (max-width: 24em) {
+  .snippet.paired-preview > .agent {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
 .catalog-actions {
   display: flex;
   align-items: center;

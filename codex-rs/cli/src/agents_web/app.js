@@ -62,6 +62,7 @@ import {
 import {
   appendSearchMatch,
   catalogMatchParts,
+  catalogRowTop,
   installCatalogColorFilter,
   installStatusFilters,
   installDiffNavigation,
@@ -3589,6 +3590,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   if (
     previous &&
     previous.match === match &&
+    previous.pairedPreview === search.pairedPreview &&
     previous.projectName === search.projectName &&
     previous.directoryLabel === search.directoryLabel &&
     previous.model === search.model &&
@@ -3789,6 +3791,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     } else line.textContent = "Saved title matched";
     snippet.prepend(line);
   }
+  snippet.classList.toggle("paired-preview", search.pairedPreview);
   const empty = !snippet.childNodes.length;
   node.classList.toggle("no-preview", empty && !failure);
   if (empty) snippet.append(el("span", "snippet-line empty-snippet", "—"));
@@ -4007,7 +4010,23 @@ function restoreCatalogView() {
 }
 restoreCatalogView();
 // A reload can start before the browser delivers the last scroll event.
-$("catalog").addEventListener("scroll", captureCatalogPosition, { passive: true });
+$("catalog").addEventListener(
+  "scroll",
+  () => {
+    captureCatalogPosition();
+    const anchor = previewReadingAnchor;
+    const catalog = $("catalog");
+    if (anchor && anchor.scroll !== catalog.scrollTop) {
+      const row = $(anchor.id);
+      if (
+        !row ||
+        previewReaderScrolled(anchor, catalog, catalogRowTop(row, catalog))
+      )
+        previewReadingAnchor = null;
+    }
+  },
+  { passive: true },
+);
 window.navigation?.addEventListener("navigate", (event) => {
   catalogDeparture = undefined;
   if (
@@ -4643,6 +4662,13 @@ for (const type of [
           if (!control && !tabbing) cancelReadingPosition();
         }
       }
+      if (
+        previewReadingAnchor &&
+        (type !== "focusin" ||
+          previewReadingAnchor.focusId !==
+            event.target.closest?.(".session-entry")?.id)
+      )
+        previewReadingAnchor = null;
       const inCatalog = $("catalog").contains(event.target);
       const scrolling = type === "wheel" || type === "touchmove";
       if (inCatalog && scrolling) browsingCatalogByScroll = true;
@@ -4760,6 +4786,54 @@ function revealCatalogFocus(
     reveal();
     // Offscreen rows can acquire their measured heights after the scroll.
     requestAnimationFrame(reveal);
+  });
+}
+
+let previewReadingAnchor;
+function previewReaderScrolled(anchor, catalog, contentTop) {
+  // A scroll without movement of the row in the content belongs to the reader.
+  return (
+    !catalog.scrollTop ||
+    (anchor.scroll !== undefined &&
+      Math.abs(catalog.scrollTop - anchor.scroll) > 1 &&
+      Math.abs(contentTop - anchor.contentTop) <= 1)
+  );
+}
+function settlePreviewReadingRow(anchor) {
+  function align() {
+    if (previewReadingAnchor !== anchor) return false;
+    const row = $(anchor.id);
+    if (
+      !row ||
+      row.hidden ||
+      !$("catalog").clientHeight ||
+      state.connection !== "connected" ||
+      anchor.session !== state.selectedId ||
+      anchor.account !== state.catalogAccount ||
+      anchor.scope !== catalogReturnScope()
+    ) {
+      previewReadingAnchor = null;
+      return false;
+    }
+    const catalog = $("catalog");
+    const contentTop = catalogRowTop(row, catalog);
+    if (previewReaderScrolled(anchor, catalog, contentTop)) {
+      previewReadingAnchor = null;
+      return false;
+    }
+    positionCatalogRow(row, anchor.y);
+    anchor.scroll = catalog.scrollTop;
+    anchor.contentTop = contentTop;
+    return true;
+  }
+  if (!align() || anchor.frame) return;
+  // Skipped rows acquire their measured heights after the scroll adjustment.
+  anchor.frame = requestAnimationFrame(() => {
+    if (!align()) return;
+    anchor.frame = requestAnimationFrame(() => {
+      anchor.frame = 0;
+      if (align() && !client.catalogPreviewsPending) previewReadingAnchor = null;
+    });
   });
 }
 
@@ -5157,6 +5231,14 @@ function renderCatalog() {
     const branch = recordedGitBranch(thread.gitInfo);
     const search = {
       match,
+      pairedPreview: Boolean(
+        !match &&
+          !draft &&
+          !lastTurnFailed &&
+          (key === "idle" || key === "saved") &&
+          thread.latestPrompt &&
+          thread.lastMessage,
+      ),
       directoryLabel: rowDirectorySuffixes.get(thread.cwd),
       branch,
       question,
@@ -5280,6 +5362,36 @@ function renderCatalog() {
     !entry.hasAttribute("data-pinned") &&
     (menuTrigger || trigger.matches(":focus-visible")) &&
     catalogControlInView(trigger);
+  if (
+    !previewReadingAnchor &&
+    client.catalogPreviewsPending &&
+    (phoneHeader.matches || state.selectedId) &&
+    !pendingCatalogReturn &&
+    !reloadCatalogPosition &&
+    state.connection === "connected" &&
+    (renderedThread ?? null) === (state.selectedId ?? null) &&
+    $("catalog").scrollTop &&
+    $("catalog").clientHeight
+  ) {
+    const top = followFocus
+      ? {
+          row: entry,
+          y:
+            entry.getBoundingClientRect().top -
+            $("catalog").getBoundingClientRect().top,
+        }
+      : catalogScrollAnchor();
+    if (top?.row.id)
+      previewReadingAnchor = {
+        id: top.row.id,
+        y: top.y,
+        focusId: followFocus ? entry.id : null,
+        session: state.selectedId,
+        account: state.catalogAccount,
+        scope: catalogReturnScope(),
+      };
+  }
+  const previewAnchor = previewReadingAnchor;
   const previous = renderedLists.get(list);
   const heading = focused
     ?.closest(".group-row")
@@ -5302,6 +5414,7 @@ function renderCatalog() {
     ),
   );
   visibleCatalogEntries = undefined;
+  if (previewAnchor) settlePreviewReadingRow(previewAnchor);
   refreshCatalogTimes();
   const noGroupChoice = catalogGroupChoices.length < 2;
   const groupAction = $("choose-catalog-group");

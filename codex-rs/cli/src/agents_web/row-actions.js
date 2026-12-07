@@ -1,4 +1,4 @@
-import { isCompositionKey } from "./navigation.js";
+import { focusCatalogBoundary, isCompositionKey } from "./navigation.js";
 
 const pinDragThreshold = 6;
 const horizontalSwipe = (dx, dy) => Math.abs(dx) >= 1.5 * Math.abs(dy);
@@ -246,7 +246,9 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
         event.metaKey || event.ctrlKey,
         row.dataset.threadId,
       );
-      next.focus();
+      if (event.key === "Home" || event.key === "End")
+        focusCatalogBoundary(list, next);
+      else next.focus();
     } else return;
     event.preventDefault();
     event.stopPropagation();
