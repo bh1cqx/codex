@@ -159,6 +159,99 @@ const toggle = (page, label) =>
       .locator(".group-label")
       .filter({ hasText: new RegExp("^" + label + "$") }),
   });
+
+async function verifyDayGroups(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1360, height: 800 },
+    hasTouch: phone,
+    isMobile: phone,
+    timezoneId: phone ? "Asia/Tokyo" : "America/Los_Angeles",
+    locale: "en-US",
+  });
+  const seconds = (local) =>
+    Date.parse(local + (phone ? "+09:00" : "-08:00")) / 1000;
+  try {
+    const now = seconds("2026-12-31T23:59:00");
+    await page.clock.install({ time: new Date(now * 1000) });
+    const host = catalog();
+    const [pinned, receipt, morning, older, lastYear] = host.threads;
+    pinned.updatedAt = morning.updatedAt = seconds("2026-12-31T00:01:00");
+    morning.status = { type: "active", activeFlags: ["waitingOnUserInput"] };
+    receipt.updatedAt = lastYear.updatedAt = seconds("2025-11-05T12:00:00");
+    receipt.recencyAt = now - 60;
+    older.updatedAt = seconds("2026-12-30T23:59:59");
+    host.threads.push({
+      ...lastYear,
+      id: "00000000-0000-4000-8000-000000000006",
+      name: "Undated session",
+      recencyAt: Number.MAX_SAFE_INTEGER,
+    });
+    await host.setup(page);
+    await page.goto(origin + "/#token=test");
+    const grouping = page.locator("#grouping");
+    assert.equal(await grouping.inputValue(), "recent");
+    await grouping.selectOption("day");
+    const before = {
+      Pinned: 1,
+      "Today · Dec 31": 2,
+      "Yesterday · Dec 30": 1,
+      "Nov 5, 2025": 1,
+      "Unknown date": 1,
+    };
+    await assertGroups(page, before);
+    assert.deepEqual(
+      await page.locator("#session-list .group-label").allTextContents(),
+      Object.keys(before),
+    );
+    const today = toggle(page, "Today · Dec 31");
+    await today.click();
+    const key = await today.getAttribute("data-group");
+    const row = page.locator(`[data-thread-id="${receipt.id}"].session-row`);
+    await row.waitFor({ state: "hidden" });
+    await page.clock.fastForward(120_000);
+    const yesterday = toggle(page, "Yesterday · Dec 31, 2026");
+    await yesterday.waitFor();
+    assert.equal(await yesterday.getAttribute("data-group"), key);
+    assert.equal(await yesterday.getAttribute("aria-expanded"), "false");
+    if (phone) {
+      host.setPreferences({ mobileFontSizes: { other: 24 } });
+      await page.waitForFunction(
+        () => getComputedStyle(document.querySelector(".group-label")).fontSize === "24px",
+      );
+      assert(
+        await yesterday.locator(".group-label").evaluate(
+          (label) => label.scrollWidth <= label.clientWidth + 1,
+        ),
+        "The full date fits beside the count with a waiting badge",
+      );
+    }
+    await grouping.selectOption("jump");
+    await page.locator("#navigator-search").fill("Dec 30");
+    const result = page.locator("#navigator-list .navigator-option").filter({
+      hasText: "Dec 30, 2026",
+    });
+    if (phone) await result.tap();
+    else await page.locator("#navigator-search").press("Enter");
+    await page.locator("#session-list .group-toggle:focus").filter({
+      hasText: "Dec 30, 2026",
+    }).waitFor();
+    receipt.recencyAt = now + 90;
+    await page.locator("#refresh").click();
+    await assertGroups(page, {
+      Pinned: 1,
+      "Today · Jan 1": 1,
+      "Yesterday · Dec 31, 2026": 1,
+      "Dec 30, 2026": 1,
+      "Nov 5, 2025": 1,
+      "Unknown date": 1,
+    });
+    await row.waitFor();
+    assert.equal(await yesterday.getAttribute("aria-expanded"), "false");
+  } finally {
+    await page.close();
+  }
+}
+
 async function verify(browser, touch) {
   const ctx = await browser.newContext({
     viewport: { width: touch ? 320 : 1360, height: touch ? 720 : 820 },
@@ -1202,6 +1295,7 @@ if (require.main === module)
       await checkLargeFilterCounts(b);
       await verifyUnchangedRefresh(b);
       for (const touch of [false, true]) {
+        await verifyDayGroups(b, touch);
         await verifyCollapsedWaiting(b, touch);
         await verifyFilteredFolds(b, touch);
         await verifyAllGroupFolds(b, touch);
