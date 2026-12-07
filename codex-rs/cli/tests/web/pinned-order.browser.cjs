@@ -311,8 +311,59 @@ async function endpoints(browser, phone) {
     const section = await p
       .locator('meta[name="codex-pinned-section"]')
       .getAttribute("content");
+    // Reserve room below the last pin so the controlled opener can stay centered.
+    await p.locator("#session-list").evaluate((list) => {
+      const pane = document.getElementById("catalog");
+      list.style.paddingBottom = `${pane.clientHeight / 2}px`;
+    });
+    // The browser can finish scrolling the opener as the first menu command takes focus.
+    await p.evaluate(() => {
+      const catalog = document.getElementById("catalog");
+      const menu = document.getElementById("row-menu");
+      menu.addEventListener(
+        "focusin",
+        () => { catalog.scrollTop -= 14; },
+        { once: true },
+      );
+    });
     await actions(last);
+    await p.evaluate(() => new Promise((done) => {
+      requestAnimationFrame(() => requestAnimationFrame(done));
+    }));
+    assert(await menu.isVisible(), "Opening focus should keep the pin menu visible");
+    const pinIsVisible = () =>
+      row(p, last).evaluate((node) => {
+        const pane = document.getElementById("catalog").getBoundingClientRect();
+        const opener = node.getBoundingClientRect();
+        return opener.bottom > pane.top && opener.top < pane.bottom;
+      });
+    assert(await pinIsVisible(), "The opened pin should be visible");
     const oldRow = await row(p, last).elementHandle();
+    await oldRow.evaluate((row) => {
+      const entry = row.closest(".session-entry");
+      const replace = entry.replaceWith;
+      entry.replaceWith = function (next) {
+        replace.call(this, next);
+        const catalog = document.getElementById("catalog");
+        const pane = catalog.getBoundingClientRect();
+        const opener = next.getBoundingClientRect();
+        const lower =
+          opener.top + opener.height / 2 > pane.top + pane.height / 2;
+        catalog.scrollTop += lower ? 13 : -13;
+      };
+    });
+    source.rename(last, "Renamed while open");
+    await row(p, last)
+      .locator(".row-title bdi")
+      .getByText("Renamed while open", { exact: true })
+      .waitFor();
+    assert(!(await oldRow.evaluate((node) => node.isConnected)));
+    assert(await pinIsVisible(), "The compensation should leave the pin visible");
+    assert(
+      await menu.isVisible(),
+      "Scroll compensation during the row replacement should keep the menu",
+    );
+    const previousRow = await row(p, last).elementHandle();
     await entry(p, pins.at(-3)).evaluate((above) => {
       document.getElementById("catalog").style.overflowAnchor = "none";
       above.style.paddingBottom = "22px";
@@ -322,7 +373,8 @@ async function endpoints(browser, phone) {
       .locator(".row-title bdi")
       .getByText("Updated monthly report", { exact: true })
       .waitFor();
-    assert(!(await oldRow.evaluate((node) => node.isConnected)));
+    assert(!(await previousRow.evaluate((node) => node.isConnected)));
+    assert(await pinIsVisible(), "The growing row should leave the pin visible");
     assert(await menu.isVisible(), "A visible pin should keep its menu through layout");
     assert.equal(
       await menu.getAttribute("aria-label"),
