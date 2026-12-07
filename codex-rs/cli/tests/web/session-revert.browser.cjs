@@ -54,7 +54,8 @@ async function verify(browser, width) {
   };
   const peers = new Set(),
     calls = [],
-    errors = [];
+    errors = [],
+    menuCalls = [];
   const broadcast = (method, params) => {
     for (const peer of peers) peer.send(JSON.stringify({ method, params }));
   };
@@ -95,7 +96,10 @@ async function verify(browser, width) {
         );
       } else if (method === "thread/turns/list")
         reply({ data: [...turns].reverse(), nextCursor: null });
-      else if (method === "web/thread/revert") {
+      else if (method === "thread/fork" || method === "thread/archive") {
+        menuCalls.push(method);
+        reply({});
+      } else if (method === "web/thread/revert") {
         calls.push(params);
         const index = turns.findIndex((t) => t.id === params.beforeTurnId);
         assert.equal(params.threadId, threadId);
@@ -142,7 +146,54 @@ async function verify(browser, width) {
     });
     const field = page.locator("#message");
     await action(article(page, "question-3")).waitFor();
-    await hit(page.locator("#thread-actions"));
+    const menuButton = page.locator("#thread-actions");
+    const menu = page.locator("#thread-actions-menu");
+    const setStatus = (status) => {
+      thread.status = status;
+      broadcast("thread/status/changed", { threadId, status });
+    };
+    await hit(menuButton);
+    await page.keyboard.press("End");
+    await page.keyboard.press("ArrowUp");
+    const revert = menu.locator('[data-action="revert"]:focus');
+    await revert.waitFor();
+    const touch =
+      phone && browser.browserType() === chromium
+        ? await ctx.newCDPSession(page)
+        : null;
+    if (touch) {
+      const box = await revert.boundingBox();
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+    }
+    setStatus({ type: "active", activeFlags: ["waitingOnUserInput"] });
+    const neighbor = menu.locator('[data-action="fork"]:focus');
+    await neighbor.waitFor();
+    assert(
+      await neighbor.evaluate((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(
+          document.elementFromPoint(x + width / 2, y + height / 2),
+        );
+      }),
+      "The newly focused command must be in view",
+    );
+    if (touch)
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+    await page.keyboard.press("ArrowDown");
+    await menu.locator('[data-action="archive"]:focus').waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#thread-actions:focus").waitFor();
+    assert.equal(calls.length, 0);
+    assert.deepEqual(menuCalls, []);
+    setStatus({ type: "idle" });
+    await action(article(page, "question-3")).waitFor();
+    await hit(menuButton);
     await hit(page.locator('#thread-actions-menu [data-action="revert"]'));
     const picker = page.locator("#checkpoint-turn");
     await picker.waitFor();
