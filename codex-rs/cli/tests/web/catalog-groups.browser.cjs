@@ -687,6 +687,14 @@ async function verifyStatusLabels(browser) {
       await page.keyboard.press("Escape");
     }
     await entry(working).waitFor();
+    assert(
+      await page.locator("#session-preview-heading").evaluate((heading) => {
+        const label = document.createRange();
+        label.selectNodeContents(heading);
+        return label.getClientRects().length === 1;
+      }),
+      "The preview heading should fit on a single line at larger text sizes",
+    );
     for (const thread of [pinned, working, input, approval]) await check(thread);
     wakes[scheduled.id] = { atMs: Date.now() + 90 * 86400000, check: true };
     await page.locator("#refresh").click();

@@ -4279,7 +4279,7 @@ function renderCatalog() {
   if (grouping === "project" || (query && !link && !exactId))
     void client.loadProjectNames();
   const previewHeading = $("session-preview-heading");
-  const headingText = filter === "drafts" ? "Unsent draft" : "Last interaction";
+  const headingText = filter === "drafts" ? "Unsent draft" : "Preview";
   if (previewHeading.textContent !== headingText)
     previewHeading.textContent = headingText;
   catalogColorFilter.sync(catalogColor);
