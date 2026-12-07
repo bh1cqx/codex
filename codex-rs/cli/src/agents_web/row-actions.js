@@ -225,15 +225,16 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
       event.key.toLowerCase() === "a"
     )
       selectAll();
-    else if (event.shiftKey && ["ArrowUp", "ArrowDown"].includes(event.key)) {
-      const step = event.key === "ArrowUp" ? -1 : 1;
-      const position = index.get(row.dataset.threadId).position;
+    else if (
+      event.shiftKey &&
+      ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)
+    ) {
+      const step = event.key === "ArrowUp" || event.key === "End" ? -1 : 1;
+      let start = index.get(row.dataset.threadId).position + step;
+      if (event.key === "Home") start = 0;
+      if (event.key === "End") start = visibleIds.length - 1;
       let next = row;
-      for (
-        let i = position + step;
-        i >= 0 && i < visibleIds.length;
-        i += step
-      ) {
+      for (let i = start; i >= 0 && i < visibleIds.length; i += step) {
         const candidate = visibleRow(visibleIds[i]);
         if (candidate) {
           next = candidate;

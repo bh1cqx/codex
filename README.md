@@ -107,7 +107,7 @@ To reuse a combination of status, color, and working directory, choose **Saved v
 
 Views are available across browsers connected to the same Codex home. ChatGPT logins have separate views for each user and workspace. API-key logins share the home’s API-key views. External providers use the provider identity reported by the daemon.
 
-With a session row or group heading focused, **Page Up** and **Page Down** move through the list one screen at a time. **End** focuses the last visible entry. **Home** takes you back to the filters.
+With a session row or group heading focused, **Page Up** and **Page Down** move through the list one screen at a time. **End** focuses the last visible entry. **Home** takes you back to the filters. From a session row, **Shift+Home** or **Shift+End** selects a range through the first or last session in the expanded groups. Hold **⌘** or **Ctrl** as well to add that range to your selection.
 
 Choose **By color** to group sessions by their assigned color. Pinned sessions keep their order at the top. Sessions without a color appear together at the end. Search and status filters work within this view.
 

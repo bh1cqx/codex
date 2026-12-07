@@ -110,6 +110,49 @@ async function check(browser, touch) {
         ids.length,
       );
     }
+    // Only rows available in the current list order participate in endpoint ranges.
+    await page.evaluate(() => {
+      paint(["hidden", "a", "b", "c", "d", "e", "disabled"], ["hidden"]);
+      document.querySelector('[data-thread-id="disabled"]').disabled = true;
+      selection.sync();
+    });
+    const focused = () =>
+      page.evaluate(() => document.activeElement.dataset.threadId);
+    await row("c").focus();
+    await page.keyboard.press("Shift+End");
+    await expect(["c", "d", "e"], false, []);
+    assert.equal(await focused(), "e");
+    await page.keyboard.press("Shift+Home");
+    await expect(["a", "b", "c"], false, []);
+    assert.equal(await focused(), "a");
+    await page.keyboard.press("Shift+ArrowDown");
+    await expect(["b", "c"], false, []);
+    assert.equal(await focused(), "b");
+    await page.keyboard.press("Control+Shift+End");
+    await expect(["b", "c", "d", "e"], false, []);
+    await page.keyboard.press("Meta+Shift+Home");
+    await expect(["a", "b", "c", "d", "e"], false, []);
+    assert.equal(await focused(), "a");
+    await page.keyboard.press("Escape");
+    const actions = row("c").locator("..").locator(".row-more");
+    await actions.press("Shift+End");
+    assert.ok(
+      await actions.evaluate((button) => button === document.activeElement),
+    );
+    await expect([], false, []);
+    const consumed = await row("c").evaluate((button) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "End",
+        shiftKey: true,
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      return !button.dispatchEvent(event);
+    });
+    assert.equal(consumed, false);
+    await expect([], false, []);
+    await page.evaluate(() => paint(["a", "b", "c", "d", "e"], ["c"]));
     if (touch) {
       await row("a").tap();
       await page.locator("#select").tap();
