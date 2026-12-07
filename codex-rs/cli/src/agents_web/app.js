@@ -8681,6 +8681,22 @@ let pickerOptions = [],
   pickerContext = null,
   fileSearchTimer;
 
+const goalArguments = [
+  { label: "pause", action: "pause", detail: "Pause the current goal" },
+  { label: "resume", action: "resume", detail: "Resume the current goal" },
+  {
+    label: "resume",
+    action: "resumeWithBudget",
+    detail: "Review the budget before resuming",
+  },
+  {
+    label: "budget",
+    action: "editBudget",
+    detail: "Edit the goal’s token budget",
+  },
+  { label: "clear", action: "delete", detail: "Review goal deletion" },
+];
+
 function completionAtCaret() {
   if (
     messageBox.readOnly ||
@@ -8705,6 +8721,28 @@ function completionAtCaret() {
       start: 0,
       end: end + right.match(/^[\w-]*/)[0].length,
     };
+  const argument = /^\/goal[ \t]+([a-z]*)$/i.exec(left);
+  if (argument) {
+    const scope = client.goalScope();
+    if (!scope) return null;
+    const query = argument[1].toLowerCase();
+    const afterCaret = right.match(/^\S*/)[0];
+    const choices = goalArguments.filter(
+      ({ label, action }) =>
+        scope.actions.includes(action) && label.startsWith(query),
+    );
+    if (choices.length)
+      return {
+        kind: "goal",
+        query,
+        start: start - query.length,
+        end: end + afterCaret.length,
+        token: argument[1] + afterCaret,
+        choices,
+        scope,
+      };
+    return null;
+  }
   const skill = /\$([\w:-]*)$/.exec(left);
   if (skill)
     return {
@@ -8782,7 +8820,11 @@ function updatePicker() {
         context,
       ])
     : "";
-  if (key === pickerKey) return;
+  if (
+    key === pickerKey &&
+    (context?.kind !== "goal" || pickerContext.scope.valid())
+  )
+    return;
   clearTimeout(fileSearchTimer);
   pickerKey = key;
   pickerContext = context;
@@ -8793,7 +8835,10 @@ function updatePicker() {
   dismissedPicker = "";
   const command = context.kind === "command";
   $("composer-picker").hidden = false;
-  $("command-trigger").setAttribute("aria-expanded", String(command));
+  $("command-trigger").setAttribute(
+    "aria-expanded",
+    String(command || context.kind === "goal"),
+  );
   $("skill-trigger").setAttribute(
     "aria-expanded",
     String(context.kind === "skill"),
@@ -8804,12 +8849,18 @@ function updatePicker() {
   );
   $("picker-title").textContent = {
     command: "Commands",
+    goal: "Goal actions",
     skill: "Workspace skills",
     file: "Workspace files",
   }[context.kind];
-  $("picker-hint").textContent = command
-    ? "↑↓ choose · Tab to complete"
-    : "↑↓ choose · Enter to insert";
+  $("picker-hint").textContent =
+    command || context.kind === "goal"
+      ? "↑↓ choose · Tab to complete"
+      : "↑↓ choose · Enter to insert";
+  if (context.kind === "goal") {
+    showOptions(context.choices, "");
+    return;
+  }
   if (context.kind === "file") {
     if (!context.query) {
       showOptions([], "Type a file name");
@@ -8948,6 +8999,24 @@ function chooseOption(completeOnly) {
   const option = pickerOptions[pickerIndex],
     context = pickerContext;
   if (!option || !context) return;
+  if (context.kind === "goal") {
+    const current = completionAtCaret();
+    if (
+      !context.scope.valid() ||
+      current?.kind !== "goal" ||
+      current.start !== context.start ||
+      current.end !== context.end ||
+      current.query !== context.query ||
+      current.token !== context.token ||
+      !current.choices.includes(option)
+    ) {
+      updatePicker();
+      return;
+    }
+    replaceRange(option.label, context.start, context.end);
+    dismissPicker();
+    return;
+  }
   dismissPicker();
   if (context.kind !== "command" || (completeOnly && !context.manual)) {
     const insert = option.insert || option.label;
@@ -10549,7 +10618,10 @@ $("message").onkeydown = (event) => {
         );
         return;
       }
-      if (event.key === "Enter" || event.key === "Tab") {
+      if (
+        event.key === "Tab" ||
+        (event.key === "Enter" && pickerContext?.kind !== "goal")
+      ) {
         event.preventDefault();
         event.stopPropagation();
         chooseOption(event.key === "Tab");
