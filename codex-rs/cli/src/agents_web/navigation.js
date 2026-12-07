@@ -925,6 +925,7 @@ export function installCatalogColorFilter(onChange) {
       const checked = item.value === value;
       item.setAttribute("aria-checked", String(checked));
       if (checked) {
+        trigger.dataset.colorLabel = item.textContent;
         trigger.title = `Filter by session color · ${item.textContent}`;
         trigger.setAttribute("aria-label", trigger.title);
       }
