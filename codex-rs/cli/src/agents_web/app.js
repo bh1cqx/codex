@@ -4518,6 +4518,13 @@ function matchesCatalogScope(thread) {
     matchesCatalogColor(thread.id)
   );
 }
+$("session-list").addEventListener("auxclick", (event) => {
+  if (event.button !== 1 || event.defaultPrevented) return;
+  const row = event.target.closest("button.session-row[data-thread-id]");
+  if (!row || row.disabled || row.closest("[hidden], [inert]")) return;
+  event.preventDefault();
+  void runRowAction(row.dataset.threadId, "open-tab");
+});
 $("session-list").addEventListener("click", (event) => {
   const toggle = event.target.closest(".group-toggle");
   if (!toggle) return;

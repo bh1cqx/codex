@@ -400,6 +400,38 @@ async function openCatalogTab(browser, phone, secure) {
       ),
       [[primary], [target]],
     );
+    if (!phone) {
+      await child.close();
+      await main.bringToFront();
+      await choose(row(sibling));
+      const original = await parentState();
+      assert.equal(original.selected.length, 2);
+      const entry = main.locator(`#session-entry-${sibling}`);
+      for (const control of [".row-pin", ".row-more"])
+        await entry.locator(control).click({ button: "middle" });
+      assert.equal(ctx.pages().length, 1);
+      const [tab] = await Promise.all([
+        ctx.waitForEvent("page", { timeout: 5000 }),
+        row(sibling).locator(".row-title > bdi").click({ button: "middle" }),
+      ]);
+      await tab
+        .locator("#messages")
+        .getByText("Other response", { exact: true })
+        .waitFor();
+      const destination = new URL(tab.url());
+      assert.equal(destination.origin, base);
+      assert.deepEqual([...destination.searchParams].sort(), [
+        ["thread", sibling],
+        ["view", "session"],
+      ]);
+      assert.equal(await tab.evaluate(() => window.opener), null);
+      assert.equal(
+        await tab.evaluate(() => window.arrivedWithFragment),
+        !secure,
+      );
+      assert.deepEqual(await parentState(), original);
+      assert.equal(ctx.pages().length, 2);
+    }
   } finally {
     await ctx.close();
   }
