@@ -4238,6 +4238,10 @@ function renderCatalog() {
     catalogMatch = link ? null : sessionSearchPattern(query);
   }
   const grouping = catalogGrouping;
+  const draftAtDate =
+    draftTimeColumn &&
+    !phoneHeader.matches &&
+    !$("workspace").classList.contains("reading");
   const colors = state.preferences?.sessionColors;
   const selectedStatus = state.thread ? status(state.thread)[0] : null;
   const active =
@@ -4253,6 +4257,7 @@ function renderCatalog() {
     grouping,
     filter,
     draftsWithAttachments,
+    draftAtDate,
     catalogDirectory,
     catalogColor,
     state.connection,
@@ -4462,6 +4467,19 @@ function renderCatalog() {
           ),
         update(node, expanded = true) {
           node.toggleAttribute("hidden", !expanded);
+          if (draft && Boolean(node.draftAtDate) !== draftAtDate) {
+            const marker = node.querySelector(".draft-marker");
+            const time = node.querySelector(".row-time");
+            if (draftAtDate) {
+              const metadata = el("span", "row-time-with-draft");
+              time.replaceWith(metadata);
+              metadata.append(time, marker);
+            } else {
+              time.parentElement.replaceWith(time);
+              node.querySelector(".row-title > bdi").before(marker);
+            }
+            node.draftAtDate = draftAtDate;
+          }
           updateCatalogRowSearch(node, thread, operation, search);
         },
       },
@@ -10953,7 +10971,8 @@ function dialog(title, body, buttons, account = null) {
 let appearanceDraft;
 const directoryList = $("session-list");
 let directoryListWidth = 0;
-function fitDirectoryLabels() {
+let draftTimeColumn = false;
+function fitCatalogMetadata() {
   if (!directoryListWidth) return;
   const fontSize = parseFloat(getComputedStyle(directoryList).fontSize);
   // Allow for both row buttons and enough text to distinguish checkout paths.
@@ -10961,11 +10980,17 @@ function fitDirectoryLabels() {
     "data-stacked-directory",
     directoryListWidth < 96 + 16 * fontSize,
   );
+  // Leave the title enough room for its name, color and unread dot.
+  const useDate = directoryListWidth < 45 * fontSize;
+  if (draftTimeColumn !== useDate) {
+    draftTimeColumn = useDate;
+    schedule();
+  }
 }
 new ResizeObserver(([entry]) => {
   if (directoryListWidth === entry.contentRect.width) return;
   directoryListWidth = entry.contentRect.width;
-  fitDirectoryLabels();
+  fitCatalogMetadata();
 }).observe(directoryList);
 function applyTextSizes(preferences, draft) {
   const { style } = document.documentElement;
@@ -10981,7 +11006,7 @@ function applyTextSizes(preferences, draft) {
       const value = size == null ? "" : `${size}px`;
       if (style.getPropertyValue(property) !== value) {
         style.setProperty(property, value);
-        if (device === "mobile" && role === "other") fitDirectoryLabels();
+        if (role === "other") fitCatalogMetadata();
       }
     }
   }

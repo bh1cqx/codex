@@ -1599,6 +1599,15 @@ kbd {
   font-weight: 600;
   letter-spacing: -0.02em;
 }
+.row-time-with-draft {
+  display: grid;
+  justify-items: start;
+  align-items: center;
+  gap: 1px;
+}
+.row-time-with-draft .draft-marker {
+  margin-inline-end: 0;
+}
 .draft-marker {
   display: inline-block;
   margin-inline-end: 0.45em;
@@ -4530,6 +4539,17 @@ pre {
   }
   .catalog-search .search:has(#query:not(:placeholder-shown)) {
     column-gap: 0;
+  }
+}
+@media (max-width: 480px) {
+  @container (max-width: 14em) {
+    #session-list[data-stacked-directory] .row-title:has(.draft-marker) {
+      flex-wrap: wrap;
+    }
+    #session-list[data-stacked-directory] .row-title:has(.draft-marker) > bdi {
+      order: -1;
+      flex-basis: 100%;
+    }
   }
 }
 /* Budget for the grouping label, a readable query, and the two filter buttons. */
