@@ -927,6 +927,95 @@ fn worktree_reads_use_the_daemon_selected_directory_even_in_a_read_only_session(
 }
 
 #[test]
+fn cancellation_targets_only_pending_saved_searches_from_this_connection() -> anyhow::Result<()> {
+    let mut owner = BrowserTab {
+        daemon_release: Some((0, 171, 0, true)),
+        ..Default::default()
+    };
+    let mut other = BrowserTab {
+        daemon_release: owner.daemon_release,
+        ..Default::default()
+    };
+    let search = |id: Value| {
+        json!({"id":id,"method":"thread/search","params":{"searchTerm":"sample","currentAccountOnly":true}}).to_string()
+    };
+    let cancel =
+        |method: &str, params: Value| json!({"id":9,"method":method,"params":params}).to_string();
+    let target = |id: Value| cancel("thread/search/cancel", json!({"requestId":id}));
+    let send = |tab: &mut BrowserTab, message: String| client_message(&message, tab, "/sample");
+    for id in [json!(3), json!("3")] {
+        assert!(matches!(
+            send(&mut owner, search(id)),
+            Ok(Some(BrowserRequest::Forward(_)))
+        ));
+    }
+    assert!(send(&mut other, target(json!(3))).is_err());
+    assert!(send(&mut owner, target(json!(9))).is_err());
+    assert!(send(&mut owner, search(json!(3))).is_err());
+    assert!(
+        send(
+            &mut owner,
+            r#"{"id":3,"method":"thread/list","params":{}}"#.to_string()
+        )
+        .is_err()
+    );
+    for params in [
+        json!({}),
+        json!({"requestId":null}),
+        json!({"requestId":3,"searchTerm":"other"}),
+    ] {
+        assert!(send(&mut owner, cancel("thread/search/cancel", params)).is_err());
+    }
+    assert!(
+        send(
+            &mut owner,
+            cancel("thread/search/stream/cancel", json!({"requestId":3}))
+        )
+        .is_err()
+    );
+    let Some(BrowserRequest::Forward(message)) =
+        send(&mut owner, target(json!(3))).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected native cancellation")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&message)?,
+        json!({"id":9,"method":"thread/search/cancel","params":{"requestId":3}})
+    );
+    assert!(browser_daemon_message(r#"{"id":9,"result":{}}"#, &mut owner, true).is_some());
+    assert!(forward_daemon(r#"{"id":3,"result":{}}"#, &mut owner));
+    assert!(send(&mut owner, target(json!(3))).is_ok());
+    assert!(
+        browser_daemon_message(
+            r#"{"id":3,"error":{"code":-32600,"message":"thread search cancelled"}}"#,
+            &mut owner,
+            true
+        )
+        .is_some()
+    );
+    assert!(send(&mut owner, target(json!(3))).is_err());
+    assert!(send(&mut owner, target(json!("3"))).is_ok());
+    assert!(
+        browser_daemon_message(
+            r#"{"id":"3","result":{"data":[],"nextCursor":null}}"#,
+            &mut owner,
+            true
+        )
+        .is_some()
+    );
+    assert!(send(&mut owner, target(json!("3"))).is_err());
+    for release in [None, Some((0, 170, 0, true)), Some((0, 171, 0, false))] {
+        let mut tab = BrowserTab {
+            daemon_release: release,
+            ..Default::default()
+        };
+        assert!(send(&mut tab, search(json!(3))).is_ok());
+        assert!(send(&mut tab, target(json!(3))).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -> anyhow::Result<()>
 {
     let mut tab = BrowserTab::default();
@@ -2503,7 +2592,7 @@ fn session_goals_read_only_the_confirmed_owner_and_redact_superseded_results() -
             "params":{"threadId":"one","turnId":"turn","goal":goal}
         });
         let wire = update.to_string();
-        let forwarded = browser_daemon_message(&wire, &mut tab).context("goal update")?;
+        let forwarded = browser_daemon_message(&wire, &mut tab, true).context("goal update")?;
         let mut expected = update;
         expected["params"]["goal"]["tokenBudget"] = browser_budget;
         expected["params"]["goal"]["tokensUsed"] = browser_used;

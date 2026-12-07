@@ -51,6 +51,7 @@ use sha2::Digest;
 use sha2::Sha256;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -1025,7 +1026,7 @@ async fn relay(
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"The temporary side conversation disconnected."}}).to_string())).await?;
                         }
                         let closed=json!({"method":"thread/closed","params":{"threadId":temp.id}}).to_string();
-                        if let Some(message) = browser_daemon_message(&closed, &mut tab) {browser.send(BrowserMessage::text(message.into_owned())).await?;}
+                        if let Some(message) = browser_daemon_message(&closed, &mut tab, false) {browser.send(BrowserMessage::text(message.into_owned())).await?;}
                     }
                 }
             }
@@ -1071,7 +1072,7 @@ async fn relay(
                     let projects_before = tab.catalog_projects_generation;
                     if let Some(response) = tab.terminal_response(&text).or_else(|| tab.goal_response(&text)) {
                         browser.send(BrowserMessage::text(response)).await?;
-                    } else if let Some(message) = browser_daemon_message(&text, &mut tab) {
+                    } else if let Some(message) = browser_daemon_message(&text, &mut tab, true) {
                         let bytes = match message {
                             Cow::Borrowed(_) => axum::body::Bytes::from(text),
                             Cow::Owned(projected) => axum::body::Bytes::from(projected),
@@ -1638,9 +1639,24 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
-        JSONRPCMessage::Request(req) if tab.terminal_reads.contains_key(&req.id)
+        JSONRPCMessage::Request(req) if tab.saved_searches.contains(&req.id)
+            || tab.terminal_reads.contains_key(&req.id)
             || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX)) => {
             return Err(rpc_error(Some(&req.id), -32600, "Request ID is unavailable."));
+        }
+        JSONRPCMessage::Request(req) if req.method == "thread/search/cancel" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Cancel {
+                request_id: RequestId,
+            }
+            let target = req
+                .params
+                .as_ref()
+                .and_then(|p| Cancel::deserialize(p).ok());
+            if !target.is_some_and(|target| tab.saved_searches.contains(&target.request_id)) {
+                return Err(rpc_error(Some(&req.id), -32602, "No matching pending session search."));
+            }
         }
         JSONRPCMessage::Request(req) if req.method == "web/goal/change" => {
             let change = goal_actions::Change::parse(req, tab)
@@ -2279,6 +2295,7 @@ struct BrowserTab {
     confirmed_agent_parent: Option<agent_parent::Relation>,
     started_here: bool,
     pending: HashMap<RequestId, ReplyRule>,
+    saved_searches: HashSet<RequestId>,
     goal_reads: HashMap<RequestId, (String, u64)>,
     terminal_reads: HashMap<RequestId, (String, u64)>,
     readable_selection: bool,
@@ -2521,6 +2538,9 @@ impl BrowserTab {
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
+            "thread/search" if self.daemon_release >= Some((0, 171, 0, true)) => {
+                self.saved_searches.insert(req.id.clone());
+            }
             "thread/loaded/list" => self.catalog_membership.listing(req),
             "thread/backgroundTerminals/list" => {
                 let params: ThreadBackgroundTerminalsListParams =
@@ -2896,8 +2916,15 @@ fn workspace_routing_ready(params: &serde_json::Value) -> bool {
     params["reason"].as_str() == Some("workspaceRoutingReady")
 }
 
-fn browser_daemon_message<'a>(text: &'a str, tab: &mut BrowserTab) -> Option<Cow<'a, str>> {
+fn browser_daemon_message<'a>(
+    text: &'a str,
+    tab: &mut BrowserTab,
+    main_connection: bool,
+) -> Option<Cow<'a, str>> {
     let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+    if main_connection && let (None, Some(id)) = (envelope.method, &envelope.id) {
+        tab.saved_searches.remove(id);
+    }
     tab.catalog_membership.observe(&envelope, text);
     tab.observe_directory(&envelope, text);
     match (envelope.method, envelope.id) {
@@ -2998,7 +3025,7 @@ fn browser_daemon_message<'a>(text: &'a str, tab: &mut BrowserTab) -> Option<Cow
 
 // Temporary side conversations forward their allowed frames unchanged.
 fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
-    browser_daemon_message(text, tab).is_some()
+    browser_daemon_message(text, tab, false).is_some()
 }
 
 #[cfg(test)]
