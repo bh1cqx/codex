@@ -779,7 +779,24 @@ async function reviewHunkNavigation(browser, mobile) {
     await markers.nth(6).waitFor({ state: "attached" });
     await move("next", true, 3);
     await placeUnderHeader(6);
+    const heading = group(page, source).locator(".diff-file-heading");
+    await heading.evaluate((node) => {
+      const measure = node.getBoundingClientRect.bind(node);
+      node.measurements = 0;
+      node.getBoundingClientRect = () => {
+        node.measurements++;
+        return measure();
+      };
+    });
     await move("next", true, 0);
+    const measurements = await heading.evaluate((node) => {
+      delete node.getBoundingClientRect;
+      return node.measurements;
+    });
+    assert(
+      measurements <= 2,
+      "Measure the file heading once per patch and once at the destination",
+    );
     await move("prev", false, 6);
   } finally {
     await page.close();
