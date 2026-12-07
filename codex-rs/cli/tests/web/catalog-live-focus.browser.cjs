@@ -473,12 +473,228 @@ async function verify(browser, phone, liveMoves = false) {
     await context.close();
   }
 }
+async function verifyPreviewReadingRow(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 1320, height: 820 },
+  });
+  const threads = Array.from({ length: 100 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    name: `Warehouse check ${i + 1}`,
+    cwd: "/sales",
+    historyMode: "paginated",
+    status: { type: "idle" },
+    updatedAt: 1700001000 - i,
+    canAcceptDirectInput: true,
+  }));
+  const held = [];
+  let hold = true;
+  try {
+    await fixture([], ({ peer, id, method, params }) => {
+      const reply = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "web/preferences/get")
+        reply({ sessionListWidth: 355, desktopFontSizes: { other: 16 } });
+      else if (method === "thread/list") {
+        const eligible =
+          params.sectionId || params.archived || params.sourceKinds?.length
+            ? []
+            : threads;
+        const start = Number(params.cursor) || 0,
+          end = start + params.limit;
+        reply({
+          data: eligible.slice(start, end),
+          nextCursor: end < eligible.length ? String(end) : null,
+        });
+      } else if (method === "thread/turns/list")
+        reply({
+          data: [{ id: "turn", status: "completed", items: [] }],
+          nextCursor: null,
+        });
+      else if (method === "thread/items/list") {
+        const send = () =>
+          reply({
+            data: [
+              {
+                turnId: "turn",
+                item: {
+                  id: "reply",
+                  type: "agentMessage",
+                  text: "Checkout validation passed. Prepare the next review.",
+                },
+              },
+              {
+                turnId: "turn",
+                item: {
+                  id: "prompt",
+                  type: "userMessage",
+                  content: [
+                    {
+                      type: "text",
+                      text: "Compare the two checkout runs before rollout.",
+                    },
+                  ],
+                },
+              },
+            ],
+            nextCursor: null,
+          });
+        if (hold) held.push(send);
+        else send();
+      } else if (method === "thread/read" || method === "thread/resume")
+        reply({
+          thread: threads.find((t) => t.id === params.threadId),
+          initialTurnsPage: { data: [], nextCursor: null },
+        });
+      else return false;
+      return true;
+    })(page);
+    await page.goto(`${origin}/#token=fixture`);
+    const row = (i) =>
+      page.locator(`.session-row[data-thread-id="${threads[i].id}"]`);
+    await row(2).click();
+    await page.locator("#message").focus();
+    const more = page.locator("#more-sessions");
+    for (let n = 25; n < threads.length; n += 25) {
+      await more.click();
+      await row(n).waitFor({ state: "attached" });
+    }
+    await page.locator("#message").focus();
+    await row(50).evaluate(async (node) => {
+      const pane = document.getElementById("catalog");
+      for (let n = 0; n < 4; n++) {
+        pane.scrollTop +=
+          node.getBoundingClientRect().top -
+          pane.getBoundingClientRect().top -
+          14;
+        await new Promise(requestAnimationFrame);
+      }
+    });
+    const offset = () =>
+      row(50).evaluate(
+        (node) =>
+          node.getBoundingClientRect().top -
+          document.getElementById("catalog").getBoundingClientRect().top,
+      );
+    const before = await offset();
+    assert(held.length > 0);
+    const batch = held.splice(0);
+    for (const send of batch) send();
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll(".session-row .paired-preview").length > 0,
+    );
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    const after = await offset();
+    assert(
+      Math.abs(after - before) <= 2,
+      `Preview loading moved the visible session from ${before}px to ${after}px`,
+    );
+
+    // A scrollbar move can keep focus in the composer and emit no wheel or pointer event.
+    const later = await page.evaluate(async (id) => {
+      const pane = document.getElementById("catalog");
+      const node = document.querySelector(`[data-thread-id="${id}"]`);
+      for (let i = 0; i < 4; i++) {
+        pane.scrollTop +=
+          node.getBoundingClientRect().top -
+          pane.getBoundingClientRect().top -
+          12;
+        await new Promise(requestAnimationFrame);
+      }
+      return (
+        node.getBoundingClientRect().top - pane.getBoundingClientRect().top
+      );
+    }, threads[59].id);
+    hold = false;
+    for (const send of held) send();
+    await page.waitForFunction(
+      (n) =>
+        document.querySelectorAll(".session-row .paired-preview").length >=
+        n - 1,
+      threads.length,
+    );
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+        ),
+    );
+    const final = await row(59).evaluate(
+      (node) =>
+        node.getBoundingClientRect().top -
+        document.getElementById("catalog").getBoundingClientRect().top,
+    );
+    assert(
+      Math.abs(final - later) <= 2,
+      `Preview loading overrode the later scroll from ${later}px to ${final}px`,
+    );
+    assert.equal(
+      await page.evaluate(() => document.activeElement.id),
+      "message",
+    );
+
+    await row(0).click({ modifiers: ["Control"] });
+    await row(0).press("Shift+End");
+    const last = row(threads.length - 1);
+    await last.and(page.locator(":focus")).waitFor();
+    assert.equal(
+      await page
+        .locator('#session-list .session-row[aria-pressed="true"]')
+        .count(),
+      threads.length,
+    );
+    // Offscreen previews can resize the list several frames after a long jump.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const list = document.getElementById("session-list");
+          let height = 0;
+          let steady = 0;
+          const settle = () => {
+            const next = list.offsetHeight;
+            steady = next === height ? steady + 1 : 0;
+            height = next;
+            if (steady === 4) resolve();
+            else requestAnimationFrame(settle);
+          };
+          requestAnimationFrame(settle);
+        }),
+    );
+    assert(
+      await last.evaluate((node) => {
+        const row = node.getBoundingClientRect();
+        const viewport = node.closest("#catalog").getBoundingClientRect();
+        return (
+          row.top >= viewport.top - 1 &&
+          row.bottom <= viewport.bottom + 1 &&
+          node.contains(
+            document.elementFromPoint(
+              row.x + row.width / 2,
+              row.y + row.height / 2,
+            ),
+          )
+        );
+      }),
+      "Shift+End must leave the selected endpoint visible and clickable",
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const browser = await (
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
+      await verifyPreviewReadingRow(browser);
       for (const phone of [false, true]) {
         await verify(browser, phone, true);
         await verifyActivityTime(browser, phone);
