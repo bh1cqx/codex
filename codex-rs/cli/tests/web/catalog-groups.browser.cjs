@@ -335,6 +335,79 @@ async function verify(browser, touch) {
     await ctx.close();
   }
 }
+async function verifyAllGroupFolds(browser, touch) {
+  const page = await browser.newPage({
+    viewport: { width: touch ? 320 : 1360, height: 800 },
+    hasTouch: touch,
+    isMobile: touch,
+  });
+  try {
+    const host = catalog(0);
+    await host.setup(page);
+    await page.goto(origin + "/#token=test");
+    const grouping = page.locator("#grouping");
+    const list = page.locator("#session-list");
+    const query = page.locator("#query");
+    const rows = list.locator(".session-entry:not([hidden]) .session-row");
+    const available = () =>
+      grouping.locator("option").evaluateAll((options) =>
+        options
+          .filter(
+            (option) =>
+              !option.disabled &&
+              !option.hidden &&
+              ["collapse", "expand"].includes(option.value),
+          )
+          .map((o) => o.textContent.trim()),
+      );
+    const act = async (value) => {
+      await grouping.focus();
+      await grouping.selectOption(value);
+      assert.equal(await grouping.inputValue(), "directory");
+      assert(await grouping.evaluate((n) => n === document.activeElement));
+    };
+    await grouping.selectOption("directory");
+    await assertGroups(page, { Pinned: 1, atlas: 2, boreal: 2 });
+    assert.deepEqual(await available(), ["Collapse all groups"]);
+    await toggle(page, "boreal").click();
+    assert.deepEqual(await available(), [
+      "Collapse all groups",
+      "Expand all groups",
+    ]);
+    await page.locator("#select-sessions").click();
+    await rows.first().press("Space");
+    await rows.nth(1).press("Space");
+    const selected = list.locator(".session-entry[data-selected]");
+    assert.equal(await selected.count(), 2);
+    await act("collapse");
+    assert.equal(await selected.count(), 0);
+    assert.equal(await rows.count(), 0);
+    assert.deepEqual(await available(), ["Expand all groups"]);
+    await query.fill("Atlas");
+    await assertGroups(page, { Pinned: 1, atlas: 2 });
+    assert.equal(await rows.count(), 3);
+    await act("collapse");
+    await page.reload();
+    await assertGroups(page, { Pinned: 1, atlas: 2 });
+    assert.equal(await rows.count(), 0);
+    await act("expand");
+    assert.equal(await rows.count(), 3);
+    await query.fill("");
+    await assertGroups(page, { Pinned: 1, atlas: 2, boreal: 2 });
+    assert.equal(await rows.count(), 0);
+    await act("expand");
+    assert.equal(await rows.count(), 5);
+    assert.equal(await selected.count(), 0);
+    assert.deepEqual([...host.pinned], [host.threads[0].id]);
+    assert.equal(host.receiptWrites, 0);
+    await query.fill("Boreal fixes");
+    await assertGroups(page, { boreal: 1 });
+    assert.deepEqual(await available(), []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyFilteredFolds(browser, touch) {
   const page = await browser.newPage({
     viewport: { width: touch ? 320 : 1360, height: 820 },
@@ -1059,6 +1132,7 @@ if (require.main === module)
       for (const touch of [false, true]) {
         await verifyCollapsedWaiting(b, touch);
         await verifyFilteredFolds(b, touch);
+        await verifyAllGroupFolds(b, touch);
         await verify(b, touch);
       }
       for (const w of [320, 390, 1280]) await verifyFilters(b, w);

@@ -2752,8 +2752,27 @@ function openCatalogGroups(event) {
       ));
   showGroupChooser(group?.dataset.group);
 }
+function updateGroupFoldOption(id, expanded) {
+  const option = $(id);
+  const disabled =
+    catalogGroupChoices.length < 2 ||
+    !catalogGroupChoices.some((group) => group.expanded === expanded);
+  if (option.disabled !== disabled) option.disabled = option.hidden = disabled;
+}
 groupingSelect.onchange = (event) => {
-  if (groupingSelect.value === "jump") {
+  const action = groupingSelect.selectedOptions[0];
+  if (action?.value === "collapse" || action?.value === "expand") {
+    groupingSelect.value = catalogGrouping;
+    if (frame) renderCatalog();
+    if (action.disabled) return;
+    const folds = catalogGroupFolds();
+    for (const { id } of catalogGroupChoices) {
+      if (action.value === "collapse") folds.add(id);
+      else folds.delete(id);
+    }
+    catalogOptions = null;
+    renderCatalog();
+  } else if (action?.value === "jump") {
     groupingSelect.value = catalogGrouping;
     openCatalogGroups(event);
   } else {
@@ -4536,6 +4555,8 @@ function renderCatalog() {
     }
     jump.hidden = noGroupChoice;
   }
+  updateGroupFoldOption("collapse-catalog-groups", true);
+  updateGroupFoldOption("expand-catalog-groups", false);
   refreshGroupChoices();
   sessionSelection.sync();
   syncSelectionActions(sessionSelection.count);
