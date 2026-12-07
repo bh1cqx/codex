@@ -280,6 +280,14 @@
   font-size: var(--other-font-size, 13px);
   font-weight: 590;
 }
+.group-option strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.group-option .option-name small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .navigator-option small {
   color: var(--muted);
   font-size: var(--other-font-size, 11px);

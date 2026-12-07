@@ -2485,6 +2485,8 @@ installSessionSwipes($("session-list"), {
 const {
   recallPrompt,
   refreshScopedSessions,
+  refreshGroupChoices,
+  showGroupChooser,
   showLinkedSessions,
   showProjectSessions,
   checkSearchOwner,
@@ -2496,6 +2498,20 @@ const {
   openDecisionInbox: () => openDecisionInbox(true),
   threadTitle,
   reconcile,
+  catalogGroupChoices: () => catalogGroupChoices,
+  jumpToGroup(key, close) {
+    if (frame) renderCatalog();
+    const getHeading = () =>
+      $("session-list").querySelector(
+        `.group-toggle[data-group="${CSS.escape(key)}"]`,
+      );
+    const heading = getHeading();
+    if (!heading || !close()) return;
+    const top = selectionBar.offsetHeight;
+    heading.focus({ preventScroll: true });
+    positionCatalogRow(heading, top);
+    revealCatalogFocus(getHeading, { top });
+  },
   pill: (thread, previous) => pill(thread, previous, catalogStatus(thread)),
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
   jumpToTurn,
@@ -2716,7 +2732,32 @@ $("reset-catalog-filters").onclick = () => {
   renderCatalog();
   activeCatalogFilter()?.focus({ preventScroll: true });
 };
-$("grouping").onchange = schedule;
+const groupingSelect = $("grouping");
+let catalogGrouping = groupingSelect.value;
+let catalogGroupChoices = [];
+function openCatalogGroups(event) {
+  if (frame) renderCatalog();
+  if (catalogGroupChoices.length < 2) return;
+  const row =
+    event.target.closest("#session-list > li") ?? catalogScrollAnchor()?.row;
+  const group =
+    row?.querySelector(".group-toggle") ||
+    (row?.id &&
+      $("session-list").querySelector(
+        `.group-toggle[aria-controls~="${CSS.escape(row.id)}"]`,
+      ));
+  showGroupChooser(group?.dataset.group);
+}
+groupingSelect.onchange = (event) => {
+  if (groupingSelect.value === "jump") {
+    groupingSelect.value = catalogGrouping;
+    openCatalogGroups(event);
+  } else {
+    catalogGrouping = groupingSelect.value;
+    schedule();
+  }
+};
+$("catalog-group-jump").onclick = openCatalogGroups;
 const catalogColorFilter = installCatalogColorFilter((color) => {
   catalogColor = color;
   renderCatalog();
@@ -2765,6 +2806,20 @@ if (!sessionWindow && !diffWindow && !fileWindow) {
   }
   jump.onclick = backToFilters;
   $("session-list").addEventListener("keydown", (event) => {
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (event.key.toLowerCase() === "g" || event.code === "KeyG") &&
+      !event.defaultPrevented &&
+      !isCompositionKey(event) &&
+      catalogGroupChoices.length > 1
+    ) {
+      event.preventDefault();
+      openCatalogGroups(event);
+      return;
+    }
     if (
       event.key === "Home" &&
       !event.defaultPrevented &&
@@ -3287,7 +3342,7 @@ function rememberCatalogView() {
     sessionStorage.setItem(
       catalogViewKey,
       JSON.stringify({
-        grouping: $("grouping").value,
+        grouping: catalogGrouping,
         filter,
         draftsWithAttachments,
         directory: catalogDirectory,
@@ -3317,8 +3372,13 @@ function restoreCatalogView() {
     }
     const view = JSON.parse(sessionStorage.getItem(catalogViewKey));
     if (!view) return;
-    if ([...$("grouping").options].some((o) => o.value === view.grouping))
-      $("grouping").value = view.grouping;
+    if (
+      [...groupingSelect.options].some(
+        (o) => !o.disabled && o.value === view.grouping,
+      )
+    ) {
+      catalogGrouping = groupingSelect.value = view.grouping;
+    }
     if (
       [...$("filters").querySelectorAll("button")].some(
         (b) => b.dataset.filter === view.filter,
@@ -3429,6 +3489,7 @@ function projectGroupLabel(name, suffix, visibleId) {
 }
 
 function catalogEntries(visible, grouping, collapsed, exactId) {
+  const choices = [];
   const groups = new Map();
   let exact;
   for (const { thread, row, group, color, needsResponse } of visible) {
@@ -3508,6 +3569,15 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
       const name = directory
         ? (catalogDirectories().get(label) ?? label)
         : label;
+      choices.push({
+        id: key,
+        title: directory ? directoryPathText(name) : base,
+        detail:
+          suffix ||
+          (directory && label !== name ? directoryPathText(label) : ""),
+        count: rows.length,
+        expanded,
+      });
       const heading = {
         key: `group/${key}`,
         version: [label, name, suffix, visibleId],
@@ -3579,6 +3649,7 @@ function catalogEntries(visible, grouping, collapsed, exactId) {
       return [heading, ...entries];
     });
   if (exact) entries.unshift(exact);
+  catalogGroupChoices = choices;
   return entries;
 }
 function activeCatalogFilter() {
@@ -3611,7 +3682,7 @@ function catalogReturnScope() {
   if (pastedSessionLink(query.trim())?.error) return null;
   return JSON.stringify([
     filter,
-    $("grouping").value,
+    catalogGrouping,
     query,
     catalogDirectory,
     catalogColor,
@@ -3975,12 +4046,12 @@ function catalogControlInView(control) {
     bottom = Math.min(box.bottom, view.bottom);
   if (left >= right || top >= bottom) return false;
   const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-  return hit !== null && !$("catalog-filter-jump").contains(hit);
+  return hit !== null && !hit.closest(".catalog-jump-slot button");
 }
 
 function revealCatalogFocus(
   getControl,
-  { navigation = catalogNavigation, center = false },
+  { navigation = catalogNavigation, center = false, top },
 ) {
   const reveal = () => {
     if (navigation !== catalogNavigation) return;
@@ -3990,7 +4061,7 @@ function revealCatalogFocus(
         control,
         center
           ? ($("catalog").clientHeight - control.offsetHeight) / 2
-          : undefined,
+          : top,
       );
   };
   requestAnimationFrame(() => {
@@ -4143,7 +4214,7 @@ function renderCatalog() {
     previousCatalogQuery = query;
     catalogMatch = link ? null : sessionSearchPattern(query);
   }
-  const grouping = $("grouping").value;
+  const grouping = catalogGrouping;
   const colors = state.preferences?.sessionColors;
   const selectedStatus = state.thread ? status(state.thread)[0] : null;
   const active =
@@ -4450,6 +4521,18 @@ function renderCatalog() {
     ),
   );
   refreshCatalogTimes();
+  const noGroupChoice = catalogGroupChoices.length < 2;
+  const groupAction = $("choose-catalog-group");
+  if (groupAction.disabled !== noGroupChoice) {
+    groupAction.disabled = groupAction.hidden = noGroupChoice;
+    const jump = $("catalog-group-jump");
+    if (noGroupChoice && document.activeElement === jump) {
+      const filters = $("catalog-filter-jump");
+      (filters.hidden ? groupingSelect : filters).focus({ preventScroll: true });
+    }
+    jump.hidden = noGroupChoice;
+  }
+  refreshGroupChoices();
   sessionSelection.sync();
   syncSelectionActions(sessionSelection.count);
   syncPinReorder();

@@ -398,6 +398,9 @@
                 <option value="project">By project</option>
                 <option value="directory">By directory</option>
                 <option value="model">By model</option>
+                <option id="choose-catalog-group" value="jump" disabled hidden>
+                  Jump to group…
+                </option>
               </select>
               <div class="search">
                 <label class="catalog-query" for="query">
@@ -573,6 +576,19 @@
             >
             <ul id="session-list" aria-label="Agent sessions"></ul>
             <div class="catalog-jump-slot">
+              <button
+                type="button"
+                id="catalog-group-jump"
+                class="secondary"
+                aria-controls="navigator"
+                aria-haspopup="dialog"
+                aria-label="Jump to group"
+                aria-keyshortcuts="Alt+G"
+                title="Jump to group (Alt+G)"
+                hidden
+              >
+                Groups
+              </button>
               <button
                 type="button"
                 id="catalog-filter-jump"
