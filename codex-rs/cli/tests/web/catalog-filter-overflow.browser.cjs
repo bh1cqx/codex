@@ -8,7 +8,8 @@ const ids = Array.from(
   (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
 );
 
-function setup(page, appearance = {}) {
+async function setup(page, appearance = {}) {
+  let socket;
   const preferences = {
     colorScheme: "system",
     palette: "github",
@@ -32,7 +33,8 @@ function setup(page, appearance = {}) {
     historyMode: "paginated",
     canAcceptDirectInput: true,
   }));
-  return fixture(ids, ({ id, method, params, peer }) => {
+  await fixture(ids, ({ id, method, params, peer }) => {
+    socket = peer;
     let result;
     if (method === "web/preferences/get") result = preferences;
     else if (method === "web/preferences/update")
@@ -59,6 +61,15 @@ function setup(page, appearance = {}) {
     peer.send(JSON.stringify({ id, result }));
     return true;
   })(page);
+  return (index, status) => {
+    threads[index].status = status;
+    socket.send(
+      JSON.stringify({
+        method: "thread/status/changed",
+        params: { threadId: ids[index], status },
+      }),
+    );
+  };
 }
 
 const frame = (page) =>
@@ -497,11 +508,52 @@ async function check(browser, mobile) {
   }
 }
 
+async function checkLiveStatusCounts(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 780 },
+  });
+  try {
+    const status = await setup(page);
+    await page.goto(origin + "/#token=test");
+    const working = button(page, "working").locator(".count");
+    await working.filter({ hasText: /^4$/ }).waitFor();
+    await frame(page);
+    await page.evaluate(() => {
+      const bar = document.getElementById("filters");
+      const hidden = bar.querySelector('button[data-filter="idle"]');
+      window.filterWidthsRead = 0;
+      const rect = hidden.getBoundingClientRect.bind(hidden);
+      hidden.getBoundingClientRect = () => {
+        window.filterWidthsRead++;
+        return rect();
+      };
+    });
+    status(0, { type: "active", activeFlags: [] });
+    await working.filter({ hasText: /^5$/ }).waitFor();
+    assert.equal(
+      await more(page).locator('[value="working"]').textContent(),
+      "Working 5",
+    );
+    const firstReads = await page.evaluate(() => window.filterWidthsRead);
+    if (await page.evaluate(() => CSS.supports("field-sizing", "content")))
+      assert.equal(firstReads, 0);
+    else assert(firstReads > 0);
+    for (let i = 1; i <= 5; i++)
+      status(i, { type: "active", activeFlags: [] });
+    await working.filter({ hasText: /^10$/ }).waitFor();
+    assert((await page.evaluate(() => window.filterWidthsRead)) > firstReads);
+    await layout(page, false);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await checkLiveStatusCounts(browser);
     await checkLargeTextHitTargets(browser);
     await checkStandaloneFilterHeight(browser);
     for (const mobile of [false, true]) await check(browser, mobile);
