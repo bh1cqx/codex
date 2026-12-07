@@ -56,6 +56,56 @@ async function expectBottom(page, stage) {
     `${stage}: automatic gap ${automatic.gap}px, manual gap ${manual.gap}px, scroll difference ${manual.top - automatic.top}px`,
   );
 }
+async function checkEmptyFollow(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 620 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  try {
+    let socket;
+    await fixture([threadId], ({ method, peer }) => {
+      if (method === "thread/resume") socket = peer;
+      return false;
+    })(page);
+    await page.goto(`${origin}/?thread=${threadId}#token=test`);
+    const history = page.locator("#history");
+    await page
+      .locator("#conversation-empty")
+      .getByText("No messages yet.")
+      .waitFor();
+    // Expanding the goal can leave less height than the empty message's padding.
+    await history.evaluate((h) => {
+      h.style.maxHeight = "64px";
+    });
+    await settle(page);
+    await history.evaluate((h) => {
+      h.scrollTop = h.scrollHeight - h.clientHeight - 20;
+    });
+    await settle(page);
+    assert(
+      await page.locator("#jump").isHidden(),
+      "Empty history has no latest message",
+    );
+    const turn = { id: turnId, status: "inProgress", items: [] };
+    const notify = (method, params) =>
+      socket.send(JSON.stringify({ method, params: { threadId, ...params } }));
+    notify("turn/started", { turn });
+    notify("item/completed", {
+      turnId,
+      item: {
+        id: "first-reply",
+        type: "agentMessage",
+        text: "New inventory entry.\n\n".repeat(20),
+      },
+    });
+    await page.locator('[data-item-id="first-reply"]').waitFor();
+    await expectBottom(page, "first real reply after opening an empty goal");
+    assert(await page.locator("#jump").isHidden());
+  } finally {
+    await page.close();
+  }
+}
 async function checkMobileFollow(page, stream, chromium) {
   const history = page.locator("#history");
   const latest = page.locator("#jump");
@@ -436,6 +486,7 @@ if (require.main === module)
         : {},
     );
     try {
+      await checkEmptyFollow(browser);
       for (const width of [390, 1280]) await verify(browser, width);
     } finally {
       await browser.close();

@@ -6310,7 +6310,27 @@ let lastFollowedHeight = 0;
 let lastViewportHeight = 0;
 let settleLatest = false;
 
+function historyIsEmpty() {
+  return (
+    state &&
+    !state.turns.length &&
+    !state.hasOlderTurns &&
+    !state.historyTurn &&
+    !pendingReading &&
+    !pendingTurnLink &&
+    !openingUnread &&
+    !state.loadingThread &&
+    ["online", "offline"].includes(client.historyAvailability(state.selectedId)) &&
+    !$("messages").childElementCount &&
+    !$("requests").childElementCount
+  );
+}
+
 function alignHistoryBottom() {
+  if (!followingLatest && historyIsEmpty()) {
+    followingLatest = true;
+    $("jump").hidden = true;
+  }
   if (!followingLatest || touchingHistory || !scroller.clientHeight) return;
   scroller.scrollTop = scroller.scrollHeight;
   lastFollowedTop = scroller.scrollTop;
@@ -6402,7 +6422,8 @@ function releaseHistoryTouch(event) {
   if (
     followingLatest &&
     (!mobileActivityLayout.matches || historyInputFrame) &&
-    scroller.scrollTop < lastFollowedTop - 1
+    scroller.scrollTop < lastFollowedTop - 1 &&
+    !historyIsEmpty()
   ) {
     followingLatest = false;
     $("jump").hidden = false;
@@ -6848,7 +6869,7 @@ scroller.onscroll = () => {
   const top = scroller.scrollTop;
   const gap = scroller.scrollHeight - scroller.clientHeight - top;
   // A linked turn can briefly sit at the bottom before the rest of history arrives.
-  if (gap <= 1 && !pendingTurnLink && !pendingReading) {
+  if ((gap <= 1 && !pendingTurnLink && !pendingReading) || historyIsEmpty()) {
     followingLatest = true;
     lastFollowedTop = top;
     lastViewportHeight = scroller.clientHeight;
