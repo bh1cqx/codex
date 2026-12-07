@@ -483,6 +483,7 @@ export function installSessionSwipes(
     drag,
     tap,
     actionDialog,
+    pressedControl,
     suppressClick = false;
 
   const rowFor = (id) =>
@@ -491,6 +492,21 @@ export function installSessionSwipes(
       ?.closest(".session-entry");
   const primary = (side) => (side > 0 ? "pin" : "archive");
   const secondary = (side) => (side > 0 ? "copy" : "rename");
+  function faceControl(target) {
+    const button = target.closest?.("button");
+    const face = button?.closest(".session-face");
+    if (!face || !list.contains(face)) return;
+    const row = face.querySelector(".session-row[data-thread-id]");
+    const action =
+      button === row
+        ? "open"
+        : button.matches(".row-pin")
+          ? "pin"
+          : button.matches(".row-more")
+            ? "menu"
+            : null;
+    if (action && row) return `${row.dataset.threadId}/${action}`;
+  }
 
   function clear(restoreFocus = false) {
     if (!shown) return;
@@ -673,6 +689,7 @@ export function installSessionSwipes(
   document.addEventListener(
     "pointerdown",
     (event) => {
+      pressedControl = null;
       if (!event.isPrimary) {
         if (event.pointerType === "touch") {
           suppressClick = true;
@@ -683,13 +700,14 @@ export function installSessionSwipes(
       const recoverTap = suppressClick && !shown;
       suppressClick = false;
       if (event.pointerType !== "touch" || event.button !== 0) return;
+      pressedControl = faceControl(event.target);
+      const face = event.target.closest?.(".session-face");
+      const button = event.target.closest?.("button");
       if (!enabled()) {
         cancel();
         suppressClick = false;
         return;
       }
-      const face = event.target.closest?.(".session-face");
-      const button = event.target.closest?.("button");
       if (
         button &&
         !button.disabled &&
@@ -828,6 +846,19 @@ export function installSessionSwipes(
     "click",
     (event) => {
       const pointerClick = event.detail > 0 || Boolean(event.pointerType);
+      const pressed = pressedControl;
+      pressedControl = null;
+      // A row can disappear before the browser dispatches the touch's click.
+      if (
+        pressed &&
+        pointerClick &&
+        event.isTrusted &&
+        faceControl(event.target) !== pressed
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (suppressClick && pointerClick && event.isTrusted) {
         suppressClick = false;
       } else if (shown) {
