@@ -1886,6 +1886,8 @@ function appendSavedExcerpt(detail, snippet, { start, parts }) {
 export function installNavigator({
   openDecisionInbox,
   newProjectSession,
+  catalogGroupChoices,
+  jumpToGroup,
   client,
   sessionWindow,
   openThread,
@@ -1921,6 +1923,7 @@ export function installNavigator({
   const createInProject = byId("navigator-create-project-session");
   const titles = {
     sessions: "Switch sessions",
+    groups: "Jump to group",
     project: "Project sessions",
     recall: "Recall a prompt",
     outline: "Turn outline",
@@ -1989,6 +1992,7 @@ export function installNavigator({
     lookup = 0;
   let refreshLocalSessions, highlightedOption;
   let renderedKeyedMode;
+  let groupOptionId = 0;
   const seenSearchCursors = new Set();
   const projectedItems = new Map();
   let ownerVisit;
@@ -2010,6 +2014,7 @@ export function installNavigator({
   let preferredArchiveId, archiveOnline, archivePreview;
   let searchingArchiveMessages = false;
   let projectPage;
+  let groupChoiceRemoved = false;
   let scope = "",
     catalogLinkScope;
   let restoring = false;
@@ -2062,6 +2067,15 @@ export function installNavigator({
     const item = matches[index];
     if (!item || restoring || sourceAccount !== client.state.catalogAccount)
       return;
+    if (mode === "groups") {
+      jumpToGroup(item.id, () => {
+        if (!current(generation) || !matches.some((row) => row.id === item.id))
+          return false;
+        dialog.close();
+        return true;
+      });
+      return;
+    }
     if (mode === "messages" || mode === "outline") {
       const n = generation,
         token = ++lookup;
@@ -2453,7 +2467,11 @@ export function installNavigator({
 
   function draw(rows, message, previous = matches?.[selected]?.id) {
     const local = Boolean(refreshLocalSessions);
-    const keyedMode = local ? "sessions" : mode === "outline" ? "outline" : null;
+    const keyedMode = local
+      ? "sessions"
+      : mode === "outline" || mode === "groups"
+        ? mode
+        : null;
     let next = rows.findIndex((row) => row.id === previous);
     if (local && next < 0 && previous && rows.length) {
       const positions = new Map(rows.map((row, i) => [row.id, i]));
@@ -2467,11 +2485,14 @@ export function installNavigator({
     const old = list.children[selected];
     const focused = document.activeElement;
     const focusedOption =
-      local && list.contains(focused) && focused.matches(".navigator-option");
+      (local || mode === "groups") &&
+      list.contains(focused) &&
+      focused.matches(".navigator-option");
     if (
       old &&
-      ((local &&
-        renderedKeyedMode === "sessions" &&
+      ((keyedMode &&
+        keyedMode === renderedKeyedMode &&
+        (local || mode === "groups") &&
         previous &&
         (next !== selected || rows[next]?.id !== previous)) ||
         (catalogLinkScope && sessionSearch?.userSelected && focused === list))
@@ -2496,9 +2517,14 @@ export function installNavigator({
       option.type = "button";
       option.tabIndex = -1;
       option.className = "navigator-option";
-      option.id = keyedMode
-        ? `navigator-${local ? "session" : "turn"}-${row.id}`
-        : `navigator-option-${index}`;
+      if (mode === "groups") {
+        option.classList.add("group-option");
+        option.id = `navigator-group-${++groupOptionId}`;
+      } else {
+        option.id = keyedMode
+          ? `navigator-${local ? "session" : "turn"}-${row.id}`
+          : `navigator-option-${index}`;
+      }
       option.setAttribute("role", hasActions ? "gridcell" : "option");
       option.setAttribute("aria-selected", "false");
       const name = document.createElement("span");
@@ -2712,7 +2738,7 @@ export function installNavigator({
             row.thread?.gitInfo?.branch,
             row.range?.start,
             row.range?.end,
-            JSON.stringify(row.matchedField),
+            JSON.stringify(row.matchedField || row.snippetMatch),
             row.timestamp,
             row.id === client.state.mainId,
           ],
@@ -3358,6 +3384,12 @@ export function installNavigator({
       (mode !== "sessions" || Boolean(scope || link) || !query);
     const byCreation = sortButton.getAttribute("aria-pressed") === "true";
     historyAvailability = availableHistory();
+    if (mode === "groups") {
+      groupChoiceRemoved = false;
+      more.hidden = true;
+      drawGroups(restoreId, false);
+      return;
+    }
     if (
       historyAvailability === "loading" ||
       historyAvailability === "unavailable"
@@ -3836,7 +3868,8 @@ export function installNavigator({
   }
 
   function show(next, filter = "", query = "", initialLinkScope, searchVisit) {
-    const fromCatalog = next === "sessions" || next === "project";
+    const fromCatalog =
+      next === "sessions" || next === "project" || next === "groups";
     if (
       (sessionWindow && fromCatalog) ||
       document.querySelector("dialog[open]") ||
@@ -3847,11 +3880,12 @@ export function installNavigator({
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
+    const initialGroup = mode === "groups" ? filter : null;
     sourceAccount = client.state.catalogAccount;
     setSearchSort(false);
     byId("navigator-author").hidden = mode !== "messages";
     author.value = "all";
-    scope = filter;
+    scope = mode === "groups" ? "" : filter;
     catalogLinkScope = initialLinkScope;
     sourceThreadId = client.state.selectedId;
     ownerVisit =
@@ -3880,17 +3914,19 @@ export function installNavigator({
       ? "Choose a linked session"
       : titles[sessions && scope ? scope : mode];
     input.placeholder =
-      mode === "project"
-        ? "Case-sensitive search"
-        : scope
-          ? "Filter these sessions"
-          : sessions
-            ? "Search sessions and conversations"
-            : mode === "outline"
-              ? "Filter turns"
-              : mode === "messages"
-                ? "Search messages"
-                : "Search this session’s prompts";
+      mode === "groups"
+        ? "Find a group"
+        : mode === "project"
+          ? "Case-sensitive search"
+          : scope
+            ? "Filter these sessions"
+            : sessions
+              ? "Search sessions and conversations"
+              : mode === "outline"
+                ? "Filter turns"
+                : mode === "messages"
+                  ? "Search messages"
+                  : "Search this session’s prompts";
     if (mode === "project") {
       input.title =
         "Search saved titles and previews using their original capitalization.";
@@ -3900,8 +3936,41 @@ export function installNavigator({
       input.removeAttribute("aria-description");
     }
     dialog.showModal();
-    update();
+    update("", initialGroup);
     keyboardTarget.focus();
+    if (initialGroup && matches[selected]?.id === initialGroup)
+      highlightedOption?.scrollIntoView({ block: "nearest" });
+  }
+
+  function drawGroups(previous = matches[selected]?.id, live = true) {
+    const pattern = sessionSearchPattern(input.value.trim());
+    const rows = [];
+    for (const group of catalogGroupChoices()) {
+      const titleMatch = pattern?.exec(group.title);
+      const detailMatch =
+        !titleMatch && catalogMatch(group.detail, pattern, true);
+      if (pattern && !titleMatch && !detailMatch) continue;
+      const count = `${group.count} ${group.count === 1 ? "session" : "sessions"}`;
+      rows.push({
+        id: group.id,
+        title: group.title,
+        ...(titleMatch && {
+          range: {
+            start: titleMatch.index,
+            end: titleMatch.index + titleMatch[0].length,
+          },
+        }),
+        detail: group.detail || (group.expanded ? count : `${count} · Collapsed`),
+        snippetMatch: detailMatch,
+      });
+    }
+    if (live && previous && !rows.some((row) => row.id === previous))
+      groupChoiceRemoved = true;
+    let message = "";
+    if (!rows.length) message = "No matching groups.";
+    else if (groupChoiceRemoved)
+      message = "The selected group is no longer here. Choose another group.";
+    draw(rows, message, previous);
   }
   if (/Mac|iPhone|iPad/.test(navigator.platform))
     byId("switch-shortcut").textContent = "⌘ K";
@@ -3990,6 +4059,19 @@ export function installNavigator({
   };
   dialog.addEventListener("keydown", (event) => {
     if (isCompositionKey(event) || event.target !== keyboardTarget) return;
+    if (
+      mode === "groups" &&
+      groupChoiceRemoved &&
+      matches.length &&
+      ["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(event.key) &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      groupChoiceRemoved = false;
+      empty.hidden = true;
+    }
     if (event.key === "PageDown" || event.key === "PageUp") {
       if (
         event.defaultPrevented ||
@@ -4023,6 +4105,7 @@ export function installNavigator({
       event.preventDefault();
       if (
         event.repeat ||
+        (mode === "groups" && groupChoiceRemoved) ||
         (mode === "archived" && preferredArchiveId) ||
         projectPage?.chooseAgain
       )
@@ -4106,6 +4189,16 @@ export function installNavigator({
   };
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    if (
+      mode === "groups" &&
+      (document.activeElement === document.body ||
+        dialog.contains(document.activeElement))
+    ) {
+      const fallback = byId("catalog-filter-jump");
+      (fallback.getClientRects().length ? fallback : byId("grouping")).focus({
+        preventScroll: true,
+      });
+    }
     recallSelection = null;
     outlineRecent = outlineEarlier = undefined;
     if (archivePreview) closeArchivePreview(false);
@@ -4259,6 +4352,12 @@ export function installNavigator({
     rows[target].focus();
   });
   return {
+    showGroupChooser: (key) => show("groups", key),
+    refreshGroupChoices() {
+      if (mode !== "groups" || !dialog.open) return;
+      if (current(generation)) drawGroups();
+      else dialog.close();
+    },
     recallPrompt: () => show("recall"),
     showProjectSessions: (id) => {
       if (id && client.state.threads.some((thread) => thread.projectId === id))
@@ -4274,7 +4373,7 @@ export function installNavigator({
       if (
         (ownerVisit && !ownerVisit()) ||
         sourceAccount !== client.state.catalogAccount ||
-        ((mode === "project" || mode === "archived") &&
+        (["project", "archived", "groups"].includes(mode) &&
           client.state.selectedId !== sourceThreadId) ||
         (historyAvailability && client.state.selectedId !== sourceThreadId) ||
         (sessionSearch && !activeSessionSearch(sessionSearch))
