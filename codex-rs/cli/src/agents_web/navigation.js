@@ -1404,7 +1404,7 @@ export function installRowMenu(
   },
 ) {
   let id, opener, choices, pointerOffset, triggerBox, tmuxGroup, colors;
-  let selectionAtOpen, toolbarIds, keyboardAnchor;
+  let selectionAtOpen, toolbarIds, keyboardAnchor, pinnedAnchor;
   let desktopInput = false;
   const desktopViewport = matchMedia("(min-width: 761px)");
   const entryFor = (target) => target.closest("li");
@@ -1514,6 +1514,7 @@ export function installRowMenu(
     selectionAtOpen = null;
     toolbarIds = null;
     keyboardAnchor = null;
+    pinnedAnchor = null;
     tmuxGroup = null;
     colors?.group.remove();
     colors = null;
@@ -1546,7 +1547,20 @@ export function installRowMenu(
       keyboardAnchor?.row === row &&
       keyboardAnchor.top === scrollRoot.scrollTop &&
       keyboardAnchor.left === scrollRoot.scrollLeft;
-    if (visible && (resized || !moved || (followLayout && sameKeyboardAnchor))) {
+    const entry = row && entryFor(row);
+    const contentTop = visible && box.top - view.top + scrollRoot.scrollTop;
+    // Resizing nearby rows can move a pin on screen without changing its place in the list.
+    const pinLayout =
+      pinnedAnchor &&
+      entry?.hasAttribute("data-pinned") &&
+      pinnedAnchor.before === entry.previousElementSibling?.id &&
+      pinnedAnchor.after === entry.nextElementSibling?.id &&
+      Math.abs(contentTop - pinnedAnchor.contentTop) >= 1;
+    if (
+      visible &&
+      (resized || !moved || (followLayout && sameKeyboardAnchor) || pinLayout)
+    ) {
+      if (pinnedAnchor) pinnedAnchor.contentTop = contentTop;
       if (resized || moved) {
         triggerBox = box;
         place();
@@ -1666,6 +1680,18 @@ export function installRowMenu(
     sync();
     if (menu.hidden) return false;
     triggerBox = triggerFor(row).getBoundingClientRect();
+    if (
+      !fromToolbar &&
+      (selection?.count ?? 1) === 1 &&
+      entry.hasAttribute("data-pinned")
+    ) {
+      pinnedAnchor = {
+        before: entry.previousElementSibling?.id,
+        after: entry.nextElementSibling?.id,
+        contentTop:
+          triggerBox.top - scrollRoot.getBoundingClientRect().top + scrollRoot.scrollTop,
+      };
+    }
     pointerOffset =
       event.type === "contextmenu" && (event.clientX || event.clientY)
         ? {
