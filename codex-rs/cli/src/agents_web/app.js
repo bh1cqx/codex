@@ -9611,8 +9611,7 @@ function composerState() {
     "aria-label",
     sideSelected() ? "Message side conversation" : "Message Codex",
   );
-  $("parent-session").hidden =
-    sessionWindow || !(readOnly && state.thread?.parentThreadId);
+  $("parent-session").hidden = !readOnly || !client.sessionOrigin("parent");
   const images = attachmentsFor(state.selectedId);
   renderAttachments(images);
   undoAttachment.hidden = !canUndoAttachment();
@@ -9833,9 +9832,8 @@ $("composer").onsubmit = async (event) => {
     composerState();
   }
 };
-$("parent-session").onclick = () => {
-  if (state.thread?.parentThreadId) openThread(state.thread.parentThreadId);
-};
+$("parent-session").onclick = (event) =>
+  visitSessionOrigin(event.currentTarget, state.selectedId, "parent");
 $("stop").onclick = (event) =>
   busy(event.currentTarget, () => client.interrupt());
 
@@ -11205,8 +11203,12 @@ async function forkSelectedSession(lastTurnId, parent) {
   if (!id || id !== state.selectedId) return false;
   updateUrl(id);
 }
-async function openForkSource(fork, source) {
-  if (!source || state.selectedId !== fork) return;
+function visitSessionOrigin(control, child, kind) {
+  const target = client.sessionOrigin(kind);
+  if (target) busy(control, () => openSessionOrigin(child, kind, target));
+}
+async function openSessionOrigin(child, kind, target) {
+  if (state.selectedId !== child) return;
   const attempt = ++linkActivation;
   const account = state.catalogAccount;
   const route = location.href;
@@ -11214,26 +11216,25 @@ async function openForkSource(fork, source) {
     attempt === linkActivation &&
     route === location.href &&
     !document.querySelector("dialog[open]");
-  const childVisit = client.sessionVisit(fork);
+  const childVisit = client.sessionVisit(child);
   const current = () =>
-    samePage() && childVisit() && client.forkSourceId() === source;
+    samePage() && childVisit() && client.sessionOrigin(kind) === target;
   const progress = setTimeout(() => {
-    if (current()) rowFeedback("Finding the source session…");
+    if (current()) rowFeedback(`Finding the ${kind} session…`);
   }, 350);
   try {
-    // Push the route only after the daemon confirms the source is open.
-    const bookmark = rememberCatalogRow(source);
-    const opened = await client.openForkSource(source, current);
+    const bookmark = rememberCatalogRow(target);
+    const opened = await client.openSessionOrigin(kind, target, current);
     if (
       opened &&
       attempt === linkActivation &&
       account === state.catalogAccount &&
       route === location.href &&
-      state.thread?.id === source
+      state.thread?.id === target
     ) {
       pendingCatalogReturn = null;
       catalogReturn = bookmark;
-      updateUrl(source);
+      updateUrl(target);
     }
   } catch (error) {
     if (samePage() && childVisit()) throw error;
@@ -11651,7 +11652,7 @@ $("auto-answer-active").onclick = (event) => {
 };
 const syncHeaderActions = installHeaderActions({
   colorOptions,
-  getForkSource: () => client.forkSourceId(),
+  getSessionOrigin: client.sessionOrigin,
   getAutoAnswer: selectedAutoAnswer,
   getGoalLabel: () =>
     client.goalScope() && (state.goal ? "Manage goal" : "Create goal…"),
@@ -11673,9 +11674,12 @@ const syncHeaderActions = installHeaderActions({
         state.mainId ?? thread.id,
         sideSelected() ? thread.id : null,
       );
-    } else if (action === "fork-source") {
-      const source = client.forkSourceId();
-      busy(item, () => openForkSource(thread.id, source));
+    } else if (action === "fork-source" || action === "agent-parent") {
+      visitSessionOrigin(
+        item,
+        thread.id,
+        action === "agent-parent" ? "parent" : "source",
+      );
     } else if (action === "background-commands") {
       showBackgroundCommands();
     } else if (action === "fork") {
