@@ -473,6 +473,125 @@ async function verify(browser, phone, liveMoves = false) {
     await context.close();
   }
 }
+async function verifyPendingStatusPosition(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 800 },
+    hasTouch: true,
+    isMobile: true,
+    reducedMotion: "reduce",
+  });
+  const threads = Array.from({ length: 120 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    name: `Quarterly reconciliation ${String(i + 1).padStart(3, "0")} — ${["payment receipts", "rollout notes", "supplier reports", "field returns"][i % 4]}`,
+    cwd: `/planning/${["fulfillment", "payments", "dispatch", "returns", "operations", "audits"][i % 6]}/quarterly-close`,
+    source: "cli",
+    historyMode: "paginated",
+    status: { type: "idle" },
+    canAcceptDirectInput: true,
+    updatedAt: 1795363341 - i * 3,
+    recencyAt: 1795363341 - i * 3,
+  }));
+  const frame = () =>
+    page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+  let socket,
+    held = 0;
+  try {
+    await fixture([], ({ peer, method, id, params }) => {
+      socket = peer;
+      const reply = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") reply({ userAgent: "codex/0.174.0" });
+      else if (method === "web/preferences/get")
+        reply({
+          palette: "github",
+          desktopFontSizes: { other: 14 },
+          mobileFontSizes: { other: 16 },
+          colorScheme: "light",
+        });
+      else if (method === "thread/list") {
+        const rows =
+          params.archived || params.sectionId || params.sourceKinds?.length
+            ? []
+            : params.includedThreadIds
+              ? threads.filter((t) => params.includedThreadIds.includes(t.id))
+              : threads;
+        const start = Number(params.cursor || 0),
+          end = start + params.limit;
+        reply({
+          data: rows.slice(start, end),
+          nextCursor: end < rows.length ? String(end) : null,
+        });
+      } else if (method === "thread/turns/list")
+        reply({
+          data: [
+            { id: "turn-" + params.threadId, status: "completed", items: [] },
+          ],
+          nextCursor: null,
+        });
+      else if (method === "thread/items/list") held++;
+      else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const list = page.locator("#session-list");
+    const target = list.locator(
+      `.session-row[data-thread-id="${threads[60].id}"]`,
+    );
+    await list.locator(".session-row").first().waitFor();
+    while ((await list.locator(".session-row").count()) < threads.length) {
+      await page.locator("#more-sessions").press("Enter");
+      await frame();
+    }
+    await target.evaluate((el) => {
+      el.scrollIntoView({ block: "center" });
+      el.focus({ preventScroll: true });
+    });
+    await frame();
+    await page.waitForTimeout(250);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    await page.waitForTimeout(250);
+    const offset = () =>
+      target.evaluate(
+        (el) =>
+          el.getBoundingClientRect().top -
+          document.getElementById("catalog").getBoundingClientRect().top,
+      );
+    const y = await offset();
+    assert(held > 0);
+    for (let n = 0; n < 22; n++) {
+      const thread = threads[n % 18 === 0 ? 62 : (n * 19) % 114];
+      thread.status = {
+        type: thread.status.type === "active" ? "idle" : "active",
+        activeFlags: [],
+      };
+      socket.send(
+        JSON.stringify({
+          method: "thread/status/changed",
+          params: { threadId: thread.id, status: thread.status },
+        }),
+      );
+      await page.waitForTimeout(40);
+    }
+    await frame();
+    const end = await offset();
+    assert.equal(
+      await target.evaluate((el) => el === document.activeElement),
+      true,
+    );
+    assert(
+      Math.abs(end - y) <= 2,
+      `Pending previews and status changes moved the focused row from ${y} to ${end}`,
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyPreviewReadingRow(browser) {
   const page = await browser.newPage({
     viewport: { width: 1320, height: 820 },
@@ -694,6 +813,7 @@ if (require.main === module)
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
+      await verifyPendingStatusPosition(browser);
       await verifyPreviewReadingRow(browser);
       for (const phone of [false, true]) {
         await verify(browser, phone, true);
