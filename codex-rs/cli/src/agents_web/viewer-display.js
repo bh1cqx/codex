@@ -1,6 +1,11 @@
 import { DEFAULT_VIEWER } from "./daemon.js";
 
-export function installViewerDisplay(panel, button, getPreferences) {
+export function installViewerDisplay(
+  panel,
+  button,
+  getPreferences,
+  beforeWrap,
+) {
   const phone = matchMedia("(max-width: 760px)");
   let wrapOverride;
 
@@ -15,12 +20,14 @@ export function installViewerDisplay(panel, button, getPreferences) {
       prefs?.diffWrap ??
       DEFAULT_VIEWER[wrapKey];
     const size = `${prefs?.[sizeKey] ?? DEFAULT_VIEWER[sizeKey]}px`;
-    if (panel.hasAttribute("data-wrap") !== wrap)
-      panel.toggleAttribute("data-wrap", wrap);
+    const wrapChanged = panel.hasAttribute("data-wrap") !== wrap;
+    const restore = wrapChanged && panel.open && beforeWrap?.();
+    if (wrapChanged) panel.toggleAttribute("data-wrap", wrap);
     if (button.getAttribute("aria-pressed") !== String(wrap))
       button.setAttribute("aria-pressed", String(wrap));
     if (panel.style.getPropertyValue("--viewer-font-size") !== size)
       panel.style.setProperty("--viewer-font-size", size);
+    if (restore) restore();
   }
 
   button.onclick = () => {
