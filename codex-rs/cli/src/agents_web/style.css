@@ -736,9 +736,15 @@ h2:focus {
   --conversation-min: 400px;
 }
 .catalog {
+  --filter-jump-inset: max(8px, env(safe-area-inset-bottom));
   overflow: auto;
   height: 100%;
   overscroll-behavior: contain;
+}
+.catalog:has(#catalog-filter-jump:not([hidden])) {
+  scroll-padding-block-end: calc(
+    var(--filter-jump-height, 0px) + var(--filter-jump-inset)
+  );
 }
 .catalog-inner {
   max-width: 1440px;
@@ -949,7 +955,7 @@ h1 {
 }
 .catalog-jump-slot {
   position: sticky;
-  inset-block-end: max(8px, env(safe-area-inset-bottom));
+  inset-block-end: var(--filter-jump-inset);
   z-index: 2;
   display: flex;
   justify-content: flex-end;

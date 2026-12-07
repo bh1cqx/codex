@@ -360,7 +360,15 @@ async function verify(browser, width) {
         await browse.evaluate((button) => button === document.activeElement),
         "Renaming a project should keep its Browse action focused",
       );
-      await page.keyboard.press("Enter");
+      if (phone && region === "West") {
+        const center = await browse.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+        });
+        await page.touchscreen.tap(center.x, center.y);
+      } else {
+        await page.keyboard.press("Enter");
+      }
       assert.equal(await toggle.getAttribute("aria-expanded"), "false");
       const expected = api.threads
         .filter((thread) => thread.projectId === id)
@@ -464,6 +472,63 @@ async function verifyFarBrowse(browser, width) {
         box.bottom <= viewport.bottom + 1
       );
     }, `project/${harbor}`);
+    if (width === 320) {
+      const preferences = page.getByRole("dialog", { name: "Preferences" });
+      await page
+        .getByRole("button", { name: "Preferences", exact: true })
+        .tap();
+      await preferences
+        .getByRole("combobox", { name: "Mobile other text size" })
+        .selectOption("24");
+      await preferences
+        .getByRole("button", { name: "Save", exact: true })
+        .tap();
+      await preferences.waitFor({ state: "hidden" });
+      const owner = project(310),
+        neighbor = project(311);
+      const heading = page.locator(
+        `.group-toggle[data-group="project/${owner}"]`,
+      );
+      await page.locator("#catalog").evaluate((catalog, next) => {
+        const button = catalog
+          .querySelector(`.group-toggle[data-group="project/${next}"]`)
+          .closest("li")
+          .querySelector(".group-browse");
+        const nextBox = button.getBoundingClientRect();
+        catalog.scrollTop +=
+          nextBox.top +
+          nextBox.height / 2 -
+          (catalog.getBoundingClientRect().bottom - 32);
+      }, neighbor);
+      await page.locator("#catalog-filter-jump").waitFor();
+      await heading.evaluate((button) => button.focus({ preventScroll: true }));
+      await page.keyboard.press("Tab");
+      api.names.set(owner, "Project 11 West");
+      api.notify("project/changed", {
+        projectId: owner,
+        changeType: "updated",
+      });
+      await heading.filter({ hasText: "Project 11 West" }).waitFor();
+      await painted(page);
+      const point = await heading.evaluate((head) => {
+        const browse = head.closest("li").querySelector(".group-browse");
+        const box = browse.getBoundingClientRect(),
+          x = box.left + box.width / 2,
+          y = box.top + box.height / 2;
+        return {
+          x,
+          y,
+          hit: browse.contains(document.elementFromPoint(x, y)),
+          focused: browse === document.activeElement,
+        };
+      });
+      assert(
+        point.focused && point.hit,
+        "A live project move should keep the focused Browse button clear of Back to filters",
+      );
+      await page.touchscreen.tap(point.x, point.y);
+      await page.locator("#navigator[open] .navigator-option").waitFor();
+    }
   } finally {
     await page.close();
   }
