@@ -8,6 +8,7 @@
   color: var(--on-bar);
   font-size: var(--other-font-size, 13px);
   min-height: 36px;
+  --action-height: max(36px, 1lh);
 }
 #session-activity,
 .switch-wide {
@@ -53,8 +54,10 @@
   .switch-session {
     gap: 8px;
     min-height: 30px;
+    --action-height: max(30px, calc(1lh + 6px));
     padding: 2px 7px;
     border: 1px solid var(--bar-line);
+    --action-borders: 2px;
     border-radius: 6px;
     white-space: nowrap;
   }
@@ -82,6 +85,25 @@
   min-height: 44px;
   color: var(--on-bar);
   font-size: var(--other-font-size, 13px);
+}
+@media (width > 760px) {
+  /* Labels and the shortcut wrap out of view when only their icons fit. */
+  .switch-session,
+  .bar-preferences {
+    flex: 1 1 44px;
+    min-inline-size: 44px;
+    max-inline-size: max-content;
+    block-size: var(--action-height, 44px);
+    padding-block: 0;
+    flex-wrap: wrap;
+    align-content: start;
+    justify-content: center;
+    row-gap: var(--action-height, 44px);
+    overflow: clip;
+  }
+  :is(.switch-session, .bar-preferences) > .icon {
+    block-size: calc(var(--action-height, 44px) - var(--action-borders, 0px));
+  }
 }
 .appbar button:focus-visible {
   outline-color: var(--bar-interaction);
