@@ -171,6 +171,8 @@ A dot beside a session title means the daemon has an unread result. Viewing the 
 
 Choose **Open at first unread** from a session’s menu to resume at the first unread turn. Inside a conversation, **Turn outline** jumps between loaded turns. Use **Search this conversation** to find your prompts and Codex replies and jump to a match. Paginated sessions support searching saved messages in earlier turns. Legacy sessions can search the turns you have loaded.
 
+Messages and the turn outline show the local date beside the time for any day other than today. Dates outside the current year include the year. You can search the outline by the date or time shown.
+
 While a turn is active, the line above the composer shows **Working**, **Waiting for approval**, or **Waiting for your input**. The session list, conversation header and footer share a bright **Working** badge. Its dot pulses slowly, or stays steady when your device requests reduced motion. When recent tool activity is available, the catalog row names the current operation and shows how long the turn has been running. A waiting question or approval takes precedence. In a parent conversation, expand the child-agent count to see individual names and outcomes. In the main window, select a child’s name to open its session.
 
 In the desktop split view, drag the divider to resize the session list. Releasing it saves the width on the host. Double-click the divider to restore the automatic width. With the divider focused, use the left and right arrow keys to resize or Enter to reset. Press Escape to cancel a drag.
