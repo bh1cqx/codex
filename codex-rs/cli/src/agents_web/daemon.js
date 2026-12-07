@@ -1070,6 +1070,7 @@ export function createAgentClient({
   let serial = 0;
   let nextActivityOrder = 0;
   const pending = new Map();
+  let savedSearchVisit;
   let visible = THREAD_PAGE;
   let listing, catalogPeer, sessionBatch;
   const projectNames = new Map();
@@ -1904,11 +1905,21 @@ export function createAgentClient({
       if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
       const id = `web-${++serial}`;
       pending.set(id, { method, resolve, reject, applyResult });
-      const abort = () => {
-        pending.delete(id);
-        reject(signal.reason);
-      };
       if (signal) {
+        const peer = socket;
+        const abort = () => {
+          pending.delete(id);
+          if (
+            method === "thread/search" &&
+            peer === socket &&
+            peer.readyState === 1 &&
+            daemonVersionAtLeast(daemonVersion, 171)
+          ) {
+            // Native cancellation is scoped to the original request on this connection.
+            request("thread/search/cancel", { requestId: id }).catch(() => {});
+          }
+          reject(signal.reason);
+        };
         signal.addEventListener("abort", abort, { once: true });
         pending.get(id).cleanup = () =>
           signal.removeEventListener("abort", abort);
@@ -2950,19 +2961,36 @@ export function createAgentClient({
     }
   }
 
-  async function savedSearchPage({ searchTerm, cursor, sortKey }, archived) {
+  function cancelSavedSearches() {
+    savedSearchVisit?.abort();
+    savedSearchVisit = null;
+  }
+
+  async function savedSearchPage(
+    { searchTerm, cursor, sortKey },
+    archived,
+    signal,
+  ) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     const peer = socket,
       account = catalogAccount;
-    const { data, nextCursor } = await request("thread/search", {
-      searchTerm,
-      ...(cursor !== null && { cursor }),
-      ...(archived && { archived: true }),
-      currentAccountOnly: true,
-      sourceKinds: NAMED_SOURCES,
-      sortKey,
-      limit: THREAD_PAGE,
-    });
+    savedSearchVisit ??= new AbortController();
+    const { data, nextCursor } = await request(
+      "thread/search",
+      {
+        searchTerm,
+        ...(cursor !== null && { cursor }),
+        ...(archived && { archived: true }),
+        currentAccountOnly: true,
+        sourceKinds: NAMED_SOURCES,
+        sortKey,
+        limit: THREAD_PAGE,
+      },
+      null,
+      signal
+        ? AbortSignal.any([savedSearchVisit.signal, signal])
+        : savedSearchVisit.signal,
+    );
     if (
       peer !== socket ||
       account !== catalogAccount ||
@@ -2988,8 +3016,9 @@ export function createAgentClient({
     };
   }
 
-  function archivePage(page, id) {
-    if (page.searchTerm !== undefined) return savedSearchPage(page, true);
+  function archivePage(page, id, signal) {
+    if (page.searchTerm !== undefined)
+      return savedSearchPage(page, true, signal);
     return request("thread/list", {
       ...page,
       archived: true,
@@ -3029,7 +3058,12 @@ export function createAgentClient({
     }
   }
 
-  async function readArchivedPage(threadId, cursor = null, valid = () => true) {
+  async function readArchivedPage(
+    threadId,
+    cursor = null,
+    valid = () => true,
+    signal,
+  ) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     const visit = archiveOrigins.get(threadId);
     const peer = socket,
@@ -3055,7 +3089,7 @@ export function createAgentClient({
             { cursor: null, limit: 1, sortKey: "recency_at" },
             threadId,
           )
-        : await archivePage(visit.page);
+        : await archivePage(visit.page, undefined, signal);
       checkVisit();
       if (
         !Array.isArray(page?.data) ||
@@ -6925,6 +6959,7 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      cancelSavedSearches();
       closeArchived();
       projectListing = null;
       resetProjectNames();
@@ -7514,6 +7549,7 @@ export function createAgentClient({
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
     socket = null;
+    cancelSavedSearches();
     closeArchived();
     resetProjectNames();
     clearGoal();
@@ -8058,6 +8094,7 @@ export function createAgentClient({
       return loadArchivePage({ cursor, sortKey, searchTerm });
     },
     closeArchived,
+    cancelSavedSearches,
     hasArchivedSession: (id) => archiveOrigins.has(id),
     readArchivedPage,
     async restoreSession(threadId) {

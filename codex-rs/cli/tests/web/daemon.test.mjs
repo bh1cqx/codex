@@ -573,6 +573,63 @@ test("pre-tool checks retain reported owners and coalesce live and replayed even
   assert.deepEqual(rows(), []);
 });
 
+test("only outstanding saved searches are canceled on the original supported daemon", async (t) => {
+  for (const version of ["0.170.0", "0.171.0", "0.174.0"]) {
+    const searches = [],
+      cancels = [];
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "initialize")
+        p.respond(q, { userAgent: `codex/${version}` });
+      else if (q.method === "thread/search") searches.push(q);
+      else if (q.method === "thread/search/cancel") {
+        cancels.push(q.params);
+        p.respond(q, {});
+      } else return false;
+      return true;
+    });
+    client.cancelSavedSearches();
+    const finished = client.searchSessions("complete");
+    peer.respond(searches[0], page());
+    await finished;
+    const a = client.searchSessions("current"),
+      b = client.searchArchivedMessages("archived");
+    const rejected = Promise.all([
+      assert.rejects(a, { name: "AbortError" }),
+      assert.rejects(b, { name: "AbortError" }),
+    ]);
+    client.cancelSavedSearches();
+    client.cancelSavedSearches();
+    await rejected;
+    const enabled = version !== "0.170.0";
+    assert.deepEqual(
+      cancels,
+      enabled ? searches.slice(1).map((q) => ({ requestId: q.id })) : [],
+    );
+    const next = client.searchSessions("latest", "opaque-cursor");
+    peer.respond(searches[1], page());
+    peer.respond(searches[2], page());
+    peer.respond(
+      searches[3],
+      page([{ thread: row("kept"), snippet: "latest" }]),
+    );
+    assert.equal((await next).data[0].id, "kept");
+    const retired = client.searchSessions("account-bound");
+    const account = assert.rejects(retired, { name: "AbortError" });
+    peer.notify("account/updated", { reason: "workspaceRoutingReady" });
+    assert.equal(cancels.length, enabled ? 2 : 0);
+    peer.notify("account/updated", { authMode: "chatgpt" });
+    await account;
+    assert.equal(cancels.length, enabled ? 3 : 0);
+    if (enabled)
+      assert.deepEqual(cancels.at(-1), { requestId: searches.at(-1).id });
+    const disconnected = client.searchSessions("disconnected");
+    const closed = assert.rejects(disconnected);
+    client.close();
+    await closed;
+    assert.equal(cancels.length, enabled ? 3 : 0);
+  }
+});
+
 test("saved search passes the requested order with its opaque cursor and timestamps", async (t) => {
   const hits = [
     {
@@ -2251,6 +2308,54 @@ test("lists archived threads without adding them to the catalog and restores the
   assert.equal(client.state.threads.length, 0);
   await client.restoreSession("old");
   await until(() => client.state.threads.some((thread) => thread.id === "old"));
+});
+
+test("closing an archived preview cancels its fallback search and keeps the outer page alive", async (t) => {
+  const target = projectRow(17),
+    first = page([{ thread: target, snippet: "sample" }], "next");
+  const searches = [],
+    cancels = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.174.0" });
+    else if (q.method === "thread/loaded/list")
+      p.respond(
+        q,
+        page(Array.from({ length: 9 }, (_, i) => projectRow(i + 1).id)),
+      );
+    else if (q.method === "web/catalog/loadedMembership")
+      p.respond(q, { excludedThreadIds: q.params.threadIds });
+    else if (q.method === "thread/list" && q.params.includedThreadIds)
+      p.receive({
+        id: q.id,
+        error: { code: -32602, message: "Unrecognized ID filter" },
+      });
+    else if (q.method === "thread/search") {
+      searches.push(q);
+      if (searches.length === 1) p.respond(q, first);
+    } else if (q.method === "thread/search/cancel") {
+      cancels.push(q.params.requestId);
+      p.respond(q, {});
+    } else return false;
+    return true;
+  });
+  await until(() => client.state.catalogStatus === "ready");
+  await client.searchArchivedMessages("sample");
+  const outer = client.searchArchivedMessages("sample", "next"),
+    preview = new AbortController();
+  const canceled = assert.rejects(
+    client.readArchivedPage(target.id, null, () => true, preview.signal),
+    { name: "AbortError" },
+  );
+  assert.deepEqual(
+    searches.map((q) => q.params.cursor),
+    [undefined, "next", undefined],
+  );
+  preview.abort();
+  await canceled;
+  assert.deepEqual(cancels, [searches[2].id]);
+  peer.respond(searches[1], page());
+  assert.deepEqual((await outer).data, []);
+  assert(!peer.messages.some((q) => q.method === "thread/turns/list"));
 });
 
 test("archived preview validates the current account before and after a bounded full-text page", async (t) => {
