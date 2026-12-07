@@ -13660,15 +13660,19 @@ $("saved-views").onclick = () => {
   const body =
     $("saved-view-options").content.firstElementChild.cloneNode(true);
   const list = body.querySelector(".saved-view-list");
-  const notice = body.querySelector("[role=status]");
-  const name = body.querySelector("input");
+  const notice = body.querySelector(".saved-view-status");
+  const name = body.querySelector(".saved-view-save input");
+  const search = body.querySelector('input[type="search"]');
+  const empty = body.querySelector(".saved-view-empty");
   const save = body.querySelector('[type="submit"]');
   const close = button("Close", "secondary", () => modal.close());
   const retry = button("Refresh views", "secondary", () => run("list"));
   retry.hidden = true;
   const scope = body.querySelector(".saved-view-scope");
   let owner,
-    busy = false;
+    busy = false,
+    openingWithSlash = false,
+    views = [];
   const attached = () =>
     modal.open &&
     body.isConnected &&
@@ -13685,11 +13689,18 @@ $("saved-views").onclick = () => {
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      event.shiftKey ||
+      (event.shiftKey && event.key !== "/") ||
       !choice.matches("button") ||
       row.parentElement !== list
     )
       return;
+    if (event.key === "/") {
+      event.preventDefault();
+      openingWithSlash = true;
+      search.focus();
+      search.select();
+      return;
+    }
     const next = pickerNavigationRow(list, row, event.key);
     if (next) {
       const button =
@@ -13701,6 +13712,7 @@ $("saved-views").onclick = () => {
   };
   function enableControls() {
     name.disabled = !owner || busy;
+    search.disabled = name.disabled;
     save.disabled = name.disabled || !name.value.trim();
     retry.disabled = busy;
     for (const item of list.querySelectorAll("button")) item.disabled = busy;
@@ -13713,7 +13725,7 @@ $("saved-views").onclick = () => {
     );
     save.disabled = name.disabled || !name.value.trim();
   };
-  function showViews(views) {
+  function showViews() {
     const paths = new Set([
       current.directory,
       ...views.map((view) => view.directory),
@@ -13724,11 +13736,14 @@ $("saved-views").onclick = () => {
     scope.textContent = describe(current, directories);
     list.replaceChildren();
     const hasQuery = Boolean($("query").value.trim());
+    const match = sessionSearchPattern(search.value.trim());
+    search.hidden = !views.length;
     let currentChoice;
     for (const view of views) {
+      const description = describe(view);
+      if (match && !match.test(view.name) && !match.test(description)) continue;
       const row = el("div", "saved-view-row");
       const pick = button("", "directory-choice", () => run("apply", view));
-      const description = describe(view);
       pick.setAttribute("aria-label", view.name);
       pick.setAttribute("aria-description", description);
       pick.title = description;
@@ -13755,8 +13770,38 @@ $("saved-views").onclick = () => {
       row.append(pick, remove);
       list.append(row);
     }
+    empty.hidden = !views.length || list.childElementCount > 0;
     return currentChoice;
   }
+  search.oninput = showViews;
+  search.onkeydown = (event) => {
+    if (
+      isCompositionKey(event) ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    )
+      return;
+    if (event.key === "/" && event.repeat && openingWithSlash) {
+      event.preventDefault();
+      return;
+    }
+    openingWithSlash = false;
+    if (event.key === "Enter" || event.key === "ArrowDown") {
+      event.preventDefault();
+      const first = list.firstElementChild?.firstElementChild;
+      if (event.key === "ArrowDown") first?.focus();
+      else if (!event.repeat) first?.click();
+    } else if (event.key === "Escape" && search.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      search.value = "";
+      showViews();
+    }
+  };
+  search.onkeyup = search.onblur = () => {
+    openingWithSlash = false;
+  };
   async function run(action, view) {
     if (busy || !attached()) return;
     const trigger = document.activeElement;
@@ -13791,19 +13836,20 @@ $("saved-views").onclick = () => {
         !result.views.some((v) => v.name === lastAppliedViewName)
       )
         lastAppliedViewName = null;
-      const currentChoice = showViews(result.views);
-      const savedIndex =
-        action === "save" || action === "apply"
-          ? result.views.findIndex((v) => v.name === view.name)
-          : -1;
-      const index =
-        savedIndex >= 0
-          ? savedIndex
-          : Math.max(0, Math.min(previous, list.childElementCount - 1));
+      views = result.views;
+      if (action === "save" || !views.length) search.value = "";
+      const currentChoice = showViews();
+      const index = Math.max(0, Math.min(previous, list.childElementCount - 1));
+      const savedChoice =
+        (action === "save" || action === "apply") &&
+        [...list.children].find(
+          (row) => row.firstElementChild.getAttribute("aria-label") === view.name,
+        )?.firstElementChild;
       focusAfter =
         (action === "list" && currentChoice) ||
+        savedChoice ||
         list.children[index]?.firstElementChild ||
-        name;
+        (search.hidden ? name : search);
       if (action === "apply") {
         const latest = result.views.find((item) => item.name === view.name);
         if (!latest) throw new Error("This saved view was removed.");
@@ -13864,7 +13910,9 @@ $("saved-views").onclick = () => {
   }
   $("dialog-form").onsubmit = (event) => {
     event.preventDefault();
-    if (!save.disabled)
+    if (document.activeElement === search)
+      list.firstElementChild?.firstElementChild.click();
+    else if (!save.disabled)
       void run("save", { ...current, name: name.value.trim() });
   };
   dialog("Saved views", body, [retry, close], account);
