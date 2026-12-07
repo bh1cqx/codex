@@ -72,6 +72,9 @@ const TOKEN_PREFIX: &str = "codex-token.";
 // Match the maximum response accepted by the native remote app-server client.
 const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 
+#[path = "agents_web/agent_parent.rs"]
+mod agent_parent;
+
 #[path = "agents_web/answer_choices.rs"]
 mod answer_choices;
 #[path = "agents_web/auto_answer.rs"]
@@ -488,6 +491,7 @@ async fn relay(
     let mut catalog_views = tokio::task::JoinSet::new();
     let mut view_request = None;
     let mut side_lookups = tokio::task::JoinSet::new();
+    let mut parent_lookups = tokio::task::JoinSet::new();
     let mut answer_jobs = tokio::task::JoinSet::new();
     let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
     let mut outgoing_answers = HashMap::new();
@@ -650,6 +654,17 @@ async fn relay(
                             };
                             (request, generation, result, reservation)
                         });
+                    }
+                    Ok(Some(BrowserRequest::AgentParent(id, relation))) => {
+                        if parent_lookups.is_empty() {
+                            let generation = (tab.selection_generation, tab.catalog_projects_generation);
+                            let socket = state.socket.clone();
+                            parent_lookups.spawn(async move {
+                                (id, relation, generation, relation.available(&socket).await)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A parent lookup is in progress."))).await?;
+                        }
                     }
                     Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home))) => {
                         if side_lookups.is_empty() {
@@ -824,6 +839,17 @@ async fn relay(
                     PermissionRoute::Browser(message)=>browser.send(BrowserMessage::text(message.to_string())).await?,
                     PermissionRoute::Daemon(request)=>daemon.send(DaemonMessage::text(request)).await?,
                 }
+            }
+            Some(done) = parent_lookups.join_next(), if !parent_lookups.is_empty() => {
+                let (id, relation, generation, result) = done?;
+                let message = match result {
+                    Ok(available) if generation == (tab.selection_generation, tab.catalog_projects_generation) && relation.matches(&tab) => {
+                        tab.confirmed_agent_parent = available.then_some(relation);
+                        json!({"id":id,"result":{"available":available}}).to_string()
+                    }
+                    _ => rpc_error(Some(&id), -32000, "Could not verify the parent session. Try again."),
+                };
+                browser.send(BrowserMessage::text(message)).await?;
             }
             Some(done) = side_lookups.join_next(), if !side_lookups.is_empty() => {
                 let (id, account, result) = done?;
@@ -1121,6 +1147,7 @@ enum BrowserRequest {
     ProjectStart(JSONRPCRequest),
     CatalogViews(RequestId, catalog_views::Operation, PathBuf),
     LinkedSide(RequestId, ThreadId, ThreadId, PathBuf),
+    AgentParent(RequestId, agent_parent::Relation),
 }
 
 struct CatalogMark {
@@ -1439,6 +1466,14 @@ impl DaemonRpc {
         client_name: &str,
         required_human_approval: bool,
     ) -> anyhow::Result<Self> {
+        let (peer, _) = Self::initialized(path, client_name, required_human_approval).await?;
+        Ok(peer)
+    }
+    async fn initialized(
+        path: &Path,
+        client_name: &str,
+        required_human_approval: bool,
+    ) -> anyhow::Result<(Self, serde_json::Value)> {
         let mut peer = Self {
             socket: connect_daemon(path).await?,
             id: 0,
@@ -1449,7 +1484,7 @@ impl DaemonRpc {
         peer.socket
             .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
             .await?;
-        Ok(peer)
+        Ok((peer, initialized))
     }
     async fn call(
         &mut self,
@@ -1865,6 +1900,13 @@ fn client_message(
                 "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
             }));
         }
+        JSONRPCMessage::Request(req) if req.method == "web/agentParent/available" => {
+            let relation = req.params.as_ref()
+                .and_then(agent_parent::Relation::parse)
+                .filter(|relation| relation.matches(tab))
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Open the agent to check its parent."))?;
+            return Ok(Some(BrowserRequest::AgentParent(req.id.clone(), relation)));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/linkedSide" => {
             let parse = || {
                 let params = req.params.as_ref()?.as_object()?;
@@ -2234,6 +2276,7 @@ struct BrowserTab {
     account_attached: bool,
     account_lookup: catalog_membership::AccountLookup,
     daemon_release: Option<(u32, u32, u32, bool)>,
+    confirmed_agent_parent: Option<agent_parent::Relation>,
     started_here: bool,
     pending: HashMap<RequestId, ReplyRule>,
     goal_reads: HashMap<RequestId, (String, u64)>,
@@ -2267,6 +2310,10 @@ struct ThreadDirectory {
     attached_to: Option<String>,
     #[serde(rename = "threadSource")]
     source: Option<String>,
+    #[serde(rename = "source")]
+    agent_source: Option<serde_json::Value>,
+    #[serde(rename = "parentThreadId")]
+    claimed_parent: Option<serde_json::Value>,
     id: String,
     path: Option<PathBuf>,
     model: Option<String>,
@@ -2427,6 +2474,7 @@ impl BrowserTab {
 
     fn invalidate_selection(&mut self) {
         self.selection_generation += 1;
+        self.confirmed_agent_parent = None;
         self.readable_selection = false;
         self.account_attached = false;
         self.started_here = false;
@@ -2527,7 +2575,13 @@ impl BrowserTab {
                 }
                 self.read_state = None;
                 self.receipt_query = None;
+                let parent_visit = self.confirmed_agent_parent.filter(|r| {
+                    req.method == "thread/resume"
+                        && thread_id.is_some_and(|id| id == r.parent_thread_id.to_string())
+                        && self.readable_thread(&r.thread_id.to_string()).is_some()
+                });
                 self.invalidate_selection();
+                self.confirmed_agent_parent = parent_visit;
                 // An account change while this request is in flight invalidates its attachment.
                 self.account_attached = true;
                 self.readable_selection = true;
@@ -2697,6 +2751,13 @@ impl BrowserTab {
         ) && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
         {
             let id = note.params["threadId"].as_str();
+            if matches!(envelope.method, Some("thread/archived" | "thread/deleted"))
+                && self.confirmed_agent_parent.is_some_and(|r| {
+                    id.is_some_and(|id| id == r.thread_id.to_string() || id == r.parent_thread_id.to_string())
+                })
+            {
+                self.confirmed_agent_parent = None;
+            }
             if matches!(envelope.method, Some("thread/archived" | "thread/deleted"))
                 && let (Some(id), Some(thread)) = (id, &self.thread)
                 && (thread.attached_to.as_deref() == Some(id)

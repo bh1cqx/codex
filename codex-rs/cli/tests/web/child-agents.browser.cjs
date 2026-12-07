@@ -126,6 +126,9 @@ function setup() {
           : {
               id: params.threadId,
               parentThreadId: parent,
+              source: {
+                subAgent: { thread_spawn: { parent_thread_id: parent } },
+              },
               name: "Child snapshot",
               cwd: "/fixture",
               status: { type: "idle" },

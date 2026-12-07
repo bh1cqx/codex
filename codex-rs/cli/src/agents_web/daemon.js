@@ -396,6 +396,14 @@ function visibleThread(thread) {
   return !thread.ephemeral && !thread.attachedToThreadId;
 }
 
+function unloadedManagedAgent(error) {
+  return (
+    error.code === -32600 &&
+    error.message ===
+      "cannot resume an unloaded multi-agent v2 sub-agent through its parent; resume the parent first, or use thread/read to inspect it"
+  );
+}
+
 function listedSource(row, kinds) {
   const source = row.source?.subAgent ? "subAgent" : row.source;
   return kinds.length
@@ -1087,8 +1095,10 @@ export function createAgentClient({
   let selection = 0;
   let loadedHistoryAccount;
   let linkLookup = 0;
-  let forkSourceLookup;
-  let openingForkSource;
+  let originLookup;
+  let previousAttachedId = null;
+  let unavailableParent = null;
+  let openingOrigin;
   let subscription = null;
   let removed = null;
   let archivedRoot = null;
@@ -3361,6 +3371,7 @@ export function createAgentClient({
     current = () => true,
     fresh = false,
     read = request,
+    includeExcluded = false,
   ) {
     const id = exactSessionId(term);
     const empty = (status) => ({ status, thread: null });
@@ -3393,7 +3404,8 @@ export function createAgentClient({
         if (!result) return empty(result === false ? "unsupported" : "retry");
         const row = result.data[0];
         if (!row) continue;
-        if (!visibleThread(row) || row.archived === true) return empty("done");
+        if (!visibleThread(row) || row.archived === true)
+          return empty(includeExcluded ? "excluded" : "done");
         if (
           !savedDirectoryRow(row) ||
           !listedSource(row, kinds) ||
@@ -3422,7 +3434,7 @@ export function createAgentClient({
     }
   }
 
-  function activeForkSession(thread) {
+  function activeOriginSession(thread) {
     return (
       thread &&
       visibleThread(thread) &&
@@ -3437,80 +3449,177 @@ export function createAgentClient({
     );
   }
 
-  function cancelForkSource() {
-    forkSourceLookup?.abort();
-    forkSourceLookup = null;
-    openingForkSource = null;
+  function cancelOriginLookup() {
+    originLookup?.abort();
+    originLookup = null;
+    openingOrigin = null;
   }
 
-  function forkSourceId() {
+  function sessionOrigin(kind) {
     const child = state.selectedId;
     const thread = state.thread;
-    const source = thread?.forkedFromId;
-    return !singleThreadId &&
-      !filePreviewOnly &&
-      child === exactSessionId(child) &&
-      source &&
-      source === exactSessionId(source) &&
-      source !== child &&
-      state.mainId === child &&
-      subscription === child &&
-      historyAvailability(child) === "online" &&
-      !state.sessionUnavailable &&
-      activeForkSession(thread) &&
-      daemonVersionAtLeast(daemonVersion, 168)
-      ? source
-      : null;
+    if (
+      singleThreadId ||
+      filePreviewOnly ||
+      state.mainId !== child ||
+      !child ||
+      child !== exactSessionId(child) ||
+      historyAvailability(child) !== "online" ||
+      state.sessionUnavailable ||
+      !activeOriginSession(thread)
+    )
+      return null;
+    const scoped = daemonVersionAtLeast(daemonVersion, 168);
+    let id;
+    if (kind === "source" && scoped && subscription === child) {
+      id = thread.forkedFromId;
+    } else if (kind === "parent" && (subscription === child || frozenReceipt)) {
+      const spawn = thread.source?.subAgent?.thread_spawn;
+      if (thread.threadSource != null && thread.threadSource !== "subagent")
+        return null;
+      if (spawn == null) {
+        if (thread.source != null || thread.threadSource !== "subagent")
+          return null;
+      } else if (typeof spawn !== "object" || Array.isArray(spawn)) return null;
+      const nested = spawn?.parent_thread_id;
+      if (
+        thread.parentThreadId != null &&
+        nested != null &&
+        thread.parentThreadId !== nested
+      )
+        return null;
+      id = thread.parentThreadId ?? nested;
+      if (id === unavailableParent) return null;
+      if (
+        !scoped &&
+        (id !== previousAttachedId || !daemonVersion) &&
+        !(thread.canAcceptDirectInput === false && id === thread.parentThreadId)
+      )
+        return null;
+    }
+    return id && id === exactSessionId(id) && id !== child ? id : null;
   }
 
-  async function findForkSource(expected, current, signal) {
+  async function findSessionOrigin(kind, expected, current, signal) {
     const empty = (status) => ({ status, thread: null });
+    // Older daemons ignore the account filter on ordinary catalog requests.
+    if (!daemonVersionAtLeast(daemonVersion, 168))
+      return kind === "parent" && current() && sessionOrigin(kind) === expected
+        ? { status: "done", thread: { id: expected } }
+        : empty("unsupported");
+    if (state.catalogStatus === "loading") {
+      // A direct session link can finish attaching before its first catalog page arrives.
+      try {
+        await new Promise((resolve, reject) => {
+          signal.throwIfAborted();
+          const abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+          refresh()
+            .then(resolve, reject)
+            .finally(() => signal.removeEventListener("abort", abort));
+        });
+      } catch {
+        return empty("retry");
+      }
+    }
+    if (!current() || signal.aborted) return empty("retry");
     if (catalogPeer !== socket || state.catalogStatus !== "ready")
       return empty("retry");
     const read = (method, params) => request(method, params, null, signal);
     const lookup = { id: expected, fields: {}, removed: false };
+    const indexed = verifyLoadedMembership && acceptsListIds;
     idLookups.add(lookup);
-    try {
-      if (verifyLoadedMembership && acceptsListIds) {
-        const found = await findSessionById(expected, "", current, true, read);
+    async function pageFor(kinds, scope = {}) {
+      const byId = scope.includedThreadIds != null;
+      let cursor = null;
+      const seen = new Set();
+      do {
+        if (!current() || signal.aborted) return empty("retry");
+        const page = await catalogPage(
+          kinds,
+          byId ? 1 : THREAD_LIST_ID_LIMIT,
+          cursor,
+          { archived: false, ...scope },
+          (method, params) => readScanPage(method, params, signal),
+        );
         if (!current()) return empty("retry");
-        return lookup.removed ||
-          (found.thread && !activeForkSession(found.thread))
-          ? empty("done")
-          : found;
+        if (lookup.removed) return empty("done");
+        if (
+          byId &&
+          (page.nextCursor || page.data.some((row) => row?.id !== expected))
+        )
+          return empty("retry");
+        const matches = page.data.filter((row) => row?.id === expected);
+        if (matches.length > 1) return empty("retry");
+        const row = matches[0];
+        if (row) {
+          if (!activeOriginSession(row)) return empty("excluded");
+          if (
+            !savedDirectoryRow(row) ||
+            !listedSource(row, kinds) ||
+            typeof row.status?.type !== "string" ||
+            !Number.isFinite(row.updatedAt)
+          )
+            return empty("retry");
+          return { status: "done", thread: { ...row, ...lookup.fields } };
+        }
+        cursor = page.nextCursor;
+        if (seen.has(cursor)) return empty("retry");
+        seen.add(cursor);
+      } while (cursor);
+      return empty("done");
+    }
+    try {
+      if (indexed) {
+        const found = await findSessionById(
+          expected,
+          "",
+          current,
+          true,
+          read,
+          true,
+        );
+        if (!current()) return empty("retry");
+        if (
+          lookup.removed ||
+          (found.thread && !activeOriginSession(found.thread))
+        )
+          return empty("done");
+        if (found.thread || found.status !== "done") return found;
+      } else {
+        // Earlier daemons ignore includedThreadIds; inspect only active, account-scoped pages.
+        for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
+          const found = await pageFor(kinds);
+          if (lookup.removed || found.thread || found.status !== "done")
+            return found;
+        }
       }
-      // Earlier daemons ignore includedThreadIds; inspect only active, account-scoped catalog pages.
-      for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
-        let cursor = null;
-        const seen = new Set();
-        do {
-          const page = await catalogPage(
-            kinds,
-            THREAD_LIST_ID_LIMIT,
-            cursor,
-            { archived: false },
-            (method, params) => readScanPage(method, params, signal),
-          );
-          if (!current()) return empty("retry");
-          if (lookup.removed) return empty("done");
-          const matches = page.data.filter((item) => item?.id === expected);
-          if (matches.length > 1) return empty("retry");
-          const row = matches[0];
-          if (row) {
-            if (!activeForkSession(row)) return empty("done");
-            if (
-              !savedDirectoryRow(row) ||
-              !listedSource(row, kinds) ||
-              typeof row.status?.type !== "string" ||
-              !Number.isFinite(row.updatedAt)
-            )
-              return empty("retry");
-            return { status: "done", thread: { ...row, ...lookup.fields } };
-          }
-          cursor = page.nextCursor;
-          if (seen.has(cursor)) return empty("retry");
-          seen.add(cursor);
-        } while (cursor);
+      // Managed agents can be absent from the ordinary list, even in exact-ID queries.
+      const root = state.thread?.sessionId;
+      if (
+        kind === "parent" &&
+        root &&
+        root === exactSessionId(root) &&
+        root !== state.selectedId &&
+        root !== expected
+      ) {
+        const related = await pageFor(["subAgent"], {
+          ancestorThreadId: root,
+          ...(indexed && { includedThreadIds: [expected] }),
+        });
+        if (lookup.removed || related.thread || related.status !== "done")
+          return related;
+      }
+      // Unloaded managed agents can lack a usable tree root in a saved transcript.
+      if (kind === "parent" && !lookup.removed && current()) {
+        const result = await read("web/agentParent/available", {
+          threadId: state.selectedId,
+          parentThreadId: expected,
+        });
+        if (!current() || typeof result?.available !== "boolean")
+          return empty("retry");
+        if (!lookup.removed && result.available)
+          return { status: "done", thread: { id: expected } };
       }
       return empty("done");
     } catch {
@@ -3520,83 +3629,124 @@ export function createAgentClient({
     }
   }
 
-  async function openForkSource(id, current = () => true) {
-    if (!id || openingForkSource || id !== forkSourceId() || !current())
+  async function openSessionOrigin(kind, id, current = () => true) {
+    if (!id || openingOrigin || id !== sessionOrigin(kind) || !current())
       return false;
-    const fork = state.selectedId,
+    const child = state.selectedId,
       peer = socket,
-      visit = sessionVisit(fork);
-    forkSourceLookup?.abort();
-    const run = (forkSourceLookup = new AbortController());
+      visit = sessionVisit(child);
+    originLookup?.abort();
+    const run = (originLookup = new AbortController());
     const valid = () =>
-      !run.signal.aborted && visit() && id === forkSourceId() && current();
+      !run.signal.aborted && visit() && id === sessionOrigin(kind) && current();
     try {
       const signal = AbortSignal.any([
         run.signal,
         AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
       ]);
-      const { status, thread } = await findForkSource(id, valid, signal);
+      const { status, thread } = await findSessionOrigin(
+        kind,
+        id,
+        valid,
+        signal,
+      );
       if (!valid()) return false;
       if (!thread)
         throw new Error(
-          status === "done"
-            ? "The source session is unavailable in this account."
-            : "Could not verify the source session. Try opening it again.",
+          status === "done" || status === "excluded"
+            ? `The ${kind} session is unavailable in this account.`
+            : `Could not verify the ${kind} session. Try opening it again.`,
         );
       const staged = {
+        kind,
         id,
-        fork,
+        child,
         current: valid,
         removed: false,
         opened: false,
+        wasAttached: subscription === child,
+        async verifyRead() {
+          if (!valid()) return false;
+          const recheck = AbortSignal.any([
+            run.signal,
+            AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+          ]);
+          const match = await findSessionOrigin(kind, id, valid, recheck);
+          if (!valid()) return false;
+          if (!match.thread || staged.removed)
+            throw new Error(`The ${kind} session is no longer available.`);
+          return true;
+        },
       };
-      openingForkSource = staged;
+      openingOrigin = staged;
       try {
         await attach(id, selection, peer, null, INITIAL_HISTORY, staged);
       } finally {
         // The relay changes its attachment even when the new resume fails or is dismissed.
-        if (!staged.opened && visit() && subscription === fork)
-          await restoreForkAttachment(fork, peer, visit);
+        if (
+          !staged.opened &&
+          visit() &&
+          (subscription === child || (!staged.wasAttached && frozenReceipt))
+        )
+          await restoreOriginChild(child, peer, visit, staged.wasAttached);
       }
       return staged.opened && state.selectedId === id;
     } finally {
-      if (forkSourceLookup === run) {
-        openingForkSource = null;
-        forkSourceLookup = null;
+      if (originLookup === run) {
+        openingOrigin = null;
+        originLookup = null;
       }
     }
   }
 
-  async function restoreForkAttachment(fork, peer, visit) {
+  async function restoreOriginChild(child, peer, visit, wasAttached) {
     const account = catalogAccount;
+    function restore(reply, attached) {
+      if (!visit()) {
+        if (
+          attached &&
+          peer === socket &&
+          account === catalogAccount &&
+          state.selectedId !== child
+        )
+          request("thread/unsubscribe", { threadId: child }).catch(() => {});
+        return;
+      }
+      if (reply?.thread?.id !== child || !activeOriginSession(reply.thread))
+        throw new Error("The original session is no longer available.");
+      state.thread = {
+        ...state.thread,
+        source: reply.thread.source,
+        sessionId: reply.thread.sessionId,
+        threadSource: reply.thread.threadSource,
+        parentThreadId: reply.thread.parentThreadId,
+        forkedFromId: reply.thread.forkedFromId,
+        canAcceptDirectInput:
+          wasAttached && reply.thread.canAcceptDirectInput === true,
+      };
+      subscription = attached ? child : null;
+      changed();
+    }
     try {
-      await request(
-        "thread/resume",
-        { threadId: fork, excludeTurns: true },
-        (reply) => {
-          if (!visit()) {
-            if (
-              peer === socket &&
-              account === catalogAccount &&
-              state.selectedId !== fork
-            )
-              request("thread/unsubscribe", { threadId: fork }).catch(() => {});
-            return;
-          }
-          if (reply?.thread?.id !== fork || !activeForkSession(reply.thread))
-            throw new Error("The original fork is no longer available.");
-          state.thread = {
-            ...state.thread,
-            forkedFromId: reply.thread.forkedFromId,
-            canAcceptDirectInput: reply.thread.canAcceptDirectInput === true,
-          };
-          subscription = fork;
-          changed();
-        },
-      );
+      try {
+        await request(
+          "thread/resume",
+          { threadId: child, excludeTurns: true },
+          (reply) => restore(reply, true),
+        );
+      } catch (error) {
+        if (wasAttached || !visit() || !unloadedManagedAgent(error))
+          throw error;
+        await request(
+          "thread/read",
+          { threadId: child, includeTurns: false },
+          (reply) => restore(reply, false),
+        );
+      }
     } catch (error) {
       if (visit()) {
         subscription = null;
+        frozenReceipt = false;
         state.thread = { ...state.thread, canAcceptDirectInput: false };
         changed();
         throw error;
@@ -5414,7 +5564,8 @@ export function createAgentClient({
   }
 
   function clearThread() {
-    cancelForkSource();
+    previousAttachedId = unavailableParent = null;
+    cancelOriginLookup();
     loadedHistoryAccount = null;
     clearGoal();
     state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
@@ -5490,19 +5641,21 @@ export function createAgentClient({
     peer,
     sideStorage = null,
     history = INITIAL_HISTORY,
-    fromFork = null,
+    fromOrigin = null,
   ) {
     const account = catalogAccount;
     const current = () =>
       selection === generation &&
       socket === peer &&
-      (!fromFork || account === catalogAccount);
+      (!fromOrigin || account === catalogAccount);
     const parent = state.mainId;
     function verify(thread) {
       if (thread.id !== id)
         throw new Error("The daemon returned a different session.");
-      if (fromFork && (fromFork.removed || !activeForkSession(thread)))
-        throw new Error("The source session is no longer available.");
+      if (fromOrigin && (fromOrigin.removed || !activeOriginSession(thread)))
+        throw new Error(
+          `The ${fromOrigin.kind} session is no longer available.`,
+        );
       if (sideStorage === "attached" && thread.attachedToThreadId !== parent)
         throw new Error(
           "The side conversation belongs to a different session.",
@@ -5520,7 +5673,7 @@ export function createAgentClient({
     const job = Promise.resolve()
       .then(async () => {
         if (!current()) return;
-        if (!fromFork && subscription && subscription !== id) {
+        if (!fromOrigin && subscription && subscription !== id) {
           const leaving = request("thread/unsubscribe", {
             threadId: subscription,
           });
@@ -5532,7 +5685,7 @@ export function createAgentClient({
           });
         }
         if (!id || !current()) return;
-        function show(thread, page) {
+        function show(thread, page, readOnlyError = null) {
           verify(thread);
           if (
             singleThreadId &&
@@ -5544,7 +5697,7 @@ export function createAgentClient({
             unavailable("This session was archived.", "archived");
             return;
           }
-          if (fromFork) {
+          if (fromOrigin) {
             if (
               !Array.isArray(page?.data) ||
               page.data.some(
@@ -5558,22 +5711,28 @@ export function createAgentClient({
               !(page.nextCursor === null || typeof page.nextCursor === "string")
             )
               throw new Error(
-                "The daemon did not return a valid source history.",
+                `The daemon did not return a valid ${fromOrigin.kind} history.`,
               );
             generation = ++selection;
             setMain(id);
             clearThread();
-            state.selectedId = subscription = id;
+            state.selectedId = id;
+            subscription = readOnlyError ? null : id;
             activeSideStorage = null;
             state.error = state.sessionUnavailable = null;
-            fromFork.opened = true;
-            request("thread/unsubscribe", { threadId: fromFork.fork }).catch(
-              () => {},
-            );
+            fromOrigin.opened = true;
+            if (fromOrigin.wasAttached)
+              request("thread/unsubscribe", {
+                threadId: fromOrigin.child,
+              }).catch(() => {});
+          }
+          if (readOnlyError) {
+            state.error = `Opened read-only. ${readOnlyError}`;
+            frozenReceipt = true;
           }
           state.thread = {
             ...thread,
-            ...(fromFork && {
+            ...(fromOrigin && {
               canAcceptDirectInput: thread.canAcceptDirectInput === true,
             }),
             isPinned: Boolean(
@@ -5631,15 +5790,15 @@ export function createAgentClient({
               ...(!filePreviewOnly && { initialTurnsPage: history }),
             },
             (result) => {
-              if (socket !== peer || (fromFork && account !== catalogAccount))
+              if (socket !== peer || (fromOrigin && account !== catalogAccount))
                 return;
-              if (!current() || (fromFork && !fromFork.current())) {
+              if (!current() || (fromOrigin && !fromOrigin.current())) {
                 // A successful resume subscribes even when the user has already selected another thread.
                 if (
                   (state.selectedId !== id || removed) &&
-                  (!openingForkSource ||
-                    openingForkSource === fromFork ||
-                    openingForkSource.id !== id)
+                  (!openingOrigin ||
+                    openingOrigin === fromOrigin ||
+                    openingOrigin.id !== id)
                 )
                   request("thread/unsubscribe", { threadId: id }).catch(
                     (error) => {
@@ -5648,7 +5807,7 @@ export function createAgentClient({
                   );
                 return;
               }
-              if (!fromFork) subscription = id;
+              if (!fromOrigin) subscription = id;
               resumed = true;
               if (!filePreviewOnly && !result.initialTurnsPage)
                 throw new Error(
@@ -5665,7 +5824,7 @@ export function createAgentClient({
         } catch (error) {
           if (!current()) return;
           if (resumed) {
-            if (subscription === id || fromFork) {
+            if (subscription === id || fromOrigin) {
               if (subscription === id) subscription = null;
               request("thread/unsubscribe", { threadId: id }).catch(() => {});
             }
@@ -5673,7 +5832,13 @@ export function createAgentClient({
           }
           if (sideStorage && /\bis archived\b/i.test(error.message))
             throw error;
-          if (sideStorage === "temporary" || fromFork) throw error;
+          if (
+            sideStorage === "temporary" ||
+            (fromOrigin &&
+              (fromOrigin.kind !== "parent" || !unloadedManagedAgent(error)))
+          )
+            throw error;
+          if (fromOrigin && !(await fromOrigin.verifyRead())) return;
           if (
             singleThreadId &&
             !sideStorage &&
@@ -5686,14 +5851,13 @@ export function createAgentClient({
           receiptReads.delete(id);
           // Freeze the receipt before loading history so it cannot describe a later, unseen result.
           const metadata = await readThread(id);
-          if (!current()) return;
+          if (!current() || (fromOrigin && !fromOrigin.current())) return;
           verify(metadata.thread);
           const page = filePreviewOnly
             ? null
             : await request("thread/turns/list", { threadId: id, ...history });
-          if (!current()) return;
-          state.error = `Opened read-only. ${error.message}`;
-          frozenReceipt = true;
+          if (!current() || (fromOrigin && !(await fromOrigin.verifyRead())))
+            return;
           show(
             {
               ...sessionMetadata(metadata),
@@ -5701,12 +5865,13 @@ export function createAgentClient({
               readState: readReceipt(metadata.readState),
             },
             page,
+            error.message,
           );
         }
       })
       .catch((error) => {
         if (!current()) return;
-        if (fromFork) throw error;
+        if (fromOrigin) throw error;
         if (!singleThreadId || sideStorage) {
           state.threadLoadError = error.message;
           throw error;
@@ -5714,7 +5879,7 @@ export function createAgentClient({
         unavailable(error.message);
       })
       .finally(() => {
-        if (current() && (!fromFork || fromFork.opened)) {
+        if (current() && (!fromOrigin || fromOrigin.opened)) {
           state.loadingThread = false;
           changed();
         }
@@ -5776,6 +5941,17 @@ export function createAgentClient({
     if (removed) return Promise.reject(new Error(state.sessionUnavailable));
     if (decisionCheck?.run) stopDecisionCheck();
     if (unreadCheck?.run) stopUnreadSearch();
+    const previous =
+      daemonVersion &&
+      !daemonVersionAtLeast(daemonVersion, 168) &&
+      !sideId &&
+      id &&
+      state.mainId === state.selectedId &&
+      subscription === state.selectedId &&
+      historyAvailability(state.selectedId) === "online" &&
+      activeOriginSession(state.thread)
+        ? state.selectedId
+        : null;
     setMain(id);
     sideOpen = null;
     state.creatingSide = false;
@@ -5797,7 +5973,9 @@ export function createAgentClient({
       return openSide("reuse", sideId, "", [], true);
     }
     state.sideError = null;
-    return selectThread(id);
+    const open = selectThread(id);
+    previousAttachedId = previous;
+    return open;
   }
 
   async function createSession(
@@ -6725,7 +6903,8 @@ export function createAgentClient({
       state.observedQuestions = [];
       state.historyTurn = null;
       state.hookRuns = [];
-      cancelForkSource();
+      previousAttachedId = unavailableParent = null;
+      cancelOriginLookup();
       catalogAccount++;
       closeArchived();
       projectListing = null;
@@ -6798,6 +6977,12 @@ export function createAgentClient({
       return;
     }
     const id = p.threadId;
+    if (id && (method === "thread/archived" || method === "thread/deleted")) {
+      if (id === sessionOrigin("parent")) unavailableParent = id;
+      if (id === previousAttachedId) previousAttachedId = null;
+    } else if (method === "thread/unarchived" && id === unavailableParent) {
+      unavailableParent = null;
+    }
     if (method === "thread/unarchived" || method === "thread/deleted")
       forgetArchived(id);
     if (method === "web/autoAnswer/changed") {
@@ -6818,7 +7003,7 @@ export function createAgentClient({
       return;
     }
     if (method === "thread/closed") {
-      if (openingForkSource?.id === id) openingForkSource.removed = true;
+      if (openingOrigin?.id === id) openingOrigin.removed = true;
       for (const [key, draft] of temporaryDrafts)
         if (draft.sideId === id)
           finishSideDraft(
@@ -6844,7 +7029,7 @@ export function createAgentClient({
         chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
       );
     if (method === "thread/archived" || method === "thread/deleted") {
-      if (openingForkSource?.id === id) openingForkSource.removed = true;
+      if (openingOrigin?.id === id) openingOrigin.removed = true;
       decisionRows.delete(id);
       unreadRows.delete(id);
       unreadOnlyRows.delete(id);
@@ -7298,7 +7483,8 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
-    cancelForkSource();
+    previousAttachedId = unavailableParent = null;
+    cancelOriginLookup();
     stopDecisionCheck(true);
     clearUnreadSearch();
     unreadPages.clear();
@@ -7955,8 +8141,8 @@ export function createAgentClient({
     setCatalogFilter,
     narrowCatalogSearch,
     catalogSessionById,
-    forkSourceId,
-    openForkSource,
+    sessionOrigin,
+    openSessionOrigin,
     findSessionById,
     findSessionLink,
     searchCatalogById,
