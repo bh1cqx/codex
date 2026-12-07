@@ -274,6 +274,18 @@ async function check(browser, mobile) {
     assert(await isFocused(page.locator("#conversation-title")));
     await back.click();
     await page.locator('[data-filter="all"]').click();
+    const queryField = page.locator("#query");
+    assert.equal(await first.locator(".draft-attachment").count(), 0);
+    await queryField.fill("STAR.PNG");
+    await first
+      .locator(".draft-attachment mark")
+      .getByText("star.png", { exact: true })
+      .waitFor();
+    await row(page, ids[1]).waitFor({ state: "detached" });
+    await queryField.fill("Fixture");
+    await row(page, ids[1]).waitFor();
+    assert.equal(await first.locator(".draft-attachment").count(), 0);
+    await queryField.fill("");
     await first.press("Enter");
     await page.locator("#attach-image:enabled").waitFor();
     assert(await isFocused(page.locator("#conversation-title")));
@@ -300,6 +312,7 @@ async function check(browser, mobile) {
     assert(!rpc.some((request) => request?.includes(firstLine)));
     assert(!rpc.some((request) => request?.includes("telescope")));
     assert(!rpc.some((request) => request?.includes(noMatch)));
+    assert(!rpc.some((request) => request?.toLowerCase().includes("star.png")));
     assert.equal(submissions, 0);
   } finally {
     await context.close();

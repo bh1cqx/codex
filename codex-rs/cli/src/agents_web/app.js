@@ -5325,10 +5325,12 @@ function renderCatalog(calendarChanged = false) {
         ? draftExcerpt(readDraft(thread.id))
         : "";
     const attachments =
-      filter === "drafts" ? attachmentDrafts.names(thread.id) : null;
+      (filter === "drafts" || match) && attachmentDrafts.has(thread.id)
+        ? attachmentDrafts.names(thread.id)
+        : null;
     const attachmentName =
       (match && attachments?.find((name) => match.test(name))) ||
-      attachments?.[0];
+      (filter === "drafts" && attachments?.[0]);
     if (thread.id === exactId && !found) continue;
     const savedMatch =
       thread.id === exactId
@@ -11306,7 +11308,7 @@ function setAttachments(id, attachments, recordEdit = true) {
     if (recordEdit || !present) recordDraftEdit(id, present);
   }
   if (hadAttachments !== attachmentDrafts.has(id)) attachmentSessionIds = null;
-  updateDraftCatalog(id, hadDraft, filter === "drafts");
+  updateDraftCatalog(id, hadDraft, filter === "drafts" || catalogMatch);
   if (state?.selectedId === id) composerState();
 }
 function attachmentInput(attachment) {
