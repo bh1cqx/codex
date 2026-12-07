@@ -200,6 +200,29 @@ async function check(browser, phone) {
         .waitFor();
       return openingPosition(i);
     };
+    const watchReturn = (id, y) =>
+      page.evaluate(({ id, y }) => {
+        const catalog = document.getElementById("catalog");
+        window.returnFrames = new Promise((resolve, reject) => {
+          const positions = [];
+          let frames = 0;
+          const sample = () => {
+            const row = document.activeElement;
+            if (row?.dataset.threadId === id && catalog.clientHeight) {
+              const top = Math.round(
+                row.getBoundingClientRect().top -
+                  catalog.getBoundingClientRect().top,
+              );
+              if (positions.length || Math.abs(top - y) <= 2)
+                positions.push(top);
+            }
+            if (positions.length === 24) resolve(positions);
+            else if (++frames < 240) requestAnimationFrame(sample);
+            else reject(new Error("The returned session did not regain its saved position."));
+          };
+          requestAnimationFrame(sample);
+        });
+      }, { id, y });
     const returned = async (target, y) => {
       await page.locator("#workspace.reading").waitFor({ state: "hidden" });
       assert(await target.evaluate((el) => el === document.activeElement));
@@ -381,6 +404,7 @@ async function check(browser, phone) {
         .getByText(threads[i].name, { exact: true })
         .waitFor();
       pageLimits.length = 0;
+      if (viaHistory) await watchReturn(threads[i].id, y);
       if (viaHistory) await page.goBack();
       else await back.click();
       await page.locator("#workspace.reading").waitFor({ state: "hidden" });
@@ -414,6 +438,13 @@ async function check(browser, phone) {
           ),
       );
       await returned(row(i), y);
+      if (viaHistory) {
+        const positions = await page.evaluate(() => window.returnFrames);
+        assert(
+          positions.every((top) => Math.abs(top - y) <= 2),
+          `Expected the returned row at ${y}px on every frame, got ${positions.join(", ")}`,
+        );
+      }
       delayedPreviews = false;
       assert.equal(await query.inputValue(), "Weekly");
       assert.equal(await grouping.inputValue(), "directory");
