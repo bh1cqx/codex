@@ -6142,9 +6142,10 @@ function clearHistoryInput() {
 }
 // A nested scroller or a selection can consume the input without scrolling the transcript.
 function expectHistoryScroll(event) {
-  if (!followingLatest || !mobileActivityLayout.matches) return;
   if (event.target.closest("input, textarea, select, [contenteditable=true]"))
     return;
+  if (openingUnread?.id === state.selectedId) openingUnread = null;
+  if (!followingLatest || !mobileActivityLayout.matches) return;
   cancelAnimationFrame(historyInputFrame);
   historyInputFrame = requestAnimationFrame(() => {
     historyInputFrame = requestAnimationFrame(clearHistoryInput);
@@ -6160,14 +6161,16 @@ scroller.addEventListener(
 scroller.addEventListener(
   "wheel",
   (event) => {
-    if (event.deltaY < 0 && !event.ctrlKey) expectHistoryScroll(event);
+    if (event.deltaY && !event.ctrlKey && (openingUnread || event.deltaY < 0))
+      expectHistoryScroll(event);
   },
   { passive: true },
 );
 scroller.addEventListener("keydown", (event) => {
   if (
     ["ArrowUp", "PageUp", "Home", "Tab"].includes(event.key) ||
-    (event.key === " " && event.shiftKey)
+    (event.key === " " && (event.shiftKey || openingUnread)) ||
+    (openingUnread && ["ArrowDown", "PageDown", "End"].includes(event.key))
   )
     expectHistoryScroll(event);
 });
@@ -6525,6 +6528,11 @@ async function openFirstUnread(id, receipt) {
     if (state.selectedId !== id) await openThread(id);
     if (openingUnread !== pending || state.selectedId !== id || !state.thread)
       return;
+    // The resume response can arrive before the conversation becomes visible.
+    if (frame && renderedThread !== id) {
+      cancelAnimationFrame(frame);
+      render();
+    }
     if (state.readConflictRevision === receipt.revision)
       throw new Error(
         "Read state changed. Reopen the session to find its first unread turn.",
@@ -6555,7 +6563,7 @@ async function openFirstUnread(id, receipt) {
     )
       throw new Error("The first unread turn is no longer available.");
   } catch (error) {
-    if (state.selectedId === id) showError(error);
+    if (openingUnread === pending && state.selectedId === id) showError(error);
   } finally {
     if (openingUnread === pending) openingUnread = null;
   }
