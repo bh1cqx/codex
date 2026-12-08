@@ -4979,9 +4979,26 @@ export function installNavigator({
         rows = [...list.querySelectorAll(foldedGroups)];
     }
     const index = rows.indexOf(document.activeElement);
-    if (!rows.length || (index < 0 && !fromQuery)) return;
-    const step = ["ArrowUp", "PageUp"].includes(event.key) ? -1 : 1;
     const last = rows.length - 1;
+    if (last < 0) return;
+    const step = ["ArrowUp", "PageUp"].includes(event.key) ? -1 : 1;
+    const more = byId("more-sessions");
+    const footer = more.hidden ? byId("retry-catalog") : more;
+    if (step < 0 && event.target === footer && !footer.hidden) {
+      event.preventDefault();
+      focusCatalogBoundary(list, rows[last]);
+      return;
+    }
+    if (index < 0 && !fromQuery) return;
+    if (
+      index === last &&
+      ["ArrowDown", "PageDown"].includes(event.key) &&
+      !footer.hidden
+    ) {
+      event.preventDefault();
+      footer.focus();
+      return;
+    }
     if (event.key === "End" || (fromQuery && step < 0)) {
       event.preventDefault();
       focusCatalogBoundary(list, rows[last]);
