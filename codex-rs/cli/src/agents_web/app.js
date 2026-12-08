@@ -43,7 +43,7 @@ import {
   rasterMime,
   rasterUrl,
 } from "./file-preview.js";
-import { inlineImage, TabAttachmentDrafts } from "./attachment-drafts.js";
+import { inlineImage, installDraftScope, TabAttachmentDrafts } from "./attachment-drafts.js";
 import {
   followupLabels,
   inlineMarkdownTokens,
@@ -259,6 +259,33 @@ async function checkWebUpdate() {
   }
 }
 
+let accountResetting = false;
+let pendingDraftIdentity;
+function readDraftIdentity() {
+  if (pendingDraftIdentity) return pendingDraftIdentity;
+  const request = client.catalogViewOwner().finally(() => {
+    if (pendingDraftIdentity === request) pendingDraftIdentity = null;
+  });
+  return (pendingDraftIdentity = request);
+}
+const draftScope = installDraftScope(
+  readDraftIdentity,
+  (key, value) => attachmentDrafts.saveValue(key, value),
+  () => {
+    accountResetting = true;
+    client.close();
+    try {
+      for (const key of [
+        catalogViewKey,
+        "codex-web-session-visits",
+        "codex-web-viewed-diffs",
+      ]) sessionStorage.removeItem(key);
+    } catch {}
+    history.replaceState(null, "", location.href);
+    location.reload();
+  },
+  schedule,
+);
 let diffReviewAccount;
 const reconnectInputs = installReconnectInputs();
 const client = createAgentClient({
@@ -302,6 +329,8 @@ const client = createAgentClient({
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   beforeDisconnect(current) {
+    pendingDraftIdentity = null;
+    draftScope.interrupted();
     closeCatalogPreview(false);
     diffPanel.resetReviewOwner();
     pendingLinkedTab?.finish();
@@ -328,6 +357,7 @@ const client = createAgentClient({
     reconnectInputs.capture(current);
   },
   onConnected() {
+    draftScope.connected();
     reconnectInputs.connected(state);
     $("discard-pending-preferences")?.remove();
     void checkWebUpdate();
@@ -344,8 +374,13 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    if (accountResetting) return;
     if (diffReviewAccount !== next.catalogAccount) {
-      if (diffReviewAccount !== undefined) diffPanel.resetReviewOwner();
+      if (diffReviewAccount !== undefined) {
+        pendingDraftIdentity = null;
+        draftScope.check(true);
+        diffPanel.resetReviewOwner();
+      }
       diffReviewAccount = next.catalogAccount;
     }
     reconnectInputs.visit(next);
@@ -678,8 +713,8 @@ function rememberReconnectOwner(id) {
     reconnectOwners.set(id, state.thread.name || "saved session");
 }
 
-const draftPrefix = "codex-draft:";
-const draftOrderKey = "codex-draft-edit-order";
+const draftPrefix = draftScope.prefix + "codex-draft:";
+const draftOrderKey = draftScope.prefix + "codex-draft-edit-order";
 const draftEdits = new Map();
 let editSequence = 0;
 let draftOrderUnsaved = false;
@@ -695,7 +730,7 @@ try {
 } catch {
   // Drafts still work in memory when tab storage is unavailable.
 }
-const draftDeliveryKey = "codex-pending-side-drafts";
+const draftDeliveryKey = draftScope.prefix + "codex-pending-side-drafts";
 const draftDeliveries = new Map();
 try {
   for (const draft of JSON.parse(
@@ -723,6 +758,7 @@ try {
   // Current-tab drafts still work if browser storage is unavailable.
 }
 function recordDraftDelivery(change) {
+  if (change.text || change.images?.length) draftScope.claim();
   if (change.status === "queued" && !change.target) {
     // The temporary queue owns delivery until the daemon starts the queued message.
     draftDeliveries.set(change.id, change);
@@ -2100,7 +2136,7 @@ function closeConversationDiff() {
   else updateUrl(state.mainId, true, sideSelected() ? state.selectedId : null);
 }
 
-function askAboutDiff({
+async function askAboutDiff({
   threadId,
   turnId,
   path,
@@ -2132,6 +2168,9 @@ function askAboutDiff({
   ].filter(Boolean);
   const note = `${filename || (git ? "Unattributed Git change" : "Recorded change")}${ranges.length ? ` (${ranges.join(", ")})` : ""}\n${fencedMarkdown(excerpt, "diff")}`;
   if (diffWindow || fileWindow) {
+    const current = client.sessionVisit(threadId);
+    if (!(await draftScope.ready()) || !current() || accountResetting)
+      throw new Error("The session changed. Select the diff lines again.");
     const next = [readDraft(threadId), note].filter(Boolean).join("\n\n");
     try {
       if (!attachmentDrafts.saveValue(`${draftPrefix}${threadId}`, next))
@@ -10680,7 +10719,10 @@ function recordDraftEdit(id, present) {
 }
 function writeDraft(id, text) {
   if (!id) return;
-  if (text) rememberReconnectOwner(id);
+  if (text) {
+    draftScope.claim();
+    rememberReconnectOwner(id);
+  }
   if (recallEdit && id === selected) clearRecallEdit();
   const hadDraft = hasDraft(id);
   const showExcerpt = filter === "drafts" || catalogMatch;
@@ -10690,7 +10732,7 @@ function writeDraft(id, text) {
   else drafts.delete(id);
   try {
     if (text) attachmentDrafts.saveValue(`${draftPrefix}${id}`, text);
-    else sessionStorage.removeItem(`codex-draft:${id}`);
+    else sessionStorage.removeItem(`${draftPrefix}${id}`);
   } catch {
     // The in-memory draft remains available when tab storage is full or disabled.
   }
@@ -12141,10 +12183,11 @@ function reviewDialog() {
 }
 async function planCommand(prompt) {
   const threadId = state.selectedId;
+  const current = client.sessionVisit(threadId);
   if (prompt || state.thread.collaborationMode?.mode !== "plan") {
     await client.setMode("plan");
     if (prompt) {
-      if (state.selectedId !== threadId)
+      if (!current() || !canCompose())
         throw new Error("The selected session changed.");
       await client.send(prompt);
     }
@@ -12302,7 +12345,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
   }
 }
 
-const attachmentDrafts = new TabAttachmentDrafts(schedule);
+const attachmentDrafts = new TabAttachmentDrafts(schedule, draftScope.prefix);
 const pendingImageFiles = new WeakMap();
 let removedAttachment;
 const undoAttachment = $("undo-attachment");
@@ -12365,7 +12408,10 @@ function attachmentsFor(id) {
   return attachmentDrafts.get(id);
 }
 function setAttachments(id, attachments, recordEdit = true) {
-  if (attachments.length) rememberReconnectOwner(id);
+  if (attachments.length) {
+    draftScope.claim();
+    rememberReconnectOwner(id);
+  }
   const hadDraft = hasDraft(id);
   const hadAttachments = attachmentDrafts.has(id);
   const previous = attachmentDrafts.get(id);
@@ -12445,6 +12491,8 @@ async function imageUrl(file) {
 function addImages(files, replacementId) {
   const thread = state?.thread;
   if (
+    draftScope.pending ||
+    accountResetting ||
     !files.length ||
     !thread ||
     thread.canAcceptDirectInput === false ||
@@ -12574,7 +12622,8 @@ function renderAttachments(images) {
 }
 let filePicker;
 function chooseImages(replacementId) {
-  filePicker = { threadId: selected, replacementId };
+  if (draftScope.pending || accountResetting) return;
+  filePicker = { threadId: selected, account: state.catalogAccount, replacementId };
   const input = $("image-files");
   input.multiple = !replacementId;
   input.click();
@@ -12588,7 +12637,7 @@ $("image-files").onchange = (event) => {
   event.target.value = "";
   const target = filePicker;
   filePicker = null;
-  if (!target || target.threadId === selected)
+  if (!target || (target.threadId === selected && target.account === state.catalogAccount))
     addImages(files, target?.replacementId);
   else
     showError(
@@ -12673,6 +12722,8 @@ function renderTurnStatus() {
 }
 function canCompose() {
   return (
+    !accountResetting &&
+    !draftScope.pending &&
     state.connection === "connected" &&
     Boolean(state.thread) &&
     !state.creatingSide &&
@@ -12714,7 +12765,7 @@ function composerState() {
   const writable = canCompose();
   $("message").disabled =
     readOnly || !state.selectedId || (sideSelected() && !state.thread);
-  messageBox.readOnly = sending.get(state.selectedId) === "retained";
+  messageBox.readOnly = draftScope.pending || sending.get(state.selectedId) === "retained";
   if (recallEdit && (!recallEdit.visit() || !recallWritable(selected)))
     clearRecallEdit();
   messageBox.placeholder = sideSelected()
@@ -12846,6 +12897,7 @@ $("message").onkeydown = (event) => {
   }
 };
 async function deliverDraft(id, text, images, dispatch) {
+  if (!canCompose() || id !== state.selectedId) return;
   rememberReconnectOwner(id);
   if (removedAttachment?.threadId === id) removedAttachment = null;
   const temporary = sideSelected() && state.sideStorage === "temporary";
@@ -12912,7 +12964,8 @@ function clearSubmittedText(id, text) {
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
   const queue = event.submitter === $("queue-message");
-  if ($("send").disabled || (queue && $("queue-message").disabled)) return;
+  if (!canCompose() || $("send").disabled || (queue && $("queue-message").disabled))
+    return;
   if (recallEdit) clearRecallEdit();
   const id = state.selectedId;
   const text = messageBox.value;
@@ -14060,8 +14113,7 @@ function openPreferences(initial) {
     principal = false;
     ownerUnavailable = false;
     if (checkingOwner) sync();
-    void client
-      .catalogViewOwner()
+    void readDraftIdentity()
       .then(({ owner, accountPrincipal }) => {
         if (!current()) return;
         if (!/^[a-f0-9]{64}$/.test(owner)) throw new Error();
@@ -14095,6 +14147,7 @@ function openPreferences(initial) {
     const current = state?.preferences;
     const online = state?.connection === "connected";
     const loadError = state?.preferencesError;
+    node.toggleAttribute("data-checking-preference-owner", checkingOwner);
     for (const group of groups) group.hidden = checkingOwner;
     cancel.textContent = checkingOwner ? "Discard edits" : "Cancel";
     retry.textContent = checkingOwner ? "Retry account check" : "Retry";
@@ -16299,7 +16352,11 @@ function showWindowStatus(message) {
 
 function render() {
   frame = 0;
-  if (!state) return;
+  if (!state || accountResetting) return;
+  if (draftScope.pending) {
+    $("connection").dataset.state = state.connection;
+    return;
+  }
   renderArchiveNotice();
   const calendarChanged = !fileWindow && !diffWindow && syncCalendar();
   checkSearchOwner(calendarChanged);
@@ -16633,6 +16690,8 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("pagehide", (event) => {
+  if (accountResetting) return;
+  if (event.persisted) draftScope.suspend();
   pendingLinkedTab?.finish();
   // Some browsers dispatch visibilitychange after the final pagehide save.
   catalogViewHidden = true;
@@ -16645,7 +16704,10 @@ window.addEventListener("pagehide", (event) => {
   if (!event.persisted) client.close();
 });
 window.addEventListener("pageshow", (event) => {
-  if (event.persisted) resumeCalendar();
+  if (event.persisted) {
+    draftScope.check();
+    resumeCalendar();
+  }
 });
 window.addEventListener("focus", resumeCalendar);
 window.addEventListener("languagechange", resumeCalendar);
