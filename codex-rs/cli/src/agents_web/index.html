@@ -2062,6 +2062,15 @@
         </a>
         <span id="file-preview-meta"></span>
         <button
+          id="file-preview-copy-link"
+          type="button"
+          class="secondary"
+          aria-label="Copy preview link"
+          title="Copy preview link"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#link-icon" /></svg>
+        </button>
+        <button
           type="button"
           id="file-preview-find"
           class="secondary"
@@ -2259,6 +2268,9 @@
       </button>
       <button data-action="copy" type="button" role="menuitem" tabindex="-1">
         Copy path
+      </button>
+      <button data-action="copy-link" type="button" role="menuitem" tabindex="-1">
+        Copy preview link
       </button>
     </div>
     <dialog

@@ -121,6 +121,11 @@ async function verifyFoldable(browser) {
     assert(await catalog.isHidden());
     const message = page.locator("#message");
     await message.fill("Unsent count check");
+    await page.waitForFunction(() => {
+      const history = document.getElementById("history");
+      const bottom = history.scrollHeight - history.clientHeight;
+      return bottom > history.clientHeight && Math.abs(history.scrollTop - bottom) <= 1;
+    });
     await page.locator("#history").press("PageUp");
     await page.locator("#jump").waitFor();
     // Wait for the browser’s PageUp animation to finish before sampling a reading position.
