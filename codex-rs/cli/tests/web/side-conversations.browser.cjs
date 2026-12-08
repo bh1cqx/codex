@@ -591,6 +591,202 @@ async function temporary(browser) {
     await ctx.close();
   }
 }
+async function temporaryReadingPosition(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 390 : 1280, height: 800 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  page.setDefaultTimeout(6500);
+  try {
+    const api = backend();
+    const turns = Array.from({ length: 12 }, (_, i) =>
+      completed(`side-${i}`, `Read section ${i}`, `Answer ${i}. `.repeat(90)),
+    );
+    let replay, heldQueue;
+    const reply = (peer, id, result) =>
+      peer.send(JSON.stringify({ id, result }));
+    const sendTurns = (peer, items) => {
+      for (const turn of items)
+        peer.send(
+          JSON.stringify({
+            method: "turn/completed",
+            params: { threadId: temp, turn },
+          }),
+        );
+    };
+    const historyReads = [];
+    await fixture([other], (request) => {
+      const { peer, id, method, params } = request;
+      if (params?.threadId === temp) {
+        if (["thread/turns/list", "thread/items/list"].includes(method))
+          historyReads.push(method);
+        if (method === "thread/resume") {
+          reply(peer, id, {
+            thread: {
+              id: temp,
+              cwd: "/workspace/sample",
+              ephemeral: true,
+              forkedFromId: other,
+            },
+            initialTurnsPage: { data: [], nextCursor: null },
+          });
+          if (replay) {
+            sendTurns(peer, turns.slice(0, 4));
+            replay.resolve(() => sendTurns(peer, turns.slice(4)));
+          } else sendTurns(peer, turns);
+          return true;
+        }
+        if (method === "thread/queue/list" && heldQueue) {
+          heldQueue.resolve(() =>
+            reply(peer, id, { data: [], nextCursor: null }),
+          );
+          return true;
+        }
+      }
+      return api.handle(request);
+    })(page);
+    await page.goto(`${origin}/?thread=${other}#token=test`);
+    await chooser(page).click();
+    await page.locator("#new-side").click();
+    await route(page, other, temp);
+    const answer = page.locator('[data-item-id="side-6-a"]');
+    const history = page.locator("#history");
+    const last = page.locator('[data-item-id="side-11-a"]');
+    const inset = () =>
+      answer.evaluate(
+        (el) =>
+          el.getBoundingClientRect().top -
+          el.closest("#history").getBoundingClientRect().top,
+      );
+    const paint = () =>
+      page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+    const reopen = async () => {
+      replay = Promise.withResolvers();
+      heldQueue = Promise.withResolvers();
+      await chooser(page).click();
+      await page.locator(`[data-side-id="${temp}"]`).click();
+      await route(page, other, temp);
+      return Promise.all([replay.promise, heldQueue.promise]);
+    };
+    const cases = [
+      "return",
+      "leave-before-anchor",
+      "leave-after-anchor",
+      "dialog",
+      "latest",
+    ];
+    if (!mobile) cases.push("scroll");
+    for (const action of cases) {
+      await last.waitFor({ state: "attached" });
+      await answer.evaluate((el) => {
+        const scroller = el.closest("#history");
+        scroller.dispatchEvent(
+          new WheelEvent("wheel", { bubbles: true, deltaY: -100 }),
+        );
+        scroller.scrollTop +=
+          el.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top -
+          60;
+      });
+      await page.locator("#jump").waitFor();
+      const before = await inset();
+      await goMain(page).click();
+      await route(page, other, null);
+      let [releaseTurns, releaseQueue] = await reopen();
+      await page
+        .locator('[data-item-id="side-3-a"]')
+        .waitFor({ state: "attached" });
+      assert.equal(await answer.count(), 0);
+      let scrolledTop;
+      if (action.startsWith("leave-")) {
+        if (action === "leave-after-anchor") {
+          releaseTurns();
+          await last.waitFor({ state: "attached" });
+          await paint();
+          assert(
+            Math.abs((await inset()) - before) <= 2,
+            "A replayed anchor should restore before its queue replies",
+          );
+        }
+        // The previous queue reply may arrive after a new visit to the same child.
+        if (mobile) await goMain(page).tap();
+        else await goMain(page).click();
+        await route(page, other, null);
+        const staleQueue = releaseQueue;
+        [releaseTurns, releaseQueue] = await reopen();
+        staleQueue();
+        await page
+          .locator('[data-item-id="side-3-a"]')
+          .waitFor({ state: "attached" });
+        assert.equal(await answer.count(), 0);
+      } else if (action === "dialog") {
+        await page.locator("#find-prompt").click();
+        await page.locator("#navigator[open]").waitFor();
+      } else if (action === "scroll" || action === "latest") {
+        const scrollEnd = history.evaluate(
+          (el) =>
+            new Promise((done) => {
+              el.addEventListener("scrollend", () => done(el.scrollTop), {
+                once: true,
+              });
+            }),
+        );
+        if (mobile) {
+          await history.press("ArrowDown");
+        } else {
+          await history.hover();
+          await page.mouse.wheel(0, 150);
+        }
+        scrolledTop = await scrollEnd;
+        assert(
+          scrolledTop > 0,
+          "The navigation input must scroll the transcript",
+        );
+        if (action === "latest") {
+          if (mobile) await page.locator("#jump").tap();
+          else await page.locator("#jump").click();
+        }
+      }
+      releaseTurns();
+      releaseQueue();
+      replay = heldQueue = null;
+      await last.waitFor({ state: "attached" });
+      await paint();
+      if (action === "dialog") {
+        await page.locator("#close-navigator").click();
+        await page.locator("#navigator").waitFor({ state: "hidden" });
+        await paint();
+      }
+      if (action === "scroll") {
+        const top = await history.evaluate((el) => el.scrollTop);
+        assert(
+          Math.abs(top - scrolledTop) <= 2,
+          "Replay overrode the newer wheel scroll",
+        );
+      } else if (action === "latest") {
+        const gap = await history.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        );
+        assert(gap <= 1, "Latest must take precedence over the pending replay");
+      } else {
+        assert(
+          Math.abs((await inset()) - before) <= 2,
+          "Reopening the same temporary side moved the earlier reply",
+        );
+      }
+    }
+    assert.deepEqual(historyReads, []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function recoverQueued(browser) {
   const ctx = await browser.newContext();
   try {
@@ -847,6 +1043,7 @@ if (require.main === module)
       for (const mobile of [false, true]) {
         await check(b, mobile);
         await checkArchive(b, mobile);
+        await temporaryReadingPosition(b, mobile);
       }
       await externalSideAvailability(b);
       await newFromChooser(b);
