@@ -473,6 +473,63 @@ async function verify(browser, phone, liveMoves = false) {
     await context.close();
   }
 }
+async function verifyRowRenameShortcut(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    const ids = [1, 2, 3].map((n) => `00000000-0000-4000-9000-00000000000${n}`);
+    const writes = [];
+    await fixture(ids, ({ method, params }) => {
+      if (method === "thread/name/set") writes.push(params);
+    })(page);
+    await page.goto(`${origin}/#token=test`);
+    const rows = page.locator(".session-row");
+    const row = rows.nth(1);
+    await row.focus();
+    const dialog = page.getByRole("dialog", {
+      name: "Rename session",
+      exact: true,
+    });
+    const field = dialog.getByRole("textbox");
+    await row.press("Shift+F2");
+    await row.dispatchEvent("keydown", { key: "F2", isComposing: true });
+    assert(!(await dialog.isVisible()));
+    await row.press("F2");
+    assert.equal(await field.inputValue(), "Fixture 1");
+    await field.fill("Filed report");
+    await field.press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+    await row.getByText("Filed report", { exact: true }).waitFor();
+    assert.deepEqual(writes, [{ threadId: ids[1], name: "Filed report" }]);
+    assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+
+    await row.focus();
+    assert.equal(await row.getAttribute("aria-keyshortcuts"), "F2");
+    await row.press("Shift+F10");
+    const rename = page.getByRole("menuitem", { name: "Rename", exact: true });
+    assert.equal(await rename.locator("kbd").innerText(), "F2");
+    await page.keyboard.press("Escape");
+    await row.locator("xpath=ancestor::li[1]").locator(".row-pin").press("F2");
+    await page.locator("#query").press("F2");
+    assert(!(await dialog.isVisible()));
+    await row.press("Escape");
+    await rows.nth(0).click({ modifiers: ["Control"] });
+    await row.click({ modifiers: ["Control"] });
+    assert.equal(
+      await rows.and(page.locator('[aria-pressed="true"]')).count(),
+      2,
+    );
+    await row.press("F2");
+    assert(!(await dialog.isVisible()));
+    assert.equal(await row.getAttribute("aria-keyshortcuts"), null);
+    assert.equal(writes.length, 1);
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyRenameWhileFiltered(browser) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
@@ -915,6 +972,7 @@ if (require.main === module)
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
+      await verifyRowRenameShortcut(browser);
       await verifyRenameWhileFiltered(browser);
       await verifyPendingStatusPosition(browser);
       await verifyPreviewReadingRow(browser);
