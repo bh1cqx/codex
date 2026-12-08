@@ -193,6 +193,11 @@ export const SESSION_COLORS = Object.freeze([
   "rose",
   "violet",
 ]);
+export function matchesSessionColor(filter, assigned) {
+  if (!filter) return true;
+  if (filter === "none") return !assigned;
+  return filter === "any" ? Boolean(assigned) : filter === assigned;
+}
 const sessionColorStyles = new Set(["marker", "background"]);
 function validSessionColors(colors, allowClear = false) {
   return (
@@ -1098,6 +1103,7 @@ export function createAgentClient({
   let verifyLoadedMembership = false;
   let catalogAccount = 0;
   let catalogViewRequest;
+  let savedViewCapability;
   let confirmedCatalogIds;
   let catalogColor = "";
   let catalogDraftIds = null;
@@ -2159,6 +2165,20 @@ export function createAgentClient({
         !validSessionColors(preferences.sessionColors))
     )
       throw new Error("The host returned invalid appearance preferences.");
+    if (
+      catalogColor === "none" &&
+      (unreadCheck || (decisionCheck && !decisionCheck.global))
+    ) {
+      const before = state.preferences?.sessionColors ?? {};
+      const after = preferences.sessionColors ?? {};
+      if (
+        Object.keys(before).some((id) => !after[id]) ||
+        Object.keys(after).some((id) => !before[id])
+      ) {
+        clearUnreadSearch();
+        if (!decisionCheck?.global) stopDecisionCheck(true);
+      }
+    }
     state.preferences = {
       ...preferences,
       resourceMounts,
@@ -2194,10 +2214,31 @@ export function createAgentClient({
   function requestCatalogViews(action, params) {
     const peer = socket,
       account = catalogAccount;
-    const send = () => {
-      if (peer !== socket || account !== catalogAccount)
+    const current = () => peer === socket && account === catalogAccount;
+    const send = async () => {
+      if (!current())
         throw new Error("The session catalog changed. Reopen Saved views.");
-      return request(`web/catalogViews/${action}`, params);
+      const method = `web/catalogViews/${action}`;
+      if (action === "owner") return request(method, params);
+      const known =
+        savedViewCapability?.peer === peer && savedViewCapability.account === account
+          ? savedViewCapability.enabled
+          : undefined;
+      if (known || (action === "list" && known === undefined)) {
+        try {
+          const result = await request(method, { ...params, includeNoColor: true });
+          if (current())
+            savedViewCapability = { peer, account, enabled: result?.supportsNoColor === true };
+          return result;
+        } catch (error) {
+          if (action !== "list" || ![-32601, -32602].includes(error.code) || !current())
+            throw error;
+          savedViewCapability = { peer, account, enabled: false };
+        }
+      }
+      if (params.view?.color === "none")
+        throw new Error("This host cannot save No color views.");
+      return request(method, params);
     };
     // A reopened picker reads after any save still in flight from the last one.
     const previous = catalogViewRequest;
@@ -4279,11 +4320,7 @@ export function createAgentClient({
     return {
       ids,
       limit: THREAD_PAGE,
-      status:
-        ids.length ||
-        (catalogDirectory && !catalogColor && catalogDraftIds === null)
-          ? "loading"
-          : "done",
+      status: ids.length || (catalogDirectory && !hasFilterIds()) ? "loading" : "done",
       extra: new Set(),
       checked: new Set(),
       until: 0,
@@ -4293,19 +4330,24 @@ export function createAgentClient({
     };
   }
 
+  function hasFilterIds() {
+    return (
+      catalogDraftIds !== null || Boolean(catalogColor && catalogColor !== "none")
+    );
+  }
+
   function usesFilterPage() {
     if (catalogDraftIds !== null && !filterPage.ids.length) return true;
     return (
       (catalogDirectory ||
-        ((catalogColor || catalogDraftIds !== null) &&
-          verifyLoadedMembership)) &&
+        (hasFilterIds() && verifyLoadedMembership)) &&
       filterPage.status !== "fallback"
     );
   }
 
   function filteredCatalogIds(preferences) {
     const colors = preferences?.sessionColors ?? {};
-    if (!catalogColor && catalogDraftIds === null) return [];
+    if (!hasFilterIds()) return [];
     const ids =
       catalogDraftIds === null
         ? Object.keys(colors)
@@ -4320,11 +4362,8 @@ export function createAgentClient({
             ),
           ];
     if (!catalogColor) return ids;
-    return ids.filter((id) =>
-      catalogColor === "any"
-        ? Boolean(colors[id])
-        : colors[id] === catalogColor,
-    );
+    if (catalogColor === "none" && !preferences) return [];
+    return ids.filter((id) => matchesSessionColor(catalogColor, colors[id]));
   }
 
   function setCatalogFilter(color, draftIds = null, directory = "") {
@@ -4334,6 +4373,7 @@ export function createAgentClient({
       directory === catalogDirectory
     )
       return;
+    const previousPages = usesFilterPage();
     stopDecisionCheck(true);
     clearUnreadSearch();
     const newView =
@@ -4355,10 +4395,14 @@ export function createAgentClient({
     catalogDirectory = directory;
     catalogColor = color;
     catalogDraftIds = draftIds;
-    updateFilterPage(newView, keepDirectoryPages);
+    updateFilterPage(newView, keepDirectoryPages, previousPages);
   }
 
-  function updateFilterPage(newView, keepDirectoryPages = false) {
+  function updateFilterPage(
+    newView,
+    keepDirectoryPages = false,
+    previousPages = usesFilterPage(),
+  ) {
     const ids = filteredCatalogIds(state.preferences);
     const prior = filterPage;
     if (
@@ -4403,7 +4447,11 @@ export function createAgentClient({
           return true;
         }),
       );
-    if (state.connection === "connected") refresh(true).catch(report);
+    if (
+      state.connection === "connected" &&
+      (catalogColor !== "none" || previousPages || usesFilterPage())
+    )
+      refresh(true).catch(report);
   }
 
   async function lookupFilterRows(ids, peer, current) {
@@ -4445,7 +4493,7 @@ export function createAgentClient({
       page === filterPage &&
       peer === socket &&
       batch.account === catalogAccount;
-    const idFilter = catalogColor || catalogDraftIds !== null;
+    const idFilter = hasFilterIds();
     if (idFilter && !page.ids.length) {
       page.status = "done";
       return;
@@ -5537,7 +5585,7 @@ export function createAgentClient({
         (!catalogColor && !catalogDirectory && catalogDraftIds === null),
       directory: global ? "" : catalogDirectory,
       ids:
-        !global && (catalogColor || catalogDraftIds !== null)
+        !global && hasFilterIds()
           ? filteredCatalogIds(state.preferences)
           : null,
       offset: 0,
@@ -5685,6 +5733,12 @@ export function createAgentClient({
             check.eligibleIds ??= new Set(check.ids);
             if (!check.eligibleIds.has(row.id)) continue;
           }
+          if (
+            !check.global &&
+            catalogColor === "none" &&
+            (!state.preferences || state.preferences.sessionColors?.[row.id])
+          )
+            continue;
           if (!visibleThread(row) || row.archived || check.removed.has(row.id))
             continue;
           if (
@@ -8708,8 +8762,7 @@ export function createAgentClient({
           return false;
         if (!global && catalogColor) {
           const color = state.preferences?.sessionColors?.[row.id];
-          if (catalogColor === "any" ? !color : color !== catalogColor)
-            return false;
+          if (!matchesSessionColor(catalogColor, color)) return false;
         }
         return details.get(row.id)?.failedDecisionRead;
       });

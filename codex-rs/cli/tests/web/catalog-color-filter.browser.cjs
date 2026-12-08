@@ -136,8 +136,21 @@ async function verify(browser, touch, indexed) {
     );
     await page.keyboard.press("Escape");
     assert(await trigger.evaluate((el) => el === document.activeElement));
+    const uncolored = rows.slice(4, 25).map((_, i) => i + 4);
+    await choose("No color");
+    await expectIds(uncolored);
+    assert(
+      await page.locator(`#session-entry-${ids[4]}`).evaluate((node) =>
+        node.hasAttribute("data-pinned"),
+      ),
+    );
+    await hit(page.locator("#more-sessions"));
+    await expectIds(uncolored);
+    await page.waitForFunction(
+      () => document.getElementById("more-sessions").hidden,
+    );
     await choose("Any color");
-    await expectIds(indexed ? [0, 1, 2, 3, 25] : [0, 1, 2, 3]);
+    await expectIds([0, 1, 2, 3, 25]);
     if (indexed) {
       const menu = page.getByRole("menu", { name: "Session color filter" });
       const original = page.viewportSize();

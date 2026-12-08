@@ -1089,23 +1089,24 @@ export function installStatusFilters() {
   };
 }
 
+export function catalogColorLabel(value) {
+  if (value === "none") return "No color";
+  if (value === "any") return "Any color";
+  return value ? value[0].toUpperCase() + value.slice(1) : "All sessions";
+}
+
 export function installCatalogColorFilter(onChange) {
   const catalog = byId("catalog");
   const trigger = byId("filter-color");
   const menu = byId("catalog-color-menu");
   const marker = trigger.querySelector(".session-color-swatch");
-  for (const value of ["", "any", ...SESSION_COLORS]) {
+  for (const value of ["", "any", "none", ...SESSION_COLORS]) {
     const item = document.createElement("button");
     item.type = "button";
     item.tabIndex = -1;
     item.value = value;
     item.setAttribute("role", "menuitemradio");
-    const label =
-      value === "any"
-        ? "Any color"
-        : value
-          ? value[0].toUpperCase() + value.slice(1)
-          : "All sessions";
+    const label = catalogColorLabel(value);
     if (SESSION_COLORS.includes(value)) {
       const swatch = marker.cloneNode();
       swatch.hidden = false;
