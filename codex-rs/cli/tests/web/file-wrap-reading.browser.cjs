@@ -169,6 +169,25 @@ async function review(browser, mobile, detached, markdown) {
       if (selection) assert.equal(after.selection, term);
       return after;
     }
+    const prefKey = (await p.evaluate(
+      () => matchMedia("(max-width: 760px)").matches,
+    )) ? "mobileViewerWrap" : "desktopViewerWrap";
+    const setDefaultWrap = async () => {
+      const initialWrap = await wrap.getAttribute("aria-pressed");
+      peer.send(JSON.stringify({
+        method: "web/preferences/changed",
+        params: {
+          palette: "github",
+          colorScheme: "light",
+          mobileFontSizes: { other: 24 },
+          [prefKey]: initialWrap !== "true",
+        },
+      }));
+      await p.waitForFunction(
+        (v) => document.getElementById("file-preview-wrap").getAttribute("aria-pressed") !== v,
+        initialWrap,
+      );
+    };
     await pane.focus();
     if (markdown) {
       await pane
@@ -182,31 +201,31 @@ async function review(browser, mobile, detached, markdown) {
     const before = await passage();
     assert(before.visible);
     const firstReads = reads;
-    const initialWrap = await wrap.getAttribute("aria-pressed");
+    if (markdown) {
+      const rendered = p.locator("#file-preview-rendered"),
+        raw = p.locator("#file-preview-source");
+      await hit(rendered);
+      await retained(before);
+      await hit(raw);
+      await pane.locator("pre.preview-source").waitFor();
+      await setDefaultWrap();
+      await settle();
+      const sourceTop = await pane.evaluate((el) => {
+        el.scrollTop = el.scrollHeight / 3;
+        return el.scrollTop;
+      });
+      assert(sourceTop > 100);
+      await hit(rendered);
+      await retained(before);
+      await hit(raw);
+      await settle();
+      assert(Math.abs(await pane.evaluate((el) => el.scrollTop) - sourceTop) <= 2);
+      await hit(rendered);
+      await retained(before);
+      assert.equal(reads, firstReads);
+    }
     await pane.focus();
-    const prefKey = (await p.evaluate(
-      () => matchMedia("(max-width: 760px)").matches,
-    ))
-      ? "mobileViewerWrap"
-      : "desktopViewerWrap";
-    peer.send(
-      JSON.stringify({
-        method: "web/preferences/changed",
-        params: {
-          palette: "github",
-          colorScheme: "light",
-          mobileFontSizes: { other: 24 },
-          [prefKey]: initialWrap !== "true",
-        },
-      }),
-    );
-    await p.waitForFunction(
-      (v) =>
-        document
-          .getElementById("file-preview-wrap")
-          .getAttribute("aria-pressed") !== v,
-      initialWrap,
-    );
+    await setDefaultWrap();
     await retained(before);
     assert(await pane.evaluate((e) => document.activeElement === e));
     await hit(wrap);
