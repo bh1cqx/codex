@@ -729,6 +729,59 @@ h2:focus {
 .connection[data-state="connected"]::before {
   background: var(--connected);
 }
+#workspace-bar {
+  display: contents;
+}
+#duo-layout[hidden], #duo-diff[hidden], #duo-device-setting[hidden] {
+  display: none;
+}
+#duo-layout {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 3px max(8px, env(safe-area-inset-right)) 3px max(8px, env(safe-area-inset-left));
+  border-block-end: 1px solid var(--line);
+  background: var(--subtle);
+  order: 1;
+}
+#duo-layout button {
+  min-width: 0;
+  min-height: 44px;
+  padding: 3px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: var(--other-font-size, 13px);
+  font-weight: 600;
+  line-height: 1.15;
+}
+#duo-layout button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface);
+}
+#duo-device-setting {
+  padding-block: 8px;
+}
+#duo-device-setting label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+#duo-device-setting input { accent-color: var(--accent); }
+:root[data-duo] {
+  --prompt-font-size: var(--mobile-prompt-font-size);
+  --reply-font-size: var(--mobile-reply-font-size);
+  --other-font-size: var(--mobile-other-font-size);
+}
+:root[data-duo] #workspace-bar {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+}
 #workspace {
   flex: 1;
   min-height: 0;
@@ -5218,6 +5271,121 @@ pre {
     display: none;
   }
 }
+/* Portrait and folded reading keep the same transcript and composer mounted. */
+#workspace[data-duo-mode] {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+#workspace[data-duo-mode="sessions-chat"] {
+  grid-template-columns: clamp(240px, 34vw, 320px) 1px minmax(0, 1fr);
+}
+#workspace[data-duo-mode="chat-diff"] {
+  grid-template-columns: minmax(0,1fr) 1px minmax(0,1fr);
+}
+#workspace[data-duo-mode] > :is(#catalog, #conversation, #duo-diff) {
+  grid-row: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+#workspace[data-duo-mode]:not([data-duo-mode="sessions-chat"]) > #catalog {
+  display: none;
+}
+#workspace[data-duo-mode="sessions-chat"] > #catalog {
+  display: block;
+  grid-column: 1;
+}
+#workspace[data-duo-mode="sessions-chat"] > #conversation,
+#workspace[data-duo-mode="chat-diff"] > #duo-diff {
+  grid-column: 3;
+}
+#workspace[data-duo-mode="chat-diff"] > #conversation,
+#workspace[data-duo-mode="chat-only"] > #conversation {
+  grid-column: 1;
+}
+#workspace[data-duo-mode] > #session-divider { display: none; }
+#workspace[data-duo-mode]:not([data-duo-mode="chat-only"]) > #conversation {
+  border-inline: 1px solid var(--line);
+}
+:root[data-duo-segments="columns"] {
+  --duo-left: env(viewport-segment-width 0 0, 50vw);
+  --duo-right: env(viewport-segment-width 1 0, 50vw);
+  --duo-gap: calc(env(viewport-segment-left 1 0, 50vw) - env(viewport-segment-right 0 0, 50vw));
+}
+:root[data-duo-segments="columns"] #workspace[data-duo-mode]:not([data-duo-mode="chat-only"]),
+:root[data-duo-segments="columns"] #workspace-bar {
+  display: grid;
+  grid-template-columns: var(--duo-left) var(--duo-gap) var(--duo-right);
+}
+:root[data-duo-segments="columns"] #workspace-bar > * { min-width: 0; grid-row: 1; }
+:root[data-duo-segments="columns"] #workspace-bar .appbar {
+  grid-column: 3;
+  padding-inline: 6px;
+  gap: 4px;
+}
+:root[data-duo-segments="columns"] #workspace-bar:not(:has(#duo-layout:not([hidden]))) .appbar { grid-column: 1; }
+:root[data-duo-segments="columns"] #duo-layout {
+  grid-column: 1;
+  order: 0;
+  align-items: stretch;
+  padding-inline: 4px;
+}
+:root[data-duo-segments="columns"] #duo-layout button { padding-inline: 4px; }
+:root[data-duo-segments="columns"] #workspace:not(.reading) { max-width: var(--duo-left); }
+:root[data-duo-segments="columns"] #workspace[data-duo-mode="chat-only"] { width: var(--duo-left); }
+/* In tabletop posture the transcript sits above the fold and the composer below it. */
+:root[data-duo-segments="rows"] #workspace:not(.reading) {
+  position: absolute;
+  inset-inline: 0;
+  top: env(viewport-segment-top 0 1, 50dvh);
+  bottom: 0;
+}
+:root[data-duo-segments="rows"] #workspace.reading {
+  position: absolute;
+  inset-inline: 0;
+  top: env(viewport-segment-top 0 1, 50dvh);
+  bottom: 0;
+}
+:root[data-duo-segments="rows"] #workspace.reading .conversation-body {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--duo-header-height, 100px);
+  height: max(0px, calc(env(viewport-segment-height 0 0, 50dvh) - var(--duo-header-height, 100px)));
+  background: var(--canvas);
+}
+:root[data-duo-segments="rows"] #workspace[data-duo-mode]:not([data-duo-mode="chat-only"]) .conversation-body {
+  inset-inline-end: auto;
+  width: var(--duo-chat-width);
+}
+:root[data-duo-segments="rows"] #workspace[data-duo-mode="sessions-chat"] .conversation-body {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+}
+:root[data-duo-segments="rows"] #workspace[data-duo-mode="sessions-chat"] {
+  --duo-chat-width: calc(100vw - clamp(240px, 34vw, 320px) - 1px);
+}
+:root[data-duo-segments="rows"] #workspace[data-duo-mode="chat-diff"] { --duo-chat-width: calc((100vw - 1px) / 2); }
+:root[data-duo-segments="rows"] #workspace.reading .composer-area { margin-top: auto; }
+:root[data-duo] .reading .catalog-heading { flex-wrap: wrap; }
+:root[data-duo] .reading .catalog-heading > * { min-width: 0; }
+:root[data-duo] .appbar:has(> .conversation-title-row) :is(.brand, .product) { display: none; }
+:root[data-duo] .appbar > .conversation-title-row { min-width: 0; flex: 1; }
+:root[data-duo] .appbar #conversation-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--other-font-size, 17px);
+}
+:root[data-duo] .appbar #rename-title { min-width: 44px; min-height: 44px; }
+:root[data-duo] #conversation #session-details-toggle { display: inline-flex; min-height: 44px; }
+:root[data-duo] #conversation:has(#session-details-toggle[aria-expanded="false"]) #session-info { display: none; }
+:root[data-duo] #conversation .conversation-heading { padding: 0 6px 2px; }
+:root[data-duo] #conversation .conversation-nav { gap: 2px; }
+:root[data-duo] #conversation .conversation-nav button { min-height: 44px; }
+:root[data-duo] #conversation :is(#back, #show-diff, #pop-out-session) span { display: none; }
+:root[data-duo] #conversation #show-diff .icon { display: block; }
+
 :root[data-session-window]:not([data-installation-name]) .appbar .brand,
 :root[data-session-window]
   :is(
@@ -6244,12 +6412,60 @@ dialog h2 {
 #diff-panel :focus-visible {
   outline-offset: -2px;
 }
-@media (max-width: 640px) {
-  #diff-panel {
-    --diff-header-height: 46px;
-    -webkit-text-size-adjust: 100%;
-    text-size-adjust: 100%;
-  }
+#diff-fullscreen {
+  display: none;
+}
+#diff-panel[data-duo-inline] {
+  position: relative;
+  inset: auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  color: var(--ink);
+  background: var(--canvas);
+}
+#diff-panel[data-duo-inline] #diff-fullscreen {
+  display: inline-flex;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+#diff-panel[data-duo-inline] #diff-close {
+  display: none;
+}
+#diff-panel[data-duo-inline] #diff-options :is(.diff-source-label, .diff-compare-label) {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+#diff-panel[data-duo-inline] #diff-options :is(button, select) {
+  min-height: 44px;
+  max-width: 100%;
+}
+#diff-panel {
+  container: diff / inline-size;
+  --diff-header-height: 46px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+#diff-panel[data-duo-inline] :is(#diff-options, #diff-file-picker) {
+  top: var(--diff-header-height);
+  max-height: calc(100% - var(--diff-header-height) - 6px);
+}
+#diff-panel[data-duo-inline] .viewer-wrap {
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 0;
+}
+#diff-panel[data-duo-inline] .viewer-wrap span {
+  display: none;
+}
+@container diff (max-width: 640px) {
   .diff-panel-header {
     height: var(--diff-header-height);
     padding: 0 6px;
@@ -6395,6 +6611,8 @@ dialog h2 {
     ) {
     display: none;
   }
+}
+@media (max-width: 640px) {
   .conversation-toolbar {
     gap: 4px;
   }

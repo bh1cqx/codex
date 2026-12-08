@@ -37,6 +37,7 @@ import {
 import { installDiffPanel } from "./diff-panel.js";
 import { revealViewerRange } from "./viewer-display.js";
 import {
+  caretAt,
   inlineImagePreview,
   installFilePreview,
   rasterMime,
@@ -89,6 +90,7 @@ import {
   installResourceMonitor,
   installRowMenu,
   installSelectionCopy,
+  installDuoLayout,
   installSessionDivider,
   isCompositionKey,
   scrollByPage,
@@ -813,6 +815,11 @@ const mobileActivityLayout = matchMedia(
 );
 mobileActivityLayout.addEventListener("change", schedule);
 const phoneHeader = matchMedia("(max-width: 760px)");
+const duoLayout = installDuoLayout({
+  enabled: !sessionWindow && !diffWindow && !fileWindow,
+  onDiff: (active) => diffPanel.setDuoVisible?.(active),
+  onChange: schedule,
+});
 const titleRow = $("conversation-title").closest(".conversation-title-row");
 const detailsToggle = $("session-details-toggle");
 detailsToggle.onclick = () => {
@@ -821,7 +828,7 @@ detailsToggle.onclick = () => {
   renderDetailsPermission(lastHeaderProfile?.permissions);
 };
 function placeSessionTitle() {
-  const compact = phoneHeader.matches && !$("conversation").hidden;
+  const compact = (phoneHeader.matches || duoLayout.mode) && !$("conversation").hidden;
   const connection = $("connection");
   const target = compact ? connection : $("session-info");
   if (titleRow.parentElement !== target.parentElement) {
@@ -1928,12 +1935,20 @@ function addWorktreeLink(anchor) {
 }
 function openWorktreeDiff(path, mode = "branch", file = null) {
   if (!state?.selectedId || !path) return;
+  if (diffPanel.isInline()) {
+    diffPanel.show(file, null, null, { root: path, mode });
+    return;
+  }
   const url = worktreeDiffUrl(path, mode, file);
   if (url.href !== location.href && !writeDiffRoute(url)) return;
   diffPanel.show(file, null, null, { root: path, mode });
 }
 function openDiff(path = null, turnId = null, scope = null) {
   if (!state?.selectedId) return;
+  if (diffPanel.isInline()) {
+    diffPanel.show(path, turnId, scope);
+    return;
+  }
   const url = diffUrl(path, turnId, scope);
   if (url.href !== location.href && !writeDiffRoute(url)) return;
   diffPanel.show(path, turnId, scope);
@@ -2015,7 +2030,7 @@ function askAboutDiff({
     location.replace(url);
     return;
   }
-  closeConversationDiff();
+  if (!diffPanel.isInline()) closeConversationDiff();
   appendToDraft(threadId, note, []);
 }
 
@@ -2045,7 +2060,7 @@ const diffPanel = installDiffPanel({
     closeConversationDiff();
   },
 });
-$("show-diff").onclick = () => openDiff();
+$("show-diff").onclick = () => diffPanel.isInline() ? diffPanel.expand() : openDiff();
 installDiffNavigation();
 $("diff-panel").addEventListener("close", schedule);
 
@@ -2060,7 +2075,7 @@ function syncDiffRoute() {
     (state?.mainId === params.get("thread") &&
       state?.selectedId === (params.get("side") ?? state?.mainId) &&
       params.has("diff"))
-  )
+  ) {
     diffPanel.show(
       params.get("diff") || null,
       params.has("worktree") ? null : params.get("turn"),
@@ -2071,7 +2086,9 @@ function syncDiffRoute() {
             mode: params.get("compare") ?? "branch",
           }
         : null,
+      true,
     );
+  } else if (diffPanel.alongsideChat()) diffPanel.sync();
   else diffPanel.close();
 }
 
@@ -5833,7 +5850,8 @@ function renderCatalog(calendarChanged = false) {
     ? catalogOperation(state.thread, selectedStatus, selectedTool)
     : null;
   const catalogShown =
-    !document.hidden && !(phoneHeader.matches && state.selectedId);
+    !document.hidden && (!state.selectedId || (duoLayout.mode
+      ? duoLayout.mode === "sessions-chat" : !phoneHeader.matches));
   const options = JSON.stringify([
     catalogShown,
     query,
@@ -7982,6 +8000,59 @@ let lastFollowedHeight = 0;
 let lastViewportHeight = 0;
 let settleLatest = false;
 
+// Remember a visible character before rotation changes the wrapping inside a long reply.
+let duoReadingPlace;
+function rememberDuoReading(beforeDevicePreference = false) {
+  if ((!duoLayout.tracksReading && !beforeDevicePreference) || followingLatest || touchingHistory ||
+      pendingReading || pendingTurnLink || openingUnread || !state?.selectedId) {
+    duoReadingPlace = null;
+    return;
+  }
+  const rect = scroller.getBoundingClientRect();
+  if (!rect.height || !rect.width) return;
+  const selection = getSelection();
+  let range;
+  if (selection?.rangeCount && !selection.isCollapsed && scroller.contains(selection.anchorNode)) {
+    const start = selection.getRangeAt(0).cloneRange();
+    start.collapse(true);
+    const glyph = start.getBoundingClientRect();
+    if (glyph.top >= rect.top && glyph.bottom <= rect.bottom) range = start;
+  }
+  if (!range) {
+    const middle = rect.top + rect.height / 2;
+    for (const x of [0.20, 0.50, 0.75]) {
+      const point = caretAt(rect.left + rect.width * x, middle);
+      if (point?.startContainer.nodeType !== Node.TEXT_NODE ||
+          !point.startContainer.parentElement?.closest("#messages [data-item-id]")) continue;
+      const glyph = point.getBoundingClientRect();
+      if (glyph.height && glyph.top >= rect.top && glyph.bottom <= rect.bottom) {
+        range = point;
+        break;
+      }
+    }
+  }
+  if (range) duoReadingPlace = {
+    range, owner: state.selectedId, account: state.catalogAccount,
+    width: scroller.clientWidth, screenWidth: document.documentElement.clientWidth,
+    navigation: historyNavigation, y: range.getBoundingClientRect().top - rect.top,
+  };
+}
+function restoreDuoReading() {
+  const place = duoReadingPlace;
+  if (!place || !duoLayout.tracksReading || followingLatest || touchingHistory ||
+      place.owner !== state?.selectedId || place.account !== state.catalogAccount ||
+      place.navigation !== historyNavigation || !scroller.contains(place.range.startContainer)) return false;
+  const width = scroller.clientWidth, screenWidth = document.documentElement.clientWidth;
+  if (!width || (place.width === width && place.screenWidth === screenWidth)) return false;
+  const glyph = place.range.getBoundingClientRect(), rect = scroller.getBoundingClientRect();
+  if (!glyph.height || !rect.height) return false;
+  place.width = width;
+  place.screenWidth = screenWidth;
+  const inset = Math.min(place.y, rect.height - glyph.height);
+  scroller.scrollTop += glyph.top - rect.top - Math.max(0, inset);
+  return true;
+}
+
 function historyIsEmpty() {
   return (
     state &&
@@ -8017,7 +8088,7 @@ const historyResize = new ResizeObserver((entries) => {
       "--history-gutter",
       `${scroller.offsetWidth - scroller.clientWidth}px`,
     );
-  alignHistoryBottom();
+  if (!restoreDuoReading()) alignHistoryBottom();
   checkViewedResult();
 });
 historyResize.observe(scroller);
@@ -8030,6 +8101,7 @@ function clearHistoryInput() {
 }
 // A nested scroller or a selection can consume the input without scrolling the transcript.
 function expectHistoryScroll(event) {
+  duoReadingPlace = null;
   if (pendingReading?.paused && event.key === "Tab") return;
   if (event.target === $("continue-reading")) return;
   if (event.target.closest("input, textarea, select, [contenteditable=true]"))
@@ -8543,7 +8615,7 @@ function checkViewedResult() {
   });
 }
 scroller.onscroll = () => {
-  if (!scroller.clientHeight) return;
+  if (!scroller.clientHeight || restoreDuoReading()) return;
   const top = scroller.scrollTop;
   const gap = scroller.scrollHeight - scroller.clientHeight - top;
   // A linked turn can briefly sit at the bottom before the rest of history arrives.
@@ -8570,6 +8642,7 @@ scroller.onscroll = () => {
     else followingLatest = false;
   }
   $("jump").hidden = followingLatest;
+  rememberDuoReading();
   checkViewedResult();
 };
 $("conversation").addEventListener("focusin", checkViewedResult);
@@ -8586,6 +8659,7 @@ document.addEventListener(
   true,
 );
 $("jump").onclick = () => {
+  duoReadingPlace = null;
   settleLatest = Boolean(pendingReading?.paused);
   cancelReadingPosition();
   historyNavigation++;
@@ -11078,7 +11152,7 @@ function accountQuotas(rates) {
 function renderDetailsPermission(showPermissions) {
   const fullAccess = Boolean(
     showPermissions &&
-      phoneHeader.matches &&
+      (phoneHeader.matches || duoLayout.mode) &&
       detailsToggle.getAttribute("aria-expanded") === "false" &&
       state?.connection === "connected" &&
       !state.loadingThread &&
@@ -11097,7 +11171,7 @@ function renderDetailsPermission(showPermissions) {
   detailsToggle.ariaDescription = fullAccess ? "Full Access is enabled." : null;
 }
 function renderHeader(preferences) {
-  const phone = phoneHeader.matches;
+  const phone = phoneHeader.matches || duoLayout.active;
   const profile =
     preferences?.[phone ? "mobileHeader" : "desktopHeader"] ?? DEFAULT_HEADER;
   renderDetailsPermission(profile.permissions);
@@ -12834,7 +12908,10 @@ function showBackgroundCommands() {
 }
 
 $("dialog").addEventListener("close", (event) => {
-  if (!event.currentTarget.open) backgroundCommandView?.close();
+  if (!event.currentTarget.open) {
+    backgroundCommandView?.close();
+    if (duoLayout.tracksReading && !followingLatest && !duoReadingPlace) rememberDuoReading();
+  }
 });
 
 function dialog(title, body, buttons, account = null) {
@@ -13566,12 +13643,15 @@ window.addEventListener("codex:before-reconnect-reload", (event) => {
   }
 });
 function openPreferences(initial) {
+  // Save the visible passage before this dialog covers the reader during opt-in.
+  if (duoLayout.canChoose) rememberDuoReading(true);
   editorOpenedSinceLoad = true;
   captureCatalogPosition();
   const node = $("dialog");
   const body =
     $("appearance-options").content.firstElementChild.cloneNode(true);
-  const controls = body.querySelectorAll("input, select");
+  duoLayout.prepareSetting(body);
+  const controls = body.querySelectorAll("input:not(#duo-layout-device), select");
   const fontControls = [];
   const fontRows = body.querySelector(".text-size-options tbody");
   const fontLabels = {
@@ -16000,6 +16080,7 @@ function render() {
     previousLiveTurn !== state.activeTurnId &&
     historyReadingAnchor(true);
   if (changedThread) {
+    duoReadingPlace = null;
     settleLatest = false;
     detailsToggle.setAttribute("aria-expanded", "false");
   }
@@ -16121,6 +16202,9 @@ function render() {
       : null;
   $("workspace").classList.toggle("reading", detail);
   $("conversation").hidden = !detail;
+  duoLayout.sync(detail);
+  // A browser can opt into this layout after the reader has already scrolled up.
+  if (duoLayout.tracksReading && !followingLatest && !duoReadingPlace) rememberDuoReading();
   placeSessionTitle();
   syncSessionDivider?.();
   if (sessionWindow) {

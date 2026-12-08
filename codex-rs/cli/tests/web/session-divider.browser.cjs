@@ -29,6 +29,105 @@ async function drag(page, pixels) {
   await page.mouse.down();
   await page.mouse.move(x + pixels, y, { steps: 8 });
 }
+async function verifyFoldable(browser) {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+  });
+  const prefs = mockPreferences();
+  let resumes = 0;
+  const reply = "The daily audit reconciled every shipment in this warehouse. ".repeat(135);
+  try {
+    await fixture([id], (q) => {
+      if (prefs.handle(q)) return true;
+      if (q.method !== "thread/resume") return false;
+      resumes++;
+      const item = { type: "agentMessage", id: "long", text: reply };
+      const turn = { id: "turn", status: "completed", items: [item] };
+      q.peer.send(JSON.stringify({ id: q.id, result: {
+        thread: { id, name: "Review inventory", cwd: "/workspace", historyMode: "paginated", canAcceptDirectInput: true, status: { type: "idle" } },
+        initialTurnsPage: { data: [turn], nextCursor: null },
+      } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const group = page.locator("#duo-layout");
+    const reader = page.locator("#conversation");
+    const catalog = page.locator("#catalog");
+    await page.locator(`.session-row[data-thread-id="${id}"]`).tap();
+    await reader.waitFor();
+    assert(await catalog.isHidden());
+    const message = page.locator("#message");
+    await message.fill("Unsent count check");
+    await page.locator("#history").press("PageUp");
+    await page.locator("#jump").waitFor();
+    // Wait for the browser’s PageUp animation to finish before sampling a reading position.
+    await page.locator("#history").evaluate((pane) => new Promise((done) => {
+      let top = -1, stable = 0;
+      function sample() {
+        stable = top === pane.scrollTop ? stable + 1 : 0;
+        top = pane.scrollTop;
+        if (stable >= 5) done();
+        else requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+    }));
+    const glyph = await page.evaluateHandle(() => {
+      const history = document.getElementById("history").getBoundingClientRect();
+      const text = document.querySelector('[data-item-id="long"] .rich p').firstChild;
+      let best, distance = Infinity;
+      for (let n = 0; n < text.length; n += 12) {
+        const range = new Range();
+        range.setStart(text, n);
+        range.setEnd(text, n + 1);
+        const rect = range.getBoundingClientRect();
+        const d = Math.abs(rect.top - (history.top + history.height / 2));
+        if (rect.top >= history.top && rect.bottom <= history.bottom && d < distance) {
+          best = range;
+          distance = d;
+        }
+      }
+      return best;
+    });
+    await page.locator("#preferences").tap();
+    const enabled = page.getByRole("checkbox", { name: "Foldable layout on this device", exact: true });
+    assert.equal(await enabled.count(), 1, "An ordinary touch browser can opt into the foldable layout");
+    await enabled.check();
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 880, height: 660 });
+    const mode = (name) => group.locator(`[data-mode="${name}"]`);
+    await page.waitForFunction(() => document.getElementById("workspace").dataset.duoMode === "sessions-chat");
+    await page.waitForFunction((range) => {
+      const glyph = range.getBoundingClientRect();
+      const pane = document.getElementById("history").getBoundingClientRect();
+      return glyph.top >= pane.top && glyph.bottom <= pane.bottom && !document.getElementById("jump").hidden;
+    }, glyph);
+    assert(await catalog.isVisible());
+    await mode("chat-diff").tap();
+    await page.locator("#duo-diff:not([hidden])").waitFor();
+    await page.setViewportSize({ width: 660, height: 880 });
+    await page.waitForFunction(() => document.getElementById("workspace").dataset.duoMode === "chat-only");
+    assert(await catalog.isHidden());
+    await message.tap();
+    await page.setViewportSize({ width: 660, height: 480 });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await page.locator("#workspace").getAttribute("data-duo-mode"), "chat-only");
+    assert(await catalog.isHidden());
+    await page.setViewportSize({ width: 880, height: 660 });
+    await page.locator("#duo-diff:not([hidden])").waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await group.waitFor({ state: "hidden" });
+    assert.equal(await message.inputValue(), "Unsent count check");
+    assert.equal(resumes, 1);
+    assert.deepEqual(prefs.updates, []);
+    await page.locator("#back").tap();
+    await reader.waitFor({ state: "hidden" });
+    assert(await catalog.isVisible());
+  } finally {
+    await page.close();
+  }
+}
+
 async function verifyTablet(browser) {
   const p = await browser.newPage({
     viewport: { width: 1024, height: 800 },
@@ -289,6 +388,7 @@ if (require.main === module)
         });
     try {
       await verifyTablet(browser);
+      await verifyFoldable(browser);
       const prefs = mockPreferences(),
         threadId = "00000000-0000-4000-8000-000000000001";
       await verifyShared(browser, {

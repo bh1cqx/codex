@@ -368,6 +368,52 @@ export function installDiffPanel({
     empty = $("diff-empty");
   const progress = $("diff-progress"),
     problem = $("diff-problem");
+  const home = panel.parentElement;
+  let duoSlot = null, parked = false, expandedInline = false;
+  const isInline = () => panel.hasAttribute("data-duo-inline");
+  const isVisible = () => panel.open || isInline();
+  const alongsideChat = () => Boolean(duoSlot) && !panel.open;
+
+  function presentInline(inline) {
+    panel.toggleAttribute("data-duo-inline", inline);
+    if (inline) {
+      panel.setAttribute("role", "region");
+      duoSlot.append(panel);
+    } else {
+      panel.removeAttribute("role");
+      home.append(panel);
+    }
+    panel.dispatchEvent(new Event("diffpresentationchange"));
+  }
+
+  function setDuoVisible(active) {
+    if (active === Boolean(duoSlot)) return;
+    if (active) {
+      duoSlot = $("duo-diff");
+      if (duoSlot && !panel.open) sync();
+    } else {
+      duoSlot = null;
+      if (isInline()) {
+        if (picker.open) picker.close();
+        job = registryJob = gitJob = null;
+        // Keep file, comparison, marked lines and scroll for the same conversation.
+        parked = true;
+        presentInline(false);
+      }
+      if (!parked) reading.sync();
+    }
+  }
+
+  function expand(routed = false) {
+    if (!isInline()) return;
+    expandedInline = !routed;
+    presentInline(false);
+    panel.showModal();
+    $("diff-close").focus({ preventScroll: true });
+    sync();
+  }
+
+  $("diff-fullscreen").onclick = () => expand();
   let threadId,
     reference = null,
     turnId = null,
@@ -408,7 +454,7 @@ export function installDiffPanel({
     if (reviewFrame) return;
     reviewFrame = requestAnimationFrame(() => {
       reviewFrame = 0;
-      if (panel.open) redraw();
+      if (isVisible()) redraw();
     });
   }
   function restore(path, record) {
@@ -424,7 +470,7 @@ export function installDiffPanel({
     const choice = record.bookmarkEdit;
     visit.add(record);
     const current = () =>
-      panel.open &&
+      isVisible() &&
       restoring === visit &&
       reviewKey === scope &&
       filesByPath.get(path) === record &&
@@ -439,6 +485,7 @@ export function installDiffPanel({
       .catch(() => {});
   }
   function resetReviewOwner() {
+    if (parked || isInline() || expandedInline) close();
     clearFind();
     bookmarks.reset();
     reviewScopes.clear();
@@ -467,6 +514,7 @@ export function installDiffPanel({
       const anchor = readingAnchor(details);
       return () => restoreAnchor(details, anchor);
     },
+    () => Boolean(duoSlot),
   );
   const wide = matchMedia("(min-width: 900px)");
   let filesByPath = new Map(),
@@ -627,7 +675,7 @@ export function installDiffPanel({
     const stillAttached = () => {
       const state = getState();
       return (
-        panel.open &&
+        isVisible() &&
         state.connection === "connected" &&
         !state.loadingThread &&
         state.selectedId === owner &&
@@ -743,7 +791,7 @@ export function installDiffPanel({
     typeof IntersectionObserver === "function"
       ? new IntersectionObserver(
           (entries) => {
-            if (!panel.open || !windowed) return;
+            if (!isVisible() || !windowed) return;
             const anchor = readingAnchor(details, picked?.rows);
             for (const entry of entries) {
               const card = cardNodes.get(entry.target);
@@ -790,7 +838,7 @@ export function installDiffPanel({
   function currentPick() {
     return (
       picked &&
-      panel.open &&
+      isVisible() &&
       threadId === getState()?.selectedId &&
       (!git ||
         (Boolean(gitReview) &&
@@ -892,7 +940,7 @@ export function installDiffPanel({
   }
   function pickText() {
     const selected = document.getSelection();
-    if (!panel.open || !selected?.rangeCount || selected.isCollapsed) return;
+    if (!isVisible() || !selected?.rangeCount || selected.isCollapsed) return;
     const range = selected.getRangeAt(0);
     const start = elementAt(range.startContainer),
       end = elementAt(range.endContainer);
@@ -921,7 +969,7 @@ export function installDiffPanel({
   }
   let selectionFrame = 0;
   document.addEventListener("selectionchange", () => {
-    if (panel.open && !selectionFrame)
+    if (isVisible() && !selectionFrame)
       selectionFrame = requestAnimationFrame(() => {
         selectionFrame = 0;
         pickText();
@@ -1005,7 +1053,7 @@ export function installDiffPanel({
         ...current.selection,
       });
     } catch (error) {
-      if (threadId === owner && panel.open)
+      if (threadId === owner && isVisible())
         setText(
           lineStatus,
           error.message || "Could not add the selection to the draft.",
@@ -1221,8 +1269,8 @@ export function installDiffPanel({
   };
   document.addEventListener("keydown", (event) => {
     if (
-      !panel.open ||
-      (event.target !== document.body && !panel.contains(event.target)) ||
+      !isVisible() ||
+      (!panel.contains(event.target) && (event.target !== document.body || isInline())) ||
       event.defaultPrevented ||
       isCompositionKey(event)
     )
@@ -1346,7 +1394,7 @@ export function installDiffPanel({
     const same = path === reference && turn === turnId && scope === turnScope;
     show(path, turn, scope, git);
     if (same) panel.dispatchEvent(new Event("diffcontextchange"));
-    onSelect?.(path, turn, scope, ...(git ? [git] : []));
+    if (!isInline()) onSelect?.(path, turn, scope, ...(git ? [git] : []));
   }
   list.onclick = (event) => {
     const target = event.target.closest("button[data-path]");
@@ -1364,10 +1412,19 @@ export function installDiffPanel({
   };
   $("diff-this-turn").onclick = () => select(null, turnId, "turn");
   $("diff-popout").onclick = () => onPopOut(reference, turnId, turnScope, git);
-  $("diff-close").onclick = onClose;
+  function dismiss() {
+    if (!expandedInline) return onClose();
+    expandedInline = false;
+    if (!duoSlot || threadId !== getState()?.selectedId) return close();
+    panel.close();
+    presentInline(true);
+    $("diff-fullscreen").focus({ preventScroll: true });
+    sync();
+  }
+  $("diff-close").onclick = dismiss;
   panel.addEventListener("cancel", (event) => {
     event.preventDefault();
-    onClose();
+    dismiss();
   });
   $("diff-retry").onclick = () => {
     const state = getState();
@@ -1390,7 +1447,10 @@ export function installDiffPanel({
     }
   }
   function close() {
-    if (!panel.open) return;
+    if (!isVisible() && !parked) return;
+    const restoreFocus = panel.open;
+    parked = false;
+    expandedInline = false;
     clearFind();
     clearOpaqueViewed();
     if (picker.open) picker.close();
@@ -1402,7 +1462,8 @@ export function installDiffPanel({
     resetGit();
     registryJob = registry = registryOwner = null;
     registryError = "";
-    panel.close();
+    if (isInline()) presentInline(false);
+    else if (panel.open) panel.close();
     reading.reset();
     remainingList.replaceChildren();
     viewedList.replaceChildren();
@@ -1417,17 +1478,20 @@ export function installDiffPanel({
     filter.value = "";
     $("diff-display-error").hidden = true;
     lastTurns = diff = undefined;
-    if (opener?.isConnected && opener.getClientRects().length)
-      opener.focus({ preventScroll: true });
-    else if ($("show-diff").getClientRects().length)
-      $("show-diff").focus({ preventScroll: true });
+    if (restoreFocus) {
+      if (opener?.isConnected && opener.getClientRects().length)
+        opener.focus({ preventScroll: true });
+      else if ($("show-diff").getClientRects().length)
+        $("show-diff").focus({ preventScroll: true });
+    }
     opener = null;
   }
 
-  function show(path = null, turn = null, scope = null, requestedGit = null) {
+  function show(path = null, turn = null, scope = null, requestedGit = null, routed = false) {
     const state = getState();
     if (!state?.selectedId) return;
-    if (panel.open && threadId !== state.selectedId) close();
+    if (parked || (isVisible() && threadId !== state.selectedId)) close();
+    if (routed && isInline()) expand(true);
     const gitChanged =
       git?.root !== requestedGit?.root || git?.mode !== requestedGit?.mode;
     if (gitChanged) {
@@ -1440,7 +1504,7 @@ export function installDiffPanel({
     scope = !git && scope === "turn" && turn ? "turn" : null;
     const changed =
       gitChanged ||
-      !panel.open ||
+      !isVisible() ||
       path !== reference ||
       turn !== turnId ||
       scope !== turnScope;
@@ -1486,12 +1550,13 @@ export function installDiffPanel({
       job = null;
       failure = "";
     }
-    if (!panel.open) {
+    if (!isVisible()) {
       threadId = state.selectedId;
       opener = document.activeElement;
       lastSelection = undefined;
       failure = "";
-      panel.showModal();
+      if (duoSlot && !routed) presentInline(true);
+      else panel.showModal();
     }
     reference = path;
     turnId = turn;
@@ -1925,8 +1990,22 @@ export function installDiffPanel({
   }
 
   function sync() {
-    if (!panel.open) return;
     const state = getState();
+    if (parked && (threadId !== state?.selectedId || state.sessionUnavailable)) close();
+    if (duoSlot && !panel.open) {
+      if (
+        !state?.selectedId || state.sessionUnavailable ||
+        state.thread?.id !== state.selectedId
+      ) {
+        if (isInline()) close();
+        return;
+      }
+      if (parked) {
+        parked = false;
+        presentInline(true);
+      } else if (!isInline() || threadId !== state.selectedId) return show();
+    }
+    if (!isVisible()) return;
     if (state?.selectedId !== threadId) return close();
     const connected = state.connection === "connected";
     const confirmed =
@@ -1974,7 +2053,7 @@ export function installDiffPanel({
     const prefs = state.preferences;
     const mode = prefs?.diffLayout ?? "auto";
     const display =
-      mode === "auto" ? (wide.matches ? "split" : "unified") : mode;
+      mode === "auto" ? (!duoSlot && wide.matches ? "split" : "unified") : mode;
     const layoutChanged = panel.dataset.layout !== display;
     panel.dataset.layout = display;
     reading.sync();
@@ -2046,7 +2125,7 @@ export function installDiffPanel({
           .prune(
             reviewKey,
             records,
-            () => panel.open && diff === snapshot && visit === restoring,
+            () => isVisible() && diff === snapshot && visit === restoring,
           )
           .catch(() => {});
       }
@@ -2237,5 +2316,5 @@ export function installDiffPanel({
     restoreAnchor(details, anchor);
     if (!findForm.hidden) paintFind(false);
   }
-  return { show, sync, close, resetReviewOwner };
+  return { show, sync, close, expand, setDuoVisible, isInline, alongsideChat, resetReviewOwner };
 }

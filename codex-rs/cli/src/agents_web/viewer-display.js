@@ -36,12 +36,14 @@ export function installViewerDisplay(
   button,
   getPreferences,
   beforeWrap,
+  mobilePresentation,
 ) {
   const phone = matchMedia("(max-width: 760px)");
   let wrapOverride;
 
   function sync() {
-    const prefix = phone.matches ? "mobile" : "desktop";
+    const inline = panel.hasAttribute("data-duo-inline");
+    const prefix = phone.matches || mobilePresentation?.() ? "mobile" : "desktop";
     const prefs = getPreferences();
     const wrapKey = `${prefix}ViewerWrap`;
     const sizeKey = `${prefix}ViewerFontSize`;
@@ -52,7 +54,7 @@ export function installViewerDisplay(
       DEFAULT_VIEWER[wrapKey];
     const size = `${prefs?.[sizeKey] ?? DEFAULT_VIEWER[sizeKey]}px`;
     const wrapChanged = panel.hasAttribute("data-wrap") !== wrap;
-    const restore = wrapChanged && panel.open && beforeWrap?.();
+    const restore = wrapChanged && (panel.open || inline) && beforeWrap?.();
     if (wrapChanged) panel.toggleAttribute("data-wrap", wrap);
     if (button.getAttribute("aria-pressed") !== String(wrap))
       button.setAttribute("aria-pressed", String(wrap));
