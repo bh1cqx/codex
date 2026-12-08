@@ -33,11 +33,12 @@ export class TabAttachmentDrafts {
   #threads = new Map();
   #saved = new Set();
   #evicted = new Map();
-  constructor(onEvict) {
+  constructor(onEvict, scope = "") {
     this.onEvict = onEvict;
+    this.scope = scope;
     try {
       for (const key of Object.keys(sessionStorage)) {
-        if (!key.startsWith(prefix)) continue;
+        if (!key.startsWith(scope + prefix)) continue;
         try {
           const refs = JSON.parse(sessionStorage.getItem(key));
           if (
@@ -51,7 +52,7 @@ export class TabAttachmentDrafts {
                 ref.part.type !== "text",
             )
           )
-            this.#threads.set(key.slice(prefix.length), { refs });
+            this.#threads.set(key.slice(scope.length + prefix.length), { refs });
         } catch {
           // A damaged draft must not hide the others.
         }
@@ -91,7 +92,7 @@ export class TabAttachmentDrafts {
       if (body) {
         let url;
         try {
-          url = sessionStorage.getItem(bodyKey(thread, id));
+          url = sessionStorage.getItem(this.scope + bodyKey(thread, id));
         } catch {
           // The filename remains usable if storage access changes.
         }
@@ -121,7 +122,7 @@ export class TabAttachmentDrafts {
       for (const thread of this.#threads.keys()) {
         for (const file of this.get(thread)) {
           if (!bodyOf(file) || !this.#saved.has(file.id)) continue;
-          sessionStorage.removeItem(bodyKey(thread, file.id));
+          sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
           this.#saved.delete(file.id);
           this.#evicted.set(file, thread);
           this.onEvict();
@@ -137,7 +138,7 @@ export class TabAttachmentDrafts {
   flushEvicted() {
     for (const [file, thread] of this.#evicted) {
       try {
-        sessionStorage.setItem(bodyKey(thread, file.id), bodyOf(file));
+        sessionStorage.setItem(this.scope + bodyKey(thread, file.id), bodyOf(file));
         this.#saved.add(file.id);
         this.#evicted.delete(file);
         this.onEvict();
@@ -152,14 +153,14 @@ export class TabAttachmentDrafts {
       return;
     if (files.length) this.#threads.set(thread, files);
     else this.#threads.delete(thread);
-    const key = prefix + thread;
+    const key = this.scope + prefix + thread;
     const keep = new Set(files.map((file) => file.id));
     try {
       for (const file of old) {
         if (keep.has(file.id)) continue;
         this.#evicted.delete(file);
         this.#saved.delete(file.id);
-        sessionStorage.removeItem(bodyKey(thread, file.id));
+        sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
       }
       if (!files.length) {
         sessionStorage.removeItem(key);
@@ -168,7 +169,7 @@ export class TabAttachmentDrafts {
       if (!this.saveValue(key, JSON.stringify(files.map(reference)))) {
         sessionStorage.removeItem(key);
         for (const file of files) {
-          sessionStorage.removeItem(bodyKey(thread, file.id));
+          sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
           this.#saved.delete(file.id);
           this.#evicted.delete(file);
         }
@@ -183,15 +184,194 @@ export class TabAttachmentDrafts {
         }
         if (previous.get(file.id) === file) continue;
         try {
-          sessionStorage.setItem(bodyKey(thread, file.id), body);
+          sessionStorage.setItem(this.scope + bodyKey(thread, file.id), body);
           this.#saved.add(file.id);
         } catch {
           this.#saved.delete(file.id);
-          sessionStorage.removeItem(bodyKey(thread, file.id));
+          sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
         }
       }
     } catch {
       for (const file of files) this.#saved.delete(file.id);
     }
   }
+}
+
+// The original scope retains the legacy keys. Other owners use independent
+// keys so switching accounts never needs to copy large image bodies.
+export function installDraftScope(readOwner, saveOwner, reset, redraw) {
+  const storageKey = "codex-draft-accounts";
+  const valid = (id) =>
+    id === "local" || /^(?:provider-)?[a-f0-9]{64}$/.test(id);
+  let original, active, inUse = false, committed = false;
+  let recovery = history.state?.draftAccounts;
+  let saved;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(storageKey));
+    inUse = Object.keys(sessionStorage).some((key) =>
+      /^(?:codex-owner:[^:]+:)?(?:codex-draft:|codex-attachments:|codex-pending-side-drafts$)/.test(key),
+    );
+  } catch {}
+  committed = valid(saved?.original) && valid(saved?.active);
+  const binding = committed ? saved : recovery;
+  if (valid(binding?.original) && valid(binding?.active)) {
+    original = binding.original;
+    active = binding.active;
+    inUse = true;
+  }
+  const prefix = active && active !== original ? `codex-owner:${active}:` : "";
+
+  const editor = document.getElementById("message");
+  const wait = document.getElementById("account-transition");
+  const label = document.getElementById("account-transition-label");
+  const retry = document.getElementById("account-transition-retry");
+  let pending = false, generation = 0, boundary = false, reloading = false;
+  let available = false, identifying = false, firstIdentity, verification, focus;
+  const lockedFields = new Set();
+  const inerted = new Set();
+  function cover(covered) {
+    if (covered && !pending) {
+      focus = document.activeElement;
+      // WebKit can still edit the previously focused field behind an inert ancestor.
+      for (const field of [editor, focus]) {
+        if (field?.matches("input,textarea") && !field.readOnly) {
+          field.readOnly = true;
+          lockedFields.add(field);
+        }
+      }
+    } else if (!covered && pending) {
+      for (const field of lockedFields) field.readOnly = false;
+      lockedFields.clear();
+    }
+    pending = covered;
+    document.documentElement.toggleAttribute("data-checking-draft-owner", covered);
+    wait.hidden = !covered;
+    if (covered) {
+      for (const node of document.querySelectorAll(
+        "#workspace-bar, #workspace, dialog[open]",
+      )) {
+        if (!node.inert) {
+          node.inert = true;
+          inerted.add(node);
+        }
+      }
+      document.title = "Agents";
+    } else {
+      for (const node of inerted) node.inert = false;
+      inerted.clear();
+      if (focus?.isConnected && document.activeElement === document.body &&
+          focus !== document.body && focus.getClientRects().length)
+        focus.focus({ preventScroll: true });
+      focus = null;
+    }
+  }
+  function failed(message) {
+    label.textContent = message;
+    retry.hidden = false;
+    cover(true);
+  }
+  function store(owner) {
+    const record = { original, active: owner };
+    if (saveOwner(storageKey, JSON.stringify(record))) {
+      if (recovery) {
+        const { draftAccounts, ...rest } = history.state ?? {};
+        history.replaceState(rest, "");
+        recovery = null;
+      }
+      return true;
+    }
+    // The current history entry survives a reload even when session storage is full.
+    recovery = record;
+    history.replaceState({ ...history.state, draftAccounts: record }, "");
+    return false;
+  }
+  function check(changed = false) {
+    if (changed && inUse) boundary = true;
+    if (reloading || !inUse || !available) return;
+    identifying = true;
+    if (boundary || active || pending) cover(true);
+    const request = ++generation;
+    retry.hidden = true;
+    label.textContent = "Checking session access…";
+    const identity = readOwner().then((reply) => {
+      if (!/^[a-f0-9]{64}$/.test(reply?.owner)) return null;
+      return (reply.accountPrincipal === true ? "" : "provider-") + reply.owner;
+    }).catch(() => null);
+    if (!original && !boundary) firstIdentity ??= identity;
+    // Older daemons also announce same-owner routing readiness without a reason.
+    const corroborate = !original && boundary && firstIdentity;
+    verification = Promise.all([identity, corroborate || null]).then(([current, first]) => {
+      if (request !== generation) return;
+      identifying = false;
+      if (!current && active && /^[a-f0-9]{64}$/.test(active)) {
+        failed("The account for the saved drafts could not be verified.");
+        return;
+      }
+      const owner = current ?? "local";
+      if (!original) {
+        const samePrincipal = current === first && /^[a-f0-9]{64}$/.test(first);
+        original = !boundary || samePrincipal ? owner : "local";
+        firstIdentity = null;
+      }
+      if (owner !== (active ?? original)) {
+        // Keep the existing binding until a new one can be committed.
+        if (!saveOwner(storageKey, JSON.stringify({ original, active: owner }))) {
+          failed("The browser could not save the draft account change.");
+          return;
+        }
+        reloading = true;
+        cover(true);
+        reset();
+        return;
+      }
+      active = owner;
+      // An unchanged, committed binding survives a reconnect even if storage is now unavailable.
+      try {
+        committed ||= store(owner);
+        if (!committed) {
+          failed("The browser could not save the draft account. Free space and retry.");
+          return;
+        }
+      } catch {
+        failed("The browser could not save the draft account.");
+        return;
+      }
+      boundary = false;
+      cover(false);
+      redraw();
+    });
+  }
+  retry.onclick = () => check();
+  if (inUse) cover(true);
+  return {
+    prefix,
+    get pending() {
+      return pending;
+    },
+    check,
+    connected() {
+      available = true;
+      check();
+    },
+    claim() {
+      inUse = true;
+      if (!active && !identifying) check();
+    },
+    async ready() {
+      if (pending || reloading || !available) return false;
+      inUse = true;
+      if (!active && !identifying) check();
+      const request = generation;
+      if (verification) await verification;
+      return request === generation && !pending && !reloading && Boolean(active);
+    },
+    interrupted() {
+      generation++;
+      available = identifying = false;
+    },
+    suspend() {
+      generation++;
+      if (inUse) cover(true);
+    },
+  };
 }

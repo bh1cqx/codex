@@ -6043,8 +6043,10 @@ export function createAgentClient({
     if (state.mainThread?.canAcceptDirectInput === false && !requested)
       return Promise.reject(new Error("This session is read-only."));
     const operation = { mode, id: requested, prompt, images };
+    const account = catalogAccount;
     const current = () =>
-      sideOpen === operation && parent === state.mainId && peer === socket;
+      sideOpen === operation && parent === state.mainId && peer === socket &&
+      account === catalogAccount;
     const job = (async () => {
       if (restoring) {
         // The bridge requires an attached parent. Request metadata only and never select its transcript.
@@ -8687,6 +8689,7 @@ export function createAgentClient({
   ) {
     const threadId = writableThread();
     const peer = socket,
+      account = catalogAccount,
       generation = selection,
       activeTurn = state.activeTurnId;
     if (!text.trim() && !attachments.length)
@@ -8698,6 +8701,7 @@ export function createAgentClient({
     const skills = refs.length ? catalogSkills(refs, await listSkills()) : [];
     if (
       peer !== socket ||
+      account !== catalogAccount ||
       generation !== selection ||
       writableThread() !== threadId ||
       activeTurn !== state.activeTurnId
@@ -9147,6 +9151,7 @@ export function createAgentClient({
     },
     async setMode(kind) {
       const threadId = writableThread(),
+        account = catalogAccount,
         generation = selection;
       if (state.activeTurnId)
         throw new Error(
@@ -9159,6 +9164,7 @@ export function createAgentClient({
           `${kind === "plan" ? "Plan" : "Default"} mode is unavailable on this daemon.`,
         );
       if (
+        account !== catalogAccount ||
         generation !== selection ||
         writableThread() !== threadId ||
         state.activeTurnId
