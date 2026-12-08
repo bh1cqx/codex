@@ -3203,6 +3203,10 @@ kbd {
   color: var(--muted);
   background: transparent;
 }
+.message-revert[data-reserve-space][hidden] {
+  display: inline-grid !important;
+  visibility: hidden;
+}
 .message.user :is(.message-copy, .message-revert) {
   margin-inline: 0 auto;
 }
