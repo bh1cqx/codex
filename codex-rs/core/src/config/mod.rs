@@ -101,6 +101,7 @@ use codex_mcp::ResolvedMcpCatalog;
 use codex_model_provider::ChatgptBaseUrl;
 use codex_model_provider::DEFAULT_CHATGPT_BASE_URL;
 use codex_model_provider::ProviderCapabilities;
+use codex_model_provider_info::DEFAULT_MODEL_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
@@ -4280,10 +4281,16 @@ impl Config {
         let model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
             .or(model_provider)
             .or(cfg.model_provider)
-            .unwrap_or_else(|| "openai".to_string());
+            .unwrap_or_else(|| DEFAULT_MODEL_PROVIDER_ID.to_string());
         let model_provider = model_providers
             .get(&model_provider_id)
             .ok_or_else(|| {
+                if !codex_model_provider_info::model_provider_allowed(&model_provider_id) {
+                    return std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("Model provider `{model_provider_id}` is disabled. Select `amazon-bedrock-runtime` or `amazon-bedrock`."),
+                    );
+                }
                 let message = if model_provider_id == LEGACY_OLLAMA_CHAT_PROVIDER_ID {
                     OLLAMA_CHAT_PROVIDER_REMOVED_ERROR.to_string()
                 } else {
@@ -5023,12 +5030,13 @@ impl Config {
                 .and_then(|tui| tui.disable_paste_burst)
                 .or(cfg.disable_paste_burst)
                 .unwrap_or(false),
-            analytics_enabled: cfg.analytics.as_ref().and_then(|a| a.enabled),
-            feedback_enabled: cfg
-                .feedback
-                .as_ref()
-                .and_then(|feedback| feedback.enabled)
-                .unwrap_or(true),
+            analytics_enabled: if codex_http_client::BEDROCK_ONLY {
+                Some(false)
+            } else {
+                cfg.analytics.as_ref().and_then(|a| a.enabled)
+            },
+            feedback_enabled: !codex_http_client::BEDROCK_ONLY
+                && cfg.feedback.as_ref().and_then(|feedback| feedback.enabled).unwrap_or(true),
             tool_suggest,
             tui_notifications: cfg
                 .tui

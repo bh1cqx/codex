@@ -34,8 +34,9 @@ async fn discover_oauth(
     issuer: &str,
     routes: &AuthRouteConfig,
 ) -> io::Result<Option<OAuthSessionConfig>> {
-    let client = Arc::new(RouteAwareHttpClient::new(
+    let client = Arc::new(RouteAwareHttpClient::with_route_class(
         routes.bootstrap_http_client_factory().clone(),
+        codex_http_client::ClientRouteClass::Auth,
     ));
     let metadata = tokio::time::timeout(
         DISCOVERY_TIMEOUT,

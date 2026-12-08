@@ -356,6 +356,9 @@ impl MetricsClient {
     pub(crate) fn new_with_transport<const ALLOW_GRPC: bool>(
         config: MetricsConfig,
     ) -> Result<Self> {
+        if codex_http_client::BEDROCK_ONLY && matches!(config.exporter, MetricsExporter::Otlp(_)) {
+            return Err(MetricsError::ExporterDisabled);
+        }
         let MetricsConfig {
             headers_helper,
             http_client_factory,

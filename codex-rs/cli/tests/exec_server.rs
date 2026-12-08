@@ -690,6 +690,10 @@ metrics_exporter = {{ otlp-http = {{ endpoint = "{collector_url}/v1/metrics", pr
         .received_requests()
         .await
         .ok_or_else(|| anyhow::anyhow!("failed to read OTLP collector requests"))?;
+    if codex_http_client::BEDROCK_ONLY {
+        assert!(requests.is_empty());
+        return Ok(());
+    }
     let metrics = requests
         .iter()
         .filter(|request| request.url.path() == "/v1/metrics")
@@ -1193,6 +1197,10 @@ metrics_exporter = {{ otlp-http = {{ endpoint = "{base_url}/v1/metrics", protoco
         .received_requests()
         .await
         .ok_or_else(|| anyhow::anyhow!("failed to read OTLP collector requests"))?;
+    if codex_http_client::BEDROCK_ONLY {
+        assert!(requests.is_empty());
+        return Ok(());
+    }
     let metrics = requests
         .iter()
         .filter(|request| request.url.path() == "/v1/metrics")

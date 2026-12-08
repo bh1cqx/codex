@@ -555,7 +555,7 @@ trust_level = "trusted"
             .await
             .with_context(|| format!("daemon status timed out: {output}"))??;
         }
-        if analytics {
+        if analytics && !codex_http_client::BEDROCK_ONLY {
             for reason in ["turn_start", "resize"] {
                 let started = Instant::now();
                 let wait = if reason == "resize" {
@@ -657,7 +657,7 @@ trust_level = "trusted"
             .filter(|request| request.url.path() == "/metrics")
             .map(|request| serde_json::from_slice::<Value>(&request.body))
             .collect::<serde_json::Result<Vec<_>>>()?;
-        if analytics {
+        if analytics && !codex_http_client::BEDROCK_ONLY {
             let exported = metrics
                 .iter()
                 .flat_map(|payload| payload["resourceMetrics"].as_array().into_iter().flatten())

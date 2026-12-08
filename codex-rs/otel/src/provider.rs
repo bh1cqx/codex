@@ -225,6 +225,10 @@ impl OtelProvider {
     ) -> Result<Option<Self>, Box<dyn Error>> {
         let supports_traces = ALL_EXPORTERS || HTTP_TRACES;
         let supports_metrics = ALL_EXPORTERS || HTTP_METRICS;
+        // Standalone helpers can request OTLP exporters without loading the CLI configuration.
+        if codex_http_client::BEDROCK_ONLY {
+            return Ok(None);
+        }
         let log_configured = !matches!(settings.exporter, OtelExporter::None);
         let trace_configured = !matches!(settings.trace_exporter, OtelExporter::None);
         if (!ALL_EXPORTERS && log_configured)
@@ -990,6 +994,29 @@ mod tests {
         settings = test_otel_settings();
         settings.metrics_exporter = grpc;
         assert!(OtelProvider::try_new_http_metrics(&settings).is_err());
+    }
+
+    #[test]
+    fn bedrock_only_disables_standalone_exporters() {
+        if !codex_http_client::BEDROCK_ONLY {
+            return;
+        }
+        let mut settings = test_otel_settings();
+        settings.trace_exporter = OtelExporter::OtlpGrpc {
+            endpoint: "http://localhost:4317".into(),
+            headers: Default::default(),
+            tls: None,
+        };
+        assert!(OtelProvider::try_new(&settings).unwrap().is_none());
+        assert!(matches!(
+            MetricsClient::new(MetricsConfig::otlp(
+                "test",
+                "test",
+                "1",
+                OtelExporter::Statsig
+            )),
+            Err(crate::metrics::MetricsError::ExporterDisabled)
+        ));
     }
 
     fn test_otel_settings() -> OtelSettings {

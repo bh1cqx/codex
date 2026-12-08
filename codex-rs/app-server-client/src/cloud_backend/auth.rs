@@ -15,6 +15,9 @@ use color_eyre::eyre::eyre;
 const ORIGIN: &str = "https://codex-cloud-backend.chatgpt.com";
 
 pub async fn connect(config: &Config) -> Result<AppServerClient> {
+    if codex_http_client::BEDROCK_ONLY {
+        bail!("Codex Cloud is unavailable in this Bedrock-only build.");
+    }
     // The preview borrows Local's policy without owning credential updates.
     let factory = config.http_client_factory();
     let policy = factory.network_policy().clone().for_current_account();

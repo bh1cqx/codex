@@ -812,6 +812,12 @@ pub async fn run_main_with_transport_options(
     let remote_control_startup_mode = runtime_options.remote_control_startup_mode;
     let remote_control_explicitly_requested =
         remote_control_startup_mode == RemoteControlStartupMode::EnabledEphemeral;
+    if codex_http_client::BEDROCK_ONLY && remote_control_explicitly_requested {
+        return Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "Hosted remote control is unavailable in this Bedrock-only build.",
+        ));
+    }
     if remote_control_explicitly_requested
         && remote_control_policy == RemoteControlPolicy::DisabledByRequirements
     {

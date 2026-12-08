@@ -640,6 +640,10 @@ impl FeedbackSnapshot {
         options: FeedbackUploadOptions<'_>,
         http_client_factory: &HttpClientFactory,
     ) -> Result<()> {
+        anyhow::ensure!(
+            !codex_http_client::BEDROCK_ONLY,
+            "feedback uploads are disabled in the Bedrock-only build"
+        );
         self.upload_feedback_with_dsn(
             options,
             http_client_factory,

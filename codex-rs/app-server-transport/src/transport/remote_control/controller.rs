@@ -272,21 +272,23 @@ pub async fn start_remote_control(
     app_server_client_name_rx: Option<oneshot::Receiver<String>>,
     startup_mode: RemoteControlStartupMode,
 ) -> io::Result<(JoinHandle<()>, RemoteControlHandle)> {
-    let startup =
-        if config.policy == RemoteControlPolicy::DisabledByRequirements || state_db.is_none() {
-            RemoteControlDesiredState::Disabled
-        } else {
-            match startup_mode {
-                RemoteControlStartupMode::ResolvePersisted => RemoteControlDesiredState::Unknown,
-                RemoteControlStartupMode::DisabledEphemeral => RemoteControlDesiredState::Disabled,
-                RemoteControlStartupMode::EnabledEphemeral => {
-                    normalize_remote_control_url(&config.remote_control_url)?;
-                    RemoteControlDesiredState::Enabled {
-                        persistence_preference: None,
-                    }
+    let startup = if codex_http_client::BEDROCK_ONLY
+        || config.policy == RemoteControlPolicy::DisabledByRequirements
+        || state_db.is_none()
+    {
+        RemoteControlDesiredState::Disabled
+    } else {
+        match startup_mode {
+            RemoteControlStartupMode::ResolvePersisted => RemoteControlDesiredState::Unknown,
+            RemoteControlStartupMode::DisabledEphemeral => RemoteControlDesiredState::Disabled,
+            RemoteControlStartupMode::EnabledEphemeral => {
+                normalize_remote_control_url(&config.remote_control_url)?;
+                RemoteControlDesiredState::Enabled {
+                    persistence_preference: None,
                 }
             }
-        };
+        }
+    };
     let (status, _) = watch::channel(RemoteControlStatusChangedNotification {
         status: RemoteControlConnectionStatus::Disabled,
         server_name: gethostname().to_string_lossy().trim().to_string(),

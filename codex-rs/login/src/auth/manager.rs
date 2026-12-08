@@ -1616,7 +1616,11 @@ async fn load_auth(
     cached_auth: Option<&CodexAuth>,
     allowed_auth_modes: Option<&[AuthMode]>,
 ) -> std::io::Result<Option<CodexAuth>> {
-    let mode_allowed = |mode| allowed_auth_modes.is_none_or(|modes| modes.contains(&mode));
+    let mode_allowed = |mode| {
+        (!codex_http_client::BEDROCK_ONLY
+            || matches!(mode, AuthMode::BedrockApiKey | AuthMode::BedrockAccessKeys))
+            && allowed_auth_modes.is_none_or(|modes| modes.contains(&mode))
+    };
     // API key via env var takes precedence over any other auth method.
     if enable_codex_api_key_env
         && mode_allowed(AuthMode::ApiKey)
@@ -1659,7 +1663,8 @@ async fn load_auth(
         return Ok(Some(auth));
     }
 
-    if auth_mode_is_allowed(allowed_login_methods, AuthMode::AgentIdentity)
+    if !codex_http_client::BEDROCK_ONLY
+        && auth_mode_is_allowed(allowed_login_methods, AuthMode::AgentIdentity)
         && let Some(access_token) = read_codex_access_token_from_env()
     {
         return match classify_codex_access_token(&access_token) {

@@ -27,6 +27,9 @@ pub(super) fn decisions_sampler(
     auth_manager: &Arc<AuthManager>,
 ) -> Option<DecisionsSampler> {
     use codex_agent_identity::ChatGptEnvironment;
+    if codex_http_client::BEDROCK_ONLY {
+        return None;
+    }
     let auth_context = input.thread_store.get::<ProviderAuthContext>();
     let result = decisions_api_key(
         &input.config.model_provider_id,

@@ -45,6 +45,23 @@ async fn cloud_list_respects_the_credential_store_and_trusted_destinations() -> 
             .timeout(std::time::Duration::from_secs(15));
         Ok(command)
     };
+    if codex_http_client::BEDROCK_ONLY {
+        command()?
+            .args(["login", "status"])
+            .assert()
+            .failure()
+            .stderr(contains("Not logged in"));
+        command()?
+            .env("CODEX_CLOUD_TASKS_BASE_URL", server.uri())
+            .env("CODEX_ACCESS_TOKEN", "at-synthetic-cloud")
+            .env("CODEX_AUTHAPI_BASE_URL", server.uri())
+            .args(["cloud", "list", "--limit", "1", "--json"])
+            .assert()
+            .failure()
+            .stderr(contains("Bedrock-only"));
+        assert!(server.received_requests().await.unwrap().is_empty());
+        return Ok(());
+    }
     // Establish that the isolated profile has a usable ChatGPT login.
     command()?
         .args(["login", "status"])

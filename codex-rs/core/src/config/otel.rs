@@ -8,9 +8,15 @@ use codex_config::types::OtelConfigToml;
 use codex_config::types::OtelExporterKind;
 
 pub(crate) fn resolve_config(
-    config: OtelConfigToml,
+    mut config: OtelConfigToml,
     startup_warnings: &mut Vec<String>,
 ) -> OtelConfig {
+    if codex_http_client::BEDROCK_ONLY {
+        config.exporter = Some(OtelExporterKind::None);
+        config.trace_exporter = Some(OtelExporterKind::None);
+        config.metrics_exporter = Some(OtelExporterKind::None);
+        config.headers_helper = None;
+    }
     let log_user_prompt = config.log_user_prompt.unwrap_or(false);
     let environment = config
         .environment

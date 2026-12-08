@@ -19,6 +19,28 @@ fn options() -> FeedbackUploadOptions<'static> {
     }
 }
 
+#[tokio::test]
+async fn bedrock_only_feedback_can_be_saved_locally() -> Result<()> {
+    if !codex_http_client::BEDROCK_ONLY {
+        return Ok(());
+    }
+    let http = codex_http_client::HttpClientFactory::new(
+        codex_http_client::OutboundProxyPolicy::ReqwestDefault,
+    );
+    assert!(crate::FeedbackTransport::new(http.clone()).is_err());
+    let report = CodexFeedback::new().snapshot(None);
+    assert!(report.upload_feedback(options(), &http).await.is_err());
+    let directory = tempfile::tempdir()?;
+    let zip = directory.path().join("feedback.zip");
+    report.save_feedback(options(), &zip)?;
+    assert!(
+        ZipArchive::new(File::open(zip)?)?
+            .by_name("report.json")
+            .is_ok()
+    );
+    Ok(())
+}
+
 /// Exports preserve attachment bytes and duplicate names without unsafe ZIP paths.
 #[test]
 fn archive_preserves_selected_bytes_and_safe_names() -> Result<()> {
