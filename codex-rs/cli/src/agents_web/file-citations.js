@@ -365,17 +365,17 @@ function plainLabel(label) {
 
 const followupMarker = ":codex-followup[";
 
-export function assistantPreviewText(
-  text,
-  streaming = false,
-  limit = Infinity,
-) {
+export function assistantPreviewSource(text, streaming, limit) {
   // Only parse a long reply when a suggestion starts inside the visible prefix.
   if (
     !text.slice(0, limit + followupMarker.length - 1).includes(followupMarker)
   )
-    return text.slice(0, limit);
-  return followupLabels(text, streaming, plainLabel).slice(0, limit);
+    return text;
+  return followupLabels(text, streaming, plainLabel);
+}
+
+export function assistantPreviewText(text, streaming = false, limit = Infinity) {
+  return assistantPreviewSource(text, streaming, limit).slice(0, limit);
 }
 
 export function followupLabels(

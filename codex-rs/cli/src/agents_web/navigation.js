@@ -1508,10 +1508,10 @@ export function installRowMenu(
     const text = document.createElement("span");
     text.textContent = label;
     item.append(icon(symbol), text);
-    if (key === "rename" && !selection?.mode && !toolbarIds) {
+    if ((key === "rename" || key === "preview") && !selection?.mode && !toolbarIds) {
       item.setAttribute("aria-label", label);
       const shortcut = document.createElement("kbd");
-      shortcut.textContent = "F2";
+      shortcut.textContent = key === "preview" ? "P" : "F2";
       shortcut.setAttribute("aria-hidden", "true");
       item.append(shortcut);
     }
