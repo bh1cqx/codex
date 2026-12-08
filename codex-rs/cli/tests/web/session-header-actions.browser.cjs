@@ -390,6 +390,7 @@ async function verify(browser, mobile) {
       "Pin",
       "Rename",
       "Copy session link",
+      "Turn outline",
       "Background commands",
       "Fork",
       "Archive",
@@ -397,8 +398,23 @@ async function verify(browser, mobile) {
     assert.equal(await p.locator("dialog[open]").count(), 0);
     assert.equal(await panel.getByText("Cancel", { exact: true }).count(), 0);
     await geometry(p);
-    await activate(button);
-    await closed();
+    const outline = panel.getByRole("menuitem", { name: "Turn outline" });
+    if (mobile) await outline.tap();
+    else {
+      await p.keyboard.type("tu");
+      await focus(p, "Turn outline");
+      await p.keyboard.press("Enter");
+    }
+    const outlineDialog = p.getByRole("dialog", {
+      name: "Turn outline",
+      exact: true,
+    });
+    await outlineDialog.getByRole("option").waitFor();
+    await p.keyboard.press("Escape");
+    await outlineDialog.waitFor({ state: "hidden" });
+    assert(await button.evaluate((el) => document.activeElement === el));
+    assert.equal(await draft.inputValue(), "Keep the unsent message");
+    assert.deepEqual(rpc.mutations, []);
     for (const [key, initial] of [
       ["Enter", "Pin"],
       ["Space", "Pin"],

@@ -274,6 +274,11 @@ async function check(browser, phone) {
     const authorReads = () =>
       calls.filter((q) => q.method === "thread/items/read").length;
     const reads = authorReads();
+    await press(p.locator("#thread-actions"));
+    await press(p.getByRole("menuitem", { name: "Turn outline" }));
+    await p.getByRole("dialog", { name: "Turn outline" }).waitFor();
+    await p.keyboard.press("Escape");
+    await chooser.waitFor({ state: "hidden" });
     await press(p.locator("#find-prompt"));
     assert.equal(await search.inputValue(), needle);
     assert.equal(await author.inputValue(), "agentMessage");
@@ -376,6 +381,16 @@ async function check(browser, phone) {
       .waitFor();
     assert.equal(await options.count(), 0);
     assert(await chooser.locator("#navigator-more").isHidden());
+    await press(chooser.getByRole("button", { name: "Turn outline" }));
+    await chooser.getByRole("heading", { name: "Turn outline" }).waitFor();
+    assert.equal(await search.inputValue(), needle);
+    await search.fill("");
+    await options.first().waitFor();
+    await p.keyboard.press("Escape");
+    await chooser.waitFor({ state: "hidden" });
+    assert(await p.locator("#find-prompt").evaluate((el) => document.activeElement === el));
+    assert.equal(occurrences().length, scopedReads);
+    await press(p.locator("#find-prompt"));
     await search.fill("neutral");
     await options.getByText(latest.items[0].text, { exact: true }).waitFor();
     assert.equal(await options.locator("mark").textContent(), "neutral");

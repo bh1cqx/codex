@@ -88,8 +88,23 @@ async function check(browser, touch) {
         .getByRole("menuitem")
         .allTextContents()
         .then((x) => x.map((s) => s.trim())),
-      ["Copy session link", "Background commands", "Roll back session…"],
+      [
+        "Copy session link",
+        "Turn outline",
+        "Background commands",
+        "Roll back session…",
+      ],
     );
+    await hit(headerMenu.getByRole("menuitem", { name: "Turn outline" }));
+    const outline = page.getByRole("dialog", { name: "Turn outline" });
+    assert.deepEqual(
+      await outline.getByRole("option").locator("strong").allTextContents(),
+      ["Saved side prompt"],
+    );
+    await page.keyboard.press("Escape");
+    await outline.waitFor({ state: "hidden" });
+    assert.equal(page.url().split("#")[0], sideUrl);
+    await hit(header);
     await hit(link(headerMenu));
     assert.equal(await latest(), sideUrl);
     await page.goto(sideUrl);
