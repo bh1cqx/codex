@@ -39,7 +39,7 @@ const colors = Object.fromEntries(
 );
 const secondWorkspace = { ...rose, name: "Other workspace" };
 
-function host() {
+function host(supportsRename = false, appearance = {}) {
   let owner = owners[0],
     pending;
   let rejectSave = false;
@@ -52,6 +52,7 @@ function host() {
     colorScheme: "system",
     palette: "github",
     sessionColors: colors,
+    ...appearance,
   };
   const peers = new Set();
   const pendingPeer = new Map();
@@ -104,12 +105,12 @@ function host() {
       const previous = saved.findIndex((item) => item.name === view?.name);
       let error;
       if (operation === "list") {
-        if (params.includeNoColor) {
+        if (params.includeNoColor && !supportsRename) {
           reply({ error: { code: -32602, message: "Invalid saved view request." } });
           return true;
         }
         reads++;
-        assert.deepEqual(params, {});
+        assert.deepEqual(params, supportsRename ? { includeNoColor: true } : {});
       } else {
         assert.equal(params.owner, owner);
         if (operation === "save" && rejectSave) {
@@ -118,6 +119,13 @@ function host() {
         } else if (operation === "save") {
           assert.equal(previous, -1);
           saved.push(view);
+        } else if (operation === "rename") {
+          assert(supportsRename && params.includeNoColor);
+          if (JSON.stringify(saved[previous]) !== JSON.stringify(view))
+            error = "This saved view changed. Refresh views.";
+          else if (saved.some((entry) => entry.name === params.newName))
+            error = "A saved view already uses that name.";
+          else saved[previous] = { ...view, name: params.newName };
         } else {
           assert.equal(operation, "remove");
           assert.deepEqual(saved[previous], view);
@@ -129,6 +137,7 @@ function host() {
         : {
             result: {
               owner,
+              ...(supportsRename ? { supportsNoColor: true, supportsRename: true } : {}),
               views: [...saved].sort((a, b) =>
                 a.name.localeCompare(b.name, "en"),
               ),
@@ -652,6 +661,78 @@ async function collisions(page, tab, service) {
   );
 }
 
+async function renameView(browser, phone) {
+  const context = await browser.newContext({
+    viewport: { width: phone ? 320 : 1360, height: phone ? 568 : 800 }, hasTouch: phone, isMobile: phone,
+  });
+  const service = host(true, { mobileFontSizes: { other: 24 } });
+  const target = { ...drafts, name: "Attachments weekly", color: "none", directory: unusualDirectory };
+  const renamed = { ...target, name: "Attachments today" };
+  const first = await context.newPage(), second = await context.newPage();
+  service.saved().push(target, rose);
+  try {
+    for (const page of [first, second]) {
+      await service.setup(page);
+      await page.goto(origin + "/#token=test");
+      await page.locator(".session-row").first().waitFor();
+      await page.locator("#query").fill("Notebook");
+      await act(savedButton(page), phone);
+      await nameField(page).fill("Unsaved draft name");
+      if (phone) await button(picker(page), `Rename ${target.name}`).tap();
+      else await choice(page, target).press("F2");
+      await painted(page);
+      const field = picker(page).getByRole("textbox", { name: "New view name" });
+      assert.equal(await field.inputValue(), target.name);
+      assert(await field.evaluate((el) => el === document.activeElement && el.selectionStart === 0 && el.selectionEnd === el.value.length));
+      await ensureFits(page, true);
+      if (phone) {
+        const cancel = await button(picker(page), "Cancel rename").boundingBox();
+        const confirm = await button(picker(page), "Rename view").boundingBox();
+        assert(confirm.y >= cancel.y + cancel.height - 1, "Large-text rename actions need separate rows");
+      }
+    }
+    const freshName = (page) => picker(page).getByRole("textbox", { name: "New view name" });
+    await freshName(first).fill(rose.name);
+    await act(button(picker(first), "Rename view"), phone);
+    await picker(first).getByText("A saved view already uses that name.").waitFor();
+    assert.equal(await freshName(first).inputValue(), rose.name);
+    await freshName(first).fill(renamed.name);
+    await act(button(picker(first), "Rename view"), phone);
+    await choice(first, renamed).waitFor();
+    assert.equal(await nameField(first).inputValue(), "Unsaved draft name");
+    assert.deepEqual(service.saved(), [renamed, rose]);
+    assert(await choice(first, renamed).evaluate((el) => el === document.activeElement));
+    assert(await choice(first, renamed).locator("bdi").evaluate((title) => {
+      const range = document.createRange();
+      range.setStart(title.firstChild, 0);
+      range.setEnd(title.firstChild, 1);
+      const firstGlyph = range.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        firstGlyph.x + firstGlyph.width / 2,
+        firstGlyph.y + firstGlyph.height / 2,
+      );
+      return title.closest("button").contains(hit);
+    }), "The renamed title must be visible after focus moves");
+    await freshName(second).fill("Stale rename");
+    await act(button(picker(second), "Rename view"), phone);
+    await picker(second).getByText("This saved view changed. Refresh views.").waitFor();
+    assert.deepEqual(service.saved(), [renamed, rose]);
+    await act(button(picker(second), "Refresh views"), phone);
+    await choice(second, renamed).waitFor();
+    assert.equal(await freshName(second).count(), 0);
+    assert.equal(await nameField(second).inputValue(), "Unsaved draft name");
+    await picker(second).getByText("The saved view you were renaming changed or was removed.").waitFor();
+    for (const page of [first, second]) {
+      await act(closeButton(page), phone);
+      await page.locator(".saved-view-picker").waitFor({ state: "detached" });
+      assert.equal(await page.locator("#query").inputValue(), "Notebook");
+      assert.equal(await page.locator('#filters [data-filter="all"]').getAttribute("aria-pressed"), "true");
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 async function keyboardNavigation(browser, width) {
   const phone = width === 320;
   const context = await browser.newContext({
@@ -672,6 +753,8 @@ async function keyboardNavigation(browser, width) {
     await page.goto(`${origin}/#token=test`);
     await visibleRows(page, [0, 1, 2, 3, 4, 5, 6, 7]);
     await act(savedButton(page), phone);
+    await choice(page, views[0]).waitFor();
+    assert.equal(await picker(page).getByRole("button", { name: /^Rename / }).count(), 0);
     const name = nameField(page),
       draft = "Unsubmitted saved view";
     await name.fill(draft);
@@ -882,7 +965,10 @@ async function keyboardNavigation(browser, width) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
-    for (const width of [1360, 320]) await keyboardNavigation(browser, width);
+    for (const width of [1360, 320]) {
+      await keyboardNavigation(browser, width);
+      await renameView(browser, width === 320);
+    }
     for (const width of [1360, 320, 390]) await exercise(browser, width);
   } finally {
     await browser.close();

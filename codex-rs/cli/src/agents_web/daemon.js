@@ -2275,6 +2275,7 @@ export function createAgentClient({
           savedViewCapability = { peer, account, enabled: false };
         }
       }
+      if (action === "rename") throw new Error("This host cannot rename saved views.");
       if (params.view?.color === "none")
         throw new Error("This host cannot save No color views.");
       return request(method, params);
@@ -8769,6 +8770,8 @@ export function createAgentClient({
       requestCatalogViews("save", { owner, view }),
     removeCatalogView: (owner, view) =>
       requestCatalogViews("remove", { owner, view }),
+    renameCatalogView: (owner, view, newName) =>
+      requestCatalogViews("rename", { owner, view, newName }),
     async updatePreferences(patch) {
       for (const [key, value] of Object.entries(patch)) {
         if (

@@ -347,6 +347,8 @@ const client = createAgentClient({
       diffReviewAccount = next.catalogAccount;
     }
     reconnectInputs.visit(next);
+    if (next.connection !== "connected" || next.catalogAccount !== dialogAccount)
+      clearSavedViewPicker?.();
     switchReadingPosition(next);
     if (pendingTurnLink) {
       pendingTurnLink.account ??= next.catalogAccount;
@@ -778,7 +780,7 @@ let catalogDirectory = "";
 let pendingDirectoryFilter = "";
 const recentDirectoryFilters = new Map();
 let catalogColor = "";
-let savedFilterOwner, filterOwnerCheck, savedViewFailure, lastAppliedViewName;
+let savedFilterOwner, filterOwnerCheck, savedViewFailure, lastAppliedViewName, clearSavedViewPicker;
 let unverifiedDirectory = "";
 let selected;
 let renderedThread;
@@ -14404,6 +14406,8 @@ $("saved-views").onclick = () => {
   const search = body.querySelector('input[type="search"]');
   const empty = body.querySelector(".saved-view-empty");
   const save = body.querySelector('[type="submit"]');
+  const editor = body.querySelector(".saved-view-save");
+  const cancelRename = editor.querySelector(".saved-view-cancel");
   const close = button("Close", "secondary", () => modal.close());
   const retry = button("Refresh views", "secondary", () => run("list"));
   retry.hidden = true;
@@ -14411,6 +14415,9 @@ $("saved-views").onclick = () => {
   const saveHint = body.querySelector(".saved-view-hint");
   let owner,
     supportsNoColor = false,
+    supportsRename = false,
+    editing,
+    saveDraft = "",
     busy = false,
     openingWithSlash = false,
     views = [];
@@ -14435,6 +14442,11 @@ $("saved-views").onclick = () => {
       row.parentElement !== list
     )
       return;
+    if (event.key === "F2" && supportsRename) {
+      event.preventDefault();
+      row.querySelector(".saved-view-rename").click();
+      return;
+    }
     if (event.key === "/") {
       event.preventDefault();
       openingWithSlash = true;
@@ -14444,17 +14456,15 @@ $("saved-views").onclick = () => {
     }
     const next = pickerNavigationRow(list, row, event.key);
     if (next) {
-      const button =
-        choice === row.firstElementChild
-          ? next.firstElementChild
-          : next.lastElementChild;
-      focusPickerChoice(event, button);
+      const column = Array.prototype.indexOf.call(row.children, choice);
+      focusPickerChoice(event, next.children[column]);
     }
   };
   function enableControls() {
     search.disabled = !owner || busy;
-    name.disabled = search.disabled || (current.color === "none" && !supportsNoColor);
-    save.disabled = name.disabled || !name.value.trim();
+    name.disabled = search.disabled || (!editing && current.color === "none" && !supportsNoColor);
+    name.oninput();
+    cancelRename.disabled = busy;
     retry.disabled = busy;
     for (const item of list.querySelectorAll("button")) item.disabled = busy;
   }
@@ -14464,7 +14474,37 @@ $("saved-views").onclick = () => {
         ? "Use a name of up to 64 characters."
         : "",
     );
-    save.disabled = name.disabled || !name.value.trim();
+    save.disabled = name.disabled || !name.value.trim() || name.value.trim() === editing?.name;
+  };
+  function editName(view) {
+    if (view && !editing) saveDraft = name.value;
+    editing = view;
+    editor.toggleAttribute("data-renaming", Boolean(view));
+    editor.querySelector("h3").textContent = view ? `Rename ${view.name}` : "Save current filters";
+    editor.querySelector("label").firstChild.data = view ? "New view name" : "View name";
+    name.value = view ? view.name : saveDraft;
+    save.textContent = view ? "Rename view" : "Save view";
+    cancelRename.hidden = !view;
+    enableControls();
+    if (view) {
+      name.focus();
+      name.select();
+    }
+  }
+  cancelRename.onclick = () => {
+    const original = editing?.name;
+    editName(null);
+    const row = [...list.children].find((r) =>
+      r.firstElementChild.getAttribute("aria-label") === original,
+    );
+    (row?.querySelector(".saved-view-rename") || (search.hidden ? name : search)).focus();
+  };
+  editor.onkeydown = (event) => {
+    if (editing && !busy && !isCompositionKey(event) && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelRename.click();
+    }
   };
   function showViews() {
     const paths = new Set([
@@ -14509,7 +14549,16 @@ $("saved-views").onclick = () => {
       remove.title = `Remove ${view.name}`;
       remove.setAttribute("aria-label", remove.title);
       remove.append(icon("remove-view"));
-      row.append(pick, remove);
+      row.append(pick);
+      if (supportsRename) {
+        const rename = button("", "icon-button saved-view-rename", () => editName(view));
+        rename.title = `Rename ${view.name}`;
+        rename.setAttribute("aria-label", rename.title);
+        rename.setAttribute("aria-keyshortcuts", "F2");
+        rename.append(icon("edit-name"));
+        row.append(rename);
+      }
+      row.append(remove);
       list.append(row);
     }
     empty.hidden = !views.length || list.childElementCount > 0;
@@ -14544,7 +14593,7 @@ $("saved-views").onclick = () => {
   search.onkeyup = search.onblur = () => {
     openingWithSlash = false;
   };
-  async function run(action, view) {
+  async function run(action, view, newName) {
     if (busy || !attached()) return;
     const trigger = document.activeElement;
     const previous = [...list.children].indexOf(
@@ -14555,12 +14604,11 @@ $("saved-views").onclick = () => {
     retry.hidden = true;
     enableControls();
     try {
-      const result =
-        action === "save"
-          ? await client.saveCatalogView(owner, view)
-          : action === "remove"
-            ? await client.removeCatalogView(owner, view)
-            : await client.listCatalogViews();
+      let result;
+      if (action === "rename") result = await client.renameCatalogView(owner, view, newName);
+      else if (action === "save") result = await client.saveCatalogView(owner, view);
+      else if (action === "remove") result = await client.removeCatalogView(owner, view);
+      else result = await client.listCatalogViews();
       if (!attached()) return;
       if (!result?.owner || !Array.isArray(result.views))
         throw new Error("Could not read the saved views.");
@@ -14572,6 +14620,11 @@ $("saved-views").onclick = () => {
       }
       owner = result.owner;
       supportsNoColor = result.supportsNoColor === true;
+      supportsRename = result.supportsRename === true;
+      if (action === "rename") {
+        if (lastAppliedViewName === view.name) lastAppliedViewName = newName;
+        editName(null);
+      }
       if (syncFilterOwner(owner)) renderCatalog();
       current = currentFilters();
       if (
@@ -14580,17 +14633,22 @@ $("saved-views").onclick = () => {
       )
         lastAppliedViewName = null;
       views = result.views;
+      const expiredEdit = action === "list" && editing && !views.some((item) =>
+        item.name === editing.name && sameViewFilters(item, editing),
+      );
+      if (expiredEdit) editName(null);
       if (action === "save" || !views.length) search.value = "";
       const currentChoice = showViews();
       const index = Math.max(0, Math.min(previous, list.childElementCount - 1));
       const savedChoice =
-        (action === "save" || action === "apply") &&
+        (action === "save" || action === "apply" || action === "rename") &&
         [...list.children].find(
-          (row) => row.firstElementChild.getAttribute("aria-label") === view.name,
+          (row) => row.firstElementChild.getAttribute("aria-label") === (newName ?? view.name),
         )?.firstElementChild;
       focusAfter =
         (action === "list" && currentChoice) ||
         savedChoice ||
+        (action === "rename" && search.value && search) ||
         list.children[index]?.firstElementChild ||
         (search.hidden ? name : search);
       if (action === "apply") {
@@ -14618,18 +14676,15 @@ $("saved-views").onclick = () => {
         savedViewFailure = null;
         return;
       }
-      notice.textContent =
-        action === "save"
-          ? `Saved ${view.name}.`
-          : action === "remove"
-            ? `Removed ${view.name}.`
-            : result.views.length
-              ? ""
-              : "No saved views yet.";
+      if (expiredEdit) notice.textContent = "The saved view you were renaming changed or was removed.";
+      else if (action === "rename") notice.textContent = `Renamed to ${newName}.`;
+      else if (action === "save") notice.textContent = `Saved ${view.name}.`;
+      else if (action === "remove") notice.textContent = `Removed ${view.name}.`;
+      else notice.textContent = result.views.length ? "" : "No saved views yet.";
     } catch (error) {
       if (!attached()) {
         if (
-          (action === "save" || action === "remove") &&
+          (action === "save" || action === "remove" || action === "rename") &&
           state.catalogAccount === account &&
           owner
         )
@@ -14645,19 +14700,38 @@ $("saved-views").onclick = () => {
         enableControls();
         if ([trigger, modal, document.body].includes(document.activeElement)) {
           focusAfter?.focus({ preventScroll: true });
-          if (list.contains(focusAfter))
-            focusAfter.scrollIntoView({ block: "nearest" });
+          if (list.contains(focusAfter)) {
+            const title = focusAfter.querySelector("bdi");
+            (title || focusAfter).scrollIntoView({ block: "nearest" });
+          }
         }
       }
     }
   }
-  $("dialog-form").onsubmit = (event) => {
+  const form = $("dialog-form");
+  function submitView(event) {
     event.preventDefault();
     if (document.activeElement === search)
       list.firstElementChild?.firstElementChild.click();
-    else if (!save.disabled)
-      void run("save", { ...current, name: name.value.trim() });
-  };
+    else if (!save.disabled) {
+      if (editing) void run("rename", editing, name.value.trim());
+      else void run("save", { ...current, name: name.value.trim() });
+    }
+  }
+  form.onsubmit = submitView;
+  function clearPicker() {
+    if (clearSavedViewPicker !== clearPicker) return;
+    clearSavedViewPicker = null;
+    if (body.parentElement !== $("dialog-body")) return;
+    if (modal.open) modal.close();
+    body.remove();
+    $("dialog-actions").replaceChildren();
+    if (form.onsubmit === submitView) form.onsubmit = null;
+  }
+  clearSavedViewPicker = clearPicker;
+  modal.addEventListener("close", () => {
+    if (!modal.open) clearPicker();
+  }, { once: true });
   dialog("Saved views", body, [retry, close], account);
   const title = $("dialog-title");
   title.tabIndex = -1;
