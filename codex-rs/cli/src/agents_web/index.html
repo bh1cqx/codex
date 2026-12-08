@@ -167,6 +167,12 @@
         <path d="m3 6 2 2 3-4m3 3h10M3 14l2 2 3-4m3 3h10" />
       </symbol>
     </svg>
+    <div id="workspace-bar">
+      <nav id="duo-layout" aria-label="Conversation layout" hidden>
+        <button type="button" data-mode="sessions-chat" aria-pressed="false" aria-controls="catalog conversation">Sessions + Chat</button>
+        <button type="button" data-mode="chat-diff" aria-pressed="false" aria-controls="conversation duo-diff">Chat + Diff</button>
+        <button type="button" data-mode="chat-only" aria-pressed="false" aria-controls="conversation">Chat only</button>
+      </nav>
     <header class="appbar">
       <div class="brand">
         <span class="brand-mark"
@@ -257,6 +263,7 @@
       </button>
       <span id="web-update-status" role="status" class="sr-only"></span>
     </header>
+    </div>
     <button
       id="reconnect-review"
       class="secondary"
@@ -1361,6 +1368,7 @@
           </form>
         </div>
       </section>
+      <section id="duo-diff" aria-label="Diff" hidden></section>
     </main>
     <div
       id="side-row-menu"
@@ -1676,6 +1684,10 @@
           class="secondary"
         >
           <svg class="icon" aria-hidden="true"><use href="#sliders" /></svg>
+        </button>
+        <button id="diff-fullscreen" class="secondary" type="button"
+          aria-label="Full screen diff" title="Full screen diff">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" /></svg>
         </button>
         <button
           id="diff-popout"
@@ -2286,6 +2298,10 @@
     </template>
     <template id="appearance-options">
       <div class="appearance">
+        <div id="duo-device-setting" hidden>
+          <label><input id="duo-layout-device" type="checkbox" /> Foldable layout on this device</label>
+          <p class="appearance-hint">Show layout choices on a wide touch screen. Applies immediately in this browser.</p>
+        </div>
         <fieldset disabled>
           <legend><label for="web-theme">Theme</label></legend>
           <select id="web-theme" name="palette">

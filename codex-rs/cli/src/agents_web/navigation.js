@@ -144,6 +144,8 @@ export function focusCatalogBoundary(list, target) {
 export function installDiffNavigation() {
   const panel = byId("diff-panel");
   const phone = matchMedia("(max-width: 640px)");
+  const inline = () => panel.hasAttribute("data-duo-inline");
+  const compact = () => phone.matches || inline();
   const popout = byId("diff-popout");
   const buttons = {
     files: byId("diff-files-toggle"),
@@ -158,7 +160,7 @@ export function installDiffNavigation() {
     active = null;
     delete panel.dataset.mobileMenu;
     button.setAttribute("aria-expanded", "false");
-    if (restoreFocus && panel.open) button.focus({ preventScroll: true });
+    if (restoreFocus && (panel.open || inline())) button.focus({ preventScroll: true });
   }
   for (const [name, button] of Object.entries(buttons)) {
     button.onkeydown = (event) => {
@@ -167,7 +169,7 @@ export function installDiffNavigation() {
     button.onclick = (event) => {
       const wasOpen = active === name;
       close();
-      if (wasOpen || !phone.matches) return;
+      if (wasOpen || !compact()) return;
       active = name;
       panel.dataset.mobileMenu = name;
       button.setAttribute("aria-expanded", "true");
@@ -198,7 +200,7 @@ export function installDiffNavigation() {
       return;
     event.preventDefault();
     openingWithSlash = true;
-    if (phone.matches && active !== "files") buttons.files.click();
+    if (compact() && active !== "files") buttons.files.click();
     byId("diff-filter").focus({ preventScroll: true });
   });
   window.addEventListener("keyup", (event) => {
@@ -234,7 +236,7 @@ export function installDiffNavigation() {
   panel.addEventListener("focusout", (event) => {
     if (
       panel.open &&
-      phone.matches &&
+      compact() &&
       !event.relatedTarget &&
       !event.target.getClientRects().length
     )
@@ -244,7 +246,7 @@ export function installDiffNavigation() {
     const focused = document.activeElement;
     const owner = toggleFor(focused);
     let restore;
-    if (phone.matches) {
+    if (compact()) {
       byId("diff-options").append(popout);
       if (focused === popout)
         restore = active === "options" ? popout : buttons.options;
@@ -254,10 +256,135 @@ export function installDiffNavigation() {
       byId("diff-close").before(popout);
       if (focused === popout) restore = popout;
     }
-    if (panel.open) restore?.focus({ preventScroll: true });
+    if (panel.open || inline()) restore?.focus({ preventScroll: true });
   }
+  panel.addEventListener("diffpresentationchange", () => {
+    close();
+    resize();
+  });
   phone.addEventListener("change", resize);
   resize();
+}
+
+// A reported pair of viewport segments takes priority over the manual touch layout.
+export function installDuoLayout({ enabled, onDiff, onChange }) {
+  const root = document.documentElement;
+  const workspace = byId("workspace");
+  const controls = byId("duo-layout");
+  const slot = byId("duo-diff");
+  const coarse = matchMedia("(pointer: coarse)");
+  const columns = matchMedia("(horizontal-viewport-segments: 2)");
+  const rows = matchMedia("(vertical-viewport-segments: 2)");
+  const modes = ["sessions-chat", "chat-diff", "chat-only"];
+  const preferenceKey = "codex-duo-layout";
+  const postureKey = "codex-duo-modes";
+  let manual = false;
+  let choices = {};
+  let posture = "landscape";
+  let current = null;
+  let active = false;
+  let observedWidth, postureHeight, keyboardInset = false;
+  let wasFocused;
+  try {
+    manual = localStorage.getItem(preferenceKey) === "1";
+    const saved = JSON.parse(sessionStorage.getItem(postureKey) || "{}");
+    if (saved && typeof saved === "object") choices = saved;
+  } catch {}
+  function sync(reading) {
+    const width = root.clientWidth, height = root.clientHeight;
+    const vertical = columns.matches;
+    const horizontal = rows.matches;
+    const segments = vertical || horizontal;
+    // A software keyboard can change both viewport height and its reported orientation.
+    const manualTouch = enabled && manual && coarse.matches && !segments;
+    const editor = document.activeElement;
+    const editing = editor?.matches("textarea:read-write, input:read-write") || editor?.isContentEditable;
+    if (manualTouch && width === observedWidth && height < postureHeight &&
+        (keyboardInset || (reading && current && editing))) {
+      keyboardInset = true;
+    } else {
+      observedWidth = width;
+      postureHeight = height;
+      keyboardInset = false;
+    }
+    active = enabled && (segments || manualTouch) &&
+      (segments || (width >= 600 && Math.min(width, postureHeight) >= 480));
+    const spans = window.viewport?.segments || window.visualViewport?.segments;
+    const paneFits = !segments || !spans || spans.length !== 2 ||
+      [...spans].every((pane) => pane.width >= 300);
+    if (vertical) posture = "landscape";
+    else if (horizontal) posture = "portrait";
+    else if (Math.abs(width - postureHeight) > 16)
+      posture = width > postureHeight ? "landscape" : "portrait";
+    let mode = active && reading
+      ? choices[posture] || (posture === "portrait" ? "chat-only" : "sessions-chat")
+      : null;
+    const pair = width >= 640 && paneFits;
+    if (mode && (!modes.includes(mode) || !pair)) mode = "chat-only";
+    root.toggleAttribute("data-duo", active);
+    if (segments && active) root.dataset.duoSegments = vertical ? "columns" : "rows";
+    else delete root.dataset.duoSegments;
+    controls.hidden = !mode;
+    for (const button of controls.children) {
+      button.disabled = !pair && button.dataset.mode !== "chat-only";
+      button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+    }
+    if (current === mode) return;
+    const focus = document.activeElement;
+    const hiddenControl = focus?.closest("#catalog, #session-divider, #duo-diff, #duo-layout");
+    if (hiddenControl) wasFocused = focus;
+    const wasDiff = current === "chat-diff";
+    current = mode;
+    if (mode) workspace.dataset.duoMode = mode;
+    else delete workspace.dataset.duoMode;
+    slot.hidden = mode !== "chat-diff";
+    if (wasDiff !== !slot.hidden) onDiff(!slot.hidden);
+    if (wasFocused && !wasFocused.getClientRects().length &&
+        (focus === wasFocused || focus === document.body) && reading) {
+      const next = mode ? controls.querySelector('[aria-pressed="true"]') : byId("back");
+      next?.focus({ preventScroll: true });
+    }
+    wasFocused = null;
+  }
+  controls.onclick = (event) => {
+    const button = event.target.closest("button[data-mode]");
+    if (!current || !button || button.disabled) return;
+    choices[posture] = button.dataset.mode;
+    try { sessionStorage.setItem(postureKey, JSON.stringify(choices)); } catch {}
+    onChange();
+  };
+  new ResizeObserver(([entry]) => {
+    if (rows.matches) root.style.setProperty("--duo-header-height", `${entry.borderBoxSize[0].blockSize}px`);
+  }).observe(byId("workspace-bar"));
+  for (const q of [coarse, columns, rows]) q.addEventListener("change", onChange);
+  window.addEventListener("resize", onChange);
+  window.addEventListener("storage", (event) => {
+    if (event.key !== preferenceKey && event.key !== null) return;
+    manual = event.newValue === "1";
+    onChange();
+  });
+  return {
+    sync,
+    get mode() { return current; },
+    get active() { return active; },
+    get canChoose() { return enabled && coarse.matches; },
+    get tracksReading() { return enabled && (columns.matches || rows.matches || (manual && coarse.matches)); },
+    prepareSetting(body) {
+      const section = body.querySelector("#duo-device-setting");
+      section.hidden = !enabled || !coarse.matches || columns.matches || rows.matches;
+      const toggle = section.querySelector("input");
+      toggle.checked = manual;
+      toggle.oninput = (event) => {
+        event.stopPropagation();
+        manual = toggle.checked;
+        try {
+          if (manual) localStorage.setItem(preferenceKey, "1");
+          else localStorage.removeItem(preferenceKey);
+        } catch {}
+        onChange();
+      };
+    },
+  };
 }
 
 export function installSessionDivider({ getState, save, onError }) {
@@ -497,7 +624,7 @@ export function installSelectionCopy({
 
   function selection(target) {
     const root =
-      target.closest("#file-preview[open], #diff-panel[open]") ??
+      target.closest("#file-preview[open], #diff-panel[open], #diff-panel[data-duo-inline]") ??
       byId("conversation");
     if (
       root.hidden ||
@@ -553,7 +680,7 @@ export function installSelectionCopy({
     if (
       location.href !== route ||
       root.hidden ||
-      (root.localName === "dialog" && !root.open) ||
+      (root.localName === "dialog" && !root.open && !root.hasAttribute("data-duo-inline")) ||
       byId("dialog").open ||
       byId("navigator").open ||
       (root !== preview && preview.open) ||

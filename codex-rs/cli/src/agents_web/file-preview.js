@@ -281,7 +281,7 @@ function previewSearchText(pane) {
   return { text, parts };
 }
 
-function caretAt(x, y) {
+export function caretAt(x, y) {
   const point = document.caretPositionFromPoint?.(x, y);
   if (!point) return document.caretRangeFromPoint?.(x, y);
   const range = new Range();
