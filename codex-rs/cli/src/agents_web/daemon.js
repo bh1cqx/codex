@@ -3735,17 +3735,17 @@ export function createAgentClient({
     return null;
   }
 
+  function hasCatalogMembership(id) {
+    return Boolean(
+      id && !singleThreadId && socket && catalogPeer === socket &&
+      state.catalogStatus === "ready" &&
+      (confirmedCatalogIds?.has(id) || catalogSearch?.ids.has(id)),
+    );
+  }
+
   function catalogSessionById(term) {
     const id = exactSessionId(term);
-    if (
-      !id ||
-      singleThreadId ||
-      !socket ||
-      catalogPeer !== socket ||
-      state.catalogStatus !== "ready" ||
-      (!confirmedCatalogIds?.has(id) && !catalogSearch?.ids.has(id))
-    )
-      return null;
+    if (!hasCatalogMembership(id)) return null;
     const row = state.threads.find((item) => item.id === id);
     return row && visibleThread(row) && row.archived !== true ? row : null;
   }
@@ -8930,6 +8930,7 @@ export function createAgentClient({
     setCatalogFilter,
     narrowCatalogSearch,
     catalogSessionById,
+    hasCatalogMembership,
     get canVerifyCatalogLinks() {
       return verifyLoadedMembership && acceptsListIds;
     },
