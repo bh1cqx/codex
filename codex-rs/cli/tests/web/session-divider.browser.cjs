@@ -29,6 +29,16 @@ async function drag(page, pixels) {
   await page.mouse.down();
   await page.mouse.move(x + pixels, y, { steps: 8 });
 }
+async function expectQueryFits(query) {
+  const textFits = await query.evaluate((input) => {
+    const style = getComputedStyle(input);
+    const context = document.createElement("canvas").getContext("2d");
+    context.font = style.font;
+    const room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return context.measureText(input.value).width <= room;
+  });
+  assert(textFits, "The narrow list should show the typed query beside the clear button");
+}
 async function verifyFoldable(browser) {
   const id = "00000000-0000-4000-8000-000000000001";
   const page = await browser.newPage({
@@ -106,14 +116,7 @@ async function verifyFoldable(browser) {
     await page.setViewportSize({ width: 728, height: 616 });
     const query = page.getByRole("searchbox", { name: "Search loaded sessions" });
     await query.fill("delivery");
-    const textFits = await query.evaluate((input) => {
-      const style = getComputedStyle(input);
-      const context = document.createElement("canvas").getContext("2d");
-      context.font = style.font;
-      const room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      return context.measureText(input.value).width <= room;
-    });
-    assert(textFits, "The narrow list should show the typed query beside the clear button");
+    await expectQueryFits(query);
     await page.getByRole("button", { name: "Clear search", exact: true }).tap();
     assert.equal(await query.inputValue(), "");
     await mode("chat-diff").tap();
@@ -307,6 +310,11 @@ async function verifyShared(
     await handle.focus();
     await left.keyboard.press("Home");
     await expectWidth(right, 240);
+    const search = right.getByRole("searchbox", { name: "Search loaded sessions" });
+    await search.fill("delivery");
+    await expectQueryFits(search);
+    await right.getByRole("button", { name: "Clear search", exact: true }).click();
+    assert(await search.evaluate((input) => input === document.activeElement));
     assert.equal(Number(await handle.getAttribute("aria-valuemin")), 240);
     await left.keyboard.press("ArrowRight");
     await left.waitForFunction(
@@ -404,6 +412,7 @@ if (require.main === module)
       await verifyFoldable(browser);
       const prefs = mockPreferences(),
         threadId = "00000000-0000-4000-8000-000000000001";
+      prefs.replaceOnDisk({ ...prefs.current, desktopFontSizes: { other: 24 } });
       await verifyShared(browser, {
         url: origin + "/#token=test",
         threadId,
