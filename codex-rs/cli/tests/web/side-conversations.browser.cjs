@@ -22,7 +22,7 @@ const chooser = (p) => p.locator("#side-conversations");
 const goMain = (p) =>
   p.getByRole("button", { name: "Back to main", exact: true });
 
-function backend(acceptsSideInput = true) {
+function backend(acceptsSideInput = true, roster = []) {
   const rows = [main, other, saved, created, temp].map((id, i) => ({
     id,
     name: [
@@ -59,7 +59,11 @@ function backend(acceptsSideInput = true) {
     [created, []],
     [temp, []],
   ]);
-  const savedIds = [saved],
+  for (const chat of roster) {
+    rows.push({ ...rows[2], ...chat });
+    turns.set(chat.id, []);
+  }
+  const savedIds = [saved, ...roster.map((chat) => chat.id)],
     opened = [],
     sends = [],
     rpc = [],
@@ -81,6 +85,14 @@ function backend(acceptsSideInput = true) {
             params: { threadId: main },
           }),
         );
+    },
+    renameChat(child, name) {
+      rows.find((row) => row.id === child).name = name;
+      for (const peer of peers)
+        peer.send(JSON.stringify({
+          method: "thread/name/updated",
+          params: { threadId: child, threadName: name },
+        }));
     },
     announceArchive(child) {
       if (savedIds.includes(child)) savedIds.splice(savedIds.indexOf(child), 1);
@@ -168,7 +180,7 @@ function backend(acceptsSideInput = true) {
             (id) => ({
               id,
               name: rows.find((r) => r.id === id).name,
-              preview: "Earlier note",
+              preview: roster.find((chat) => chat.id === id)?.preview ?? "Earlier note",
             }),
           ),
         };
@@ -525,6 +537,192 @@ async function newFromChooser(browser) {
     await ctx.close();
   }
 }
+async function filterSideChats(browser, phone) {
+  const context = await browser.newContext({
+    viewport: { width: phone ? 320 : 1320, height: 770 }, hasTouch: phone, isMobile: phone,
+  });
+  const page = await context.newPage();
+  const roster = Array.from({ length: 9 }, (_, i) => ({
+    id: `00000000-0000-4000-9000-${String(i + 10).padStart(12, "0")}`,
+    name: i === 6 ? null : i < 2 ? "Review notes" : `Report ${i}`,
+    preview: i === 6 ? "Check outstanding deductions." : "",
+  }));
+  const api = backend(true, roster);
+  try {
+    await fixture([main, other], api.handle)(page);
+    await page.goto(`${origin}/?thread=${main}#token=test`);
+    await body(page, "Parent reference only");
+    await input(page).fill("Untouched main draft");
+    if (phone) await chooser(page).tap();
+    else await chooser(page).press("Enter");
+    const search = page.getByRole("searchbox", { name: "Filter side chats", exact: true });
+    const list = page.locator("#side-chat-list");
+    await page.locator(`#side-chat-list [data-side-id="${roster[0].id}"]`).waitFor();
+    assert.equal(await search.count(), 1);
+    await search.waitFor();
+    const before = api.rpc.length;
+    await search.fill("other parent only");
+    await page.getByText("No matching side chats.", { exact: true }).waitFor();
+    assert(await page.locator("#new-side").isEnabled());
+    await search.fill("deductions");
+    assert.equal(await list.locator("[data-side-id]").count(), 1);
+    await list.getByRole("button", { name: "Check outstanding deductions.", exact: true }).waitFor();
+    await search.fill("Review notes");
+    const labels = await list.ariaSnapshot();
+    for (const chat of roster.slice(0, 2)) assert(labels.includes(chat.id.slice(-8)));
+    if (phone && browser.browserType().name() === "chromium") {
+      const device = await context.newCDPSession(page);
+      const resize = (height) => device.send("Emulation.setDeviceMetricsOverride", {
+        width: 700, height, deviceScaleFactor: 1, mobile: true,
+        displayFeature: { orientation: "horizontal", offset: 381, maskLength: 18 },
+      });
+      await resize(780);
+      await page.locator('html[data-duo-segments="rows"]').waitFor();
+      await search.tap();
+      await resize(595);
+      await page.waitForFunction(() => visualViewport.height === 595);
+      const panel = page.locator("#side-chooser");
+      const area = await panel.boundingBox();
+      const x = area.x + area.width / 2;
+      const start = Math.min(area.y + area.height, 595) - 4;
+      const end = area.y + 8;
+      await device.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
+      for (let step = 1; step <= 8; step++) {
+        await device.send("Input.dispatchTouchEvent", {
+          type: "touchMove", touchPoints: [{ x, y: start + (end - start) * step / 8 }],
+        });
+      }
+      await device.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      const second = list.locator(`[data-side-id="${roster[1].id}"]`);
+      await page.waitForFunction((id) => {
+        const n = document.querySelector(`#side-chat-list [data-side-id="${id}"]`);
+        const box = n.getBoundingClientRect();
+        return n.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }, roster[1].id, { timeout: 3000 });
+      const box = await second.boundingBox();
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await route(page, main, roster[1].id);
+      assert.deepEqual(api.opened.map((r) => r.sideThreadId), [roster[1].id]);
+      await device.send("Emulation.clearDeviceMetricsOverride");
+      await page.setViewportSize({ width: 320, height: 770 });
+      await device.detach();
+    } else {
+      await search.press("Enter");
+      assert.equal(api.opened.length, 0);
+      await search.fill(roster[1].id);
+      assert(!api.rpc.slice(before).some(({ method }) =>
+        method.startsWith("web/sideConversation/") ||
+        ["thread/read", "thread/resume", "thread/turns/list", "thread/items/list"].includes(method),
+      ));
+      if (phone) await list.locator(`[data-side-id="${roster[1].id}"]`).tap();
+      else await search.press("Enter");
+    }
+    await route(page, main, roster[1].id);
+    assert.deepEqual(api.opened.map((r) => [r.threadId, r.sideThreadId]), [[main, roster[1].id]]);
+    await goMain(page).click();
+    await route(page, main, null);
+    assert.equal(await input(page).inputValue(), "Untouched main draft");
+    await chooser(page).click();
+    await search.waitFor();
+    assert.equal(await search.inputValue(), "");
+    await search.fill(roster[1].id);
+    await search.press("Enter");
+    await route(page, main, roster[1].id);
+    await chooser(page).click();
+    await search.fill("Review notes");
+    const current = list.locator('[aria-current="true"]');
+    assert.equal(await current.getAttribute("data-side-id"), roster[1].id);
+    await list.getByRole("button", { name: `Actions for Review notes, ID ${roster[1].id.slice(-8)}`, exact: true }).click();
+    await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "Archive side conversation?" });
+    assert((await confirm.innerText()).includes(roster[1].id));
+    await confirm.getByRole("button", { name: "Archive", exact: true }).click();
+    await route(page, main, null);
+    await body(page, "Parent reference only");
+    await page.waitForFunction(() => document.activeElement === document.getElementById("side-chat-filter"));
+    assert.equal(await current.count(), 0);
+    assert.equal(await input(page).inputValue(), "Untouched main draft");
+    assert.equal(await search.inputValue(), "Review notes");
+    assert.equal(await list.locator("[data-side-id]").count(), 1);
+    assert.equal(await list.locator("[data-side-id]").getAttribute("data-side-id"), roster[0].id);
+    assert.deepEqual(api.rpc.filter(({ method }) => method === "web/sideConversation/archive").map(({ params }) => params), [
+      { threadId: main, sideThreadId: roster[1].id },
+    ]);
+  } finally {
+    await context.close();
+  }
+}
+
+async function sideChoiceBeforePaint(browser) {
+  const target = { id: "00000000-0000-4000-9000-000000000010", name: "Ledger review" };
+  const neighbor = { id: "00000000-0000-4000-9000-000000000011", name: "Other review" };
+  for (const [input, update, expected] of [
+    ["filter", "gone", false],
+    ["filter", "ambiguous", false],
+    ["filter", "retained", true],
+    ["row", "gone", false],
+    ["row", "retained", true],
+    ["archive", "gone", false],
+    ["archive", "retained", true],
+  ]) {
+    const page = await browser.newPage();
+    try {
+      const api = backend(true, [target, neighbor]);
+      await page.addInitScript(() => {
+        const paint = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (callback) => {
+          if (window.holdSideRender && callback.name === "render") {
+            window.pendingSideRender = callback;
+            return 1;
+          }
+          return paint(callback);
+        };
+      });
+      await fixture([main, other], api.handle)(page);
+      await page.goto(`${origin}/?thread=${main}#token=test`);
+      await body(page, "Parent reference only");
+      await chooser(page).press("Enter");
+      const filter = page.getByRole("searchbox", { name: "Filter side chats" });
+      const row = page.locator(`#side-chat-list [data-side-id="${target.id}"]`);
+      await filter.fill("Ledger");
+      await row.waitFor();
+      if (input === "row") await row.focus();
+      if (input === "archive") {
+        await row.locator("..").locator(".side-more").click();
+        await page.locator("#side-row-menu").getByRole("menuitem", { name: "Archive", exact: true }).focus();
+      }
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await page.evaluate(() => { window.holdSideRender = true; });
+      if (input !== "filter") await page.keyboard.down("Space");
+      const changed = update === "ambiguous" ? neighbor : target;
+      api.renameChat(changed.id, update === "gone" ? "Different title" : "Ledger revised");
+      await page.waitForFunction(() => Boolean(window.pendingSideRender));
+      if (input === "filter") await filter.press("Enter");
+      else await page.keyboard.up("Space");
+      await page.evaluate(() => {
+        window.holdSideRender = false;
+        const render = window.pendingSideRender;
+        window.pendingSideRender = null;
+        render(performance.now());
+      });
+      if (input === "archive") {
+        const dialog = page.getByRole("dialog", { name: "Archive side conversation?" });
+        assert.equal(await dialog.isVisible(), expected);
+        if (expected) await dialog.getByRole("button", { name: "Cancel" }).click();
+      } else if (expected) await route(page, main, target.id);
+      else await route(page, main, null);
+      assert.deepEqual(api.rpc.filter(({ method }) => method === "web/sideConversation/open").map(({ params }) => params.sideThreadId), input !== "archive" && expected ? [target.id] : []);
+      assert(!api.rpc.some(({ method }) => method === "web/sideConversation/archive"));
+      if (input === "filter" && update === "ambiguous") {
+        assert(await row.evaluate((el) => el === document.activeElement));
+        assert.equal(await page.locator("#side-chat-list [data-side-id]").count(), 2);
+      }
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function readOnlySideTitle(browser) {
   const ctx = await browser.newContext();
   try {
@@ -1084,8 +1282,10 @@ if (require.main === module)
       for (const mobile of [false, true]) {
         await check(b, mobile);
         await checkArchive(b, mobile);
+        await filterSideChats(b, mobile);
         await temporaryReadingPosition(b, mobile);
       }
+      await sideChoiceBeforePaint(b);
       await externalSideAvailability(b);
       await newFromChooser(b);
       await readOnlySideTitle(b);

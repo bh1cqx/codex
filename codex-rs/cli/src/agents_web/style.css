@@ -2414,6 +2414,20 @@ kbd {
   flex-wrap: wrap;
   gap: 5px;
 }
+#side-chooser:has(#side-chat-filter:not([hidden])) {
+  max-height: min(45dvh, 23rem);
+}
+#side-chat-filter {
+  width: 100%;
+  margin-block: 4px;
+}
+.side-chat-id {
+  display: block;
+  color: var(--muted);
+  font: var(--other-font-size, 12px) var(--mono);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 #side-chat-list {
   list-style: none;
   padding: 0;
@@ -5366,6 +5380,9 @@ pre {
 }
 :root[data-duo-segments="rows"] #workspace[data-duo-mode="chat-diff"] { --duo-chat-width: calc((100vw - 1px) / 2); }
 :root[data-duo-segments="rows"] #workspace.reading .composer-area { margin-top: auto; }
+:root[data-duo-segments="rows"] #side-chooser:has(#side-chat-filter:not([hidden])) {
+  max-height: min(45dvh, 75%, 23rem);
+}
 :root[data-duo] .reading .catalog-heading { flex-wrap: wrap; }
 :root[data-duo] .reading .catalog-heading > * { min-width: 0; }
 :root[data-duo] .appbar:has(> .conversation-title-row) :is(.brand, .product) { display: none; }
