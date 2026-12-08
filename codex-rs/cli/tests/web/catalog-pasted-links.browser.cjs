@@ -49,7 +49,7 @@ async function check(browser, phone) {
     root
       .locator('[role="option"][aria-selected="true"]')
       .getByText(row.name, { exact: true });
-  async function paste(field) {
+  async function paste(field, expected = copied) {
     await field.focus();
     await page.evaluate(() => {
       window.lastPaste = null;
@@ -62,9 +62,9 @@ async function check(browser, phone) {
         "\r\n",
         "\n",
       ),
-      copied,
+      expected,
     );
-    assert.equal(await field.inputValue(), copied.replaceAll("\n", " "));
+    assert.equal(await field.inputValue(), expected.replaceAll("\n", " "));
   }
   try {
     await page.addInitScript(() =>
@@ -133,23 +133,40 @@ async function check(browser, phone) {
     await activate(page.locator("#select-sessions"));
     for (const row of [second, cold, first, ...copiedRows.slice(3)])
       await activate(entry(row));
-    await activate(page.locator("#selection-actions"));
-    await activate(
-      page.getByRole("menuitem", { name: "Copy session links", exact: true }),
-    );
-    const fallback = page.getByRole("dialog", {
-      name: "Clipboard unavailable",
-    });
-    await page
-      .getByText("13 session links copied", { exact: true })
-      .or(fallback)
-      .waitFor();
-    if (await fallback.isVisible()) {
-      await fallback.getByRole("textbox").press("Control+c");
+    const copySelected = async (action, feedback) => {
+      await activate(page.locator("#selection-actions"));
       await activate(
-        fallback.getByRole("button", { name: "Close", exact: true }),
+        page.getByRole("menuitem", { name: action, exact: true }),
       );
-    }
+      const fallback = page.getByRole("dialog", {
+        name: "Clipboard unavailable",
+      });
+      await page
+        .getByText(feedback, { exact: true })
+        .or(fallback)
+        .waitFor();
+      if (await fallback.isVisible()) {
+        await fallback.getByRole("textbox").press("Control+c");
+        await activate(
+          fallback.getByRole("button", { name: "Close", exact: true }),
+        );
+      }
+    };
+    await copySelected(
+      "Copy links as Markdown",
+      "13 session links copied as Markdown",
+    );
+    const markdown = copiedRows
+      .map((row) => `- [${row.name}](${link(row)})`)
+      .join("\n");
+    await activate(page.locator("#switch-session"));
+    await paste(input, markdown);
+    await options.getByText(cold.name, { exact: true }).waitFor();
+    assert.deepEqual(await names(), titles);
+    assert.deepEqual(searches, []);
+    assert.deepEqual(opened, []);
+    await page.keyboard.press("Escape");
+    await copySelected("Copy session links", "13 session links copied");
     cold.updatedAt = 1;
     await page.reload();
     await entry(first).waitFor();
@@ -249,7 +266,9 @@ async function check(browser, phone) {
     assert.equal(await root.count(), 0);
     await activate(page.locator("#switch-session"));
     await input.fill(unsafe);
-    await root.getByText(/Copy session links/).waitFor();
+    await root
+      .getByText(/Copy session links or Copy links as Markdown/)
+      .waitFor();
     await input.press("Enter");
     assert.equal(await options.count(), 0);
     await input.fill("https://guide.example/reference");
