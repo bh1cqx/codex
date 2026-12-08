@@ -16,7 +16,7 @@ const makeUrl = (turn, sideId) => {
   return url;
 };
 
-function backend({ holdHeaders, temporary } = {}) {
+function backend({ holdHeaders, temporary, longReplies = false } = {}) {
   const records = [main, side, other].map((id) => ({
     id,
     name: "Field report",
@@ -61,11 +61,32 @@ function backend({ holdHeaders, temporary } = {}) {
                     },
                   ],
                 },
+                ...(longReplies
+                  ? [
+                      {
+                        id: `reasoning-${threadId}-${id}`,
+                        type: "reasoning",
+                        summary: [],
+                        content: [],
+                      },
+                      {
+                        id: `hook-${threadId}-${id}`,
+                        type: "hookPrompt",
+                        fragments: [
+                          { text: "Sample context", hookRunId: "example" },
+                        ],
+                      },
+                    ]
+                  : []),
                 {
                   id: `reply-${threadId}-${id}`,
                   type: "agentMessage",
                   phase: "final_answer",
-                  text: `Answer from ${threadId} for ${id}`,
+                  text:
+                    `Answer from ${threadId} for ${id}` +
+                    (longReplies
+                      ? ". Review the delivery receipt.".repeat(30)
+                      : ""),
                 },
               ],
       })),
@@ -263,13 +284,14 @@ async function run(browser, { phone, sideId } = {}) {
   }
 }
 
-async function backToPlainSession(browser) {
+async function backToPlainSession(browser, kind) {
+  const resized = Boolean(kind);
   const page = await browser.newPage({
     viewport: { width: 1360, height: 780 },
   });
   page.setDefaultTimeout(5000);
   try {
-    await backend().setup(page);
+    await backend({ longReplies: resized }).setup(page);
     await page.goto(makeUrl(null).href + "#token=fixture");
     await page
       .getByText(`Question from ${main} for turn-37`, { exact: true })
@@ -284,25 +306,52 @@ async function backToPlainSession(browser) {
       (last) => document.getElementById("history").scrollTop < last - 300,
       end,
     );
+    const item = `${kind || "reply"}-${main}-turn-39`;
+    const reading = page.locator(`[data-item-id="${item}"]`);
+    if (resized) {
+      await reading.evaluate((node) => {
+        const pane = node.closest("#history");
+        pane.scrollTop +=
+          node.getBoundingClientRect().top -
+          pane.getBoundingClientRect().top -
+          pane.clientHeight / 2 +
+          Math.min(10, node.getBoundingClientRect().height / 2);
+      });
+      await page.locator("#jump").waitFor();
+    }
     await page.locator("#query").fill(makeUrl(older).href);
     await page.locator("#catalog-lookup").press("Enter");
     const result = page.locator(".linked-session-result");
     await result.focus();
-    await result.evaluate((button) =>
-      button.addEventListener(
-        "click",
-        () => {
-          window.positionBeforeTurnLink =
-            document.getElementById("history").scrollTop;
-        },
-        { once: true, capture: true },
-      ),
+    // Measure the visible content at navigation, after the catalog verifies the link.
+    await page.evaluate(
+      (id) => {
+        const replace = window.history.replaceState;
+        window.history.replaceState = function (state, ...args) {
+          if (state?.turnReturn) {
+            const pane = document.getElementById("history");
+            const row = id && pane.querySelector(`[data-item-id="${id}"]`);
+            window.positionBeforeTurnLink = {
+              top: pane.scrollTop,
+              inset: row
+                ? row.getBoundingClientRect().top -
+                  pane.getBoundingClientRect().top
+                : null,
+            };
+            window.history.replaceState = replace;
+          }
+          return replace.call(this, state, ...args);
+        };
+      },
+      resized ? item : null,
     );
     await page.keyboard.press("Enter");
-    const middle = await page.evaluate(() => window.positionBeforeTurnLink);
-    assert(middle < end - 300);
-
     await focused(page, main, older);
+    const { top: middle, inset } = await page.evaluate(
+      () => window.positionBeforeTurnLink,
+    );
+    assert(middle < end - 300);
+    if (resized) await page.setViewportSize({ width: 900, height: 780 });
     await page.goBack();
     await page.waitForURL(
       (url) =>
@@ -310,13 +359,25 @@ async function backToPlainSession(browser) {
         !url.searchParams.has("focusTurn"),
     );
     await anchor(page, older).waitFor({ state: "detached" });
-    await page.waitForFunction((top) => {
-      const history = document.getElementById("history");
-      return (
-        !history.querySelector("[data-catchup-target]") &&
-        Math.abs(history.scrollTop - top) < 3
-      );
-    }, middle);
+    await page.waitForFunction(
+      ({ item, inset, top }) => {
+        const history = document.getElementById("history");
+        if (history.querySelector("[data-catchup-target]")) return false;
+        if (inset === null) return Math.abs(history.scrollTop - top) < 3;
+        const row = history.querySelector(`[data-item-id="${item}"]`);
+        return (
+          row &&
+          Math.abs(
+            row.getBoundingClientRect().top -
+              history.getBoundingClientRect().top -
+              inset,
+          ) < 2
+        );
+      },
+      { item, inset, top: middle },
+    );
+    if (kind === "reasoning" || kind === "hook")
+      assert.equal(await reading.evaluate((node) => node.open), false);
     await page.goForward();
     await focused(page, main, older);
   } finally {
@@ -376,6 +437,9 @@ if (require.main === module)
       await run(browser, { phone: true, sideId: side });
       await delayedTarget(browser);
       await backToPlainSession(browser);
+      await backToPlainSession(browser, "reply");
+      await backToPlainSession(browser, "reasoning");
+      await backToPlainSession(browser, "hook");
     } finally {
       await browser.close();
     }

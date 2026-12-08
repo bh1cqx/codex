@@ -903,6 +903,7 @@ function openThread(id, push = true, side = null, turn = null) {
       top: scroller.scrollTop,
       latest: followingLatest,
       earlier: state.historyTurn?.id,
+      anchor: followingLatest ? undefined : captureReadingPosition(),
     };
     history.replaceState({ ...history.state, turnReturn }, "");
   }
@@ -6554,7 +6555,7 @@ function disclosure(kind, label, title, content, meta = "") {
   };
   return details;
 }
-function reasoningGroup(items) {
+function reasoningGroup(items, turnId) {
   const parts = items
     .flatMap((item) => [...(item.summary || []), ...(item.content || [])])
     .filter(Boolean);
@@ -6583,6 +6584,7 @@ function reasoningGroup(items) {
     items.length > 1 ? `${items.length} steps` : "",
   );
   details.dataset.itemId = items[0].id;
+  details.dataset.turnId = turnId;
   return details;
 }
 function durationText(ms) {
@@ -6868,8 +6870,8 @@ function renderItem(
     [toolStatus(item), durationText(duration)].filter(Boolean).join(" · "),
   );
   details.dataset.itemId = item.id;
-  if (item.type === "preToolCheck" && item.turnId)
-    details.dataset.turnId = item.turnId;
+  const turnId = turn?.id ?? item.turnId;
+  if (turnId) details.dataset.turnId = turnId;
   details.dataset.outcome = toolOutcome(item) || "";
   return details;
 }
@@ -7883,7 +7885,8 @@ async function restoreTurnReturn(position) {
     followingLatest = position.latest;
     renderHistory(false);
     if (followingLatest) alignHistoryBottom();
-    else scroller.scrollTop = position.top;
+    else if (!placeReadingPosition(position.anchor))
+      scroller.scrollTop = position.top;
     $("jump").hidden = followingLatest;
   } catch (error) {
     if (current()) showError(error);
@@ -8971,6 +8974,27 @@ function cancelReadingPosition() {
   $("continue-reading").hidden = true;
 }
 
+function captureReadingPosition() {
+  const anchor = historyReadingAnchor();
+  if (!anchor) return;
+  let turn = anchor.row.dataset.turnId;
+  if (!turn) {
+    let marker = anchor.row.closest("#messages > *");
+    while (marker && !marker.dataset.turnStart)
+      marker = marker.previousElementSibling;
+    turn = marker?.dataset.turnStart;
+  }
+  if (!turn) return;
+  return {
+    turn,
+    item: anchor.row.dataset.itemId,
+    disclosure: anchor.row.dataset.disclosureKey,
+    expanded: anchor.row.open,
+    recap: anchor.row.classList.contains("turn-recap"),
+    inset: anchor.top - scroller.getBoundingClientRect().top,
+  };
+}
+
 function saveReadingPosition(owner) {
   if (
     !owner.saved ||
@@ -8984,22 +9008,10 @@ function saveReadingPosition(owner) {
     readingPositions.delete(owner.key);
     return;
   }
-  const anchor = historyReadingAnchor();
-  if (!anchor) return;
-  let marker = anchor.row.closest("#messages > *");
-  while (marker && !marker.dataset.turnStart)
-    marker = marker.previousElementSibling;
-  const turn = anchor.row.dataset.turnId ?? marker?.dataset.turnStart;
-  if (!turn) return;
+  const saved = captureReadingPosition();
+  if (!saved) return;
   readingPositions.delete(owner.key);
-  readingPositions.set(owner.key, {
-    turn,
-    item: anchor.row.dataset.itemId,
-    disclosure: anchor.row.dataset.disclosureKey,
-    expanded: anchor.row.open,
-    recap: anchor.row.classList.contains("turn-recap"),
-    inset: anchor.top - scroller.getBoundingClientRect().top,
-  });
+  readingPositions.set(owner.key, saved);
   if (readingPositions.size > 32)
     readingPositions.delete(readingPositions.keys().next().value);
 }
@@ -9036,6 +9048,46 @@ function switchReadingPosition(next) {
       (id === main || next.sideStorage === "attached");
     if (!readingOwner.saved) cancelReadingPosition();
   } else if (!next.loadingThread && !next.thread) cancelReadingPosition();
+}
+
+function placeReadingPosition(saved) {
+  if (!saved || !Number.isFinite(saved.inset)) return false;
+  const messages = $("messages");
+  let dest;
+  if (saved.item)
+    dest = messages.querySelector(
+      `[data-turn-id="${CSS.escape(saved.turn)}"][data-item-id="${CSS.escape(saved.item)}"]`,
+    );
+  if (!dest && saved.disclosure)
+    dest = messages.querySelector(
+      `[data-disclosure-key="${CSS.escape(saved.disclosure)}"]`,
+    );
+  if (!dest && saved.recap)
+    dest = messages.querySelector(
+      `.turn-recap[data-turn-id="${CSS.escape(saved.turn)}"]`,
+    );
+  if (dest?.matches("details") && saved.expanded !== undefined) {
+    const group = dest.closest(".activity-group");
+    if (group && group !== dest) {
+      groupChoices.set(group.dataset.disclosureKey, true);
+      group.open = true;
+    }
+    (group === dest ? groupChoices : toolChoices).set(
+      saved.disclosure,
+      saved.expanded,
+    );
+    dest.open = saved.expanded;
+    if (dest.open) dest.ensureBody?.();
+  }
+  const row = dest?.getClientRects().length
+    ? dest
+    : messages.querySelector(`[data-turn-start="${CSS.escape(saved.turn)}"]`);
+  if (!row) return false;
+  scroller.scrollTop +=
+    row.getBoundingClientRect().top -
+    scroller.getBoundingClientRect().top -
+    (row === dest ? saved.inset : 0);
+  return true;
 }
 
 async function restoreReadingPosition() {
@@ -9094,40 +9146,7 @@ async function restoreReadingPosition() {
     }
     followingLatest = false;
     renderHistory(false);
-    let dest;
-    if (saved.item)
-      dest = messages.querySelector(
-        `[data-turn-id="${CSS.escape(saved.turn)}"][data-item-id="${CSS.escape(saved.item)}"]`,
-      );
-    if (!dest && saved.disclosure)
-      dest = messages.querySelector(
-        `[data-disclosure-key="${CSS.escape(saved.disclosure)}"]`,
-      );
-    if (!dest && saved.recap)
-      dest = messages.querySelector(
-        `.turn-recap[data-turn-id="${CSS.escape(saved.turn)}"]`,
-      );
-    if (dest?.matches("details") && saved.expanded !== undefined) {
-      const group = dest.closest(".activity-group");
-      if (group && group !== dest) {
-        groupChoices.set(group.dataset.disclosureKey, true);
-        group.open = true;
-      }
-      (group === dest ? groupChoices : toolChoices).set(
-        saved.disclosure,
-        saved.expanded,
-      );
-      dest.open = saved.expanded;
-      if (dest.open) dest.ensureBody?.();
-    }
-    const row = dest?.getClientRects().length
-      ? dest
-      : messages.querySelector(start);
-    if (!row) return;
-    scroller.scrollTop +=
-      row.getBoundingClientRect().top -
-      scroller.getBoundingClientRect().top -
-      (row === dest ? saved.inset : 0);
+    if (!placeReadingPosition(saved)) return;
     $("jump").hidden = false;
     pendingReading = null;
   } finally {
@@ -9515,7 +9534,7 @@ function renderHistory(changedThread) {
           key,
           version: group,
           activity: group.reduce((a, b) => (newerActivity(a, b) ? b : a)),
-          build: () => reasoningGroup(group),
+          build: () => reasoningGroup(group, turn.id),
         });
       } else {
         const asyncRows = questions.sources.get(item);

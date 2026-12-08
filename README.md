@@ -193,7 +193,7 @@ Choose **Find child agents** in a saved session’s row menu or **Session action
 
 From a spawned agent’s conversation, choose **Session actions → Open parent session** to open the session that started it. Read-only agents also have an **Open parent** button beside the composer. Browser Back returns to the agent you were reading.
 
-Choose the chain-link button in a turn recap to **Copy link to this turn**. For a running turn, look beside its opening prompt. Opening the link takes you to that exchange in its main session or saved side conversation. You can also paste the link in **Search sessions** or **Find a session**.
+Choose the chain-link button in a turn recap to **Copy link to this turn**. For a running turn, look beside its opening prompt. Opening the link takes you to that exchange in its main session or saved side conversation. When you follow a link within the same conversation, browser Back returns to the message you were reading, even after you resize the window or rotate your phone. You can also paste the link in **Search sessions** or **Find a session**.
 
 To rewind an idle saved conversation, open its **⋯** menu and choose **Roll back session…**, or use the history icon on a turn’s opening prompt. Pick the first prompt you want to remove and confirm. The same session keeps all earlier turns. Workspace files keep their current contents. To edit the removed prompt, choose **Append this prompt to my draft** before confirming. This copies the prompt text into the composer for you to review and send.
 
