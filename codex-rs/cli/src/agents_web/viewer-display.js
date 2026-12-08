@@ -1,21 +1,30 @@
 import { DEFAULT_VIEWER } from "./daemon.js";
 
 export function revealViewerRange(range, pane) {
+  const firstGlyph = range.cloneRange();
+  firstGlyph.collapse(true);
+  const { startContainer, startOffset } = firstGlyph;
+  if (
+    startContainer.nodeType === Node.TEXT_NODE &&
+    startOffset < startContainer.length
+  )
+    firstGlyph.setEnd(startContainer, startOffset + 1);
   // Source scrolls in the pane. Fenced code and tables can have their own scrollers.
   let el = range.startContainer.parentElement;
   while (el) {
     if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
-      const text = range.getClientRects()[0],
-        box = el.getBoundingClientRect();
-      if (text) {
-        const left = box.left + el.clientLeft,
-          top = box.top + el.clientTop;
-        if (text.left < left || text.right > left + el.clientWidth)
-          el.scrollLeft +=
-            text.left - left - Math.max(0, (el.clientWidth - text.width) / 2);
-        if (text.top < top || text.bottom > top + el.clientHeight)
-          el.scrollTop += text.top - top - (el.clientHeight - text.height) / 2;
-      }
+      const bounds = range.getBoundingClientRect();
+      if (!bounds.height) return;
+      const start = firstGlyph.getBoundingClientRect();
+      const x = bounds.width <= el.clientWidth ? bounds : start;
+      const y = bounds.height <= el.clientHeight ? bounds : start;
+      const box = el.getBoundingClientRect();
+      const left = box.left + el.clientLeft,
+        top = box.top + el.clientTop;
+      if (x.left < left || x.right > left + el.clientWidth)
+        el.scrollLeft += x.left - left - (el.clientWidth - x.width) / 2;
+      if (y.top < top || y.bottom > top + el.clientHeight)
+        el.scrollTop += y.top - top - (el.clientHeight - y.height) / 2;
     }
     if (el === pane) break;
     el = el.parentElement;

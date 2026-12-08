@@ -21,7 +21,7 @@ const turn = {
       id: "links",
       type: "agentMessage",
       phase: "final_answer",
-      text: "Look for cobalt-marker and conversation-only. Read [Guide](guide.md), [code](src.rs:2), or the [folder](notes/).",
+      text: "Look for cobalt-marker and conversation-only. Read [Guide](guide.md), [code](src.js:2), or the [folder](notes/).",
     },
   ],
 };
@@ -34,7 +34,7 @@ const initial = [
   "",
   "Copper **interval** and a [connection](https://example.org/private-destination).",
   "![A graph](graph.png)",
-  "[Source file](src.rs)",
+  "[Source file](src.js)",
   "",
   prose,
   "",
@@ -110,9 +110,9 @@ async function verify(browser, mobile, detached) {
           status: 404,
           json: { error: "Missing test file." },
         });
-      const code = name === "src.rs",
+      const code = name === "src.js",
         text = code
-          ? `fn main() {\n  let source_cobalt = "sample";\n// ${"x".repeat(400)} end_marker\n}\n`
+          ? `function main() {\n  let source_cobalt = "sample";\n// ${"x".repeat(400)} end_marker\n${" ".repeat(200)}const invoiceDepartment = 418;\n}\n`
           : doc;
       return route.fulfill({
         json: {
@@ -381,6 +381,34 @@ async function verify(browser, mobile, detached) {
             e.scrollLeft > 0 && hit.left >= box.left && hit.right <= box.right
           );
         }),
+      );
+      const statement = "const invoiceDepartment = 418";
+      await query.fill(statement);
+      await count("1 of 1");
+      const clipped = await pane.evaluate((box) => {
+        const [range] = CSS.highlights.get("file-preview-find");
+        const first = range.getClientRects()[0];
+        const left = box.getBoundingClientRect().left + box.clientLeft;
+        box.scrollLeft += first.right - left - box.clientWidth + 10;
+        const right = range.getBoundingClientRect().right;
+        return (
+          range.getClientRects().length > 1 && right > left + box.clientWidth
+        );
+      });
+      assert(
+        clipped,
+        "The end of the syntax-colored match should start outside the pane",
+      );
+      await query.press("Enter");
+      const visible = await pane.evaluate((box) => {
+        const [range] = CSS.highlights.get("file-preview-find");
+        const hit = range.getBoundingClientRect();
+        const left = box.getBoundingClientRect().left + box.clientLeft;
+        return hit.left >= left - 1 && hit.right <= left + box.clientWidth + 1;
+      });
+      assert(
+        visible,
+        "Find clipped the end of a matching JavaScript statement",
       );
       await hit(panel.getByRole("button", { name: "Go to line", exact: true }));
       await query.waitFor({ state: "hidden" });
