@@ -1,4 +1,4 @@
-import { assistantPreviewText } from "./file-citations.js";
+import { assistantPreviewSource } from "./file-citations.js";
 import {
   asyncAnswerText,
   ELICITATION_REQUEST,
@@ -19,6 +19,7 @@ export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 export const activityOrder = Symbol("activity order");
 export const reasoningPreview = Symbol("latest reasoning part");
 export const itemLifecycle = Symbol("observed item lifecycle");
+const CATALOG_EXCERPT_LENGTH = 240;
 export const MIN_FONT_SIZE = 11;
 export const MAX_FONT_SIZE = 24;
 export const FONT_ROLES = ["prompt", "reply", "other"];
@@ -521,13 +522,43 @@ export function isStreamRetryError(turn, message) {
   return Boolean(latestUserInput && isStreamRetry(latestUserInput));
 }
 
+let catalogGraphemes;
+function catalogExcerpt(text) {
+  let end = CATALOG_EXCERPT_LENGTH;
+  if (text.length <= end) return { text };
+  const head = text.slice(0, end + 2);
+  // Inspect the next code point before cutting a grapheme at the cache boundary.
+  if (/[^\x20-\x7e]/u.test(head.slice(end - 1, end + 1))) {
+    if (typeof Intl.Segmenter === "function") {
+      catalogGraphemes ??= new Intl.Segmenter();
+      end = catalogGraphemes.segment(head).containing(end).index;
+    } else {
+      // With no segmenter, stop between two plain characters rather than split a cluster.
+      const plain = /^[\x20-\x7e\p{Script=Han}]{2}$/u;
+      while (end && !plain.test(head.slice(end - 1, end + 1))) end--;
+    }
+  }
+  const prefix = text.slice(0, end);
+  let displayEnd = prefix.trimEnd().length;
+  // Drop a short unfinished word, while retaining the cached prefix for list search.
+  if (
+    displayEnd === end &&
+    /^[\p{L}\p{N}\p{M}_]/u.test(text.slice(end, end + 2))
+  ) {
+    const fragment = /\s+[\p{L}\p{N}\p{M}_]{1,16}$/u.exec(prefix);
+    if (fragment) displayEnd = fragment.index;
+  }
+  return { text: prefix, end: displayEnd };
+}
+
 function userPreview(item) {
-  if (isStreamRetry(item)) return "Retrying response";
-  return item.content
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join(" ")
-    .slice(0, 240);
+  const text = isStreamRetry(item)
+    ? "Retrying response"
+    : item.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join(" ");
+  return catalogExcerpt(text);
 }
 
 // A turn item can be revised under its original ID.
@@ -2531,12 +2562,14 @@ export function createAgentClient({
             )
               latestPrompt = userPreview(item);
             if (latest && item.type === "agentMessage")
-              lastMessage ??= assistantPreviewText(
-                item.text,
-                turn.status === "inProgress" &&
-                  head.id === item.id &&
-                  (completedAtMs ?? item.completedAtMs) == null,
-                240,
+              lastMessage ??= catalogExcerpt(
+                assistantPreviewSource(
+                  item.text,
+                  turn.status === "inProgress" &&
+                    head.id === item.id &&
+                    (completedAtMs ?? item.completedAtMs) == null,
+                  CATALOG_EXCERPT_LENGTH,
+                ),
               );
             if (
               saved?.head?.turnId === turn.id &&
@@ -2546,8 +2579,18 @@ export function createAgentClient({
               saved.head.question === questionHead(item)
             ) {
               if (latest && saved.snippet.latestTurn?.id === turn.id) {
-                latestPrompt ??= saved.snippet.latestPrompt;
-                lastMessage ??= saved.snippet.lastMessage;
+                if (!latestPrompt && saved.snippet.latestPrompt !== undefined) {
+                  latestPrompt = {
+                    text: saved.snippet.latestPrompt,
+                    end: saved.snippet.promptExcerptEnd,
+                  };
+                }
+                if (!lastMessage && saved.snippet.lastMessage !== undefined) {
+                  lastMessage = {
+                    text: saved.snippet.lastMessage,
+                    end: saved.snippet.replyExcerptEnd,
+                  };
+                }
               }
               if (!doneQuestions() && saved.questionSources)
                 scan.useCached(saved.questionSources);
@@ -2561,8 +2604,8 @@ export function createAgentClient({
           itemCursors.add(cursor);
         } while (cursor && !complete());
         // The catalog snippets describe only the latest turn.
-        latestPrompt ??= "";
-        lastMessage ??= "";
+        latestPrompt ??= { text: "" };
+        lastMessage ??= { text: "" };
         if (complete()) break;
       }
       turnCursor = turns.nextCursor;
@@ -2576,8 +2619,10 @@ export function createAgentClient({
       snippet: {
         latestTurn: job.latestTurn ?? null,
         currentOperation: operation ?? null,
-        latestPrompt: latestPrompt ?? "",
-        lastMessage: lastMessage ?? "",
+        latestPrompt: latestPrompt?.text ?? "",
+        lastMessage: lastMessage?.text ?? "",
+        promptExcerptEnd: latestPrompt?.end,
+        replyExcerptEnd: lastMessage?.end,
         ...pendingQuestionFields(row, scan.sources, job.latestTurn),
       },
     };

@@ -30,6 +30,7 @@ async function verify(browser, width) {
       status: "inProgress",
       startedAt: now - 480,
     };
+    const testCommand = item("test", original);
     let items = [
       {
         type: "userMessage",
@@ -37,7 +38,7 @@ async function verify(browser, width) {
         content: [{ type: "text", text: "Check the report." }],
       },
       { type: "agentMessage", id: "reply", text: "The report is ready." },
-      item("test", original),
+      testCommand,
     ];
     const rec = {
       id,
@@ -48,6 +49,7 @@ async function verify(browser, width) {
       historyMode: "paginated",
       canAcceptDirectInput: true,
     };
+    let readState = { revision: "initial", firstUnread: null };
     const calls = [];
     let socket, releasePreview;
     let holdPreview = false;
@@ -55,12 +57,14 @@ async function verify(browser, width) {
       socket = peer;
       calls.push(method);
       const send = (result) => peer.send(JSON.stringify({ id: seq, result }));
-      if (method === "thread/list")
+      if (method === "thread/list") {
+        const data = params.sourceKinds?.length || params.sectionId ? [] : [rec];
         send({
-          data: params.sourceKinds?.length || params.sectionId ? [] : [rec],
+          data,
+          readStates: data.length ? { [id]: readState } : {},
           nextCursor: null,
         });
-      else if (method === "thread/turns/list") {
+      } else if (method === "thread/turns/list") {
         const result = { data: [{ ...current, items: [] }], nextCursor: null };
         if (holdPreview) releasePreview = () => send(result);
         else send(result);
@@ -80,6 +84,7 @@ async function verify(browser, width) {
       else if (method === "thread/read" || method === "thread/resume")
         send({
           thread: rec,
+          ...(method === "thread/read" ? { readState } : {}),
           initialTurnsPage: { data: [{ ...current, items }], nextCursor: null },
         });
       else return false;
@@ -126,6 +131,9 @@ async function verify(browser, width) {
       ],
       startedAtMs: now * 1000,
     });
+    testCommand.status = "completed";
+    testCommand.exitCode = 0;
+    emit("item/completed", { turnId: current.id, item: testCommand });
     items.push(read);
     if (width >= 600) {
       const more = p.locator(`#session-entry-${id} .row-more`);
@@ -148,11 +156,11 @@ async function verify(browser, width) {
     );
     await lastActive.waitFor();
     assert.equal(await lastActive.textContent(), "Just now");
-    rec.readState = {
+    readState = {
       revision: "unread",
       firstUnread: { type: "turn", turnId: current.id },
     };
-    emit("thread/readState/changed", { readState: rec.readState });
+    emit("thread/readState/changed", { readState });
     const unread = row.locator(".unread-dot");
     await unread.waitFor();
     assert.equal(await unread.textContent(), "Unread. ");
@@ -198,8 +206,8 @@ async function verify(browser, width) {
       rec.name = "Revised weekly export";
       emit("thread/name/updated", { threadName: rec.name });
       await row.getByText(rec.name, { exact: true }).waitFor();
-      rec.readState = { revision: "read", firstUnread: null };
-      emit("thread/readState/changed", { readState: rec.readState });
+      readState = { revision: "read", firstUnread: null };
+      emit("thread/readState/changed", { readState });
       await unread.waitFor({ state: "detached" });
       await p.mouse.up();
     } else await row.click();

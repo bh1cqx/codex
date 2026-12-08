@@ -506,7 +506,7 @@ async function verifyRowRenameShortcut(browser) {
     assert.equal(new URL(page.url()).searchParams.get("thread"), null);
 
     await row.focus();
-    assert.equal(await row.getAttribute("aria-keyshortcuts"), "F2");
+    assert.equal(await row.getAttribute("aria-keyshortcuts"), "F2 P");
     await row.press("Shift+F10");
     const rename = page.getByRole("menuitem", { name: "Rename", exact: true });
     assert.equal(await rename.locator("kbd").innerText(), "F2");
@@ -523,7 +523,7 @@ async function verifyRowRenameShortcut(browser) {
     );
     await row.press("F2");
     assert(!(await dialog.isVisible()));
-    assert.equal(await row.getAttribute("aria-keyshortcuts"), null);
+    assert.equal(await row.getAttribute("aria-keyshortcuts"), "P");
     assert.equal(writes.length, 1);
   } finally {
     await page.close();

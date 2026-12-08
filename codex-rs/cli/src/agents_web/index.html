@@ -1567,6 +1567,35 @@
         Search saved messages
       </button>
     </dialog>
+    <dialog id="catalog-preview" aria-labelledby="catalog-preview-heading" aria-describedby="catalog-preview-counter">
+      <header>
+        <div>
+          <h2 id="catalog-preview-heading">Session preview</h2>
+          <div id="catalog-preview-counter" class="catalog-preview-position" role="status" aria-atomic="true">
+            <span class="sr-only">Session </span><span id="catalog-preview-position"></span>
+          </div>
+        </div>
+        <button id="catalog-preview-close" class="secondary" type="button">Close</button>
+      </header>
+      <div class="catalog-preview-body" tabindex="0" role="region" aria-label="Latest prompt and reply excerpts">
+        <h3><bdi id="catalog-preview-title"></bdi></h3>
+        <bdi id="catalog-preview-directory"></bdi>
+        <section>
+          <h4>Latest prompt</h4>
+          <p dir="auto"><span id="catalog-preview-prompt"></span><span id="catalog-preview-prompt-ending" class="preview-ending" hidden><span aria-hidden="true">…</span><span class="sr-only"> Prompt continues in the conversation. </span></span></p>
+        </section>
+        <section>
+          <h4>Latest reply</h4>
+          <p dir="auto"><span id="catalog-preview-reply" class="preview-reply"></span><span id="catalog-preview-reply-ending" class="preview-ending" hidden><span aria-hidden="true">…</span><span class="sr-only"> Reply continues in the conversation. </span></span></p>
+        </section>
+        <p id="catalog-preview-status" role="status"></p>
+      </div>
+      <footer>
+        <button id="catalog-preview-prev" type="button" class="secondary" aria-label="Previous session">Previous</button>
+        <button id="catalog-preview-next" type="button" class="secondary" aria-label="Next session">Next</button>
+        <button id="catalog-preview-open" type="button" class="primary">Open session</button>
+      </footer>
+    </dialog>
     <dialog id="archive-preview" aria-label="Archived session preview">
       <header class="archive-preview-header">
         <div>
