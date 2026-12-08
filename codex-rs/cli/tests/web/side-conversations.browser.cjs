@@ -603,7 +603,7 @@ async function temporaryReadingPosition(browser, mobile) {
     const turns = Array.from({ length: 12 }, (_, i) =>
       completed(`side-${i}`, `Read section ${i}`, `Answer ${i}. `.repeat(90)),
     );
-    let replay, heldQueue;
+    let replay, heldQueue, sidePeer;
     const reply = (peer, id, result) =>
       peer.send(JSON.stringify({ id, result }));
     const sendTurns = (peer, items) => {
@@ -622,6 +622,7 @@ async function temporaryReadingPosition(browser, mobile) {
         if (["thread/turns/list", "thread/items/list"].includes(method))
           historyReads.push(method);
         if (method === "thread/resume") {
+          sidePeer = peer;
           reply(peer, id, {
             thread: {
               id: temp,
@@ -781,6 +782,46 @@ async function temporaryReadingPosition(browser, mobile) {
         );
       }
     }
+    const latest = page.locator("#jump");
+    if (await latest.isVisible()) await latest.click();
+    await goMain(page).click();
+    await route(page, other, null);
+    const [finishReplay, finishQueue] = await reopen();
+    finishReplay();
+    finishQueue();
+    await last.waitFor({ state: "attached" });
+    await paint();
+    const title = page.locator("#conversation-title");
+    const originalText = await title.evaluateHandle((h) => h.firstChild);
+    await input(page).press("x");
+    sendTurns(sidePeer, [completed("later", "Next section", "New reply")]);
+    await page
+      .locator('[data-item-id="later-a"]')
+      .waitFor({ state: "attached" });
+    await paint();
+    assert(
+      await title.evaluate(
+        (heading, original) => heading.firstChild === original,
+        originalText,
+      ),
+      "An unchanged heading was replaced while following the temporary side",
+    );
+    await originalText.dispose();
+    const gap = await history.evaluate(
+      (h) => h.scrollHeight - h.clientHeight - h.scrollTop,
+    );
+    assert(gap <= 1, "A new reply moved below the viewport");
+    assert(await latest.isHidden());
+    assert.equal(await input(page).inputValue(), "x");
+    sidePeer.send(
+      JSON.stringify({
+        method: "thread/name/updated",
+        params: { threadId: temp, threadName: "Revised side title" },
+      }),
+    );
+    await page
+      .getByRole("heading", { name: "Revised side title", exact: true })
+      .waitFor();
     assert.deepEqual(historyReads, []);
   } finally {
     await page.close();

@@ -15625,7 +15625,8 @@ function render() {
       ? threadTitle(thread)
       : "Opening session…";
   setTabTitle(title);
-  $("conversation-title").textContent = title;
+  if ($("conversation-title").textContent !== title)
+    $("conversation-title").textContent = title;
   showSessionColor(
     $("conversation-color"),
     state.preferences?.sessionColors?.[id],
