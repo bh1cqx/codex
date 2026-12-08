@@ -47,7 +47,12 @@ import {
   inlineMarkdownTokens,
   prepareAssistantDirectives,
 } from "./file-citations.js";
-import { fencedMarkdown, messageText, threadLinkId } from "./copy-markdown.js";
+import {
+  fencedMarkdown,
+  markdownDestination,
+  messageText,
+  threadLinkId,
+} from "./copy-markdown.js";
 import { highlightToolText } from "./tool-syntax.js";
 import {
   asyncQuestionNarrative,
@@ -2215,7 +2220,45 @@ const copyLinkAction = {
   label: "Copy session link",
   icon: "copy-id",
 };
-const copyLinksAction = { ...copyLinkAction, label: "Copy session links" };
+const copyLinksActions = [
+  { ...copyLinkAction, label: "Copy session links" },
+  {
+    key: "copy-markdown-links",
+    label: "Copy links as Markdown",
+    icon: "copy-id",
+  },
+];
+function selectedMarkdownLinks(ids) {
+  const titles = new Map(ids.map((id) => [id, ""]));
+  const counts = new Map();
+  for (const { id, name } of state.threads) {
+    if (!titles.has(id) || typeof name !== "string") continue;
+    const title = name.replace(/[\s\u0000-\u001f\u007f-\u009f]+/gu, " ").trim();
+    titles.set(id, title);
+    counts.set(title, (counts.get(title) ?? 0) + 1);
+  }
+  const usedLabels = new Set(counts.keys());
+  const suffixes = new Set(ids.map((id) => id.slice(-8)));
+  return ids
+    .map((id) => {
+      const title = titles.get(id);
+      let label = title;
+      if (!title || counts.get(title) > 1) {
+        const identifier = suffixes.size === ids.length ? id.slice(-8) : id;
+        const prefix = title ? `${title} · ` : "Session ";
+        label = prefix + identifier;
+        if (usedLabels.has(label)) label = prefix + id;
+        while (usedLabels.has(label)) label += ` · ${identifier}`;
+        usedLabels.add(label);
+      }
+      // Keep the saved name literal, including entities and Markdown punctuation.
+      const literal = label.replace(/[\\[\]*_`~<>&|"'.-]/g, "\\$&");
+      const href = sessionUrl(id).href.replaceAll("&", "&amp;");
+      return `- [${literal}](${markdownDestination(href)})`;
+    })
+    .join("\n");
+}
+
 function catalogReadAction(receipt) {
   const unread = Boolean(receipt.firstUnread);
   return {
@@ -2798,7 +2841,7 @@ const rowMenu = installRowMenu($("session-list"), {
   actionsFor(id, receipts) {
     if (batchPending || waitingForSelectionOwner()) return [];
     if (sessionSelection.count < 2) return actionsFor(id);
-    if (state.connection !== "connected") return [copyLinksAction];
+    if (state.connection !== "connected") return copyLinksActions;
     const selected = new Set(sessionSelection.selectedIds);
     const threads = state.threads.filter((thread) => selected.has(thread.id));
     const observed = threads.map((t) => receipts?.get(t.id)).filter(Boolean);
@@ -2812,7 +2855,7 @@ const rowMenu = installRowMenu($("session-list"), {
       ...(threads.some((t) => t.isPinned)
         ? [{ key: "unpin", label: "Unpin", icon: "pin" }]
         : []),
-      copyLinksAction,
+      ...copyLinksActions,
       { key: "archive", label: "Archive", icon: "archive-box" },
     ];
   },
@@ -2822,6 +2865,15 @@ const rowMenu = installRowMenu($("session-list"), {
     if (receipts && (key === "mark-read" || key === "mark-unread"))
       return runBatch(ids, key, batchNames(ids), { receipts });
     if (ids.length < 2) return runRowAction(id, key, revision);
+    if (key === "copy-markdown-links") {
+      if (catalogOwner !== state.catalogAccount) return;
+      return copyText(
+        selectedMarkdownLinks(ids),
+        `${ids.length} session links copied as Markdown`,
+        "Copy these Markdown links",
+        true,
+      );
+    }
     if (key === "copy-link")
       return copyText(
         ids.map((id) => sessionUrl(id).href).join("\n"),
