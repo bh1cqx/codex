@@ -1143,6 +1143,7 @@ $("pop-out-session").onclick = () => popOut("session");
 let sideChooserFor = null;
 const sideFilter = $("side-chat-filter");
 let sideFilterOwner;
+let sideChoiceLost = false;
 let diffRouteWaiting = false;
 function sideTitle(chat) {
   return (
@@ -1165,6 +1166,7 @@ function selectedSideTitle() {
 function closeSideChooser(focus = false) {
   sideChooserFor = null;
   sideFilterOwner = null;
+  sideChoiceLost = false;
   sideFilter.value = "";
   sideFilter.hidden = true;
   sideRowMenu.dismiss();
@@ -1422,6 +1424,7 @@ function renderSideNavigation(checkAvailability = true) {
   if (showFilter && !matchMedia("(pointer: coarse)").matches &&
       (focused === create || focused === $("close-side-chooser"))) sideFilter.focus();
   else if (focusFromList && !focused.isConnected) {
+    sideChoiceLost = true;
     (sideFilter.hidden ? $("close-side-chooser") : sideFilter).focus();
   }
 }
@@ -1585,7 +1588,10 @@ sideList.addEventListener("click", (event) => {
     event.stopImmediatePropagation();
   }
 }, true);
-sideFilter.oninput = () => renderSideNavigation(false);
+sideFilter.oninput = () => {
+  sideChoiceLost = false;
+  renderSideNavigation(false);
+};
 $("side-chooser").addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || isCompositionKey(event)) return;
   if (event.key === "/" && event.target !== sideFilter && !sideFilter.hidden) {
@@ -1595,10 +1601,27 @@ $("side-chooser").addEventListener("keydown", (event) => {
     sideFilter.select();
     return;
   }
+  if (event.target.matches("[data-side-id]") && !event.shiftKey &&
+      ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    event.preventDefault();
+    if (frame) renderSideNavigation(false);
+    if (!currentSideChoice(event.target.dataset.sideId) || !sideList.contains(event.target)) return;
+    const choices = [...sideList.querySelectorAll("[data-side-id]:enabled")];
+    const index = choices.indexOf(event.target);
+    if (index < 0) return;
+    const next = {
+      Home: choices[0], End: choices.at(-1),
+      ArrowDown: choices[index + 1],
+      ArrowUp: choices[index - 1] ?? (sideFilter.hidden ? null : sideFilter),
+    }[event.key];
+    next?.focus();
+    return;
+  }
   if (event.target === sideFilter) {
     if (event.key === "Escape" && sideFilter.value) {
       event.preventDefault();
       sideFilter.value = "";
+      sideChoiceLost = false;
       renderSideNavigation(false);
       return;
     }
@@ -1609,8 +1632,9 @@ $("side-chooser").addEventListener("keydown", (event) => {
       if (!sideChooserFor) return;
       const list = $("side-chat-list");
       const first = list.firstElementChild?.firstElementChild;
-      if (event.key === "Enter" && list.childElementCount === 1) first.click();
+      if (event.key === "Enter" && list.childElementCount === 1 && !sideChoiceLost) first.click();
       else first?.focus();
+      sideChoiceLost = false;
       return;
     }
   }
