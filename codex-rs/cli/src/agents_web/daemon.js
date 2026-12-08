@@ -995,6 +995,8 @@ export function createAgentClient({
     sideChats: [],
     availableSideId: null,
     sideStorage: null,
+    temporarySideId: null,
+    temporaryReplayComplete: false,
     sideLoading: false,
     creatingSide: false,
     sideError: null,
@@ -6043,6 +6045,7 @@ export function createAgentClient({
       if (archivedSides.has(id))
         throw new Error("This side conversation was archived.");
       operation.childId = id;
+      if (side.storage === "temporary") state.temporarySideId = id;
       state.sideError = null;
       sideGeneration++;
       sideList = null;
@@ -6112,6 +6115,7 @@ export function createAgentClient({
     olderRequest = initialHistory = null;
     visitedHistoryCursors.clear();
     Object.assign(state, {
+      temporaryReplayComplete: false,
       threadLoadError: null,
       historyTurn: null,
       thread: null,
@@ -6349,7 +6353,20 @@ export function createAgentClient({
               if (!filePreviewOnly && current()) {
                 receiptReads.delete(id);
                 loadSelectedReceipt(id, generation, peer);
-                refreshQueue(id);
+                const queue = refreshQueue(id);
+                if (sideStorage === "temporary") {
+                  // The bridge finishes replaying this side before answering its queue read.
+                  queue.then(() => {
+                    if (
+                      current() &&
+                      account === catalogAccount &&
+                      state.temporarySideId === id
+                    ) {
+                      state.temporaryReplayComplete = true;
+                      changed();
+                    }
+                  });
+                }
               }
             },
           );
@@ -7569,6 +7586,7 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      state.temporarySideId = null;
       resetSideChats();
       recentArchive = null;
       restoringArchives.clear();
@@ -7680,6 +7698,10 @@ export function createAgentClient({
       return;
     }
     if (method === "thread/closed") {
+      if (state.temporarySideId === id) {
+        state.temporarySideId = null;
+        changed();
+      }
       if (openingOrigin?.id === id) openingOrigin.removed = true;
       for (const [key, draft] of temporaryDrafts)
         if (draft.sideId === id)
@@ -8273,6 +8295,7 @@ export function createAgentClient({
     subscription = null;
     if (!hasLoadedHistory(state.selectedId)) state.historyTurn = null;
     state.connection = "disconnected";
+    state.temporarySideId = null;
     state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
     state.catalogStatus = "loading";
     state.requests = [];
