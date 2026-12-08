@@ -1062,6 +1062,32 @@ h1 {
     display: none;
   }
 }
+#catalog-search-options {
+  display: none;
+}
+@media (pointer: coarse) {
+  @container (max-width: 20em) {
+    #catalog-search-summary[data-extra-search] {
+      padding-inline: 2px;
+      column-gap: 2px;
+    }
+    #catalog-search-summary[data-extra-search] #catalog-search-options {
+      display: inline-flex;
+      align-items: center;
+      gap: 1px;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0;
+      color: var(--link);
+      font-weight: 500;
+    }
+    #catalog-search-options .icon { width: 11px; height: 14px; transform: rotate(90deg); }
+    #catalog-search-options[aria-expanded="true"] .icon { transform: rotate(-90deg); }
+    #catalog-search-summary[data-extra-search]:has(#catalog-search-options[aria-expanded="false"]) .catalog-search-action {
+      display: none;
+    }
+  }
+}
 #filter-draft-attachments {
   display: inline-flex;
   align-items: center;
