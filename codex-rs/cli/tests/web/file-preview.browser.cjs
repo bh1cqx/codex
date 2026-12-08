@@ -54,9 +54,11 @@ const turn = {
   ],
 };
 async function serve(context, origin, tickets) {
+  let connection;
   await fixture(
     [id],
     ({ peer, id: rid, method }) => {
+      connection = peer;
       if (method !== "thread/resume") return false;
       peer.send(
         JSON.stringify({
@@ -132,6 +134,7 @@ async function serve(context, origin, tickets) {
       },
     });
   });
+  return () => connection.send(JSON.stringify({ method: "account/updated", params: {} }));
 }
 const menuItem = (p, name) => p.getByRole("menuitem", { name, exact: true });
 async function download(page, action, filename, content) {
@@ -176,7 +179,7 @@ async function verify(browser, width, capture = async () => {}) {
       acceptDownloads: true,
     });
   try {
-    await serve(ctx, origin, tickets);
+    const accountChanged = await serve(ctx, origin, tickets);
     const page = await ctx.newPage(),
       errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -237,6 +240,16 @@ async function verify(browser, width, capture = async () => {}) {
         .getAttribute("href"),
       "https://example.org/guide",
     );
+    await local.press("Shift+F10");
+    const pendingCopy = await menuItem(page, "Copy preview link").elementHandle();
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (value) => { window.copiedPath = value; } },
+    }));
+    accountChanged();
+    await page.locator("#file-preview-menu").waitFor({ state: "hidden" });
+    await pendingCopy.evaluate((button) => button.click());
+    assert.equal(await page.evaluate(() => window.copiedPath), undefined);
     await page.locator("#message").fill("Keep my review notes.");
     if (!mobile) {
       const summary = page.locator('[data-item-id="edit"] summary');
@@ -394,6 +407,14 @@ async function verify(browser, width, capture = async () => {}) {
         .getAttribute("aria-pressed"),
       "true",
     );
+    const copyPreview = dialog.getByRole("group", { name: "File actions" })
+      .getByRole("button", { name: "Copy preview link", exact: true });
+    await open(copyPreview);
+    const headingLink = new URL(await page.evaluate(() => window.copiedPath));
+    assert.deepEqual(Object.fromEntries(headingLink.searchParams), {
+      view: "file", thread: id, file: guide, anchor: "checklist-1",
+    });
+    assert.equal(headingLink.hash, "");
     await page.goBack();
     await page.waitForURL(originalUrl);
     page.off("request", observeRead);
@@ -458,6 +479,21 @@ async function verify(browser, width, capture = async () => {}) {
     );
     await page.setViewportSize(currentSize);
     await crosslink.press("ContextMenu");
+    await open(menuItem(page, "Copy preview link"));
+    const copiedLink = new URL(await page.evaluate(() => window.copiedPath));
+    assert.deepEqual(Object.fromEntries(copiedLink.searchParams), {
+      view: "file", thread: id, file: data, line: "2", endLine: "3",
+    });
+    assert.equal(copiedLink.origin, origin);
+    assert.equal(copiedLink.hash, "");
+    const alreadySignedIn = await ctx.newPage();
+    await alreadySignedIn.addInitScript(() => {
+      sessionStorage.setItem("codex-web-token", "test");
+    });
+    await alreadySignedIn.goto(copiedLink.href);
+    await alreadySignedIn.locator("[data-line-target]").filter({hasText: "north,12"}).waitFor();
+    await alreadySignedIn.close();
+    await crosslink.press("ContextMenu");
     const stale = await copyChoice.elementHandle();
     await crosslink.evaluate((link) => {
       const original = link.href;
@@ -508,8 +544,17 @@ async function verify(browser, width, capture = async () => {}) {
         value: undefined,
       }),
     );
-    await open(copyPath);
+    await page.evaluate(() => {
+      const url = new URL(location.href);
+      url.searchParams.set("unrelated", "fixture-parameter");
+      history.replaceState(history.state, "", url);
+    });
+    await open(copyPreview);
     const manual = page.getByRole("dialog", { name: "Clipboard unavailable" });
+    const manualLink = manual.getByRole("textbox", { name: "Copy this preview link" });
+    assert.equal(await manualLink.inputValue(), copiedLink.href);
+    await open(manual.getByRole("button", { name: "Close" }));
+    await open(copyPath);
     const field = manual.getByRole("textbox", { name: "Copy this path" });
     await field.waitFor();
     assert.deepEqual(

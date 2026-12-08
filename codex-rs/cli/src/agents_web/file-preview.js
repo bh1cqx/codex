@@ -654,6 +654,7 @@ export function installFilePreview({
   watch,
   download,
   copyPath,
+  copyLink,
   navigate,
   hrefFor,
   onClose,
@@ -1039,6 +1040,12 @@ export function installFilePreview({
   $("copy").onclick = () => {
     if (current) void copyPath(sourceTarget().path);
   };
+  $("copy-link").hidden = !copyLink;
+  $("copy-link").onclick = () => {
+    const target = current;
+    if (target) void copyLink(target, () => current === target && panel.open);
+  };
+  menu.querySelector('[data-action="copy-link"]').hidden = !copyLink;
   function syncWorktree() {
     const directory = source?.kind === "directory" && sourceTarget();
     $("worktree").hidden = !directory || !canReviewWorktree?.(directory.path);
@@ -1425,11 +1432,15 @@ export function installFilePreview({
   menu.onclick = async (event) => {
     const action = event.target.closest("[data-action]")?.dataset.action;
     if (!action || !currentMenuAnchor()) return;
-    const { target } = fileMenu;
+    const { target, anchor, href, route } = fileMenu;
     closeMenu(true);
     if (action === "open") navigate(target);
     else if (action === "download") await startDownload(target);
     else if (action === "copy") await copyPath(target.path);
+    else if (action === "copy-link")
+      await copyLink(target, () =>
+        anchor.isConnected && anchor.href === href && location.href === route,
+      );
   };
   menu.onkeydown = (event) => {
     if (event.key === "Escape" || event.key === "Tab") {
@@ -1506,5 +1517,5 @@ export function installFilePreview({
   $("popout").onclick = () => {
     if (current && !detached) onPopOut?.(current);
   };
-  return { show, close, openMenu, syncDisplay: display.sync, syncWorktree };
+  return { show, close, openMenu, closeMenu, syncDisplay: display.sync, syncWorktree };
 }

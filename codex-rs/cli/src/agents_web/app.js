@@ -379,6 +379,7 @@ const client = createAgentClient({
       if (diffReviewAccount !== undefined) {
         pendingDraftIdentity = null;
         draftScope.check(true);
+        filePreview.closeMenu(true);
         diffPanel.resetReviewOwner();
       }
       diffReviewAccount = next.catalogAccount;
@@ -1834,6 +1835,24 @@ function openFileTab(target, popup = false) {
   url.searchParams.set("view", "file");
   openPrivateTab(url, popup);
 }
+function copyPreviewLink(target, stillVisible) {
+  if (accountResetting || draftScope.pending || !stillVisible()) return;
+  const route = new URL(fileHref(target));
+  route.username = "";
+  route.password = "";
+  const fields = new URLSearchParams({ view: "file" });
+  for (const key of ["thread", "side"]) {
+    const id = route.searchParams.get(key);
+    if (sessionIdPattern.test(id ?? "")) fields.set(key, id);
+  }
+  for (const key of fileRouteKeys) {
+    if (route.searchParams.has(key)) fields.set(key, route.searchParams.get(key));
+  }
+  route.search = fields;
+  return copyText(
+    route.href, "Preview link copied", "Copy this preview link", false, stillVisible,
+  );
+}
 function privateTabHref(url) {
   // The loopback server grants access through the launch fragment. HTTPS tunnels bootstrap their own.
   if (url.protocol === "http:" && token)
@@ -1916,6 +1935,7 @@ const filePreview = installFilePreview({
   updateMarkdownChildren,
   download: downloadFile,
   copyPath: (path) => copyText(path, "Path copied", "Copy this path"),
+  copyLink: copyPreviewLink,
   navigate: openFile,
   hrefFor: fileHref,
   onClose: closeFile,
