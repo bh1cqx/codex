@@ -103,6 +103,19 @@ async function verifyFoldable(browser) {
       return glyph.top >= pane.top && glyph.bottom <= pane.bottom && !document.getElementById("jump").hidden;
     }, glyph);
     assert(await catalog.isVisible());
+    await page.setViewportSize({ width: 728, height: 616 });
+    const query = page.getByRole("searchbox", { name: "Search loaded sessions" });
+    await query.fill("delivery");
+    const textFits = await query.evaluate((input) => {
+      const style = getComputedStyle(input);
+      const context = document.createElement("canvas").getContext("2d");
+      context.font = style.font;
+      const room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      return context.measureText(input.value).width <= room;
+    });
+    assert(textFits, "The narrow list should show the typed query beside the clear button");
+    await page.getByRole("button", { name: "Clear search", exact: true }).tap();
+    assert.equal(await query.inputValue(), "");
     await mode("chat-diff").tap();
     await page.locator("#duo-diff:not([hidden])").waitFor();
     await page.setViewportSize({ width: 660, height: 880 });
