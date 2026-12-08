@@ -233,6 +233,21 @@ async function verifySystemColors(browser, phone) {
       "none",
     );
     assert((await header.boundingBox()).width < 20);
+    if (!phone) {
+      host.replaceOnDisk({ ...host.current, desktopFontSizes: { ...host.current.desktopFontSizes, other: 24 } });
+      await page.emulateMedia({ forcedColors: "active" });
+      await page.reload();
+      await page.getByRole("separator", { name: "Session list width" }).press("Home");
+      await page.waitForFunction(() => document.getElementById("catalog").clientWidth === 240);
+      await filter.click();
+      await menu.getByRole("menuitemradio", { name: "No color", exact: true }).click();
+      assert(
+        await page.evaluate(labelFits, {
+          selector: "#filter-color", pseudo: "::after", attribute: "data-color-label",
+        }),
+        "The active color name must fit inside its button in the resized session list",
+      );
+    }
   } finally {
     await page.close();
   }
