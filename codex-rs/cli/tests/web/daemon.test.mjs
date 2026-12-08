@@ -1357,7 +1357,7 @@ test("manual catalog marks keep the observed revision and do not disturb the att
   const newer = unread("newer");
   push(newer);
   peer.respond(write, { readState: manual });
-  await first;
+  assert.deepEqual(await first, manual);
   assert.deepEqual(current(), newer);
   assert.equal(client.state.selectedId, other);
   assert(

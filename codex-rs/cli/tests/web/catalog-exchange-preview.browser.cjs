@@ -28,7 +28,7 @@ async function verify(browser, phone) {
       id,
       name: "Similar report",
       cwd: "/fixture",
-      status: { type: "idle" },
+      status: i === 1 ? { type: "active", activeFlags: ["waitingOnApproval"] } : { type: "idle" },
       updatedAt: 1700000000 - i,
       historyMode: "paginated",
       canAcceptDirectInput: true,
@@ -106,12 +106,15 @@ async function verify(browser, phone) {
     } else await row(0).press("p");
     await preview.waitFor();
     await preview.getByText(/No excerpt/).waitFor();
+    const previewStatus = preview.getByRole("status", { name: "Session status" });
+    await previewStatus.getByText("Idle", { exact: true }).waitFor();
     const position = preview.locator("#catalog-preview-position");
     const promptEnd = preview.locator("#catalog-preview-prompt-ending");
     const replyEnd = preview.locator("#catalog-preview-reply-ending");
     assert.equal(await position.innerText(), "1 of 3");
     await next.click();
     await preview.getByText(replies[1], { exact: true }).waitFor();
+    await previewStatus.getByText("Approval", { exact: true }).waitFor();
     assert.equal(await position.innerText(), "2 of 3");
     assert(await promptEnd.isHidden());
     assert.equal(

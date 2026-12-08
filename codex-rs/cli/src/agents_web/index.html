@@ -1610,6 +1610,13 @@
       <div class="catalog-preview-body" tabindex="0" role="region" aria-label="Latest prompt and reply excerpts">
         <h3><bdi id="catalog-preview-title"></bdi></h3>
         <bdi id="catalog-preview-directory"></bdi>
+        <div class="catalog-preview-state">
+          <span id="catalog-preview-runtime" role="status" aria-label="Session status" aria-atomic="true">
+            <span id="catalog-preview-badge"></span>
+            <span id="catalog-preview-failed" class="row-last-failure" hidden>Last turn failed</span>
+          </span>
+          <button id="catalog-preview-mark" type="button" class="secondary" hidden></button>
+        </div>
         <section>
           <h4>Latest prompt</h4>
           <p dir="auto"><span id="catalog-preview-prompt"></span><span id="catalog-preview-prompt-ending" class="preview-ending" hidden><span aria-hidden="true">…</span><span class="sr-only"> Prompt continues in the conversation. </span></span></p>
