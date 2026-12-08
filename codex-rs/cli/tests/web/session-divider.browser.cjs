@@ -39,6 +39,58 @@ async function expectQueryFits(query) {
   });
   assert(textFits, "The narrow list should show the typed query beside the clear button");
 }
+async function verifyResizedSearch(browser) {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const page = await browser.newPage({ viewport: { width: 1360, height: 820 } });
+  const prefs = mockPreferences();
+  prefs.replaceOnDisk({
+    ...prefs.current,
+    sessionListWidth: 520,
+    desktopFontSizes: { other: 24 },
+  });
+  try {
+    await fixture([id], prefs.handle)(page);
+    await page.goto(`${origin}/?thread=${id}#token=test`);
+    await expectWidth(page, 520);
+    const query = page.locator("#query");
+    const options = page.getByRole("button", { name: "More search options" });
+    const titles = page.locator("#catalog-lookup");
+    const all = page.locator("#search-all-sessions");
+    await query.fill("Fixture");
+    await titles.waitFor();
+    assert(await options.isHidden());
+    await drag(page, -280);
+    await page.mouse.up();
+    await expectWidth(page, 240);
+    await page.locator("#catalog-match-count").getByText("1 found", { exact: true }).waitFor();
+    assert(await titles.isHidden() && await all.isHidden());
+    const toggle = await options.boundingBox();
+    const count = await page.locator("#catalog-match-count").boundingBox();
+    assert(toggle.height >= 34 && toggle.width >= 34);
+    assert(count.y < toggle.y + toggle.height && count.y + count.height > toggle.y);
+    const catalog = await page.locator("#catalog").boundingBox();
+    assert(toggle.x + toggle.width <= catalog.x + catalog.width - 4);
+    assert(count.x - catalog.x <= 7, "The label should use the narrow pane's side inset");
+    await page.mouse.click(toggle.x + toggle.width - 1, toggle.y + toggle.height / 2);
+    assert(await all.isVisible(), "The right edge of Search should open the search actions");
+    await page.mouse.click(toggle.x + 1, toggle.y + toggle.height / 2);
+    assert(await all.isHidden(), "The left edge of Search should close the search actions");
+    await options.press("Space");
+    await page.keyboard.press("Tab");
+    await titles.and(page.locator(":focus")).waitFor();
+    assert(await all.isVisible());
+    await options.press("Space");
+    await query.fill("No matches here");
+    await page.locator("#catalog-match-count").getByText("0 matches", { exact: true }).waitFor();
+    assert(await options.isHidden() && await titles.isVisible() && await all.isVisible());
+    await query.fill("Fixture");
+    await splitter(page).press("End");
+    await options.waitFor({ state: "hidden" });
+    assert(await titles.isVisible() && await all.isVisible());
+  } finally {
+    await page.close();
+  }
+}
 async function verifyFoldable(browser) {
   const id = "00000000-0000-4000-8000-000000000001";
   const page = await browser.newPage({
@@ -408,6 +460,7 @@ if (require.main === module)
           executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
         });
     try {
+      await verifyResizedSearch(browser);
       await verifyTablet(browser);
       await verifyFoldable(browser);
       const prefs = mockPreferences(),
