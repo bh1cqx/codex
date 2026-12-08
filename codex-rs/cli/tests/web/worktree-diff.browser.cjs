@@ -1,5 +1,6 @@
 // All Git snapshots and daemon responses are synthetic.
 const assert = require("node:assert/strict");
+const { readFile } = require("node:fs/promises");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { openDiffControl } = require("./diff-mobile-controls.cjs");
@@ -25,6 +26,7 @@ function nativeReview(root, mode, text, warnings = []) {
     baseOid: "a".repeat(40),
     headOid: "b".repeat(40),
     diff: text,
+    sourceFiles: paths,
     warnings,
   };
 }
@@ -43,9 +45,11 @@ async function verify(browser, phone) {
     problem = "",
     hold = false,
     release,
+    connection,
     paginatedHistory = false;
   try {
     await fixture([thread], ({ peer, id, method, params }) => {
+      connection = peer;
       const reply = (result) => peer.send(JSON.stringify({ id, result }));
       const reject = (message) =>
         peer.send(JSON.stringify({ id, error: { code: -32000, message } }));
@@ -87,12 +91,12 @@ async function verify(browser, phone) {
       assert([primary, linked].includes(params.path));
       if (hold) {
         hold = false;
-        release = () =>
+        release = (diff = patch("late.txt", "stale response")) =>
           reply(
             nativeReview(
               params.path,
               params.mode,
-              patch("late.txt", "stale response"),
+              diff,
             ),
           );
       } else if (problem) reject(problem);
@@ -131,6 +135,16 @@ async function verify(browser, phone) {
     };
     const check = (path) =>
       p.getByRole("checkbox", { name: `Mark ${path} as viewed` });
+    const save = p.getByRole("button", { name: "Download full patch", exact: true, includeHidden: true });
+    const expectDownload = async (filename, text) => {
+      await openDiffControl(p, "options");
+      const before = reads.length;
+      const [download] = await Promise.all([p.waitForEvent("download"), save.click()]);
+      assert.equal(download.suggestedFilename(), filename);
+      assert.deepEqual(await readFile(await download.path()), Buffer.from(text));
+      assert.equal(reads.length, before);
+      if (phone) await p.locator("#diff-options-toggle").click();
+    };
     const waitForTotal = async (n) =>
       p.waitForFunction(
         (n) => document.querySelector("#diff-desktop-count").textContent === n,
@@ -141,6 +155,7 @@ async function verify(browser, phone) {
     await p.goto(`${origin}/?thread=${thread}#token=test`);
     await p.locator("#show-diff").click();
     await waitForText(".diff-file", "session edit");
+    assert(await save.isHidden());
     await choose("source", primary);
     await waitForText(".diff-file", "first branch edit");
     assert.equal(params().get("worktree"), primary);
@@ -152,12 +167,46 @@ async function verify(browser, phone) {
     );
     assert.equal(await p.locator(".diff-file").count(), 2);
     assert.equal(await p.locator(".diff-edit[data-turn-id]").count(), 0);
+    await expectDownload("branch-changes.patch", snapshot);
+    await choose("layout", "unified");
+    if (phone) await p.locator("#diff-options-toggle").click();
+    const added = p.locator('.diff-code[data-new-line="1"]').filter({ hasText: "first branch edit" }).first();
+    await added.click();
+    const openFile = p.locator("#diff-open-file"), ask = p.locator("#diff-ask"), extend = p.locator("#diff-extend");
+    await openFile.waitFor();
+    assert(await ask.isEnabled());
+    assert(await extend.isVisible());
+    await p.clock.install();
+    const paused = await p.evaluate(() => Date.now() + 100);
+    await p.clock.pauseAt(new Date(paused));
+    hold = true;
+    connection.send(JSON.stringify({ method: "account/updated", params: { authMode: "chatgpt" } }));
+    await openFile.waitFor({ state: "hidden" });
+    assert(await ask.isDisabled());
+    assert(await extend.isHidden());
+    assert.equal(await p.locator(".diff-code[data-line-selected]").count(), 0);
+    await added.focus();
+    await p.keyboard.press("ArrowDown");
+    assert.equal(await p.locator(".diff-code[data-line-selected]").count(), 0);
+    assert(await ask.isDisabled());
+    await p.clock.resume();
+    await p.waitForFunction(() => document.getElementById("diff-save-comparison").disabled);
+    assert.equal(await p.locator(".diff-file").count(), 0);
+    const fresh = patch(paths[0], "current account edit");
+    await p.waitForFunction(() => !document.getElementById("diff-progress").hidden);
+    assert(release);
+    release(fresh);
+    await waitForText(".diff-file", "current account edit");
+    await expectDownload("branch-changes.patch", fresh);
+    await refresh();
+    await waitForText(".diff-file", "first branch edit");
     await p.locator("#diff-next-hunk").click();
     await check(paths[0]).check();
     await waitForText("#diff-review-progress", "1/2 viewed");
     await choose("compare", "working");
     await waitForText(".diff-file", "uncommitted edit");
     assert.equal(params().get("compare"), "working");
+    await expectDownload("uncommitted-changes.patch", patch(paths[0], "uncommitted edit"));
     assert.equal(await check(paths[0]).isChecked(), false);
     await choose("compare", "branch");
     await waitForTotal("2 files");
@@ -174,6 +223,7 @@ async function verify(browser, phone) {
       () => !document.querySelector("#diff-progress").hidden,
     );
     assert.equal(await p.locator(".diff-edit").count(), 0);
+    assert(await save.isDisabled());
     await choose("source", linked);
     await waitForText(".diff-file", "linked edit");
     assert(release);
@@ -186,6 +236,7 @@ async function verify(browser, phone) {
         .count(),
       0,
     );
+    await expectDownload("branch-changes.patch", patch("linked.txt", "linked edit"));
     const geometry = await p.locator("#diff-panel").evaluate((panel) => ({
       client: panel.clientWidth,
       scroll: panel.scrollWidth,
@@ -252,14 +303,24 @@ async function verify(browser, phone) {
     assert.equal(await p.locator("#diff-empty").isVisible(), false);
     problem = "";
     note = ["A large patch was omitted."];
-    snapshot = "";
+    snapshot = patch(paths[0], "incomplete patch");
     await choose("source", primary);
+    await waitForText("#diff-git-warnings", note[0]);
+    assert(await save.isDisabled());
+    const optionsToggle = p.locator("#diff-options-toggle");
+    if (phone && await optionsToggle.getAttribute("aria-expanded") === "true") await optionsToggle.click();
+    await p.locator('.diff-code[data-new-line="1"]').filter({ hasText: "incomplete patch" }).click();
+    assert(await ask.isEnabled());
+    await openFile.waitFor();
+    snapshot = "";
+    await refresh();
     await waitForText("#diff-git-warnings", note[0]);
     await waitForText("#diff-empty", "No file patches were returned.");
     assert.equal(await p.locator("#diff-review-done").isVisible(), false);
     note = [];
     await refresh();
     await waitForText("#diff-empty", "No changes in this Git comparison.");
+    assert(await save.isDisabled());
     await choose("source", "");
     await waitForText(".diff-file", "session edit");
     assert.equal(params().has("worktree"), false);
