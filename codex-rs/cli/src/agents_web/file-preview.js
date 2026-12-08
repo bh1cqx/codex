@@ -290,6 +290,86 @@ export function caretAt(x, y) {
   return range;
 }
 
+const nestedScroller = ".rich :is(pre, table, .table-scroll)";
+
+function visibleReadingRange(pane, scrolledBlock) {
+  const viewport = pane.getBoundingClientRect();
+  let left = viewport.left,
+    right = viewport.right,
+    top = viewport.top,
+    bottom = viewport.bottom;
+  let region = pane;
+  if (scrolledBlock && pane.contains(scrolledBlock)) {
+    const block = scrolledBlock.getBoundingClientRect();
+    if (
+      block.bottom > top &&
+      block.top < bottom &&
+      block.right > left &&
+      block.left < right
+    ) {
+      region = scrolledBlock;
+      left = Math.max(left, block.left);
+      right = Math.min(right, block.right);
+      top = Math.max(top, block.top);
+      bottom = Math.min(bottom, block.bottom);
+    }
+  }
+  const x = left + Math.min(28, (right - left) / 2),
+    y = top + Math.min(24, (bottom - top) / 2);
+  let range = caretAt(x, y);
+  let cell = document.elementFromPoint(x, y)?.closest(".rich th, .rich td");
+  if (cell && pane.contains(cell)) {
+    const row = cell.parentElement;
+    const bounds = row.getBoundingClientRect();
+    // Prefer the first complete row when the preceding one is clipped.
+    if (bounds.top < viewport.top && bounds.bottom < viewport.bottom) {
+      cell =
+        document.elementFromPoint(x, bounds.bottom + 2)?.closest("th, td") ??
+        cell;
+    }
+    const rect = cell.getBoundingClientRect();
+    range = caretAt(
+      Math.max(rect.left, viewport.left) + 4,
+      Math.max(rect.top, viewport.top) + 6,
+    );
+  }
+  const visible = (candidate) => {
+    if (
+      candidate?.startContainer.nodeType !== Node.TEXT_NODE ||
+      !region.contains(candidate.startContainer)
+    )
+      return false;
+    const glyph = candidate.getBoundingClientRect();
+    return (
+      glyph.height > 0 && glyph.bottom > top && glyph.top < bottom &&
+      glyph.left >= left && glyph.left < right
+    );
+  };
+  if (visible(range)) return range;
+  // A blank source line can report a caret without any rendered height.
+  const step = Math.max(1, parseFloat(getComputedStyle(region).fontSize));
+  for (let scanY = y + step; scanY < bottom; scanY += step) {
+    const nearby = caretAt(x, scanY);
+    if (visible(nearby)) return nearby;
+  }
+  for (let scanY = y - step; scanY > top; scanY -= step) {
+    const nearby = caretAt(x, scanY);
+    if (visible(nearby)) return nearby;
+  }
+}
+
+function placeReadingPoint(range, element, offset) {
+  const glyph = range.getBoundingClientRect();
+  if (!glyph.height) return;
+  const box = element.getBoundingClientRect();
+  const dx = glyph.left - box.left - offset.x;
+  const dy = glyph.top - box.top - offset.y;
+  if (Math.abs(dx) >= 1 && element.scrollWidth > element.clientWidth)
+    element.scrollLeft += dx;
+  if (Math.abs(dy) >= 1 && element.scrollHeight > element.clientHeight)
+    element.scrollTop += dy;
+}
+
 // Wrap changes the layout but leaves the text nodes in place.
 function wrapReadingPlace(pane, match, scrolledBlock) {
   const viewport = pane.getBoundingClientRect();
@@ -314,45 +394,7 @@ function wrapReadingPlace(pane, match, scrolledBlock) {
       break;
     }
   }
-  if (!range) {
-    let left = viewport.left,
-      right = viewport.right,
-      top = viewport.top,
-      bottom = viewport.bottom;
-    if (scrolledBlock && pane.contains(scrolledBlock)) {
-      const block = scrolledBlock.getBoundingClientRect();
-      if (
-        block.bottom > top &&
-        block.top < bottom &&
-        block.right > left &&
-        block.left < right
-      ) {
-        left = Math.max(left, block.left);
-        right = Math.min(right, block.right);
-        top = Math.max(top, block.top);
-        bottom = Math.min(bottom, block.bottom);
-      }
-    }
-    const x = left + Math.min(28, (right - left) / 2),
-      y = top + Math.min(24, (bottom - top) / 2);
-    range = caretAt(x, y);
-    let cell = document.elementFromPoint(x, y)?.closest(".rich th, .rich td");
-    if (cell && pane.contains(cell)) {
-      const row = cell.parentElement;
-      const bounds = row.getBoundingClientRect();
-      // Prefer the first complete row when the preceding one is clipped.
-      if (bounds.top < viewport.top && bounds.bottom < viewport.bottom) {
-        cell =
-          document.elementFromPoint(x, bounds.bottom + 2)?.closest("th, td") ??
-          cell;
-      }
-      const rect = cell.getBoundingClientRect();
-      range = caretAt(
-        Math.max(rect.left, viewport.left) + 4,
-        Math.max(rect.top, viewport.top) + 6,
-      );
-    }
-  }
+  range ??= visibleReadingRange(pane, scrolledBlock);
   if (
     !range ||
     range.startContainer.nodeType !== Node.TEXT_NODE ||
@@ -365,7 +407,7 @@ function wrapReadingPlace(pane, match, scrolledBlock) {
   if (!point.height) return;
   const positions = [];
   for (let el = caret.startContainer.parentElement; el; el = el.parentElement) {
-    if (el === pane || el.matches(".rich pre, .rich table, .table-scroll")) {
+    if (el === pane || el.matches(nestedScroller)) {
       const rect = el.getBoundingClientRect();
       positions.push({
         el,
@@ -377,21 +419,13 @@ function wrapReadingPlace(pane, match, scrolledBlock) {
   }
   return () => {
     if (!pane.contains(caret.startContainer)) return;
-    for (const { el, x, y } of positions) {
-      const next = caret.getBoundingClientRect(),
-        rect = el.getBoundingClientRect();
-      const dy = next.top - rect.top - y,
-        dx = next.left - rect.left - x;
-      if (Math.abs(dy) >= 1 && el.scrollHeight > el.clientHeight)
-        el.scrollTop += dy;
-      if (Math.abs(dx) >= 1 && el.scrollWidth > el.clientWidth)
-        el.scrollLeft += dx;
-    }
+    for (const position of positions)
+      placeReadingPoint(caret, position.el, position);
   };
 }
 
 // The same text can move to a different node when Markdown or syntax colors change.
-function readingPlace(pane, keepInteraction = true) {
+function readingPlace(pane, keepInteraction = true, scrolledBlock) {
   const left = pane.scrollLeft,
     top = pane.scrollTop,
     text = pane.textContent,
@@ -406,14 +440,17 @@ function readingPlace(pane, keepInteraction = true) {
       atEnd: offset > 0 && offset === (node.length ?? node.childNodes.length),
     };
   }
-  let visible, y;
-  if (top) {
-    const x = (rect.left + rect.right) / 2,
-      scanY = rect.top + Math.min(24, rect.height / 2);
-    const range = caretAt(x, scanY);
-    if (range?.getBoundingClientRect().height) {
+  let visible, paneOffset, blockOffset;
+  if (top || left || scrolledBlock) {
+    const range = visibleReadingRange(pane, scrolledBlock);
+    const glyph = range?.getBoundingClientRect();
+    if (glyph?.height) {
       visible = bookmark(range.startContainer, range.startOffset);
-      y = range.getBoundingClientRect().top - rect.top;
+      paneOffset = { x: glyph.left - rect.left, y: glyph.top - rect.top };
+      if (scrolledBlock?.contains(range.startContainer)) {
+        const block = scrolledBlock.getBoundingClientRect();
+        blockOffset = { x: glyph.left - block.left, y: glyph.top - block.top };
+      }
     }
   }
   const selection = keepInteraction && document.getSelection();
@@ -426,21 +463,21 @@ function readingPlace(pane, keepInteraction = true) {
     keepInteraction &&
     pane.contains(document.activeElement) &&
     document.activeElement;
-  const scrollable = ".rich :is(pre, table, .table-scroll)";
-  const blocks = pane.querySelectorAll(scrollable),
+  const blocks = pane.querySelectorAll(nestedScroller),
     blockCount = blocks.length;
   const scrollers = [];
   blocks.forEach((el, index) => {
-    if (el.scrollLeft || el.scrollTop)
+    if (el.scrollLeft || el.scrollTop || el === scrolledBlock)
       scrollers.push({
         start: bookmark(el, 0),
         selector: el.matches(".table-scroll") ? ".table-scroll" : el.localName,
         index,
         left: el.scrollLeft,
         top: el.scrollTop,
+        reading: el === scrolledBlock,
       });
   });
-  return () => {
+  return (recordScroll) => {
     const next = pane.textContent;
     function locate(point) {
       if (!point) return;
@@ -482,12 +519,17 @@ function readingPlace(pane, keepInteraction = true) {
         b = locate(focus);
       if (a && b) selection.setBaseAndExtent(...a, ...b);
     }
-    const nextBlocks = scrollers.length && pane.querySelectorAll(scrollable);
-    for (const { start, selector, index, left, top } of scrollers) {
+    const nextBlocks = scrollers.length && pane.querySelectorAll(nestedScroller);
+    let readingBlock;
+    for (const { start, selector, index, left, top, reading } of scrollers) {
       const block =
         locate(start)?.[0].parentElement.closest(selector) ??
         (nextBlocks.length === blockCount ? nextBlocks[index] : null);
-      if (block?.matches(selector)) block.scroll(left, top);
+      if (block?.matches(selector)) {
+        block.scroll(left, top);
+        recordScroll(block);
+        if (reading) readingBlock = block;
+      }
     }
     pane.scroll(left, top);
     const point = locate(visible);
@@ -495,10 +537,14 @@ function readingPlace(pane, keepInteraction = true) {
       const range = document.createRange();
       range.setStart(...point);
       range.collapse(true);
-      const here = range.getBoundingClientRect();
-      if (here.height)
-        pane.scrollTop += here.top - pane.getBoundingClientRect().top - y;
+      if (blockOffset && readingBlock?.contains(point[0])) {
+        placeReadingPoint(range, readingBlock, blockOffset);
+        recordScroll(readingBlock);
+      }
+      placeReadingPoint(range, pane, paneOffset);
     }
+    recordScroll(pane);
+    return readingBlock;
   };
 }
 
@@ -626,12 +672,20 @@ export function installFilePreview({
     pane = $("content"),
     menu = $("menu");
   let current, controller, source, mode, refresh, resume;
-  const nestedScroller = ".rich pre, .rich table, .table-scroll";
+  let alternatePosition;
   // Scrolling the outer pane returns the reading point to the visible document.
   let scrolledBlock;
+  // Restored offsets dispatch scroll events after the new Markdown nodes are mounted.
+  const restoredScroll = new WeakMap();
   pane.addEventListener(
     "scroll",
     ({ target }) => {
+      const restored = restoredScroll.get(target);
+      if (restored) {
+        restoredScroll.delete(target);
+        if (target.scrollLeft === restored.left && target.scrollTop === restored.top)
+          return;
+      }
       scrolledBlock =
         target !== pane && target.matches(nestedScroller) ? target : null;
     },
@@ -849,6 +903,7 @@ export function installFilePreview({
     const target = { ...childTarget(current, current.path), line };
     if (end > line) target.endLine = end;
     setLineForm(false, true);
+    alternatePosition = null;
     mode = "source";
     if (
       current.lineHash === undefined &&
@@ -1031,7 +1086,7 @@ export function installFilePreview({
       ? list
       : node("p", "preview-empty", "This folder is empty.");
   }
-  function render(restore) {
+  function render(restore, revealMatch = !restore) {
     if (!source || !current) return;
     const position = current;
     const previousHeading =
@@ -1158,15 +1213,18 @@ export function installFilePreview({
       } else if (!headingSelect.hidden) lineMode(true);
     }
     notice(notes.join(" "));
-    if (restore) restore();
-    else {
+    if (restore) {
+      scrolledBlock = restore((el) => {
+        restoredScroll.set(el, { left: el.scrollLeft, top: el.scrollTop });
+      });
+    } else {
       pane.scroll(0, 0);
       destination?.scrollIntoView({ block: "center", inline: "nearest" });
     }
     keepPreviewFocus();
     const refreshFind = () => {
       searchBody = null;
-      if (!findForm.hidden) searchPreview(!restore);
+      if (!findForm.hidden) searchPreview(revealMatch);
     };
     if (position.lineHash !== undefined) {
       const shown = pane.firstElementChild;
@@ -1203,6 +1261,7 @@ export function installFilePreview({
     if (panel.open && sameFile) {
       let rendered;
       if (changedPosition) {
+        alternatePosition = null;
         setFind(false);
         setLineForm(false);
         current = { ...target };
@@ -1223,6 +1282,7 @@ export function installFilePreview({
     goTo.hidden = true;
     closeMenu();
     current = { ...target };
+    alternatePosition = null;
     scrolledBlock = null;
     source = resume = null;
     hideFind();
@@ -1265,7 +1325,7 @@ export function installFilePreview({
         )
           throw new Error("The host returned an invalid preview.");
         if (!source || !samePreview(source, data)) {
-          const restore = source ? readingPlace(pane) : resume;
+          const restore = source ? readingPlace(pane, true, scrolledBlock) : resume;
           source = data;
           problem();
           resume = null;
@@ -1273,7 +1333,7 @@ export function installFilePreview({
         }
       } catch (error) {
         if (job.signal.aborted || !panel.open || pending) return;
-        if (source) resume = readingPlace(pane, false);
+        if (source) resume = readingPlace(pane, false, scrolledBlock);
         source = null;
         hideFind();
         headings = [];
@@ -1310,7 +1370,7 @@ export function installFilePreview({
     closeMenu();
     scrolledBlock = null;
     display.reset();
-    current = source = controller = refresh = resume = null;
+    current = source = controller = refresh = resume = alternatePosition = null;
     headings = [];
     headingSelect.replaceChildren();
     syncWorktree();
@@ -1431,18 +1491,15 @@ export function installFilePreview({
   $("retry").onclick = () => {
     if (current) void show(current, true);
   };
-  $("source").onclick = () => {
-    if (source) {
-      mode = "source";
-      render();
-    }
-  };
-  $("rendered").onclick = () => {
-    if (source) {
-      mode = "rendered";
-      render();
-    }
-  };
+  function switchMode(nextMode) {
+    if (!source || mode === nextMode) return;
+    const restore = alternatePosition;
+    alternatePosition = readingPlace(pane, false, scrolledBlock);
+    mode = nextMode;
+    render(restore, true);
+  }
+  $("source").onclick = () => switchMode("source");
+  $("rendered").onclick = () => switchMode("rendered");
   $("download").onclick = () => {
     if (current) void startDownload(sourceTarget());
   };

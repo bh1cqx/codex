@@ -465,6 +465,13 @@ async function verifySavedChildren(browser, phone) {
   try {
     await fixture([parent, root], ({ peer, id, method, params }) => {
       socket = peer;
+      if (["thread/read", "thread/resume"].includes(method) && params.threadId === beta) {
+        peer.send(JSON.stringify({ id, result: {
+          thread: { ...child(beta, "editor"), canAcceptDirectInput: true, historyMode: "paginated", cwd: "/project" },
+          initialTurnsPage: { data: [], nextCursor: null },
+        } }));
+        return true;
+      }
       const reply = (data, nextCursor = null) =>
         peer.send(JSON.stringify({ id, result: { data, nextCursor } }));
       if (method === "initialize")
@@ -572,12 +579,14 @@ async function verifySavedChildren(browser, phone) {
     );
     await hit(links.filter({ hasText: "/root/editor" }));
     await page.waitForURL((u) => u.searchParams.get("thread") === beta);
+    const heading = page.locator("#conversation-title");
+    await heading.getByText("editor", { exact: true }).waitFor();
     await page.goBack();
+    await page.waitForURL((u) => u.searchParams.get("thread") === parent);
+    await heading.getByText("Fixture 0", { exact: true }).waitFor();
     await page.waitForFunction(
       () => document.getElementById("message").value === "Keep my parent draft",
     );
-    const notice = page.getByRole("button", { name: "Dismiss notice" });
-    if (await notice.isVisible()) await hit(notice);
     empty = true;
     await header();
     await panel.getByText("No saved child agents found.").waitFor();

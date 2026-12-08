@@ -201,6 +201,35 @@ async function verify(browser, width) {
     await change(fileWatch);
     await title("Ready").waitFor();
 
+    await hit(dialog.getByRole("button", { name: "Source", exact: true }));
+    const sourceOffset = (placeNearTop) => body.evaluate((pane, place) => {
+      const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
+      const text = "Sample paragraph 42.";
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const offset = node.data.indexOf(text);
+        if (offset < 0) continue;
+        const range = new Range();
+        range.setStart(node, offset);
+        range.setEnd(node, offset + text.length);
+        const top = () => range.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+        // Put the preceding blank line near the top of the viewport.
+        if (place) pane.scrollTop += top() - 37;
+        return top();
+      }
+      throw new Error("Missing source passage");
+    }, placeNearTop);
+    const beforeEdit = await sourceOffset(true);
+    text = "An added paragraph.\n\n".repeat(12) + text;
+    await change(fileWatch);
+    await body.locator("code").filter({ hasText: "An added paragraph." }).waitFor();
+    const afterEdit = await sourceOffset(false);
+    assert(Math.abs(beforeEdit - afterEdit) < 2, `Source line moved from ${beforeEdit} to ${afterEdit}`);
+    text = article("Ready");
+    await change(fileWatch);
+    await body.locator("code").filter({ hasText: "An added paragraph." }).waitFor({ state: "hidden" });
+    await hit(dialog.getByRole("button", { name: "Preview", exact: true }));
+
     const goTo = dialog.getByRole("button", {
       name: "Go to line",
       exact: true,

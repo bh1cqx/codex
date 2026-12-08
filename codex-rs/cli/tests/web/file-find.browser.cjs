@@ -229,7 +229,7 @@ async function verify(browser, mobile, detached) {
     await count("1 of 3 in preview");
     await hit(previous);
     await count("3 of 3 in preview");
-    const inView = await pane.evaluate((root) => {
+    const matchVisible = () => pane.evaluate((root) => {
       const [range] = CSS.highlights.get("file-preview-find"),
         r = range.getClientRects()[0],
         p = root.getBoundingClientRect();
@@ -240,7 +240,7 @@ async function verify(browser, mobile, detached) {
         r.left <= p.right
       );
     });
-    assert(inView);
+    assert(await matchVisible());
     assert.equal(readCount, before);
     await hit(panel.getByRole("button", { name: "Source", exact: true }));
     await count("3 of 3 in preview");
@@ -252,6 +252,12 @@ async function verify(browser, mobile, detached) {
     await count("1 of 3 in preview");
     await query.press("Enter");
     await count("2 of 3 in preview");
+    await hit(panel.getByRole("button", { name: "Source", exact: true }));
+    await count("2 of 3 in preview");
+    assert(await matchVisible(), "The active find result takes priority over the saved Source position");
+    await hit(panel.getByRole("button", { name: "Preview", exact: true }));
+    await count("2 of 3 in preview");
+    assert(await matchVisible());
     const selection = await pane.evaluate((root) => {
       const node = root.querySelector("strong").firstChild;
       getSelection().setBaseAndExtent(node, 0, node, node.length);

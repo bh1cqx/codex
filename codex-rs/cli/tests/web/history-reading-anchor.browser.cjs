@@ -253,7 +253,19 @@ async function verifyIncomingTurn(browser, width, selectionMode) {
       prompt = page.locator('[data-item-id="q-5"] .rich p');
     await page.goto(`${origin}/?thread=${id}#token=test`);
     await prompt.waitFor();
+    // PageUp can keep scrolling after Latest appears, including past the next three paints.
+    await history.evaluate((h) => {
+      h.addEventListener("keydown", () => {
+        const initialTop = h.scrollTop;
+        h.addEventListener("scrollend", function pageUpEnded() {
+          if (h.scrollTop >= initialTop) return;
+          h.removeEventListener("scrollend", pageUpEnded);
+          h.dataset.pageUpComplete = "true";
+        });
+      }, { once: true });
+    });
     await history.press("PageUp");
+    await page.locator('#history[data-page-up-complete="true"]').waitFor();
     await page.locator("#jump").waitFor();
     // The first-unread boundary starts just above the prompt the operator is reading.
     unread(5);
