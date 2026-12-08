@@ -29,7 +29,12 @@ function catalog(sidebar, unread = [], wakes = {}, preferences = {}) {
   );
   let receiptWrites = 0;
   let socket;
+  let heldList;
   return {
+    holdNextList() {
+      heldList = Promise.withResolvers();
+      return heldList.promise;
+    },
     setPreferences(preferences) {
       socket.send(
         JSON.stringify({
@@ -94,7 +99,7 @@ function catalog(sidebar, unread = [], wakes = {}, preferences = {}) {
         const rows = params.sectionId
           ? threads.filter((row) => pinned.has(row.id))
           : threads;
-        peer.send(
+        const reply = () => peer.send(
           JSON.stringify({
             id,
             result: {
@@ -104,6 +109,10 @@ function catalog(sidebar, unread = [], wakes = {}, preferences = {}) {
             },
           }),
         );
+        if (heldList && !params.sectionId && !params.sourceKinds?.length) {
+          heldList.resolve(reply);
+          heldList = null;
+        } else reply();
         return true;
       },
     ),
@@ -159,6 +168,116 @@ const toggle = (page, label) =>
       .locator(".group-label")
       .filter({ hasText: new RegExp("^" + label + "$") }),
   });
+
+async function verifyBranchLabels(browser, touch) {
+  const page = await browser.newPage({
+    viewport: { width: touch ? 320 : 1360, height: 800 },
+    hasTouch: touch, isMobile: touch,
+  });
+  try {
+    const host = catalog(0, [], {}, {
+      mobileFontSizes: { other: 24 }, desktopFontSizes: { other: 24 },
+    });
+    const regional = (region) => `feature/customer-reconciliation/weekly-ledger/${region}/settlement-rollout`;
+    const east = regional("us-east-1"), west = regional("eu-west-1");
+    const rtl = "إصلاح/تحديث-مطوّل-لسجل-طلبات-المنطقة/شرق/تسوية-السجلات";
+    for (const [index, branch] of ["pinned-source", east, west, "Pinned", rtl].entries())
+      host.threads[index].gitInfo = { branch };
+    host.threads.push({
+      ...host.threads[3],
+      id: "00000000-0000-4000-8000-000000000006",
+      gitInfo: { branch: "topic/Pinned" },
+    });
+    await host.setup(page);
+    await page.goto(origin + "/#token=test");
+    const grouping = page.locator("#grouping");
+    await grouping.selectOption("branch");
+    const buttons = page.locator("#session-list .group-toggle");
+    const pinned = buttons.filter({ has: page.locator('.group-label', { hasText: /^Pinned$/ }) });
+    await pinned.waitFor();
+    const literal = buttons.filter({ hasText: "Pinned (Git branch)" });
+    assert.equal(await pinned.getAttribute("data-group"), "pinned");
+    assert.equal(await literal.getAttribute("data-group"), "branch/Pinned");
+    assert.equal(
+      await buttons.filter({ hasText: "topic/Pinned" }).getAttribute("data-group"),
+      "branch/topic/Pinned",
+    );
+    for (const [name, region] of [[east, "us-east-1"], [west, "eu-west-1"]]) {
+      const button = buttons.filter({ hasText: name });
+      assert.equal(await button.getAttribute("title"), name);
+      assert.ok(await button.evaluate((node, region) => {
+        const label = node.querySelector(".group-label");
+        const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const text = walker.currentNode;
+          const start = text.data.indexOf(region);
+          if (start < 0) continue;
+          const range = new Range();
+          range.setStart(text, start);
+          range.setEnd(text, start + region.length);
+          const glyph = range.getBoundingClientRect();
+          const box = text.parentElement.getBoundingClientRect();
+          return glyph.width > 0 && glyph.left >= box.left - 1 && glyph.right <= box.right + 1 &&
+            glyph.right <= label.getBoundingClientRect().right + 1;
+        }
+        return false;
+      }, region), `The branch header clipped ${region}`);
+    }
+    await grouping.selectOption("jump");
+    const input = page.locator("#navigator-search");
+    await input.fill("Pinned");
+    const options = page.locator("#navigator-list .group-option strong");
+    assert.deepEqual(await options.allTextContents(), [
+      "Pinned", "Pinned (Git branch)", "topic/Pinned",
+    ]);
+    for (const [query, names] of [
+      ["settlement-rollout", [east, west]], ["تسوية-السجلات", [rtl]],
+    ]) {
+      await input.fill(query);
+      assert.deepEqual((await options.allTextContents()).sort(), names.sort());
+      assert.ok(await options.evaluateAll((labels) => labels.every((label) =>
+        label.scrollWidth <= label.clientWidth + 1 &&
+        label.scrollHeight <= label.clientHeight + 1,
+      )), "Jump to group must show the entire matching branch");
+    }
+    await input.fill("eu-west-1");
+    assert.deepEqual(await options.allTextContents(), [west]);
+    await input.press("Enter");
+    await buttons.filter({ hasText: west }).and(page.locator(":focus")).waitFor();
+    const westHeading = buttons.filter({ hasText: west });
+    const query = page.locator("#query");
+    await query.fill("eu-west-1");
+    await westHeading.locator(".branch-label-tail").waitFor({ state: "detached" });
+    await query.fill("settlement-rollout");
+    await westHeading.locator(".branch-label-tail").waitFor();
+    host.threads[1].gitInfo = { branch: regional("eu-east-1") };
+    await page.locator("#refresh").click();
+    const eastHeading = buttons.filter({ hasText: regional("eu-east-1") });
+    await eastHeading.waitFor();
+    assert.equal(await eastHeading.locator(".branch-label-tail").textContent(), "east-1/settlement-rollout");
+    assert.equal(await westHeading.locator(".branch-label-tail").textContent(), "west-1/settlement-rollout");
+    await query.fill("");
+    if (!touch) {
+      const row = page.locator(`#session-entry-${host.threads[0].id} .row-more`);
+      const pending = host.holdNextList();
+      await page.locator("#refresh").click();
+      const finish = await pending;
+      await row.scrollIntoViewIfNeeded();
+      const old = await row.elementHandle();
+      const box = await row.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      host.threads[0].gitInfo = { branch: "pinned-target" };
+      finish();
+      await page.getByRole("img", { name: "Recorded Git branch: pinned-target" }).waitFor();
+      assert.ok(await old.evaluate((button) => button.isConnected));
+      await page.mouse.up();
+      await page.locator("#row-menu:not([hidden])").waitFor();
+    }
+  } finally {
+    await page.close();
+  }
+}
 
 async function verifyDayGroups(browser, phone) {
   const page = await browser.newPage({
@@ -261,6 +380,10 @@ async function verify(browser, touch) {
   try {
     const host = catalog(0, [0, 1, 4]);
     const { threads, pinned, setup } = host;
+    for (const i of [0, 1, 2])
+      threads[i].gitInfo = { branch: "feature/ledger" };
+    threads[3].gitInfo = { branch: "feature/Ledger" };
+    threads[4].gitInfo = { sha: "a".repeat(40), branch: "HEAD" };
     const page = await ctx.newPage();
     await setup(page);
     await page.goto(origin + "/#token=test");
@@ -346,6 +469,39 @@ async function verify(browser, touch) {
     await row(2).waitFor({ state: "hidden" });
     await group.selectOption("model");
     await assertGroups(page, { Pinned: 1, Core: 2, Review: 2 });
+    await group.selectOption("branch");
+    await assertGroups(page, {
+      Pinned: 1,
+      "feature/ledger": 2,
+      "feature/Ledger": 1,
+      "No recorded branch": 1,
+    });
+    assert(await row(0).locator(".row-branch").isVisible());
+    assert(await row(1).locator(".row-branch").isHidden());
+    const branch = toggle(page, "feature/ledger");
+    await branch.click();
+    await row(1).waitFor({ state: "hidden" });
+    assert(await row(0).isVisible() && await row(3).isVisible());
+    threads[2].gitInfo = { branch: "release/ledger" };
+    await page.locator("#refresh").click();
+    await assertGroups(page, {
+      Pinned: 1,
+      "feature/ledger": 1,
+      "feature/Ledger": 1,
+      "release/ledger": 1,
+      "No recorded branch": 1,
+    });
+    assert.equal(await branch.getAttribute("aria-expanded"), "false");
+    assert(await row(2).isVisible());
+    await page.locator("#query").fill("ledger");
+    const match = row(2).locator(".snippet-line").filter({ hasText: "Branch" });
+    assert.equal(await match.getAttribute("title"), "release/ledger");
+    threads[2].gitInfo = { branch: "fix/ledger" };
+    await page.locator("#refresh").click();
+    await toggle(page, "fix/ledger").waitFor();
+    assert.equal(await match.getAttribute("title"), "fix/ledger");
+    assert.equal(await match.locator("mark").textContent(), "ledger");
+    await page.locator("#query").fill("");
     await group.selectOption("status");
     await row(2).waitFor({ state: "hidden" });
     assert.equal(await ready.getAttribute("aria-expanded"), "false");
@@ -1302,6 +1458,7 @@ if (require.main === module)
       await checkLargeFilterCounts(b);
       await verifyUnchangedRefresh(b);
       for (const touch of [false, true]) {
+        await verifyBranchLabels(b, touch);
         await verifyDayGroups(b, touch);
         await verifyCollapsedWaiting(b, touch);
         await verifyFilteredFolds(b, touch);
