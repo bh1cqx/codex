@@ -4940,7 +4940,10 @@ for (const type of [
       if (type !== "focusin" && event.isTrusted) {
         settleLatest = false;
         pendingTurnLink = null;
-        if (pendingReading) {
+        if (
+          pendingReading &&
+          (!pendingReading.owner.temporary || scroller.contains(event.target))
+        ) {
           const control = event.target.closest?.("#continue-reading, #jump");
           const tabbing =
             pendingReading.paused &&
@@ -8107,7 +8110,14 @@ window.addEventListener("focus", checkViewedResult);
 window.addEventListener("blur", () => {
   attemptedRead = null;
 });
-document.addEventListener("close", checkViewedResult, true);
+document.addEventListener(
+  "close",
+  () => {
+    checkViewedResult();
+    if (pendingReading?.owner.temporary) schedule();
+  },
+  true,
+);
 $("jump").onclick = () => {
   settleLatest = Boolean(pendingReading?.paused);
   cancelReadingPosition();
@@ -9020,7 +9030,7 @@ function historyReadingAnchor() {
 // Keep lightweight reading positions for the 32 most recent transcripts in this tab.
 const readingPositions = new Map();
 const readingPagesPerBatch = 8;
-let readingOwner, pendingReading;
+let readingOwner, pendingReading, temporaryReading;
 
 function cancelReadingPosition() {
   if (!pendingReading) return;
@@ -9053,6 +9063,7 @@ function captureReadingPosition() {
 function saveReadingPosition(owner) {
   if (
     !owner.saved ||
+    (owner.temporary && owner !== temporaryReading) ||
     renderedThread !== owner.id ||
     pendingReading ||
     !scroller.clientHeight ||
@@ -9074,6 +9085,12 @@ function saveReadingPosition(owner) {
 function switchReadingPosition(next) {
   if (fileWindow || diffWindow) return;
   const { catalogAccount: account, mainId: main, selectedId: id } = next;
+  if (temporaryReading && temporaryReading.id !== next.temporarySideId) {
+    readingPositions.delete(temporaryReading.key);
+    if (pendingReading?.owner.key === temporaryReading.key)
+      cancelReadingPosition();
+    temporaryReading = null;
+  }
   if (
     !readingOwner ||
     readingOwner.account !== account ||
@@ -9097,15 +9114,22 @@ function switchReadingPosition(next) {
         : null;
   }
   if (next.thread?.id === id && id) {
+    readingOwner.temporary =
+      next.temporarySideId === id &&
+      next.sideStorage === "temporary" &&
+      next.thread.ephemeral &&
+      next.thread.forkedFromId === main;
+    if (readingOwner.temporary) temporaryReading = readingOwner;
     readingOwner.saved =
-      !next.thread.ephemeral &&
       !next.sessionUnavailable &&
-      (id === main || next.sideStorage === "attached");
+      (readingOwner.temporary ||
+        (!next.thread.ephemeral &&
+          (id === main || next.sideStorage === "attached")));
     if (!readingOwner.saved) cancelReadingPosition();
   } else if (!next.loadingThread && !next.thread) cancelReadingPosition();
 }
 
-function placeReadingPosition(saved) {
+function placeReadingPosition(saved, exact = false) {
   if (!saved || !Number.isFinite(saved.inset)) return false;
   const messages = $("messages");
   let dest;
@@ -9134,36 +9158,60 @@ function placeReadingPosition(saved) {
     dest.open = saved.expanded;
     if (dest.open) dest.ensureBody?.();
   }
+  if (
+    exact &&
+    (saved.item || saved.disclosure || saved.recap) &&
+    !dest?.getClientRects().length
+  )
+    return false;
   const row = dest?.getClientRects().length
     ? dest
     : messages.querySelector(`[data-turn-start="${CSS.escape(saved.turn)}"]`);
   if (!row) return false;
-  scroller.scrollTop +=
+  const destination =
+    scroller.scrollTop +
     row.getBoundingClientRect().top -
     scroller.getBoundingClientRect().top -
     (row === dest ? saved.inset : 0);
-  return true;
+  scroller.scrollTop = destination;
+  return (
+    !exact ||
+    state.temporaryReplayComplete ||
+    Math.abs(scroller.scrollTop - destination) <= 1
+  );
 }
 
 async function restoreReadingPosition() {
   const pending = pendingReading;
   if (!pending) return;
-  if (
-    pendingTurnLink ||
-    openingUnread ||
-    document.querySelector("dialog[open]")
-  ) {
+  if (pendingTurnLink || openingUnread) {
     cancelReadingPosition();
+    return;
+  }
+  if (document.querySelector("dialog[open]")) {
+    if (!pending.owner.temporary) cancelReadingPosition();
     return;
   }
   if (
     pending.started ||
     pending.paused ||
     !readingOwner.saved ||
-    !canLinkTurn() ||
     state.loadingThread
   )
     return;
+  if (readingOwner.temporary) {
+    const placed = placeReadingPosition(pending.saved, true);
+    if (!placed && !state.temporaryReplayComplete) return;
+    pendingReading = null;
+    followingLatest = !placed;
+    $("jump").hidden = followingLatest;
+    if (followingLatest) {
+      readingPositions.delete(readingOwner.key);
+      alignHistoryBottom();
+    }
+    return;
+  }
+  if (!canLinkTurn()) return;
   pending.started = true;
   const { saved, owner } = pending;
   const messages = $("messages");
