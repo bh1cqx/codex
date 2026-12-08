@@ -547,6 +547,13 @@ async function copyLinks(browser, mobile) {
   try {
     const api = host();
     api.pins.add(b);
+    const savedName = "Ledger [v2] &amp; \u2603\r\n*review*";
+    api.records[0].name = api.records[1].name = savedName;
+    api.records[2].name = null;
+    api.records[2].preview = "Unsent or saved prompt text must stay private";
+    api.records[3].name = `${savedName} · ${a.slice(-8)}`;
+    api.records[4].name = `Session ${c.slice(-8)}`;
+    api.records[5].name = `Session ${c}`;
     await api.setup(ctx);
     await ctx.addInitScript(mockClipboard);
     await ctx.addInitScript((draftId) => {
@@ -559,6 +566,7 @@ async function copyLinks(browser, mobile) {
     const use = (control) => (mobile ? control.tap() : control.press("Enter"));
     const actions = p.locator("#selection-actions");
     const links = item(p, "Copy session links");
+    const markdown = item(p, "Copy links as Markdown");
     const expected = (ids) =>
       ids.map((id) => `${origin}/?thread=${id}`).join("\n");
     const check = (control) =>
@@ -608,6 +616,59 @@ async function copyLinks(browser, mobile) {
       .waitFor();
     assert.equal(await p.evaluate(() => window.copied), expected([a, b, c]));
     assert.equal(api.requests.length, requests);
+    await p.evaluate(() =>
+      history.replaceState(
+        history.state,
+        "",
+        "/console(a)/?unused=discard#token=fixture",
+      ),
+    );
+    const labeled = (id, label) =>
+      `- [${label}](<${origin}/console(a)/?thread=${id}>)`;
+    const duplicate = String.raw`Ledger \[v2\] \&amp; ☃ \*review\*`;
+    const expectedMarkdown = [a, b, c].map((id, i) =>
+      labeled(
+        id,
+        i < 2 ? `${duplicate} · ${id.slice(-8)}` : `Session ${id.slice(-8)}`,
+      ),
+    );
+    await use(actions);
+    await markdown.waitFor();
+    const beforeMarkdown = api.requests.length;
+    await use(markdown);
+    await p
+      .locator("#row-feedback")
+      .getByText("3 session links copied as Markdown", { exact: true })
+      .waitFor();
+    assert.equal(
+      await p.evaluate(() => window.copied),
+      expectedMarkdown.join("\n"),
+    );
+    assert.equal(api.requests.length, beforeMarkdown);
+    await expectSelection(p, [a, b, c]);
+
+    for (const id of [d, e, f]) await use(row(p, id));
+    await use(actions);
+    await use(markdown);
+    await p
+      .getByText("6 session links copied as Markdown", { exact: true })
+      .waitFor();
+    const lines = (await p.evaluate(() => window.copied)).split("\n");
+    assert.equal(lines.length, ids.length);
+    const labels = lines.map((line, index) => {
+      const destination = `](<${origin}/console(a)/?thread=${ids[index]}>)`;
+      assert(line.startsWith("- [") && line.endsWith(destination));
+      return line.slice(3, -destination.length);
+    });
+    assert.equal(
+      new Set(labels).size,
+      ids.length,
+      "Generated labels must not reuse a saved name",
+    );
+    assert.equal(labels[3], `${duplicate} · ${a.slice(-8)}`);
+    assert.equal(labels[4], `Session ${c.slice(-8)}`);
+    assert.equal(labels[5].replaceAll("\\-", "-"), `Session ${c}`);
+    for (const id of [d, e, f]) await use(row(p, id));
     await expectSelection(p, [a, b, c]);
 
     await use(actions);
@@ -623,6 +684,7 @@ async function copyLinks(browser, mobile) {
     await use(actions);
     assert.deepEqual(await menu(p).getByRole("menuitem").allTextContents(), [
       "Copy session links",
+      "Copy links as Markdown",
     ]);
     await p.evaluate(() => (window.denyClipboard = true));
     await use(links);
@@ -630,11 +692,32 @@ async function copyLinks(browser, mobile) {
     const field = dialog.getByRole("textbox", {
       name: "Copy these session links",
     });
-    assert.equal(await field.inputValue(), expected([a, b]));
+    assert.equal(
+      await field.inputValue(),
+      [a, b].map((id) => `${origin}/console(a)/?thread=${id}`).join("\n"),
+    );
     assert(
       await field.evaluate(
         (e) =>
           e.readOnly && e.selectionEnd - e.selectionStart === e.value.length,
+      ),
+    );
+    await use(dialog.getByRole("button", { name: "Close" }));
+    await use(actions);
+    await use(markdown);
+    const markdownField = dialog.getByRole("textbox", {
+      name: "Copy these Markdown links",
+    });
+    assert.equal(
+      await markdownField.inputValue(),
+      expectedMarkdown.slice(0, 2).join("\n"),
+    );
+    assert(
+      await markdownField.evaluate(
+        (el) =>
+          el.readOnly &&
+          el.selectionStart === 0 &&
+          el.selectionEnd === el.value.length,
       ),
     );
     await use(dialog.getByRole("button", { name: "Close" }));
@@ -648,6 +731,7 @@ async function copyLinks(browser, mobile) {
     await ctx.close();
   }
 }
+
 async function toolbar(browser, mobile) {
   const width = mobile ? 320 : 1320;
   const ctx = await browser.newContext({
