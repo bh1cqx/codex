@@ -122,6 +122,15 @@ async function verify(browser, width) {
       await selected.tap();
     } else await selected.click({ modifiers: ["Control"] });
     const limitsBeforeMore = catalogLimits.length;
+    const lastLoaded = row.last();
+    await lastLoaded.press("ArrowDown");
+    assert(await focused(more));
+    await page.keyboard.press("PageUp");
+    assert(await focused(lastLoaded));
+    await page.keyboard.press("PageDown");
+    assert(await focused(more));
+    assert.equal(catalogLimits.length, limitsBeforeMore);
+    assert.equal(await selected.getAttribute("aria-pressed"), "true");
     fail = true;
     await activate();
     await finishRead();
@@ -130,6 +139,12 @@ async function verify(browser, width) {
     assert(await more.isHidden());
     assert.equal(await row.count(), 25);
     assert.equal(await selected.getAttribute("aria-pressed"), "true");
+    await lastLoaded.press("PageDown");
+    assert(await focused(retry));
+    await page.keyboard.press("ArrowUp");
+    assert(await focused(lastLoaded));
+    await page.keyboard.press("ArrowDown");
+    assert(await focused(retry));
     fail = false;
     await activate(retry);
     assert(await focused(retry));
@@ -155,6 +170,8 @@ async function verify(browser, width) {
     );
     assert(await focused(more));
     assert.equal(await row.count(), 0);
+    await page.keyboard.press("ArrowUp");
+    assert(await focused(more));
     fail = true;
     await activate();
     await finishRead();
