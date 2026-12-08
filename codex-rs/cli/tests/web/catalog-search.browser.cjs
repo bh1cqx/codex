@@ -23,8 +23,9 @@ threads[2].cwd = "/workspace/Cedar [v2]";
 threads[58].name = "Orchid compactor";
 const ids = threads.map(({ id }) => id);
 
-function catalog(searches, resumes, appearance = {}) {
+function catalog(searches, resumes, appearance = {}, onPeer) {
   return fixture(ids, ({ peer, id, method, params }) => {
+    onPeer?.(peer);
     if (method === "thread/resume") resumes.push(params.threadId);
     const send = (result) => {
       peer.send(JSON.stringify({ id, result }));
@@ -451,7 +452,10 @@ async function verify(browser, width) {
     search = page.locator("#navigator-search");
   const dialog = page.locator("#navigator[open]");
   try {
-    await catalog(searches, resumes)(page);
+    let announce;
+    await catalog(searches, resumes, {}, (peer) => {
+      announce = (method, params) => peer.send(JSON.stringify({ method, params }));
+    })(page);
     await page.goto(origin + "/#token=test");
     await row(1).locator(".snippet-line.agent").waitFor();
     const preview = await row(1)
@@ -505,7 +509,7 @@ async function verify(browser, width) {
     await stable.dispose();
     await page.locator("#grouping").selectOption("project");
     await query.fill("cedar [v2]");
-    await count.filter({ hasText: /^3 matches$/ }).waitFor();
+    await count.getByText(phone ? "3 found" : "3 matches", { exact: true }).waitFor();
     for (const [index, selector] of [
       [0, ".row-title"],
       [1, ".snippet"],
@@ -560,8 +564,50 @@ async function verify(browser, width) {
     }
     if (phone) await page.locator("#more-filters").selectOption("idle");
     else await page.locator("#filters [data-filter=idle]").click();
-    if (phone) await global.tap();
-    else await global.click();
+    const options = page.getByRole("button", { name: "More search options" });
+    if (phone) {
+      await options.waitFor();
+      assert.equal((await options.innerText()).trim(), "Search");
+      assert(await global.isHidden());
+      const previousQuery = await query.inputValue();
+      await query.fill("Unexpected delivery");
+      await count.getByText("0 matches", { exact: true }).waitFor();
+      await global.press("Enter");
+      await dialog.waitFor();
+      announce("thread/name/updated", { threadId: ids[8], threadName: "Unexpected delivery" });
+      await count.getByText("1 found", { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await options.and(page.locator(":focus")).waitFor();
+      await options.press("Space");
+      await page.keyboard.press("Tab");
+      await page.locator("#catalog-lookup").and(page.locator(":focus")).waitFor();
+      await options.press("Space");
+      announce("thread/name/updated", { threadId: ids[8], threadName: threads[8].name });
+      await query.fill(previousQuery);
+      await options.waitFor();
+      const before = searches.length;
+      await options.focus();
+      await page.setViewportSize({ width: 700, height: 750 });
+      const titleAction = page.getByRole("button", { name: "Search titles", exact: true });
+      await titleAction.and(page.locator(":focus")).waitFor();
+      await page.setViewportSize({ width, height: 750 });
+      await options.and(page.locator(":focus")).waitFor();
+      await page.setViewportSize({ width: 700, height: 750 });
+      await global.press("Enter");
+      await dialog.waitFor();
+      await page.setViewportSize({ width, height: 750 });
+      await options.waitFor();
+      await page.keyboard.press("Escape");
+      await options.and(page.locator(":focus")).waitFor();
+      await options.tap();
+      assert.equal(await options.getAttribute("aria-expanded"), "true");
+      assert(await page.getByRole("button", { name: "Search titles", exact: true }).isVisible());
+      assert.equal(searches.length, before);
+      await global.tap();
+    } else {
+      assert(await options.isHidden());
+      await global.click();
+    }
     await dialog.waitFor();
     assert.equal(await search.inputValue(), "cedar [v2]");
     await search.fill("offline");
@@ -585,6 +631,8 @@ async function verify(browser, width) {
     );
     await query.fill("orchid");
     await count.filter({ hasText: /^0 matches$/ }).waitFor();
+    assert(await options.isHidden());
+    assert(await global.isVisible());
     await query.press("Enter");
     await dialog.waitFor();
     assert.equal(await search.inputValue(), "orchid");

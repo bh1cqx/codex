@@ -44,10 +44,10 @@ async function verify(browser, width) {
   page.on("pageerror", (error) => errors.push(error.message));
   const tap = (node) => (phone ? node.tap() : node.click());
   const row = (i) => page.locator(`.session-row[data-thread-id="${ids[i]}"]`);
-  const count = (n) =>
+  const count = (n, compact = false) =>
     page
       .locator("#catalog-match-count")
-      .getByText(`${n} ${n === 1 ? "match" : "matches"}`, {
+      .getByText(`${n} ${compact ? "found" : n === 1 ? "match" : "matches"}`, {
         exact: true,
       })
       .waitFor();
@@ -170,7 +170,7 @@ async function verify(browser, width) {
       0,
     );
     await input.fill(query);
-    await count(4);
+    await count(4, phone);
     const mark = row(0).locator(".snippet-line mark");
     assert.equal(await mark.innerText(), token);
     assert(await row(0).locator(".row-branch").isHidden());
