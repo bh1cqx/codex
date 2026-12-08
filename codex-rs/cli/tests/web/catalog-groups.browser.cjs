@@ -967,20 +967,27 @@ async function verifyRowDirectories(browser, split) {
         const field = element.closest(".row-project, .directory-match");
         const bounds = field.getBoundingClientRect(),
           rects = [...range.getClientRects()];
-        return (
-          rects.length > 0 &&
-          rects.every(
-            (r) =>
-              r.width > 0 &&
-              r.left >= bounds.left - 1 &&
-              r.right <= bounds.right + 1 &&
-              [r.left + 1, r.right - 1].every((x) =>
-                field.contains(
-                  document.elementFromPoint(x, r.top + r.height / 2),
+        // Hit-test the glyph itself to detect clipping inside its clickable preview.
+        const pointerEvents = element.style.pointerEvents;
+        element.style.pointerEvents = "auto";
+        try {
+          return (
+            rects.length > 0 &&
+            rects.every(
+              (r) =>
+                r.width > 0 &&
+                r.left >= bounds.left - 1 &&
+                r.right <= bounds.right + 1 &&
+                [r.left + 1, r.right - 1].every((x) =>
+                  field.contains(
+                    document.elementFromPoint(x, r.top + r.height / 2),
+                  ),
                 ),
-              ),
-          )
-        );
+            )
+          );
+        } finally {
+          element.style.pointerEvents = pointerEvents;
+        }
       }, segment);
       assert(shown, `The directory label should visibly show ${segment}`);
     }

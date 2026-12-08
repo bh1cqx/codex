@@ -596,17 +596,20 @@ function refreshCatalogTimes(calendarChanged = false) {
       Math.min(next - now, 86_400_000),
     );
 }
-function timeElement(seconds, cls, text, label) {
-  const time = el("time", cls, text);
-  if (Number.isFinite(seconds)) {
-    const date = new Date(seconds * 1000);
-    if (!Number.isFinite(date.getTime())) return time;
+function setTime(time, seconds, text, label) {
+  const date = Number.isFinite(seconds) ? new Date(seconds * 1000) : null;
+  if (date && Number.isFinite(date.getTime())) {
     time.dateTime = date.toISOString();
-    if (text == null) time.textContent = localTimeLabel(date);
+    time.textContent = text ?? localTimeLabel(date);
     time.title = label
       ? `${label} ${date.toLocaleString()}`
       : date.toLocaleString();
     if (label) time.setAttribute("aria-label", time.title);
+  } else {
+    time.textContent = text ?? "";
+    time.removeAttribute("datetime");
+    time.removeAttribute("title");
+    time.removeAttribute("aria-label");
   }
   return time;
 }
@@ -2959,6 +2962,7 @@ const syncPinReorder = installPinReorder($("session-list"), {
 });
 installSessionSwipes($("session-list"), {
   ...listActions,
+  account: () => state.catalogAccount,
   enabled: () => !sessionSelection.mode && sessionSelection.count < 2,
 });
 const {
@@ -3782,7 +3786,6 @@ function currentCatalogResult(row) {
 function sessionRow(
   thread,
   branchName,
-  lastActive,
   displayStatus,
   color,
   lastTurnFailed,
@@ -3810,16 +3813,9 @@ function sessionRow(
   const identity = el("span", "identity");
   const labels = el("span", "row-labels");
   const title = el("span", "row-title");
-  title.title = threadTitle(thread);
   title.append(el("bdi"));
   if (hasDraft(thread.id)) title.prepend(draftMarker());
   if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
-  if (thread.readState?.firstUnread) {
-    const dot = el("span", "unread-dot");
-    dot.title = "Unread";
-    dot.append(el("span", "sr-only", "Unread. "));
-    title.prepend(dot);
-  }
   if (color) {
     const marker = el("span", "session-color-swatch");
     marker.setAttribute("role", "img");
@@ -3848,12 +3844,10 @@ function sessionRow(
   row.append(
     identity,
     interaction,
-    timeElement(lastActive, "row-time", "", "Last active"),
+    el("time", "row-time"),
     pill(thread, null, displayStatus),
   );
   const pin = button("", "row-pin", () => runRowAction(thread.id, "pin"));
-  const action = thread.isPinned ? "Unpin" : "Pin";
-  pin.setAttribute("aria-label", `${action} ${threadTitle(thread)}`);
   pin.setAttribute("aria-pressed", String(Boolean(thread.isPinned)));
   pin.title = thread.isPinned
     ? "Unpin session · Drag to reorder"
@@ -3866,7 +3860,6 @@ function sessionRow(
   const more = el("button", "row-more");
   more.type = "button";
   more.title = "Session actions";
-  more.setAttribute("aria-label", `Actions for ${threadTitle(thread)}`);
   more.setAttribute("aria-haspopup", "menu");
   more.setAttribute("aria-controls", "row-menu");
   more.setAttribute("aria-expanded", "false");
@@ -3875,13 +3868,25 @@ function sessionRow(
   li.append(face);
   return li;
 }
-function updateCatalogRowSearch(node, thread, operation, search) {
-  const { match, draftPreview, attachmentName, attachmentCount, savedMatch } =
-    search;
+function updateCatalogRowSearch(node, thread, search) {
+  const {
+    title,
+    operation,
+    match,
+    draftPreview,
+    attachmentName,
+    attachmentCount,
+    savedMatch,
+  } = search;
   const previous = node.catalogSearch;
   if (
     previous &&
     previous.match === match &&
+    previous.title === title &&
+    previous.preview === search.preview &&
+    previous.operation === operation &&
+    previous.latestPrompt === search.latestPrompt &&
+    previous.lastMessage === search.lastMessage &&
     previous.pairedPreview === search.pairedPreview &&
     previous.projectName === search.projectName &&
     previous.directoryLabel === search.directoryLabel &&
@@ -3896,6 +3901,17 @@ function updateCatalogRowSearch(node, thread, operation, search) {
   )
     return;
   node.catalogSearch = search;
+  if (previous?.title !== title) {
+    node.querySelector(".row-title").title = title;
+    node.querySelector(".row-pin").setAttribute(
+      "aria-label",
+      `${thread.isPinned ? "Unpin" : "Pin"} ${title}`,
+    );
+    node.querySelector(".row-more").setAttribute(
+      "aria-label",
+      `Actions for ${title}`,
+    );
+  }
   if (
     match ||
     previous?.match ||
@@ -3922,7 +3938,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     failure && markCatalogMatch(failure, failedTurnLabel, match);
   const titleMatches = markCatalogMatch(
     node.querySelector(".row-title > bdi"),
-    threadTitle(thread),
+    title,
     match,
     true,
   );
@@ -4094,7 +4110,7 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     !failureMatches &&
     !snippet.querySelector("mark")
   ) {
-    const parts = catalogMatchParts(thread.preview, match, true);
+    const parts = catalogMatchParts(search.preview, match, true);
     const line = el("span", "snippet-line");
     if (parts) {
       const preview = el("bdi");
@@ -4103,11 +4119,20 @@ function updateCatalogRowSearch(node, thread, operation, search) {
     } else line.textContent = "Saved title matched";
     snippet.prepend(line);
   }
-  snippet.classList.toggle("paired-preview", search.pairedPreview);
   const empty = !snippet.childNodes.length;
   node.classList.toggle("no-preview", empty && !failure);
   if (empty) snippet.append(el("span", "snippet-line empty-snippet", "—"));
+  snippet.classList.toggle("paired-preview", search.pairedPreview);
+  if (empty) snippet.removeAttribute("title");
+  else {
+    // Expose line descriptions on the stable hover target.
+    snippet.title = Array.from(
+      snippet.children,
+      (line) => line.title || line.textContent,
+    ).join("\n");
+  }
 }
+
 function statusGroup(key) {
   return ["approval", "input", "error"].includes(key) ? "attention" : key;
 }
@@ -5622,6 +5647,11 @@ function renderCatalog(calendarChanged = false) {
     const branch = recordedGitBranch(thread.gitInfo);
     const search = {
       match,
+      title: threadTitle(thread),
+      preview: savedMatch === "title" && thread.preview,
+      operation,
+      latestPrompt: thread.latestPrompt,
+      lastMessage: thread.lastMessage,
       pairedPreview: Boolean(
         !match &&
           !draft &&
@@ -5650,20 +5680,13 @@ function renderCatalog(calendarChanged = false) {
       row: {
         key: thread.id,
         version: [
+          state.catalogAccount,
           color,
           thread.isPinned,
-          unread,
           draft,
           filter === "drafts",
-          thread.name,
-          thread.preview,
-          thread.agentNickname,
           thread.cwd,
           branch,
-          thread.latestPrompt,
-          thread.lastMessage,
-          lastActive,
-          operation,
           grouping === "status" && !thread.isPinned && group,
           lastTurnFailed,
           JSON.stringify(upcomingWake(thread)),
@@ -5673,13 +5696,32 @@ function renderCatalog(calendarChanged = false) {
           sessionRow(
             thread,
             branch,
-            lastActive,
             displayStatus,
             color,
             lastTurnFailed,
           ),
         update(node, expanded = true) {
           node.toggleAttribute("hidden", !expanded);
+          if (unread && !node.unreadDot) {
+            const dot = el("span", "unread-dot");
+            dot.title = "Unread";
+            dot.append(el("span", "sr-only", "Unread. "));
+            node
+              .querySelector(".row-title > :not(.session-color-swatch)")
+              .before(dot);
+            node.unreadDot = dot;
+          }
+          if (node.unreadDot) {
+            // Keep the target of a press connected when another client marks it read.
+            node.unreadDot.toggleAttribute("hidden", !unread);
+            node.unreadDot.classList.toggle("unread-dot", unread);
+          }
+          if (node.lastActive !== lastActive) {
+            const time = node.querySelector(".row-time");
+            setTime(time, lastActive, "", "Last active");
+            delete time.nextLabelAt;
+            node.lastActive = lastActive;
+          }
           if (draft && Boolean(node.draftAtDate) !== draftAtDate) {
             const marker = node.querySelector(".draft-marker");
             const time = node.querySelector(".row-time");
@@ -5693,7 +5735,7 @@ function renderCatalog(calendarChanged = false) {
             }
             node.draftAtDate = draftAtDate;
           }
-          updateCatalogRowSearch(node, thread, operation, search);
+          updateCatalogRowSearch(node, thread, search);
         },
       },
     });
@@ -6917,7 +6959,8 @@ function renderItem(
     const seconds = Number.isFinite(item.startedAtMs)
       ? item.startedAtMs / 1000
       : sessionTime(turn.startedAt);
-    if (seconds != null) byline.append(timeElement(seconds, "item-time"));
+    if (seconds != null)
+      byline.append(setTime(el("time", "item-time"), seconds));
     article.append(byline);
     if (questions) {
       if (!user && !isAsyncQuestionOnly(item))

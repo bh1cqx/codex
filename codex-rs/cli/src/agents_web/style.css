@@ -1660,6 +1660,10 @@ kbd {
   font: 600 var(--other-font-size, 11px) / 1.35 var(--mono);
   letter-spacing: normal;
 }
+/* Keep a press on the label when a live update replaces its text or search marks. */
+.session-row :is(.snippet > *, .row-title > bdi) {
+  pointer-events: none;
+}
 .row-title > .session-color-swatch {
   margin-inline-end: 0.4em;
   vertical-align: baseline;

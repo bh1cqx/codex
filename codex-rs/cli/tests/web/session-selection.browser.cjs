@@ -66,6 +66,7 @@ async function check(browser, touch) {
         onChange: (ids, mode) => window.changes.push([ids, mode]),
       });
       installSessionSwipes(list, {
+        account: () => window.catalogAccount ?? 0,
         enabled: () => !selection.mode && selection.count < 2,
         actionsFor: () => [
           { key: "archive", label: "Archive" },
@@ -157,14 +158,21 @@ async function check(browser, touch) {
     if (touch) {
       if (browser.browserType() === chromium) {
         const input = await ctx.newCDPSession(page);
-        for (const selector of [".session-row", ".row-pin", ".row-more"]) {
+        for (const [selector, change] of [
+          [".session-row", "remove"], [".row-pin", "remove"], [".row-more", "remove"],
+          [".row-more", "account"], [".row-pin", "unpin"],
+        ]) {
           const control = row("a").locator("..").locator(selector);
           const { x, y, width, height } = await control.boundingBox();
           await input.send("Input.dispatchTouchEvent", {
             type: "touchStart",
             touchPoints: [{ x: x + width / 2, y: y + height / 2 }],
           });
-          await page.evaluate(() => paint(["b", "d", "e"]));
+          await page.evaluate((change) => {
+            if (change === "remove") paint(["b", "d", "e"]);
+            else if (change === "account") window.catalogAccount = 1;
+            else document.querySelector(".row-pin").setAttribute("aria-pressed", "true");
+          }, change);
           await input.send("Input.dispatchTouchEvent", {
             type: "touchEnd",
             touchPoints: [],

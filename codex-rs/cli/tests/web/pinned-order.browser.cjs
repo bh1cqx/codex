@@ -1,6 +1,10 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
-const { fixture, origin } = require("./row-actions.browser.cjs");
+const {
+  fixture,
+  origin,
+  scrollDuringNextRename,
+} = require("./row-actions.browser.cjs");
 const sessionIds = (count) =>
   Array.from(
     { length: count },
@@ -339,31 +343,29 @@ async function endpoints(browser, phone) {
       });
     assert(await pinIsVisible(), "The opened pin should be visible");
     const oldRow = await row(p, last).elementHandle();
-    await oldRow.evaluate((row) => {
-      const entry = row.closest(".session-entry");
-      const replace = entry.replaceWith;
-      entry.replaceWith = function (next) {
-        replace.call(this, next);
-        const catalog = document.getElementById("catalog");
-        const pane = catalog.getBoundingClientRect();
-        const opener = next.getBoundingClientRect();
-        const lower =
-          opener.top + opener.height / 2 > pane.top + pane.height / 2;
-        catalog.scrollTop += lower ? 13 : -13;
-      };
+    const delta = await oldRow.evaluate((row) => {
+      const pane = document.getElementById("catalog").getBoundingClientRect();
+      const opener = row.getBoundingClientRect();
+      return opener.top + opener.height / 2 > pane.top + pane.height / 2
+        ? 13
+        : -13;
     });
+    const start = await scrollDuringNextRename(entry(p, last), delta);
     source.rename(last, "Renamed while open");
     await row(p, last)
       .locator(".row-title bdi")
       .getByText("Renamed while open", { exact: true })
       .waitFor();
-    assert(!(await oldRow.evaluate((node) => node.isConnected)));
+    assert(await oldRow.evaluate((node) => node.isConnected));
+    assert.notEqual(
+      await p.locator("#catalog").evaluate((el) => el.scrollTop),
+      start,
+    );
     assert(await pinIsVisible(), "The compensation should leave the pin visible");
     assert(
       await menu.isVisible(),
-      "Scroll compensation during the row replacement should keep the menu",
+      "Scroll compensation during a rename should keep the menu",
     );
-    const previousRow = await row(p, last).elementHandle();
     await entry(p, pins.at(-3)).evaluate((above) => {
       document.getElementById("catalog").style.overflowAnchor = "none";
       above.style.paddingBottom = "22px";
@@ -373,7 +375,7 @@ async function endpoints(browser, phone) {
       .locator(".row-title bdi")
       .getByText("Updated monthly report", { exact: true })
       .waitFor();
-    assert(!(await previousRow.evaluate((node) => node.isConnected)));
+    assert(await oldRow.evaluate((node) => node.isConnected));
     assert(await pinIsVisible(), "The growing row should leave the pin visible");
     assert(await menu.isVisible(), "A visible pin should keep its menu through layout");
     assert.equal(

@@ -477,7 +477,7 @@ export function installPinReorder(list, { enabled, move, step }) {
 // Touch drags reveal actions on the same session even when a catalog refresh replaces its row.
 export function installSessionSwipes(
   list,
-  { run, actionsFor, icon, enabled = () => true },
+  { run, actionsFor, icon, enabled = () => true, account = () => "" },
 ) {
   let shown,
     drag,
@@ -497,15 +497,13 @@ export function installSessionSwipes(
     const face = button?.closest(".session-face");
     if (!face || !list.contains(face)) return;
     const row = face.querySelector(".session-row[data-thread-id]");
-    const action =
-      button === row
-        ? "open"
-        : button.matches(".row-pin")
-          ? "pin"
-          : button.matches(".row-more")
-            ? "menu"
-            : null;
-    if (action && row) return `${row.dataset.threadId}/${action}`;
+    if (!row) return;
+    let action;
+    if (button === row) action = "open";
+    else if (button.matches(".row-more")) action = "menu";
+    else if (button.matches(".row-pin"))
+      action = button.getAttribute("aria-pressed") === "true" ? "unpin" : "pin";
+    if (action) return `${account()}/${row.dataset.threadId}/${action}`;
   }
 
   function clear(restoreFocus = false) {
