@@ -4416,7 +4416,9 @@ test("pin endpoints use the complete current order and never write after a stale
   await until(
     () => client.state.threads.filter((t) => t.isPinned).length === 5,
   );
-  assert.deepEqual(client.pinnedEndpoints("d"), { first: "a", last: "d" });
+  assert.deepEqual(client.pinnedEndpoints("d"), {
+    first: "a", last: "d", count: 5,
+  });
   assert.deepEqual(client.pinnedEndpoints("outside"), {});
   store.pins = ["custom", "a", "b", "c", "d"];
   assert(await client.movePinned("d", null, "top"));
