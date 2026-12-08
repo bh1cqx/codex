@@ -56,6 +56,45 @@ async function expectBottom(page, stage) {
     `${stage}: automatic gap ${automatic.gap}px, manual gap ${manual.gap}px, scroll difference ${manual.top - automatic.top}px`,
   );
 }
+async function checkDraftReplacement(page, stream) {
+  const draft = page.locator("#message");
+  const history = page.locator("#history");
+  const latest = page.locator("#jump");
+  const replace = async (text) => {
+    await draft.press("ControlOrMeta+a");
+    await page.keyboard.insertText(text);
+    assert.equal(await draft.inputValue(), text);
+    await settle(page);
+  };
+  const checkTail = async () => {
+    const gap = await history.evaluate(
+      (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+    );
+    assert(
+      Math.abs(gap) <= 1,
+      `Replacing a draft left ${gap}px below the viewport`,
+    );
+    assert(await latest.isHidden());
+  };
+  const original = "First line.\nSecond line.";
+  const revised = "Revised first line.\nRevised second line.";
+  await replace(original);
+  await replace(revised);
+  await checkTail();
+  await draft.press("ControlOrMeta+z");
+  await settle(page);
+  assert.equal(await draft.inputValue(), original);
+  await checkTail();
+  await draft.press("ControlOrMeta+Shift+z");
+  await settle(page);
+  assert.equal(await draft.inputValue(), revised);
+  await checkTail();
+  await stream("Still following after replacing the draft.");
+  await checkTail();
+  await draft.fill("");
+  await settle(page);
+  await checkTail();
+}
 async function checkEmptyFollow(browser) {
   const page = await browser.newPage({
     viewport: { width: 320, height: 620 },
@@ -383,6 +422,12 @@ async function verify(browser, width) {
       );
       await settle(page);
       const reading = await scroll();
+      if (distance === 160) {
+        const draft = page.locator("#message");
+        await draft.fill("First line.\nSecond line.");
+        await draft.press("ControlOrMeta+a");
+        await page.keyboard.insertText("Revised first line.\nRevised second line.");
+      }
       await stream(`New output while reading ${distance}.`);
       await settle(page);
       const afterStream = await scroll();
@@ -428,6 +473,7 @@ async function verify(browser, width) {
       await expectBottom(page, "Latest resumes following");
       assert(!(await latest.isVisible()));
     }
+    await checkDraftReplacement(page, stream);
     notify("item/started", {
       item: {
         id: "photo",

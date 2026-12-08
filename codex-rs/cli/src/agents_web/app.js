@@ -10098,6 +10098,13 @@ function stepRecallEdit(undo) {
 }
 undoRecall.onclick = () => stepRecallEdit(!recallEdit?.undone);
 messageBox.addEventListener("beforeinput", (event) => {
+  // Replacing text can briefly shrink the composer before its final size is measured.
+  if (
+    followingLatest &&
+    (event.inputType !== "insertText" ||
+      messageBox.selectionStart !== messageBox.selectionEnd)
+  )
+    messageBox.addEventListener("input", alignHistoryBottom, { once: true });
   if (!event.cancelable || event.defaultPrevented || isCompositionKey(event))
     return;
   const undo = event.inputType === "historyUndo";
