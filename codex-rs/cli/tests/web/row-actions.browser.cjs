@@ -658,4 +658,25 @@ if (require.main === module) {
   });
 }
 
-module.exports = { fixture, origin, verify };
+// Inject a browser scroll adjustment while a live name update is laying out this row.
+async function scrollDuringNextRename(entry, delta) {
+  return entry.evaluate((node, amount) => {
+    const pane = document.getElementById("catalog");
+    const start = pane.scrollTop;
+    const title = node.querySelector(".row-title");
+    const property = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "title",
+    );
+    Object.defineProperty(title, "title", {
+      set(value) {
+        delete this.title;
+        property.set.call(this, value);
+        pane.scrollTop += amount;
+      },
+    });
+    return start;
+  }, delta);
+}
+
+module.exports = { fixture, origin, scrollDuringNextRename, verify };

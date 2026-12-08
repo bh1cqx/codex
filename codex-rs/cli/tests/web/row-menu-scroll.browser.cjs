@@ -1,6 +1,10 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
-const { fixture, origin } = require("./row-actions.browser.cjs");
+const {
+  fixture,
+  origin,
+  scrollDuringNextRename,
+} = require("./row-actions.browser.cjs");
 
 async function check(browser, touch) {
   const page = await browser.newPage({
@@ -41,22 +45,13 @@ async function check(browser, touch) {
       else await row.press("Shift+F10");
       await menu.waitFor();
     };
-    // WebKit can adjust the catalog offset as a renamed row is replaced.
+    // The catalog can scroll during a rename while the same row still owns its menu.
     const originalTitle = await row.locator(".row-title").getAttribute("title");
     const renamed = "Revised inventory and shipping reference "
       .repeat(8)
       .trim();
     await open(true);
-    const topBeforeRename = await entry.evaluate((node) => {
-      const catalog = document.getElementById("catalog");
-      const before = catalog.scrollTop;
-      const replace = node.replaceWith.bind(node);
-      node.replaceWith = (next) => {
-        replace(next);
-        catalog.scrollTop += 12;
-      };
-      return before;
-    });
+    const topBeforeRename = await scrollDuringNextRename(entry, 12);
     socket.send(
       JSON.stringify({
         method: "thread/name/updated",
