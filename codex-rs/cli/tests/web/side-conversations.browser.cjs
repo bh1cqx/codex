@@ -570,6 +570,35 @@ async function filterSideChats(browser, phone) {
     await search.fill("Review notes");
     const labels = await list.ariaSnapshot();
     for (const chat of roster.slice(0, 2)) assert(labels.includes(chat.id.slice(-8)));
+    if (!phone) {
+      await search.press("ArrowDown");
+      const focusedSide = () => page.evaluate(() => document.activeElement.dataset.sideId);
+      assert.equal(await focusedSide(), roster[0].id);
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await focusedSide(), roster[1].id);
+      await page.keyboard.press("Home");
+      assert.equal(await focusedSide(), roster[0].id);
+      await page.keyboard.press("End");
+      assert.equal(await focusedSide(), roster[1].id);
+      await page.keyboard.press("Tab");
+      assert(await list.locator(".side-more").nth(1).evaluate((n) => n === document.activeElement));
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("ArrowUp");
+      assert.equal(await focusedSide(), roster[0].id);
+      await page.keyboard.press("ArrowUp");
+      assert(await search.evaluate((n) => n === document.activeElement));
+      assert.equal(api.opened.length, 0);
+      await search.press("ArrowDown");
+      await page.keyboard.press("End");
+      api.renameChat(roster[1].id, "Different title");
+      await page.waitForFunction(() => document.activeElement === document.getElementById("side-chat-filter"));
+      await page.keyboard.press("Enter");
+      assert.equal(await focusedSide(), roster[0].id);
+      assert.equal(api.opened.length, 0, "Losing the focused match must not open its neighbor");
+      api.renameChat(roster[1].id, "Review notes");
+      await list.locator(`[data-side-id="${roster[1].id}"]`).waitFor();
+      await page.keyboard.press("ArrowUp");
+    }
     if (phone && browser.browserType().name() === "chromium") {
       const device = await context.newCDPSession(page);
       const resize = (height) => device.send("Emulation.setDeviceMetricsOverride", {
