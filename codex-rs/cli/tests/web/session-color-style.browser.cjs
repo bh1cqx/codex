@@ -124,7 +124,10 @@ async function verifySystemColors(browser, phone) {
     const markers = page.locator(".row-title > .session-color-swatch");
     await markers.last().waitFor();
     // Engines resolve generated attr() content at different stages.
-    const labelFits = (node, { pseudo, attribute }) => {
+    const labelFits = ({ selector, pseudo, attribute, name }) => {
+      const node = document.querySelector(selector);
+      if (!node || (name && node.getAttribute("aria-label") !== name))
+        return false;
       const text = node.getAttribute(attribute);
       const style = getComputedStyle(node, pseudo);
       if (
@@ -146,12 +149,46 @@ async function verifySystemColors(browser, phone) {
       return width > 0 && node.getBoundingClientRect().width >= width - 1;
     };
     const badgeLabel = { pseudo: "::before", attribute: "data-color" };
-    for (const color of colors) {
-      const marker = markers.and(
-        page.locator(`[aria-label="Session color: ${color}"]`),
+    assert(
+      await page.evaluate(() => matchMedia("(forced-colors: active)").matches),
+    );
+    // Resolve each current row and measure its label in the same page task.
+    for (const [i, color] of colors.entries()) {
+      const badge = `.row-title > .session-color-swatch[data-color="${color}"]`;
+      assert(
+        await page.evaluate(labelFits, {
+          ...badgeLabel,
+          selector: `#session-entry-${sessions[i]} ${badge}`,
+          name: `Session color: ${color}`,
+        }),
+        color,
       );
-      assert(await marker.evaluate(labelFits, badgeLabel), color);
     }
+    const toggle = page.locator("#select-sessions");
+    const face = `#session-entry-${sessions[5]} .session-face`;
+    const selectedRow = page.locator(`${face} .session-row`);
+    await toggle.press("Enter");
+    const picture = async () => {
+      const clip = await page.evaluate(
+        (selector) =>
+          document.querySelector(selector).getBoundingClientRect().toJSON(),
+        face,
+      );
+      return page.screenshot({ clip, animations: "disabled" });
+    };
+    const unselected = await picture();
+    await selectedRow.press("Space");
+    assert.equal(await selectedRow.getAttribute("aria-pressed"), "true");
+    await toggle.focus();
+    const selected = await picture();
+    assert(!selected.equals(unselected), "Show selection after focus moves");
+    await selectedRow.focus();
+    assert(await selectedRow.evaluate((el) => el.matches(":focus-visible")));
+    assert(!(await picture()).equals(selected), "Show focus on a selected row");
+    await selectedRow.press("Space");
+    await toggle.focus();
+    assert((await picture()).equals(unselected), "Restore the unselected row");
+    await toggle.press("Enter");
     const filter = page.locator("#filter-color");
     const menu = page.getByRole("menu", { name: "Session color filter" });
     for (const label of ["Any color", "Orange"]) {
@@ -161,7 +198,8 @@ async function verifySystemColors(browser, phone) {
         .click();
       assert.equal(await filter.getAttribute("data-color-label"), label);
       assert(
-        await filter.evaluate(labelFits, {
+        await page.evaluate(labelFits, {
+          selector: "#filter-color",
           pseudo: "::after",
           attribute: "data-color-label",
         }),
@@ -176,7 +214,12 @@ async function verifySystemColors(browser, phone) {
     await orange.click();
     const header = page.locator("#conversation-color");
     await header.waitFor();
-    assert(await header.evaluate(labelFits, badgeLabel));
+    assert(
+      await page.evaluate(labelFits, {
+        ...badgeLabel,
+        selector: "#conversation-color",
+      }),
+    );
     if (phone) {
       const name = await page.locator("#conversation-title").boundingBox();
       const badge = await header.boundingBox();
