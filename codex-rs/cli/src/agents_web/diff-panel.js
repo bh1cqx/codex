@@ -414,6 +414,32 @@ export function installDiffPanel({
   }
 
   $("diff-fullscreen").onclick = () => expand();
+  const download = $("diff-save-comparison");
+  function worktreeOwner(state) {
+    return JSON.stringify([state.catalogAccount, state.selectedId, state.thread?.cwd]);
+  }
+  function currentGitReview() {
+    const state = getState();
+    return Boolean(
+      isVisible() && git && gitReview?.root === git.root && !gitJob && !gitError &&
+      !state.loadingThread && !state.sessionUnavailable && state.connection === "connected" &&
+      state.selectedId === threadId && state.thread?.id === threadId &&
+      registryOwner === worktreeOwner(state),
+    );
+  }
+  function downloadable() {
+    return currentGitReview() && Boolean(gitReview.diff) && !gitReview.warnings.length;
+  }
+  download.onclick = () => {
+    if (!downloadable()) return;
+    const file = new Blob([gitReview.diff], { type: "text/x-diff;charset=utf-8" });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = git.mode === "working" ? "uncommitted-changes.patch" : "branch-changes.patch";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   let threadId,
     reference = null,
     turnId = null,
@@ -486,6 +512,7 @@ export function installDiffPanel({
   }
   function resetReviewOwner() {
     if (parked || isInline() || expandedInline) close();
+    clearPick();
     clearFind();
     bookmarks.reset();
     reviewScopes.clear();
@@ -669,18 +696,18 @@ export function installDiffPanel({
     gitModel = gitReview = null;
     gitError = "";
   }
-  function loadGit(owner, cwd) {
+  function loadGit(owner) {
     if (!listWorktrees || !readWorktree) return;
-    const currentOwner = JSON.stringify([owner, cwd]);
+    const currentOwner = worktreeOwner(getState());
     const stillAttached = () => {
       const state = getState();
       return (
         isVisible() &&
         state.connection === "connected" &&
         !state.loadingThread &&
+        worktreeOwner(state) === currentOwner &&
         state.selectedId === owner &&
-        state.thread?.id === owner &&
-        state.thread.cwd === cwd
+        state.thread?.id === owner
       );
     };
     if (registryOwner !== currentOwner) {
@@ -840,11 +867,7 @@ export function installDiffPanel({
       picked &&
       isVisible() &&
       threadId === getState()?.selectedId &&
-      (!git ||
-        (Boolean(gitReview) &&
-          !gitJob &&
-          !gitError &&
-          getState()?.connection === "connected")) &&
+      (!git || currentGitReview()) &&
       content.contains(picked.block) &&
       !picked.block.closest("[hidden]") &&
       blocks.has(picked.block)
@@ -882,15 +905,7 @@ export function installDiffPanel({
     const info = blocks.get(block);
     if (!info || block.closest("[hidden]")) return clearPick();
     clearPick();
-    if (
-      git &&
-      (!gitReview ||
-        gitJob ||
-        gitError ||
-        !getState().thread ||
-        getState().connection !== "connected")
-    )
-      return clearPick();
+    if (git && !currentGitReview()) return;
     const readOnly = getState().thread?.canAcceptDirectInput === false;
     if (readOnly && !git) return clearPick("This session is read-only.");
     const selection =
@@ -2010,7 +2025,7 @@ export function installDiffPanel({
     const connected = state.connection === "connected";
     const confirmed =
       connected && state.thread?.id === threadId && !state.loadingThread;
-    if (confirmed) loadGit(threadId, state.thread.cwd);
+    if (confirmed) loadGit(threadId);
     else if (registryOwner !== undefined) {
       registryOwner = undefined;
       registry = registryJob = null;
@@ -2027,6 +2042,11 @@ export function installDiffPanel({
     $("diff-git-refresh").hidden = !git && !registryError;
     $("diff-git-refresh").disabled =
       !confirmed || Boolean(registryJob || gitJob);
+    download.hidden = !git;
+    download.disabled = !downloadable();
+    download.title = gitReview?.warnings.length
+      ? "Some changes were omitted from this comparison"
+      : "Save all files in this worktree comparison";
     const info = $("diff-git-info"),
       warn = $("diff-git-warnings"),
       warnings = gitReview?.warnings ?? [];
