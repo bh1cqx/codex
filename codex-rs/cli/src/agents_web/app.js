@@ -3076,7 +3076,8 @@ async function runBatch(ids, action, names, options = {}) {
   }
 }
 const previewPanel = $("catalog-preview");
-let catalogPreview;
+const previewMark = $("catalog-preview-mark");
+let catalogPreview, pressedPreviewReceipt;
 function previewMember(id) {
   const entry = $(`session-entry-${id}`);
   return entry && !entry.hidden && catalogOwner === state.catalogAccount
@@ -3118,18 +3119,41 @@ function previewEntries() {
   });
 }
 function syncCatalogPreview() {
-  if (!catalogPreview) return;
-  const { id, account } = catalogPreview;
-  const thread = account === state.catalogAccount && previewMember(id);
-  if (!thread) {
-    closeCatalogPreview();
-    return;
-  }
+  const view = catalogPreview;
+  if (!view) return;
+  if (view.account !== state.catalogAccount) return closeCatalogPreview(false);
   const ids = previewEntries();
+  if (!ids.includes(view.id)) {
+    const mark = view.pendingMark;
+    const receipt = client.catalogSessionById(view.id)?.readState;
+    if (filter !== "unread" || mark?.type !== "read" || !receipt || receipt.firstUnread)
+      return closeCatalogPreview();
+    // A read notification may remove the row before its matching write reply arrives.
+    if (!mark.confirmed) return;
+    if (receipt.revision !== mark.confirmed.revision || !ids.length) return closeCatalogPreview();
+    const remaining = new Set(ids);
+    const after = view.ids.slice(view.ids.indexOf(view.id) + 1);
+    view.id = after.find((id) => remaining.has(id)) ?? ids.at(-1);
+    previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
+  }
+  const { id } = view;
+  const thread = previewMember(id);
+  if (!thread) return closeCatalogPreview();
   const index = ids.indexOf(id);
-  if (index < 0) {
-    closeCatalogPreview();
-    return;
+  const runtime = catalogStatus(thread);
+  const host = $("catalog-preview-badge");
+  const badge = pill(thread, host.firstElementChild, runtime);
+  if (!host.firstElementChild?.isEqualNode(badge)) host.replaceChildren(badge);
+  $("catalog-preview-failed").hidden = !hasFailedLastTurn(thread, runtime[0]);
+  const receipt = state.connection === "connected" && client.canVerifyCatalogIds && thread.readState;
+  previewMark.hidden = !receipt;
+  previewMark.setAttribute("aria-disabled", String(view.pendingMark?.id === id && !view.pendingMark.confirmed));
+  if (!receipt) previewMark.receipt = null;
+  else if (previewMark.receipt?.id !== id || previewMark.receipt.revision !== receipt.revision) {
+    previewMark.receipt = {
+      id, revision: receipt.revision, type: receipt.firstUnread ? "read" : "unread",
+    };
+    previewMark.textContent = catalogReadAction(receipt).label;
   }
   const prompt = thread.latestPrompt;
   const reply = thread.lastMessage;
@@ -3149,7 +3173,7 @@ function syncCatalogPreview() {
   for (const [key, value] of Object.entries({
     title: threadTitle(thread),
     directory: thread.cwd || "",
-    status: available ? "" : "No excerpt is available in the session list yet.",
+    status: [available ? "" : "No excerpt is available in the session list yet.", view.receiptError].filter(Boolean).join(" "),
   })) {
     const field = $(`catalog-preview-${key}`);
     if (field.textContent !== value) field.textContent = value;
@@ -3168,6 +3192,11 @@ function closeCatalogPreview(restore = true) {
   if (!catalogPreview) return;
   const { id, ids, trigger, origin, account, selected } = catalogPreview;
   catalogPreview = null;
+  $("catalog-preview-badge").replaceChildren();
+  $("catalog-preview-failed").hidden = true;
+  previewMark.hidden = true;
+  previewMark.receipt = null;
+  pressedPreviewReceipt = null;
   if (previewPanel.open) previewPanel.close();
   for (const key of ["title", "directory", "prompt", "reply", "position", "status"])
     $(`catalog-preview-${key}`).textContent = "";
@@ -3192,11 +3221,55 @@ function stepCatalogPreview(step) {
   const id = ids[ids.indexOf(catalogPreview.id) + step];
   if (!id || !previewMember(id)) return;
   catalogPreview.id = id;
+  catalogPreview.pendingMark = null;
+  catalogPreview.receiptError = "";
   syncCatalogPreview();
   previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
   if (!previewPanel.contains(document.activeElement))
     $("catalog-preview-close").focus();
 }
+previewMark.onpointerdown = () => { pressedPreviewReceipt = previewMark.receipt; };
+previewMark.onkeydown = (event) => {
+  if (event.key !== " " && event.key !== "Enter") return;
+  if (event.repeat) event.preventDefault();
+  else pressedPreviewReceipt = previewMark.receipt;
+};
+previewMark.onpointercancel = () => { pressedPreviewReceipt = null; };
+previewMark.onclick = async (event) => {
+  const receipt = pressedPreviewReceipt ?? previewMark.receipt;
+  pressedPreviewReceipt = null;
+  // Consecutive touch taps can carry the browser's double-click count.
+  if (event.detail > 1 && event.pointerType !== "touch") return;
+  if (frame && catalogPreview) {
+    renderCatalog();
+    syncCatalogPreview();
+  }
+  const view = catalogPreview;
+  if (!receipt || !view || view.id !== receipt.id || view.pendingMark ||
+      view.account !== state.catalogAccount || !previewMember(receipt.id) ||
+      receipt !== previewMark.receipt) return;
+  const mark = { ...receipt };
+  view.pendingMark = mark;
+  view.receiptError = "";
+  syncCatalogPreview();
+  let failure;
+  try {
+    mark.confirmed = await client.markCatalogRead(mark.id, mark.type, mark.revision);
+  } catch (error) {
+    failure = error;
+  }
+  if (catalogPreview !== view || view.pendingMark !== mark) return;
+  if (failure) {
+    view.pendingMark = null;
+    const current = client.catalogSessionById(mark.id)?.readState;
+    view.receiptError = current?.revision !== mark.revision
+      ? "Read state changed. Check the current session."
+      : failure.message;
+  }
+  renderCatalog();
+  syncCatalogPreview();
+  view.pendingMark = null;
+};
 $("catalog-preview-close").onclick = () => closeCatalogPreview();
 $("catalog-preview-prev").onclick = () => stepCatalogPreview(-1);
 $("catalog-preview-next").onclick = () => stepCatalogPreview(1);
@@ -4231,7 +4304,7 @@ function linkedSessionRow(query, link, title, detail) {
     let reserved;
     if (separate) {
       event.preventDefault();
-      if (!client.canVerifyCatalogLinks) {
+      if (!client.canVerifyCatalogIds) {
         rowFeedback("This host cannot verify a session link for a new tab.");
         return;
       }

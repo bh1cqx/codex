@@ -16,7 +16,7 @@ const rows = ids.map((id, i) => ({
   historyMode: "paginated",
 }));
 
-async function verify(browser, mobile) {
+async function verify(browser, mobile, previewOnly = false) {
   const ctx = await browser.newContext({
     viewport: { width: mobile ? 320 : 1280, height: 800 },
     isMobile: mobile,
@@ -57,7 +57,8 @@ async function verify(browser, mobile) {
         const { id, method, params } = q;
         peer = q.peer;
         const reply = (result) => peer.send(JSON.stringify({ id, result }));
-        if (method === "thread/list")
+        if (method === "initialize") reply({ userAgent: "codex/0.174.0" });
+        else if (method === "thread/list")
           reply({
             data: params.sourceKinds?.length
               ? []
@@ -153,6 +154,37 @@ async function verify(browser, mobile) {
     };
     await p.goto(`${origin}/#token=test`);
     await dot(report).waitFor();
+    if (previewOnly) {
+      if (mobile) await p.locator("#more-filters").selectOption("unread");
+      else await p.locator('#filters [data-filter="unread"]').click();
+      if (mobile) {
+        await show(report);
+        await menu.getByRole("menuitem", { name: "Preview session", exact: true }).tap();
+      } else await row(report).press("p");
+      const preview = p.getByRole("dialog", { name: "Session preview" });
+      const previewMark = preview.getByRole("button", { name: "Mark as read", exact: true });
+      await previewMark.focus();
+      await p.keyboard.down("Space");
+      receipt(report, { firstUnread: { type: "turn", turnId: "later" }, revision: "new-activity" });
+      await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await p.keyboard.up("Space");
+      assert.equal(writes.length, 0);
+      const originalOrder = await p.locator("#session-list .session-row").evaluateAll(
+        (items) => items.map((item) => item.dataset.threadId),
+      );
+      await previewMark.focus();
+      await p.keyboard.down("Enter");
+      await dot(report).waitFor({ state: "detached" });
+      await preview.locator("#catalog-preview-position").getByText("1 of 2").waitFor();
+      assert.equal(await preview.locator("#catalog-preview-title").innerText(), rows.find((r) => r.id === originalOrder[1]).name);
+      assert(await previewMark.evaluate((el) => document.activeElement === el));
+      await p.keyboard.down("Enter");
+      await p.keyboard.up("Enter");
+      assert.deepEqual(writes.map((w) => [w.method, w.threadId, w.expectedRevision]), [
+        ["web/catalog/readState/update", report, "new-activity"],
+      ]);
+      return;
+    }
     await show(agent);
     assert.equal(
       await menu.getByRole("menuitem", { name: /Mark as/ }).count(),
@@ -363,7 +395,10 @@ async function verify(browser, mobile) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
-    for (const mobile of [false, true]) await verify(b, mobile);
+    for (const mobile of [false, true]) {
+      await verify(b, mobile);
+      await verify(b, mobile, true);
+    }
   } finally {
     await b.close();
   }

@@ -5540,6 +5540,23 @@ dialog h2 {
   color: var(--muted);
   font: var(--other-font-size, 12px) var(--mono);
 }
+.catalog-preview-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-block-start: 6px;
+}
+#catalog-preview-runtime {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  max-width: 100%;
+}
+#catalog-preview-badge { max-width: 100%; }
+#catalog-preview-runtime .pill { white-space: normal; }
+#catalog-preview-mark { margin-inline-start: auto; }
 .catalog-preview-body section {
   margin-top: 14px;
 }
