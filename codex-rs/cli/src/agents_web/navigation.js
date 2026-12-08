@@ -2236,6 +2236,9 @@ export function installNavigator({
   const previousButton = byId("navigator-previous");
   const inboxButton = byId("open-inbox-from-switcher");
   const visitKey = "codex-web-session-visits";
+  let recentVisits = [],
+    visitAccount = client.state.catalogAccount,
+    recentlyOpenedFirst = false;
   let visits = [];
   if (!sessionWindow) {
     try {
@@ -2247,20 +2250,45 @@ export function installNavigator({
     }
   }
   function rememberVisit() {
-    const id = client.state.mainId;
+    const {
+      mainId: id,
+      selectedId,
+      thread,
+      catalogAccount,
+      connection,
+    } = client.state;
+    if (visitAccount !== catalogAccount || connection !== "connected") {
+      recentVisits.length = 0;
+      visitAccount = catalogAccount;
+    }
+    if (sessionWindow || !id || thread?.id !== id) return;
     if (
-      sessionWindow ||
-      !id ||
-      client.state.thread?.id !== id ||
-      visits[0] === id
+      connection === "connected" &&
+      selectedId === id &&
+      recentVisits[0] !== id &&
+      client.catalogSessionById(id)
     )
-      return;
+      recentVisits = [id, ...recentVisits.filter((old) => old !== id)].slice(
+        0,
+        8,
+      );
+    if (visits[0] === id) return;
     visits = [id, ...visits.filter((old) => old !== id)].slice(0, 2);
     try {
       sessionStorage.setItem(visitKey, JSON.stringify(visits));
     } catch {
       /* Keep the in-memory visits. */
     }
+  }
+  function visitedIds() {
+    return recentVisits.filter(
+      (id) => id !== client.state.mainId && client.catalogSessionById(id),
+    );
+  }
+  function hasVisitOrder() {
+    return (
+      mode === "sessions" && !scope && !catalogLinkScope && !input.value.trim()
+    );
   }
   function previousSession() {
     const id = visits.find((visit) => visit !== client.state.mainId);
@@ -2334,7 +2362,12 @@ export function installNavigator({
   }
   list.addEventListener("pointerdown", (event) => {
     const key = resultKey(event.target);
-    if (event.button !== 0 || !event.isPrimary || !sessionSearch?.saved || !key)
+    if (
+      event.button !== 0 ||
+      !event.isPrimary ||
+      (!sessionSearch?.saved && !recentlyOpenedFirst) ||
+      !key
+    )
       return;
     heldSessionResult?.listeners.abort();
     const listeners = new AbortController();
@@ -3438,7 +3471,10 @@ export function installNavigator({
         (b.timestamp ?? -Infinity) - (a.timestamp ?? -Infinity),
     );
   }
+  let searchByCreation = false;
   function setSearchSort(byCreation) {
+    searchByCreation = byCreation;
+    sortButton.setAttribute("aria-label", "Sort by creation time");
     sortButton.setAttribute("aria-pressed", String(byCreation));
     sortButton.textContent = byCreation ? "Created" : "Last active";
     sortButton.title = byCreation
@@ -3871,10 +3907,14 @@ export function installNavigator({
     const query = term.toLowerCase();
     archiveMessages.hidden = mode !== "archived" || !term;
     const link = mode === "sessions" && pastedSessionLink(term);
+    if (!hasVisitOrder()) {
+      recentlyOpenedFirst = false;
+      setSearchSort(searchByCreation);
+    }
     sortButton.hidden =
       mode !== "archived" &&
       (mode !== "sessions" || Boolean(scope || link) || !query);
-    const byCreation = sortButton.getAttribute("aria-pressed") === "true";
+    const byCreation = searchByCreation;
     historyAvailability = availableHistory();
     if (mode === "groups") {
       groupChoiceRemoved = false;
@@ -4078,6 +4118,24 @@ export function installNavigator({
         if (match && !exactId) client.loadProjectNames();
         const confirmed = exactId && client.catalogSessionById(exactId);
         const rows = localSessionMatches(query, match, exactId, confirmed);
+        if (hasVisitOrder()) {
+          const recent = visitedIds();
+          if (recent.length < 2) recentlyOpenedFirst = false;
+          sortButton.hidden = recent.length < 2;
+          sortButton.setAttribute("aria-pressed", String(recentlyOpenedFirst));
+          sortButton.setAttribute("aria-label", "Recently opened first");
+          sortButton.textContent = "Recently opened";
+          sortButton.title = recentlyOpenedFirst
+            ? "Restore default session order"
+            : "Show recently opened sessions first";
+          if (recentlyOpenedFirst) {
+            const rank = new Map(recent.map((id, i) => [id, i]));
+            rows.sort(
+              (a, b) =>
+                (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size),
+            );
+          }
+        }
         const { connection, catalogStatus, hasMoreThreads } = client.state;
         const online = connection === "connected";
         const hideMore =
@@ -4260,7 +4318,7 @@ export function installNavigator({
       messages ? query.replace(/\p{White_Space}+/gu, " ") : query,
     );
     const requestedId = !messages && exactSessionId(query);
-    const byCreation = sortButton.getAttribute("aria-pressed") === "true";
+    const byCreation = searchByCreation;
     const sort = byCreation ? "created_at" : "recency_at";
     function drawPage(message) {
       if (messages) {
@@ -4381,6 +4439,7 @@ export function installNavigator({
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
+    recentlyOpenedFirst = false;
     const initialGroup = mode === "groups" ? filter : null;
     sourceAccount = client.state.catalogAccount;
     setSearchSort(false);
@@ -4525,11 +4584,19 @@ export function installNavigator({
   };
   author.onchange = () => update();
   sortButton.onclick = () => {
+    if (hasVisitOrder()) {
+      if (visitedIds().length < 2) return;
+      recentlyOpenedFirst = !recentlyOpenedFirst;
+      update();
+      highlight(0, true);
+      input.focus({ preventScroll: true });
+      return;
+    }
     const id =
       mode === "archived"
         ? (preferredArchiveId ?? matches[selected]?.id)
         : matches[selected]?.id;
-    setSearchSort(sortButton.getAttribute("aria-pressed") !== "true");
+    setSearchSort(!searchByCreation);
     update("", id);
   };
   archive.onclick = () => {
