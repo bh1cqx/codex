@@ -23,6 +23,7 @@ import {
   MAX_FONT_SIZE,
   MAX_WEB_FRAME_BYTES,
   SESSION_COLORS,
+  matchesSessionColor,
   reasoningPreview,
   recency,
   sessionTime,
@@ -64,6 +65,7 @@ import {
 import {
   appendSearchMatch,
   catalogMatchParts,
+  catalogColorLabel,
   catalogRowTop,
   installCatalogColorFilter,
   installStatusFilters,
@@ -4200,7 +4202,7 @@ function restoreCatalogView() {
         if (typeof id === "string" && sessionIdPattern.test(id))
           recentDirectoryFilters.set(id, null);
     }
-    if (view.color === "any" || SESSION_COLORS.includes(view.color))
+    if (view.color === "any" || view.color === "none" || SESSION_COLORS.includes(view.color))
       catalogColor = view.color;
     if (typeof view.query === "string") {
       if (pastedSessionLink(view.query.trim())?.error) {
@@ -5112,9 +5114,8 @@ function catalogScrollAnchor() {
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner;
 function matchesCatalogColor(id) {
-  if (!catalogColor) return true;
-  const assigned = state.preferences?.sessionColors?.[id];
-  return catalogColor === "any" ? Boolean(assigned) : assigned === catalogColor;
+  if (catalogColor === "none" && !state.preferences) return false;
+  return matchesSessionColor(catalogColor, state.preferences?.sessionColors?.[id]);
 }
 function matchesCatalogScope(thread) {
   return (
@@ -5902,7 +5903,11 @@ function renderCatalog(calendarChanged = false) {
         empty.textContent = partialDraftCount
           ? "No drafts in the loaded sessions in this tab."
           : "No drafts in this tab.";
-    } else if (catalogColor)
+    } else if (catalogColor === "none" && !state.preferences)
+      empty.textContent = state.preferencesError
+        ? "Session colors are unavailable."
+        : "Loading session colors…";
+    else if (catalogColor)
       empty.textContent = client.hasMoreCatalogThreads
         ? "No loaded sessions match this color filter."
         : "No sessions match this color filter.";
@@ -13790,9 +13795,7 @@ $("saved-views").onclick = () => {
     return [
       view.filter === "all" ? "All sessions" : labels.get(view.filter),
       view.draftsWithAttachments && "With attachments",
-      color === "any"
-        ? "Any color"
-        : color && color[0].toUpperCase() + color.slice(1),
+      color && catalogColorLabel(color),
       directoryPathText(directory, view.directory),
     ]
       .filter(Boolean)
@@ -13811,7 +13814,9 @@ $("saved-views").onclick = () => {
   const retry = button("Refresh views", "secondary", () => run("list"));
   retry.hidden = true;
   const scope = body.querySelector(".saved-view-scope");
+  const saveHint = body.querySelector(".saved-view-hint");
   let owner,
+    supportsNoColor = false,
     busy = false,
     openingWithSlash = false,
     views = [];
@@ -13853,8 +13858,8 @@ $("saved-views").onclick = () => {
     }
   };
   function enableControls() {
-    name.disabled = !owner || busy;
-    search.disabled = name.disabled;
+    search.disabled = !owner || busy;
+    name.disabled = search.disabled || (current.color === "none" && !supportsNoColor);
     save.disabled = name.disabled || !name.value.trim();
     retry.disabled = busy;
     for (const item of list.querySelectorAll("button")) item.disabled = busy;
@@ -13876,6 +13881,7 @@ $("saved-views").onclick = () => {
     const directories = directoryLabels(paths);
     scope.title = describe(current);
     scope.textContent = describe(current, directories);
+    saveHint.hidden = current.color !== "none" || supportsNoColor;
     list.replaceChildren();
     const hasQuery = Boolean($("query").value.trim());
     const match = sessionSearchPattern(search.value.trim());
@@ -13971,6 +13977,7 @@ $("saved-views").onclick = () => {
         return;
       }
       owner = result.owner;
+      supportsNoColor = result.supportsNoColor === true;
       if (syncFilterOwner(owner)) renderCatalog();
       current = currentFilters();
       if (
