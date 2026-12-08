@@ -485,6 +485,14 @@ async function temporary(browser) {
     await send(p, "/btw Temporary note");
     await route(p, other, temp);
     await body(p, "Reply to Temporary note");
+    await p.locator("#find-prompt").click();
+    await p.locator("#navigator-search").fill("Temporary note");
+    const reader = p.locator("#navigator");
+    await reader.getByRole("button", { name: "Turn outline" }).click();
+    await reader.getByRole("option", { name: /Temporary note/ }).click();
+    await reader.waitFor({ state: "hidden" });
+    await route(p, other, temp);
+    assert(!(await p.locator("#messages").textContent()).includes("Other parent answer"));
     await chooser(p).click();
     await p.locator("#side-storage").waitFor();
     assert.equal(await p.locator("#side-chat-list .side-more").count(), 0);
