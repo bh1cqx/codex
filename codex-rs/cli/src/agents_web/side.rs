@@ -57,8 +57,14 @@ pub(super) struct Open {
     side_thread_id: Option<ThreadId>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Read {
+    Availability,
+    List,
+}
+
 pub(super) enum Request {
-    List(ThreadId),
+    Read(Read, ThreadId),
     Open(Open),
     Archive { parent: ThreadId, child: ThreadId },
 }
@@ -67,7 +73,13 @@ impl Request {
     pub(super) fn parse(method: &str, params: Option<&Value>) -> Option<Self> {
         let params = params?;
         match method {
-            "web/sideConversation/list" if params.as_object()?.len() == 1 => Some(Self::List(
+            "web/sideConversation/availability" if params.as_object()?.len() == 1 => {
+                let id = params["threadId"].as_str()?;
+                let parent = ThreadId::from_string(id).ok()?;
+                (parent.to_string() == id).then_some(Self::Read(Read::Availability, parent))
+            }
+            "web/sideConversation/list" if params.as_object()?.len() == 1 => Some(Self::Read(
+                Read::List,
                 ThreadId::from_string(params["threadId"].as_str()?).ok()?,
             )),
             "web/sideConversation/archive" if params.as_object()?.len() == 2 => {
@@ -86,7 +98,7 @@ impl Request {
 
     pub(super) fn parent(&self) -> ThreadId {
         match self {
-            Self::List(id) => *id,
+            Self::Read(_, id) => *id,
             Self::Open(open) => open.thread_id,
             Self::Archive { parent, .. } => *parent,
         }
@@ -138,6 +150,42 @@ impl Temporary {
             name: None,
             preview: self.preview.clone(),
         }
+    }
+
+    pub(super) async fn disconnected(
+        self,
+        service: &WebState,
+        tab: &mut BrowserTab,
+        browser: &mut WebSocket,
+    ) -> anyhow::Result<()> {
+        tab.temporary_owner = None;
+        for id in self.approvals.keys() {
+            tab.pending.remove(id);
+        }
+        service.answers.forget_thread(self.id);
+        self.forget_queue(browser).await?;
+        for wire_id in self.requests {
+            let id = if let Some(id) = terminal_browser_id(&wire_id) {
+                tab.terminal_reads.remove(&id);
+                id
+            } else {
+                wire_id
+            };
+            browser
+                .send(BrowserMessage::text(rpc_error(
+                    Some(&id),
+                    -32000,
+                    "The temporary side conversation disconnected.",
+                )))
+                .await?;
+        }
+        let closed = json!({"method":"thread/closed","params":{"threadId":self.id}}).to_string();
+        if let Some(message) = browser_daemon_message(&closed, tab, false) {
+            browser
+                .send(BrowserMessage::text(message.into_owned()))
+                .await?;
+        }
+        Ok(())
     }
 
     pub(super) fn record(&mut self, text: &str) {
@@ -544,6 +592,7 @@ async fn saved_chats(
     peer: &mut super::DaemonRpc,
     home: &Path,
     parent: ThreadId,
+    details: Read,
 ) -> anyhow::Result<Vec<Chat>> {
     let mut cursor = Value::Null;
     let mut cursors = HashSet::new();
@@ -554,15 +603,22 @@ async fn saved_chats(
         let rows = page["data"]
             .as_array()
             .context("Invalid attached session list")?;
-        let named = rows
-            .iter()
-            .filter(|r| r["name"].is_string())
-            .filter_map(|r| ThreadId::from_string(r["id"].as_str()?).ok())
-            .collect();
-        let names = codex_rollout::find_thread_name_entries_by_ids(home, &named).await?;
+        let names = if details == Read::Availability {
+            Default::default()
+        } else {
+            let named = rows
+                .iter()
+                .filter(|row| row["name"].is_string())
+                .filter_map(|row| ThreadId::from_string(row["id"].as_str()?).ok())
+                .collect();
+            codex_rollout::find_thread_name_entries_by_ids(home, &named).await?
+        };
         for row in rows {
             // State-DB-only lists can omit threadSource. The child's own metadata identifies it.
-            if row["attachedToThreadId"] != parent.to_string() {
+            if row["attachedToThreadId"] != parent.to_string()
+                || row["archived"] == true
+                || row["ephemeral"] == true
+            {
                 continue;
             }
             let id = ThreadId::from_string(row["id"].as_str().context("Missing side chat ID")?)?;
@@ -575,6 +631,13 @@ async fn saved_chats(
             let Ok(Some(saved_at)) = checkpoint(home, Path::new(path), parent, id).await else {
                 continue;
             };
+            if details == Read::Availability {
+                return Ok(vec![Chat {
+                    id,
+                    name: None,
+                    preview: String::new(),
+                }]);
+            }
             let name = saved_name(
                 row,
                 &saved_at,
@@ -745,12 +808,22 @@ pub(super) async fn run(
     settings: Option<ParentSettings>,
 ) -> anyhow::Result<ResultView> {
     let parent = request.parent();
-    let lock = service.side_locks.for_thread(parent);
-    let _guard = match request {
-        Request::Open(_) | Request::Archive { .. } => Some(lock.lock().await),
-        Request::List(_) => None,
+    let details = match request {
+        Request::Read(kind, _) => kind,
+        _ => Read::List,
     };
-    let mut peer = super::DaemonRpc::new(&service.socket, "codex_agents_web_side").await?;
+    let _guard = match request {
+        Request::Open(_) | Request::Archive { .. } => {
+            Some(service.side_locks.for_thread(parent).lock_owned().await)
+        }
+        Request::Read(..) => None,
+    };
+    let mut peer = super::DaemonRpc::new_with_human_approval(
+        &service.socket,
+        "codex_agents_web_side",
+        !matches!(request, Request::Read(..)),
+    )
+    .await?;
     let read = peer
         .call(
             "thread/read",
@@ -775,6 +848,11 @@ pub(super) async fn run(
         );
         return archive_saved_side(&mut peer, &home, parent, child).await;
     }
+    if details == Read::Availability
+        && let Some(chat) = &temporary
+    {
+        return Ok(ResultView::Reply(json!({"sideThreadId": chat.id})));
+    }
     let attached = supports_attached(&mut peer, parent, meta).await?;
     let discover = !matches!(
         &request,
@@ -784,7 +862,7 @@ pub(super) async fn run(
         })
     );
     let (mut chats, attached) = if attached && discover {
-        match saved_chats(&mut peer, &home, parent).await {
+        match saved_chats(&mut peer, &home, parent, details).await {
             Err(e)
                 if e.downcast_ref::<DaemonError>().is_some_and(|d| {
                     d.code == -32601 && d.message == "attached threads is not supported yet"
@@ -797,6 +875,11 @@ pub(super) async fn run(
     } else {
         (Vec::new(), attached)
     };
+    if details == Read::Availability {
+        return Ok(ResultView::Reply(
+            json!({"sideThreadId": chats.first().map(|chat| chat.id)}),
+        ));
+    }
     if let Some(ref saved) = temporary {
         chats.push(saved.clone());
     }
@@ -940,6 +1023,7 @@ pub(super) async fn run(
         return Err(e);
     }
     if attached {
+        let _ = service.side_changes.send(parent);
         return Ok(ResultView::Reply(opened(id, false)));
     }
     fork["thread"]["turns"] = json!([]);

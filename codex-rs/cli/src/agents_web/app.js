@@ -1154,8 +1154,8 @@ function toggleSideChooser() {
   if (!state?.mainId || $("side-conversations").disabled) return;
   if (sideChooserFor === state.mainId) return closeSideChooser(true);
   sideChooserFor = state.mainId;
-  renderSideNavigation();
   loadSides();
+  renderSideNavigation();
   ($("new-side").disabled || $("new-side").hidden
     ? $("close-side-chooser")
     : $("new-side")
@@ -1233,7 +1233,16 @@ function renderSideNavigation() {
   const open = Boolean(sideChooserFor && sideChooserFor === state.mainId);
   const online = state.connection === "connected";
   trigger.disabled =
-    !online || !state.mainId || !parent || Boolean(state.sessionUnavailable);
+    !online || !parent || parent.id !== state.mainId || Boolean(state.sessionUnavailable);
+  const available = !trigger.disabled && Boolean(state.availableSideId);
+  if (trigger.hasAttribute("data-has-chats") !== available) {
+    trigger.toggleAttribute("data-has-chats", available);
+    trigger.ariaDescription = available ? "Side chats available" : null;
+    trigger.title = available
+      ? "Side chats available (/side or /btw)"
+      : "Side conversations (/side or /btw)";
+  }
+  if (!trigger.disabled) client.checkSideAvailability({ roster: open });
   trigger.setAttribute("aria-expanded", String(open));
   $("side-context").hidden = !side;
   if (side) {
@@ -15529,6 +15538,21 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
       "Open the private URL printed by the Codex CLI to view your sessions.";
   $("refresh").disabled = true;
 }
+function refreshVisibleSideChats() {
+  if (
+    document.hidden ||
+    fileWindow ||
+    diffWindow ||
+    !state?.mainId ||
+    client.historyAvailability(state.selectedId) !== "online"
+  )
+    return;
+  client.checkSideAvailability({
+    roster: sideChooserFor === state.mainId,
+    force: true,
+  });
+}
+window.addEventListener("focus", refreshVisibleSideChats);
 document.addEventListener("visibilitychange", () => {
   resumeCalendar();
   if (!sessionWindow) {
@@ -15549,6 +15573,7 @@ document.addEventListener("visibilitychange", () => {
     document.visibilityState === "visible" &&
     state?.connection === "connected"
   ) {
+    refreshVisibleSideChats();
     client.refresh(true).catch(() => {});
     client.loadPreferences().catch(() => {});
     client.refreshAccountRateLimits();
