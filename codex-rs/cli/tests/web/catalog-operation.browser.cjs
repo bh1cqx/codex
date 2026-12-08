@@ -127,10 +127,41 @@ async function verify(browser, width) {
       startedAtMs: now * 1000,
     });
     items.push(read);
+    if (width >= 600) {
+      const more = p.locator(`#session-entry-${id} .row-more`);
+      await more.hover();
+      await p.mouse.down();
+    }
     emit("item/started", { turnId: current.id, item: read });
     await live
       .getByText("Reading src/export.ts · turn started 8m ago", { exact: true })
       .waitFor();
+    rec.recencyAt = now;
+    socket.send(
+      JSON.stringify({
+        method: "account/updated",
+        params: { reason: "workspaceRoutingReady" },
+      }),
+    );
+    const lastActive = row.locator(
+      `time[datetime="${new Date(now * 1000).toISOString()}"]`,
+    );
+    await lastActive.waitFor();
+    assert.equal(await lastActive.textContent(), "Just now");
+    rec.readState = {
+      revision: "unread",
+      firstUnread: { type: "turn", turnId: current.id },
+    };
+    emit("thread/readState/changed", { readState: rec.readState });
+    const unread = row.locator(".unread-dot");
+    await unread.waitFor();
+    assert.equal(await unread.textContent(), "Unread. ");
+    if (width >= 600) {
+      await p.mouse.up();
+      const menu = p.getByRole("menu", { name: `Actions for ${rec.name}` });
+      await menu.waitFor();
+      await p.keyboard.press("Escape");
+    }
     emit("item/completed", { turnId: "another-turn", item: read });
     assert(await live.isVisible());
     const postStatus = (flags) => {
@@ -161,10 +192,20 @@ async function verify(browser, width) {
     await live
       .getByText("Running echo sample && npm test", { exact: true })
       .waitFor();
-    await row.click();
+    if (width >= 600) {
+      await unread.hover();
+      await p.mouse.down();
+      rec.name = "Revised weekly export";
+      emit("thread/name/updated", { threadName: rec.name });
+      await row.getByText(rec.name, { exact: true }).waitFor();
+      rec.readState = { revision: "read", firstUnread: null };
+      emit("thread/readState/changed", { readState: rec.readState });
+      await unread.waitFor({ state: "detached" });
+      await p.mouse.up();
+    } else await row.click();
     await p
       .locator("#conversation-title")
-      .getByText("Weekly export", { exact: true })
+      .getByText(rec.name, { exact: true })
       .waitFor();
     const tool = {
       id: "lookup",
