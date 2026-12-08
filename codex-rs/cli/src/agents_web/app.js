@@ -4126,15 +4126,18 @@ function reconcile(container, entries) {
   for (const { key, version, build, update, group, toolState } of entries) {
     const previous = remaining.get(key);
     let record = previous;
-    let restoreFocus;
+    let restoreFocus, restoreOutputFocus;
     if (record && !group && record.node.classList.contains("activity-group")) {
       // If a group shrinks to one row, retain that row's native disclosure state.
       const nested = renderedLists.get(record.node.lastElementChild)?.get(key);
       if (nested) {
+        if (nested.node.open) rememberCommandOutput(nested.node);
         if (record.node.contains(document.activeElement))
           restoreFocus = document.activeElement;
         if (next === record.node) next = nested.node;
         record.node.replaceWith(nested.node);
+        if (nested.node.outputPosition !== undefined)
+          restoreCommandOutput(nested.node);
         record = nested;
       }
     }
@@ -4160,15 +4163,18 @@ function reconcile(container, entries) {
     if (!sameVersion) {
       const node = build();
       if (record) {
+        if (record.node.contains(document.activeElement))
+          restoreFocus = document.activeElement;
         if (
           record.node.dataset.itemType === "commandExecution" &&
           (group || node.dataset.itemType === "commandExecution")
         ) {
           if (record.node.open) rememberCommandOutput(record.node);
-          if (!group) node.outputPosition = record.node.outputPosition;
+          if (!group) {
+            node.outputPosition = record.node.outputPosition;
+            restoreOutputFocus = restoreFocus?.matches(".command-output");
+          }
         }
-        if (record.node.contains(document.activeElement))
-          restoreFocus = document.activeElement;
         if (!toolState && record.node.open && node.matches("details.tool"))
           node.open = true;
         // A singleton tool can already be expanded when the second activity arrives.
@@ -4195,6 +4201,8 @@ function reconcile(container, entries) {
     if (toolState) applyToolDisclosure(record.node, key, toolState);
     update?.(record.node);
     if (restoreFocus) {
+      if (restoreOutputFocus && record.node.open)
+        restoreFocus = record.node.querySelector(".command-output") || restoreFocus;
       const focus =
         (!update || record.node.open) &&
         record.node.contains(restoreFocus) &&
@@ -9025,16 +9033,67 @@ function commandOutputPosition(pre) {
     (selection?.isCollapsed !== false || !selection.containsNode(pre, true));
   return atEnd ? null : pre.scrollTop;
 }
+function selectedCommandOutput() {
+  const selection = getSelection();
+  const text = selection?.anchorNode;
+  if (
+    selection?.isCollapsed ||
+    !text?.parentElement?.matches(".command-output") ||
+    selection.focusNode !== text
+  )
+    return;
+  const output = text.parentElement;
+  const key = output.closest(".tool")?.dataset.disclosureKey;
+  if (!key) return;
+  const { anchorOffset, focusOffset } = selection;
+  const { data } = text;
+  const selectionOffset = (pre) => {
+    const range = selection.getRangeAt(0);
+    const first = range.getClientRects()[0] ?? range.getBoundingClientRect();
+    const box = pre.getBoundingClientRect();
+    return { left: first.left - box.left, top: first.top - box.top };
+  };
+  const before = selectionOffset(output);
+  return () => {
+    if (!selection.isCollapsed) return;
+    const pre = $("messages").querySelector(
+      `.tool[data-disclosure-key="${CSS.escape(key)}"] .command-output`,
+    );
+    const next = pre?.firstChild;
+    if (!next || pre.closest("details:not([open])")) return;
+    // A final snapshot can include output from before the browser attached.
+    let match = data;
+    let shift = next.data.indexOf(match);
+    if (shift < 0) {
+      match = data.slice(0, Math.max(anchorOffset, focusOffset));
+      if (!next.data.startsWith(match)) return;
+      shift = 0;
+    }
+    if (next.data.indexOf(match, shift + 1) !== -1) return;
+    selection.setBaseAndExtent(
+      next, anchorOffset + shift, next, focusOffset + shift,
+    );
+    if (shift) {
+      const after = selectionOffset(pre);
+      pre.scrollBy(after.left - before.left, after.top - before.top);
+    }
+  };
+}
+const openCommands = '.tool[data-item-type="commandExecution"][open]';
 function rememberCommandOutput(box) {
   if (box.closest("details:not([open])")) return;
   const pre = box.querySelector(".command-output");
-  if (pre?.clientHeight) box.outputPosition = commandOutputPosition(pre);
+  if (pre?.clientHeight)
+    box.outputPosition = { top: commandOutputPosition(pre), left: pre.scrollLeft };
 }
 function restoreCommandOutput(box) {
   if (box.closest("details:not([open])")) return;
   const pre = box.querySelector(".command-output");
   if (pre?.clientHeight) {
-    pre.scrollTop = box.outputPosition ?? pre.scrollHeight;
+    pre.scrollTo(
+      box.outputPosition?.left ?? pre.scrollLeft,
+      box.outputPosition?.top ?? pre.scrollHeight,
+    );
     delete box.outputPosition;
   }
 }
@@ -9113,9 +9172,7 @@ $("messages").addEventListener("click", (event) => {
   const box = summary.parentElement,
     key = box.dataset.disclosureKey;
   if (box.matches(".activity-group")) {
-    const commands = box.querySelectorAll(
-      '.tool[data-item-type="commandExecution"][open]',
-    );
+    const commands = box.querySelectorAll(openCommands);
     if (box.open) commands.forEach(rememberCommandOutput);
     else
       requestAnimationFrame(() => {
@@ -9202,7 +9259,11 @@ function addActivityRun(entries, rows, expanded) {
       const key = rows[0].key;
       const live = rows.some((row) => row.toolState?.live);
       const open = groupChoices.get(key) ?? (expanded || live);
-      if (box.open !== open) box.open = open;
+      if (box.open !== open) {
+        if (!open)
+          box.querySelectorAll(openCommands).forEach(rememberCommandOutput);
+        box.open = open;
+      }
       const before = box.activityRows;
       if (
         before?.length === rows.length &&
@@ -10276,6 +10337,7 @@ function renderHistory(changedThread) {
       : null;
   if (disclosureThread !== state.selectedId) {
     disclosureThread = state.selectedId;
+    reconcile($("messages"), []);
     toolChoices.clear();
     groupChoices.clear();
   }
@@ -10643,7 +10705,9 @@ function renderHistory(changedThread) {
       });
     }
   }
+  const restoreSelection = selectedCommandOutput();
   reconcile($("messages"), entries);
+  restoreSelection?.();
   renderedResult =
     entries.length > newestTurnOffset
       ? $("messages").children[resultIndex ?? entries.length - 1]
