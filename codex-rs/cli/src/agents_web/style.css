@@ -7814,3 +7814,14 @@ dialog h2 {
     display: none;
   }
 }
+
+html[data-checking-draft-owner] body > :not(#account-transition, #dialog[data-checking-preference-owner]),
+html[data-checking-draft-owner] dialog::backdrop {
+  visibility: hidden !important;
+}
+#account-transition {
+  padding: 1rem;
+}
+#account-transition-retry {
+  margin-inline-start: .5rem;
+}
