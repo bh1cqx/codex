@@ -2942,17 +2942,20 @@ function canPreviewCatalogSession(id) {
     catalogOwner === state.catalogAccount && client.catalogSessionById(id),
   );
 }
-function openCatalogPreview(id) {
+function openCatalogPreview(id, selection) {
   if (!previewMember(id)) return;
   // Keep the browsing order fixed while the background list receives live updates.
-  const ids = Array.from(
+  const ids = selection || Array.from(
     $("session-list").querySelectorAll(
       ".session-entry:not([hidden]) .session-row[data-thread-id]",
     ),
     (row) => row.dataset.threadId,
   );
   const trigger = document.activeElement;
-  catalogPreview = { id, ids, trigger, origin: id, account: state.catalogAccount };
+  catalogPreview = {
+    id, ids, trigger, origin: id, account: state.catalogAccount, selected: Boolean(selection),
+  };
+  $("catalog-preview-heading").textContent = selection ? "Selected sessions" : "Session preview";
   syncCatalogPreview();
   previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
   previewPanel.showModal();
@@ -2962,7 +2965,10 @@ function previewEntries() {
   const list = $("session-list");
   return catalogPreview.ids.filter((id) => {
     const entry = $(`session-entry-${id}`);
-    return entry?.parentElement === list && !entry.hidden;
+    return (
+      entry?.parentElement === list && !entry.hidden &&
+      (!catalogPreview.selected || (entry.hasAttribute("data-selected") && client.hasCatalogMembership(id)))
+    );
   });
 }
 function syncCatalogPreview() {
@@ -3014,21 +3020,28 @@ function syncCatalogPreview() {
 }
 function closeCatalogPreview(restore = true) {
   if (!catalogPreview) return;
-  const { id, ids, trigger, origin, account } = catalogPreview;
+  const { id, ids, trigger, origin, account, selected } = catalogPreview;
   catalogPreview = null;
   if (previewPanel.open) previewPanel.close();
   for (const key of ["title", "directory", "prompt", "reply", "position", "status"])
     $(`catalog-preview-${key}`).textContent = "";
   if (restore && account === state.catalogAccount) {
     const focus =
-      id === origin && trigger.isConnected && trigger === document.activeElement
+      (selected || id === origin) && trigger.isConnected && trigger === document.activeElement
         ? trigger
         : catalogFocusTarget($("session-list"), ids, id);
     focus?.focus({ preventScroll: true });
   }
 }
+function currentCatalogPreview() {
+  if (frame && catalogPreview?.selected) {
+    renderCatalog();
+    syncCatalogPreview();
+  }
+  return catalogPreview;
+}
 function stepCatalogPreview(step) {
-  if (!catalogPreview || catalogPreview.account !== state.catalogAccount) return;
+  if (!currentCatalogPreview() || catalogPreview.account !== state.catalogAccount) return;
   const ids = previewEntries();
   const id = ids[ids.indexOf(catalogPreview.id) + step];
   if (!id || !previewMember(id)) return;
@@ -3042,7 +3055,7 @@ $("catalog-preview-close").onclick = () => closeCatalogPreview();
 $("catalog-preview-prev").onclick = () => stepCatalogPreview(-1);
 $("catalog-preview-next").onclick = () => stepCatalogPreview(1);
 $("catalog-preview-open").onclick = () => {
-  const id = catalogPreview?.id;
+  const id = currentCatalogPreview()?.id;
   if (!id || catalogPreview.account !== state.catalogAccount || !previewMember(id))
     return;
   closeCatalogPreview(false);
@@ -3204,6 +3217,9 @@ const rowMenu = installRowMenu($("session-list"), {
       ...(threads.some((t) => t.isPinned)
         ? [{ key: "unpin", label: "Unpin", icon: "pin" }]
         : []),
+      ...(catalogOwner === state.catalogAccount && threads.some((thread) => client.hasCatalogMembership(thread.id))
+        ? [{ key: "preview-selected", label: "Preview selected sessions", icon: "thought" }]
+        : []),
       ...copyLinksActions,
       { key: "archive", label: "Archive", icon: "archive-box" },
     ];
@@ -3211,6 +3227,11 @@ const rowMenu = installRowMenu($("session-list"), {
   run(id, key, revision, receipts) {
     const ids = sessionSelection.selectedIds;
     if (!ids.includes(id) || waitingForSelectionOwner()) return;
+    if (key === "preview-selected") {
+      if (ids.length < 2 || batchPending) return;
+      const available = ids.filter(client.hasCatalogMembership);
+      return openCatalogPreview(available.includes(id) ? id : available[0], available);
+    }
     if (receipts && (key === "mark-read" || key === "mark-unread"))
       return runBatch(ids, key, batchNames(ids), { receipts });
     if (ids.length < 2) return runRowAction(id, key, revision);

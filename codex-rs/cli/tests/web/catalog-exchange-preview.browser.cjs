@@ -161,6 +161,47 @@ async function verify(browser, phone) {
     await preview.waitFor({ state: "hidden" });
     assert.equal(await page.locator(".unread-dot").count(), ids.length);
     assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+    const actionsButton = page.locator("#selection-actions");
+    if (phone) await page.locator("#select-sessions").tap();
+    for (const index of [2, 0]) {
+      if (phone) await row(index).tap();
+      else await row(index).click({ modifiers: ["Control"] });
+    }
+    const selectedPreview = page.getByRole("dialog", {
+      name: "Selected sessions",
+      exact: true,
+    });
+    if (phone) await actionsButton.tap();
+    else await actionsButton.press("ArrowDown");
+    const selectionAction = page.getByRole("menuitem", {
+      name: "Preview selected sessions",
+      exact: true,
+    });
+    assert.equal(await selectionAction.count(), 1);
+    if (phone) await selectionAction.tap();
+    else await selectionAction.press("Enter");
+    await selectedPreview.getByText(prompts[0], { exact: true }).waitFor();
+    assert.equal(
+      await page.locator("#catalog-preview-position").textContent(),
+      "1 of 2",
+    );
+    await page.locator("#catalog-preview-next").click();
+    assert.equal(
+      await page.locator("#catalog-preview-position").textContent(),
+      "2 of 2",
+    );
+    assert.equal(
+      await page.locator(".preview-reply").textContent(),
+      "Details ".repeat(30).trimEnd(),
+    );
+    await page.locator("#catalog-preview-close").click();
+    assert(await actionsButton.evaluate((n) => n === document.activeElement));
+    assert.equal(
+      await page.locator(".session-entry[data-selected]").count(),
+      2,
+    );
+    assert.equal(await page.locator(".unread-dot").count(), 3);
+    await page.locator("#query").fill("Similar");
     await row(1).press("p");
     await preview.getByText(prompts[1], { exact: true }).waitFor();
     peer.send(
@@ -172,6 +213,55 @@ async function verify(browser, phone) {
     await preview.waitFor({ state: "hidden" });
     assert.equal(
       await page.locator("#catalog-preview-prompt").textContent(),
+      "",
+    );
+    if (phone) await actionsButton.tap();
+    else await actionsButton.press("ArrowDown");
+    await selectionAction.click();
+    await selectedPreview.waitFor();
+    peer.send(
+      JSON.stringify({
+        method: "thread/archived",
+        params: { threadId: ids[2] },
+      }),
+    );
+    await page
+      .locator("#catalog-preview-position")
+      .getByText("1 of 1", { exact: true })
+      .waitFor();
+    assert.equal(
+      await page.locator(".preview-reply").textContent(),
+      replies[0],
+    );
+    // Release Open after a peer rename invalidates the query, before the next paint.
+    const open = selectedPreview.getByRole("button", { name: "Open session" });
+    await open.focus();
+    await page.keyboard.down("Space");
+    await page.evaluate(() => {
+      const frame = window.requestAnimationFrame.bind(window);
+      window.previewPaintQueued = new Promise((resolve) => {
+        window.requestAnimationFrame = (callback) => {
+          window.requestAnimationFrame = frame;
+          window.finishPreviewPaint = () => frame(callback);
+          resolve();
+          return 1;
+        };
+      });
+    });
+    threads[0].name = "Different report";
+    peer.send(
+      JSON.stringify({
+        method: "thread/name/updated",
+        params: { threadId: ids[0], threadName: threads[0].name },
+      }),
+    );
+    await page.evaluate(() => window.previewPaintQueued);
+    await page.keyboard.up("Space");
+    await page.evaluate(() => window.finishPreviewPaint());
+    await selectedPreview.waitFor({ state: "hidden" });
+    assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+    assert.equal(
+      await page.locator("#catalog-preview-reply").textContent(),
       "",
     );
     assert.deepEqual(reads, originalReads);
