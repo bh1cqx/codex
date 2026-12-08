@@ -4,6 +4,7 @@ const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const id = "00000000-0000-4000-8000-000000000010";
+const otherId = "00000000-0000-4000-8000-000000000011";
 const tool = (id, startedAtMs) => ({
   type: "commandExecution",
   id,
@@ -33,7 +34,7 @@ async function run(browser, mobile) {
     };
     let peer,
       snapshot = { id: "live", status: "inProgress", items: [done, first] };
-    await fixture([id], (frame) => {
+    await fixture([id, otherId], (frame) => {
       if (frame.method !== "thread/resume") return false;
       peer = frame.peer;
       peer.send(
@@ -41,7 +42,7 @@ async function run(browser, mobile) {
           id: frame.id,
           result: {
             thread: {
-              id,
+              id: frame.params.threadId,
               name: "Activity fixture",
               cwd: "/fixture",
               canAcceptDirectInput: true,
@@ -248,9 +249,15 @@ async function run(browser, mobile) {
     });
     await expectRow("unfinished", false, false);
     assert.equal(await page.locator("#messages .tool[data-live]").count(), 0);
+    const columns = Array.from({ length: 20 }, (_, i) => `column-${i}`).join(
+      "  ",
+    );
+    const wideLine = (i) => `Entry ${i}  ${columns}\n`;
     const last = {
       ...tool("returned", 50),
-      aggregatedOutput: outputLines(1, 80),
+      aggregatedOutput: Array.from({ length: 80 }, (_, i) =>
+        wideLine(i + 2),
+      ).join(""),
     };
     snapshot = { id: "live", status: "inProgress", items: [last] };
     peer.close();
@@ -261,6 +268,76 @@ async function run(browser, mobile) {
     peer.close();
     await page.getByText("Reconnecting", { exact: true }).waitFor();
     await expectRow("returned", false, true);
+    await row("returned").locator("summary").press("Enter");
+    await atOutputEnd("returned");
+    const returnedOutput = row("returned").locator(".command-output");
+    const reading = () =>
+      returnedOutput.evaluate((pre) => {
+        const selection = getSelection();
+        return {
+          left: pre.scrollLeft,
+          top: pre.scrollTop,
+          excerpt: selection.toString(),
+          anchor: selection.anchorOffset,
+          focus: selection.focusOffset,
+          column: selection.rangeCount
+            ? selection.getRangeAt(0).getBoundingClientRect().left -
+              pre.getBoundingClientRect().left
+            : null,
+          inset: selection.rangeCount
+            ? selection.getRangeAt(0).getBoundingClientRect().top -
+              pre.getBoundingClientRect().top
+            : null,
+        };
+      });
+    await returnedOutput.focus();
+    const outputFocused = await returnedOutput.evaluate(
+      (pre) => document.activeElement === pre,
+    );
+    await returnedOutput.evaluate((pre) => {
+      pre.scrollTo(200, 0);
+      const text = pre.firstChild;
+      const start = text.data.indexOf("column-4");
+      getSelection().setBaseAndExtent(text, start + 8, text, start);
+    });
+    const before = await reading();
+    assert.equal(before.left, 200);
+    assert.equal(before.top, 0);
+    assert.equal(before.excerpt, "column-4");
+    // The final read starts with a repeated header and includes bytes before the live first line.
+    const earlier = wideLine(2) + "Earlier output: ".repeat(12);
+    finish({
+      ...last,
+      status: "completed",
+      exitCode: 0,
+      aggregatedOutput: earlier + last.aggregatedOutput,
+    });
+    await row("returned").locator(".tool-meta").getByText(/Exit 0/).waitFor();
+    const after = await reading();
+    assert(after.left > before.left);
+    assert.ok(Math.abs(after.column - before.column) <= 1);
+    assert.equal(after.excerpt, before.excerpt);
+    assert.equal(after.anchor, before.anchor + earlier.length);
+    assert.equal(after.focus, before.focus + earlier.length);
+    assert.ok(Math.abs(after.inset - before.inset) <= 1);
+    if (outputFocused)
+      assert.ok(
+        await returnedOutput.evaluate((pre) => document.activeElement === pre),
+      );
+
+    snapshot = {
+      id: "live",
+      status: "inProgress",
+      items: [
+        { ...last, aggregatedOutput: "Another session\n" + last.aggregatedOutput },
+      ],
+    };
+    await page.locator("#back").click();
+    await page.locator(`.session-row[data-thread-id="${otherId}"]`).click();
+    await returnedOutput.getByText("Another session", { exact: false }).waitFor();
+    await atOutputEnd("returned");
+    assert.equal(await returnedOutput.evaluate((pre) => pre.scrollLeft), 0);
+    assert.equal(await page.evaluate(() => getSelection().toString()), "");
   } finally {
     await context.close();
   }
