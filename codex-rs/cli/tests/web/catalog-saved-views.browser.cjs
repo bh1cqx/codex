@@ -104,6 +104,10 @@ function host() {
       const previous = saved.findIndex((item) => item.name === view?.name);
       let error;
       if (operation === "list") {
+        if (params.includeNoColor) {
+          reply({ error: { code: -32602, message: "Invalid saved view request." } });
+          return true;
+        }
         reads++;
         assert.deepEqual(params, {});
       } else {
@@ -847,6 +851,23 @@ async function keyboardNavigation(browser, width) {
     assert(await heading.isVisible());
     assert(await focused(closeButton(page)));
     await close();
+    await act(page.locator("#filter-color"), phone);
+    await act(
+      page.getByRole("menuitemradio", { name: "No color", exact: true }),
+      phone,
+    );
+    await open();
+    await picker(page)
+      .getByText(/This host remembers No color in this tab/)
+      .waitFor();
+    assert(await nameField(page).isDisabled());
+    assert(await saveButton(page).isDisabled());
+    await act(choice(page, other), phone);
+    await picker(page).waitFor({ state: "hidden" });
+    assert.match(
+      await page.locator("#filter-color").getAttribute("title"),
+      /Blue/,
+    );
     saved.splice(0);
     await open();
     await picker(page).getByText("No saved views yet.").waitFor();
