@@ -5,6 +5,9 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 const id = "00000000-0000-4000-8000-000000000101";
 const paths = ["rules/accounts.ts", "rules/ledger.ts", "rules/shipping.ts"];
 const needle = "Ledger.+[X]";
+const statement = "const invoiceDepartment = 418";
+const oldStatement = "const previousCategory = 418";
+const indented = (text) => `${" ".repeat(180)}${text};`;
 function patch(path, before, after) {
   return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -12 +30 @@\n-${before}\n+${after}\n`;
 }
@@ -13,7 +16,7 @@ const latest = {
   status: "completed",
   items: [],
   diff:
-    patch(paths[0], "old()", "ready()") +
+    patch(paths[0], indented(oldStatement), indented(statement)) +
     patch(paths[1], `check${needle}()`, "validate()") +
     patch(paths[2], "old()", `check${needle.toUpperCase()}()`),
 };
@@ -68,6 +71,7 @@ async function check(browser, phone) {
       } else if (method === "web/preferences/get")
         send({
           diffLayout: phone ? "unified" : "split",
+          diffWrap: false,
           palette: "github",
           colorScheme: "light",
         });
@@ -143,6 +147,33 @@ async function check(browser, phone) {
     await choose(paths[0]);
     await show();
     assert.equal(await query.inputValue(), "");
+    await query.fill(statement);
+    await hit(paths[0], statement, "newLine", 30, "1 of 1");
+    const clipped = await page.evaluate(() => {
+      const [range] = CSS.highlights.get("diff-find");
+      const box = range.startContainer.parentElement.closest("pre");
+      const right =
+        box.getBoundingClientRect().left + box.clientLeft + box.clientWidth;
+      const first = range.getClientRects()[0];
+      box.scrollLeft += first.right - right + 10;
+      return (
+        range.getClientRects().length > 1 &&
+        range.getBoundingClientRect().right > right
+      );
+    });
+    assert(clipped, "The end of the match should start outside the patch");
+    await query.press("Enter");
+    const visible = await page.evaluate(() => {
+      const [range] = CSS.highlights.get("diff-find");
+      const box = range.startContainer.parentElement.closest("pre");
+      const left = box.getBoundingClientRect().left + box.clientLeft;
+      const hit = range.getBoundingClientRect();
+      return hit.left >= left - 1 && hit.right <= left + box.clientWidth + 1;
+    });
+    assert(
+      visible,
+      "Find clipped the part of the phrase after the inline change",
+    );
     await query.press("Escape");
     const menu = page.locator("#diff-files-toggle");
     if (

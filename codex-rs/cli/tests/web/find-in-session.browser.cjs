@@ -26,9 +26,24 @@ const turn = (id, text) => ({
   ],
 });
 const latest = turn("recent", "İstanbul neutral answer. Later i.");
+const passage =
+  "warehouse coupons returns parcels forecasts reserves receipts invoices quotas sensors charges suppliers surveys delivery apparel service catalog stories shipping balances testing packing across distribution centers and store inventory ledgers";
 const older = turn(
   "older",
-  'Cerulean paper. Another CERULEAN match. :codex-followup[Inspect sample]{prompt="check the private notes"} A third cerULEan match.',
+  [
+    "Cerulean paper.",
+    "```text",
+    ...Array.from({ length: 68 }, (_, i) => `Sample ${i}`),
+    `${"field ".repeat(60)}CERULEAN match`,
+    "```",
+    ':codex-followup[Inspect sample]{prompt="check the private notes"} A third cerULEan match.',
+    "",
+    "Earlier notes for the review. ".repeat(125),
+    "",
+    passage,
+    "",
+    "Additional detail below the match. ".repeat(45),
+  ].join("\n"),
 );
 async function check(browser, phone) {
   const p = await browser.newPage({
@@ -50,6 +65,12 @@ async function check(browser, phone) {
         calls.push({ method, params });
         const send = (result) => peer.send(JSON.stringify({ id, result }));
         if (method === "initialize") send({ userAgent: "test/0.174.0" });
+        else if (method === "web/preferences/get" && phone)
+          send({
+            colorScheme: "light",
+            palette: "github",
+            mobileFontSizes: { reply: 24 },
+          });
         else if (method === "thread/list")
           send({
             data:
@@ -86,7 +107,12 @@ async function check(browser, phone) {
           }
           const index = params.cursor === "third" ? 2 : params.cursor ? 1 : 0;
           const message = older.items[0];
-          const match = [...message.text.matchAll(/cerulean/gi)][index];
+          const lookingForPassage = params.searchTerm === passage;
+          const match = [
+            ...message.text.matchAll(
+              lookingForPassage ? new RegExp(passage, "g") : /cerulean/gi,
+            ),
+          ][index];
           const respond = () =>
             send({
               data: [
@@ -101,7 +127,9 @@ async function check(browser, phone) {
                   turnCursor: "owner-bound-anchor",
                 },
               ],
-              nextCursor: ["second", "third", null][index],
+              nextCursor: lookingForPassage
+                ? null
+                : ["second", "third", null][index],
             });
           if (holdOccurrence) {
             pending = respond;
@@ -260,8 +288,31 @@ async function check(browser, phone) {
           range.toString(),
         ),
     );
-    if (highlighted && (await p.evaluate(() => !!RegExp.escape)))
+    if (highlighted && (await p.evaluate(() => !!RegExp.escape))) {
       assert.deepEqual(highlighted, ["CERULEAN"]);
+      const visible = await match.evaluate((message) => {
+        const [range] = CSS.highlights.get("conversation-find");
+        const hit = range.getBoundingClientRect();
+        return [
+          message.querySelector("pre"),
+          message.closest("#history"),
+        ].every((pane) => {
+          const box = pane.getBoundingClientRect();
+          const left = box.left + pane.clientLeft;
+          const top = box.top + pane.clientTop;
+          return (
+            hit.left >= left - 1 &&
+            hit.right <= left + pane.clientWidth + 1 &&
+            hit.top >= top - 1 &&
+            hit.bottom <= top + pane.clientHeight + 1
+          );
+        });
+      });
+      assert(
+        visible,
+        "The selected occurrence is clipped by its code block or transcript",
+      );
+    }
     assert(
       calls.some(
         (q) =>
@@ -305,7 +356,36 @@ async function check(browser, phone) {
     await press(p.locator("#find-prompt"));
     assert.equal(await search.inputValue(), "");
     assert.equal(await author.inputValue(), "all");
-    await search.press("Escape");
+    if (phone) {
+      await search.fill(passage);
+      await options.locator("mark").filter({ hasText: passage }).waitFor();
+      await press(options.first());
+      await chooser.waitFor({ state: "hidden" });
+      const fit = await match.evaluate((message) => {
+        const [range] = CSS.highlights.get("conversation-find");
+        const hit = range.getBoundingClientRect();
+        const history = message.closest("#history");
+        const top = history.getBoundingClientRect().top + history.clientTop;
+        return {
+          text: range.toString(),
+          lines: range.getClientRects().length,
+          height: hit.height,
+          viewport: history.clientHeight,
+          visible:
+            hit.top >= top - 1 && hit.bottom <= top + history.clientHeight + 1,
+        };
+      });
+      assert.equal(fit.text, passage);
+      assert(
+        fit.lines > 1 &&
+          fit.height > fit.viewport / 2 &&
+          fit.height < fit.viewport,
+      );
+      assert(
+        fit.visible,
+        "The last line of the wrapped search result is clipped",
+      );
+    } else await search.press("Escape");
     await press(p.locator("#back"));
     await p.locator("#workspace:not(.reading)").waitFor();
     assert.equal(await query.inputValue(), needle);

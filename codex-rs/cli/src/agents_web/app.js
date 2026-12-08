@@ -35,6 +35,7 @@ import {
   sessionDiff,
 } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
+import { revealViewerRange } from "./viewer-display.js";
 import {
   inlineImagePreview,
   installFilePreview,
@@ -7891,6 +7892,8 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   );
   if (!found || !active()) return false;
   followingLatest = false;
+  // Older turns can show the context sidebar and narrow the transcript.
+  renderSessionContext();
   renderHistory(false);
   const dest = point.itemId
     ? $("messages").querySelector(
@@ -7917,12 +7920,7 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   dest.tabIndex = -1;
   dest.focus({ preventScroll: true });
   dest.scrollIntoView({ block: point.itemId ? "center" : "start" });
-  if (target) {
-    const text = target.getBoundingClientRect(),
-      view = scroller.getBoundingClientRect();
-    if (text.height && (text.top < view.top || text.bottom > view.bottom))
-      scroller.scrollTop += text.top - view.top - view.height / 2;
-  }
+  if (target) revealViewerRange(target, scroller);
   $("jump").hidden = false;
   return true;
 }
