@@ -5107,13 +5107,15 @@ pre {
     gap: 0;
   }
 }
-@container (max-width: 285px) {
+@container (max-width: 285px) or ((max-width: 340px) and (max-width: calc(3em + 261px))) {
   #reset-catalog-filters .icon {
     display: block;
   }
   #reset-catalog-filters > span {
     display: none;
   }
+}
+@container (max-width: 285px) {
   @media (pointer: fine) {
     .catalog .catalog-heading .catalog-actions button {
       width: 32px;
@@ -6553,6 +6555,9 @@ dialog h2 {
   align-items: center;
   gap: 4px;
 }
+.saved-view-row:has(.saved-view-rename) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
 .saved-view-row .directory-choice {
   min-width: 0;
   min-height: 44px;
@@ -6581,6 +6586,21 @@ dialog h2 {
   border-top: 1px solid var(--line);
   padding-top: 12px;
   margin-top: 4px;
+}
+.saved-view-row .saved-view-rename:is(:hover, :focus-visible) {
+  color: var(--accent);
+}
+.saved-view-save[data-renaming] {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10ch), 1fr));
+}
+.saved-view-save[data-renaming] button {
+  overflow-wrap: normal;
+}
+.saved-view-save[data-renaming] label {
+  grid-column: 1 / -1;
+}
+.saved-view-save[data-renaming] :is(.saved-view-scope, .saved-view-hint) {
+  display: none;
 }
 .saved-view-save h3,
 .saved-view-save p {
@@ -6973,6 +6993,17 @@ dialog h2 {
   }
   #new-session .wide-label {
     display: none;
+  }
+}
+@container (min-width: 341px) and (max-width: calc(6.5em + 280px)) {
+  @media (pointer: coarse) and (min-width: 371px) and (max-width: 480px) {
+    .catalog-heading:has(#reset-catalog-filters:not([hidden])) #new-session {
+      width: 44px;
+      padding: 0;
+    }
+    .catalog-heading:has(#reset-catalog-filters:not([hidden])) #new-session > span {
+      display: none;
+    }
   }
 }
 @media (max-width: 370px) {
