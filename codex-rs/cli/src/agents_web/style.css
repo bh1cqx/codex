@@ -4873,6 +4873,8 @@ pre {
     flex-wrap: wrap;
     row-gap: 4px;
   }
+}
+@media (pointer: coarse) {
   @container (max-width: 320px) {
     .reading .catalog-search {
       display: grid;
