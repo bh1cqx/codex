@@ -2221,7 +2221,10 @@ kbd {
 }
 #side-conversations {
   flex: none;
-  gap: 4px;
+  gap: 6px;
+  margin-inline: 6px;
+  padding-inline: 8px;
+  border-radius: 5px;
 }
 #side-conversations .side-chat-symbol {
   position: relative;
@@ -2231,7 +2234,6 @@ kbd {
 #side-conversations[data-has-chats] {
   color: var(--accent);
   background: var(--selected);
-  border-radius: 5px;
 }
 #side-conversations[data-has-chats] .side-chat-symbol::after {
   content: "";

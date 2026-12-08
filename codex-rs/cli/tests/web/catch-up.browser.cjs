@@ -4,12 +4,17 @@ const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const first = "11111111-1111-7111-8111-111111111111",
   second = "22222222-2222-7222-8222-222222222222";
+const third = "33333333-3333-7333-8333-333333333333";
 async function visits(browser) {
   const ctx = await browser.newContext({
     viewport: { width: 1280, height: 900 },
   });
   try {
-    await fixture([first, second])(ctx);
+    const requests = [];
+    await fixture([first, second, third], ({ method }) => {
+      requests.push(method);
+      return false;
+    })(ctx);
     const page = await ctx.newPage();
     await page.goto(`${origin}/#token=test`);
     const open = (id) =>
@@ -39,6 +44,52 @@ async function visits(browser) {
         .filter({ hasText: "Open here" })
         .count(),
       1,
+    );
+    await page.locator("#close-navigator").click();
+    await open(second);
+    await page.waitForURL(`**thread=${second}*`);
+    await open(third);
+    await page.waitForURL(`**thread=${third}*`);
+    await switcher();
+    const options = page.locator("#navigator-list [role=option]");
+    const order = () =>
+      options.evaluateAll((nodes) => nodes.map((node) => node.id));
+    const base = await order();
+    const recent = page.getByRole("button", { name: "Recently opened first" });
+    const beforeSort = requests.length;
+    await recent.click();
+    assert.equal(await recent.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(
+      await order(),
+      [second, first, third].map((id) => `navigator-session-${id}`),
+    );
+    await recent.click();
+    assert.deepEqual(await order(), base);
+    assert.deepEqual(
+      requests
+        .slice(beforeSort)
+        .filter((method) =>
+          ["thread/list", "thread/search", "thread/resume"].includes(method),
+        ),
+      [],
+    );
+    await recent.click();
+    await page.locator("#navigator-search").press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(`**thread=${first}*`);
+    await switcher();
+    assert.equal(await recent.getAttribute("aria-pressed"), "false");
+    await page.setViewportSize({ width: 320, height: 740 });
+    const query = page.locator("#navigator-search");
+    await query.evaluate((field) =>
+      field.parentElement.style.setProperty("--other-font-size", "24px"),
+    );
+    const field = await query.boundingBox();
+    const button = await recent.boundingBox();
+    assert(button.y >= field.y + field.height);
+    assert.equal(
+      field.width,
+      (await page.locator(".navigator-query").boundingBox()).width,
     );
     const fresh = await ctx.newPage();
     await fresh.goto(`${origin}/#token=test`);

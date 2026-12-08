@@ -186,15 +186,17 @@
 }
 .navigator-query {
   display: flex;
+  flex-wrap: wrap;
   align-items: stretch;
   gap: 6px;
   margin-block: 6px;
 }
 #navigator-search {
-  flex: 1;
+  flex: 1 1 12ch;
   min-width: 0;
 }
 #navigator-sort {
+  margin-inline-start: auto;
   padding-inline: 8px;
   font-size: var(--other-font-size, 12px);
   white-space: nowrap;
