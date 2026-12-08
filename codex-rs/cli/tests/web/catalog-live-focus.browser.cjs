@@ -473,6 +473,108 @@ async function verify(browser, phone, liveMoves = false) {
     await context.close();
   }
 }
+async function verifyRenameWhileFiltered(browser) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  try {
+    const ids = Array.from(
+      { length: 24 },
+      (_, i) => `00000000-0000-4000-9000-${String(i + 1).padStart(12, "0")}`,
+    );
+    const peers = new Set();
+    const renames = [];
+    const resumes = [];
+    await fixture(ids, ({ peer, method, params }) => {
+      peers.add(peer);
+      if (method === "thread/resume") resumes.push(params.threadId);
+      if (method !== "thread/name/set") return false;
+      renames.push(params);
+      // The fixture stores the name and acknowledges the writer first.
+      queueMicrotask(() => {
+        for (const viewer of peers)
+          viewer.send(
+            JSON.stringify({
+              method: "thread/name/updated",
+              params: { threadId: params.threadId, threadName: params.name },
+            }),
+          );
+      });
+      return false;
+    })(context);
+    const reader = await context.newPage();
+    const editor = await context.newPage();
+    reader.setDefaultTimeout(5000);
+    editor.setDefaultTimeout(5000);
+    const row = (page, i) =>
+      page.locator(`.session-row[data-thread-id="${ids[i]}"]`);
+    const query = reader.locator("#query");
+    const dialog = reader.locator("#dialog");
+    const field = dialog.getByRole("textbox");
+    const startRename = async (page, i) => {
+      await row(page, i).press("Shift+F10");
+      await page
+        .getByRole("menuitem", { name: "Rename", exact: true })
+        .press("Enter");
+    };
+    for (const page of [reader, editor]) {
+      await page.goto(`${origin}/#token=test`);
+      await row(page, 23).waitFor();
+    }
+    for (const [target, filter, action, adjacent] of [
+      [14, "Fixture", "save", 15],
+      [23, "Fixture", "cancel", 22],
+      [20, "Fixture 20", "cancel", null],
+    ]) {
+      await query.fill(filter);
+      await startRename(reader, target);
+      await field.fill("Reviewed locally");
+      await startRename(editor, target);
+      await editor.locator("#dialog input").fill("Reviewed elsewhere");
+      await editor
+        .getByRole("button", { name: "Save name", exact: true })
+        .click();
+      await row(reader, target).waitFor({ state: "detached" });
+      await reader.bringToFront();
+      await reader.evaluate(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        // Refresh joins the foreground catalog read and exposes its completion.
+        document.getElementById("refresh").click();
+      });
+      await reader.waitForFunction(
+        () => !document.getElementById("refresh").disabled,
+      );
+      await reader.evaluate(() => new Promise(requestAnimationFrame));
+      assert.equal(await row(reader, target).count(), 0);
+      await field.press(action === "save" ? "Enter" : "Escape");
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(await query.inputValue(), filter);
+      assert.deepEqual(renames.splice(0), [
+        { threadId: ids[target], name: "Reviewed elsewhere" },
+        ...(action === "save"
+          ? [{ threadId: ids[target], name: "Reviewed locally" }]
+          : []),
+      ]);
+      if (adjacent === null) {
+        await reader.locator("#query:focus, #filters :focus").waitFor();
+        assert.equal(await reader.locator(".session-row").count(), 0);
+        assert.deepEqual(resumes, []);
+      } else {
+        await row(reader, adjacent).and(reader.locator(":focus")).waitFor();
+        await reader.keyboard.press("Enter");
+        await reader.waitForURL(
+          (url) => url.searchParams.get("thread") === ids[adjacent],
+        );
+        assert.deepEqual(resumes.splice(0), [ids[adjacent]]);
+        await reader.locator("#back").click();
+        await query.waitFor();
+      }
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 async function verifyPendingStatusPosition(browser) {
   const page = await browser.newPage({
     viewport: { width: 320, height: 800 },
@@ -813,6 +915,7 @@ if (require.main === module)
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
+      await verifyRenameWhileFiltered(browser);
       await verifyPendingStatusPosition(browser);
       await verifyPreviewReadingRow(browser);
       for (const phone of [false, true]) {

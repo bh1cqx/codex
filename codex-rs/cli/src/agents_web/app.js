@@ -4558,6 +4558,20 @@ function adjacentCatalogRow(list, order, id) {
   )?.querySelector(".session-row");
 }
 
+function catalogFocusTarget(list, order, id, control = ".session-row") {
+  const entry = $(`session-entry-${id}`);
+  if (entry?.hidden)
+    return list.querySelector(
+      `.group-toggle[aria-controls~="${CSS.escape(entry.id)}"]`,
+    );
+  return (
+    entry?.querySelector(control) ||
+    entry?.querySelector(".session-row") ||
+    adjacentCatalogRow(list, order, id) ||
+    activeCatalogFilter()
+  );
+}
+
 function catalogReturnScope() {
   const query = $("query").value;
   if (pastedSessionLink(query.trim())?.error) return null;
@@ -5705,22 +5719,10 @@ function renderCatalog(calendarChanged = false) {
   syncSelectionActions(sessionSelection.count);
   syncPinReorder();
   if (focusedId) {
-    const getControl = (updated = $(`session-entry-${focusedId}`)) => {
-      if (updated?.hidden)
-        return list.querySelector(
-          `.group-toggle[aria-controls~="${CSS.escape(updated.id)}"]`,
-        );
-      if (updated)
-        return (
-          updated.querySelector(control) || updated.querySelector(".session-row")
-        );
-      return (
-        adjacentCatalogRow(list, previous.keys(), focusedId) ||
-        activeCatalogFilter()
-      );
-    };
+    const getControl = () =>
+      catalogFocusTarget(list, previous.keys(), focusedId, control);
     const updated = $(`session-entry-${focusedId}`);
-    const target = getControl(updated);
+    const target = getControl();
     if (
       (!updated || updated.hidden || (!menuTrigger && !entry.isConnected)) &&
       target !== document.activeElement
@@ -14354,6 +14356,42 @@ function editDialog(mode, target = state?.thread, project) {
       submit.disabled = false;
     }
   };
+  const list = $("session-list");
+  if (
+    mode === "rename" &&
+    list.contains(document.activeElement) &&
+    document.activeElement.closest(".session-entry")?.id ===
+      `session-entry-${id}`
+  ) {
+    const order = [...renderedLists.get(list).keys()];
+    const scope = catalogReturnScope();
+    const connection = batchConnection;
+    const selected = state.selectedId;
+    const modal = $("dialog");
+    modal.addEventListener(
+      "close",
+      () => {
+        const focused = document.activeElement;
+        if (
+          (focused !== document.body && !modal.contains(focused)) ||
+          document.querySelector("dialog[open]") ||
+          body.parentElement !== $("dialog-body") ||
+          connection !== batchConnection ||
+          selected !== state.selectedId ||
+          scope !== catalogReturnScope() ||
+          !$("catalog").clientHeight
+        )
+          return;
+        // A rename acknowledgment can precede the frame that returns its row to the filter.
+        renderCatalog();
+        const next = catalogFocusTarget(list, order, id);
+        next?.focus({ preventScroll: true });
+        if (next && !catalogControlInView(next))
+          next.scrollIntoView({ block: "nearest" });
+      },
+      { once: true },
+    );
+  }
   dialog(title, body, [cancel, submit], account);
   if (sideArchive) {
     cancel.focus({ preventScroll: true });
