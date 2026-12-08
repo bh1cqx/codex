@@ -359,6 +359,9 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.branch-group-option .option-name strong:has(mark) {
+  -webkit-line-clamp: none;
+}
 .option-directory {
   direction: rtl;
   text-align: left;

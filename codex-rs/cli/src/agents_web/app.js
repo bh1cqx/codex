@@ -4543,6 +4543,7 @@ function updateCatalogRowSearch(node, thread, search) {
     previous &&
     previous.match === match &&
     previous.title === title &&
+    previous.branch === search.branch &&
     previous.preview === search.preview &&
     previous.operation === operation &&
     previous.latestPrompt === search.latestPrompt &&
@@ -4591,8 +4592,15 @@ function updateCatalogRowSearch(node, thread, search) {
     );
     if (current !== badge) badge.replaceWith(current);
   }
-  if (search.branch)
+  const branchBadge = search.branch && node.querySelector(".row-branch");
+  if (branchBadge) {
+    if (previous && previous.branch !== search.branch) {
+      branchBadge.title = `Recorded Git branch: ${search.branch}`;
+      branchBadge.setAttribute("aria-label", branchBadge.title);
+      branchBadge.firstElementChild.textContent = search.branch;
+    }
     node.classList.toggle("show-row-branch", !match?.test(search.branch));
+  }
   const failure = node.querySelector(".row-last-failure");
   const failureMatches =
     failure && markCatalogMatch(failure, failedTurnLabel, match);
@@ -5091,7 +5099,45 @@ function qualifyProjectGroups(groups) {
   }
 }
 
-function projectGroupLabel(name, suffix, visibleId) {
+let branchTails;
+function labelBranchGroups(groups) {
+  const literal = groups.get("branch/Pinned");
+  if (literal && groups.has("pinned")) literal.label = "Pinned (Git branch)";
+  if (
+    branchTails?.size === groups.size &&
+    [...groups.keys()].every((key) => branchTails.has(key))
+  ) {
+    for (const [key, group] of groups) group.branchTail = branchTails.get(key);
+    return;
+  }
+  const byTip = new Map();
+  for (const [key, group] of groups) {
+    if (!key.startsWith("branch/")) continue;
+    const tip = group.label.split("/").at(-1);
+    if (!byTip.has(tip)) byTip.set(tip, []);
+    byTip.get(tip).push(group);
+  }
+  for (const peers of byTip.values()) {
+    if (peers.length < 2) continue;
+    const labels = directoryLabels(peers.map((group) => group.label));
+    const suffixes = distinctiveDirectorySuffixes(labels);
+    for (const group of peers)
+      group.branchTail =
+        suffixes.get(group.label)?.suffix ?? labels.get(group.label);
+  }
+  branchTails = new Map(
+    Array.from(groups, ([key, group]) => [key, group.branchTail]),
+  );
+}
+
+function distinctGroupLabel(name, suffix, visibleId, branchTail) {
+  if (branchTail) {
+    const label = el("bdi", "group-label branch-group-label");
+    const prefix = name.slice(0, name.length - branchTail.length);
+    if (prefix) label.append(el("span", "branch-label-prefix", prefix));
+    label.append(el("bdi", "branch-label-tail", branchTail));
+    return label;
+  }
   const label = el("span", "group-label project-group-label");
   const tail = suffix ? null : /^(.*?[\s/_.-]+)([^\s/_.-]+)$/su.exec(name);
   if (suffix || tail) {
@@ -5133,7 +5179,7 @@ function catalogEntries(
   const yesterday = today && new Date(today);
   if (yesterday) yesterday.setDate(yesterday.getDate() - 1);
   let exact;
-  for (const { thread, row, group, color, needsResponse } of visible) {
+  for (const { thread, row, group, color, branch, needsResponse } of visible) {
     if (thread.id === exactId) {
       preferredPreviews?.add(row.key);
       exact = row;
@@ -5161,6 +5207,9 @@ function catalogEntries(
     } else if (grouping === "model") {
       label = thread.model || "Unknown model";
       key = `model/${label}`;
+    } else if (grouping === "branch") {
+      key = branch ? `branch/${branch}` : "branch";
+      label = branch || "No recorded branch";
     } else if (grouping === "project" && thread.projectId) {
       label =
         client.projectName(thread.projectId) ||
@@ -5191,12 +5240,14 @@ function catalogEntries(
         (draftEdits.get(right.key) ?? 0) - (draftEdits.get(left.key) ?? 0),
     );
   if (grouping === "project") qualifyProjectGroups(groups);
+  if (grouping === "branch") labelBranchGroups(groups);
+  else branchTails = undefined;
   const showHeadings = grouping !== "recent" || groups.has("pinned");
   const order = Object.keys(groupNames);
   const entries = [...groups]
     .sort(([a, left], [b, right]) => {
-      if (a === "pinned" || b === "color/none") return -1;
-      if (b === "pinned" || a === "color/none") return 1;
+      if (a === "pinned" || b === "color/none" || b === "branch") return -1;
+      if (b === "pinned" || a === "color/none" || a === "branch") return 1;
       if (grouping === "status") return order.indexOf(a) - order.indexOf(b);
       if (grouping === "day")
         return (right.lastActive ?? -Infinity) - (left.lastActive ?? -Infinity);
@@ -5206,7 +5257,7 @@ function catalogEntries(
       );
     })
     .flatMap(([key, section]) => {
-      const { label: base, suffix, visibleId, rows, swatch, waiting, projectId } =
+      const { label: base, suffix, visibleId, branchTail, rows, swatch, waiting, projectId } =
         section;
       const expanded = !showHeadings || !collapsed.has(key);
       const entries = rows.map((row) => {
@@ -5215,6 +5266,7 @@ function catalogEntries(
       });
       if (!showHeadings) return entries;
       const directory = key.startsWith("directory/");
+      const branch = key.startsWith("branch/");
       const label = suffix ? `${base} · ${suffix}` : base;
       const name = directory
         ? (catalogDirectories().get(label) ?? label)
@@ -5230,20 +5282,20 @@ function catalogEntries(
       });
       const heading = {
         key: `group/${key}`,
-        version: [label, name, suffix, visibleId],
+        version: [label, name, suffix, visibleId, branchTail],
         build() {
           const item = el("li", "group-row");
           const h2 = el("h2");
           const toggle = el("button", "group-toggle");
           toggle.type = "button";
           toggle.dataset.group = key;
-          if (directory || projectId) toggle.title = label;
+          if (directory || projectId || branch) toggle.title = label;
           const chevron = icon("chevron");
           chevron.classList.add("group-chevron");
           toggle.append(
             chevron,
-            projectId
-              ? projectGroupLabel(base, suffix, visibleId)
+            projectId || branch
+              ? distinctGroupLabel(base, suffix, visibleId, branchTail)
               : el("span", "group-label", name),
             el("span", "group-waiting"),
             el("span", "group-count"),
@@ -6081,6 +6133,7 @@ function renderCatalog(calendarChanged = false) {
   if (reloadedSelection && reloadedSelection.scope !== catalogReturnScope())
     reloadedSelection = null;
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
+    branchTails = undefined;
     catalogDirectory = "";
     catalogColor = "";
     filter = "all";
@@ -6312,6 +6365,10 @@ function renderCatalog(calendarChanged = false) {
     const lastActive = recency(thread);
     const color = colors?.[thread.id];
     const branch = recordedGitBranch(thread.gitInfo);
+    const rowBranch =
+      grouping === "branch" && !thread.isPinned && thread.id !== exactId
+        ? null
+        : branch;
     const search = {
       match,
       title: threadTitle(thread),
@@ -6343,6 +6400,7 @@ function renderCatalog(calendarChanged = false) {
       thread,
       group,
       color,
+      branch,
       needsResponse: key === "input" || key === "approval",
       row: {
         key: thread.id,
@@ -6353,7 +6411,7 @@ function renderCatalog(calendarChanged = false) {
           draft,
           filter === "drafts",
           thread.cwd,
-          branch,
+          Boolean(rowBranch),
           grouping === "status" && !thread.isPinned && group,
           lastTurnFailed,
           JSON.stringify(upcomingWake(thread)),
@@ -6362,7 +6420,7 @@ function renderCatalog(calendarChanged = false) {
         build: () =>
           sessionRow(
             thread,
-            branch,
+            rowBranch,
             displayStatus,
             color,
             lastTurnFailed,

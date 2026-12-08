@@ -3127,6 +3127,8 @@ export function installNavigator({
       option.className = "navigator-option";
       if (mode === "groups") {
         option.classList.add("group-option");
+        if (row.id.startsWith("branch/"))
+          option.classList.add("branch-group-option");
         option.id = `navigator-group-${++groupOptionId}`;
       } else {
         if (mode === "outline") option.classList.add("outline-option");
