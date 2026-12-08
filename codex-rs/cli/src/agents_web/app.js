@@ -7138,10 +7138,12 @@ function renderItem(
       if (user) byline.prepend(action);
       else byline.append(action);
     }
-    if (checkpoint) {
+    if (user) {
+      // Keep the prompt text and its selection when rollback availability changes.
       const action = button("", "message-revert", () =>
         showCheckpointDialog(turn.id),
       );
+      action.hidden = !checkpoint;
       action.title = "Roll back to before this prompt";
       action.setAttribute("aria-label", action.title);
       action.setAttribute("aria-haspopup", "dialog");
@@ -9262,20 +9264,56 @@ function renderRecap(
   return row;
 }
 
-function historyReadingAnchor() {
+function historyReadingAnchor(preferSelected = false) {
   const box = scroller.getBoundingClientRect();
-  const messages = $("messages").getBoundingClientRect();
   if (!box.height) return;
-  // Short user prompts occupy only the right edge of the reading column.
-  for (const x of [messages.left + messages.width / 2, messages.right - 2]) {
-    for (const fraction of [0.5, 0.25, 0.75]) {
-      const row = document
-        .elementFromPoint(x, box.top + box.height * fraction)
-        ?.closest("[data-item-id], [data-disclosure-key], #messages > *");
-      if (row && scroller.contains(row))
-        return { row, top: row.getBoundingClientRect().top };
+  const messages = $("messages");
+  let selectedRange, visibleSelection;
+  const selection = preferSelected && getSelection();
+  if (selection?.rangeCount && !selection.isCollapsed) {
+    const range = selection.getRangeAt(0);
+    const ancestor = range.commonAncestorContainer;
+    const text = range.getBoundingClientRect();
+    if (
+      messages.contains(ancestor) &&
+      text.top < box.bottom &&
+      text.bottom > box.top
+    ) {
+      const element =
+        ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement;
+      const row = element?.closest("[data-item-id]");
+      if (row) return { row, top: row.getBoundingClientRect().top };
+      selectedRange = range;
+      visibleSelection = text;
     }
   }
+  const column = messages.getBoundingClientRect();
+  const top = Math.max(box.top, visibleSelection?.top ?? box.top);
+  const bottom = Math.min(box.bottom, visibleSelection?.bottom ?? box.bottom);
+  const middle = (box.top + box.bottom) / 2;
+  let fallback, closest, distance = Infinity;
+  // A short prompt between two selected replies may sit entirely at the right edge.
+  for (const fraction of [0.5, 0.25, 0.75]) {
+    const y = top + (bottom - top) * fraction;
+    for (const x of [column.left + column.width / 2, column.right - 2]) {
+      const row = document
+        .elementFromPoint(x, y)
+        ?.closest("[data-item-id], [data-disclosure-key], #messages > *");
+      if (!row || !messages.contains(row)) continue;
+      const bounds = row.getBoundingClientRect();
+      const anchor = { row, top: bounds.top };
+      if (!selectedRange) return anchor;
+      fallback ??= anchor;
+      if (row.hasAttribute("data-item-id") && selectedRange.intersectsNode(row)) {
+        const delta = Math.abs((bounds.top + bounds.bottom) / 2 - middle);
+        if (delta < distance) {
+          closest = anchor;
+          distance = delta;
+        }
+      }
+    }
+  }
+  return closest ?? fallback;
 }
 
 // Keep lightweight reading positions for the 32 most recent transcripts in this tab.
@@ -9737,7 +9775,8 @@ function renderHistory(changedThread) {
       openingUnread?.id !== state.selectedId &&
       !pendingReading &&
       pendingTurnLink?.owner !== state.selectedId;
-  const anchor = !followingLatest && historyReadingAnchor();
+  const anchor =
+    !followingLatest && historyReadingAnchor(renderedUnread !== unreadKey);
   const first = state.turns[0]?.id;
   const prepended =
     !changedThread &&
@@ -9922,12 +9961,20 @@ function renderHistory(changedThread) {
               linkPrompt,
             ),
         };
-        if (item === checkpoint) entry.version = [item, "checkpoint"];
+        if (item.type === "userMessage") {
+          entry.update = (node) => {
+            const action = node.querySelector(".message-revert");
+            const hidden = item !== checkpoint;
+            if (action.hidden !== hidden) {
+              action.toggleAttribute("data-reserve-space", hidden);
+              action.hidden = hidden;
+            }
+          };
+        }
         if (linkPrompt) {
           needsLiveLink = false;
           entry.version = [
             item,
-            item === checkpoint,
             "turn-link",
             rows && JSON.stringify(rows),
           ];
@@ -15655,6 +15702,17 @@ function render() {
   checkSearchOwner(calendarChanged);
   const id = state.selectedId;
   const changedThread = renderedThread !== id;
+  // A turn transition can resize both the header and the first-unread divider.
+  const turnChangeAnchor =
+    !changedThread &&
+    !followingLatest &&
+    !touchingHistory &&
+    !pendingReading &&
+    !pendingTurnLink &&
+    !openingUnread &&
+    !$("diff-panel").open &&
+    previousLiveTurn !== state.activeTurnId &&
+    historyReadingAnchor(true);
   if (changedThread) {
     settleLatest = false;
     detailsToggle.setAttribute("aria-expanded", "false");
@@ -15891,6 +15949,8 @@ function render() {
   }
   renderQueue();
   composerState();
+  if (turnChangeAnchor && !followingLatest)
+    restoreHistoryReadingAnchor(turnChangeAnchor);
   if (
     draftHandoffFocus &&
     state.thread?.id === (launchSide || singleThreadId) &&
