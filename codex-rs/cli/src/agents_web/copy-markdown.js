@@ -51,6 +51,10 @@ function linkTarget(link) {
     )
       return "";
   }
+  return markdownDestination(target);
+}
+
+export function markdownDestination(target) {
   return /[\s()<>\\]/.test(target)
     ? `<${target.replace(/[\\<>]/g, "\\$&")}>`
     : target;
