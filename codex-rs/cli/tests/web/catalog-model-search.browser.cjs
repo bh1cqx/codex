@@ -102,7 +102,8 @@ async function verify(browser, width) {
     );
     const visible = page.locator(".session-row:visible");
     await query.fill(model.toLowerCase());
-    await page.getByText("2 matches", { exact: true }).waitFor();
+    const count = page.getByRole("status", { name: "Matches in this list" });
+    await count.getByText(phone ? "2 found" : "2 matches", { exact: true }).waitFor();
     await detail(row(0), "Model", model);
     await detail(row(1), "Model", model);
     assert.equal(await visible.count(), 2);

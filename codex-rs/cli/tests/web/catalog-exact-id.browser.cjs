@@ -130,6 +130,8 @@ async function check(browser, phone) {
     await page.goto(origin + "/#token=test");
     await row(mention).waitFor();
     await query.fill(exact.id.slice(0, -1));
+    const searchOptions = button("More search options");
+    if (await searchOptions.isVisible()) await activate(searchOptions);
     await button("Search all sessions").waitFor();
     assert(await find.isHidden());
     await query.fill(pasted);

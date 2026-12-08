@@ -116,6 +116,11 @@ async function check(browser, phone) {
     const search = button("Search titles in this directory");
     const globalTitles = button("Search titles");
     const action = (n) => (phone ? n.tap() : n.press("Enter"));
+    const revealGlobalSearch = async () => {
+      const options = button("More search options");
+      if (await options.isVisible() && await options.getAttribute("aria-expanded") === "false")
+        await action(options);
+    };
     const query = page.locator("#query");
     const row = (s) => page.locator(`.session-row[data-thread-id="${s.id}"]`);
     const rowDirectory = page.getByRole("menuitem", {
@@ -142,6 +147,7 @@ async function check(browser, phone) {
       hold = true;
       held = null;
       await query.fill(text);
+      if (control === globalTitles) await revealGlobalSearch();
       await action(control);
       await button("Searching titles…").waitFor();
       for (let i = 0; !held && i < 100; i++) await page.waitForTimeout(25);
@@ -267,6 +273,7 @@ async function check(browser, phone) {
         await query.press("Enter");
       } else if (lookup === otherScope) {
         await query.fill(lookup);
+        await revealGlobalSearch();
         await action(globalTitles);
         await action(button("More title matches"));
         await row(target).waitFor();
@@ -426,6 +433,7 @@ async function check(browser, phone) {
     await holdSearch();
     await action(page.locator("#clear-directory"));
     expectedDirectory = undefined;
+    await revealGlobalSearch();
     await button("Search all sessions").waitFor();
     await deliver();
     assert.equal(await row(sessions[28]).count(), 0);

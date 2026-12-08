@@ -3678,6 +3678,31 @@ moreSessions.onclick = retryCatalog.onclick = async (event) => {
 };
 $("older").onclick = (event) =>
   busy(event.currentTarget, () => client.loadOlderTurns());
+const searchOptions = $("catalog-search-options");
+const searchSummary = $("catalog-search-summary");
+function syncCatalogMatchCount() {
+  const count = $("catalog-match-count");
+  const number = count.dataset.count;
+  if (!number) return;
+  const unit = searchOptions.offsetWidth ? "found" : number === "1" ? "match" : "matches";
+  const text = `${number} ${unit}`;
+  if (count.textContent !== text) count.textContent = text;
+}
+new ResizeObserver(syncCatalogMatchCount).observe(searchOptions);
+searchOptions.onclick = () => {
+  searchOptions.setAttribute(
+    "aria-expanded",
+    String(searchOptions.getAttribute("aria-expanded") !== "true"),
+  );
+};
+searchSummary.addEventListener("focusout", (event) => {
+  if (event.relatedTarget || event.target.offsetWidth || searchSummary.hidden)
+    return;
+  if (event.target === searchOptions && !catalogLookup.hidden)
+    catalogLookup.focus({ preventScroll: true });
+  else if (event.target.matches(".catalog-search-action") && searchOptions.offsetWidth)
+    searchOptions.focus({ preventScroll: true });
+});
 $("query").oninput = () => renderCatalog();
 const catalogLookup = $("catalog-lookup");
 let pendingTitlePage;
@@ -6448,7 +6473,6 @@ function renderCatalog(calendarChanged = false) {
   const attachmentsToggle = $("filter-draft-attachments");
   attachmentsToggle.hidden = filter !== "drafts";
   attachmentsToggle.setAttribute("aria-pressed", String(draftsWithAttachments));
-  const searchSummary = $("catalog-search-summary");
   searchSummary.hidden =
     (!query || Boolean(link?.error)) && attachmentsToggle.hidden;
   $("catalog-match-count").hidden = !query || Boolean(link && !found);
@@ -6503,9 +6527,16 @@ function renderCatalog(calendarChanged = false) {
       ),
     );
   }
-  const countText = `${visible.length} ${visible.length === 1 ? "match" : "matches"}`;
-  if (query && $("catalog-match-count").textContent !== countText)
-    $("catalog-match-count").textContent = countText;
+  const compactActions = visible.length > 0 && !link && !exactId &&
+    !lookupStatus && !catalogLookup.hidden && !searchAll.hidden;
+  searchSummary.toggleAttribute("data-extra-search", compactActions);
+  if (!compactActions && searchOptions.getAttribute("aria-expanded") === "true")
+    searchOptions.setAttribute("aria-expanded", "false");
+  const matchCount = $("catalog-match-count");
+  if (query && matchCount.dataset.count !== String(visible.length)) {
+    matchCount.dataset.count = String(visible.length);
+    syncCatalogMatchCount();
+  }
   const empty = $("list-empty");
   empty.hidden = visible.length > 0;
   const reset = $("reset-catalog-filters");

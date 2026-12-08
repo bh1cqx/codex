@@ -2591,7 +2591,7 @@ export function installNavigator({
   let seenSearchCursors = new Set();
   let projectedItems = new Map();
   let messageReturn, messageHistory, ownerVisit;
-  let recallSelection;
+  let recallSelection, openedFromSearchAction;
   let historyAvailability;
   let outlineRecent, outlineEarlier;
   function availableHistory() {
@@ -4629,6 +4629,7 @@ export function installNavigator({
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
+    openedFromSearchAction = document.activeElement === byId("search-all-sessions");
     recentlyOpenedFirst = false;
     const initialGroup = mode === "groups" ? filter : null;
     sourceAccount = client.state.catalogAccount;
@@ -4973,15 +4974,17 @@ export function installNavigator({
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
     releaseSessionResult();
-    if (
-      mode === "groups" &&
-      (document.activeElement === document.body ||
-        dialog.contains(document.activeElement))
-    ) {
-      const fallback = byId("catalog-filter-jump");
-      (fallback.getClientRects().length ? fallback : byId("grouping")).focus({
-        preventScroll: true,
-      });
+    if (document.activeElement === document.body || dialog.contains(document.activeElement)) {
+      if (mode === "groups") {
+        const fallback = byId("catalog-filter-jump");
+        (fallback.getClientRects().length ? fallback : byId("grouping")).focus({
+          preventScroll: true,
+        });
+      } else if (mode === "sessions" && openedFromSearchAction &&
+                 sourceAccount === client.state.catalogAccount) {
+        const options = byId("catalog-search-options");
+        if (options.offsetWidth) options.focus({ preventScroll: true });
+      }
     }
     recallSelection = null;
     outlineRecent = outlineEarlier = undefined;
