@@ -1456,6 +1456,7 @@ export function installRowMenu(
     selectionTrigger,
     selectionFallback,
     captureSelection,
+    clippedTitle,
     colorOptions,
     menu = byId("row-menu"),
     rowAttribute = "data-thread-id",
@@ -1465,7 +1466,12 @@ export function installRowMenu(
   },
 ) {
   let id, opener, choices, pointerOffset, triggerBox, tmuxGroup, colors;
-  let selectionAtOpen, toolbarIds, keyboardAnchor, pinnedAnchor;
+  let selectionAtOpen, toolbarIds, keyboardAnchor, rowAnchor;
+  const titleCaption = document.createElement("span");
+  const commands = document.createElement("div");
+  titleCaption.className = "menu-session-title";
+  titleCaption.dir = "auto";
+  titleCaption.setAttribute("aria-hidden", "true");
   let desktopInput = false;
   const desktopViewport = matchMedia("(min-width: 761px)");
   const entryFor = (target) => target.closest("li");
@@ -1531,7 +1537,7 @@ export function installRowMenu(
     status.setAttribute("role", "status");
     status.textContent = "Loading sessions…";
     group.append(heading, status);
-    menu.append(group);
+    commands.append(group);
     place();
     try {
       const sessions = await listTmux();
@@ -1582,28 +1588,30 @@ export function installRowMenu(
     selectionAtOpen = null;
     toolbarIds = null;
     keyboardAnchor = null;
-    pinnedAnchor = null;
+    rowAnchor = null;
     tmuxGroup = null;
     colors?.group.remove();
     colors = null;
     menu.hidden = true;
+    titleCaption.remove();
+    titleCaption.textContent = "";
     if (restore)
       (trigger || fallbackFocus).focus({ preventScroll: !lostToolbar });
   }
-  function capturePinnedPosition() {
-    if (!pinnedAnchor || !triggerBox) return;
+  function captureRowPosition() {
+    if (!rowAnchor || !triggerBox) return;
     const box = triggerFor(currentRow())?.getBoundingClientRect();
     if (
       box &&
       Math.abs(box.top - triggerBox.top) < 1 &&
       Math.abs(box.left - triggerBox.left) < 1
     )
-      return { anchor: pinnedAnchor, top: scrollRoot.scrollTop };
+      return { anchor: rowAnchor, top: scrollRoot.scrollTop };
   }
-  function finishPinnedLayout(before) {
+  function finishRowLayout(before) {
     if (
       before &&
-      pinnedAnchor === before.anchor &&
+      rowAnchor === before.anchor &&
       scrollRoot.scrollTop !== before.top
     )
       dismissIfMoved(currentRow(), true, false, false, true);
@@ -1636,18 +1644,19 @@ export function installRowMenu(
       keyboardAnchor.left === scrollRoot.scrollLeft;
     const entry = row && entryFor(row);
     const contentTop = visible && box.top - view.top + scrollRoot.scrollTop;
-    // Resizing nearby rows can move a pin on screen without changing its place in the list.
-    const pinLayout =
-      pinnedAnchor &&
-      entry?.hasAttribute("data-pinned") &&
-      pinnedAnchor.before === entry.previousElementSibling?.id &&
-      pinnedAnchor.after === entry.nextElementSibling?.id &&
-      (layoutScroll || Math.abs(contentTop - pinnedAnchor.contentTop) >= 1);
+    // A list update can move the opener on screen while it stays between the same rows.
+    const rowLayout =
+      rowAnchor &&
+      rowAnchor.pinned === entry?.hasAttribute("data-pinned") &&
+      rowAnchor.before === entry.previousElementSibling?.id &&
+      rowAnchor.after === entry.nextElementSibling?.id &&
+      (layoutScroll ||
+        (rowAnchor.pinned && Math.abs(contentTop - rowAnchor.contentTop) >= 1));
     if (
       visible &&
-      (resized || !moved || (followLayout && sameKeyboardAnchor) || pinLayout)
+      (resized || !moved || (followLayout && sameKeyboardAnchor) || rowLayout)
     ) {
-      if (pinnedAnchor) pinnedAnchor.contentTop = contentTop;
+      if (rowAnchor) rowAnchor.contentTop = contentTop;
       if (resized || moved) {
         triggerBox = box;
         place();
@@ -1658,6 +1667,8 @@ export function installRowMenu(
       }
       return false;
     }
+    // After regrouping, renderCatalog returns focus to the opener in its new group.
+    if (layoutScroll && !rowAnchor?.pinned) return false;
     dismiss(restoreFocus && visible && menu.contains(document.activeElement));
     return true;
   }
@@ -1697,6 +1708,13 @@ export function installRowMenu(
       if (hadFocus)
         menu.querySelector(menuChoices)?.focus({ preventScroll: true });
     }
+    const name = (!summary && clippedTitle?.(row)) || "";
+    if (titleCaption.textContent !== name) {
+      titleCaption.textContent = name;
+      if (name) menu.prepend(titleCaption);
+      else titleCaption.remove();
+      place();
+    }
     const labels = [summary, ...items.map((item) => item.label)].join("\n");
     if (colorOptions && connected() && !colors)
       colors = sessionColorsMenu(
@@ -1718,7 +1736,8 @@ export function installRowMenu(
     const beforeColors = items.some((action) => action.key === "copy")
       ? "copy"
       : "archive";
-    menu.replaceChildren(
+    // Keep the title mounted while live actions change under it.
+    commands.replaceChildren(
       ...items.flatMap(({ key, label, icon: symbol, revision }) => {
         const item = menuItem(key, label, symbol, (target) =>
           run(target, key, revision, snapshot),
@@ -1731,8 +1750,9 @@ export function installRowMenu(
       const caption = document.createElement("span");
       caption.className = "menu-selection-count";
       caption.textContent = summary;
-      menu.prepend(caption);
+      commands.prepend(caption);
     }
+    if (!commands.parentElement) menu.append(commands);
     if (focused?.isConnected) focused.focus({ preventScroll: true });
     else if (activeKey)
       (
@@ -1771,12 +1791,9 @@ export function installRowMenu(
       preventScroll: true,
     });
     triggerBox = triggerFor(row).getBoundingClientRect();
-    if (
-      !fromToolbar &&
-      (selection?.count ?? 1) === 1 &&
-      entry.hasAttribute("data-pinned")
-    ) {
-      pinnedAnchor = {
+    if (!fromToolbar && (selection?.count ?? 1) === 1) {
+      rowAnchor = {
+        pinned: entry.hasAttribute("data-pinned"),
         before: entry.previousElementSibling?.id,
         after: entry.nextElementSibling?.id,
         contentTop:
@@ -1827,6 +1844,24 @@ export function installRowMenu(
     const entry = entryFor(event.target);
     if (show(entry, event.target, event)) event.preventDefault();
   });
+  menu.addEventListener("keydown", (event) => {
+    if (
+      !["PageDown", "PageUp"].includes(event.key) ||
+      event.defaultPrevented ||
+      isCompositionKey(event) ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      !titleCaption.isConnected ||
+      event.target !== menu.querySelector(menuChoices)
+    )
+      return;
+    const before = titleCaption.scrollTop;
+    const step = event.key === "PageDown" ? 1 : -1;
+    titleCaption.scrollTop += step * titleCaption.clientHeight;
+    if (titleCaption.scrollTop !== before) event.preventDefault();
+  });
   const resetTypeahead = installMenuKeys(menu, dismiss);
   function dismissOutside(event) {
     if (
@@ -1861,8 +1896,8 @@ export function installRowMenu(
   return {
     sync,
     dismiss,
-    capturePinnedPosition,
-    finishPinnedLayout,
+    captureRowPosition,
+    finishRowLayout,
     get focusedTrigger() {
       return !toolbarIds && id && menu.contains(document.activeElement)
         ? triggerFor(currentRow())

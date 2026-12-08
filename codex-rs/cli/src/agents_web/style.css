@@ -1568,12 +1568,17 @@ kbd {
   height: 12px;
   transform: rotate(90deg);
 }
-.menu-selection-count {
+.menu-selection-count,
+.menu-session-title {
   display: block;
   padding: 4px 8px 6px;
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--other-font-size, 12px);
+}
+.menu-session-title {
+  max-height: min(30dvh, 12rem);
+  overflow: auto;
 }
 .batch-sessions {
   max-height: 35dvh;

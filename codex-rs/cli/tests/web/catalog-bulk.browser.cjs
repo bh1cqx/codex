@@ -458,7 +458,10 @@ async function copyDirectory(browser, mobile) {
   try {
     const api = host();
     const cwd = "/work/shared/Design notes\tand\nplans\r\n2026 ";
-    api.records.find((t) => t.id === b).cwd = cwd;
+    const title = `${"Quarterly distribution and inventory reporting. ".repeat(18)}Southern station`;
+    const target = api.records.find((t) => t.id === b);
+    target.cwd = cwd;
+    target.name = title;
     delete api.records.find((t) => t.id === f).cwd;
     await api.setup(p);
     await p.addInitScript(mockClipboard);
@@ -475,6 +478,36 @@ async function copyDirectory(browser, mobile) {
     };
     const copy = item(p, "Copy working directory");
     await open(b);
+    const caption = menu(p).locator(".menu-session-title");
+    assert.equal(await caption.innerText(), title);
+    assert.equal(
+      await menu(p).getAttribute("aria-label"),
+      `Actions for ${title}`,
+    );
+    const firstAction = menu(p).getByRole("menuitem").first();
+    const pages = await caption.evaluate((el) =>
+      Math.ceil(el.scrollHeight / el.clientHeight),
+    );
+    assert(pages > 1);
+    for (let i = 1; i < pages; i++) await p.keyboard.press("PageDown");
+    assert(await firstAction.evaluate((el) => el === document.activeElement));
+    const suffixVisible = await caption.evaluate((node) => {
+      const range = document.createRange();
+      range.setStart(node.firstChild, node.textContent.indexOf("Southern"));
+      range.setEnd(node.firstChild, node.textContent.length);
+      const box = node.getBoundingClientRect();
+      const text = range.getBoundingClientRect();
+      return (
+        text.left >= box.left - 1 &&
+        text.right <= box.right + 1 &&
+        text.top >= box.top - 1 &&
+        text.bottom <= box.bottom + 1
+      );
+    });
+    assert(
+      suffixVisible,
+      "The action menu clipped the distinguishing part of the name",
+    );
     assert(
       await copy.isVisible(),
       "A session with a cwd should offer to copy it",

@@ -2826,6 +2826,19 @@ const syncSessionDivider = sessionWindow
     });
 const rowMenu = installRowMenu($("session-list"), {
   icon,
+  clippedTitle(row) {
+    const text = row.querySelector(".row-title > bdi");
+    if (!text) return;
+    const label = text.parentElement;
+    const name = sessionById(row.dataset.threadId)?.name;
+    if (
+      name &&
+      (text.textContent !== name ||
+        label.scrollWidth > label.clientWidth ||
+        text.scrollHeight > text.clientHeight)
+    )
+      return name;
+  },
   colorOptions,
   selection: sessionSelection,
   selectionTrigger: $("selection-actions"),
@@ -5788,11 +5801,11 @@ function renderCatalog(calendarChanged = false) {
     query || filter !== "all" || catalogColor || catalogDirectory,
   );
   const preferred = catalogShown && (filtered || folds.size) ? new Set() : null;
-  const pinBeforeLayout = rowMenu.capturePinnedPosition();
+  const menuBeforeLayout = rowMenu.captureRowPosition();
   reconcile(list, catalogEntries(visible, grouping, folds, exactId, preferred));
   visibleCatalogEntries = undefined;
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
-  rowMenu.finishPinnedLayout(pinBeforeLayout);
+  rowMenu.finishRowLayout(menuBeforeLayout);
   client.setCatalogPreviewPriority(preferred);
   if (!catalogShown) client.setFocusedPreview(null);
   refreshCatalogTimes();
