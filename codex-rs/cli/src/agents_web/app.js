@@ -1141,6 +1141,8 @@ function popOut(targetView, path, turnId, scope = null, git = null) {
 $("pop-out-session").onclick = () => popOut("session");
 
 let sideChooserFor = null;
+const sideFilter = $("side-chat-filter");
+let sideFilterOwner;
 let diffRouteWaiting = false;
 function sideTitle(chat) {
   return (
@@ -1162,7 +1164,11 @@ function selectedSideTitle() {
 }
 function closeSideChooser(focus = false) {
   sideChooserFor = null;
+  sideFilterOwner = null;
+  sideFilter.value = "";
+  sideFilter.hidden = true;
   sideRowMenu.dismiss();
+  reconcile($("side-chat-list"), []);
   $("side-chooser").hidden = true;
   $("side-conversations").setAttribute("aria-expanded", "false");
   if (focus) $("side-conversations").focus({ preventScroll: true });
@@ -1174,11 +1180,12 @@ function toggleSideChooser() {
   if (!state?.mainId || $("side-conversations").disabled) return;
   if (sideChooserFor === state.mainId) return closeSideChooser(true);
   sideChooserFor = state.mainId;
+  sideFilterOwner = state.catalogAccount;
   loadSides();
   renderSideNavigation();
-  ($("new-side").disabled || $("new-side").hidden
-    ? $("close-side-chooser")
-    : $("new-side")
+  (!sideFilter.hidden && !matchMedia("(pointer: coarse)").matches
+    ? sideFilter
+    : $("new-side").disabled || $("new-side").hidden ? $("close-side-chooser") : $("new-side")
   ).focus();
 }
 async function enterSide(mode, value = "", images = [], deliveryId) {
@@ -1245,7 +1252,18 @@ function canArchiveSide() {
     state.thread?.canAcceptDirectInput !== false
   );
 }
-function renderSideNavigation() {
+function sideMatches(chat, term) {
+  return !term || sideTitle(chat).toLocaleLowerCase().includes(term) ||
+    chat.id.toLowerCase().includes(term);
+}
+function currentSideChoice(id) {
+  if (sideChooserFor !== state.mainId || sideFilterOwner !== state.catalogAccount ||
+      state.connection !== "connected") return;
+  const chat = state.sideChats.find((item) => item.id === id);
+  const term = sideFilter.hidden ? "" : sideFilter.value.trim().toLocaleLowerCase();
+  if (chat && sideMatches(chat, term)) return chat;
+}
+function renderSideNavigation(checkAvailability = true) {
   const side = sideSelected();
   const parent =
     state.mainThread || state.threads.find((t) => t.id === state.mainId);
@@ -1262,7 +1280,11 @@ function renderSideNavigation() {
       ? "Side chats available (/side or /btw)"
       : "Side conversations (/side or /btw)";
   }
-  if (!trigger.disabled) client.checkSideAvailability({ roster: open });
+  if (open && (!online || sideFilterOwner !== state.catalogAccount)) {
+    closeSideChooser();
+    return;
+  }
+  if (checkAvailability && !trigger.disabled) client.checkSideAvailability({ roster: open });
   trigger.setAttribute("aria-expanded", String(open));
   $("side-context").hidden = !side;
   if (side) {
@@ -1286,6 +1308,22 @@ function renderSideNavigation() {
     return;
   }
   const chats = state.sideChats;
+  const focused = document.activeElement;
+  const list = $("side-chat-list");
+  const focusFromList = list.contains(focused);
+  const filterable = state.sideStorage === "attached" &&
+    (chats.length > 1 || Boolean(sideFilter.value) || focused === sideFilter);
+  const showFilter = sideFilter.hidden && filterable;
+  sideFilter.hidden = !filterable;
+  const titleCounts = new Map(), tailCounts = new Map();
+  for (const chat of chats) {
+    const label = sideTitle(chat).toLocaleLowerCase();
+    const tail = chat.id.slice(-8);
+    titleCounts.set(label, (titleCounts.get(label) ?? 0) + 1);
+    tailCounts.set(tail, (tailCounts.get(tail) ?? 0) + 1);
+  }
+  const term = filterable ? sideFilter.value.trim().toLocaleLowerCase() : "";
+  const matches = term ? chats.filter((chat) => sideMatches(chat, term)) : chats;
   const error = state.sideError;
   const busy = state.creatingSide || state.sideLoading;
   const note = $("side-storage");
@@ -1296,9 +1334,11 @@ function renderSideNavigation() {
       ? "Opening side conversation…"
       : state.sideLoading
         ? "Loading side conversations…"
-        : chats.length
-          ? ""
-          : "No side conversations yet.");
+        : term && chats.length
+          ? matches.length
+            ? `${matches.length} matching side ${matches.length === 1 ? "chat" : "chats"}`
+            : "No matching side chats."
+          : chats.length ? "" : "No side conversations yet.");
   const statusLine = $("side-list-status");
   if (message !== statusLine.textContent) statusLine.textContent = message;
   statusLine.hidden = !message;
@@ -1313,20 +1353,21 @@ function renderSideNavigation() {
   create.disabled =
     !online || busy || !state.thread || parent?.canAcceptDirectInput === false;
   reconcile(
-    $("side-chat-list"),
-    chats.map((chat) => ({
+    list,
+    matches.map((chat) => ({
       key: chat.id,
       version: [state.sideStorage, hasDraft(chat.id)],
       build() {
         const li = el("li");
         const pick = button("", "", () => {
+          if (!currentSideChoice(chat.id)) return;
           if (state.selectedId === chat.id) closeSideChooser(true);
           else enterSide("pick", chat.id).catch(showError);
         });
         pick.dataset.sideId = chat.id;
         pick.dir = "auto";
         if (hasDraft(chat.id)) pick.append(draftMarker());
-        pick.append(el("span"));
+        pick.append(el("span", "side-chat-title", sideTitle(chat)));
         li.append(pick);
         if (state.sideStorage === "attached") {
           const more = el("button", "side-more");
@@ -1342,15 +1383,29 @@ function renderSideNavigation() {
         return li;
       },
       update(li) {
-        const pick = li.firstElementChild,
-          label = sideTitle(chat);
-        if (pick.lastElementChild.textContent !== label)
-          pick.lastElementChild.textContent = label;
-        pick.title = label;
+        const pick = li.firstElementChild;
+        const label = sideTitle(chat);
+        const title = pick.querySelector(".side-chat-title");
+        if (title.firstChild.data !== label) title.firstChild.data = label;
+        let detail = pick.querySelector(".side-chat-id");
+        const duplicate = titleCounts.get(label.toLocaleLowerCase()) > 1;
+        const tail = chat.id.slice(-8);
+        const identity = tailCounts.get(tail) > 1 ? chat.id : tail;
+        if (duplicate) {
+          if (!detail) {
+            detail = el("span", "side-chat-id");
+            detail.dir = "ltr";
+            pick.append(detail);
+          }
+          const text = `ID ${identity}`;
+          if (detail.textContent !== text) detail.textContent = text;
+        } else detail?.remove();
+        const tooltip = duplicate ? `${label} · ${chat.id}` : label;
+        if (pick.title !== tooltip) pick.title = tooltip;
         pick.disabled = !online || state.creatingSide;
         const more = pick.nextElementSibling;
         if (more) {
-          const actions = `Actions for ${label}`;
+          const actions = duplicate ? `Actions for ${label}, ID ${identity}` : `Actions for ${label}`;
           if (more.title !== actions) {
             more.title = actions;
             more.setAttribute("aria-label", actions);
@@ -1364,6 +1419,11 @@ function renderSideNavigation() {
     })),
   );
   sideRowMenu.sync();
+  if (showFilter && !matchMedia("(pointer: coarse)").matches &&
+      (focused === create || focused === $("close-side-chooser"))) sideFilter.focus();
+  else if (focusFromList && !focused.isConnected) {
+    (sideFilter.hidden ? $("close-side-chooser") : sideFilter).focus();
+  }
 }
 async function useRecoveredDraft(draft) {
   const parent = draft.mainId;
@@ -1508,7 +1568,52 @@ $("close-side-chooser").onclick = () => closeSideChooser(true);
 $("retry-side-chats").onclick = loadSides;
 $("return-main").onclick = returnMain;
 $("new-side").onclick = () => enterSide("new").catch(showError);
+const sideList = $("side-chat-list");
+let pressedSide;
+sideList.addEventListener("pointerdown", (event) => {
+  pressedSide = event.isPrimary && event.button === 0 ? event.target.closest("button") : null;
+});
+sideList.addEventListener("pointercancel", () => { pressedSide = null; });
+sideList.addEventListener("click", (event) => {
+  const pressed = pressedSide;
+  pressedSide = null;
+  if (!event.detail) return;
+  const button = event.target.closest("button");
+  const released = document.elementFromPoint(event.clientX, event.clientY)?.closest("button");
+  if (button !== pressed || released !== button) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+sideFilter.oninput = () => renderSideNavigation(false);
 $("side-chooser").addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || isCompositionKey(event)) return;
+  if (event.key === "/" && event.target !== sideFilter && !sideFilter.hidden) {
+    event.preventDefault();
+    event.stopPropagation();
+    sideFilter.focus();
+    sideFilter.select();
+    return;
+  }
+  if (event.target === sideFilter) {
+    if (event.key === "Escape" && sideFilter.value) {
+      event.preventDefault();
+      sideFilter.value = "";
+      renderSideNavigation(false);
+      return;
+    }
+    if (event.key === "Enter" || event.key === "ArrowDown") {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (frame) renderSideNavigation(false);
+      if (!sideChooserFor) return;
+      const list = $("side-chat-list");
+      const first = list.firstElementChild?.firstElementChild;
+      if (event.key === "Enter" && list.childElementCount === 1) first.click();
+      else first?.focus();
+      return;
+    }
+  }
   if (event.key === "Escape") {
     event.preventDefault();
     closeSideChooser(true);
@@ -3301,11 +3406,7 @@ const sideRowMenu = installRowMenu($("side-chat-list"), {
   fallbackFocus: $("side-conversations"),
   icon,
   actionsFor(id) {
-    if (
-      state.sideStorage !== "attached" ||
-      !state.sideChats.some((chat) => chat.id === id)
-    )
-      return [];
+    if (state.sideStorage !== "attached" || !currentSideChoice(id)) return [];
     return canArchiveSide()
       ? [
           copyLinkAction,
@@ -3314,7 +3415,7 @@ const sideRowMenu = installRowMenu($("side-chat-list"), {
       : [copyLinkAction];
   },
   run(id, key) {
-    const chat = state.sideChats.find((chat) => chat.id === id);
+    const chat = currentSideChoice(id);
     if (!chat || state.sideStorage !== "attached") return;
     if (key === "copy-link") void copySessionLink(state.mainId, id);
     else if (key === "archive" && canArchiveSide())
@@ -14972,6 +15073,14 @@ function editDialog(mode, target = state?.thread, project) {
         ? `Archive “${sideTitle(target)}” and any sessions it spawned? It will leave this session’s side-chat list.`
         : `Archive “${threadTitle(target)}” and its spawned child sessions? They will leave the session list. Restoring a session also restores previously archived sessions it spawned.`,
     );
+    if (sideArchive) {
+      const label = sideTitle(target).toLocaleLowerCase();
+      if (state.sideChats.some((chat) => chat.id !== id && sideTitle(chat).toLocaleLowerCase() === label)) {
+        const identity = el("bdi", "side-chat-id", `ID ${id}`);
+        identity.dir = "ltr";
+        body.append(identity);
+      }
+    }
   } else {
     body = el(
       "label",
@@ -16227,7 +16336,7 @@ function render() {
     const previousId = priorMain || renderedThread;
     renderedThread = id;
     if (detail) {
-      if (document.activeElement !== messageBox)
+      if (document.activeElement !== messageBox && !$("side-chooser").contains(document.activeElement))
         $("conversation-title").focus({ preventScroll: true });
     } else if (returningToCatalog && !sessionWindow) {
       if (scrollAnchor?.row.isConnected && !scrollAnchor.row.hidden)
