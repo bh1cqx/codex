@@ -300,6 +300,7 @@ const client = createAgentClient({
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   beforeDisconnect(current) {
+    closeCatalogPreview(false);
     diffPanel.resetReviewOwner();
     pendingLinkedTab?.finish();
     if (reconnectSelectionOwner) {
@@ -366,6 +367,7 @@ const client = createAgentClient({
     )
       $("dialog").close();
     if (catalogOwner !== undefined && catalogOwner !== next.catalogAccount) {
+      closeCatalogPreview(false);
       pendingLinkedTab?.finish();
       reconnectSelectionOwner = undefined;
       selectionOwner = null;
@@ -2279,6 +2281,8 @@ function actionsFor(id) {
   const links = [copyLinkAction];
   const listed =
     catalogOwner === state.catalogAccount && state.threads.includes(thread);
+  if (canPreviewCatalogSession(id))
+    links.unshift({ key: "preview", label: "Preview session", icon: "thought" });
   if (listed && sessionIdPattern.test(id))
     links.unshift({
       key: "open-tab",
@@ -2456,6 +2460,7 @@ async function runRowAction(id, key, revision) {
   }
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
+  if (key === "preview") return openCatalogPreview(id);
   if (key === "child-agents") return findChildAgents(id);
   if (key === "open-tab") {
     const url = sessionUrl(id);
@@ -2633,7 +2638,7 @@ function waitingForSelectionOwner() {
   return reconnectSelectionOwner !== undefined && state?.connection === "connected";
 }
 function syncSelectionActions(count) {
-  syncRowRenameShortcut();
+  syncRowShortcuts();
   const trigger = $("selection-actions");
   const checking = waitingForSelectionOwner();
   trigger.disabled = !count;
@@ -2731,6 +2736,137 @@ async function runBatch(ids, action, names, options = {}) {
     schedule();
   }
 }
+const previewPanel = $("catalog-preview");
+let catalogPreview;
+function previewMember(id) {
+  const entry = $(`session-entry-${id}`);
+  return entry && !entry.hidden && catalogOwner === state.catalogAccount
+    ? client.catalogSessionById(id)
+    : null;
+}
+function canPreviewCatalogSession(id) {
+  return Boolean(
+    catalogOwner === state.catalogAccount && client.catalogSessionById(id),
+  );
+}
+function openCatalogPreview(id) {
+  if (!previewMember(id)) return;
+  // Keep the browsing order fixed while the background list receives live updates.
+  const ids = Array.from(
+    $("session-list").querySelectorAll(
+      ".session-entry:not([hidden]) .session-row[data-thread-id]",
+    ),
+    (row) => row.dataset.threadId,
+  );
+  const trigger = document.activeElement;
+  catalogPreview = { id, ids, trigger, origin: id, account: state.catalogAccount };
+  syncCatalogPreview();
+  previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
+  previewPanel.showModal();
+  $("catalog-preview-close").focus({ preventScroll: true });
+}
+function previewEntries() {
+  const list = $("session-list");
+  return catalogPreview.ids.filter((id) => {
+    const entry = $(`session-entry-${id}`);
+    return entry?.parentElement === list && !entry.hidden;
+  });
+}
+function syncCatalogPreview() {
+  if (!catalogPreview) return;
+  const { id, account } = catalogPreview;
+  const thread = account === state.catalogAccount && previewMember(id);
+  if (!thread) {
+    closeCatalogPreview();
+    return;
+  }
+  const ids = previewEntries();
+  const index = ids.indexOf(id);
+  if (index < 0) {
+    closeCatalogPreview();
+    return;
+  }
+  const prompt = thread.latestPrompt;
+  const reply = thread.lastMessage;
+  const available = prompt !== undefined || reply !== undefined;
+  for (const [role, text, end] of [
+    ["prompt", prompt, thread.promptExcerptEnd],
+    ["reply", reply, thread.replyExcerptEnd],
+  ]) {
+    const field = $(`catalog-preview-${role}`);
+    const display = end === undefined
+      ? text || `No ${role} text in the latest turn.`
+      : text.slice(0, end);
+    if (field.textContent !== display) field.textContent = display;
+    field.closest("section").hidden = !available;
+    $(`catalog-preview-${role}-ending`).hidden = end === undefined;
+  }
+  for (const [key, value] of Object.entries({
+    title: threadTitle(thread),
+    directory: thread.cwd || "",
+    status: available ? "" : "No excerpt is available in the session list yet.",
+  })) {
+    const field = $(`catalog-preview-${key}`);
+    if (field.textContent !== value) field.textContent = value;
+    field.hidden = !value;
+  }
+  const position = `${index + 1} of ${ids.length}`;
+  const counter = $("catalog-preview-position");
+  if (counter.textContent !== position) counter.textContent = position;
+  const focused = document.activeElement;
+  $("catalog-preview-prev").disabled = index <= 0;
+  $("catalog-preview-next").disabled = index >= ids.length - 1;
+  if (focused?.disabled && previewPanel.contains(focused))
+    $("catalog-preview-close").focus({ preventScroll: true });
+}
+function closeCatalogPreview(restore = true) {
+  if (!catalogPreview) return;
+  const { id, ids, trigger, origin, account } = catalogPreview;
+  catalogPreview = null;
+  if (previewPanel.open) previewPanel.close();
+  for (const key of ["title", "directory", "prompt", "reply", "position", "status"])
+    $(`catalog-preview-${key}`).textContent = "";
+  if (restore && account === state.catalogAccount) {
+    const focus =
+      id === origin && trigger.isConnected && trigger === document.activeElement
+        ? trigger
+        : catalogFocusTarget($("session-list"), ids, id);
+    focus?.focus({ preventScroll: true });
+  }
+}
+function stepCatalogPreview(step) {
+  if (!catalogPreview || catalogPreview.account !== state.catalogAccount) return;
+  const ids = previewEntries();
+  const id = ids[ids.indexOf(catalogPreview.id) + step];
+  if (!id || !previewMember(id)) return;
+  catalogPreview.id = id;
+  syncCatalogPreview();
+  previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
+  if (!previewPanel.contains(document.activeElement))
+    $("catalog-preview-close").focus();
+}
+$("catalog-preview-close").onclick = () => closeCatalogPreview();
+$("catalog-preview-prev").onclick = () => stepCatalogPreview(-1);
+$("catalog-preview-next").onclick = () => stepCatalogPreview(1);
+$("catalog-preview-open").onclick = () => {
+  const id = catalogPreview?.id;
+  if (!id || catalogPreview.account !== state.catalogAccount || !previewMember(id))
+    return;
+  closeCatalogPreview(false);
+  openThread(id);
+};
+previewPanel.oncancel = (event) => {
+  event.preventDefault();
+  closeCatalogPreview();
+};
+previewPanel.onkeydown = (event) => {
+  if (
+    event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+    isCompositionKey(event) || !["ArrowLeft", "ArrowRight"].includes(event.key)
+  ) return;
+  event.preventDefault();
+  stepCatalogPreview(event.key === "ArrowLeft" ? -1 : 1);
+};
 const listActions = { actionsFor, run: runRowAction, icon };
 const selectionBar = $("session-selection-bar");
 function selectionFallback() {
@@ -2760,9 +2896,12 @@ function canUseRowRenameShortcut(row) {
     sessionSelection.count < 2
   );
 }
-function syncRowRenameShortcut(row = document.activeElement) {
+function syncRowShortcuts(row = document.activeElement) {
   if (!row?.matches(".session-row[data-thread-id]")) return;
-  if (canUseRowRenameShortcut(row)) row.setAttribute("aria-keyshortcuts", "F2");
+  const keys = [];
+  if (canUseRowRenameShortcut(row)) keys.push("F2");
+  if (canPreviewCatalogSession(row.dataset.threadId)) keys.push("P");
+  if (keys.length) row.setAttribute("aria-keyshortcuts", keys.join(" "));
   else row.removeAttribute("aria-keyshortcuts");
 }
 const sessionSelection = installSessionSelection($("session-list"), {
@@ -5222,7 +5361,7 @@ $("session-list").addEventListener("focusin", (event) => {
   client.setFocusedPreview(
     event.target.closest(".session-row")?.dataset.threadId,
   );
-  syncRowRenameShortcut(event.target);
+  syncRowShortcuts(event.target);
 });
 $("session-list").addEventListener("focusout", (event) => {
   if (event.target.matches(".session-row"))
@@ -5231,7 +5370,7 @@ $("session-list").addEventListener("focusout", (event) => {
 });
 $("session-list").addEventListener("keydown", (event) => {
   if (
-    event.key !== "F2" ||
+    !["F2", "p"].includes(event.key) ||
     event.defaultPrevented ||
     event.repeat ||
     event.altKey ||
@@ -5239,13 +5378,19 @@ $("session-list").addEventListener("keydown", (event) => {
     event.metaKey ||
     event.shiftKey ||
     isCompositionKey(event) ||
-    !canUseRowRenameShortcut(event.target)
+    !event.target.matches(".session-row[data-thread-id]:focus")
   )
     return;
   const row = currentCatalogResult(event.target);
   if (!row) return;
+  const preview = event.key === "p";
+  const valid = preview
+    ? canPreviewCatalogSession(row.dataset.threadId)
+    : canUseRowRenameShortcut(row);
+  if (!valid) return;
   event.preventDefault();
-  void runRowAction(row.dataset.threadId, "rename");
+  if (preview) openCatalogPreview(row.dataset.threadId);
+  else void runRowAction(row.dataset.threadId, "rename");
 });
 let visibleCatalogEntries;
 function catalogScrollAnchor() {
@@ -15642,6 +15787,7 @@ function render() {
     $("session-window-empty").hidden = detail;
   } else {
     renderCatalog(calendarChanged);
+    syncCatalogPreview();
     rowMenu.sync(returningToCatalog);
     resumeCatalogReturn();
     restoreCheckedSessions();

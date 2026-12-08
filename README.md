@@ -127,6 +127,8 @@ To reuse a combination of status, color, and working directory, choose **Saved v
 
 Views are available across browsers connected to the same Codex home. ChatGPT logins have separate views for each user and workspace. API-key logins share the home’s API-key views. External providers use the provider identity reported by the daemon.
 
+Choose **Preview session** in a row’s **⋯** menu, or press **P** with the row focused, to read the list’s latest prompt and reply excerpts without opening the conversation or marking it as read. An ellipsis at the end of a prompt or reply marks a shortened excerpt. **Previous** and **Next** browse the sessions visible when you opened the preview, and the position below **Session preview** shows where you are. Choose **Open session** to read the full conversation.
+
 With a session row or group heading focused, **Page Up** and **Page Down** move through the list one screen at a time. From the last loaded entry, press **Down** or **Page Down** to focus **Load more** or **Retry** when available. Press **Enter** to activate it, or **Up** to return to the list. Press **Left Arrow** on a session to focus its group heading, then press it again to collapse the group. **Right Arrow** expands a group or moves to its first session. **End** focuses the last visible entry. **Home** takes you back to the filters. From a session row, **Shift+Home** or **Shift+End** selects a range through the first or last session in the expanded groups. Hold **⌘** or **Ctrl** as well to add that range to your selection.
 
 Choose **By color** to group sessions by their assigned color. Pinned sessions keep their order at the top. Sessions without a color appear together at the end. Search and status filters work within this view.
