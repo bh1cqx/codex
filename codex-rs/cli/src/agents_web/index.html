@@ -807,6 +807,17 @@
                   type="button"
                   role="menuitem"
                   tabindex="-1"
+                  data-action="turn-outline"
+                  aria-haspopup="dialog"
+                  aria-controls="navigator"
+                  hidden
+                >
+                  Turn outline
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
                   data-action="child-agents"
                   hidden
                 >
@@ -1450,6 +1461,14 @@
     <dialog id="navigator" aria-labelledby="navigator-title">
       <div class="navigator-header">
         <h2 id="navigator-title">Switch sessions</h2>
+        <button
+          type="button"
+          id="navigator-turn-outline"
+          class="secondary"
+          hidden
+        >
+          Turn outline
+        </button>
         <button type="button" id="navigator-previous" class="secondary" hidden>
           Previous session
         </button>

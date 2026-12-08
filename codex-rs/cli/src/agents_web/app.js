@@ -2874,7 +2874,12 @@ const {
   showProjectSessions,
   checkSearchOwner,
   refreshFinderDates,
+  showTurnOutline,
 } = installNavigator({
+  canShowOutline,
+  headerHasOutline: () =>
+    state.connection === "connected" &&
+    (!sideSelected() || state.sideStorage === "attached"),
   client,
   sessionWindow,
   openThread,
@@ -14863,6 +14868,17 @@ $("auto-answer-active").onclick = (event) => {
   if (!event.detail) $("thread-actions").focus({ preventScroll: true });
   void client.setAutoAnswer(mode.threadId, false).catch(showError);
 };
+function canShowOutline() {
+  const availability = client.historyAvailability(state.selectedId);
+  return (
+    (availability === "online" || availability === "offline") &&
+    Boolean(
+      state.turns.length ||
+        state.historyTurn ||
+        (availability === "online" && state.hasOlderTurns),
+    )
+  );
+}
 const syncHeaderActions = installHeaderActions({
   colorOptions,
   getSessionOrigin: client.sessionOrigin,
@@ -14870,6 +14886,7 @@ const syncHeaderActions = installHeaderActions({
   getAutoAnswer: selectedAutoAnswer,
   getGoalLabel: () =>
     client.goalScope() && (state.goal ? "Manage goal" : "Create goal…"),
+  canShowOutline,
   canRevert: () =>
     client.canRevert() &&
     (state.hasOlderTurns || checkpointTurns().some(checkpointPrompt)),
@@ -14883,6 +14900,7 @@ const syncHeaderActions = installHeaderActions({
   sessionWindow,
   run(item, thread) {
     const action = item.dataset.action;
+    if (action === "turn-outline") return showTurnOutline();
     if (action === "copy-link") {
       void copySessionLink(
         state.mainId ?? thread.id,

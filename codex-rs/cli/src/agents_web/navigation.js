@@ -1219,6 +1219,7 @@ export function installHeaderActions({
   getAutoAnswer,
   getGoalLabel,
   canRevert,
+  canShowOutline,
   sessionWindow,
   linkOnly,
   run,
@@ -1265,6 +1266,10 @@ export function installHeaderActions({
         const label = thread && getGoalLabel();
         item.hidden = !label;
         if (label && item.textContent !== label) item.textContent = label;
+        continue;
+      }
+      if (action === "turn-outline") {
+        item.hidden = !thread || !canShowOutline();
         continue;
       }
       if (action === "revert") {
@@ -2168,6 +2173,8 @@ function appendSavedExcerpt(detail, snippet, { start, parts }) {
 }
 
 export function installNavigator({
+  canShowOutline,
+  headerHasOutline,
   openDecisionInbox,
   newProjectSession,
   catalogGroupChoices,
@@ -2221,6 +2228,10 @@ export function installNavigator({
     working: "Working sessions",
     attention: "Sessions needing you",
   };
+  const outlineButton = byId("navigator-turn-outline");
+  function canSwitchToOutline() {
+    return mode === "messages" && !headerHasOutline() && canShowOutline();
+  }
   const previousButton = byId("navigator-previous");
   const inboxButton = byId("open-inbox-from-switcher");
   const visitKey = "codex-web-session-visits";
@@ -4365,7 +4376,7 @@ export function installNavigator({
       client.historyAvailability(client.state.selectedId) === "online"
         ? messageReturn
         : null;
-    messageReturn = null;
+    if (next !== "outline") messageReturn = null;
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
@@ -4373,6 +4384,7 @@ export function installNavigator({
     sourceAccount = client.state.catalogAccount;
     setSearchSort(false);
     byId("navigator-author").hidden = mode !== "messages";
+    outlineButton.hidden = !canSwitchToOutline();
     author.value = saved?.author ?? "all";
     scope = mode === "groups" ? "" : filter;
     catalogLinkScope = initialLinkScope;
@@ -4503,6 +4515,13 @@ export function installNavigator({
     show("sessions", "", byId("query").value.trim());
   byId("find-prompt").onclick = () => show("messages");
   byId("open-turn-outline").onclick = () => show("outline");
+  outlineButton.onclick = () => {
+    if (!current(generation) || !canSwitchToOutline()) return;
+    const query = input.value;
+    const origin = client.sessionVisit(sourceThreadId, { allowOffline: true });
+    dialog.close();
+    if (origin()) show("outline", "", query, undefined, origin);
+  };
   author.onchange = () => update();
   sortButton.onclick = () => {
     const id =
@@ -4888,6 +4907,7 @@ export function installNavigator({
       if (current(generation)) drawGroups();
       else dialog.close();
     },
+    showTurnOutline: () => show("outline"),
     recallPrompt: () => show("recall"),
     showProjectSessions: (id) => {
       if (id && client.state.threads.some((thread) => thread.projectId === id))
@@ -4897,6 +4917,8 @@ export function installNavigator({
       show("sessions", "", query, matches),
     checkSearchOwner(calendarChanged) {
       if (messageReturn && !messageReturn.current()) messageReturn = null;
+      if (dialog.open && mode === "messages")
+        outlineButton.hidden = !canSwitchToOutline();
       if (!dialog.open) {
         if (archivePreview) closeArchivePreview(false);
         return;
