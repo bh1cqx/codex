@@ -362,7 +362,7 @@ const client = createAgentClient({
     }
     if (
       $("dialog").open &&
-      $("dialog-body").querySelector(".saved-view-picker") &&
+      $("dialog-body").querySelector(".saved-view-picker, .pin-destination-picker") &&
       (next.connection !== "connected" || next.catalogAccount !== dialogAccount)
     )
       $("dialog").close();
@@ -2167,7 +2167,7 @@ function pinMoveActions(id) {
   if (index < 0) return [];
   const above = pins[index - 1],
     below = pins[index + 1];
-  const { first, last } = client.pinnedEndpoints(id);
+  const { first, last, count } = client.pinnedEndpoints(id);
   const actions = [];
   if (above)
     actions.push({
@@ -2192,6 +2192,12 @@ function pinMoveActions(id) {
       key: "pin-bottom",
       label: "Move to bottom of Pinned",
       icon: "arrow-down",
+    });
+  if (count > 2)
+    actions.push({
+      key: "pin-before",
+      label: "Move before session…",
+      icon: "pin",
     });
   return actions;
 }
@@ -2221,6 +2227,189 @@ async function movePin(id, target, placement) {
     movingPins = null;
   }
 }
+
+function choosePinDestination(id) {
+  const account = state.catalogAccount,
+    connection = batchConnection;
+  const trigger = document.activeElement;
+  const sourceEntry = () => $(`session-entry-${id}`);
+  const selector = [".row-pin", ".row-more", ".session-row"].find((s) =>
+    trigger.matches(s),
+  );
+  const control = () => selector && sourceEntry()?.querySelector(selector);
+  const current = () =>
+    state.catalogAccount === account &&
+    connection === batchConnection &&
+    state.connection === "connected" &&
+    client.pinnedEndpoints(id).first &&
+    sourceEntry()?.matches("[data-pinned]:not([hidden])");
+  if (!current()) return;
+  const modal = $("dialog");
+  const body = el("div", "pin-destination-picker");
+  const description = el("p", "pin-move-description");
+  description.id = "pin-move-description";
+  const field = el("input", "answer-field");
+  field.type = "search";
+  field.placeholder = "Find a pin";
+  field.setAttribute("aria-label", "Find a pinned session");
+  field.setAttribute("aria-describedby", description.id);
+  const list = el("div", "pin-destinations");
+  const empty = el("p", "picker-empty", "No matching pinned sessions.");
+  empty.setAttribute("role", "status");
+  body.append(description, field, list, empty);
+  const cancel = button("Cancel", "secondary", () => modal.close());
+  let rows, previousTerm, spaceTarget, pressed;
+  function sync() {
+    if (!current()) {
+      modal.close();
+      return;
+    }
+    const term = field.value.trim().toLocaleLowerCase();
+    if (rows === state.threads && previousTerm === term) return;
+    rows = state.threads;
+    previousTerm = term;
+    const pins = rows.filter((thread) => thread.isPinned);
+    const source = pins.find((thread) => thread.id === id);
+    if (!source) {
+      modal.close();
+      return;
+    }
+    const next = `Moving ${threadTitle(source)}`;
+    if (description.textContent !== next) description.textContent = next;
+    const choices = [];
+    const repeats = new Set();
+    const seen = new Set();
+    const keyFor = (pin) => JSON.stringify([threadTitle(pin), pin.cwd]);
+    for (const pin of pins) {
+      const key = keyFor(pin);
+      if (seen.has(key)) repeats.add(key);
+      seen.add(key);
+    }
+    const terms = term.split(/\s+/u).filter(Boolean);
+    for (const [i, pin] of pins.entries()) {
+      if (pin.id === id) continue;
+      const name = threadTitle(pin);
+      const detail = !pin.cwd
+        ? pin.id
+        : repeats.has(keyFor(pin)) ? `${pin.cwd} · ${pin.id}` : pin.cwd;
+      const haystack = `${name} ${detail} ${pin.id}`.toLocaleLowerCase();
+      if (!terms.every((part) => haystack.includes(part))) continue;
+      const target = pin.id;
+      choices.push({
+        key: target,
+        build() {
+          const item = button("", "pin-destination", activate);
+          item.dataset.destination = target;
+          item.append(
+            el("span", "pin-rank", String(i + 1)),
+            el("bdi", "pin-name", name),
+            el("bdi", "pin-directory", detail),
+          );
+          return item;
+        },
+        update(item) {
+          const [rank, title, directory] = item.children;
+          const position = String(i + 1);
+          if (rank.firstChild.data !== position) rank.firstChild.data = position;
+          if (title.firstChild.data !== name) title.firstChild.data = name;
+          if (directory.firstChild.data !== detail) directory.firstChild.data = detail;
+        },
+      });
+    }
+    const focused = list.contains(document.activeElement)
+      ? document.activeElement.dataset.destination : null;
+    reconcile(list, choices);
+    if (focused) {
+      const retained = list.querySelector(`[data-destination="${CSS.escape(focused)}"]`);
+      if (!retained) cancel.focus({ preventScroll: true });
+      else if (document.activeElement !== retained) retained.focus({ preventScroll: true });
+    }
+    empty.hidden = choices.length > 0;
+  }
+  list.onpointerdown = (event) => {
+    pressed = event.isPrimary && event.button === 0
+      ? event.target.closest("button") : null;
+  };
+  list.onpointercancel = () => {
+    pressed = null;
+  };
+  function activate(event) {
+    const item = event.currentTarget;
+    const started = pressed;
+    pressed = null;
+    if (event.detail) {
+      // A touch click can land on a different session after the list moves.
+      const released = document.elementFromPoint(event.clientX, event.clientY)?.closest("button");
+      if (started !== item || released !== item) return;
+    }
+    void choose(item);
+  }
+  async function choose(item) {
+    const target = item.dataset.destination;
+    if (
+      !modal.open ||
+      !body.isConnected ||
+      !current() ||
+      item.parentElement !== list ||
+      !sessionById(target)?.isPinned
+    ) return;
+    modal.close();
+    const navigation = catalogNavigation;
+    const follow = document.activeElement === control();
+    const moved = await movePin(id, target, "before");
+    if (follow && moved) revealCatalogFocus(control, { navigation, center: true });
+  }
+  field.oninput = sync;
+  field.onkeydown = (event) => {
+    if (isCompositionKey(event) || event.altKey || event.ctrlKey || event.metaKey)
+      return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      modal.close();
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      list.firstElementChild?.focus();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (list.childElementCount === 1) list.firstElementChild.click();
+      else list.firstElementChild?.focus();
+    }
+  };
+  list.onkeydown = (event) => {
+    if (isCompositionKey(event) || event.altKey || event.ctrlKey || event.metaKey)
+      return;
+    const row = event.target.closest("button");
+    if (!row) return;
+    if (event.key === " ") {
+      // Reordering a focused button can clear its native Space activation.
+      event.preventDefault();
+      if (!event.repeat) spaceTarget = row;
+      return;
+    }
+    const next = event.key === "ArrowUp" && row === list.firstElementChild
+      ? field
+      : pickerNavigationRow(list, row, event.key);
+    if (next) focusPickerChoice(event, next);
+  };
+  list.onkeyup = (event) => {
+    if (event.key !== " ") return;
+    const row = spaceTarget;
+    spaceTarget = null;
+    if (row === document.activeElement && row === event.target && !isCompositionKey(event)) {
+      event.preventDefault();
+      void choose(row);
+    }
+  };
+  modal.addEventListener("close", () => {
+    if (!modal.open) body.remove();
+  }, { once: true });
+  dialog("Move before session", body, [cancel], account);
+  $("dialog-form").onsubmit = (event) => event.preventDefault();
+  refreshDialog = sync;
+  sync();
+}
+
 const copyLinkAction = {
   key: "copy-link",
   label: "Copy session link",
@@ -2483,6 +2672,8 @@ async function runRowAction(id, key, revision) {
       } finally {
         pendingPins.delete(id);
       }
+    } else if (key === "pin-before") {
+      choosePinDestination(id);
     } else if (["pin-up", "pin-down", "pin-top", "pin-bottom"].includes(key)) {
       const endpoint = key === "pin-top" || key === "pin-bottom";
       const up = key === "pin-up" || key === "pin-top";

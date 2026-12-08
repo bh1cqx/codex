@@ -6743,7 +6743,7 @@ export function createAgentClient({
   function pinnedEndpoints(threadId) {
     if (!socket || catalogPeer !== socket || !pinOrder.includes(threadId))
       return {};
-    return { first: pinOrder[0], last: pinOrder.at(-1) };
+    return { first: pinOrder[0], last: pinOrder.at(-1), count: pinOrder.length };
   }
 
   async function movePinned(threadId, targetId, placement) {
