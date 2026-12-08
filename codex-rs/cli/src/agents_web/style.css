@@ -1517,6 +1517,10 @@ kbd {
   }
 }
 @media (forced-colors: active) {
+  .session-entry[data-selected] > .session-face {
+    outline: 2px dashed Highlight;
+    outline-offset: -2px;
+  }
   #session-list .session-row[data-attention]::before,
   #session-list .session-row[data-attention] .pill {
     forced-color-adjust: none;
