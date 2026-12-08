@@ -5371,6 +5371,61 @@ dialog h2 {
     min-height: 44px;
   }
 }
+.pin-destination-picker {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  gap: 8px;
+}
+#dialog-body:has(.pin-destination-picker) {
+  display: flex;
+  flex-direction: column;
+}
+.pin-destination-picker :is(input, p) {
+  flex: none;
+}
+.pin-destination-picker p {
+  margin: 0;
+}
+.pin-move-description {
+  max-height: max(15dvh, 3lh);
+  overflow: auto;
+}
+.pin-destinations {
+  min-height: 0;
+  max-height: 52dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.pin-destination {
+  display: grid;
+  grid-template-columns: 3ch minmax(0, 1fr);
+  column-gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 8px;
+  text-align: start;
+}
+.pin-destination:is(:hover, :focus-visible) {
+  background: var(--selected);
+}
+.pin-rank {
+  grid-row: span 2;
+  align-self: center;
+  color: var(--muted);
+  font: var(--other-font-size, 12px) var(--mono);
+}
+.pin-name, .pin-directory {
+  overflow-wrap: anywhere;
+}
+.pin-name {
+  font-weight: 600;
+}
+.pin-directory {
+  color: var(--muted);
+  font: var(--other-font-size, 12px) var(--mono);
+}
 #dialog-body {
   color: var(--muted);
   line-height: 1.5;
@@ -6550,27 +6605,27 @@ dialog h2 {
   margin-top: 17px;
   justify-content: end;
 }
-#dialog:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker) {
+#dialog:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
   padding: 0;
   overflow: hidden;
 }
-#dialog-form:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker) {
+#dialog-form:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
   display: flex;
   flex-direction: column;
   max-height: calc(85dvh - 2px);
 }
-#dialog-form:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker) h2 {
+#dialog-form:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker) h2 {
   flex: none;
   margin: 0;
   padding: 14px 18px 8px;
 }
-#dialog-body:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker) {
+#dialog-body:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 18px 10px;
 }
-#dialog-body:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker)
+#dialog-body:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker)
   + #dialog-actions {
   flex: none;
   margin: 0;

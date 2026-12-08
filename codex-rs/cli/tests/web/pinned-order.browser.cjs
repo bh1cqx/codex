@@ -38,6 +38,14 @@ function host(catalog = ids) {
     peers = new Set();
   return {
     writes,
+    moveBefore(id, target, sectionId) {
+      pins = pins.filter((pin) => pin !== id);
+      pins.splice(pins.indexOf(target), 0, id);
+      for (const peer of peers)
+        peer.send(JSON.stringify({
+          method: "thread/section/changed", params: { threadId: id, sectionId },
+        }));
+    },
     holdMove() {
       return new Promise((resolve) => (delayed = resolve));
     },
@@ -453,6 +461,116 @@ async function endpoints(browser, phone) {
     await order(p, [...pins.filter((id) => id !== pins[20]), pins[20]]);
     assert(await other.evaluate((n) => n === document.activeElement));
     assert.equal(source.writes.length, 4);
+
+    const from = pins[20], destination = pins[12];
+    source.rename(pins[11], "Settlement review");
+    source.rename(destination, "Settlement review");
+    const query = p.locator("#query");
+    await query.fill("My narrow match two");
+    await order(p, [from]);
+    const before = action("Move before session…");
+    const dialog = p.getByRole("dialog", { name: "Move before session" });
+    const search = dialog.getByRole("searchbox", {
+      name: "Find a pinned session",
+    });
+    const opener = phone ? entry(p, from).locator(".row-more") : row(p, from);
+    await actions(from);
+    assert.equal(
+      await before.count(), 1, "A filtered pin can choose a hidden destination",
+    );
+    await choose(before);
+    await search.fill("Settlement review");
+    const matches = dialog.getByRole("button", { name: /Settlement review/ });
+    assert.equal(await matches.count(), 2);
+    // These names and directories coincide, so each choice identifies its session.
+    for (const id of [pins[11], destination])
+      assert.equal(
+        await dialog.getByRole("button", {
+          name: new RegExp(`Settlement review.*${id}`),
+        }).count(),
+        1,
+      );
+    if (phone) await dialog.getByRole("button", { name: "Cancel" }).tap();
+    else await search.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert(await opener.evaluate((el) => el === document.activeElement));
+    assert.equal(source.writes.length, 4);
+    await actions(from);
+    await choose(before);
+    await search.fill("Settlement");
+    const choice = (id) => dialog.getByRole("button", { name: new RegExp(id) });
+    const match = choice(destination);
+    const touch = phone && browser.browserType().name() === "chromium"
+      ? await p.context().newCDPSession(p) : null;
+    const press = async () => {
+      const name = await match.locator(".pin-name").boundingBox();
+      const point = {
+        x: Math.floor(name.x + 6),
+        y: Math.floor(name.y + name.height / 2),
+      };
+      if (touch) await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart", touchPoints: [point],
+      });
+      else {
+        await p.mouse.move(point.x, point.y);
+        await p.mouse.down();
+      }
+      return point;
+    };
+    const release = () => touch
+      ? touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+      : p.mouse.up();
+    if (!phone || touch) {
+      const point = await press();
+      source.moveBefore(destination, pins[11], section);
+      await p.waitForFunction(({ point, neighbor }) =>
+        document.elementFromPoint(point.x, point.y)?.closest("button")?.dataset.destination === neighbor,
+      { point, neighbor: pins[11] });
+      await release();
+      assert(await dialog.isVisible());
+      assert.equal(source.writes.length, 4, "A different pin slid under the pointer");
+      source.moveBefore(pins[11], destination, section);
+      await match.locator(".pin-rank").getByText("13", { exact: true }).waitFor();
+      await press();
+      // Both duplicate names change, leaving the same destination under the pointer.
+      source.rename(pins[11], "Settlement ledger");
+      source.rename(destination, "Settlement ledger");
+      await match.locator(".pin-name").getByText("Settlement ledger", { exact: true }).waitFor();
+      await release();
+      await touch?.detach();
+    } else {
+      await match.tap();
+    }
+    await dialog.waitFor({ state: "hidden" });
+    await order(p, [from]);
+    assert.equal(await query.inputValue(), "My narrow match two");
+    assert(await opener.evaluate((el) => el === document.activeElement));
+    await query.fill("");
+    const reordered = pins.filter((id) => id !== from);
+    reordered.splice(reordered.indexOf(destination), 0, from);
+    await order(p, reordered);
+    assert.equal(source.writes.length, 5);
+    assert.deepEqual(source.writes.at(-1), {
+      threadId: from,
+      sectionId: section,
+      beforeThreadId: destination,
+    });
+    if (!phone) {
+      await actions(from);
+      await choose(before);
+      await search.fill("Settlement");
+      await search.press("ArrowDown");
+      await p.keyboard.press("ArrowDown");
+      assert(await match.evaluate((el) => el === document.activeElement));
+      source.rename(destination, "Ledger outside the search");
+      await match.waitFor({ state: "detached" });
+      assert(await dialog.getByRole("button", { name: "Cancel" }).evaluate((el) =>
+        el === document.activeElement,
+      ));
+      await p.keyboard.press("Enter");
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(source.writes.length, 5);
+    }
     await p.locator("#select-sessions").click();
     await (phone ? row(p, pins[1]).tap() : row(p, pins[1]).click());
     await (phone ? row(p, pins[2]).tap() : row(p, pins[2]).click());
@@ -462,7 +580,8 @@ async function endpoints(browser, phone) {
     await menu.waitFor();
     assert.equal(await top.count(), 0);
     assert.equal(await bottom.count(), 0);
-    assert.equal(source.writes.length, 4);
+    assert.equal(await before.count(), 0);
+    assert.equal(source.writes.length, 5);
   } finally {
     await p.close();
   }
