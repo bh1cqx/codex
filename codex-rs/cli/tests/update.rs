@@ -22,3 +22,29 @@ async fn update_does_not_start_interactive_prompt() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn bedrock_only_rejects_hosted_commands_before_reading_credentials() -> Result<()> {
+    let home = TempDir::new()?;
+    for args in [
+        vec!["login", "--with-access-token"],
+        vec!["responses-api-proxy"],
+        vec!["tcp-tunnel", "--environment-id", "test"],
+        vec![
+            "tcp-tunnel",
+            "--target",
+            "127.0.0.1:22",
+            "--token-file",
+            "missing",
+        ],
+        vec!["remote-control", "pair"],
+    ] {
+        codex_command(home.path())?
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(contains("Bedrock"));
+    }
+    assert!(!home.path().join("auth.json").exists());
+    Ok(())
+}

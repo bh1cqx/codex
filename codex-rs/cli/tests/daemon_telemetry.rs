@@ -52,8 +52,9 @@ async fn foreground_update_honors_metrics_exporter_and_reports_unconfirmed() -> 
             .received_requests()
             .await
             .context("metric requests")?;
-        assert_eq!(requests.len(), usize::from(metrics_enabled));
-        if !metrics_enabled {
+        let expect_export = metrics_enabled && !codex_http_client::BEDROCK_ONLY;
+        assert_eq!(requests.len(), usize::from(expect_export));
+        if !expect_export {
             continue;
         }
         let body: Value = serde_json::from_slice(&requests[0].body)?;

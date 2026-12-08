@@ -971,7 +971,7 @@ async fn feedback_enabled_defaults_to_true() -> std::io::Result<()> {
 
     let config = load_base_config(codex_home.abs(), cfg).await?;
 
-    assert_eq!(config.feedback_enabled, true);
+    assert_eq!(config.feedback_enabled, !codex_http_client::BEDROCK_ONLY);
 
     Ok(())
 }
@@ -1220,7 +1220,12 @@ model = "gpt-3.5-turbo"
 async fn metrics_exporter_defaults_to_statsig_when_missing() -> std::io::Result<()> {
     let config = load_base_config(tempdir()?.abs(), ConfigToml::default()).await?;
 
-    assert_eq!(config.otel.metrics_exporter, OtelExporterKind::Statsig);
+    let expected = if codex_http_client::BEDROCK_ONLY {
+        OtelExporterKind::None
+    } else {
+        OtelExporterKind::Statsig
+    };
+    assert_eq!(config.otel.metrics_exporter, expected);
     assert!(config.otel.log_sse_deltas);
     assert!(!config.otel.agent_response_logging_enabled());
     assert!(!config.otel.guardian_assessment_logging_enabled());
@@ -1248,12 +1253,18 @@ protocol = "binary"
 
     assert_eq!(config.otel.tool_result.max_bytes, 8192);
     assert!(!config.otel.log_sse_deltas);
-    assert!(config.otel.agent_response_logging_enabled());
-    assert!(config.otel.guardian_assessment_logging_enabled());
-    assert!(matches!(
-        config.otel.exporter,
-        OtelExporterKind::OtlpHttp { .. }
-    ));
+    assert_eq!(
+        config.otel.agent_response_logging_enabled(),
+        !codex_http_client::BEDROCK_ONLY
+    );
+    assert_eq!(
+        config.otel.guardian_assessment_logging_enabled(),
+        !codex_http_client::BEDROCK_ONLY
+    );
+    assert_eq!(
+        matches!(config.otel.exporter, OtelExporterKind::OtlpHttp { .. }),
+        !codex_http_client::BEDROCK_ONLY
+    );
     assert_eq!(config.otel.trace_exporter, OtelExporterKind::None);
     config.otel.exporter = OtelExporterKind::Gateway;
     assert!(config.otel.agent_response_logging_enabled());
@@ -1265,6 +1276,40 @@ protocol = "binary"
     config.otel.log_guardian_assessments = true;
     config.otel.exporter = OtelExporterKind::None;
     assert!(!config.otel.guardian_assessment_logging_enabled());
+    Ok(())
+}
+
+#[tokio::test]
+async fn bedrock_only_disables_explicit_remote_telemetry() -> std::io::Result<()> {
+    if !codex_http_client::BEDROCK_ONLY {
+        return Ok(());
+    }
+    let codex_home = TempDir::new()?;
+    let cfg = toml::from_str(
+        r#"
+model_provider = "amazon-bedrock"
+[analytics]
+enabled = true
+[feedback]
+enabled = true
+[features]
+statsig_gates = true
+[otel]
+exporter = { otlp-http = { endpoint = "http://localhost:4318/v1/logs", protocol = "json" } }
+trace_exporter = { otlp-grpc = { endpoint = "http://localhost:4317" } }
+metrics_exporter = "statsig"
+headers_helper = "unused-telemetry-helper"
+"#,
+    )
+    .expect("valid telemetry config");
+    let config = load_base_config(codex_home.abs(), cfg).await?;
+    assert_eq!(config.analytics_enabled, Some(false));
+    assert!(!config.feedback_enabled);
+    assert!(!config.statsig_enabled());
+    assert_eq!(config.otel.exporter, OtelExporterKind::None);
+    assert_eq!(config.otel.trace_exporter, OtelExporterKind::None);
+    assert_eq!(config.otel.metrics_exporter, OtelExporterKind::None);
+    assert!(config.otel.headers_helper.is_none());
     Ok(())
 }
 

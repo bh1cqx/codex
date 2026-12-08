@@ -366,6 +366,17 @@ impl AccountRequestProcessor {
         request_id: ConnectionRequestId,
         params: LoginAccountParams,
     ) -> Result<(), JSONRPCErrorError> {
+        if codex_http_client::BEDROCK_ONLY
+            && !matches!(
+                params,
+                LoginAccountParams::AmazonBedrock { .. }
+                    | LoginAccountParams::AmazonBedrockAccessKeys { .. }
+            )
+        {
+            return Err(invalid_request(
+                "This build accepts Amazon Bedrock credentials.",
+            ));
+        }
         if self.auth_manager.is_workload_identity_selected() {
             return Err(self.configured_auth_owned_by_host_error());
         }

@@ -302,6 +302,9 @@ pub async fn run_pid_update_loop(
     http_client_factory: codex_http_client::HttpClientFactory,
     restore_release: Option<String>,
 ) -> Result<()> {
+    if codex_http_client::BEDROCK_ONLY {
+        return Ok(());
+    }
     ensure_supported_platform()?;
     #[cfg(windows)]
     backend::windows::ensure_not_elevated()?;
@@ -330,6 +333,10 @@ pub async fn ensure_updates_allowed() -> Result<()> {
 pub async fn update(
     http_client_factory: codex_http_client::HttpClientFactory,
 ) -> Result<UpdateOutput> {
+    anyhow::ensure!(
+        !codex_http_client::BEDROCK_ONLY,
+        "This Bedrock-only build accepts local packages with `codex app-server daemon update --from-cli`."
+    );
     ensure_supported_platform()?;
     #[cfg(windows)]
     backend::windows::ensure_not_elevated()?;
@@ -1042,7 +1049,7 @@ impl Daemon {
 
     async fn ensure_managed_updater(&self, settings: &DaemonSettings) -> Result<bool> {
         let updater = backend::pid_update_loop_backend(self.backend_paths(settings));
-        let allowed = if settings.auto_update_enabled {
+        let allowed = if settings.auto_update_enabled && !codex_http_client::BEDROCK_ONLY {
             crate::update_policy::allowed(self).await
         } else {
             Ok(false)
@@ -1118,7 +1125,8 @@ impl Daemon {
     }
 
     async fn is_bootstrapped(&self, settings: &DaemonSettings) -> Result<bool> {
-        if !settings.auto_update_enabled
+        if codex_http_client::BEDROCK_ONLY
+            || !settings.auto_update_enabled
             || !crate::update_policy::allowed(self).await.unwrap_or(false)
             || !self.is_stable_standalone_release()?
             || !managed_install::supports_daemon_update_loop(&self.managed_codex_bin).await

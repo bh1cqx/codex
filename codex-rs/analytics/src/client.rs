@@ -400,6 +400,9 @@ impl AnalyticsEventsClient {
         analytics_enabled: Option<bool>,
         event_transport: Arc<dyn AnalyticsEventTransport>,
     ) -> Self {
+        if codex_http_client::BEDROCK_ONLY {
+            return Self::disabled();
+        }
         let destination =
             AnalyticsEventsDestination::from_base_url(base_url.into(), HeaderMap::new());
         Self {
@@ -422,6 +425,9 @@ impl AnalyticsEventsClient {
         runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,
         api_key_headers: HeaderMap,
     ) -> Self {
+        if codex_http_client::BEDROCK_ONLY {
+            return Self::disabled();
+        }
         let base_url = base_url.into();
         let runtime_auth = runtime_auth.filter(|_| match &base_url {
             ChatgptBaseUrl::Default => true,

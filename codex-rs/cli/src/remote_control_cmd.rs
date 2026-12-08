@@ -72,6 +72,11 @@ pub(crate) async fn run(
     arg0_paths: Arg0DispatchPaths,
     root_config_overrides: CliConfigOverrides,
 ) -> anyhow::Result<()> {
+    if codex_http_client::BEDROCK_ONLY
+        && !matches!(command.subcommand, Some(RemoteControlSubcommand::Stop))
+    {
+        anyhow::bail!("Hosted remote control is unavailable in this Bedrock-only build.");
+    }
     if command.no_daemon && command.subcommand.is_some() {
         anyhow::bail!("`--no-daemon` cannot be used with a remote-control subcommand");
     }

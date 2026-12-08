@@ -288,6 +288,9 @@ async fn worker_preserves_opt_out_and_actor_rebinding() {
         } else {
             client
         };
+        if codex_http_client::BEDROCK_ONLY {
+            assert!(!client.is_enabled());
+        }
         client.track_initialize(
             /*connection_id*/ 1,
             InitializeParams {
@@ -311,6 +314,11 @@ async fn worker_preserves_opt_out_and_actor_rebinding() {
         client.track_compaction(fact);
         client.flush().await;
 
+        if codex_http_client::BEDROCK_ONLY {
+            assert!(recorded.lock().unwrap().is_empty());
+            assert!(server.received_requests().await.unwrap().is_empty());
+            continue;
+        }
         let http_events = server
             .received_requests()
             .await

@@ -49,6 +49,10 @@ pub struct FeedbackTransport {
 
 impl FeedbackTransport {
     pub fn new(http_client_factory: HttpClientFactory) -> Result<Self> {
+        anyhow::ensure!(
+            !codex_http_client::BEDROCK_ONLY,
+            "feedback uploads are disabled in the Bedrock-only build"
+        );
         Ok(Self {
             client_pool: RouteAwareClientPool::new_without_redirects_or_request_logging(
                 http_client_factory,

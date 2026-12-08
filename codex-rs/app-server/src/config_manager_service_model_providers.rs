@@ -17,12 +17,14 @@ use codex_config::ConfigLayerStack;
 use codex_config::LoaderOverrides;
 use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
+use codex_model_provider_info::DEFAULT_MODEL_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::model_provider_allowed;
 use codex_model_provider_info::uses_builtin_auth;
 use std::collections::BTreeSet;
 
@@ -79,6 +81,12 @@ impl ConfigManager {
                 )
             })?;
         let provider_id = params.provider_id;
+        if !model_provider_allowed(&provider_id) {
+            return Err(ConfigManagerError::write(
+                ConfigWriteErrorCode::ConfigValidationError,
+                "This build requires an Amazon Bedrock model provider.",
+            ));
+        }
         if !built_in_model_providers(/*openai_base_url*/ None).contains_key(&provider_id)
             && layers
                 .effective_config()
@@ -125,7 +133,7 @@ impl ConfigManager {
         let default_id = layers
             .required_model_provider()
             .or_else(|| effective.get("model_provider").and_then(TomlValue::as_str))
-            .unwrap_or(OPENAI_PROVIDER_ID);
+            .unwrap_or(DEFAULT_MODEL_PROVIDER_ID);
         let selection_layer = layers
             .layers_high_to_low()
             .find(|layer| layer.config.get("model_provider").is_some());
@@ -139,7 +147,9 @@ impl ConfigManager {
             .flat_map(|table| table.keys().map(String::as_str))
             // Local OSS built-ins cannot have configured provider tables.
             .filter(|id| !matches!(*id, OLLAMA_OSS_PROVIDER_ID | LMSTUDIO_OSS_PROVIDER_ID))
-            .chain([OPENAI_PROVIDER_ID])
+            .chain([DEFAULT_MODEL_PROVIDER_ID])
+            .chain(codex_http_client::BEDROCK_ONLY.then_some(AMAZON_BEDROCK_PROVIDER_ID))
+            .filter(|id| model_provider_allowed(id))
             .filter(|id| layers.requirements_toml().allows_model_provider(id))
             .collect();
         let data = ids

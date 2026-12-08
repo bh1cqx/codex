@@ -128,6 +128,10 @@ struct ForwardConfig {
 
 /// Entry point for the library main, for parity with other crates.
 pub fn run_main(args: Args) -> Result<()> {
+    anyhow::ensure!(
+        !codex_http_client::BEDROCK_ONLY,
+        "The OpenAI Responses proxy is disabled in this Bedrock-only build."
+    );
     let auth = Arc::new(args.auth()?);
     if args.github_oidc {
         // Complete the initial exchange before publishing server info.

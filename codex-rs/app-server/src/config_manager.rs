@@ -25,6 +25,7 @@ use codex_login::AuthManager;
 use codex_login::default_client::set_default_client_residency_requirement;
 use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
+use codex_model_provider_info::DEFAULT_MODEL_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
@@ -641,7 +642,7 @@ impl ConfigManager {
                     .as_deref()
                     .or(saved_provider)
                     .or(config.model_provider.as_deref())
-                    .unwrap_or("openai");
+                    .unwrap_or(DEFAULT_MODEL_PROVIDER_ID);
                 // Validate the saved route even when a client sends a provider override.
                 for provider in [
                     saved_provider.unwrap_or(requested_provider),
@@ -966,8 +967,9 @@ fn validate_provider_selection(
         ));
     }
     layers.requirements_toml().check_model_provider(provider)?;
-    if !config.model_providers.contains_key(provider)
-        && !built_in_model_providers(config.openai_base_url.clone()).contains_key(provider)
+    if !codex_model_provider_info::model_provider_allowed(provider)
+        || (!config.model_providers.contains_key(provider)
+            && !built_in_model_providers(config.openai_base_url.clone()).contains_key(provider))
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,

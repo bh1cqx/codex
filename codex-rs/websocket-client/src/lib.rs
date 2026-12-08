@@ -134,6 +134,17 @@ impl WebSocketConnector {
         request: Request,
         config: WebSocketConfig,
     ) -> Result<(WebSocketConnection, Response), WebSocketError> {
+        if codex_http_client::BEDROCK_ONLY {
+            let loopback = is_loopback_destination(request.uri());
+            return self
+                .connect_with_route(
+                    request,
+                    config,
+                    std::future::ready(Ok(OutboundProxyRoute::Direct)),
+                    loopback,
+                )
+                .await;
+        }
         let route = self
             .http_client_factory
             .resolve_proxy_route_async(request.uri().to_string());
@@ -198,6 +209,11 @@ impl WebSocketConnector {
                 "invalid WebSocket URL",
             ))
         })?;
+        codex_http_client::check_service_destination(
+            &url,
+            codex_http_client::ClientRouteClass::WebSocket,
+        )
+        .map_err(policy_error)?;
         let permit = self
             .http_client_factory
             .network_policy()

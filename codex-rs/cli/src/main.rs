@@ -800,6 +800,13 @@ fn run_update_action(
     action: UpdateAction,
     cli_executable: Option<&std::path::Path>,
 ) -> anyhow::Result<()> {
+    if codex_http_client::BEDROCK_ONLY
+        && action != UpdateAction::Daemon(codex_tui::DaemonUpdateSource::ThisCli)
+    {
+        anyhow::bail!(
+            "This Bedrock-only build accepts local packages with `codex app-server daemon update --from-cli`."
+        );
+    }
     if let UpdateAction::Daemon(source) = action {
         let executable = cli_executable
             .ok_or_else(|| anyhow::anyhow!("Cannot locate the launching Codex CLI"))?;
@@ -1165,6 +1172,24 @@ async fn dispatch_cli(
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
     match subcommand {
+        Some(Subcommand::Login(LoginCommand { action: None, .. }))
+            if codex_http_client::BEDROCK_ONLY =>
+        {
+            anyhow::bail!(
+                "This build uses Amazon Bedrock credentials. Configure AWS credentials or choose Amazon Bedrock in the TUI."
+            );
+        }
+        Some(
+            Subcommand::Cloud(_) | Subcommand::TcpTunnel(_) | Subcommand::ResponsesApiProxy(_),
+        ) if codex_http_client::BEDROCK_ONLY => {
+            anyhow::bail!(
+                "This command uses a hosted service and is unavailable in this Bedrock-only build."
+            );
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        Some(Subcommand::App(_)) if codex_http_client::BEDROCK_ONLY => {
+            anyhow::bail!("The Codex Desktop launcher is unavailable in this Bedrock-only build.");
+        }
         Some(Subcommand::Agents(AgentsCommand {
             web: true, port, ..
         })) => {

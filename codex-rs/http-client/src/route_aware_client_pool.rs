@@ -385,7 +385,9 @@ impl RouteAwareClientPool {
     /// Use this only when migrating a client that already continued with system roots after a
     /// custom-CA construction failure. System-proxy routes still propagate construction errors.
     pub fn with_legacy_custom_ca_fallback(mut self) -> Self {
-        self.custom_ca_fallback = CustomCaFallback::LegacyTransportDefault;
+        if !crate::BEDROCK_ONLY {
+            self.custom_ca_fallback = CustomCaFallback::LegacyTransportDefault;
+        }
         self
     }
 
@@ -397,7 +399,10 @@ impl RouteAwareClientPool {
 
     /// Preserves the legacy sandbox client's direct routing and custom-CA fallback.
     pub fn with_legacy_direct_proxy_and_custom_ca_fallback(mut self) -> Self {
-        self.custom_ca_fallback = CustomCaFallback::LegacyDirect;
+        self.direct_proxy = true;
+        if !crate::BEDROCK_ONLY {
+            self.custom_ca_fallback = CustomCaFallback::LegacyDirect;
+        }
         self
     }
 
@@ -501,14 +506,16 @@ impl RouteAwareClientPool {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = io::Result<OutboundProxyRoute>>,
     {
-        let route =
-            if self.direct_proxy || self.custom_ca_fallback == CustomCaFallback::LegacyDirect {
-                OutboundProxyRoute::Direct
-            } else {
-                resolve_route(request_url.to_string())
-                    .await
-                    .map_err(RouteAwareClientPoolError::Resolve)?
-            };
+        let route = if (crate::BEDROCK_ONLY && self.route_class != ClientRouteClass::Tool)
+            || self.direct_proxy
+            || self.custom_ca_fallback == CustomCaFallback::LegacyDirect
+        {
+            OutboundProxyRoute::Direct
+        } else {
+            resolve_route(request_url.to_string())
+                .await
+                .map_err(RouteAwareClientPoolError::Resolve)?
+        };
         #[cfg(unix)]
         if let Some(path) = self.client_builder.unix_socket.clone() {
             // SSH can replace the listener while the old keep-alive connection stays
@@ -610,8 +617,9 @@ impl RouteAwareClientPool {
 
     fn follows_redirects_manually(&self) -> bool {
         self.client_builder.follows_redirects()
-            && (self.http_client_factory.outbound_proxy_policy()
-                == OutboundProxyPolicy::RespectSystemProxy
+            && (crate::BEDROCK_ONLY
+                || self.http_client_factory.outbound_proxy_policy()
+                    == OutboundProxyPolicy::RespectSystemProxy
                 || self.http_client_factory.network_policy().is_managed()
                 || self.http_client_factory.protects_sensitive_headers()
                 || self.rustls_clients.is_some())

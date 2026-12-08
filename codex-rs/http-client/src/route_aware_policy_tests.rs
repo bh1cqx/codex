@@ -4,6 +4,33 @@ use super::*;
 use http::StatusCode;
 use pretty_assertions::assert_eq;
 
+#[cfg(feature = "bedrock-only")]
+#[tokio::test]
+async fn bedrock_only_denies_redirect_before_resolving_its_destination() {
+    let (address, server) = super::tests::spawn_response_server(vec![
+        "HTTP/1.1 302 Found\r\nLocation: https://api.openai.com/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+    ]);
+    let pool = RouteAwareClientPool::new(
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+        ClientRouteClass::Api,
+    );
+    let start = format!("http://{address}/start");
+    let request = reqwest::Request::new(Method::GET, reqwest::Url::parse(&start).unwrap());
+    let result = pool
+        .send_with_resolver(request, |url| {
+            assert_eq!(url, start);
+            std::future::ready(Ok(OutboundProxyRoute::Direct))
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(RouteAwareRequestError::Policy(
+            NetworkPolicyDenied::Destination
+        ))
+    ));
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn unavailable_policy_does_not_connect() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -2411,6 +2411,11 @@ async fn websocket_reachability_check(
             details.push(format!("endpoint: {url}"));
             if let Some(host) = url.host_str()
                 && let Some(port) = url.port_or_known_default()
+                && codex_http_client::check_service_destination(
+                    &url,
+                    codex_http_client::ClientRouteClass::WebSocket,
+                )
+                .is_ok()
             {
                 details.extend(dns_address_family_details(host, port).await);
             }

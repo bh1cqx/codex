@@ -1035,7 +1035,8 @@ impl PluginsManager {
         config: &PluginsConfigInput,
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
     ) {
-        if config.plugins_enabled
+        if !codex_http_client::BEDROCK_ONLY
+            && config.plugins_enabled
             && !self.remote_global_catalog_active(config)
             && MarketplacePolicy::from_requirements(config.config_layer_stack.requirements())
                 .validate_git_source(OPENAI_PLUGINS_GIT_URL, /*ref_name*/ None)
@@ -1952,6 +1953,9 @@ impl PluginsManager {
         auth: Option<CodexAuth>,
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
     ) {
+        if codex_http_client::BEDROCK_ONLY {
+            return;
+        }
         self.maybe_start_remote_installed_plugins_cache_refresh_with_notify(
             config,
             auth.clone(),
@@ -3216,7 +3220,7 @@ impl PluginsManager {
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
         upgrade_warnings: mpsc::UnboundedSender<String>,
     ) {
-        if config.plugins_enabled {
+        if config.plugins_enabled && !codex_http_client::BEDROCK_ONLY {
             self.maybe_start_curated_repo_sync_for_config(
                 config,
                 on_effective_plugins_changed.clone(),

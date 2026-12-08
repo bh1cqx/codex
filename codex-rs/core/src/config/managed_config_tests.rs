@@ -1509,11 +1509,14 @@ metrics_exporter = { otlp-http = { endpoint = "http://127.0.0.1:1/v1/metrics", p
     )
     .await?;
 
-    assert!(matches!(
-        config.otel.metrics_exporter,
-        OtelExporterKind::OtlpHttp { .. }
-    ));
-    assert!(
+    assert_eq!(
+        matches!(
+            config.otel.metrics_exporter,
+            OtelExporterKind::OtlpHttp { .. }
+        ),
+        !codex_http_client::BEDROCK_ONLY
+    );
+    assert_eq!(
         crate::otel_init::build_provider(
             &config,
             env!("CARGO_PKG_VERSION"),
@@ -1522,7 +1525,7 @@ metrics_exporter = { otlp-http = { endpoint = "http://127.0.0.1:1/v1/metrics", p
         )
         .expect("managed metrics configuration should remain valid")
         .is_some(),
-        "analytics.enabled=false should preserve the custom managed metrics exporter"
+        !codex_http_client::BEDROCK_ONLY
     );
     Ok(())
 }

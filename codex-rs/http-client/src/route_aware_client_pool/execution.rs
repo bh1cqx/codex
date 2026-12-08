@@ -95,6 +95,7 @@ impl RouteAwareClientPool {
         let mut previous_route = None;
         loop {
             let current_url = request.url().clone();
+            crate::check_service_destination(&current_url, self.route_class)?;
             let permit = self
                 .http_client_factory
                 .network_policy()

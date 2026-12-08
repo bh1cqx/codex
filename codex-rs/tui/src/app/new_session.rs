@@ -42,7 +42,8 @@ pub(super) fn overlay_model_providers(
         let built_in =
             codex_model_provider_info::built_in_model_providers(/*openai_base_url*/ None);
         for (id, definition) in providers {
-            if !built_in.contains_key(id)
+            if codex_model_provider_info::model_provider_allowed(id)
+                && !built_in.contains_key(id)
                 && let Ok(provider) = serde_json::from_value(definition.clone())
             {
                 config.model_providers.insert(id.clone(), provider);
@@ -147,7 +148,7 @@ impl App {
         config.model_provider_id = server
             .explicit_model_provider(config)
             .or_else(|| defaults?.model_provider.clone())
-            .unwrap_or_else(|| codex_model_provider_info::OPENAI_PROVIDER_ID.to_owned());
+            .unwrap_or_else(|| codex_model_provider_info::DEFAULT_MODEL_PROVIDER_ID.to_owned());
         if let Some(defaults) = defaults {
             overlay_model_providers(config, defaults);
         }

@@ -35,6 +35,7 @@ pub(crate) async fn resolve_request_auth(
     scope: Option<ProviderAuthScope>,
     destination: Option<String>,
 ) -> codex_protocol::error::Result<ResolvedProviderAuth> {
+    info.ensure_inference_allowed()?;
     tokio::spawn(async move {
         crate::auth::observe_auth_selection(
             runtime.as_ref().map(|(_, mode)| *mode),
@@ -142,6 +143,7 @@ pub async fn resolve_request(
     routing: Option<&WorkspaceRoutingContext>,
     http_client_factory: HttpClientFactory,
 ) -> Result<ResolvedProviderRequest> {
+    provider.info().ensure_inference_allowed()?;
     let check_auth = provider.runtime_auth().is_none()
         && crate::provider_uses_first_party_auth_path(provider.info());
     crate::prepare_provider_request(provider, check_auth, |state| {
@@ -188,11 +190,12 @@ pub async fn resolve_request(
                     .map(|state| state.generation)
                     .or(state.map(|state| state.generation)),
                 api_provider,
-                redirect_policy: if provider
-                    .info()
-                    .gateway_oauth
-                    .as_ref()
-                    .is_some_and(GatewayOAuthConfig::uses_credential_export)
+                redirect_policy: if codex_http_client::BEDROCK_ONLY
+                    || provider
+                        .info()
+                        .gateway_oauth
+                        .as_ref()
+                        .is_some_and(GatewayOAuthConfig::uses_credential_export)
                 {
                     ClientRedirectPolicy::Reject
                 } else {
