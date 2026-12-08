@@ -9076,6 +9076,65 @@ function sideResponses({
   };
 }
 
+test("side availability ignores superseded reads and checks a verified replacement after archive", async (t) => {
+  const probes = [],
+    lists = [];
+  const fallback = sideResponses();
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/availability") probes.push(q);
+    else if (q.method === "web/sideConversation/list") lists.push(q);
+    else return fallback(p, q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  client.checkSideAvailability();
+  client.checkSideAvailability({ force: true });
+  assert.equal(probes.length, 1);
+  assert.equal(lists.length, 0);
+  assert.deepEqual(probes[0].params, { threadId: sideParent });
+  peer.respond(probes[0], { sideThreadId: sideChild });
+  await until(() => client.state.availableSideId === sideChild);
+  await setImmediate();
+  client.checkSideAvailability();
+  assert.equal(probes.length, 1);
+
+  client.checkSideAvailability({ force: true });
+  peer.notify("thread/archived", { threadId: sideChild });
+  assert.equal(client.state.availableSideId, null);
+  peer.respond(probes[1], { sideThreadId: sideChild });
+  await setImmediate();
+  client.checkSideAvailability();
+  assert.equal(probes.length, 3);
+  assert.equal(client.state.availableSideId, null);
+  const sibling = "00000000-0000-4000-8000-000000000104";
+  peer.respond(probes[2], { sideThreadId: sibling });
+  await until(() => client.state.availableSideId === sibling);
+  await setImmediate();
+
+  client.checkSideAvailability({ force: true });
+  const listed = client.listSideChats();
+  const options = { storage: "attached", chats: [{ id: sibling }] };
+  peer.respond(lists[0], options);
+  await listed;
+  peer.respond(probes[3], { sideThreadId: null });
+  await setImmediate();
+  assert.equal(client.state.availableSideId, sibling);
+  const oldList = client.listSideChats();
+  peer.notify("account/updated", { authMode: "chatgpt" });
+  peer.respond(lists[1], options);
+  await oldList;
+  assert.deepEqual(client.state.sideChats, []);
+  assert.equal(client.state.availableSideId, null);
+
+  await client.openThread(otherMain);
+  client.checkSideAvailability();
+  const oldParent = probes.at(-1);
+  await client.openThread(sideParent);
+  peer.respond(oldParent, { sideThreadId: sibling });
+  await setImmediate();
+  assert.equal(client.state.availableSideId, null);
+});
+
 test("archiving a listed sibling is scoped and a stale listing cannot put it back", async (t) => {
   const sibling = "00000000-0000-4000-8000-000000000104";
   const requests = [],

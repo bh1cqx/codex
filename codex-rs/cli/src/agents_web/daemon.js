@@ -766,6 +766,8 @@ function updateItem(method, params, item) {
 }
 
 const QUOTA_REFRESH_MS = 60_000;
+// A side chat created by another native client does not announce its parent.
+const SIDE_AVAILABILITY_REFRESH_MS = 60_000;
 const QUOTA_FRESH_MS = 15 * 60_000;
 
 function quotaWindow(window, previous, now) {
@@ -991,6 +993,7 @@ export function createAgentClient({
     mainId: singleThreadId,
     mainThread: null,
     sideChats: [],
+    availableSideId: null,
     sideStorage: null,
     sideLoading: false,
     creatingSide: false,
@@ -1155,6 +1158,9 @@ export function createAgentClient({
     onSideDraft({ ...draft, status, reason });
   }
   let sideGeneration = 0,
+    sideProbe,
+    sideCheckTimer,
+    nextSideCheck = 0,
     sideList,
     sideListRemovals,
     sideOpen,
@@ -5808,22 +5814,76 @@ export function createAgentClient({
     }
   }
 
+  function resetSideChats() {
+    clearTimeout(sideCheckTimer);
+    sideGeneration++;
+    sideArchives.clear();
+    archivedSides.clear();
+    sideListRemovals = null;
+    sideProbe = sideList = sideOpen = null;
+    nextSideCheck = 0;
+    state.availableSideId = state.sideStorage = state.sideError = null;
+    state.sideChats = [];
+    state.sideLoading = state.creatingSide = false;
+  }
+
   function setMain(id) {
     if (state.mainId === id) return;
-    sideGeneration++;
-    archivedSides.clear();
-    sideArchives.clear();
-    sideListRemovals = null;
-    sideList = sideOpen = null;
-    Object.assign(state, {
-      mainId: id,
-      mainThread: null,
-      sideChats: [],
-      sideStorage: null,
-      sideLoading: false,
-      creatingSide: false,
-      sideError: null,
-    });
+    resetSideChats();
+    state.mainId = id;
+    state.mainThread = null;
+  }
+
+  function scheduleSideAvailability() {
+    clearTimeout(sideCheckTimer);
+    nextSideCheck = Date.now() + SIDE_AVAILABILITY_REFRESH_MS;
+    sideCheckTimer = setTimeout(() => {
+      nextSideCheck = 0;
+      if (!globalThis.document?.hidden) changed();
+    }, SIDE_AVAILABILITY_REFRESH_MS);
+  }
+
+  function checkSideAvailability({ roster = false, force = false } = {}) {
+    const parent = state.mainId;
+    if (
+      !parent ||
+      state.mainThread?.id !== parent ||
+      historyAvailability(state.selectedId) !== "online" ||
+      state.sessionUnavailable ||
+      state.creatingSide ||
+      sideArchives.size ||
+      sideList ||
+      sideProbe ||
+      globalThis.document?.hidden ||
+      (!force && Date.now() < nextSideCheck)
+    )
+      return;
+    if (roster) {
+      listSideChats().catch(() => {});
+      return;
+    }
+    scheduleSideAvailability();
+    const probe = (sideProbe = { removed: new Set() });
+    request("web/sideConversation/availability", { threadId: parent })
+      .then((result) => {
+        if (sideProbe !== probe || sideList || nextSideCheck === 0) return;
+        const id = result?.sideThreadId;
+        if (probe.removed.has(id)) {
+          nextSideCheck = 0;
+          return;
+        }
+        state.availableSideId =
+          uuid.test(id) && id !== parent && !archivedSides.has(id) ? id : null;
+        if (id === null && state.sideChats.length) state.sideChats = [];
+      })
+      .catch(() => {
+        if (sideProbe === probe && !sideList) state.availableSideId = null;
+      })
+      .finally(() => {
+        if (sideProbe !== probe) return;
+        sideProbe = null;
+        changed();
+      });
   }
 
   function listSideChats() {
@@ -5838,6 +5898,7 @@ export function createAgentClient({
       state.connection !== "connected"
     )
       return Promise.reject(new Error("Open a connected main session first."));
+    scheduleSideAvailability();
     const current = () => peer === socket && generation === sideGeneration;
     // A notification can arrive before a first listing reveals that this ID is a side.
     const removals = new Set();
@@ -5859,11 +5920,15 @@ export function createAgentClient({
           if (removals.has(chat.id)) archivedSides.add(chat.id);
           return !archivedSides.has(chat.id);
         });
+        sideProbe = null;
         state.sideStorage = storage;
+        state.availableSideId = state.sideChats[0]?.id ?? null;
         return state.sideChats;
       })
       .catch((error) => {
         if (!current()) return [];
+        sideProbe = null;
+        state.availableSideId = null;
         state.sideError = error.message;
         throw error;
       })
@@ -5984,6 +6049,9 @@ export function createAgentClient({
       sideListRemovals = null;
       state.sideLoading = false;
       state.sideStorage = side.storage;
+      sideProbe = null;
+      scheduleSideAvailability();
+      state.availableSideId = id;
       if (!state.sideChats.some((chat) => chat.id === id))
         state.sideChats = [
           ...state.sideChats,
@@ -6068,15 +6136,8 @@ export function createAgentClient({
     subscription = null;
     state.selectedId = state.mainId;
     activeSideStorage = null;
-    sideGeneration++;
-    sideList = sideOpen = null;
-    sideListRemovals = null;
-    sideArchives.clear();
-    archivedSides.clear();
-    state.sideChats = [];
+    resetSideChats();
     state.mainThread = null;
-    state.sideLoading = state.creatingSide = false;
-    state.sideStorage = state.sideError = null;
     state.loadingThread = false;
     state.error = state.sessionUnavailable = `Session unavailable. ${reason}`;
     changed();
@@ -6991,6 +7052,10 @@ export function createAgentClient({
       !state.loadingThread;
     archivedSides.add(id);
     state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
+    if (state.availableSideId === id) {
+      state.availableSideId = state.sideChats[0]?.id ?? null;
+      nextSideCheck = 0;
+    }
     clearQuestionDelivery(id);
     if (removal === "archived" && attached && !openingAnother) {
       const operation = sideArchives.get(id);
@@ -7005,7 +7070,7 @@ export function createAgentClient({
       if (!openingAnother) {
         selection++;
         sideGeneration++;
-        sideOpen = sideList = null;
+        sideProbe = sideOpen = sideList = null;
         sideListRemovals = null;
         state.creatingSide = state.sideLoading = false;
       }
@@ -7504,6 +7569,7 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      resetSideChats();
       recentArchive = null;
       restoringArchives.clear();
       childAgentVisit = null;
@@ -7622,6 +7688,17 @@ export function createAgentClient({
             "recover",
             "The temporary side disconnected before delivery was confirmed.",
           );
+      if (
+        state.sideStorage === "temporary" &&
+        state.sideChats.some((chat) => chat.id === id)
+      ) {
+        state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
+        if (state.availableSideId === id) state.availableSideId = null;
+        sideProbe?.removed.add(id);
+        sideListRemovals?.add(id);
+        nextSideCheck = 0;
+        changed();
+      }
     }
     if (method === "skills/changed") {
       skillCatalogs.clear();
@@ -7629,10 +7706,21 @@ export function createAgentClient({
       changed();
       return;
     }
+    if (method === "web/sideConversation/changed") {
+      if (state.mainId === id) {
+        nextSideCheck = 0;
+        changed();
+      }
+      return;
+    }
     const side = state.sideChats.some((chat) => chat.id === id);
     const viewingSide = id === state.selectedId && id !== state.mainId;
     if (method === "thread/unarchived") {
-      archivedSides.delete(id);
+      if (archivedSides.delete(id)) {
+        nextSideCheck = 0;
+        changed();
+      }
+      sideProbe?.removed.delete(id);
       sideListRemovals?.delete(id);
     }
     if ((side || viewingSide) && method === "thread/name/updated")
@@ -7648,10 +7736,17 @@ export function createAgentClient({
       decisionCheck?.removed.add(id);
       decisionCheck?.checked.delete(id);
       removeCatalogSearchHit(id);
+      sideProbe?.removed.add(id);
       sideListRemovals?.add(id);
       const archive = sideArchives.get(id);
       if (archive) archive.confirmed = true;
-      if (side || viewingSide || archive || sideOpen?.id === id) {
+      if (
+        state.availableSideId === id ||
+        side ||
+        viewingSide ||
+        archive ||
+        sideOpen?.id === id
+      ) {
         removeSide(id, method.slice("thread/".length));
         return;
       }
@@ -8172,14 +8267,7 @@ export function createAgentClient({
       readState: undefined,
     }));
     if (state.thread) state.thread = { ...state.thread, readState: undefined };
-    sideGeneration++;
-    sideArchives.clear();
-    archivedSides.clear();
-    sideListRemovals = null;
-    sideList = sideOpen = null;
-    state.sideChats = [];
-    state.sideStorage = null;
-    state.sideLoading = state.creatingSide = false;
+    resetSideChats();
     creating = null;
     listing = null;
     subscription = null;
@@ -8814,6 +8902,7 @@ export function createAgentClient({
     createSideChat: (prompt = "", images = [], deliveryId) =>
       openSide("new", null, prompt, images, false, deliveryId),
     listSideChats,
+    checkSideAvailability,
     archiveSideConversation,
     loadOlderTurns,
     get initialHistory() {

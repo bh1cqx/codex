@@ -85,6 +85,58 @@ fn side_operations_require_the_confirmed_main_or_its_verified_child() -> anyhow:
 }
 
 #[test]
+fn side_reads_require_a_current_account_attachment_but_allow_read_only_parents()
+-> anyhow::Result<()> {
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let mut tab = BrowserTab {
+        home: Some("/test".into()),
+        ..Default::default()
+    };
+    let request = |tab: &mut BrowserTab, method: &str, params: Value| {
+        client_message(
+            &json!({"id":2,"method":method,"params":params}).to_string(),
+            tab,
+            "/test",
+        )
+    };
+    let list = "web/sideConversation/list";
+    let availability = "web/sideConversation/availability";
+    let root = json!({"threadId":parent});
+    let attach = json!({"id":2,"result":{"thread":{"id":parent,"cwd":"/test","canAcceptDirectInput":false}}}).to_string();
+    request(&mut tab, "thread/resume", root.clone()).map_err(anyhow::Error::msg)?;
+    assert!(request(&mut tab, availability, root.clone()).is_err());
+    forward_daemon(&attach, &mut tab);
+    assert!(request(&mut tab, list, root.clone()).is_ok());
+    assert!(
+        matches!(request(&mut tab, availability, root.clone()), Ok(Some(BrowserRequest::Side(_, Request::Read(Read::Availability, owner), _))) if owner == parent)
+    );
+    for params in [
+        json!({"threadId":child}),
+        json!({"threadId":parent,"sideThreadId":child}),
+        json!({"threadId":"bad"}),
+    ] {
+        assert!(request(&mut tab, availability, params).is_err());
+    }
+    forward_daemon(
+        r#"{"method":"account/updated","params":{"reason":"workspaceRoutingReady"}}"#,
+        &mut tab,
+    );
+    assert!(request(&mut tab, availability, root.clone()).is_ok());
+    request(&mut tab, "thread/resume", root.clone()).map_err(anyhow::Error::msg)?;
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    forward_daemon(&attach, &mut tab);
+    for method in [list, availability] {
+        assert!(request(&mut tab, method, root.clone()).is_err());
+    }
+    request(&mut tab, "thread/resume", json!({"threadId":child})).map_err(anyhow::Error::msg)?;
+    forward_daemon(&json!({"id":2,"result":{"thread":{"id":child,"cwd":"/test","attachedToThreadId":parent,"threadSource":SOURCE}}}).to_string(), &mut tab);
+    assert!(request(&mut tab, availability, root).is_ok());
+    assert!(request(&mut tab, availability, json!({"threadId":child})).is_err());
+    Ok(())
+}
+
+#[test]
 fn catalog_side_links_accept_only_canonical_distinct_ids_on_indexed_daemons() {
     let parent = ThreadId::new();
     let child = ThreadId::new();
@@ -190,6 +242,157 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
         json!({"id":child,"attachedToThreadId":parent,"name":"Paint"})
     );
     daemon.await??;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn side_reads_skip_mutation_locks_and_availability_stops_at_the_first_committed_side()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let incomplete = ThreadId::new();
+    let sessions = root.path().join(codex_rollout::SESSIONS_SUBDIR);
+    std::fs::create_dir(&sessions)?;
+    let path = |id| sessions.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
+    let valid = path(child);
+    let pending = path(incomplete);
+    write_side_rollout(
+        &valid,
+        child,
+        parent,
+        true,
+        SideConversationPolicy::Attached.fork_items(),
+    )?;
+    write_side_rollout(&pending, incomplete, parent, true, vec![])?;
+    let socket = root.path().join("availability.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let daemon = tokio::spawn(async move {
+        for (has_saved, has_temporary) in
+            [(false, false), (true, false), (true, true), (false, false)]
+        {
+            let (stream, _) = listener.accept().await?;
+            let mut ws = tokio_tungstenite::accept_async(stream).await?;
+            let mut pages = 0;
+            while let Some(frame) = ws.next().await {
+                let Ok(frame) = frame else { break };
+                if frame.is_close() {
+                    break;
+                }
+                let q: Value = serde_json::from_str(&frame.into_text()?)?;
+                let params = &q["params"];
+                let result = match q["method"].as_str() {
+                    Some("initialize") => {
+                        assert_eq!(params["capabilities"]["requiredHumanApproval"], false);
+                        json!({})
+                    }
+                    Some("initialized") => continue,
+                    Some("thread/read") => {
+                        assert_eq!(params, &json!({"threadId":parent,"includeTurns":false}));
+                        json!({"thread":{"id":parent,"historyMode":"paginated","ephemeral":false,"canAcceptDirectInput":false}})
+                    }
+                    Some("experimentalFeature/list") if !has_temporary => {
+                        json!({"data":[{"name":"tui_workspace","enabled":true}]})
+                    }
+                    Some("thread/list")
+                        if !has_temporary && params.get("parentThreadId").is_some() =>
+                    {
+                        ws.send(DaemonMessage::text(json!({"id":q["id"],"error":{"code":-32600,"message":INVALID_RELATION}}).to_string())).await?;
+                        continue;
+                    }
+                    Some("thread/list") if !has_temporary => {
+                        assert_eq!(params["attachedToThreadId"], parent.to_string());
+                        assert_eq!(params["currentAccountOnly"], true);
+                        assert_eq!(params["archived"], false);
+                        assert_eq!(params["useStateDbOnly"], true);
+                        pages += 1;
+                        if pages == 1 {
+                            assert!(params["cursor"].is_null());
+                            json!({"data":[
+                                {"id":child,"attachedToThreadId":parent,"path":valid,"archived":true},
+                                {"id":child,"attachedToThreadId":parent,"path":valid,"ephemeral":true},
+                                {"id":incomplete,"attachedToThreadId":parent,"path":pending}
+                            ],"nextCursor":has_saved.then_some("next")})
+                        } else {
+                            assert_eq!(params["cursor"], "next");
+                            json!({"data":[{"id":child,"attachedToThreadId":ThreadId::new(),"path":valid},{"id":child,"attachedToThreadId":parent,"path":valid}],"nextCursor":"past-first-match"})
+                        }
+                    }
+                    method => anyhow::bail!("unexpected availability RPC {method:?}"),
+                };
+                ws.send(DaemonMessage::text(
+                    json!({"id":q["id"],"result":result}).to_string(),
+                ))
+                .await?;
+            }
+            assert_eq!(
+                pages,
+                if has_temporary {
+                    0
+                } else if has_saved {
+                    2
+                } else {
+                    1
+                }
+            );
+        }
+        anyhow::Ok(())
+    });
+    let state = Arc::new(WebState::new(
+        &socket,
+        8765,
+        "fixture",
+        root.path(),
+        root.path(),
+    )?);
+    let mut notices = state.side_changes.subscribe();
+    let _ongoing_mutation = state.side_locks.for_thread(parent).lock_owned().await;
+    let local_id = ThreadId::new();
+    let local_chat = Chat {
+        id: local_id,
+        name: None,
+        preview: "unsaved".into(),
+    };
+    for (local, expected) in [
+        (None, None),
+        (None, Some(child)),
+        (Some(local_chat), Some(local_id)),
+    ] {
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            run(
+                Arc::clone(&state),
+                root.path().to_owned(),
+                Request::Read(Read::Availability, parent),
+                local,
+                None,
+            ),
+        )
+        .await??;
+        assert!(
+            matches!(result, ResultView::Reply(data) if data == json!({"sideThreadId":expected}))
+        );
+    }
+    let roster = tokio::time::timeout(
+        Duration::from_secs(5),
+        run(
+            Arc::clone(&state),
+            root.path().to_owned(),
+            Request::Read(Read::List, parent),
+            None,
+            None,
+        ),
+    )
+    .await??;
+    assert!(
+        matches!(roster, ResultView::Reply(data) if data == json!({"storage":"attached", "chats":[]}))
+    );
+    daemon.await??;
+    assert_eq!(
+        notices.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
     Ok(())
 }
 
@@ -353,11 +556,24 @@ async fn discovery_requires_the_childs_own_persisted_developer_policy_and_user_b
 #[tokio::test]
 async fn failed_durable_boundary_rolls_back_only_the_fork_created_by_this_request()
 -> anyhow::Result<()> {
+    check_creation(false).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn creating_a_committed_attached_side_notifies_only_its_parent() -> anyhow::Result<()> {
+    check_creation(true).await
+}
+
+async fn check_creation(commit_boundary: bool) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let socket = dir.path().join("daemon.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let parent = ThreadId::new();
     let child = ThreadId::new();
+    let sessions = dir.path().join(codex_rollout::SESSIONS_SUBDIR);
+    std::fs::create_dir(&sessions)?;
+    let path = sessions.join(format!("rollout-2026-01-01T00-00-00-{child}.jsonl"));
     let daemon = tokio::spawn(async move {
         let (client, _) = listener.accept().await?;
         let mut ws = tokio_tungstenite::accept_async(client).await?;
@@ -412,7 +628,7 @@ async fn failed_durable_boundary_rolls_back_only_the_fork_created_by_this_reques
                     ] {
                         assert!(params.get(key).is_none());
                     }
-                    json!({"thread":{"id":child,"attachedToThreadId":parent,"forkedFromId":parent,"threadSource":SOURCE,"ephemeral":false}})
+                    json!({"thread":{"id":child,"path":path,"attachedToThreadId":parent,"forkedFromId":parent,"threadSource":SOURCE,"ephemeral":false}})
                 }
                 "thread/inject_items" => {
                     assert_eq!(params["threadId"], child.to_string());
@@ -420,8 +636,18 @@ async fn failed_durable_boundary_rolls_back_only_the_fork_created_by_this_reques
                         params["items"],
                         serde_json::to_value(SideConversationPolicy::Attached.fork_items())?
                     );
-                    ws.send(DaemonMessage::text(json!({"id":q["id"],"error":{"code":-32603,"message":"synthetic injection failure"}}).to_string())).await?;
-                    continue;
+                    if !commit_boundary {
+                        ws.send(DaemonMessage::text(json!({"id":q["id"],"error":{"code":-32603,"message":"synthetic injection failure"}}).to_string())).await?;
+                        continue;
+                    }
+                    write_side_rollout(
+                        &path,
+                        child,
+                        parent,
+                        true,
+                        SideConversationPolicy::Attached.fork_items(),
+                    )?;
+                    json!({})
                 }
                 "thread/delete" => {
                     assert_eq!(params["threadId"], child.to_string());
@@ -433,7 +659,7 @@ async fn failed_durable_boundary_rolls_back_only_the_fork_created_by_this_reques
                 json!({"id":q["id"],"result":result}).to_string(),
             ))
             .await?;
-            if method == "thread/delete" {
+            if method == "thread/delete" || (commit_boundary && method == "thread/inject_items") {
                 break;
             }
         }
@@ -451,8 +677,9 @@ async fn failed_durable_boundary_rolls_back_only_the_fork_created_by_this_reques
         mode: Mode::New,
         side_thread_id: None,
     });
-    let Err(error) = run(
-        state,
+    let mut notices = state.side_changes.subscribe();
+    let result = run(
+        Arc::clone(&state),
         dir.path().to_path_buf(),
         op,
         None,
@@ -461,15 +688,28 @@ async fn failed_durable_boundary_rolls_back_only_the_fork_created_by_this_reques
             service_tier: Some("priority".into()),
         }),
     )
-    .await
-    else {
-        anyhow::bail!("uninitialized child returned")
-    };
-    assert!(format!("{error:#}").contains("synthetic injection failure"));
+    .await;
     let calls = daemon.await??;
+    if commit_boundary {
+        assert!(matches!(result?, ResultView::Reply(data) if data == opened(child,false)));
+        assert_eq!(notices.try_recv()?, parent);
+        assert_eq!(
+            &calls[calls.len() - 2..],
+            ["thread/fork", "thread/inject_items"]
+        );
+    } else {
+        let Err(error) = result else {
+            anyhow::bail!("uninitialized child returned")
+        };
+        assert!(format!("{error:#}").contains("synthetic injection failure"));
+        assert_eq!(
+            &calls[calls.len() - 3..],
+            ["thread/fork", "thread/inject_items", "thread/delete"]
+        );
+    }
     assert_eq!(
-        &calls[calls.len() - 3..],
-        ["thread/fork", "thread/inject_items", "thread/delete"]
+        notices.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     );
     Ok(())
 }
