@@ -152,6 +152,62 @@ test("copied destinations retain their order and mixed session-link text stays l
   );
 });
 
+test("Markdown session exports use their validated destinations in copied order", () => {
+  const page = new URL("https://console.example/install(a)&amp;/");
+  const first = "f5200000-0000-4000-a000-000000000001";
+  const second = "f5200000-0000-4000-a000-000000000002";
+  const encoded = "https://console.example/install(a)&amp;amp;/";
+  const url = (id) => `${encoded}?thread=${id}`;
+  const bullet = (label, target) => `- [${label}](<${target}>)`;
+  const label = String.raw`Ledger \[v2\] \\ \&amp; 🧪 https://elsewhere\.example/path?(review)`;
+  const a = bullet(label, url(second));
+  const b = bullet("Old name", url(first));
+  for (const separator of ["\n", "\r\n", " ", "\t"]) {
+    assert.deepEqual(pastedSessionLink([a, b, a].join(separator), page), {
+      links: [
+        { main: second, side: null },
+        { main: first, side: null },
+      ],
+    });
+  }
+  assert.deepEqual(pastedSessionLink(a, page), { main: second, side: null });
+  const plain = new URL("https://console.example/");
+  assert.deepEqual(
+    pastedSessionLink(`- [Note](${plain}?thread=${first})`, plain),
+    {
+      main: first,
+      side: null,
+    },
+  );
+  for (const text of [
+    `${b} trailing text`,
+    `Prose ${a}`,
+    `${b} ${page}?thread=${first}`,
+    `${b} - [Missing delimiter](${url(second)}`,
+    `${b} - [Other](https://example.org/guide)`,
+    bullet(
+      "Other installation",
+      url(first).replace("console.example", "example.org"),
+    ),
+    bullet(
+      "Credentials",
+      url(first).replace("console.example", "guest@console.example"),
+    ),
+    bullet("Fragment", `${url(first)}#token=fixture`),
+    bullet("Extra parameter", `${url(first)}&amp;token=fixture`),
+    bullet("Repeated thread", `${url(first)}&amp;thread=${second}`),
+    bullet("Missing ID", `${encoded}?thread=bad`),
+    `- [${page}?thread=${first}](https://docs.example/guide)`,
+    `- [${page}#token=fixture](https://docs.example/guide)`,
+  ]) {
+    assert.equal(typeof pastedSessionLink(text, page)?.error, "string", text);
+  }
+  assert.equal(
+    pastedSessionLink("- [Docs](https://example.org/guide)", page),
+    null,
+  );
+});
+
 test("pasted turn links preserve opaque identifiers and distinguish destinations within one main or side", () => {
   const page = new URL("https://console.example/agent/");
   const main = "f1690000-0000-4000-a000-000000000001";

@@ -1888,20 +1888,41 @@ function linkedDestinationKey({ main, side, turn }) {
   return JSON.stringify([main, side ?? null, turn ?? null]);
 }
 
+function copiedMarkdownUrls(text) {
+  if (!text.startsWith("- [")) return null;
+  // Read complete bullets and ignore URLs that appear in their labels.
+  const item =
+    /- \[(?:\\[^\r\n]|[^\[\]\\\r\n])+\]\((?:<(https?:\/\/[^<>\s\\]+)>|(https?:\/\/[^()<>\s\\]+))\)(?:\s+|$)/y;
+  const urls = [];
+  while (item.lastIndex < text.length) {
+    const match = item.exec(text);
+    if (!match) return null;
+    urls.push((match[1] ?? match[2]).replaceAll("&amp;", "&"));
+  }
+  return urls;
+}
+
 export function pastedSessionLink(text, page = location) {
   if (!sessionLinkStart.test(text)) return null;
   const invalid = {
     error:
-      "Paste only URLs from Copy session link, Copy session links, or Copy link to this turn.",
+      "Paste only session or turn links. To copy a list, choose Copy session links or Copy links as Markdown.",
   };
-  const parts = text.trim().split(/\s+/);
-  const results = parts.map((part) => {
+  const source = text.trim();
+  const pastedWord = (part) => {
     const offset = part.search(sessionLinkStart);
     if (offset < 0) return null;
     const result = parseSessionLink(part.slice(offset), page, invalid);
     return offset > 0 && result ? invalid : result;
-  });
-  if (!results.some(Boolean)) return null;
+  };
+  const markdown = copiedMarkdownUrls(source);
+  const results = markdown
+    ? markdown.map((url) => parseSessionLink(url, page, invalid))
+    : source.split(/\s+/).map(pastedWord);
+  if (!results.some(Boolean)) {
+    // Keep mixed session-link text local even when it only appears in a label.
+    return markdown && source.split(/\s+/).some(pastedWord) ? invalid : null;
+  }
   const error = results.find((result) => result?.error);
   if (results.some((result) => !result)) return invalid;
   if (error) return error;
