@@ -1502,6 +1502,13 @@ export function installRowMenu(
     const text = document.createElement("span");
     text.textContent = label;
     item.append(icon(symbol), text);
+    if (key === "rename" && !selection?.mode && !toolbarIds) {
+      item.setAttribute("aria-label", label);
+      const shortcut = document.createElement("kbd");
+      shortcut.textContent = "F2";
+      shortcut.setAttribute("aria-hidden", "true");
+      item.append(shortcut);
+    }
     item.onclick = () => {
       if (!id || !menu.contains(item)) return;
       const target = id;

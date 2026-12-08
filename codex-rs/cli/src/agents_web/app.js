@@ -2586,6 +2586,7 @@ function waitingForSelectionOwner() {
   return reconnectSelectionOwner !== undefined && state?.connection === "connected";
 }
 function syncSelectionActions(count) {
+  syncRowRenameShortcut();
   const trigger = $("selection-actions");
   const checking = waitingForSelectionOwner();
   trigger.disabled = !count;
@@ -2700,6 +2701,23 @@ new ResizeObserver(() => {
     `${selectionBar.offsetHeight}px`,
   );
 }).observe(selectionBar);
+function canUseRowRenameShortcut(row) {
+  return (
+    row?.matches(".session-row[data-thread-id]:focus") &&
+    !row.closest("[hidden], [inert], [data-swipe-stage]") &&
+    state.connection === "connected" &&
+    catalogOwner === state.catalogAccount &&
+    !batchPending &&
+    !waitingForSelectionOwner() &&
+    !sessionSelection.mode &&
+    sessionSelection.count < 2
+  );
+}
+function syncRowRenameShortcut(row = document.activeElement) {
+  if (!row?.matches(".session-row[data-thread-id]")) return;
+  if (canUseRowRenameShortcut(row)) row.setAttribute("aria-keyshortcuts", "F2");
+  else row.removeAttribute("aria-keyshortcuts");
+}
 const sessionSelection = installSessionSelection($("session-list"), {
   onChange(ids, mode) {
     reloadedSelection = null;
@@ -3675,6 +3693,11 @@ function linkedSessionRow(query, link, title, detail) {
 }
 function currentCatalogResult(row) {
   const search = row.closest(".session-entry")?.catalogSearch;
+  if (
+    search?.savedMatch === "id" &&
+    !client.catalogSessionById(row.dataset.threadId)
+  )
+    return null;
   if (!search?.match?.test(search.statusText)) return row;
   if (catalogOwner !== state.catalogAccount) return null;
   const thread = sessionById(row.dataset.threadId);
@@ -3704,11 +3727,6 @@ function sessionRow(
   const face = el("div", "session-face");
   if (color) face.dataset.color = color;
   const row = button("", "session-row", (event) => {
-    if (
-      li.catalogSearch?.savedMatch === "id" &&
-      !client.catalogSessionById(thread.id)
-    )
-      return;
     const current = currentCatalogResult(row);
     if (!current || !sessionSelection.activate(event, thread.id, current))
       return;
@@ -5110,10 +5128,31 @@ $("session-list").addEventListener("focusin", (event) => {
   client.setFocusedPreview(
     event.target.closest(".session-row")?.dataset.threadId,
   );
+  syncRowRenameShortcut(event.target);
 });
-$("session-list").addEventListener("focusout", () =>
-  client.setFocusedPreview(null),
-);
+$("session-list").addEventListener("focusout", (event) => {
+  if (event.target.matches(".session-row"))
+    event.target.removeAttribute("aria-keyshortcuts");
+  client.setFocusedPreview(null);
+});
+$("session-list").addEventListener("keydown", (event) => {
+  if (
+    event.key !== "F2" ||
+    event.defaultPrevented ||
+    event.repeat ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    isCompositionKey(event) ||
+    !canUseRowRenameShortcut(event.target)
+  )
+    return;
+  const row = currentCatalogResult(event.target);
+  if (!row) return;
+  event.preventDefault();
+  void runRowAction(row.dataset.threadId, "rename");
+});
 let visibleCatalogEntries;
 function catalogScrollAnchor() {
   const catalog = $("catalog");
