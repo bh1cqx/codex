@@ -72,6 +72,16 @@ function backend(acceptsSideInput = true) {
     rpc,
     fail: false,
     archiveError: null,
+    announceSaved(child) {
+      savedIds.push(child);
+      for (const peer of peers)
+        peer.send(
+          JSON.stringify({
+            method: "web/sideConversation/changed",
+            params: { threadId: main },
+          }),
+        );
+    },
     announceArchive(child) {
       if (savedIds.includes(child)) savedIds.splice(savedIds.indexOf(child), 1);
       for (const peer of peers)
@@ -141,6 +151,15 @@ function backend(acceptsSideInput = true) {
             data: turns.get(tid).toReversed(),
             nextCursor: null,
           },
+        };
+      } else if (method === "web/sideConversation/availability") {
+        result = {
+          sideThreadId:
+            tid === main
+              ? (savedIds[0] ?? null)
+              : temps.has(peer)
+                ? temp
+                : null,
         };
       } else if (method === "web/sideConversation/list") {
         result = {
@@ -288,6 +307,16 @@ async function check(browser, mobile) {
     const click = (n) => (mobile ? n.tap() : n.click());
     await p.goto(`${origin}/?thread=${main}#token=test`);
     await body(p, "Parent reference only");
+    await p.locator("#side-conversations[data-has-chats]").waitFor();
+    assert.equal(
+      await chooser(p).getAttribute("aria-description"),
+      "Side chats available",
+    );
+    assert.equal(await chooser(p).getAttribute("aria-expanded"), "false");
+    assert.equal(
+      api.rpc.filter((r) => r.method === "web/sideConversation/list").length,
+      0,
+    );
     await input(p).fill("Unsent parent draft");
     await click(chooser(p));
     await p.locator("#side-chooser").waitFor();
@@ -430,6 +459,43 @@ async function check(browser, mobile) {
     assert.equal(api.sends.length, 3);
   } finally {
     await ctx.close();
+  }
+}
+async function externalSideAvailability(browser) {
+  const p = await browser.newPage();
+  try {
+    const api = backend();
+    await p.clock.install();
+    await fixture([main, other], api.handle)(p);
+    await p.goto(`${origin}/?thread=${main}#token=test`);
+    await p.locator("#side-conversations[data-has-chats]").waitFor();
+    await chooser(p).click();
+    const options = p.locator("#side-chat-list button[data-side-id]");
+    await p.locator(`[data-side-id="${saved}"]`).first().waitFor();
+    api.announceSaved(created);
+    await p.locator(`#side-chat-list [data-side-id="${created}"]`).waitFor();
+    api.announceArchive(saved);
+    await p
+      .locator(`#side-chat-list [data-side-id="${saved}"]`)
+      .waitFor({ state: "detached" });
+    assert(
+      await chooser(p).evaluate((button) =>
+        button.hasAttribute("data-has-chats"),
+      ),
+    );
+    api.announceArchive(created);
+    await p.locator("#side-conversations:not([data-has-chats])").waitFor();
+    assert.equal(await options.count(), 0);
+    assert.equal(await chooser(p).getAttribute("aria-expanded"), "true");
+    await chooser(p).click();
+    // A native client can create a side without sending a browser notification.
+    const fresh = "00000000-0000-4000-8000-000000000009";
+    api.savedIds.push(fresh);
+    await p.clock.fastForward(61_000);
+    await p.locator("#side-conversations[data-has-chats]").waitFor();
+    assert.equal(await chooser(p).getAttribute("aria-expanded"), "false");
+  } finally {
+    await p.close();
   }
 }
 async function newFromChooser(browser) {
@@ -782,6 +848,7 @@ if (require.main === module)
         await check(b, mobile);
         await checkArchive(b, mobile);
       }
+      await externalSideAvailability(b);
       await newFromChooser(b);
       await readOnlySideTitle(b);
       await temporary(b);

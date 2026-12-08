@@ -166,6 +166,7 @@ struct WebState {
     resources: resources::Resources,
     downloads: local_files::Downloads,
     side_locks: ThreadLocks,
+    side_changes: tokio::sync::broadcast::Sender<ThreadId>,
     revert_locks: ThreadLocks,
     queue_edit_locks: ThreadLocks,
     goal_locks: ThreadLocks,
@@ -217,6 +218,7 @@ impl WebState {
             resources,
             downloads: local_files::Downloads::default(),
             side_locks: ThreadLocks::default(),
+            side_changes: tokio::sync::broadcast::channel(32).0,
             revert_locks: ThreadLocks::default(),
             queue_edit_locks: ThreadLocks::default(),
             goal_locks: ThreadLocks::default(),
@@ -518,7 +520,11 @@ async fn relay(
     let mut queue_checks = tokio::task::JoinSet::new();
     let mut queue_write = None;
     let mut account_generation = 0_u64;
-    let mut side_job = None;
+    let mut side_reads = tokio::task::JoinSet::new();
+    let mut side_read_scope = None;
+    let mut side_read_ids = HashMap::new();
+    let mut side_changes = state.side_changes.subscribe();
+    let mut side_mutation = None;
     let mut temporary: Option<side::Temporary> = None;
     let mut next_snapshot: Option<ContextRead> = None;
     loop {
@@ -560,8 +566,31 @@ async fn relay(
                         let owner = auto_answer_owner.clone();
                         auto_answer_jobs.spawn(async move { (id, generation, op.prepare(&service, owner).await) });
                     }
+                    Ok(Some(BrowserRequest::Side(id, request @ side::Request::Read(kind, parent), home))) => {
+                        let scope = (tab.selection_generation, account_generation, parent);
+                        if side_read_scope != Some(scope) {
+                            side_reads.abort_all();
+                            for (_, previous) in side_read_ids.drain() {
+                                if previous != id {
+                                    browser.send(BrowserMessage::text(rpc_error(Some(&previous), -32000, "The selected session changed."))).await?;
+                                }
+                            }
+                            side_read_scope = Some(scope);
+                        }
+                        if let Some(previous) = side_read_ids.get(&kind) {
+                            if previous != &id {
+                                browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A matching side conversation read is already pending."))).await?;
+                            }
+                            continue;
+                        }
+                        side_read_ids.insert(kind, id.clone());
+                        let local = temporary.as_ref().filter(|side| side.parent == parent).map(|side| side.chat());
+                        let local_id = local.as_ref().map(|side| side.id);
+                        let service = Arc::clone(&state);
+                        side_reads.spawn(async move { (id, kind, scope, local_id, side::run(service, home, request, local, None).await) });
+                    }
                     Ok(Some(BrowserRequest::Side(id,request,home)))=>{
-                        if side_job.is_some() {
+                        if side_mutation.is_some() {
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"A side conversation operation is already in progress."}}).to_string())).await?;
                         }else{
                             let parent=request.parent();
@@ -572,7 +601,7 @@ async fn relay(
                             let service=Arc::clone(&state);
                             let archive=matches!(request,side::Request::Archive{..});
                             // Dropping a JoinHandle detaches it. A disconnect must not interrupt a fork between creation and its boundary or rollback.
-                            side_job=Some(tokio::spawn(async move{(id,selected,generation,archive,side::run(service,home,request,local,settings).await)}));
+                            side_mutation=Some(tokio::spawn(async move{(id,selected,generation,account_generation,archive,side::run(service,home,request,local,settings).await)}));
                         }
                     }
                     Ok(Some(BrowserRequest::PermissionModes(id, scope, request))) => {
@@ -1033,11 +1062,43 @@ async fn relay(
                 };
                 browser.send(BrowserMessage::text(reply.to_string())).await?;
             }
-            reply=async { side_job.as_mut().expect("guarded side operation").await }, if side_job.is_some()=>{
-                side_job=None;
-                let (id,selected,generation,archive,result)=reply?;
+            change = side_changes.recv() => {
+                let Some(owner) = tab.side_parent() else { continue };
+                match change {
+                    Ok(parent) if parent.to_string() != owner => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        browser.send(BrowserMessage::text(json!({"method":"web/sideConversation/changed","params":{"threadId":owner}}).to_string())).await?;
+                    }
+                }
+            }
+            Some(done) = side_reads.join_next(), if !side_reads.is_empty() => {
+                let (id, kind, scope, local_id, result) = match done {
+                    Ok(value) => value,
+                    Err(error) if error.is_cancelled() => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                if side_read_scope != Some(scope) || side_read_ids.get(&kind) != Some(&id) { continue; }
+                side_read_ids.remove(&kind);
+                let (selection, account, parent) = scope;
+                let message = if selection != tab.selection_generation || account != account_generation || tab.side_parent() != Some(parent.to_string().as_str()) {
+                    rpc_error(Some(&id), -32000, "The selected session changed.")
+                } else if local_id != temporary.as_ref().filter(|side| side.parent == parent).map(|side| side.id) {
+                    rpc_error(Some(&id), -32000, "The temporary side conversation changed.")
+                } else {
+                    match result {
+                        Ok(side::ResultView::Reply(value)) => json!({"id":id,"result":value}).to_string(),
+                        Err(error) => rpc_error(Some(&id), -32000, &format!("{error:#}")),
+                        Ok(side::ResultView::Temporary(_)) => rpc_error(Some(&id), -32603, "Unexpected side conversation response."),
+                    }
+                };
+                browser.send(BrowserMessage::text(message)).await?;
+            }
+            reply=async { side_mutation.as_mut().expect("guarded side mutation").await }, if side_mutation.is_some()=>{
+                side_mutation=None;
+                let (id,selected,generation,account,archive,result)=reply?;
                 // A selected child's archive/close notification can precede its acknowledgement.
-                let result = if !archive && (tab.selection_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref()){
+                let result = if account != account_generation || (!archive && (tab.selection_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref())){
                     Err(anyhow::anyhow!("The selected session changed before opening the side conversation."))
                 }else{result};
                 let reply=match result {
@@ -1070,17 +1131,7 @@ async fn relay(
                     Some(Ok(DaemonMessage::Pong(_) | DaemonMessage::Ping(_)))=>(),
                     _=>{
                         let temp=temporary.take().expect("active temporary side");
-                        tab.temporary_owner = None;
-                        state.answers.forget_thread(temp.id);
-                        for wire_id in temp.requests {
-                            let id=if let Some(id)=terminal_browser_id(&wire_id) {
-                                tab.terminal_reads.remove(&id);
-                                id
-                            } else { wire_id };
-                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"The temporary side conversation disconnected."}}).to_string())).await?;
-                        }
-                        let closed=json!({"method":"thread/closed","params":{"threadId":temp.id}}).to_string();
-                        if let Some(message) = browser_daemon_message(&closed, &mut tab, false) {browser.send(BrowserMessage::text(message.into_owned())).await?;}
+                        temp.disconnected(&state, &mut tab, &mut browser).await?;
                     }
                 }
             }
@@ -1113,6 +1164,9 @@ async fn relay(
                                     auto_answer_view = None;
                                     auto_answer_owner = None;
                                     tab.account_attached = false;
+                                    if let Some(temp) = temporary.take() {
+                                        temp.disconnected(&state, &mut tab, &mut browser).await?;
+                                    }
                                 }
                                 Some("thread/reverted" | "thread/deleted") => {
                                     if let Some(id) = note["params"]["threadId"].as_str().and_then(|s| ThreadId::from_string(s).ok()) {
@@ -1778,6 +1832,7 @@ fn client_message(
                 req.method.as_str(),
                 "web/sideConversation/open"
                     | "web/sideConversation/list"
+                    | "web/sideConversation/availability"
                     | "web/sideConversation/archive"
             ) =>
         {
@@ -1785,7 +1840,7 @@ fn client_message(
                 rpc_error(Some(&req.id), -32602, "Invalid side conversation request.")
             })?;
             let id = side.parent().to_string();
-            if !tab.side_owner(&id) {
+            if tab.side_parent() != Some(id.as_str()) {
                 return Err(rpc_error(
                     Some(&req.id),
                     -32602,
@@ -2522,22 +2577,20 @@ impl BrowserTab {
                 && t.cwd.is_absolute()
         })
     }
-    fn side_owner(&self, id: &str) -> bool {
-        if self.opening.is_some() || !self.interactive_attachment {
-            return false;
+    fn side_parent(&self) -> Option<&str> {
+        if self.opening.is_some() || !self.interactive_attachment || !self.account_attached {
+            return None;
         }
-        let Some(thread) = &self.thread else {
-            return false;
-        };
+        let thread = self.thread.as_ref()?;
         if let Some((child, parent)) = &self.temporary_owner
             && &thread.id == child
         {
-            return id == parent;
+            return Some(parent);
         }
         if let Some(parent) = &thread.attached_to {
-            return thread.source.as_deref() == Some(side::SOURCE) && parent == id;
+            return (thread.source.as_deref() == Some(side::SOURCE)).then_some(parent.as_str());
         }
-        thread.id == id
+        Some(&thread.id)
     }
     fn permission_thread(&self, id: &str) -> Option<&ThreadDirectory> {
         self.thread.as_ref().filter(|t| {
