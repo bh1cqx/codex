@@ -1432,6 +1432,7 @@ export function createAgentClient({
       }
       if (conflict)
         throw new Error("Read state changed. Reopen the session menu.");
+      return receipt;
     } finally {
       if (peer === socket && account === catalogAccount)
         catalogMarks.delete(id);
@@ -8931,7 +8932,7 @@ export function createAgentClient({
     narrowCatalogSearch,
     catalogSessionById,
     hasCatalogMembership,
-    get canVerifyCatalogLinks() {
+    get canVerifyCatalogIds() {
       return verifyLoadedMembership && acceptsListIds;
     },
     canFindChildAgents,
