@@ -4517,14 +4517,12 @@ function sessionRow(
     pin.setAttribute("aria-describedby", "pin-order-help");
     pin.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
   }
-  pin.append(icon("pin"));
   const more = el("button", "row-more");
   more.type = "button";
   more.title = "Session actions";
   more.setAttribute("aria-haspopup", "menu");
   more.setAttribute("aria-controls", "row-menu");
   more.setAttribute("aria-expanded", "false");
-  more.append(icon("options"));
   face.append(row, pin, more);
   li.append(face);
   return li;
@@ -5291,8 +5289,7 @@ function catalogEntries(
           toggle.type = "button";
           toggle.dataset.group = key;
           if (directory || projectId || branch) toggle.title = label;
-          const chevron = icon("chevron");
-          chevron.classList.add("group-chevron");
+          const chevron = el("span", "group-chevron");
           toggle.append(
             chevron,
             projectId || branch
