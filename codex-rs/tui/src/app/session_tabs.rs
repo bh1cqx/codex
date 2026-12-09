@@ -198,17 +198,18 @@ impl App {
         if self.has_session_tabs() {
             for id in pins.iter().copied().chain(current) {
                 if !seen.insert(id)
-                    || self.agents_overview.removed_threads.contains(&id)
-                    || (Some(id) != current && self.agents_overview.hidden_threads.contains(&id))
+                    || self.threads.overview.removed_threads.contains(&id)
+                    || (Some(id) != current && self.threads.overview.hidden_threads.contains(&id))
                 {
                     continue;
                 }
                 let thread = self
-                    .agents_overview
+                    .threads
+                    .overview
                     .threads
                     .get(&id)
                     .and_then(Option::as_ref)
-                    .or_else(|| self.agents_overview.search_matches.get(&id));
+                    .or_else(|| self.threads.overview.search_matches.get(&id));
                 let title = thread
                     .map(|thread| {
                         thread
@@ -234,7 +235,7 @@ impl App {
                         AgentsOverviewGroup::Finished,
                         AgentsOverviewGroup::for_thread,
                     ),
-                    unread: Some(id) != current && self.agents_overview.unread.contains(&id),
+                    unread: Some(id) != current && self.threads.overview.unread.contains(&id),
                 });
             }
         }
@@ -245,13 +246,13 @@ impl App {
         let can_pin = pin_supported
             && !self.reconnect.offline
             && current
-                .and_then(|id| self.agents_overview.threads.get(&id))
+                .and_then(|id| self.threads.overview.threads.get(&id))
                 .and_then(Option::as_ref)
                 .is_some_and(|thread| {
                     is_overview_root(thread) && supports_shared_pinning(&thread.source)
                 });
         let tabs = &mut self.agents_overview.tabs;
-        tabs.observe(current.filter(|id| !self.agents_overview.removed_threads.contains(id)));
+        tabs.observe(current.filter(|id| !self.threads.overview.removed_threads.contains(id)));
         tabs.items = items;
         tabs.can_pin = can_pin;
         tabs.pinned = current.is_some_and(|id| pins.contains(&id));

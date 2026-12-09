@@ -63,14 +63,15 @@ async fn shared_pins_render_below_header_with_status_and_unread_badges() -> Resu
         (current, "Current", ThreadStatus::Idle),
     ] {
         app.backend_registry.observe(backend, id);
-        app.agents_overview
+        app.threads
+            .overview
             .threads
             .insert(id, Some(overview_thread(id, None, name, status)));
     }
     app.agents_overview
         .pins_by_backend
         .insert(backend, Some(vec![working, waiting, working]));
-    app.agents_overview.unread.insert(working);
+    app.threads.overview.unread.insert(working);
     app.chat_widget.local_settings.tui.status_header = Some(vec!["model-name".into()]);
     attach_thread(&mut app, current);
     app.chat_widget
@@ -285,7 +286,7 @@ async fn session_tab_shortcuts_preserve_drafts_and_emit_native_pin_action() -> R
         app.backend_registry.observe(server.backend_id(), id);
         let mut thread = overview_thread(id, None, title, ThreadStatus::Idle);
         thread.model_provider = app.config.model_provider_id.clone();
-        app.agents_overview.threads.insert(id, Some(thread));
+        app.threads.overview.threads.insert(id, Some(thread));
     }
     app.agents_overview
         .pins_by_backend
