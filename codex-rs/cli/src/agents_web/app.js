@@ -3652,19 +3652,26 @@ function syncPreviewQuestions(thread) {
   section.hidden = !titles.length;
 }
 function syncPreviewDraft(id) {
-  const text = id ? readDraft(id) : "";
-  const names = id ? attachmentDrafts.names(id) : [];
+  const match = id ? catalogMatch : null;
+  const inDrafts = filter === "drafts";
+  const draft = id && (inDrafts || drafts.has(id)) ? readDraft(id) : "";
+  const attachments = id ? attachmentDrafts.names(id) : [];
+  const text = inDrafts || match?.test(draft) ? draft : "";
+  const names = inDrafts ? attachments : attachments.filter((name) => match?.test(name));
   const paragraph = $("catalog-preview-draft-text");
-  previewText(paragraph, text, id ? catalogMatch : null);
+  previewText(paragraph, text, match);
   paragraph.hidden = !text;
   const files = $("catalog-preview-draft-files");
-  if (!sameRowVersion(catalogPreview.draftFiles, names)) {
+  if (catalogPreview.draftFileMatch !== match || !sameRowVersion(catalogPreview.draftFiles, names)) {
     files.replaceChildren(...names.map((name) => {
       const item = el("li");
-      item.append(el("bdi", "", name));
+      const label = el("bdi");
+      markCatalogMatch(label, name, match);
+      item.append(label);
       return item;
     }));
     catalogPreview.draftFiles = names;
+    catalogPreview.draftFileMatch = match;
   }
   $("catalog-preview-draft-attachments").hidden = !names.length;
   const section = $("catalog-preview-draft");
@@ -3694,7 +3701,7 @@ function syncCatalogPreview() {
   const thread = previewMember(id);
   if (!thread) return closeCatalogPreview();
   syncPreviewQuestions(thread);
-  syncPreviewDraft(filter === "drafts" ? id : null);
+  syncPreviewDraft(filter === "drafts" || catalogMatch ? id : null);
   const edit = filter === "drafts" && canEditDraft(id);
   if (view.primary?.id !== id || view.primary.edit !== edit) {
     view.primary = { id, edit };
@@ -11770,11 +11777,12 @@ function writeDraft(id, text) {
     // The in-memory draft remains available when tab storage is full or disabled.
   }
   const reordered = text !== previous && recordDraftEdit(id, hasDraft(id));
+  const previewChanged = catalogPreview?.id === id && text !== previous;
   updateDraftCatalog(
     id,
     hadDraft,
-    (filter === "drafts" && (reordered || (catalogPreview?.id === id && text !== previous))) ||
-      (showExcerpt && !sameRowVersion(before, draftExcerpt(text))),
+    (filter === "drafts" && reordered) ||
+      (showExcerpt && (previewChanged || !sameRowVersion(before, draftExcerpt(text)))),
   );
 }
 function readDraft(id) {
