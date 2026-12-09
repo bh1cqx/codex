@@ -5455,8 +5455,13 @@ function resourceCard(kind, mount, mini) {
     const chart = resourceChart(keys);
     node.append(row, chart);
     const scale = mini ? null : resourceElement("small", "resource-axis");
-    if (scale) node.append(scale);
-    charts.push({ keys, rate, chart, scale, traits });
+    const peak = mini ? null : resourceElement("small", "resource-peak");
+    if (scale) {
+      const caption = resourceElement("span", "resource-chart-caption");
+      caption.append(peak, scale);
+      node.append(caption);
+    }
+    charts.push({ keys, rate, chart, scale, peak, traits });
   }
   group(def.keys, kind === "network");
   if (!mini && def.rates) group(def.rates, true);
@@ -5464,13 +5469,14 @@ function resourceCard(kind, mount, mini) {
     node,
     update(samples, interval) {
       const last = samples.at(-1);
-      for (const { keys, rate, chart, scale, traits } of charts) {
+      for (const { keys, rate, chart, scale, peak, traits } of charts) {
         const all = keys.map((key) =>
           samples
             .map((s) => resourcePoint(s, key, mount))
             .filter((v) => v !== null),
         );
-        const max = rate ? resourceScale(Math.max(0, ...all.flat())) : 100;
+        const highs = all.map((values) => values.length ? Math.max(...values) : null);
+        const max = rate ? resourceScale(Math.max(0, ...highs)) : 100;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i],
             value = last ? resourcePoint(last, k, mount) : null;
@@ -5500,15 +5506,21 @@ function resourceCard(kind, mount, mini) {
         }
         if (scale) {
           const caption = rate ? `0–${resourceBytes(max)}/s` : "0–100%";
+          const peaks = highs.flatMap((high, i) => {
+            if (high === null) return [];
+            const value = displayReading(high, rate);
+            return keys.length === 1 ? [value] : [`${directions[keys[i]]} ${value}`];
+          });
+          resourceText(peak, peaks.length ? `Peak ${peaks.join(" · ")}` : "");
           resourceText(
             scale,
-            all.every((a) => !a.length) ? "No samples" : caption,
+            peaks.length ? caption : "No samples",
           );
           chart.setAttribute("role", "img");
           chart.removeAttribute("aria-hidden");
           const descriptions = all.map((nums, i) =>
             nums.length
-              ? `${readingNames[keys[i]]}: ${displayReading(Math.min(...nums), rate)} to ${displayReading(Math.max(...nums), rate)}`
+              ? `${readingNames[keys[i]]}: ${displayReading(Math.min(...nums), rate)} to ${displayReading(highs[i], rate)}`
               : `${readingNames[keys[i]]}: no samples`,
           );
           chart.setAttribute(
