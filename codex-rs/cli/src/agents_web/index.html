@@ -2086,6 +2086,18 @@
           <span>Find</span>
         </button>
         <button
+          id="file-preview-download"
+          class="secondary"
+          type="button"
+          aria-labelledby="file-preview-download-label"
+          hidden
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+          </svg>
+          <span id="file-preview-download-label">Download file</span>
+        </button>
+        <button
           type="button"
           id="file-preview-goto"
           class="secondary"
@@ -2119,14 +2131,6 @@
           hidden
         >
           View worktree diff
-        </button>
-        <button
-          type="button"
-          id="file-preview-download"
-          class="secondary"
-          hidden
-        >
-          Download file
         </button>
         <button
           type="button"

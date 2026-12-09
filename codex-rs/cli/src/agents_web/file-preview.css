@@ -85,6 +85,9 @@
   min-width: 34px;
   padding: 0;
 }
+#file-preview-download .icon {
+  display: none;
+}
 .preview-line-label {
   display: inline-block;
   margin-inline-start: 0.25em;
@@ -450,18 +453,30 @@
 }
 @media (max-width: 640px) {
   #file-preview-meta {
-    --file-link-slot: 0px;
-    flex-basis: calc(100% - var(--file-link-slot));
+    flex-basis: calc(
+      100% - var(--file-link-slot, 0px) - var(--file-download-slot, 0px) -
+        var(--file-navigation-slot, 0px)
+    );
   }
   #file-preview-meta:has(~ #file-preview-copy-link:not([hidden])) {
     --file-link-slot: 48px;
   }
+  #file-preview-meta:has(~ #file-preview-download:not([hidden])) {
+    --file-download-slot: 48px;
+  }
   #file-preview-meta:has(~ #file-preview-find:not([hidden])),
   #file-preview-up:not([hidden]) + #file-preview-meta:has(~ #file-preview-find[hidden]) {
-    flex-basis: calc(100% - 48px - var(--file-link-slot));
+    --file-navigation-slot: 48px;
+  }
+  #file-preview-download .icon {
+    display: block;
+  }
+  #file-preview-download-label {
+    display: none;
   }
   .file-preview-tools:has(#file-preview-find[hidden]) #file-preview-up,
   #file-preview-copy-link,
+  #file-preview-download,
   #file-preview-find {
     order: -1;
     width: 44px;
