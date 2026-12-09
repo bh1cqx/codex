@@ -23,7 +23,14 @@ async function run(browser, mobile) {
   });
   try {
     const page = await context.newPage();
-    const first = tool("a", 10),
+    const resizeErrors = [];
+    page.on("pageerror", (error) => {
+      if (error.message.includes("ResizeObserver loop")) resizeErrors.push(error.message);
+    });
+    const first = {
+        ...tool("a", 10),
+        cwd: "/studio" + "/exhibits/seasonal-visitor-guides".repeat(8),
+      },
       old = tool("old", 5),
       second = { ...tool("b", 20), cwd: undefined };
     const historical = { id: "previous", status: "completed", items: [old] };
@@ -111,8 +118,20 @@ async function run(browser, mobile) {
     await page.goto(`${origin}/?thread=${id}#token=test`);
     await expectRow("a", true, true);
     await expectRow("old", false, false);
-    outputDelta("a", outputLines(1, 70));
+    outputDelta("a", "Output: " + "v".repeat(58) + "\n" + outputLines(1, 70));
     await atOutputEnd("a");
+    if (mobile) {
+      const wrap = row("a").getByRole("button", { name: "Wrap lines", exact: true });
+      await wrap.waitFor();
+      await page.setViewportSize({ width: 1360, height: 760 });
+      await wrap.waitFor({ state: "hidden" });
+      await page.setViewportSize({ width: 320, height: 760 });
+      await wrap.waitFor();
+      await page.evaluate(() => new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ));
+    }
+    assert.deepEqual(resizeErrors, [], "Changing command width must settle without a resize observation loop");
     const firstOutput = row("a").locator(".command-output");
     await firstOutput.evaluate((pre) => {
       pre.scrollTop = 80;
