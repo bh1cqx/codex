@@ -231,6 +231,9 @@ async function verify(browser, phone) {
         .map((q) => q.params.cursor ?? null),
       [null, "opaque-old", "opaque-old", "opaque-first"],
     );
+    const restore = preview.getByRole("button", { name: "Restore and open", exact: true });
+    await restore.focus();
+    await page.keyboard.down("Space");
     if (phone) await use(preview.getByRole("button", { name: /close/i }));
     else await page.keyboard.press("Escape");
     await preview.waitFor({ state: "hidden" });
@@ -247,6 +250,12 @@ async function verify(browser, phone) {
       ),
       "Keep writing here",
     );
+    await use(grid.getByRole("button", { name: `Preview ${archived[0].name}`, exact: true }));
+    await restore.focus();
+    await page.keyboard.up("Space");
+    assert(await preview.isVisible());
+    assert(!requests.some((q) => q.method === "thread/unarchive"));
+    await page.keyboard.press("Escape");
     const reading = new Promise((resolve) => {
       hold = resolve;
     });

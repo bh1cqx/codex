@@ -7051,11 +7051,12 @@ export function createAgentClient({
     try {
       await request("thread/unarchive", { threadId });
       // Later lifecycle events already updated the picker and Undo.
-      if (!restoringArchives.has(restore)) return;
+      if (!restoringArchives.has(restore)) return false;
       forgetArchived(threadId);
       filterPage.checked.delete(threadId);
       historyChanged = true;
       if (refreshList) refresh().catch(report);
+      return true;
     } finally {
       restoringArchives.delete(restore);
     }
