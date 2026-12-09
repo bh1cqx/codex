@@ -2819,7 +2819,7 @@ kbd {
 #session-work-context {
   display: none;
 }
-#conversation:has(#session-work-context:not([hidden])) {
+#conversation {
   --work-context-width: clamp(212px, 22cqi, 270px);
 }
 @media (min-width: 761px) {
@@ -2833,7 +2833,7 @@ kbd {
       var(--work-context-width, 0px) + var(--history-gutter, 0px)
     );
   }
-  #session-work-context:not([hidden]) {
+  #session-work-context {
     display: flex;
     flex: 0 0 var(--work-context-width);
     flex-direction: column;
@@ -2847,6 +2847,14 @@ kbd {
     border-inline-start: 1px solid var(--line);
     background: var(--surface);
   }
+}
+#session-work-context[data-empty] > :not(#context-empty),
+#session-work-context:not([data-empty]) > #context-empty {
+  display: none;
+}
+#context-empty {
+  color: var(--muted);
+  font-size: var(--other-font-size, 13px);
 }
 #session-work-context section {
   padding: 12px 10px;
