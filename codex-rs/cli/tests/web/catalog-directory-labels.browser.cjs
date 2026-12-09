@@ -374,6 +374,22 @@ async function check(browser, mobile) {
       await page.setViewportSize({ width: 761, height: 860 });
       assert(await visiblyStarts(0, "west/"));
     }
+    const selectedText = await qualifier(0).evaluate((node) => {
+      const selection = getSelection();
+      selection.collapse(node, 0);
+      return window.find(node.textContent) && node.contains(selection.anchorNode)
+        ? selection.toString()
+        : "";
+    });
+    assert(selectedText);
+    records[2] = { ...records[2], cwd: "/private/travel" };
+    await page.locator("#refresh").evaluate((button) => button.click());
+    await row(2).locator('[title="/private/travel"]').waitFor();
+    assert.equal(
+      await page.evaluate(() => getSelection().toString()),
+      selectedText,
+      "Changing another session’s directory preserves the Find selection on the current path",
+    );
     count = 3;
     await page.locator("#refresh").click();
     await row(7).waitFor({ state: "detached" });

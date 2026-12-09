@@ -14960,7 +14960,10 @@ function catalogDirectoryLabels() {
     ![...paths].every((path) => directoryNames.has(path))
   ) {
     directoryNames = directoryLabels(paths);
-    rowDirectorySuffixes = distinctiveDirectorySuffixes(directoryNames);
+    rowDirectorySuffixes = distinctiveDirectorySuffixes(
+      directoryNames,
+      rowDirectorySuffixes,
+    );
   }
   return directoryNames;
 }
@@ -15026,7 +15029,7 @@ function directoryWordStart(name, difference) {
     ? boundary
     : difference;
 }
-function distinctiveDirectorySuffixes(labels) {
+function distinctiveDirectorySuffixes(labels, previous) {
   const siblings = new Map(),
     suffixes = new Map();
   for (const [path, label] of labels) {
@@ -15077,14 +15080,18 @@ function distinctiveDirectorySuffixes(labels) {
       const display = directoryPathText(suffix, row.path);
       // Beyond six characters the inner variant can be clipped even in a short phone label.
       const ending =
-        row.detail - row.offset > 6
+        row.detail - row.offset > 6 && display === suffix
           ? row.path.slice(row.start + row.detail)
           : undefined;
-      suffixes.set(row.path, {
-        suffix,
-        display,
-        ending: ending && display === suffix ? ending : undefined,
-      });
+      const prior = previous?.get(row.path);
+      suffixes.set(
+        row.path,
+        prior?.suffix === suffix &&
+          prior.display === display &&
+          prior.ending === ending
+          ? prior
+          : { suffix, display, ending },
+      );
     }
   }
   return suffixes;
