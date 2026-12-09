@@ -2297,7 +2297,17 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         }
         "review/start" => &["threadId", "target"],
         "account/rateLimits/read" if req.params.is_none() => return true,
-        "account/rateLimits/read" | "collaborationMode/list" => &[],
+        "account/rateLimits/read" => {
+            if let Some(id) = req.params.as_ref().and_then(|p| p.get("threadId"))
+                && id
+                    .as_str()
+                    .is_none_or(|s| ThreadId::from_string(s).is_err())
+            {
+                return false;
+            }
+            &["threadId"]
+        }
+        "collaborationMode/list" => &[],
         "thread/settings/update" => {
             if let Some(mode) = req.params.as_ref().and_then(|p| p.get("collaborationMode")) {
                 let Some(settings) = mode.get("settings").and_then(serde_json::Value::as_object)
@@ -2478,7 +2488,7 @@ fn terminal_browser_id(wire_id: &RequestId) -> Option<RequestId> {
 }
 
 impl BrowserTab {
-    fn terminal_thread(&self, id: &str) -> bool {
+    fn owns_readable_thread(&self, id: &str) -> bool {
         self.readable_selection
             && self.readable_thread(id).is_some_and(|thread| {
                 if thread.ephemeral {
@@ -2501,7 +2511,7 @@ impl BrowserTab {
         }
         let id = terminal_browser_id(&envelope.id?)?;
         let (owner, generation) = self.terminal_reads.remove(&id)?;
-        if generation != self.selection_generation || !self.terminal_thread(&owner) {
+        if generation != self.selection_generation || !self.owns_readable_thread(&owner) {
             return Some(rpc_error(
                 Some(&id),
                 -32602,
@@ -2651,6 +2661,16 @@ impl BrowserTab {
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
+            "account/rateLimits/read" => {
+                if let Some(id) = thread_id {
+                    if self.daemon_release < Some((0, 175, 0, true)) {
+                        return Err("This daemon does not support thread-specific usage reads.");
+                    }
+                    if !self.account_attached || !self.owns_readable_thread(id) {
+                        return Err("Open a loaded session before reading its usage limits.");
+                    }
+                }
+            }
             "thread/search" if self.daemon_release >= Some((0, 171, 0, true)) => {
                 self.saved_searches.insert(req.id.clone());
             }
@@ -2659,7 +2679,7 @@ impl BrowserTab {
                 let params: ThreadBackgroundTerminalsListParams =
                     serde_json::from_value(req.params.clone().ok_or("Missing list parameters.")?)
                         .map_err(|_| "Invalid background command list parameters.")?;
-                if !self.terminal_thread(&params.thread_id) {
+                if !self.owns_readable_thread(&params.thread_id) {
                     return Err("Open the selected session to list its background commands.");
                 }
                 if params.cursor.as_deref().is_some_and(str::is_empty)

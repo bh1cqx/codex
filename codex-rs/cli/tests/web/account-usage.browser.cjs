@@ -9,6 +9,7 @@ const thread = {
   path: "/fixture/history.jsonl",
   status: { type: "active" },
   model: "gpt-5.4",
+  modelProvider: "openai",
   historyMode: "paginated",
   canAcceptDirectInput: true,
 };
@@ -363,6 +364,64 @@ async function noQuota(browser) {
     await other.ctx.close();
   }
 }
+async function scopedHeader(browser, width) {
+  const ids = [threadId, "00000000-0000-4000-8000-000000000002"];
+  const topics = ids.map((id, i) => ({ ...thread, id, name: `Provider ${i + 1}`, modelProvider: i ? "gateway" : "openai" }));
+  const reads = [];
+  let socket;
+  const host = {
+    setup: fixture(ids, ({ peer, id, method, params }) => {
+      socket = peer;
+      const send = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") send({ userAgent: "codex/0.175.0" });
+      else if (method === "account/rateLimits/read") {
+        reads.push({ threadId: params?.threadId, send, unavailable() {
+          peer.send(JSON.stringify({ id, error: { code: -32600, data: { reason: "usageUnavailable" } } }));
+        } });
+      } else if (method === "thread/list") send({ data: params.archived || params.sectionId || params.sourceKinds?.length ? [] : topics, nextCursor: null });
+      else if (method === "thread/read" || method === "thread/resume") {
+        send({ thread: topics.find((s) => s.id === params.threadId), initialTurnsPage: { data: [], nextCursor: null } });
+      } else return false;
+      return true;
+    }),
+  };
+  const { ctx, page } = await open(browser, width, "catalog", host);
+  const hidden = () => page.locator("#account-usage").waitFor({ state: "hidden" });
+  const read = async (count, owner) => {
+    await page.waitForFunction(() => document.getElementById("connection").dataset.state === "connected");
+    for (let i = 0; i < 100 && reads.length < count; i++) await page.waitForTimeout(10);
+    assert.equal(reads.length, count);
+    assert.equal(reads.at(-1).threadId, owner);
+    return reads.at(-1);
+  };
+  const notify = (method, params) => socket.send(JSON.stringify({ method, params }));
+  try {
+    const catalog = await read(1, undefined);
+    await page.locator(`.session-row[data-thread-id="${ids[1]}"]`).click();
+    const first = await read(2, ids[1]);
+    catalog.send({ rateLimits: main });
+    await hidden();
+    first.send({ rateLimits: { limitId: "gateway", primary: null, secondary: secondary(35) } });
+    await hasWindow(page, "#usage-weekly", 65);
+    assert(await page.locator("#usage-5h").isHidden());
+    notify("thread/settings/updated", { threadId: ids[1], threadSettings: { modelProvider: "metered" } });
+    const replacement = await read(3, ids[1]);
+    await hidden();
+    notify("account/rateLimits/updated", { rateLimits: main });
+    replacement.send({ rateLimits: { limitId: "metered", primary: primary(91) } });
+    await hasWindow(page, "#usage-5h", 9);
+    assert(await page.locator("#usage-weekly").isHidden());
+    notify("thread/settings/updated", { threadId: ids[1], threadSettings: { modelProvider: "fixture-unavailable" } });
+    (await read(4, ids[1])).unavailable();
+    notify("account/rateLimits/updated", { rateLimits: main });
+    await hidden();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    assert.deepEqual(reads.map((r) => r.threadId), [undefined, ids[1], ids[1], ids[1]]);
+  } finally {
+    await ctx.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const engine = process.argv.includes("--webkit") ? webkit : chromium;
@@ -382,6 +441,7 @@ if (require.main === module)
         await checkWidth(b, w, kind);
       await mixedDevices(b);
       await noQuota(b);
+      for (const width of [320, 1280]) await scopedHeader(b, width);
     } finally {
       await b.close();
     }
