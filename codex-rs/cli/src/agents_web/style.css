@@ -5581,6 +5581,14 @@ dialog h2 {
 .catalog-preview-body h3 {
   font-size: var(--other-font-size, 18px);
 }
+#catalog-preview-branch .row-branch {
+  align-items: baseline;
+}
+#catalog-preview-branch .branch-name {
+  white-space: normal;
+  direction: revert;
+  text-align: start;
+}
 .catalog-preview-position,
 #catalog-preview-directory,
 #catalog-preview-status {
