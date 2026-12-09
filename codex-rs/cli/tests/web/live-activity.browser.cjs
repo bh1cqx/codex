@@ -25,7 +25,7 @@ async function run(browser, mobile) {
     const page = await context.newPage();
     const first = tool("a", 10),
       old = tool("old", 5),
-      second = tool("b", 20);
+      second = { ...tool("b", 20), cwd: undefined };
     const historical = { id: "previous", status: "completed", items: [old] };
     const done = {
       ...tool("restored-done", 5),
@@ -138,6 +138,28 @@ async function run(browser, mobile) {
       .getByText("Second command output.")
       .waitFor();
     const output = row("b").getByRole("region", { name: "Command output" });
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: (text) => { window.copiedCommandOutput = text; } },
+        configurable: true,
+      });
+    });
+    const copyOutput = row("b").getByRole("button", { name: "Copy command output" });
+    const layout = await copyOutput.evaluate((button) => {
+      const body = button.parentElement;
+      const bounds = (selector) => body.querySelector(selector).getBoundingClientRect();
+      const command = bounds(".command"), output = bounds(".command-output"), copy = button.getBoundingClientRect();
+      return {
+        sameRow: command.top < copy.bottom && copy.top < command.bottom,
+        outputBelow: output.top >= Math.max(command.bottom, copy.bottom),
+      };
+    });
+    assert(layout.sameRow && layout.outputBelow, "A command without a directory shares its row with Copy");
+    await output.press("Tab");
+    assert(await copyOutput.evaluate((button) => button === document.activeElement));
+    if (mobile) await copyOutput.tap();
+    else await copyOutput.click();
+    assert.equal(await page.evaluate(() => window.copiedCommandOutput), "Second command output.\n");
     await output.focus();
     for (const marker of [{ isComposing: true }, { keyCode: 229 }]) {
       const accepted = await output.evaluate((pre, marker) =>

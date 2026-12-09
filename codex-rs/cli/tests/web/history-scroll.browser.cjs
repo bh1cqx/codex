@@ -213,9 +213,16 @@ async function checkMobileFollow(page, stream, chromium) {
   assert.equal(await visibleFrames.evaluate((stop) => stop()), 0);
   await visibleFrames.dispose();
   if (chromium) {
-    const box = await history.boundingBox();
-    const x = Math.floor(box.x + box.width / 2);
-    const y = Math.floor(box.y + box.height / 2);
+    const { x, y } = await history
+      .getByText("Review section 25 for expected behavior.", { exact: true })
+      .evaluate((text) => {
+        const rect = text.getBoundingClientRect();
+        const x = Math.floor(rect.left + rect.width / 2);
+        const y = Math.floor(rect.top + rect.height / 2);
+        if (!text.contains(document.elementFromPoint(x, y)))
+          throw new Error("Expected visible transcript text for the touch gesture");
+        return { x, y };
+      });
     const input = await page.context().newCDPSession(page);
     const touch = (type, dy = 0) =>
       input.send("Input.dispatchTouchEvent", {
