@@ -14,7 +14,7 @@ expression: terminal.backend()
 "  esc     Edit last message    ⌃5       Inspect activity            "
 "                               ⌃c       Quit                        "
 "                                                                    "
-"                               Transcript (open first)              "
+"                               Transcript                           "
 "                               ⌃t            Open transcript        "
 "                               ⌥a            Answers / full         "
 "                               ⌥k            Previous answer        "
