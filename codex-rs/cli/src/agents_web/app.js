@@ -43,6 +43,7 @@ import {
   installFilePreview,
   rasterMime,
   rasterUrl,
+  wrapReadingPlace,
 } from "./file-preview.js";
 import { inlineImage, installDraftScope, TabAttachmentDrafts } from "./attachment-drafts.js";
 import {
@@ -4282,6 +4283,7 @@ function reconcile(container, entries) {
           if (record.node.open) rememberCommandOutput(record.node);
           if (!group) {
             node.outputPosition = record.node.outputPosition;
+            node.toggleAttribute("data-output-wrap", record.node.hasAttribute("data-output-wrap"));
             restoreOutputFocus = restoreFocus?.matches(".command-output");
           }
         }
@@ -4313,6 +4315,8 @@ function reconcile(container, entries) {
     if (restoreFocus) {
       if (restoreOutputFocus && record.node.open)
         restoreFocus = record.node.querySelector(".command-output") || restoreFocus;
+      if (restoreFocus.matches(".output-wrap") && record.node.open)
+        restoreFocus = record.node.querySelector(".output-wrap:not([hidden])") || restoreFocus;
       const focus =
         (!update || record.node.open) &&
         record.node.contains(restoreFocus) &&
@@ -7351,6 +7355,18 @@ function toolCode(value, language, className = "") {
   highlightToolText(pre, pretty(value) ?? "", language);
   return pre;
 }
+function syncOutputWrap(pre) {
+  const control = pre.parentElement?.querySelector(".output-wrap");
+  if (!control) return;
+  const wrapped = pre.closest(".tool")?.hasAttribute("data-output-wrap") ?? false;
+  if (control.getAttribute("aria-pressed") !== String(wrapped))
+    control.setAttribute("aria-pressed", String(wrapped));
+  if (pre.clientWidth) {
+    const hide = !wrapped && pre.scrollWidth <= pre.clientWidth + 1;
+    if (hide && document.activeElement === control) pre.focus({ preventScroll: true });
+    if (control.hidden !== hide) control.hidden = hide;
+  }
+}
 function appendCommandOutput(body, text) {
   const pre = el("pre", "command-output", text);
   pre.tabIndex = 0;
@@ -7371,7 +7387,32 @@ function appendCommandOutput(body, text) {
   copy.title = "Copy command output";
   copy.setAttribute("aria-label", copy.title);
   copy.append(icon("copy-id"));
-  body.append(pre, copy);
+  const wrap = button("", "copy-code output-wrap", () => {
+    const box = pre.closest(".tool");
+    if (!box?.open || !wrap.checkVisibility({ visibilityProperty: true }) ||
+        draftScope.pending || accountResetting) return;
+    const atTail = box.hasAttribute("data-live") && commandOutputPosition(pre) === null;
+    const restore = atTail ? null : wrapReadingPlace(pre);
+    box.toggleAttribute("data-output-wrap");
+    syncOutputWrap(pre);
+    if (atTail) pre.scrollTop = pre.scrollHeight;
+    else restore?.();
+  });
+  wrap.onmousedown = (event) => {
+    const selection = getSelection();
+    if (!event.button && !selection.isCollapsed &&
+        pre.contains(selection.anchorNode) && pre.contains(selection.focusNode))
+      event.preventDefault();
+  };
+  wrap.hidden = true;
+  wrap.title = "Wrap lines";
+  wrap.setAttribute("aria-label", wrap.title);
+  wrap.setAttribute("aria-pressed", "false");
+  wrap.append(icon("wrap-lines"));
+  const size = new ResizeObserver(() => syncOutputWrap(pre));
+  pre.stopObservingWrap = () => size.disconnect();
+  body.append(pre, copy, wrap);
+  size.observe(pre);
   return pre;
 }
 function toolResultText(text) {
@@ -7552,6 +7593,10 @@ function disclosure(kind, label, title, content, meta = "") {
     if (details.latestCommandText !== undefined) {
       updateCommandOutput(details, details.latestCommandText);
       delete details.latestCommandText;
+    }
+    if (kind === "commandExecution") {
+      const pre = details.querySelector(".command-output");
+      if (pre) syncOutputWrap(pre);
     }
     if (
       kind === "commandExecution" &&
@@ -9451,6 +9496,8 @@ function updateCommandOutput(node, text) {
   if (!text) {
     if (pre) {
       node.querySelector(".output-copy")?.remove();
+      node.querySelector(".output-wrap")?.remove();
+      pre.stopObservingWrap();
       pre.remove();
     }
     return;
@@ -9470,6 +9517,7 @@ function updateCommandOutput(node, text) {
   if (output?.nodeType === Node.TEXT_NODE && text.startsWith(output.data))
     output.insertData(output.length, text.slice(output.length));
   else pre.textContent = text;
+  syncOutputWrap(pre);
   if (follow) pre.scrollTop = pre.scrollHeight;
 }
 
