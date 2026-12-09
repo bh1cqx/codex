@@ -828,7 +828,12 @@ function quotaWindow(window, previous, now) {
 }
 
 function accountQuotas(request, publish) {
-  let buckets = new Map(),
+  // undefined selects the account-wide read. null suspends quota reads for this view.
+  let scope = null,
+    provider,
+    account,
+    primaryId = "codex",
+    buckets = new Map(),
     rolling,
     pending,
     lastRead = -Infinity,
@@ -891,7 +896,7 @@ function accountQuotas(request, publish) {
         a.limitId.localeCompare(b.limitId),
     );
     if (earliest !== Infinity) expiry = setTimeout(show, earliest - now);
-    publish(snapshots);
+    publish(snapshots, primaryId);
   }
 
   function clear() {
@@ -901,22 +906,35 @@ function accountQuotas(request, publish) {
     unsupported = false;
     lastRead = -Infinity;
     buckets.clear();
-    publish([]);
+    primaryId = "codex";
   }
 
-  function refresh(connected) {
-    if (!connected || unsupported || globalThis.document?.hidden) return;
+  function select(threadId, modelProvider, catalogAccount) {
+    if (scope === threadId && provider === modelProvider && account === catalogAccount)
+      return false;
+    scope = threadId;
+    provider = modelProvider;
+    account = catalogAccount;
+    clear();
+    refresh();
+    return true;
+  }
+
+  function refresh() {
+    if (scope === null || unsupported || globalThis.document?.hidden) return;
     if (pending || Date.now() - lastRead < QUOTA_REFRESH_MS) return pending;
     clearTimeout(timer);
     lastRead = Date.now();
     const updates = (rolling = new Map());
-    // Older daemon versions accept only the parameterless read.
-    const job = request("account/rateLimits/read")
+    const params = scope ? { threadId: scope } : undefined;
+    const job = request("account/rateLimits/read", params)
       .then((result) => {
         if (rolling !== updates) return;
         const fresh = new Map(),
           now = Date.now();
         const single = result?.rateLimits;
+        // The scoped read names the serving provider's primary bucket, even for custom IDs.
+        if (scope) primaryId = single?.limitId ?? "codex";
         if (single) record(fresh, single, single.limitId ?? "codex", now);
         for (const [key, bucket] of Object.entries(
           result?.rateLimitsByLimitId ?? {},
@@ -938,20 +956,28 @@ function accountQuotas(request, publish) {
         show();
       })
       .catch((error) => {
-        if (rolling === updates && [-32600, -32601].includes(error.code))
-          unsupported = true;
+        if (rolling !== updates) return;
+        unsupported = scope
+          ? error.data?.reason === "usageUnavailable" || [-32601, -32602].includes(error.code)
+          : [-32600, -32601].includes(error.code);
+        if (scope && unsupported) {
+          buckets.clear();
+          show();
+        }
       })
       .finally(() => {
         if (rolling !== updates) return;
         pending = rolling = null;
         if (!unsupported)
-          timer = setTimeout(() => refresh(true), QUOTA_REFRESH_MS);
+          timer = setTimeout(refresh, QUOTA_REFRESH_MS);
       });
     pending = job;
     return job;
   }
 
   function update(value) {
+    // Notifications have no thread or provider owner. A scoped view only trusts its own RPC.
+    if (scope !== undefined) return;
     const id = value?.limitId ?? "codex";
     if (typeof id !== "string" || !id || !value) return;
     const now = Date.now();
@@ -979,7 +1005,7 @@ function accountQuotas(request, publish) {
     record(buckets, value, id, now);
     show();
   }
-  return { refresh, update, clear };
+  return { select, refresh, update };
 }
 
 export function createAgentClient({
@@ -1074,6 +1100,10 @@ export function createAgentClient({
       if (delivery.threadId === threadId) sendingQuestions.delete(token);
   }
   const changed = () => {
+    if (quotas.select(quotaThread(), state.thread?.modelProvider, catalogAccount)) {
+      state.rateLimits = null;
+      state.accountRateLimits = [];
+    }
     if (!singleThreadId) {
       let titles = null;
       if (
@@ -2052,14 +2082,24 @@ export function createAgentClient({
     legacyReceiptPages = false;
   const decisionRows = new Map();
 
-  const quotas = accountQuotas(request, (snapshots) => {
+  function quotaThread() {
+    if (filePreviewOnly || !socket || state.connection !== "connected") return null;
+    const id = state.selectedId;
+    if (!id) return undefined;
+    // An old transcript read may succeed even when the provider's thread is not loaded.
+    if (state.loadingThread || subscription !== id || !hasLoadedHistory(id))
+      return null;
+    if (daemonVersionAtLeast(daemonVersion, 175)) return id;
+    // Only a confirmed first-party thread can use the older daemon's default-account snapshot.
+    return state.thread.modelProvider === "openai" ? undefined : null;
+  }
+
+  const quotas = accountQuotas(request, (snapshots, primaryId) => {
     state.accountRateLimits = snapshots;
     state.rateLimits =
-      snapshots.find((snapshot) => snapshot.limitId === "codex") ?? null;
+      snapshots.find((snapshot) => snapshot.limitId === primaryId) ?? null;
     changed();
   });
-  const refreshAccountRateLimits = () =>
-    quotas.refresh(!filePreviewOnly && state.connection === "connected");
 
   function refreshHostResources() {
     if (
@@ -7689,7 +7729,6 @@ export function createAgentClient({
       sendingQuestions.clear();
       historyChanged = true;
       forgetPreviews();
-      quotas.clear();
       if (state.thread?.reasoningEffortSource === "modelDefault") {
         state.thread = {
           ...state.thread,
@@ -7698,7 +7737,7 @@ export function createAgentClient({
         };
       }
       if (state.thread) resolveDefaultEffort();
-      refreshAccountRateLimits();
+      changed();
       refresh().catch(report);
       return;
     }
@@ -8311,7 +8350,6 @@ export function createAgentClient({
     clearCatalogSearch(false);
     filterPage = newFilterPage(filterPage.ids);
     state.hostResources = null;
-    quotas.clear();
     skillCatalogs.clear();
     modelCatalogs.clear();
     scopedModels = false;
@@ -8421,7 +8459,6 @@ export function createAgentClient({
               refresh(true).catch(reportIfConnected);
           }, 4000);
         };
-        refreshAccountRateLimits();
         if (monitorHost) {
           refreshHostResources();
           resourceTimer = setInterval(refreshHostResources, 3000);
@@ -8775,7 +8812,7 @@ export function createAgentClient({
     answerAsyncQuestion,
     goalScope,
     setAutoAnswer,
-    refreshAccountRateLimits,
+    refreshAccountRateLimits: quotas.refresh,
     refreshHostResources,
     loadPreferences,
     catalogViewOwner: () => requestCatalogViews("owner", {}),

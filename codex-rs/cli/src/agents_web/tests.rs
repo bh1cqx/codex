@@ -341,6 +341,89 @@ fn host_resource_reads_are_local_and_accept_only_the_sample_cursor() {
 }
 
 #[test]
+fn thread_quotas_require_a_supporting_daemon_and_the_current_loaded_owner() -> anyhow::Result<()> {
+    let id = ThreadId::new().to_string();
+    let other = ThreadId::new().to_string();
+    let method = "account/rateLimits/read";
+    let call = |tab: &mut BrowserTab, n: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":n,"method":method,"params":params}).to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    let attach = |tab: &mut BrowserTab, n: i64, thread: Value| -> anyhow::Result<()> {
+        call(tab, n, "thread/resume", json!({"threadId":thread["id"]}))
+            .map_err(anyhow::Error::msg)?;
+        forward_daemon(&json!({"id":n,"result":{"thread":thread}}).to_string(), tab);
+        Ok(())
+    };
+    let mut tab = BrowserTab::default();
+    let scoped = json!({"threadId":id});
+    assert!(call(&mut tab, 1, method, json!({})).is_ok());
+    assert!(call(&mut tab, 1, method, scoped.clone()).is_err());
+    attach(
+        &mut tab,
+        2,
+        json!({"id":id,"cwd":"/fixture","canAcceptDirectInput":false}),
+    )?;
+    for old in [None, Some((0, 174, 0, true)), Some((0, 175, 0, false))] {
+        tab.daemon_release = old;
+        assert!(call(&mut tab, 3, method, scoped.clone()).is_err());
+    }
+    tab.daemon_release = Some((0, 175, 0, true));
+    let Some(BrowserRequest::Forward(wire)) =
+        call(&mut tab, 3, method, scoped.clone()).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a scoped usage read")
+    };
+    assert_eq!(serde_json::from_str::<Value>(&wire)?["params"], scoped);
+    for value in [
+        json!({"threadId":other}),
+        json!({"threadId":1}),
+        json!({"threadId":null}),
+        json!({"threadId":"anything"}),
+        json!({"threadId":id,"supportsLunaReserve":true}),
+        json!({"excludeResetCreditDetails":true}),
+    ] {
+        assert!(call(&mut tab, 4, method, value).is_err());
+    }
+    forward_daemon(
+        r#"{"method":"account/updated","params":{"reason":"workspaceRoutingReady"}}"#,
+        &mut tab,
+    );
+    assert!(call(&mut tab, 5, method, scoped.clone()).is_ok());
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    assert!(call(&mut tab, 6, method, scoped.clone()).is_err());
+    call(&mut tab, 7, "thread/resume", scoped.clone()).map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        r#"{"id":7,"error":{"code":-32600,"message":"Another writer"}}"#,
+        &mut tab,
+    );
+    call(&mut tab, 8, "thread/read", scoped.clone()).map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        &json!({"id":8,"result":{"thread":{"id":id,"cwd":"/fixture"}}}).to_string(),
+        &mut tab,
+    );
+    assert!(call(&mut tab, 9, method, scoped.clone()).is_err());
+    attach(
+        &mut tab,
+        10,
+        json!({"id":id,"cwd":"/fixture","attachedToThreadId":other,"threadSource":"tui_side_chat"}),
+    )?;
+    assert!(call(&mut tab, 11, method, scoped.clone()).is_ok());
+    attach(
+        &mut tab,
+        12,
+        json!({"id":id,"cwd":"/fixture","ephemeral":true}),
+    )?;
+    assert!(call(&mut tab, 13, method, scoped.clone()).is_err());
+    tab.temporary_owner = Some((id, other));
+    assert!(call(&mut tab, 14, method, scoped).is_ok());
+    Ok(())
+}
+
+#[test]
 fn account_header_can_read_quotas_without_enabling_billing_actions() -> anyhow::Result<()> {
     for params in [
         Value::Null,
