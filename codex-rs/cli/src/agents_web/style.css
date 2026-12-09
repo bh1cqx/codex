@@ -4446,8 +4446,7 @@ pre {
   }
 }
 @media (max-width: 760px) {
-  body:has(#conversation:not([hidden])):has(#side-draft-recovery:not([hidden]))
-    > .notice {
+  #workspace.reading ~ .notice.with-draft-recovery {
     position: static;
     flex: none;
     justify-content: space-between;

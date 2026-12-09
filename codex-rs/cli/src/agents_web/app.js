@@ -1522,6 +1522,7 @@ function renderUnconfirmedDrafts() {
   );
   const panel = $("side-draft-recovery");
   panel.hidden = !drafts.length;
+  $("notice").classList.toggle("with-draft-recovery", Boolean(drafts.length));
   if (!drafts.length) return;
   const onlySide = drafts.every((draft) => draft.target !== "composer");
   const label = `Unconfirmed ${onlySide ? "side " : ""}${drafts.length === 1 ? "draft" : "drafts"} (${drafts.length})`;
@@ -13543,6 +13544,10 @@ function installReconnectInputs() {
   if (!dialog || !review)
     return { connected() {}, restore() {}, visit() {}, capture() {} };
   const home = review.parentNode;
+  function setReviewVisible(visible) {
+    review.hidden = !visible;
+    $("notice").classList.toggle("with-reconnect-review", visible);
+  }
   let scope,
     saved,
     reviewed,
@@ -13606,7 +13611,7 @@ function installReconnectInputs() {
               ]),
             );
             manualScope = owner(current);
-            review.hidden = false;
+            setReviewVisible(true);
             review.textContent = "Review saved answers";
           }
         }
@@ -13647,7 +13652,7 @@ function installReconnectInputs() {
     scope = saved = reviewed = discarded = null;
     held = false;
     if (dialog.open) dialog.close();
-    review.hidden = true;
+    setReviewVisible(false);
     review.textContent = "Review unsaved work";
     manualAnswers = manualScope = null;
     manualMode(false);
@@ -13780,7 +13785,7 @@ function installReconnectInputs() {
       held = true;
       discarded = null;
       render(remaining());
-      review.hidden = false;
+      setReviewVisible(true);
       revealFocus();
     }
   });
@@ -13924,7 +13929,7 @@ function installReconnectInputs() {
           saved = new Map();
           held = true;
           review.textContent = "Reconnect this tab";
-          review.hidden = false;
+          setReviewVisible(true);
         }
       }
     },
@@ -16482,6 +16487,7 @@ function renderQueue() {
 function showWindowStatus(message) {
   renderTurnStatus();
   $("conversation").hidden = true;
+  $("notice").classList.remove("with-draft-recovery");
   placeSessionTitle();
   $("session-window-heading").textContent = "Session unavailable";
   $("session-window-message").textContent = message;
