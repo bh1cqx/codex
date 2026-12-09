@@ -17269,8 +17269,12 @@ function render() {
     $("session-full-title").textContent = title;
   $("rename-title").disabled = !canRenameTitle();
   $("rename-title").hidden = sideSelected() && state.sideStorage !== "attached";
-  $("thread-location").textContent = thread?.cwd || "";
-  $("thread-location").title = thread?.cwd || "";
+  const directory = $("thread-location");
+  const cwd = thread?.cwd || "";
+  if (directory.textContent !== cwd) {
+    directory.textContent = cwd;
+    directory.title = cwd;
+  }
   renderRuntime(thread);
   renderPermissions();
   const statusSlot = $("thread-status");

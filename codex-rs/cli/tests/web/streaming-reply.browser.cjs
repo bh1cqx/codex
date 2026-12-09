@@ -7,10 +7,11 @@ const turnId = "current";
 const message =
   "Read this finished paragraph with a [guide](https://example.com/guide).\n\nCurrent answer with **bold** and text";
 const rich = '[data-item-id="reply"] .rich';
-async function verify(browser) {
+async function verify(browser, phone) {
   const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
-    isMobile: true,
+    viewport: { width: phone ? 390 : 1280, height: 844 },
+    isMobile: phone,
+    hasTouch: phone,
   });
   try {
     let socket;
@@ -65,6 +66,17 @@ async function verify(browser) {
     const append = (delta) => notify("item/agentMessage/delta", { delta });
     await page.goto(`${origin}/?thread=${threadId}&view=session#token=test`);
     await page.locator(rich).getByText("bold", { exact: true }).waitFor();
+    const directory = page.locator("#thread-location");
+    if (phone) await page.locator("#session-details-toggle").tap();
+    await directory.waitFor();
+    await directory.evaluate((field) => getSelection().selectAllChildren(field));
+    assert.equal(await page.evaluate(() => getSelection().toString()), "/project");
+    append(" with more text");
+    await page.locator(rich).getByText(/with more text/).waitFor();
+    assert.equal(await page.evaluate(() => getSelection().toString()), "/project");
+    notify("thread/settings/updated", { threadSettings: { cwd: "/second/project" } });
+    await directory.getByText("/second/project", { exact: true }).waitFor();
+    assert.equal(await directory.getAttribute("title"), "/second/project");
     await page.locator(rich).evaluate((body) => {
       window.finishedParagraph = body.firstElementChild;
       window.replyNode = body.parentElement;
@@ -156,7 +168,7 @@ if (require.main === module)
         : {},
     );
     try {
-      await verify(browser);
+      for (const phone of [false, true]) await verify(browser, phone);
     } finally {
       await browser.close();
     }
