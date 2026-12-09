@@ -164,6 +164,7 @@ async function run(browser, mobile) {
       });
     });
     const copyOutput = row("b").getByRole("button", { name: "Copy command output" });
+    await row("b").getByRole("button", { name: "Send command output to Slack" }).waitFor();
     async function checkOutputLayout() {
       const layout = await copyOutput.evaluate((button) => {
         const body = button.parentElement;
@@ -171,7 +172,7 @@ async function run(browser, mobile) {
         const output = body.querySelector(".command-output").getBoundingClientRect();
         const style = getComputedStyle(body);
         const contentWidth = body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-        const controls = [...body.querySelectorAll(".output-copy, .output-wrap:not([hidden])")]
+        const controls = [...body.querySelectorAll(".output-copy, .output-slack, .output-wrap:not([hidden])")]
           .map((node) => node.getBoundingClientRect());
         return {
           onHeader: controls.every((r) => command.top < r.bottom && r.top < command.bottom && command.right <= r.left + 1),

@@ -1,5 +1,5 @@
 const excluded =
-  '[hidden],[inert],[aria-hidden="true"],.sr-only,.copy-code,.markdown-image-toggle,.markdown-image-display,.worktree-diff-link,input,textarea,svg,script,style,template';
+  '[hidden],[inert],[aria-hidden="true"],.sr-only,.copy-code,.slack-share,.markdown-image-toggle,.markdown-image-display,.worktree-diff-link,input,textarea,svg,script,style,template';
 const blocks = new Set(
   "article aside blockquote dd details dialog div dl dt fieldset figure figcaption footer form h1 h2 h3 h4 h5 h6 header hr legend li main nav ol p pre section summary table ul".split(
     " ",
