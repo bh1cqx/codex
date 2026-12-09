@@ -1280,17 +1280,36 @@ function syncSlackPicker() {
   if (!rect) return closeSlackPicker();
   const names = state.preferences?.slackRecipients ?? [];
   if (!view.names || names.length !== view.names.length || names.some((name, i) => name !== view.names[i])) {
+    const focused = slackSaved.contains(document.activeElement) ? document.activeElement.value : null;
     view.names = [...names];
-    slackSaved.replaceChildren(new Option("Choose a recipient", ""), ...names.map((name) => new Option(name, name)));
-    $("slack-saved-label").hidden = !names.length;
+    view.choices = new Map(names.map((name, index) => {
+      const choice = document.createElement("button");
+      choice.type = "button";
+      choice.value = name;
+      choice.append(el("bdi", "", name));
+      choice.tabIndex = index ? -1 : 0;
+      choice.setAttribute("aria-pressed", "false");
+      return [name, choice];
+    }));
+    slackSaved.replaceChildren(...view.choices.values());
+    view.tabChoice = slackSaved.firstElementChild;
+    view.pressedChoice = null;
+    $("slack-saved-group").hidden = !names.length;
+    if (focused !== null)
+      (view.choices.get(focused) ?? view.tabChoice ?? slackInput).focus({ preventScroll: true });
   }
   const { name, error } = slackRecipient(), attempt = slackAttemptFor(view, name);
   const opaque = slackAttemptsFor(view, true);
   const busy = Boolean(view.submitting || attempt?.pending || opaque.some((entry) => entry.pending));
   const uncertain = Boolean(opaque.length || attempt?.unconfirmed);
   const blocked = view.checking || view.storageError || uncertain && !view.reviewed;
-  slackSaved.value = names.includes(name) ? name : "";
-  slackSaved.disabled = slackInput.disabled = busy || Boolean(opaque.length && !view.reviewed);
+  const choice = view.choices.get(name);
+  if (view.pressedChoice !== choice) {
+    view.pressedChoice?.setAttribute("aria-pressed", "false");
+    choice?.setAttribute("aria-pressed", "true");
+    view.pressedChoice = choice;
+  }
+  slackSaved.inert = slackInput.disabled = busy || Boolean(opaque.length && !view.reviewed);
   slackInput.setAttribute("aria-invalid", String(Boolean(error)));
   slackSubmit.disabled = !name || blocked;
   slackSubmit.setAttribute("aria-disabled", String(busy || blocked || !name));
@@ -1331,7 +1350,7 @@ async function openSlackRecipientPicker(trigger, text) {
   trigger.setAttribute("aria-expanded", "true");
   slackPicker.showPopover();
   syncSlackPicker();
-  slackInput.focus({ preventScroll: true });
+  (slackSaved.firstElementChild ?? slackInput).focus({ preventScroll: true });
   try {
     const [scope, item] = await Promise.all([slackShareSourceKey(trigger, target), sha256Text(itemKey)]);
     view.item = item;
@@ -1359,11 +1378,26 @@ slackReviewed.onclick = () => {
   syncSlackPicker();
   slackInput.focus({ preventScroll: true });
 };
-slackSaved.onchange = () => {
-  if (!slackSaved.value) return;
-  if (slackChoice) slackChoice.inputError = slackChoice.capacityError = "";
-  slackInput.value = slackSaved.value;
+slackSaved.addEventListener("focusin", (event) => {
+  if (!slackChoice || event.target.parentElement !== slackSaved) return;
+  if (slackChoice.tabChoice) slackChoice.tabChoice.tabIndex = -1;
+  slackChoice.tabChoice = event.target;
+  event.target.tabIndex = 0;
+});
+slackSaved.onkeydown = (event) => {
+  if (event.target.parentElement !== slackSaved || isCompositionKey(event) ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const next = pickerNavigationRow(slackSaved, event.target, event.key);
+  if (next) focusPickerChoice(event, next);
+};
+slackSaved.onclick = (event) => {
+  const view = slackChoice, choice = event.target.closest("button");
+  if (!view || slackSaved.inert || !choice || view.choices.get(choice.value) !== choice ||
+      !slackAnchor(view) || !state.preferences?.slackRecipients?.includes(choice.value)) return;
+  view.inputError = view.capacityError = "";
+  slackInput.value = choice.value;
   syncSlackPicker();
+  if (!event.detail && !slackSubmit.disabled) slackSubmit.focus({ preventScroll: true });
 };
 slackInput.oninput = () => {
   if (slackChoice) slackChoice.inputError = slackChoice.capacityError = "";
