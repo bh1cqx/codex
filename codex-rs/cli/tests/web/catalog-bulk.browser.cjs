@@ -77,6 +77,10 @@ function host(catalogIds = ids, loaded = []) {
     accountChanged() {
       notify("account/updated", {});
     },
+    rename(id, name) {
+      records.find(record => record.id === id).name = name;
+      notify("thread/name/updated", { threadId: id, threadName: name });
+    },
     remove(id) {
       archived.add(id);
       notify("thread/archived", { threadId: id });
@@ -290,6 +294,63 @@ async function pendingCatalogMenu(browser, mobile, chooseAnother = false) {
     if (mobile) await preview.tap();
     else await preview.press("Enter");
     await page.locator("#catalog-preview-title").getByText(chooseAnother ? names[0] : names[1], { exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+}
+async function pendingMenuDuringLayout(browser, mobile, reorder = false) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1280, height: 800 }, isMobile: mobile, hasTouch: mobile,
+  });
+  try {
+    const api = host([a, b, c, d]);
+    await api.setup(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator("#select-sessions").click();
+    await row(page, b).click();
+    await expectSelection(page, [b]);
+    const catalog = api.holdCatalogPage(), owner = api.holdOwnerCheck();
+    api.reconnect();
+    await catalog.requested;
+    const more = entry(page, c).locator(".row-more");
+    if (mobile) await more.tap();
+    else await more.click();
+    const status = menu(page).getByRole("status");
+    await status.waitFor();
+    const before = await more.boundingBox();
+    if (reorder) {
+      api.records.find(record => record.id === c).updatedAt = 1800000001;
+      api.rename(c, "Moved west report");
+    }
+    else await entry(page, b).evaluate(n => { n.style.minHeight = (n.offsetHeight + 36) + "px"; });
+    const scroll = await page.locator("#catalog").evaluate(n => n.scrollTop);
+    catalog.release();
+    await owner.started;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const after = await more.boundingBox();
+    assert(after && before && Math.abs(after.y - before.y) >= 1);
+    assert.equal(await page.locator("#catalog").evaluate(n => n.scrollTop), scroll);
+    if (reorder) {
+      await menu(page).waitFor({ state: "hidden" });
+      assert(await entry(page, b).isVisible());
+      assert(await more.isVisible());
+      owner.release();
+      assert(await menu(page).isHidden());
+    } else {
+      assert(await status.isVisible());
+      assert(await status.evaluate(n => n === document.activeElement));
+      assert.equal(await menu(page).locator("button").count(), 0);
+      owner.release();
+      const preview = item(page, "Preview session");
+      await preview.waitFor();
+      await entry(page, b).evaluate(n => { n.style.minHeight = ""; });
+      api.rename(c, "Updated west report");
+      await page.waitForFunction(id => document.getElementById("session-entry-" + id).textContent.includes("Updated west report"), c);
+      if (mobile) await preview.tap();
+      else await preview.press("Enter");
+      await page.locator("#catalog-preview-title").getByText("Updated west report", { exact: true }).waitFor();
+      await expectSelection(page, [c]);
+    }
   } finally {
     await page.close();
   }
@@ -1264,6 +1325,8 @@ if (require.main === module)
         await reconnectSelection(b, mobile);
         await pendingCatalogMenu(b, mobile);
         await pendingCatalogMenu(b, mobile, true);
+        await pendingMenuDuringLayout(b, mobile);
+        await pendingMenuDuringLayout(b, mobile, true);
         await pendingRowMenu(b, mobile);
         await selectionWork(b, mobile);
         await copyDirectory(b, mobile);
