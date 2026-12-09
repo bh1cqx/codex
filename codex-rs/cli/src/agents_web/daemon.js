@@ -4007,6 +4007,37 @@ export function createAgentClient({
     openingOrigin = null;
   }
 
+  function recordedAgentParent(thread) {
+    const spawn = thread.source?.subAgent?.thread_spawn;
+    if (thread.threadSource != null && thread.threadSource !== "subagent")
+      return null;
+    if (spawn == null) {
+      if (thread.source != null || thread.threadSource !== "subagent") return null;
+    } else if (typeof spawn !== "object" || Array.isArray(spawn)) return null;
+    const nested = spawn?.parent_thread_id;
+    if (
+      thread.parentThreadId != null &&
+      nested != null &&
+      thread.parentThreadId !== nested
+    )
+      return null;
+    const id = thread.parentThreadId ?? nested;
+    return id && id === exactSessionId(id) && id !== thread.id ? id : null;
+  }
+
+  function catalogAgentParent(child) {
+    if (
+      filePreviewOnly || state.loadingThread || state.selectedId !== state.mainId ||
+      (state.selectedId && historyAvailability(state.selectedId) !== "online") ||
+      !daemonVersionAtLeast(daemonVersion, 168)
+    )
+      return null;
+    const row = catalogSessionById(child);
+    if (!row || row.id !== child || !activeOriginSession(row) || row.forkedFromId)
+      return null;
+    return recordedAgentParent(row);
+  }
+
   function sessionOrigin(kind) {
     const child = state.selectedId;
     const thread = state.thread;
@@ -4026,21 +4057,7 @@ export function createAgentClient({
     if (kind === "source" && scoped && subscription === child) {
       id = thread.forkedFromId;
     } else if (kind === "parent" && (subscription === child || frozenReceipt)) {
-      const spawn = thread.source?.subAgent?.thread_spawn;
-      if (thread.threadSource != null && thread.threadSource !== "subagent")
-        return null;
-      if (spawn == null) {
-        if (thread.source != null || thread.threadSource !== "subagent")
-          return null;
-      } else if (typeof spawn !== "object" || Array.isArray(spawn)) return null;
-      const nested = spawn?.parent_thread_id;
-      if (
-        thread.parentThreadId != null &&
-        nested != null &&
-        thread.parentThreadId !== nested
-      )
-        return null;
-      id = thread.parentThreadId ?? nested;
+      id = recordedAgentParent(thread);
       if (id === unavailableParent) return null;
       if (
         !scoped &&
@@ -4052,7 +4069,7 @@ export function createAgentClient({
     return id && id === exactSessionId(id) && id !== child ? id : null;
   }
 
-  async function findSessionOrigin(kind, expected, current, signal) {
+  async function findSessionOrigin(kind, expected, current, signal, catalogOnly = false) {
     const empty = (status) => ({ status, thread: null });
     // Older daemons ignore the account filter on ordinary catalog requests.
     if (!daemonVersionAtLeast(daemonVersion, 168))
@@ -4146,6 +4163,8 @@ export function createAgentClient({
             return found;
         }
       }
+      // The managed-agent check below requires a readable, attached child.
+      if (catalogOnly) return empty("done");
       // Managed agents can be absent from the ordinary list, even in exact-ID queries.
       const root = state.thread?.sessionId;
       if (
@@ -4181,27 +4200,36 @@ export function createAgentClient({
     }
   }
 
-  async function openSessionOrigin(kind, id, current = () => true) {
-    if (!id || openingOrigin || id !== sessionOrigin(kind) || !current())
+  async function openSessionOrigin(kind, id, current = () => true, catalogChild = null) {
+    const target = () => catalogChild ? catalogAgentParent(catalogChild) : sessionOrigin(kind);
+    if (
+      !id || openingOrigin || (catalogChild && kind !== "parent") ||
+      id !== target() || !current()
+    )
       return false;
-    const child = state.selectedId,
+    const previous = state.selectedId,
       peer = socket,
-      visit = sessionVisit(child);
+      visit = sessionVisit(previous);
     originLookup?.abort();
     const run = (originLookup = new AbortController());
     const valid = () =>
-      !run.signal.aborted && visit() && id === sessionOrigin(kind) && current();
+      !run.signal.aborted && visit() && id === target() && current();
     try {
       const signal = AbortSignal.any([
         run.signal,
         AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
       ]);
-      const { status, thread } = await findSessionOrigin(
-        kind,
-        id,
-        valid,
-        signal,
-      );
+      if (catalogChild) {
+        const childRow = await findSessionOrigin("parent", catalogChild, valid, signal, true);
+        if (!valid()) return false;
+        if (
+          !childRow.thread || childRow.thread.forkedFromId ||
+          recordedAgentParent(childRow.thread) !== id
+        )
+          throw new Error("The agent’s parent could not be verified. Refresh the session list.");
+      }
+      const lookup = (signal) => findSessionOrigin(kind, id, valid, signal, Boolean(catalogChild));
+      const { status, thread } = await lookup(signal);
       if (!valid()) return false;
       if (!thread)
         throw new Error(
@@ -4209,21 +4237,26 @@ export function createAgentClient({
             ? `The ${kind} session is unavailable in this account.`
             : `Could not verify the ${kind} session. Try opening it again.`,
         );
+      if (
+        catalogChild && state.mainId === id && state.selectedId === id &&
+        activeOriginSession(state.thread) && historyAvailability(id) === "online"
+      )
+        return true;
       const staged = {
         kind,
         id,
-        child,
+        previous,
         current: valid,
         removed: false,
         opened: false,
-        wasAttached: subscription === child,
+        wasAttached: Boolean(previous && subscription === previous),
         async verifyRead() {
           if (!valid()) return false;
           const recheck = AbortSignal.any([
             run.signal,
             AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
           ]);
-          const match = await findSessionOrigin(kind, id, valid, recheck);
+          const match = await lookup(recheck);
           if (!valid()) return false;
           if (!match.thread || staged.removed)
             throw new Error(`The ${kind} session is no longer available.`);
@@ -4237,10 +4270,11 @@ export function createAgentClient({
         // The relay changes its attachment even when the new resume fails or is dismissed.
         if (
           !staged.opened &&
+          previous &&
           visit() &&
-          (subscription === child || (!staged.wasAttached && frozenReceipt))
+          (subscription === previous || (!staged.wasAttached && frozenReceipt))
         )
-          await restoreOriginChild(child, peer, visit, staged.wasAttached);
+          await restoreOriginChild(previous, peer, visit, staged.wasAttached);
       }
       return staged.opened && state.selectedId === id;
     } finally {
@@ -6348,9 +6382,9 @@ export function createAgentClient({
             activeSideStorage = null;
             state.error = state.sessionUnavailable = null;
             fromOrigin.opened = true;
-            if (fromOrigin.wasAttached)
+            if (fromOrigin.wasAttached && fromOrigin.previous !== id)
               request("thread/unsubscribe", {
-                threadId: fromOrigin.child,
+                threadId: fromOrigin.previous,
               }).catch(() => {});
           }
           if (readOnlyError) {
@@ -9003,6 +9037,7 @@ export function createAgentClient({
     canFindChildAgents,
     beginChildAgents,
     sessionOrigin,
+    catalogAgentParent,
     openSessionOrigin,
     findSessionById,
     findSessionLink,
