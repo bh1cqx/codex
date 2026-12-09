@@ -1139,7 +1139,8 @@ h1 {
     min-height: 44px;
   }
 }
-.session-row mark {
+.session-row mark,
+#catalog-preview mark {
   color: var(--accent);
   background: var(--selected);
   border-radius: 2px;

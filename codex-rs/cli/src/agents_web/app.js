@@ -3550,6 +3550,22 @@ function previewMember(id) {
     ? client.catalogSessionById(id)
     : null;
 }
+function previewText(field, text, pattern = catalogMatch, end = text.length) {
+  const cached = catalogPreview.textFields ??= new Map();
+  const previous = cached.get(field);
+  if (previous && previous.text === text && previous.pattern === pattern && previous.end === end) return;
+  cached.set(field, { text, pattern, end });
+  const hit = pattern?.exec(text);
+  if (!hit) {
+    const display = text.slice(0, end);
+    if (field.childElementCount || field.textContent !== display) field.textContent = display;
+    return;
+  }
+  // A search can match the cached fragment of a word omitted from the normal excerpt.
+  const after = hit.index + hit[0].length;
+  field.replaceChildren();
+  appendSearchMatch(field, [text.slice(0, hit.index), hit[0], text.slice(after, Math.max(end, after))]);
+}
 function canPreviewCatalogSession(id) {
   return Boolean(
     catalogOwner === state.catalogAccount && client.catalogSessionById(id),
@@ -3601,7 +3617,7 @@ function syncPreviewDraft(id) {
   const text = id ? readDraft(id) : "";
   const names = id ? attachmentDrafts.names(id) : [];
   const paragraph = $("catalog-preview-draft-text");
-  if (paragraph.textContent !== text) paragraph.textContent = text;
+  previewText(paragraph, text, id ? catalogMatch : null);
   paragraph.hidden = !text;
   const files = $("catalog-preview-draft-files");
   if (!sameRowVersion(catalogPreview.draftFiles, names)) {
@@ -3675,22 +3691,17 @@ function syncCatalogPreview() {
     ["reply", reply, thread.replyExcerptEnd],
   ]) {
     const field = $(`catalog-preview-${role}`);
-    const display = end === undefined
-      ? text || `No ${role} text in the latest turn.`
-      : text.slice(0, end);
-    if (field.textContent !== display) field.textContent = display;
+    if (text) previewText(field, text, catalogMatch, end);
+    else previewText(field, `No ${role} text in the latest turn.`, null);
     field.closest("section").hidden = !available;
     $(`catalog-preview-${role}-ending`).hidden = end === undefined;
   }
   syncPreviewDirectory(id, thread.cwd || "");
-  for (const [key, value] of Object.entries({
-    title: threadTitle(thread),
-    status: [available ? "" : "No excerpt is available in the session list yet.", view.receiptError].filter(Boolean).join(" "),
-  })) {
-    const field = $(`catalog-preview-${key}`);
-    if (field.textContent !== value) field.textContent = value;
-    field.hidden = !value;
-  }
+  previewText($("catalog-preview-title"), threadTitle(thread));
+  const notice = [available ? "" : "No excerpt is available in the session list yet.", view.receiptError].filter(Boolean).join(" ");
+  const statusField = $("catalog-preview-status");
+  if (statusField.textContent !== notice) statusField.textContent = notice;
+  statusField.hidden = !notice;
   const position = `${index + 1} of ${ids.length}`;
   const counter = $("catalog-preview-position");
   if (counter.textContent !== position) counter.textContent = position;
