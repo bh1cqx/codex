@@ -3463,10 +3463,14 @@ kbd {
   }
   #slack-recipient-picker :is(input, select, button) { min-height: 44px; }
 }
+@container conversation (max-width: 480px) {
+  .message.user { max-inline-size: calc(100% - 8px); }
+  #messages .byline { gap: 0 4px; }
+  .byline > .speaker { white-space: nowrap; }
+}
 @container conversation (max-width: 480px) and style(--other-font-size) {
   .message .byline {
     flex-wrap: wrap;
-    row-gap: 0;
   }
   .byline > time {
     order: 1;
