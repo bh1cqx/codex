@@ -225,6 +225,8 @@ Choose **Copy** on a code or diff block to copy its contents. If the browser can
 
 The current tool opens as it runs. Commands show highlighted shell input and live output. The running command’s output follows its newest line. Scroll up to read earlier lines and scroll back to the bottom to resume following. When the call ends, its details fold into a row with the outcome. Open or close a row yourself to keep that choice while updates arrive. Reasoning summaries, commands and file changes stay in conversation order. Consecutive activities share a summary with counts by kind, any failures and the latest activity.
 
+Tab into an expanded command’s output and press **⌘A** on macOS or **Ctrl+A** on Windows and Linux to select that output. Use your usual copy shortcut to copy it in your preferred format.
+
 When a pre-tool check prevents execution, its activity row shows **Tool blocked** and the reported reason. Open the row to read the check’s feedback and diagnostics. **Check failed** means the check itself failed. A check with no reported turn appears under the session. The tab keeps recent checks it observes while connected. Reloading clears them because the daemon omits hook runs from saved turn history.
 
 A finished turn shows a recap above its final reply when it has recorded activity or elapsed time. Select the changed-file count to review that turn or the failure count to open the failed call. Select it again to jump to the next failure. Commands the daemon identifies as reads, directory listings or searches show the file, directory or query in their summaries. Expand a command to see the original shell input and output.

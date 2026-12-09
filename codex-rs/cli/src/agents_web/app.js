@@ -7258,6 +7258,14 @@ function toolCode(value, language, className = "") {
   highlightToolText(pre, pretty(value) ?? "", language);
   return pre;
 }
+function commandOutput(text) {
+  const pre = el("pre", "command-output", text);
+  pre.tabIndex = 0;
+  pre.setAttribute("role", "region");
+  pre.setAttribute("aria-label", "Command output");
+  pre.setAttribute("aria-keyshortcuts", "Control+A Meta+A");
+  return pre;
+}
 function toolResultText(text) {
   const paragraph = el("p", "tool-result-text", text);
   paragraph.dir = "auto";
@@ -7370,8 +7378,7 @@ function toolContent(item) {
       body.append(directory);
     }
     if (item.command) body.append(toolCode(item.command, "sh", "command"));
-    if (item.aggregatedOutput)
-      body.append(el("pre", "command-output", item.aggregatedOutput));
+    if (item.aggregatedOutput) body.append(commandOutput(item.aggregatedOutput));
   } else if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
     const result = item.error ?? item.result ?? item.contentItems;
     const dynamic = item.type === "dynamicToolCall";
@@ -9221,7 +9228,7 @@ function updateCommandOutput(node, text) {
   const live =
     node.hasAttribute("data-live") && !node.closest("details:not([open])");
   if (!pre) {
-    const output = el("pre", "command-output", text);
+    const output = commandOutput(text);
     node.lastElementChild.append(output);
     if (live) output.scrollTop = output.scrollHeight;
     return;
