@@ -38,7 +38,7 @@ function host(catalogIds = ids, loaded = []) {
   const notify = (method, params) => {
     for (const peer of peers) peer.send(JSON.stringify({ method, params }));
   };
-  let owner = "a".repeat(64), principal = true, ownerReply;
+  let owner = "a".repeat(64), principal = true, ownerReply, catalogPage;
   let archiveFailure = null,
     held = null,
     listTmuxAfter = null,
@@ -62,6 +62,20 @@ function host(catalogIds = ids, loaded = []) {
         wait = new Promise((r) => (release = r));
       held = { id, ready, wait };
       return { started, release };
+    },
+    holdCatalogPage() {
+      let started, release;
+      const requested = new Promise((resolve) => (started = resolve));
+      const wait = new Promise((resolve) => (release = resolve));
+      catalogPage = () => {
+        catalogPage = null;
+        started();
+        return wait;
+      };
+      return { requested, release };
+    },
+    accountChanged() {
+      notify("account/updated", {});
     },
     remove(id) {
       archived.add(id);
@@ -102,7 +116,9 @@ function host(catalogIds = ids, loaded = []) {
         requests.push({ method, params });
         switch (method) {
           case "web/catalogViews/owner": {
-            const reply = () => send({ owner, ...(principal !== null && { accountPrincipal: principal }) });
+            const reply = () => principal === "error"
+              ? fail("Account unavailable")
+              : send({ owner, ...(principal !== null && { accountPrincipal: principal }) });
             if (ownerReply) {
               const hold = ownerReply;
               ownerReply = null;
@@ -126,11 +142,13 @@ function host(catalogIds = ids, loaded = []) {
             );
             const start = Number(params.cursor ?? 0),
               end = start + (params.limit ?? source.length);
-            send({
+            const result = {
               data: source.slice(start, end),
               nextCursor: end < source.length ? String(end) : null,
               readStates: {},
-            });
+            };
+            if (catalogPage) catalogPage().then(() => send(result));
+            else send(result);
             break;
           }
           case "thread/read":
@@ -236,6 +254,115 @@ function mockClipboard() {
     },
   });
 }
+async function pendingCatalogMenu(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 320 : 1280, height: 800 }, isMobile: mobile, hasTouch: mobile,
+  });
+  try {
+    const api = host([a, b]);
+    await api.setup(page);
+    await page.goto(origin + "/#token=test");
+    await page.locator("#select-sessions").click();
+    await row(page, b).click();
+    await expectSelection(page, [b]);
+    // The selected row remains on screen while its new catalog page is loading.
+    const catalog = api.holdCatalogPage();
+    const owner = api.holdOwnerCheck();
+    api.reconnect();
+    await catalog.requested;
+    const more = entry(page, b).locator(".row-more");
+    if (mobile) await more.tap();
+    else await more.click();
+    const checking = menu(page).getByRole("status");
+    await checking.waitFor({ timeout: 4500 });
+    assert(await checking.evaluate((node) => node === document.activeElement));
+    assert.equal(await menu(page).locator("button").count(), 0);
+    catalog.release();
+    await owner.started;
+    assert(await checking.isVisible());
+    assert.equal(await menu(page).locator("button").count(), 0);
+    owner.release();
+    const preview = item(page, "Preview session");
+    await preview.waitFor();
+    await expectSelection(page, [b]);
+    assert(await page.locator("#catalog-preview").isHidden());
+    if (mobile) await preview.tap();
+    else await preview.press("Enter");
+    await page.locator("#catalog-preview-title").getByText(names[1], { exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+}
+async function pendingRowMenu(browser, mobile) {
+  const use = (control) => mobile ? control.tap() : control.press("Enter");
+  for (const outcome of ["confirmed", "escape", "outside", "route", "removed", "account notice", "different", "weak", "failed"]) {
+    const page = await browser.newPage({
+      viewport: { width: mobile ? 320 : 1280, height: 800 }, isMobile: mobile, hasTouch: mobile,
+    });
+    page.setDefaultTimeout(4500);
+    try {
+      const api = host([a, b, c]);
+      await api.setup(page);
+      await page.goto(origin + "/#token=test");
+      await row(page, b).waitFor();
+      await use(page.locator("#select-sessions"));
+      await use(row(page, b));
+      await expectSelection(page, [b]);
+      const more = row(page, b).locator("xpath=ancestor::li[1]").locator(".row-more");
+      const check = api.holdOwnerCheck();
+      api.reconnect((outcome === "different" ? "b" : "a").repeat(64),
+        outcome === "weak" ? false : outcome === "failed" ? "error" : true);
+      await check.started;
+      if (mobile) await more.tap();
+      else await row(page, b).press("Shift+F10");
+      const status = menu(page).getByRole("status");
+      await status.waitFor();
+      assert(await status.evaluate((el) => el === document.activeElement));
+      assert.equal(await menu(page).locator("button").count(), 0);
+      const expanded = mobile ? more : row(page, b);
+      assert.equal(await expanded.getAttribute("aria-expanded"), "true");
+      const start = api.requests.length;
+      if (outcome === "escape") await page.keyboard.press("Escape");
+      if (outcome === "outside") await page.locator("#query").click();
+      if (outcome === "removed") api.remove(b);
+      if (outcome === "account notice") api.accountChanged();
+      if (outcome === "route") await page.evaluate((id) => {
+        history.pushState(null, "", `/?thread=${id}`);
+        dispatchEvent(new PopStateEvent("popstate"));
+      }, a);
+      if (["escape", "outside", "removed", "account notice", "route"].includes(outcome))
+        await menu(page).waitFor({ state: "hidden" });
+      if (outcome === "confirmed") {
+        await page.keyboard.down("Enter");
+        await page.keyboard.down("Space");
+      }
+      check.release();
+      await page.waitForFunction(() => !document.getElementById("selection-actions").title);
+      if (outcome === "confirmed") {
+        const preview = item(page, "Preview session");
+        await preview.waitFor();
+        await page.keyboard.down("Enter");
+        await page.keyboard.down("Space");
+        await page.keyboard.up("Enter");
+        await page.keyboard.up("Space");
+        assert(await preview.isVisible());
+        assert(await page.locator("#catalog-preview").isHidden());
+        assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+        await expectSelection(page, [b]);
+        await use(preview);
+        await page.locator("#catalog-preview-title").getByText(names[1], { exact: true }).waitFor();
+      } else {
+        assert(await menu(page).isHidden());
+        if (outcome === "escape") assert(await expanded.evaluate((el) => el === document.activeElement));
+      }
+      assert(!api.requests.slice(start).some(({ method }) =>
+        ["thread/archive", "thread/section/move", "thread/readState/update", "web/tmux/open", "turn/start"].includes(method)));
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function reconnectSelection(browser, mobile) {
   const page = await browser.newPage({
     viewport: { width: mobile ? 320 : 1280, height: 900 },
@@ -261,17 +388,15 @@ async function reconnectSelection(browser, mobile) {
     for (const outcome of ["same", "changed", "new selection"]) {
       const check = api.holdOwnerCheck();
       api.reconnect((outcome === "changed" ? "b" : "a").repeat(64));
-      await page.waitForFunction(
-        () =>
-          document
-            .getElementById("selection-actions")
-            .getAttribute("aria-disabled") === "true",
-      );
       await check.started;
-      assert.match(await actions.getAttribute("title"), /Checking the account/);
-      await actions.press("Enter");
-      assert(await page.locator("#row-menu").isHidden());
-      assert(await actions.evaluate((el) => el === document.activeElement));
+      const status = menu(page).getByRole("status");
+      await page.waitForFunction(() => document.getElementById("selection-actions").title.includes("Checking"));
+      if (mobile) await actions.tap();
+      else await actions.press("Enter");
+      await status.waitFor();
+      assert.match(await status.textContent(), /Checking the account/);
+      assert.equal(await menu(page).locator("button").count(), 0);
+      assert(await status.evaluate((el) => el === document.activeElement));
       if (outcome === "new selection") {
         await page.locator("#clear-session-selection").click();
         await page.locator("#select-sessions").click();
@@ -281,16 +406,14 @@ async function reconnectSelection(browser, mobile) {
       }
       check.release();
       if (outcome === "same") {
-        await page.waitForFunction(
-          () =>
-            !document
-              .getElementById("selection-actions")
-              .hasAttribute("aria-disabled"),
-        );
+        await item(page, "Preview selected sessions").waitFor();
         await expectSelection(page, [b, c]);
+        assert(await menu(page).evaluate((el) => el.contains(document.activeElement)));
+        await page.keyboard.press("Escape");
         assert(await actions.evaluate((el) => el === document.activeElement));
       } else if (outcome === "changed") {
         await expectSelection(page, []);
+        assert(await menu(page).isHidden());
         const notice = page.locator("#row-feedback");
         assert.match(await notice.textContent(), /selections cleared/);
         const bounds = await notice.boundingBox();
@@ -321,13 +444,11 @@ async function reconnectSelection(browser, mobile) {
     api.reconnect("a".repeat(64));
     await returning.started;
     pending.release();
-    assert.equal(await actions.getAttribute("aria-disabled"), "true");
+    assert.match(await actions.getAttribute("title"), /Checking the account/);
     returning.release();
     await page.waitForFunction(
       () =>
-        !document
-          .getElementById("selection-actions")
-          .hasAttribute("aria-disabled"),
+        !document.getElementById("selection-actions").title,
     );
     await expectSelection(page, [b, d]);
     await page.locator("#clear-session-selection").click();
@@ -1140,6 +1261,8 @@ if (require.main === module)
     try {
       for (const mobile of [false, true]) {
         await reconnectSelection(b, mobile);
+        await pendingCatalogMenu(b, mobile);
+        await pendingRowMenu(b, mobile);
         await selectionWork(b, mobile);
         await copyDirectory(b, mobile);
         await review(b, mobile);
