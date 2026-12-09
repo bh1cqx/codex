@@ -926,7 +926,7 @@ function updateUrl(id, replace = false, side = null, turn = null) {
   pendingTurnLink = transcriptTurnTarget(url.searchParams);
   if (url.href !== location.href) {
     const bookmark =
-      catalogReturn?.id === id &&
+      catalogReturn && (catalogReturn.destination ?? catalogReturn.id) === id &&
       (catalogReturn.order ? catalogReturn.bookmark : catalogReturn);
     history[replace ? "replaceState" : "pushState"](
       bookmark ? { catalogReturn: bookmark } : {},
@@ -2715,6 +2715,7 @@ function actionsFor(id) {
       : [];
   if (state.connection !== "connected")
     return [...directory, ...links, copy];
+  const parent = listed && client.catalogAgentParent(id);
   return [
     ...(canEditDraft(id)
       ? [{ key: "edit-draft", label: "Edit draft", icon: "edit-name" }]
@@ -2729,6 +2730,10 @@ function actionsFor(id) {
         ]
       : []),
     ...(thread.readState ? [catalogReadAction(thread.readState)] : []),
+    ...(parent ? [{
+      key: "agent-parent", label: "Open parent session", icon: "arrow-up",
+      revision: { parent, visit: client.sessionVisit(state.selectedId) },
+    }] : []),
     ...(listed && client.canFindChildAgents(id)
       ? [{ key: "child-agents", label: "Find child agents", icon: "search" }]
       : []),
@@ -2869,6 +2874,10 @@ async function runRowAction(id, key, revision) {
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
   if (key === "preview") return openCatalogPreview(id);
+  if (key === "agent-parent") {
+    if (!revision?.visit() || client.catalogAgentParent(id) !== revision.parent) return;
+    return openSessionOrigin(id, "parent", revision.parent, true).catch(showError);
+  }
   if (key === "child-agents") return findChildAgents(id);
   if (key === "open-tab") {
     const url = sessionUrl(id);
@@ -5618,6 +5627,7 @@ function restoreCatalogRow(id) {
   const saved = catalogReturn;
   catalogReturn = null;
   if (catalogReturnInteraction) return;
+  if (saved?.destination === id) id = saved.id;
   if (
     saved?.id === id &&
     !saved.order &&
@@ -15894,8 +15904,8 @@ function visitSessionOrigin(control, child, kind) {
   const target = client.sessionOrigin(kind);
   if (target) busy(control, () => openSessionOrigin(child, kind, target));
 }
-async function openSessionOrigin(child, kind, target) {
-  if (state.selectedId !== child) return;
+async function openSessionOrigin(child, kind, target, fromList = false) {
+  if (!fromList && state.selectedId !== child) return;
   const attempt = ++linkActivation;
   const account = state.catalogAccount;
   const route = location.href;
@@ -15903,15 +15913,25 @@ async function openSessionOrigin(child, kind, target) {
     attempt === linkActivation &&
     route === location.href &&
     !document.querySelector("dialog[open]");
-  const childVisit = client.sessionVisit(child);
+  const childVisit = client.sessionVisit(fromList ? state.selectedId : child);
+  const scope = fromList && catalogReturnScope();
   const current = () =>
-    samePage() && childVisit() && client.sessionOrigin(kind) === target;
+    samePage() && childVisit() && !draftScope.pending && !accountResetting &&
+    (fromList
+      ? $("row-menu").hidden && sessionSelection.count === 1 &&
+        sessionSelection.selectedIds[0] === child && scope === catalogReturnScope() &&
+        $(`session-entry-${child}`)?.getClientRects().length > 0
+      : client.sessionOrigin(kind) === target);
   const progress = setTimeout(() => {
     if (current()) rowFeedback(`Finding the ${kind} session…`);
   }, 350);
   try {
-    const bookmark = rememberCatalogRow(target);
-    const opened = await client.openSessionOrigin(kind, target, current);
+    const bookmark = rememberCatalogRow(fromList ? child : target);
+    if (fromList && bookmark) {
+      bookmark.destination = target;
+      if (bookmark.bookmark) bookmark.bookmark.destination = target;
+    }
+    const opened = await client.openSessionOrigin(kind, target, current, fromList ? child : null);
     if (
       opened &&
       attempt === linkActivation &&
