@@ -1,4 +1,4 @@
-// The contextual panel reads already-loaded turns and only occupies space in a wide session.
+// The desktop sidebar reserves its width while the selected session’s history loads.
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
@@ -73,7 +73,36 @@ async function test(browser, mode) {
     reducedMotion: "reduce",
   });
   try {
-    let peer;
+    let peer, holdResume = true, waiting;
+    const releaseResume = () => {
+      assert(waiting, "expected a held session history");
+      const send = waiting;
+      waiting = undefined;
+      send();
+    };
+    const bounds = () => page.evaluate(() => window.sidebarBounds());
+    const stableThrough = async (expected, action) => {
+      await page.evaluate(() => {
+        window.sidebarFrames = [];
+        const sample = () => {
+          window.sidebarFrames.push(window.sidebarBounds());
+          window.sidebarFrame = requestAnimationFrame(sample);
+        };
+        sample();
+      });
+      try {
+        await action();
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        const frames = await page.evaluate(() => window.sidebarFrames);
+        frames.forEach((frame) => sameBounds(expected, frame));
+      } finally {
+        await page.evaluate(() => cancelAnimationFrame(window.sidebarFrame));
+      }
+    };
+    const sameBounds = (before, after) =>
+      assert(before.every((x, index) => Math.abs(x - after[index]) <= 1),
+        `conversation bounds changed from ${before} to ${after}`);
+
     const seen = [];
     let preferences = {
       colorScheme: "system",
@@ -90,7 +119,7 @@ async function test(browser, mode) {
       }
       if (method !== "thread/resume") return false;
       const selected = params.threadId === id;
-      socket.send(
+      const send = () => socket.send(
         JSON.stringify({
           id: rid,
           result: {
@@ -104,9 +133,19 @@ async function test(browser, mode) {
           },
         }),
       );
+      if (holdResume) {
+        waiting = send;
+        holdResume = false;
+      } else send();
       return true;
     })(ctx);
     const page = await ctx.newPage();
+    await page.addInitScript(() => {
+      window.sidebarBounds = () => ["#history", "#messages", "#composer"].flatMap((selector) => {
+        const { left, right } = document.querySelector(selector).getBoundingClientRect();
+        return [left, right];
+      });
+    });
     const suffix = mode === "fixed" ? "&view=session" : "";
     await page.goto(`${origin}/?thread=${id}${suffix}#token=test`);
     const panel = page.locator("#session-work-context");
@@ -118,7 +157,12 @@ async function test(browser, mode) {
           params: { threadId: id, turnId: last.id, ...params },
         }),
       );
-    await panel.waitFor();
+    await history.waitFor();
+    await page.getByText("Opening conversation…", { exact: true }).waitFor();
+    const initialBounds = await bounds();
+    releaseResume();
+    await panel.locator("#context-files").waitFor();
+    sameBounds(initialBounds, await bounds());
     assert(
       !(await panel
         .getByRole("heading", { name: "Plan", exact: true })
@@ -280,14 +324,31 @@ async function test(browser, mode) {
       "Turn 2",
     );
     if (mode === "catalog") {
-      await page.locator(`[data-thread-id="${other}"]`).first().click();
-      await page
-        .getByRole("heading", { name: "No context", exact: true })
-        .first()
-        .waitFor();
-      await panel.waitFor({ state: "hidden" });
-      const body = await page.locator(".conversation-body").boundingBox();
-      assert(Math.abs((await history.boundingBox()).width - body.width) < 1);
+      const withContext = await bounds();
+      await stableThrough(withContext, async () => {
+        holdResume = true;
+        await page.locator(`[data-thread-id="${other}"]`).first().click();
+        await page.getByText("Opening conversation…", { exact: true }).waitFor();
+        sameBounds(withContext, await bounds());
+        assert(!(await current.isVisible()));
+        releaseResume();
+        await page
+          .getByRole("heading", { name: "No context", exact: true })
+          .first()
+          .waitFor();
+        await panel.waitFor();
+        assert(await panel.getByText("No turns yet.", { exact: true }).isVisible());
+        sameBounds(withContext, await bounds());
+        await checkComposerEdges(page);
+        holdResume = true;
+        await page.locator(`[data-thread-id="${id}"]`).first().click();
+        await page.getByText("Opening conversation…", { exact: true }).waitFor();
+        sameBounds(withContext, await bounds());
+        assert(!(await current.isVisible()));
+        releaseResume();
+        await panel.locator("#context-files").waitFor();
+        sameBounds(withContext, await bounds());
+      });
     }
   } finally {
     await ctx.close();

@@ -8841,7 +8841,6 @@ async function jumpToTurn(id, point, valid = () => true, close = () => {}) {
   );
   if (!found || !active()) return false;
   followingLatest = false;
-  // Older turns can show the context sidebar and narrow the transcript.
   renderSessionContext();
   renderHistory(false);
   const dest = point.itemId
@@ -10426,21 +10425,23 @@ $("context-outline").ontoggle = () => {
 };
 function renderSessionContext() {
   const panel = $("session-work-context");
-  if (
-    !contextWide ||
-    !["online", "offline"].includes(
-      client.historyAvailability(state.selectedId),
-    )
-  ) {
-    panel.hidden = true;
+  if (!contextWide) return;
+  const availability = client.historyAvailability(state.selectedId);
+  const empty = $("context-empty");
+  if (availability !== "online" && availability !== "offline") {
+    const message = availability === "loading"
+      ? "Loading session context…"
+      : "Session context unavailable.";
+    if (empty.textContent !== message) empty.textContent = message;
+    panel.toggleAttribute("data-empty", true);
+    contextTurns = undefined;
     return;
   }
   if (
     contextTurns === state.turns &&
     contextHistoryTurn === state.historyTurn &&
     contextCwd === state.thread.cwd &&
-    contextOwner === state.selectedId &&
-    !panel.hidden
+    contextOwner === state.selectedId
   )
     return;
   contextTurns = state.turns;
@@ -10509,14 +10510,12 @@ function renderSessionContext() {
   if ($("context-file-turn").textContent !== label)
     $("context-file-turn").textContent = label;
   const outline = $("context-outline");
-  outline.hidden = state.turns.length + Number(Boolean(state.historyTurn)) < 2;
-  if (!outline.hidden && outline.open) renderOutline();
-  const hidden = !plan?.length && !files && outline.hidden;
-  if (panel.hidden !== hidden) {
-    const anchor = !followingLatest && historyReadingAnchor();
-    panel.hidden = hidden;
-    if (anchor) restoreHistoryReadingAnchor(anchor);
-  }
+  const hasTurns = state.turns.length > 0 || Boolean(state.historyTurn);
+  outline.hidden = !hasTurns;
+  if (hasTurns && outline.open) renderOutline();
+  const isEmpty = !plan?.length && !files && !hasTurns;
+  if (isEmpty && empty.textContent !== "No turns yet.") empty.textContent = "No turns yet.";
+  panel.toggleAttribute("data-empty", isEmpty);
 }
 
 function renderHistory(changedThread) {
