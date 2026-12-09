@@ -1625,7 +1625,14 @@
       </header>
       <div class="catalog-preview-body" tabindex="0" role="region" aria-label="Latest prompt and reply excerpts">
         <h3><bdi id="catalog-preview-title"></bdi></h3>
-        <bdi id="catalog-preview-directory"></bdi>
+        <div class="catalog-preview-path" hidden>
+          <details id="catalog-preview-path-details" hidden>
+            <summary><span class="sr-only">Working directory </span><bdi id="catalog-preview-path-label"></bdi></summary>
+            <bdi id="catalog-preview-path-full"></bdi>
+            <button id="catalog-preview-path-copy" type="button" class="secondary">Copy path</button>
+          </details>
+          <bdi id="catalog-preview-directory" tabindex="-1"></bdi>
+        </div>
         <div id="catalog-preview-branch" hidden></div>
         <div class="catalog-preview-state">
           <span id="catalog-preview-runtime" role="status" aria-label="Session status" aria-atomic="true">
