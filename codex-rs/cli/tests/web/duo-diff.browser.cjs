@@ -42,8 +42,8 @@ async function verify(browser, width) {
         respond({ worktrees: [{ path: root, branch: "feature" }] });
       } else if (method === "web/worktree/diff") {
         const result = {
-          root, branch: "feature", baseLabel: "HEAD", baseOid: "a".repeat(40), headOid: "b".repeat(40),
-          diff: patch(sessionPath, "Working tree result") + patch("notes.txt", "Other working file"), warnings: [],
+          root, mode: params.mode, branch: "feature", baseLabel: "HEAD", baseOid: "a".repeat(40), headOid: "b".repeat(40),
+          diff: patch(sessionPath, params.mode === "staged" ? "Staged result" : "Working tree result") + patch("notes.txt", "Other working file"), warnings: [],
         };
         if (release === null) release = () => respond({ ...result, diff: patch("late.txt", "Late from the first session") });
         else respond(result);
@@ -114,12 +114,16 @@ async function verify(browser, width) {
     await page.locator("#diff-compare").selectOption("working");
     await changes.getByText("Working tree result", { exact: false }).first().waitFor();
     await pickFile();
+    await menu("options");
+    await page.locator("#diff-compare").selectOption("staged");
+    await changes.getByText("Staged result", { exact: false }).first().waitFor();
+    assert.equal(await changes.locator(".diff-file:not([hidden])").count(), 1);
     await mode("chat-only").tap();
     await panel.waitFor({ state: "hidden" });
     await mode("chat-diff").tap();
     await inline.waitFor();
     assert.equal(await page.locator("#diff-source").inputValue(), "/example/ledger");
-    assert.equal(await page.locator("#diff-compare").inputValue(), "working");
+    assert.equal(await page.locator("#diff-compare").inputValue(), "staged");
     assert.equal(await changes.locator(".diff-file:not([hidden])").count(), 1);
     await menu("options");
     release = null;

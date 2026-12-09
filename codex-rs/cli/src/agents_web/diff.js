@@ -517,6 +517,13 @@ export function sessionDiff(turns, cwd = "") {
 }
 
 // Git supplies one snapshot with file headers. Unrecognized records retain their raw patch.
+export const worktreeComparisons = Object.freeze({
+  branch: "branch",
+  working: "uncommitted",
+  staged: "staged",
+  unstaged: "unstaged and untracked",
+});
+
 export function worktreeDiff(text, root) {
   const files = [],
     other = [];
