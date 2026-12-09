@@ -20,7 +20,11 @@ async function check(browser, touch) {
       historyMode: "paginated",
     }));
     const ids = rows.map((row) => row.id);
+    let socket;
+    const previewReads = new Set();
     await fixture(ids, ({ peer, id, method, params }) => {
+      socket = peer;
+      if (method === "thread/turns/list") previewReads.add(params.threadId);
       if (method === "thread/resume") {
         const thread = rows.find((entry) => entry.id === params.threadId);
         peer.send(
@@ -93,6 +97,32 @@ async function check(browser, touch) {
       page.evaluate(() => document.activeElement.dataset.threadId);
     const scrollTop = () => catalog.evaluate((node) => node.scrollTop);
     const preview = page.getByRole("dialog", { name: "Session preview" });
+    await sessions.nth(0).press("p");
+    await preview.waitFor();
+    for (let frame = 0; previewReads.size < ids.length && frame < 1500; frame++)
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(previewReads.size, ids.length, "The fixture warmed the complete session list");
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const observed = await page.evaluateHandle(() => {
+      const find = document.getElementById;
+      const rows = new Set();
+      document.getElementById = function (id) {
+        if (id.startsWith("session-entry-")) rows.add(id);
+        return find.call(this, id);
+      };
+      return { rows, restore: () => { document.getElementById = find; } };
+    });
+    for (let index = 0; index < 3; index++) {
+      socket.send(JSON.stringify({
+        method: "web/preferences/changed",
+        params: { colorScheme: "system", palette: "github", resourceMounts: ["/", "/vol-" + index] },
+      }));
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
+    const lookedUp = await observed.evaluate((probe) => { probe.restore(); return probe.rows.size; });
+    await observed.dispose();
+    assert(lookedUp <= 2, `An unrelated repaint looked up ${lookedUp} distinct session rows`);
+    await preview.getByRole("button", { name: "Close" }).click();
     const centerHit = () => {
       const row = document.activeElement;
       const { left, top, width, height } = row.getBoundingClientRect();

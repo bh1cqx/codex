@@ -3592,14 +3592,18 @@ function openCatalogPreview(id, selection) {
   $("catalog-preview-close").focus({ preventScroll: true });
 }
 function previewEntries() {
+  const view = catalogPreview;
+  if (!view.selected && view.visibleIds) return view.visibleIds;
   const list = $("session-list");
-  return catalogPreview.ids.filter((id) => {
+  const ids = view.ids.filter((id) => {
     const entry = $(`session-entry-${id}`);
     return (
       entry?.parentElement === list && !entry.hidden &&
-      (!catalogPreview.selected || (entry.hasAttribute("data-selected") && client.hasCatalogMembership(id)))
+      (!view.selected || (entry.hasAttribute("data-selected") && client.hasCatalogMembership(id)))
     );
   });
+  if (!view.selected) view.visibleIds = ids;
+  return ids;
 }
 function syncPreviewQuestions(thread) {
   const titles = thread ? [...pendingSessionQuestions(thread, state)] : [];
@@ -7103,6 +7107,7 @@ function renderCatalog(calendarChanged = false) {
   const menuBeforeLayout = rowMenu.captureRowPosition();
   reconcile(list, catalogEntries(visible, grouping, folds, exactId, preferred));
   visibleCatalogEntries = undefined;
+  if (catalogPreview) catalogPreview.visibleIds = undefined;
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
   rowMenu.finishRowLayout(menuBeforeLayout);
   client.setCatalogPreviewPriority(preferred);
