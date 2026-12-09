@@ -3174,7 +3174,7 @@ function canPreviewCatalogSession(id) {
   );
 }
 function openCatalogPreview(id, selection) {
-  if (!previewMember(id)) return;
+  if (draftScope.pending || accountResetting || !previewMember(id)) return;
   // Keep the browsing order fixed while the background list receives live updates.
   const ids = selection || Array.from(
     $("session-list").querySelectorAll(
@@ -3202,10 +3202,36 @@ function previewEntries() {
     );
   });
 }
+function syncPreviewDraft(id) {
+  const text = id ? readDraft(id) : "";
+  const names = id ? attachmentDrafts.names(id) : [];
+  const paragraph = $("catalog-preview-draft-text");
+  if (paragraph.textContent !== text) paragraph.textContent = text;
+  paragraph.hidden = !text;
+  const files = $("catalog-preview-draft-files");
+  if (!sameRowVersion(catalogPreview.draftFiles, names)) {
+    files.replaceChildren(...names.map((name) => {
+      const item = el("li");
+      item.append(el("bdi", "", name));
+      return item;
+    }));
+    catalogPreview.draftFiles = names;
+  }
+  $("catalog-preview-draft-attachments").hidden = !names.length;
+  const section = $("catalog-preview-draft");
+  const hidden = !text && !names.length;
+  if (section.hidden !== hidden) {
+    section.hidden = hidden;
+    section.parentElement.setAttribute("aria-label", hidden
+      ? "Latest prompt and reply excerpts"
+      : "Unsent draft and latest prompt and reply excerpts");
+  }
+}
 function syncCatalogPreview() {
   const view = catalogPreview;
   if (!view) return;
-  if (view.account !== state.catalogAccount) return closeCatalogPreview(false);
+  if (draftScope.pending || accountResetting || view.account !== state.catalogAccount)
+    return closeCatalogPreview(false);
   const ids = previewEntries();
   if (!ids.includes(view.id)) {
     const mark = view.pendingMark;
@@ -3223,6 +3249,7 @@ function syncCatalogPreview() {
   const { id } = view;
   const thread = previewMember(id);
   if (!thread) return closeCatalogPreview();
+  syncPreviewDraft(filter === "drafts" ? id : null);
   const index = ids.indexOf(id);
   const runtime = catalogStatus(thread);
   const host = $("catalog-preview-badge");
@@ -3280,6 +3307,7 @@ function syncCatalogPreview() {
 function closeCatalogPreview(restore = true) {
   if (!catalogPreview) return;
   const { id, ids, trigger, origin, account, selected } = catalogPreview;
+  syncPreviewDraft(null);
   catalogPreview = null;
   $("catalog-preview-badge").replaceChildren();
   $("catalog-preview-failed").hidden = true;
@@ -3673,6 +3701,7 @@ const {
   restorePrompt,
 });
 window.addEventListener("popstate", () => {
+  if (catalogPreview && filter === "drafts") closeCatalogPreview(false);
   pendingLinkedTab?.finish();
   decisionInbox.close(false);
   $("dialog").close();
@@ -10921,7 +10950,7 @@ function writeDraft(id, text) {
   updateDraftCatalog(
     id,
     hadDraft,
-    (filter === "drafts" && reordered) ||
+    (filter === "drafts" && (reordered || (catalogPreview?.id === id && text !== previous))) ||
       (showExcerpt && !sameRowVersion(before, draftExcerpt(text))),
   );
 }
@@ -16876,6 +16905,7 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("pagehide", (event) => {
+  if (catalogPreview && filter === "drafts") closeCatalogPreview(false);
   if (accountResetting) return;
   if (event.persisted) draftScope.suspend();
   pendingLinkedTab?.finish();
