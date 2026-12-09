@@ -62,7 +62,12 @@ async function verify(browser, mobile, detached) {
     isMobile: mobile,
     reducedMotion: "reduce",
   });
-  let doc = initial,
+  let entries = [
+      { name: "monthly-Q+決算.md", kind: "file" },
+      { name: "summary", kind: "directory" },
+      { name: "weekly-Q+決算.md", kind: "file" },
+    ],
+    doc = initial,
     readCount = 0,
     peer,
     watchId;
@@ -100,9 +105,9 @@ async function verify(browser, mobile, detached) {
             name,
             path,
             kind: "directory",
-            entries: [],
+            entries,
             size: null,
-            truncated: false,
+            truncated: entries.length > 0,
           },
         });
       if (name === "guide.md" && doc === null)
@@ -426,8 +431,26 @@ async function verify(browser, mobile, detached) {
           .locator('[data-item-id="links"]')
           .getByRole("link", { name: "folder", exact: true }),
       );
+      const folderFind = panel.getByRole("button", { name: "Find in folder", exact: true });
+      await folderFind.waitFor({ timeout: 3500 });
+      await hit(folderFind);
+      const filenames = panel.getByRole("textbox", { name: "Find in folder", exact: true });
+      const initialReads = readCount;
+      await filenames.fill("q+決算");
+      await panel.getByText("1 of 2 in preview", { exact: true }).waitFor();
+      await filenames.press("Enter");
+      await panel.getByText("2 of 2 in preview", { exact: true }).waitFor();
+      const active = await pane.evaluate(() =>
+        [...CSS.highlights.get("file-preview-find")][0].startContainer.parentElement.closest("li").textContent,
+      );
+      assert(active.includes("weekly-Q+決算.md"));
+      await filenames.fill("Folder");
+      await panel.getByText("No matches in preview", { exact: true }).waitFor();
+      assert.equal(readCount, initialReads);
+      entries = [];
+      peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
       await pane.getByText("This folder is empty.").waitFor();
-      assert(await find.isHidden());
+      assert(await folderFind.isHidden() && await filenames.isHidden());
     }
   } finally {
     await ctx.close();

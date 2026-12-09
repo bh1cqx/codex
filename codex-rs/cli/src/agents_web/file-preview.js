@@ -260,7 +260,7 @@ function previewSearchText(pane) {
       acceptNode(node) {
         if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
         return node.matches(
-          "button, [hidden], [aria-hidden=true], .code-header, .worktree-diff-link, .markdown-image-display",
+          "button, [hidden], [aria-hidden=true], .code-header, .worktree-diff-link, .markdown-image-display, .preview-entries small",
         )
           ? NodeFilter.FILTER_REJECT
           : NodeFilter.FILTER_SKIP;
@@ -1105,8 +1105,15 @@ export function installFilePreview({
     showLocation(target);
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && syntax === "markdown";
-    if (data.kind === "text" && data.text) find.hidden = false;
-    else hideFind();
+    if ((data.kind === "text" && data.text) ||
+        (data.kind === "directory" && data.entries.length)) {
+      const label = data.kind === "directory" ? "Find in folder" : "Find in file";
+      if (find.title !== label) {
+        find.title = query.placeholder = label;
+        for (const control of [find, findForm, query]) control.setAttribute("aria-label", label);
+      }
+      find.hidden = false;
+    } else hideFind();
     goTo.hidden = data.kind !== "text" || !data.text;
     if (goTo.hidden && !lineForm.hidden) setLineForm(false);
     const notes = [];

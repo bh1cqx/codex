@@ -253,6 +253,8 @@ An open preview refreshes when an editor saves a file, including when it renames
 
 Choose **Find in file** or press **Ctrl+F** or **⌘F** to search the displayed text. For Markdown, **Preview** searches the rendered text and **Source** searches the markup. Use **Enter** and **Shift+Enter** to move between matches. **Esc** closes Find. A count marked **in preview** covers the loaded excerpt of a larger file.
 
+Use **Find in folder** in a directory preview to search the displayed entry names. **Enter** and **Shift+Enter** move between matches.
+
 In a rendered Markdown preview, choose **Go to…** (**#** on a phone), pick a heading and choose **Go**. Nested headings include their parent sections so you can distinguish repeated names. The browser’s Back button returns to the previous preview location. Press **Ctrl+G** or **⌘G** to enter a source line or range directly.
 
 Use the diff button beside a changed file to see its recorded edits. Choose **Full diff** in the conversation header or type `/diff` to see every recorded change, grouped by file in turn order. You can start reading while older changes load. The viewer keeps your place and any selected lines. Choose **Pop out** to open the same review in a separate window. In the original tab, **Close** or the browser’s Back button returns you to the conversation.
