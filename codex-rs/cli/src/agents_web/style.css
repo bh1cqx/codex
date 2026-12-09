@@ -3887,6 +3887,25 @@ pre {
   color: var(--on-code);
   background: var(--code);
 }
+.tool-content:has(> .output-copy) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.tool-content:has(> .output-copy) > :is(.command, .command-output) {
+  grid-column: 1 / -1;
+}
+.tool-content:has(> .output-copy) > .file-path,
+.tool-content:has(> .output-copy):not(:has(> .file-path)) > .command {
+  grid-area: 1 / 1;
+}
+.tool-content > .output-copy {
+  grid-area: 1 / 2;
+  justify-self: end;
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+}
 :root:is([data-palette="classic"], [data-palette="bright"])
   :is(.rich pre, .tool pre) {
   color-scheme: dark;
