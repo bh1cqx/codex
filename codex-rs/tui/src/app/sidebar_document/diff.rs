@@ -221,7 +221,8 @@ impl App {
         let thread = self.chat_widget.thread_id();
         let backend = self.conversation_backend_id(thread);
         let Some(doc) = self
-            .threads.sidebars
+            .threads
+            .sidebars
             .get_mut(&parent)
             .and_then(|pane| pane.documents.get_mut(&tab))
         else {
