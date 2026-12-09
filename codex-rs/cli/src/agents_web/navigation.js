@@ -1922,8 +1922,8 @@ export function installRowMenu(
     dismiss();
     const rowId = row.getAttribute(rowAttribute);
     const fromToolbar = anchor === selectionTrigger;
-    const owner = pendingMenuOwner?.(rowId);
     if (!fromToolbar) selection?.targetsFor(rowId);
+    const owner = pendingMenuOwner?.(rowId);
     const snapshot = owner ? null : captureSelection?.();
     if (!owner && !actionsFor(rowId, snapshot).length) return false;
     resetTypeahead();
