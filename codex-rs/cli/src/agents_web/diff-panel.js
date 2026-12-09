@@ -4,7 +4,7 @@ import {
   patchExcerpt,
   patchSourceRange,
 } from "./diff-patch.js";
-import { resolveLocalLink, worktreeDiff } from "./diff.js";
+import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
 import { previewLineHash } from "./file-preview.js";
 import { isCompositionKey, sessionSearchPattern } from "./navigation.js";
 import { installViewerDisplay, revealViewerRange } from "./viewer-display.js";
@@ -436,7 +436,7 @@ export function installDiffPanel({
     const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = url;
-    link.download = git.mode === "working" ? "uncommitted-changes.patch" : "branch-changes.patch";
+    link.download = `${worktreeComparisons[git.mode].replaceAll(" ", "-")}-changes.patch`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -744,7 +744,7 @@ export function installDiffPanel({
         });
     }
     if (!git || !registry || gitJob || gitReview || gitError) return;
-    if (!["branch", "working"].includes(git.mode)) {
+    if (!Object.hasOwn(worktreeComparisons, git.mode)) {
       gitError = "Unknown Git comparison mode.";
       return;
     }
@@ -764,6 +764,8 @@ export function installDiffPanel({
         if (
           !review ||
           review.root !== root ||
+          (review.mode !== mode &&
+            !(review.mode === undefined && (mode === "branch" || mode === "working"))) ||
           typeof review.diff !== "string" ||
           !Array.isArray(review.warnings)
         )
@@ -808,7 +810,7 @@ export function installDiffPanel({
   source.onchange = () =>
     onSource?.(source.value ? { root: source.value, mode: "branch" } : null);
   compare.onchange = () => {
-    if (git) onSource?.({ root: git.root, mode: compare.value });
+    if (git) onSource?.({ root: git.root, mode: compare.value }, reference);
   };
   $("diff-git-refresh").onclick = refreshGit;
   const blocks = new WeakMap();
@@ -878,6 +880,7 @@ export function installDiffPanel({
     if (
       !onOpenFile ||
       !git ||
+      git.mode === "staged" ||
       !Array.isArray(gitReview?.sourceFiles) ||
       !gitReview.sourceFiles.includes(path) ||
       !path ||
