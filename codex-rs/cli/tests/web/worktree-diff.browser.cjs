@@ -18,12 +18,15 @@ const worktrees = [
 function nativeReview(root, mode, text, warnings = []) {
   return {
     root,
+    mode,
     branch: worktrees.find((w) => w.path === root)?.branch,
-    baseLabel:
-      mode === "working"
-        ? "HEAD (uncommitted changes)"
-        : "Merge base with main",
-    baseOid: "a".repeat(40),
+    baseLabel: {
+      branch: "Merge base with main",
+      working: "HEAD (uncommitted changes)",
+      staged: "HEAD (staged changes)",
+      unstaged: "Git index (unstaged and untracked changes)",
+    }[mode],
+    baseOid: mode === "unstaged" ? null : "a".repeat(40),
     headOid: "b".repeat(40),
     diff: text,
     sourceFiles: paths,
@@ -107,9 +110,9 @@ async function verify(browser, phone) {
             params.mode,
             params.path === linked
               ? patch("linked.txt", "linked edit")
-              : params.mode === "working"
-                ? patch(paths[0], "uncommitted edit")
-                : snapshot,
+              : params.mode === "branch"
+                ? snapshot
+                : patch(paths[0], `${params.mode === "working" ? "uncommitted" : params.mode} edit`),
             note,
           ),
         );
@@ -208,6 +211,19 @@ async function verify(browser, phone) {
     assert.equal(params().get("compare"), "working");
     await expectDownload("uncommitted-changes.patch", patch(paths[0], "uncommitted edit"));
     assert.equal(await check(paths[0]).isChecked(), false);
+    for (const [mode, filename] of [
+      ["staged", "staged-changes.patch"],
+      ["unstaged", "unstaged-and-untracked-changes.patch"],
+    ]) {
+      await choose("compare", mode);
+      await waitForText(".diff-file", `${mode} edit`);
+      assert.equal(params().get("compare"), mode);
+      await expectDownload(filename, patch(paths[0], `${mode} edit`));
+      await p.locator('.diff-code[data-new-line="1"]').filter({ hasText: `${mode} edit` }).first().click();
+      assert(await ask.isEnabled());
+      if (mode === "staged") assert(await openFile.isHidden());
+      else await openFile.waitFor();
+    }
     await choose("compare", "branch");
     await waitForTotal("2 files");
     assert(await check(paths[0]).isChecked());

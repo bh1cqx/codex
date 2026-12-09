@@ -1005,15 +1005,17 @@ fn worktree_reads_use_the_daemon_selected_directory_even_in_a_read_only_session(
     ] {
         assert!(req(&mut tab, method, invalid).is_err());
     }
-    let selected = json!({"threadId":"selected","path":"/linked checkout","mode":"working"});
-    assert!(matches!(
-        req(&mut tab, diff, selected),
-        Ok(Some(BrowserRequest::Worktree(
-            _,
-            _,
-            WorktreeRead::Diff(_, worktree_diff::Mode::Working)
-        )))
-    ));
+    for (name, expected) in [
+        ("working", worktree_diff::Mode::Working),
+        ("staged", worktree_diff::Mode::Staged),
+        ("unstaged", worktree_diff::Mode::Unstaged),
+    ] {
+        let selected = json!({"threadId":"selected","path":"/linked checkout","mode":name});
+        assert!(matches!(
+            req(&mut tab, diff, selected),
+            Ok(Some(BrowserRequest::Worktree(_, _, WorktreeRead::Diff(_, mode)))) if mode == expected
+        ));
+    }
     forward_daemon(
         r#"{"method":"thread/settings/updated","params":{"threadId":"selected","threadSettings":{"cwd":"/second"}}}"#,
         &mut tab,

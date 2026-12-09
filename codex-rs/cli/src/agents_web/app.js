@@ -33,6 +33,7 @@ import {
   resolveLocalLink,
   resolveDiffFile,
   sessionDiff,
+  worktreeComparisons,
 } from "./diff.js";
 import { installDiffPanel } from "./diff-panel.js";
 import { revealViewerRange } from "./viewer-display.js";
@@ -2185,7 +2186,7 @@ async function askAboutDiff({
       : path;
   const ranges = [
     git
-      ? `Git ${git.mode === "working" ? "uncommitted" : "branch"} changes in ${git.root}, ${git.baseLabel}${git.baseOid ? ` (${git.baseOid})` : ""}`
+      ? `Git ${worktreeComparisons[git.mode]} changes in ${git.root}, ${git.baseLabel}${git.baseOid ? ` (${git.baseOid})` : ""}`
       : turnId && `turn ${turnId}`,
     oldLines && `before ${oldLines}`,
     newLines && `after ${newLines}`,
@@ -2236,7 +2237,7 @@ const diffPanel = installDiffPanel({
   retryThread: (id) => openThread(id, false),
   listWorktrees: readRegisteredWorktrees,
   readWorktree: (path, mode) => client.readWorktreeDiff(path, mode),
-  onSource: (git) => (git ? openWorktreeDiff(git.root, git.mode) : openDiff()),
+  onSource: (git, file) => (git ? openWorktreeDiff(git.root, git.mode, file) : openDiff()),
   onSelect: (path, turnId, scope, git) =>
     writeDiffRoute(diffUrl(path, turnId, scope, git)),
   onPopOut: (path, turnId, scope, git) =>

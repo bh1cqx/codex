@@ -30,6 +30,8 @@ pub(super) enum Mode {
     #[default]
     Branch,
     Working,
+    Staged,
+    Unstaged,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,6 +44,7 @@ pub(super) struct Worktree {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Review {
     pub(super) root: PathBuf,
+    mode: Mode,
     branch: Option<String>,
     base_label: String,
     base_oid: Option<String>,
@@ -525,11 +528,17 @@ async fn baseline(
     head: Option<&str>,
     mode: Mode,
 ) -> Result<(Option<String>, String)> {
+    if mode == Mode::Unstaged {
+        return Ok((None, "Git index (unstaged and untracked changes)".into()));
+    }
     let Some(head) = head else {
         return Ok((None, "Empty tree (unborn HEAD)".into()));
     };
     if mode == Mode::Working {
         return Ok((Some(head.into()), "HEAD (uncommitted changes)".into()));
+    }
+    if mode == Mode::Staged {
+        return Ok((Some(head.into()), "HEAD (staged changes)".into()));
     }
     let mut candidates = Vec::new();
     let other = if root != trees.current {
@@ -646,6 +655,13 @@ fn index_map(mut input: &[u8]) -> Result<BTreeMap<String, Index>> {
             .map(|(i, _)| i + 1)
             .context("Unsupported Git index stat format.")?;
         let stamp = parse_stamp(&input[..bytes]);
+        // Git's CE_INTENT_TO_ADD entry reserves a name without staging an empty blob.
+        let flags = std::str::from_utf8(&input[..bytes])?
+            .lines()
+            .last()
+            .and_then(|line| line.split_once("\tflags: "))
+            .and_then(|(_, value)| u32::from_str_radix(value, 16).ok())
+            .context("Unsupported Git index flags.")?;
         input = &input[bytes..];
         let tab = record
             .iter()
@@ -666,7 +682,9 @@ fn index_map(mut input: &[u8]) -> Result<BTreeMap<String, Index>> {
         let stage = meta.next().context("Missing index stage.")?;
         let entry = out.entry(name).or_default();
         if stage == "0" {
-            entry.entry = Some(Entry { mode, oid });
+            if flags & (1 << 29) == 0 {
+                entry.entry = Some(Entry { mode, oid });
+            }
             entry.skip = flag.eq_ignore_ascii_case("S");
             entry.stamp = stamp;
         } else {
@@ -1167,6 +1185,7 @@ async fn read_with_config(
     let (base, label) = baseline(&git, &trees, target, head.as_deref(), mode).await?;
     let mut review = Review {
         root: target.to_owned(),
+        mode,
         branch,
         base_label: label,
         base_oid: base.clone(),
@@ -1202,25 +1221,29 @@ async fn read_with_config(
         )?;
         // An unverifiable ignore file must not expose untracked paths. Tracked
         // paths and the committed branch comparison can still be reviewed.
-        let untracked = match config.snapshot(&git, target).await {
-            Ok(excludes) => {
-                git.excludes = excludes;
-                git.bytes(
-                    target,
-                    &[
-                        "ls-files",
-                        "--others",
-                        "--exclude-standard",
-                        "--no-recurse-submodules",
-                        "-z",
-                    ],
-                    METADATA_BYTES,
-                )
-                .await?
-            }
-            Err(_) => {
-                review.warnings.push("Untracked files were omitted because the Git ignore rules could not be verified.".into());
-                Vec::new()
+        let untracked = if mode == Mode::Staged {
+            Vec::new()
+        } else {
+            match config.snapshot(&git, target).await {
+                Ok(excludes) => {
+                    git.excludes = excludes;
+                    git.bytes(
+                        target,
+                        &[
+                            "ls-files",
+                            "--others",
+                            "--exclude-standard",
+                            "--no-recurse-submodules",
+                            "-z",
+                        ],
+                        METADATA_BYTES,
+                    )
+                    .await?
+                }
+                Err(_) => {
+                    review.warnings.push("Untracked files were omitted because the Git ignore rules could not be verified.".into());
+                    Vec::new()
+                }
             }
         };
         let mut names: BTreeSet<String> = base.keys().chain(index.keys()).cloned().collect();
@@ -1258,6 +1281,14 @@ async fn read_with_config(
                 ensure!(Instant::now() < until, "Worktree review timed out.");
                 let idx = index.get(&name);
                 if idx.is_some_and(|i| i.conflict) {
+                    if matches!(mode, Mode::Staged | Mode::Unstaged) {
+                        push_warning(
+                            &mut warnings,
+                            &mut skipped,
+                            format!("{name}: unresolved index conflict; this entry was omitted."),
+                        );
+                        continue;
+                    }
                     push_warning(
                         &mut warnings,
                         &mut skipped,
@@ -1269,18 +1300,27 @@ async fn read_with_config(
                 if idx.is_some_and(|i| i.entry.as_ref().is_some_and(|e| e.mode == 0o160000)) {
                     saw_gitlink = true;
                 }
-                let old = base.get(&name);
-                let version = match root.version(&name, idx, old, &mut remaining_hash, until) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        push_warning(
-                            &mut warnings,
-                            &mut skipped,
-                            format!(
-                                "{name}: could not read this entry consistently; refresh to retry."
-                            ),
-                        );
-                        continue;
+                let staged = idx.and_then(|i| i.entry.as_ref());
+                let old = if mode == Mode::Unstaged {
+                    staged
+                } else {
+                    base.get(&name)
+                };
+                let version = if mode == Mode::Staged {
+                    staged.map(from_entry)
+                } else {
+                    match root.version(&name, idx, old, &mut remaining_hash, until) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            push_warning(
+                                &mut warnings,
+                                &mut skipped,
+                                format!(
+                                    "{name}: could not read this entry consistently; refresh to retry."
+                                ),
+                            );
+                            continue;
+                        }
                     }
                 };
                 if version
@@ -1319,7 +1359,7 @@ async fn read_with_config(
                 }
                 changes.push((name, old.cloned(), version));
             }
-            if saw_gitlink {
+            if saw_gitlink && mode != Mode::Staged {
                 warnings.push("Submodule working directories are not inspected; gitlink changes use the staged commit.".into());
             }
             if skipped > 0 {
@@ -1332,11 +1372,23 @@ async fn read_with_config(
             .context("Worktree review timed out.")???;
         review.warnings.extend(warnings);
         let mut count = 0;
+        let mut omitted = 0;
         for (name, old, new) in changes {
             git.remaining()?;
-            if let Some((record, warning)) =
-                patch(&git, target, &name, old.as_ref(), new.as_ref()).await?
-            {
+            let record = match patch(&git, target, &name, old.as_ref(), new.as_ref()).await {
+                Ok(record) => record,
+                Err(_) if matches!(mode, Mode::Staged | Mode::Unstaged) => {
+                    git.remaining()?;
+                    push_warning(
+                        &mut review.warnings,
+                        &mut omitted,
+                        format!("{name}: could not read the Git changes; this entry was omitted."),
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if let Some((record, warning)) = record {
                 if count >= MAX_CHANGES || review.diff.len() + record.len() > PATCH_BYTES {
                     review.warnings.push(format!("Review truncated after {count} files (maximum {MAX_CHANGES} files or 4 MiB of patch text)."));
                     break;
@@ -1344,11 +1396,18 @@ async fn read_with_config(
                 review.diff.push_str(&record);
                 if let Some(w) = warning {
                     review.warnings.push(w);
-                } else if new.is_some_and(|file| matches!(file.mode, 0o100644 | 0o100755)) {
+                } else if mode != Mode::Staged
+                    && new.is_some_and(|file| matches!(file.mode, 0o100644 | 0o100755))
+                {
                     review.source_files.push(name);
                 }
                 count += 1;
             }
+        }
+        if omitted > 0 {
+            review
+                .warnings
+                .push(format!("{omitted} additional warnings omitted."));
         }
     }
     let verified = tokio::time::timeout(git.remaining()?, checkouts(cwd))
@@ -1483,6 +1542,141 @@ mod tests {
         assert!(full.diff.contains("+new\n"));
         assert!(!full.diff.contains("skip.ignored"));
         assert!(!full.diff.contains("staged\n"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn staged_reversal_and_unstaged_additions_use_separate_snapshots() -> Result<()> {
+        let f = fixture();
+        let cwd = f.main.join("subdirectory");
+        fs::create_dir(&cwd)?;
+        fs::write(f.linked.join("report.txt"), "prepared\nshared\n")?;
+        git(&f.linked, &["add", "report.txt"]);
+        fs::write(f.linked.join("report.txt"), "original\nshared\n")?;
+        assert!(read(&cwd, &f.linked, Mode::Working).await?.diff.is_empty());
+        fs::write(f.linked.join("future notes.txt"), "intent only\n")?;
+        git(&f.linked, &["add", "-N", "future notes.txt"]);
+        fs::write(f.linked.join("local.txt"), "untracked\n")?;
+        fs::write(f.linked.join("private.ignored"), "ignored\n")?;
+        let path = f
+            .linked
+            .join(git(&f.linked, &["rev-parse", "--git-path", "index"]));
+        let original_index = fs::read(&path)?;
+        let staged = read(&cwd, &f.linked, Mode::Staged).await?;
+        assert_eq!(staged.mode, Mode::Staged);
+        assert_eq!(staged.base_oid.as_ref(), staged.head_oid.as_ref());
+        assert!(staged.diff.contains("-original\n+prepared\n"));
+        assert_eq!(staged.diff.matches("diff --git ").count(), 1);
+        assert!(staged.source_files.is_empty() && staged.warnings.is_empty());
+        let unstaged = read(&cwd, &f.linked, Mode::Unstaged).await?;
+        assert_eq!(unstaged.mode, Mode::Unstaged);
+        assert!(unstaged.base_oid.is_none());
+        assert!(unstaged.diff.contains("-prepared\n+original\n"));
+        assert!(
+            unstaged
+                .diff
+                .contains("--- /dev/null\n+++ \"b/future notes.txt\"")
+        );
+        assert!(unstaged.diff.contains("+untracked\n"));
+        assert_eq!(
+            unstaged.source_files,
+            ["future notes.txt", "local.txt", "report.txt"]
+        );
+        assert!(unstaged.warnings.is_empty());
+        assert_eq!(fs::read(path)?, original_index);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn split_comparisons_distinguish_real_empty_files_on_an_unborn_branch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        init(root);
+        fs::write(root.join("empty.txt"), "")?;
+        fs::write(root.join("reserved.txt"), "later")?;
+        git(root, &["add", "empty.txt"]);
+        git(root, &["add", "-N", "reserved.txt"]);
+        let staged = read(root, root, Mode::Staged).await?;
+        assert!(staged.head_oid.is_none());
+        assert!(
+            staged
+                .diff
+                .contains("a/empty.txt b/empty.txt\nnew file mode")
+        );
+        assert!(!staged.diff.contains("reserved"));
+        let unstaged = read(root, root, Mode::Unstaged).await?;
+        assert!(
+            unstaged
+                .diff
+                .contains("a/reserved.txt b/reserved.txt\nnew file mode")
+        );
+        assert!(!unstaged.diff.contains("empty.txt"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn split_comparisons_keep_complete_files_when_an_index_blob_is_missing() -> Result<()> {
+        let f = fixture();
+        fs::write(f.linked.join("report.txt"), "saved\n")?;
+        fs::write(f.linked.join("late.txt"), "unavailable staged blob\n")?;
+        git(&f.linked, &["add", "report.txt", "late.txt"]);
+        let missing = git(&f.linked, &["rev-parse", ":late.txt"]);
+        fs::remove_file(
+            f.main
+                .join(".git/objects")
+                .join(&missing[..2])
+                .join(&missing[2..]),
+        )?;
+        fs::write(f.linked.join("late.txt"), "subsequent change\n")?;
+        fs::write(f.linked.join("report.txt"), "working\n")?;
+        for (mode, expected) in [(Mode::Staged, "+saved\n"), (Mode::Unstaged, "+working\n")] {
+            let review = read(&f.main, &f.linked, mode).await?;
+            assert!(review.diff.contains(expected));
+            assert!(!review.diff.contains("late.txt"));
+            assert!(review.warnings.iter().any(|w| w.contains("late.txt")));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn split_comparisons_report_unmerged_paths_without_fabricating_a_deletion() -> Result<()>
+    {
+        let f = fixture();
+        git(&f.linked, &["checkout", "-qb", "other"]);
+        fs::write(f.linked.join("report.txt"), "theirs\n")?;
+        git(&f.linked, &["commit", "-qam", "Other report"]);
+        git(&f.linked, &["checkout", "-q", "feature"]);
+        fs::write(f.linked.join("report.txt"), "ours\n")?;
+        git(&f.linked, &["commit", "-qam", "Our report"]);
+        let merged = std::process::Command::new("git")
+            .current_dir(&f.linked)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "merge",
+                "--no-edit",
+                "other",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()?;
+        assert_eq!(merged.status.code(), Some(1));
+        fs::write(f.linked.join("normal.txt"), "staged\n")?;
+        git(&f.linked, &["add", "normal.txt"]);
+        fs::write(f.linked.join("normal.txt"), "disk\n")?;
+        for (mode, expected) in [(Mode::Staged, "+staged\n"), (Mode::Unstaged, "+disk\n")] {
+            let review = read(&f.main, &f.linked, mode).await?;
+            assert!(review.diff.contains(expected));
+            assert!(!review.diff.contains("report.txt"));
+            assert!(
+                review
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("unresolved index conflict"))
+            );
+        }
         Ok(())
     }
     #[tokio::test]
