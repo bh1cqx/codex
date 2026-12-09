@@ -137,7 +137,25 @@ async function run(browser, mobile) {
       .locator(".command-output")
       .getByText("Second command output.")
       .waitFor();
-    const output = row("b").locator(".command-output");
+    const output = row("b").getByRole("region", { name: "Command output" });
+    await output.focus();
+    for (const marker of [{ isComposing: true }, { keyCode: 229 }]) {
+      const accepted = await output.evaluate((pre, marker) =>
+        pre.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "a", ctrlKey: true, bubbles: true, cancelable: true, ...marker,
+        })), marker);
+      assert(accepted, "Select All intercepted text composition");
+    }
+    await output.press(mobile ? "Meta+a" : "Control+a");
+    const copied = await output.evaluate((pre) => {
+      const clipboardData = new DataTransfer();
+      pre.dispatchEvent(
+        new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData }),
+      );
+      return clipboardData.getData("text/plain");
+    });
+    assert.equal(copied, "Second command output.\n");
+    await output.evaluate(() => getSelection().removeAllRanges());
     outputDelta("b", outputLines(1, 80));
     await atOutputEnd("b");
     await output.evaluate((pre) => {
@@ -291,9 +309,7 @@ async function run(browser, mobile) {
         };
       });
     await returnedOutput.focus();
-    const outputFocused = await returnedOutput.evaluate(
-      (pre) => document.activeElement === pre,
-    );
+    assert(await returnedOutput.evaluate((pre) => document.activeElement === pre));
     await returnedOutput.evaluate((pre) => {
       pre.scrollTo(200, 0);
       const text = pre.firstChild;
@@ -320,10 +336,7 @@ async function run(browser, mobile) {
     assert.equal(after.anchor, before.anchor + earlier.length);
     assert.equal(after.focus, before.focus + earlier.length);
     assert.ok(Math.abs(after.inset - before.inset) <= 1);
-    if (outputFocused)
-      assert.ok(
-        await returnedOutput.evaluate((pre) => document.activeElement === pre),
-      );
+    assert(await returnedOutput.evaluate((pre) => document.activeElement === pre));
 
     snapshot = {
       id: "live",
