@@ -16647,9 +16647,39 @@ function editQueuedMessage(threadId, item) {
   fields[0].focus();
 }
 
+let queueSpace;
+$("queued").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  if (event.repeat || isCompositionKey(event) || draftScope.pending || accountResetting) {
+    event.preventDefault();
+    return;
+  }
+  const control = event.target.closest("button");
+  if (!control || event.key !== " ") return;
+  event.preventDefault();
+  queueSpace = control.getAttribute("aria-disabled") === "true"
+    ? null
+    : { control, neighbor: control.dataset.neighbor };
+});
+$("queued-list").addEventListener("focusout", () => { queueSpace = null; });
+$("queued-list").addEventListener("keyup", (event) => {
+  if (event.key !== " ") return;
+  event.preventDefault();
+  const press = queueSpace;
+  queueSpace = null;
+  const control = press?.control;
+  if (
+    control === event.target && document.activeElement === control &&
+    !draftScope.pending && !accountResetting && !control.hidden && !control.disabled &&
+    control.getAttribute("aria-disabled") !== "true" && control.dataset.neighbor === press.neighbor
+  )
+    control.click();
+});
+
 function renderQueue() {
   const threadId = state.selectedId;
   const account = state.catalogAccount;
+  const owner = `${account}/${threadId}`;
   const queued = state.queued.filter((item) => !isStreamRetry(item));
   const writable =
     state.connection === "connected" &&
@@ -16660,6 +16690,10 @@ function renderQueue() {
   const ids = state.queued.map((item) => item.id);
   const list = $("queued-list");
   const focus = document.activeElement;
+  const focusedRow = list.contains(focus) ? focus.closest("li") : null;
+  const restore = focusedRow?.dataset.owner === owner &&
+    !draftScope.pending && !accountResetting && !$("workspace").inert &&
+    !document.querySelector("dialog[open]");
   $("queued").hidden = !queued.length;
   $("queued-count").textContent = `Queued (${queued.length})`;
   reconcile(
@@ -16674,10 +16708,12 @@ function renderQueue() {
         )
         .join(" ");
       return {
-        key: `${threadId}/${item.id}`,
+        key: `${owner}/${item.id}`,
         version: preview,
         build() {
           const row = el("li");
+          row.dataset.owner = owner;
+          row.dataset.queueId = item.id;
           const label = el("span", "", preview);
           label.title = preview;
           row.append(label);
@@ -16698,10 +16734,12 @@ function renderQueue() {
           const edit = button("Edit", "secondary queue-edit");
           edit.setAttribute("aria-label", `Edit queued message ${preview.slice(0, 80)}`);
           row.append(edit);
-          const remove = button("Remove", "secondary", (event) =>
-            busy(event.currentTarget, () =>
-              moveQueuedToDraft(threadId, item.id),
-            ),
+          const remove = button("Remove", "secondary queue-remove", (event) =>
+            busy(event.currentTarget, () => {
+              if (account === state.catalogAccount && threadId === state.selectedId &&
+                  !draftScope.pending && !accountResetting)
+                return moveQueuedToDraft(threadId, item.id);
+            }),
           );
           remove.title = "Move this queued message back to the composer";
           remove.setAttribute(
@@ -16720,12 +16758,14 @@ function renderQueue() {
             !input.some(editableQueueText);
           edit.disabled = state.queueStartingId === item.id;
           edit.onclick = () => {
-            if (account === state.catalogAccount && threadId === state.selectedId)
+            if (account === state.catalogAccount && threadId === state.selectedId &&
+                !draftScope.pending && !accountResetting)
               editQueuedMessage(threadId, item);
           };
           for (const move of row.querySelectorAll(".queue-move")) {
             const step = move.dataset.direction === "earlier" ? -1 : 1;
             const target = queued[index + step];
+            move.dataset.neighbor = target?.id ?? "";
             move.hidden = queued.length < 2 || !writable;
             const available =
               Boolean(target) &&
@@ -16737,6 +16777,8 @@ function renderQueue() {
               if (
                 !available ||
                 !writable ||
+                draftScope.pending ||
+                accountResetting ||
                 state.movingQueue ||
                 account !== state.catalogAccount ||
                 threadId !== state.selectedId
@@ -16763,13 +16805,15 @@ function renderQueue() {
       };
     }),
   );
-  if (
-    focus?.matches(".queue-move") &&
-    list.contains(focus) &&
-    document.activeElement === document.body &&
-    !focus.hidden
-  )
-    focus.focus({ preventScroll: true });
+  if (restore && (!focus.isConnected || focus.hidden || focus.disabled || document.activeElement === document.body)) {
+    const row = renderedLists.get(list).get(`${owner}/${focusedRow.dataset.queueId}`)?.node;
+    const control = row?.querySelector(focus.dataset.direction
+      ? `[data-direction="${focus.dataset.direction}"]`
+      : focus.matches(".queue-edit") ? ".queue-edit" : ".queue-remove");
+    const target = control && !control.hidden && !control.disabled
+      ? control : queued.length ? $("queued-count") : $("conversation-title");
+    if (target.getClientRects().length) target.focus({ preventScroll: true });
+  }
 }
 
 function showWindowStatus(message) {
