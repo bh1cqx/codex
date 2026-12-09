@@ -423,6 +423,7 @@ async function unresolvedAsync(browser) {
     reader = await browser.newContext();
   try {
     const host = sample("github", "light", true);
+    host.status(failed, null);
     await host.setup(catalog);
     await host.setup(reader);
     const p = await catalog.newPage(),
@@ -431,6 +432,10 @@ async function unresolvedAsync(browser) {
     other.setDefaultTimeout(6000);
     await p.goto(origin + "/#token=field");
     await state(p, idle, "input");
+    const icon = p.locator('head link[rel="icon"]');
+    const attention = await icon.getAttribute("data-attention");
+    assert.match(attention ?? "", /^data:image\/svg\+xml,/);
+    assert.equal(await icon.getAttribute("href"), attention);
     await p.reload();
     await state(p, idle, "input");
     assert(!new URL(p.url()).searchParams.has("thread"));
@@ -494,6 +499,8 @@ async function unresolvedAsync(browser) {
       .getByRole("button", { name: "Submit answer", exact: true })
       .click();
     await state(p, idle, "idle");
+    await p.waitForFunction((marked) =>
+      document.querySelector('head link[rel="icon"]').getAttribute("href") !== marked, attention);
     await preview.waitFor({ state: "detached" });
     await p.reload();
     await state(p, idle, "idle");

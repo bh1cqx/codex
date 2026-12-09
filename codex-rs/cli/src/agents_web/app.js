@@ -464,7 +464,36 @@ const client = createAgentClient({
 let state = null;
 let pendingTurnLink = transcriptTurnTarget(launchParams);
 let frame = 0;
+const tabIcon = $("tab-icon");
+const neutralTabIcon = tabIcon.getAttribute("href");
+let iconRows, iconSelection;
+function setTabIcon(href) {
+  if (tabIcon.getAttribute("href") !== href) tabIcon.setAttribute("href", href);
+}
+function syncTabIcon() {
+  if (sessionWindow) return;
+  let href = neutralTabIcon;
+  if (state?.connection === "connected" && state.catalogStatus === "ready" &&
+      !draftScope.pending && !accountResetting) {
+    const selected = client.historyAvailability(state.selectedId) === "online" && state.thread;
+    const selectedStatus = selected ? status(selected) : null;
+    const selection = selectedStatus && `${selected.id}/${selectedStatus[0]}`;
+    if (iconRows === state.threads && iconSelection === selection) return;
+    iconRows = state.threads;
+    iconSelection = selection;
+    if (iconRows.some((thread) => {
+      const current = thread.id === selected?.id ? selectedStatus : status(thread, false);
+      return statusGroup(catalogStatus(thread, current)[0]) === "attention";
+    }))
+      href = tabIcon.dataset.attention;
+  } else {
+    iconRows = null;
+  }
+  setTabIcon(href);
+}
 function schedule() {
+  // Browsers can suspend animation frames while another tab has focus.
+  syncTabIcon();
   if (!frame) frame = requestAnimationFrame(render);
 }
 
@@ -473,8 +502,7 @@ function threadTitle(thread, fallback = "Untitled session") {
     thread?.name || thread?.preview?.trim() || thread?.agentNickname || fallback
   );
 }
-function status(thread) {
-  const selected = thread?.id && state?.thread?.id === thread.id;
+function status(thread, selected = thread?.id && state?.thread?.id === thread.id) {
   const reported = selected ? state.thread.status : thread?.status;
   const active = selected && state.activeTurnId;
   const requests =
@@ -513,8 +541,7 @@ function status(thread) {
       return ["unknown", "Unknown"];
   }
 }
-function catalogStatus(thread) {
-  const runtime = status(thread);
+function catalogStatus(thread, runtime = status(thread)) {
   return runtime[0] !== "approval" &&
     thread?.canAcceptDirectInput !== false &&
     thread?.hasPendingAsyncQuestion
@@ -17221,7 +17248,11 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", (event) => {
   if (catalogPreview && filter === "drafts") closeCatalogPreview(false);
   if (accountResetting) return;
-  if (event.persisted) draftScope.suspend();
+  if (event.persisted) {
+    draftScope.suspend();
+    iconRows = null;
+    setTabIcon(neutralTabIcon);
+  }
   pendingLinkedTab?.finish();
   // Some browsers dispatch visibilitychange after the final pagehide save.
   catalogViewHidden = true;
