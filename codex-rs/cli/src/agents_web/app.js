@@ -2692,6 +2692,13 @@ function actionsFor(id) {
       label: "Copy working directory",
       icon: "folder",
     });
+  if (
+    listed &&
+    !thread.archived &&
+    !thread.ephemeral &&
+    recordedGitBranch(thread.gitInfo)
+  )
+    links.push({ key: "copy-branch", label: "Copy Git branch", icon: "copy-id" });
   const directory =
     thread.cwd && thread.cwd !== catalogDirectory
       ? [
@@ -2903,6 +2910,23 @@ async function runRowAction(id, key, revision) {
         revealCatalogFocus(control, { navigation, center: endpoint });
     } else if (key === "copy-link") {
       await copySessionLink(id);
+    } else if (key === "copy-branch") {
+      const branch = recordedGitBranch(thread.gitInfo);
+      const current = () => {
+        const row = state.threads.find((item) => item.id === id);
+        return (
+          !draftScope.pending && !accountResetting &&
+          catalogOwner === state.catalogAccount && $("row-menu").hidden &&
+          sessionSelection.count === 1 && sessionSelection.selectedIds[0] === id &&
+          row && !row.archived && !row.ephemeral &&
+          recordedGitBranch(row.gitInfo) === branch &&
+          $(`session-entry-${id}`)?.getClientRects().length > 0
+        );
+      };
+      if (current())
+        await copyText(
+          branch, "Git branch copied", "Copy this Git branch", false, current,
+        );
     } else if (key === "copy-directory") {
       const cwd = thread.cwd;
       await copyText(
