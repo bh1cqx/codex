@@ -3224,7 +3224,49 @@ async function runBatch(ids, action, names, options = {}) {
 const previewPanel = $("catalog-preview");
 const previewMark = $("catalog-preview-mark");
 const previewOpen = $("catalog-preview-open");
+const previewDirectory = $("catalog-preview-directory");
+const previewPathDetails = $("catalog-preview-path-details");
 let catalogPreview, pressedPreviewReceipt, pressedPreviewAction;
+function fitPreviewDirectory() {
+  if (!previewPanel.open || !previewDirectory.clientWidth) return;
+  const fits = previewDirectory.scrollWidth <= previewDirectory.clientWidth &&
+    !/[\r\n]/.test(previewDirectory.textContent);
+  if (previewPathDetails.hidden === fits) return;
+  const focused = fits ? previewPathDetails.contains(document.activeElement) : document.activeElement === previewDirectory;
+  if (fits) previewPathDetails.open = false;
+  previewPathDetails.hidden = fits;
+  if (focused) (fits ? previewDirectory : previewPathDetails.querySelector("summary")).focus({ preventScroll: true });
+}
+new ResizeObserver(() => requestAnimationFrame(fitPreviewDirectory)).observe(previewDirectory);
+function syncPreviewDirectory(id, path) {
+  const changed = catalogPreview.directoryId !== id || previewDirectory.textContent !== path;
+  if (changed) {
+    const focused = previewPathDetails.contains(document.activeElement);
+    catalogPreview.directoryId = id;
+    previewPathDetails.open = false;
+    previewDirectory.textContent = $("catalog-preview-path-full").textContent = path;
+    previewDirectory.parentElement.hidden = !path;
+    fitPreviewDirectory();
+    if (focused) {
+      const target = !path ? previewDirectory.closest(".catalog-preview-body")
+        : previewPathDetails.hidden ? previewDirectory : previewPathDetails.querySelector("summary");
+      target.focus({ preventScroll: true });
+    }
+  }
+  const label = $("catalog-preview-path-label");
+  const name = path && catalogDirectoryLabels().get(path);
+  const short = path && (rowDirectorySuffixes.get(path)?.display ?? directoryPathText(name || path, path));
+  if (label.textContent !== short) label.textContent = short;
+}
+$("catalog-preview-path-copy").onclick = () => {
+  const view = currentCatalogPreview();
+  if (!view) return;
+  const id = view.id, path = previewDirectory.textContent;
+  const current = () => catalogPreview === view && view.id === id && view.account === state.catalogAccount &&
+    !draftScope.pending && !accountResetting && previewMember(id)?.cwd === path &&
+    previewPathDetails.open && previewPanel.open && previewDirectory.textContent === path;
+  if (path && current()) void copyText(path, "Working directory copied", "Copy this working directory", false, current);
+};
 function previewMember(id) {
   const entry = $(`session-entry-${id}`);
   return entry && !entry.hidden && catalogOwner === state.catalogAccount
@@ -3253,6 +3295,7 @@ function openCatalogPreview(id, selection) {
   syncCatalogPreview();
   previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
   previewPanel.showModal();
+  fitPreviewDirectory();
   $("catalog-preview-close").focus({ preventScroll: true });
 }
 function previewEntries() {
@@ -3354,9 +3397,9 @@ function syncCatalogPreview() {
     field.closest("section").hidden = !available;
     $(`catalog-preview-${role}-ending`).hidden = end === undefined;
   }
+  syncPreviewDirectory(id, thread.cwd || "");
   for (const [key, value] of Object.entries({
     title: threadTitle(thread),
-    directory: thread.cwd || "",
     status: [available ? "" : "No excerpt is available in the session list yet.", view.receiptError].filter(Boolean).join(" "),
   })) {
     const field = $(`catalog-preview-${key}`);
@@ -3383,7 +3426,7 @@ function closeCatalogPreview(restore = true) {
   previewMark.receipt = null;
   pressedPreviewReceipt = null;
   if (previewPanel.open) previewPanel.close();
-  for (const key of ["title", "directory", "branch", "prompt", "reply", "position", "status"])
+  for (const key of ["title", "directory", "path-label", "path-full", "branch", "prompt", "reply", "position", "status"])
     $(`catalog-preview-${key}`).textContent = "";
   if (restore && account === state.catalogAccount) {
     const focus =
