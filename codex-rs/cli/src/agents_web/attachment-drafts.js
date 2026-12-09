@@ -243,6 +243,7 @@ export function installDraftScope(readOwner, saveOwner, reset, redraw) {
       for (const field of lockedFields) field.readOnly = false;
       lockedFields.clear();
     }
+    const entering = covered && !pending;
     pending = covered;
     document.documentElement.toggleAttribute("data-checking-draft-owner", covered);
     wait.hidden = !covered;
@@ -255,11 +256,12 @@ export function installDraftScope(readOwner, saveOwner, reset, redraw) {
           inerted.add(node);
         }
       }
+      if (entering) wait.focus({ preventScroll: true });
       document.title = "Agents";
     } else {
       for (const node of inerted) node.inert = false;
       inerted.clear();
-      if (focus?.isConnected && document.activeElement === document.body &&
+      if (focus?.isConnected && (document.activeElement === document.body || wait.contains(document.activeElement)) &&
           focus !== document.body && focus.getClientRects().length)
         focus.focus({ preventScroll: true });
       focus = null;

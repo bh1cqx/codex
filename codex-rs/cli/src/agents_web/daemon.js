@@ -2281,12 +2281,12 @@ export function createAgentClient({
         throw new Error("This host cannot save No color views.");
       return request(method, params);
     };
-    // A reopened picker reads after any save still in flight from the last one.
+    // The bridge allows one saved-view request per socket, including during account changes.
     const previous = catalogViewRequest;
-    const sameConnection =
-      previous && previous.peer === peer && previous.account === account;
+    const sameConnection = previous && previous.peer === peer;
     if (
       sameConnection &&
+      previous.account === account &&
       previous.action === action &&
       (action === "list" || action === "owner")
     )

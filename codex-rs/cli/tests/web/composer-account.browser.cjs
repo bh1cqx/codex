@@ -20,11 +20,26 @@ async function run(browser, phone) {
     let hold = false;
     const checks = [];
     const deliveries = [];
+    const busyOwners = [];
+    const decisions = [];
+    const approvalId = 72;
     await fixture([id], (frame) => {
       peer = frame.peer;
       const respond = (result) =>
         frame.peer.send(JSON.stringify({ id: frame.id, result }));
+      if (!frame.method && frame.id === approvalId) {
+        decisions.push(frame.response);
+        return true;
+      }
       if (frame.method === "web/catalogViews/owner") {
+        if (hold && checks.length) {
+          busyOwners.push(frame.id);
+          frame.peer.send(JSON.stringify({
+            id: frame.id,
+            error: { code: -32000, message: "Another saved views request is in progress." },
+          }));
+          return true;
+        }
         const owner = principal.repeat(64);
         const reply = () => respond({ owner, accountPrincipal: true });
         if (hold) checks.push(reply);
@@ -78,9 +93,10 @@ async function run(browser, phone) {
     await page.goto(`${origin}/?thread=${id}#token=test`);
     await waitUntil(() => checks.length === 1);
     change("a");
-    await waitUntil(() => checks.length === 2);
-    checks.pop()();
-    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.deepEqual(busyOwners, [], "The new owner request overlapped the first");
+    checks.shift()();
+    await waitUntil(() => checks.length === 1);
     assert.ok(await editor.isHidden());
     hold = false;
     checks.shift()();
@@ -107,6 +123,31 @@ async function run(browser, phone) {
     assert.equal(await editor.inputValue(), "Dxraft belonging to A");
     await editor.press("Backspace");
 
+    peer.send(JSON.stringify({
+      id: approvalId,
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: id, turnId: "t", itemId: "example", command: "ls", availableDecisions: ["accept", "decline"] },
+    }));
+    const allow = page.locator(".approval-request").getByRole("button", { name: "Allow once", exact: true });
+    await allow.focus();
+    hold = true;
+    change("a");
+    await waitUntil(() => checks.length === 1);
+    await page.locator("#account-transition").waitFor();
+    assert.ok(await allow.isHidden());
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.deepEqual(decisions, []);
+    hold = false;
+    checks.shift()();
+    await ready();
+    const deny = page.locator(".approval-request").getByRole("button", { name: "Deny", exact: true });
+    if (phone) await deny.tap();
+    else await deny.click();
+    await waitUntil(() => decisions.length > 0);
+    assert.deepEqual(decisions, [{ decision: "decline" }]);
+
     hold = true;
     change("a");
     await waitUntil(() => checks.length === 1);
@@ -121,9 +162,10 @@ async function run(browser, phone) {
     })));
     assert.deepEqual(deliveries, []);
     change("b");
-    await waitUntil(() => checks.length === 2);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.deepEqual(busyOwners, [], "The next account must wait for the previous request");
     checks.shift()();
-    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await waitUntil(() => checks.length === 1);
     assert.ok(await editor.isHidden(), "A superseded owner check revealed the draft");
     hold = false;
     const revisited = page.waitForEvent("domcontentloaded");
