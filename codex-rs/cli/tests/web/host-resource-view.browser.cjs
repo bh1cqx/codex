@@ -268,10 +268,11 @@ async function check(browser, width, capture) {
           miniD.startsWith("M0.00 29.13") && !miniD.includes("1.00l0 0"),
           "The toolbar uses only the most recent minute",
         );
-        assert.match(
-          await path.locator("..").getAttribute("aria-label"),
-          /past 3 minutes.*100%/,
-        );
+        const cpuChart = path.locator("..");
+        assert.equal(await cpuChart.getAttribute("aria-label"), "CPU used");
+        const description = await cpuChart.evaluate((node) => node.getAttribute("aria-describedby")
+          .split(" ").map((id) => document.getElementById(id).textContent).join(" "));
+        assert.match(description, /Past 3 minutes.*100%/);
         assert.match(
           await detail.locator(".resource-note").innerText(),
           /Past 3 minutes/,
@@ -393,6 +394,80 @@ async function check(browser, width, capture) {
     await ctx.close();
   }
 }
+async function inspectSamples(browser, mobile) {
+  const context = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1280, height: 800 },
+    hasTouch: mobile, isMobile: mobile, timezoneId: "America/Los_Angeles", locale: "en-US",
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  const midnight = Date.UTC(2026, 11, 10, 8, 0, 3);
+  const at = midnight - 9300;
+  const localizedTime = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles", year: "numeric", month: "short", day: "numeric",
+    hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+  }).format(at);
+  const data = frame();
+  const point = (atMs, cpu) => ({ ...data.samples.at(-1), atMs, cpuPercent: cpu });
+  data.samples = [point(midnight - 174000, 95), { ...point(at, 37), rxBytesPerSec: null, txBytesPerSec: 0 }, point(midnight, 12)];
+  try {
+    await fixture([], ({ peer, id, method }) => {
+      if (method !== "web/resources/read") return false;
+      peer.send(JSON.stringify({ id, result: data }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=sample");
+    const button = page.getByRole("button", { name: "Host resources", exact: true });
+    await button.click();
+    const detail = page.locator("#resource-details");
+    const card = detail.locator('[data-metric="network"]');
+    const slider = card.getByRole("slider", { name: "Received and Sent" });
+    const readout = card.locator(".resource-sample");
+    await slider.scrollIntoViewIfNeeded();
+    const rect = await slider.boundingBox();
+    const y = rect.y + rect.height / 2;
+    const x = rect.x + rect.width * (1 - 9300 / 180000);
+    if (mobile) await page.touchscreen.tap(x, y);
+    else {
+      const cpu = detail.locator('[data-metric="cpu"]').getByRole("slider");
+      await cpu.press("Home");
+      await page.mouse.move(x, y);
+    }
+    const actual = `${localizedTime} · Received — · Sent 0 B/s`;
+    await readout.getByText(actual, { exact: true }).waitFor();
+    assert.equal(await slider.getAttribute("aria-valuetext"), actual);
+    assert.equal(await detail.locator(".resource-sample:visible").count(), 1);
+    assert.equal(await slider.getAttribute("aria-valuenow"), "1");
+    await slider.press("Home");
+    assert.equal(await slider.getAttribute("aria-valuenow"), "0");
+    await slider.press("ArrowRight");
+    assert.equal(await readout.textContent(), actual);
+    const held = await slider.getAttribute("aria-describedby");
+    data.samples.push(point(midnight + 9000, 56));
+    await detail.getByText("56%", { exact: true }).waitFor();
+    assert.equal(await readout.textContent(), actual);
+    assert.equal(await slider.getAttribute("aria-valuenow"), "0");
+    assert.equal(await slider.getAttribute("aria-describedby"), held);
+    if (mobile) await page.touchscreen.tap(rect.x + rect.width / 2, y);
+    else await page.mouse.move(rect.x + rect.width / 2, y);
+    await readout.waitFor({ state: "hidden" });
+    assert(await card.locator(".resource-peak").isVisible());
+    await slider.press("Home");
+    assert.equal(await readout.textContent(), actual);
+    data.samples = [point(midnight + 195000, 9)];
+    await detail.getByText("9%", { exact: true }).waitFor();
+    await readout.waitFor({ state: "hidden" });
+    await slider.press("End");
+    assert.match(await readout.innerText(), /Received.*Sent/);
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await button.click();
+    assert.equal(await detail.locator(".resource-sample:visible").count(), 0);
+    assert.equal(await button.getByRole("slider").count(), 0);
+  } finally {
+    await context.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const b = process.argv.includes("--webkit")
@@ -403,6 +478,7 @@ if (require.main === module)
     try {
       for (const width of [320, 390, 760, 820, 1100, 1200, 1320, 1600])
         await check(b, width);
+      for (const mobile of [false, true]) await inspectSamples(b, mobile);
     } finally {
       await b.close();
     }
