@@ -4509,13 +4509,15 @@ function currentCatalogResult(row) {
     !client.catalogSessionById(row.dataset.threadId)
   )
     return null;
-  if (!search?.match?.test(search.statusText)) return row;
+  const match = search?.match;
+  if (!match) return row;
   if (catalogOwner !== state.catalogAccount) return null;
-  const thread = sessionById(row.dataset.threadId);
-  if (!frame && thread && search.match.test(catalogStatusText(thread)))
-    return row;
-  // A status-only result can disappear between a notification and its paint.
-  catalogOptions = null;
+  if (match.test(search.statusText)) {
+    const thread = sessionById(row.dataset.threadId);
+    if (!frame && thread && match.test(catalogStatusText(thread))) return row;
+    catalogOptions = null;
+  } else if (!frame) return row;
+  // Reconcile incoming changes before resolving the activated result by ID.
   renderCatalog();
   const entry = document.getElementById(
     `session-entry-${row.dataset.threadId}`,

@@ -433,6 +433,60 @@ async function clearButtonLayout(browser, width, font) {
   }
 }
 
+async function verifyLiveResultActivation(browser, width) {
+  const phone = width === 320;
+  const page = await browser.newPage({
+    viewport: { width, height: 800 }, isMobile: phone, hasTouch: phone,
+  });
+  try {
+    const resumes = [];
+    let peer;
+    await catalog([], resumes, {}, (socket) => { peer = socket; })(page);
+    await page.goto(origin + "/#token=test");
+    const field = page.locator("#query");
+    await field.fill("Export batch");
+    const id = ids[9], row = page.locator(`.session-row[data-thread-id="${id}"]`);
+    await row.locator(".row-title mark").waitFor();
+    await row.focus();
+    await page.evaluate(() => new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done))));
+    const point = await row.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      if (!el.contains(document.elementFromPoint(x, y)))
+        throw new Error("The original result must be hit-testable");
+      return { x, y };
+    });
+    // Receive the rename while the matching row is still painted.
+    await page.evaluate(() => {
+      const schedule = window.requestAnimationFrame, held = [];
+      window.requestAnimationFrame = (cb) => held.push(cb);
+      window.hasCatalogFrame = () => held.length > 0;
+      window.paintCatalog = () => {
+        window.requestAnimationFrame = schedule;
+        held.forEach(schedule);
+      };
+    });
+    peer.send(JSON.stringify({ method: "thread/name/updated", params: {
+      threadId: id, threadName: "Completed ledger review",
+    } }));
+    await page.waitForFunction(() => window.hasCatalogFrame(), null, { polling: 10 });
+    if (phone) await page.touchscreen.tap(point.x, point.y);
+    else await page.keyboard.press("Enter");
+    await page.evaluate(() => window.paintCatalog());
+    await row.waitFor({ state: "detached" });
+    assert.deepEqual(resumes, [], "Activating a removed match must not attach any session");
+    assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+    assert.equal(await field.inputValue(), "Export batch");
+    const next = page.locator(`.session-row[data-thread-id="${ids[10]}"]`);
+    if (phone) await next.tap(); else await next.press("Enter");
+    await page.waitForFunction((expected) => new URL(location.href).searchParams.get("thread") === expected, ids[10]);
+    assert.deepEqual(resumes, [ids[10]]);
+  } finally {
+    await page.close();
+  }
+}
+
 async function verify(browser, width) {
   const phone = width === 320;
   const page = await browser.newPage({
@@ -702,7 +756,10 @@ if (require.main === module)
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
-      for (const width of [1360, 320]) await verify(browser, width);
+      for (const width of [1360, 320]) {
+        await verifyLiveResultActivation(browser, width);
+        await verify(browser, width);
+      }
       for (const [width, font] of [
         [320, 24],
         [390, 16],
