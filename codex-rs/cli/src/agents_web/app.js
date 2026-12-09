@@ -8152,7 +8152,7 @@ function renderUrlRequest(request, allowed) {
   return card;
 }
 function renderRequest(request, allowed = () => true, draft) {
-  const card = requestCard(request, allowed, draft);
+  const card = requestCard(request, () => !draftScope.pending && !accountResetting && allowed(), draft);
   card.dataset.responseOwner = request.params.threadId;
   card.dataset.responseKey = JSON.stringify([
     request.method,

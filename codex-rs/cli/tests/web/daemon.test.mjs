@@ -983,6 +983,116 @@ test("workspace routing readiness preserves the active catalog owner", async (t)
   assert.equal(client.state.catalogAccount, owner + 1);
 });
 
+async function catalogViewsFixture(t) {
+  const calls = [];
+  const app = await fixture(t, (_peer, q) => {
+    if (!q.method?.startsWith("web/catalogViews/")) return false;
+    calls.push(q);
+    return true;
+  });
+  return { ...app, calls };
+}
+
+const savedViewFixture = {
+  name: "Work", filter: "all", color: "", directory: "", draftsWithAttachments: false,
+};
+
+for (const [label, nextOwner] of [["same principal", "a"], ["different principal", "b"]]) {
+  test(`an unqualified account update waits for a fresh saved-view owner (${label})`, async (t) => {
+    const { client, peer, calls } = await catalogViewsFixture(t);
+    const reply = (owner) => ({ owner: owner.repeat(64), accountPrincipal: true });
+    const old = client.catalogViewOwner();
+    peer.notify("account/updated", {});
+    const current = Promise.allSettled([client.catalogViewOwner(), client.catalogViewOwner()]);
+    const beforeOldReply = calls.length;
+    peer.respond(calls[0], reply("a"));
+    await Promise.allSettled([old]);
+    await until(() => calls.length >= 2);
+    peer.respond(calls[1], reply(nextOwner));
+    await setImmediate();
+    assert.equal(beforeOldReply, 1, "the new owner request must wait on the same socket");
+    assert.deepEqual(calls.map((q) => q.method), ["web/catalogViews/owner", "web/catalogViews/owner"]);
+    assert.deepEqual((await current).map((result) => result.value), [reply(nextOwner), reply(nextOwner)]);
+  });
+}
+
+test("successive saved-view account changes drop queued writes and obsolete reads", async (t) => {
+  const { client, peer, calls } = await catalogViewsFixture(t);
+  const owner = "a".repeat(64);
+  const old = client.listCatalogViews();
+  const blocked = [
+    client.saveCatalogView(owner, savedViewFixture),
+    client.removeCatalogView(owner, savedViewFixture),
+    client.renameCatalogView(owner, savedViewFixture, "Notes"),
+  ];
+  peer.notify("account/updated", {});
+  blocked.push(client.catalogViewOwner());
+  peer.notify("account/updated", {});
+  const rejected = Promise.allSettled(blocked);
+  const current = Promise.allSettled([client.listCatalogViews(), client.listCatalogViews()]);
+  const beforeOldReply = calls.length;
+  peer.respond(calls[0], { owner, views: [savedViewFixture], supportsNoColor: false });
+  await Promise.allSettled([old]);
+  await setImmediate();
+  assert.equal(beforeOldReply, 1, "intermediate generations must not send requests");
+  assert.deepEqual(calls.map((q) => q.method), ["web/catalogViews/list", "web/catalogViews/list"]);
+  assert.deepEqual(calls[1].params, { includeNoColor: true });
+  const fresh = { owner: "c".repeat(64), views: [], supportsNoColor: true };
+  peer.respond(calls[1], fresh);
+  for (const result of await rejected) {
+    assert.equal(result.status, "rejected");
+    assert.match(result.reason.message, /catalog changed/);
+  }
+  assert.deepEqual((await current).map((result) => result.value), [fresh, fresh]);
+});
+
+test("saved-view writes run in order after a failed read, including two saves", async (t) => {
+  const { client, peer, calls } = await catalogViewsFixture(t);
+  const owner = "a".repeat(64);
+  const views = [savedViewFixture, { ...savedViewFixture, name: "Notes" }];
+  const first = assert.rejects(client.listCatalogViews(), /Temporary read failure/);
+  const saves = views.map((view) => client.saveCatalogView(owner, view));
+  const last = client.listCatalogViews();
+  const completed = Promise.allSettled([...saves, last]);
+  assert.equal(calls.length, 1);
+  peer.receive({ id: calls[0].id, error: { code: -32000, message: "Temporary read failure" } });
+  await first;
+  for (const [index, view] of views.entries()) {
+    await until(() => calls.length === index + 2);
+    const call = calls[index + 1];
+    assert.equal(call.method, "web/catalogViews/save");
+    assert.deepEqual(call.params, { owner, view });
+    peer.respond(call, { owner, views: views.slice(0, index + 1) });
+  }
+  await until(() => calls.length === 4);
+  assert.equal(calls[3].method, "web/catalogViews/list");
+  const fresh = { owner, views, supportsNoColor: true };
+  peer.respond(calls[3], fresh);
+  assert.deepEqual((await completed).map((result) => result.status), ["fulfilled", "fulfilled", "fulfilled"]);
+  assert.deepEqual(await last, fresh);
+});
+
+test("reconnecting reads the saved-view owner on the new socket without replaying old work", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { client, peer, peers, calls } = await catalogViewsFixture(t);
+  const rejected = [
+    assert.rejects(client.catalogViewOwner()),
+    assert.rejects(client.removeCatalogView("a".repeat(64), savedViewFixture)),
+  ];
+  peer.close();
+  t.mock.timers.tick(2000);
+  await until(() => peers.length === 2 && client.state.connection === "connected");
+  const current = client.catalogViewOwner();
+  await until(() => calls.length === 2);
+  assert.deepEqual(calls.map((q) => q.method), ["web/catalogViews/owner", "web/catalogViews/owner"]);
+  assert(peers[1].messages.includes(calls[1]));
+  peer.respond(calls[0], { owner: "a".repeat(64), accountPrincipal: true });
+  const fresh = { owner: "b".repeat(64), accountPrincipal: true };
+  peers[1].respond(calls[1], fresh);
+  assert.deepEqual(await current, fresh);
+  await Promise.all(rejected);
+});
+
 test("quota expiry never promises replenishment, even with unsupported reads", async (t) => {
   t.mock.timers.enable({
     apis: ["Date", "setTimeout", "setInterval"],

@@ -590,6 +590,8 @@ async function collisions(page, tab, service) {
   await picker(page).waitFor({ state: "hidden" });
   // Account notifications precede the frame which repaints the old filters.
   await savedButton(page).evaluate((button) => button.click());
+  assert(await choice(page, replacement).isHidden());
+  deliver();
   await choice(page, secondWorkspace).waitFor();
   assert.equal(
     await picker(page).locator(".saved-view-scope").innerText(),
@@ -613,7 +615,6 @@ async function collisions(page, tab, service) {
   await saveButton(page).press("Enter");
   await choice(page, workspaceView).waitFor();
   assert.deepEqual(service.saved().at(-1), workspaceView);
-  deliver();
   await painted(page);
   assert(await choice(page, secondWorkspace).isVisible());
   assert(await choice(page, replacement).isHidden());
@@ -628,8 +629,9 @@ async function collisions(page, tab, service) {
   service.switchOwner(owners[0]);
   await picker(page).waitFor({ state: "hidden" });
   await savedButton(page).press("Enter");
-  await choice(page, replacement).waitFor();
+  assert(await choice(page, workspaceView).isHidden());
   finish();
+  await choice(page, replacement).waitFor();
   await painted(page);
   assert(await choice(page, replacement).isVisible());
   assert(
