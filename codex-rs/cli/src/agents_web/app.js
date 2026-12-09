@@ -3228,6 +3228,11 @@ function syncCatalogPreview() {
   const host = $("catalog-preview-badge");
   const badge = pill(thread, host.firstElementChild, runtime);
   if (!host.firstElementChild?.isEqualNode(badge)) host.replaceChildren(badge);
+  const branch = recordedGitBranch(thread.gitInfo);
+  const branchField = $("catalog-preview-branch");
+  if (branchField.textContent !== (branch ?? ""))
+    branchField.replaceChildren(...(branch ? [recordedBranchBadge(branch)] : []));
+  branchField.hidden = !branch;
   $("catalog-preview-failed").hidden = !hasFailedLastTurn(thread, runtime[0]);
   const receipt = state.connection === "connected" && client.canVerifyCatalogIds && thread.readState;
   previewMark.hidden = !receipt;
@@ -3282,7 +3287,7 @@ function closeCatalogPreview(restore = true) {
   previewMark.receipt = null;
   pressedPreviewReceipt = null;
   if (previewPanel.open) previewPanel.close();
-  for (const key of ["title", "directory", "prompt", "reply", "position", "status"])
+  for (const key of ["title", "directory", "branch", "prompt", "reply", "position", "status"])
     $(`catalog-preview-${key}`).textContent = "";
   if (restore && account === state.catalogAccount) {
     const focus =

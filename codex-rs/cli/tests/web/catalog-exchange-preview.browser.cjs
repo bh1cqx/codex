@@ -24,10 +24,12 @@ async function verify(browser, phone) {
       "Second result\n\nAnother paragraph",
       "Details ".repeat(60),
     ];
+    const branches = ["feature/review-east", `feature/${"review/".repeat(9)}west`, "HEAD"];
     const threads = ids.map((id, i) => ({
       id,
       name: "Similar report",
       cwd: "/fixture",
+      gitInfo: { branch: branches[i] },
       status: i === 1 ? { type: "active", activeFlags: ["waitingOnApproval"] } : { type: "idle" },
       updatedAt: 1700000000 - i,
       historyMode: "paginated",
@@ -108,6 +110,8 @@ async function verify(browser, phone) {
     await preview.getByText(/No excerpt/).waitFor();
     const previewStatus = preview.getByRole("status", { name: "Session status" });
     await previewStatus.getByText("Idle", { exact: true }).waitFor();
+    const branch = page.locator("#catalog-preview-branch");
+    await preview.getByRole("img", { name: `Recorded Git branch: ${branches[0]}`, exact: true }).waitFor();
     const position = preview.locator("#catalog-preview-position");
     const promptEnd = preview.locator("#catalog-preview-prompt-ending");
     const replyEnd = preview.locator("#catalog-preview-reply-ending");
@@ -116,6 +120,8 @@ async function verify(browser, phone) {
     await preview.getByText(replies[1], { exact: true }).waitFor();
     await previewStatus.getByText("Approval", { exact: true }).waitFor();
     assert.equal(await position.innerText(), "2 of 3");
+    assert.equal(await branch.innerText(), branches[1]);
+    assert(await branch.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
     assert(await promptEnd.isHidden());
     assert.equal(
       await preview.locator("#catalog-preview-prompt").textContent(),
@@ -126,6 +132,7 @@ async function verify(browser, phone) {
     assert(await preview.getByText(replies[1], { exact: true }).isVisible());
     await next.click();
     assert.equal(await position.innerText(), "3 of 3");
+    assert(await branch.isHidden());
     assert.equal(
       await preview.locator("#catalog-preview-prompt").textContent(),
       "q".repeat(238),
@@ -162,6 +169,7 @@ async function verify(browser, phone) {
     assert(await replyEnd.isHidden());
     await preview.press("Escape");
     await preview.waitFor({ state: "hidden" });
+    assert.equal(await branch.textContent(), "");
     assert.equal(await page.locator(".unread-dot").count(), ids.length);
     assert.equal(new URL(page.url()).searchParams.get("thread"), null);
     const actionsButton = page.locator("#selection-actions");
