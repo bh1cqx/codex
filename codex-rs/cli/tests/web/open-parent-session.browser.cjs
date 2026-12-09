@@ -14,7 +14,7 @@ const spawn = (parentId) => ({
 });
 const menuLabel = "Open parent session";
 
-function host({ readOnly, conflict, unavailable, holdInitialPage }) {
+function host({ readOnly, conflict, unavailable, holdInitialPage, version = "0.174.0" }) {
   const sessions = [child, root, lookalike, parent].map((threadId, i) => ({
     id: threadId,
     name: "Field report",
@@ -33,10 +33,11 @@ function host({ readOnly, conflict, unavailable, holdInitialPage }) {
   const calls = [];
   return {
     calls,
+    sessions,
     setup: fixture([], ({ id: requestId, method, params, peer }) => {
       const send = (result) =>
         peer.send(JSON.stringify({ id: requestId, result }));
-      if (method === "initialize") send({ userAgent: "codex/0.174.0" });
+      if (method === "initialize") send({ userAgent: `codex/${version}` });
       else if (method === "web/preferences/get")
         send({ palette: "github", mobileFontSizes: { other: 24 } });
       else if (method === "thread/list") {
@@ -250,6 +251,50 @@ async function checkLoadingCatalog(browser) {
   }
 }
 
+async function fromCatalog(browser, phone) {
+  const api = host({ version: phone ? "0.170.0" : "0.174.0" });
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1280, height: 800 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    await api.setup(page);
+    await page.goto(origin + "/#token=fixture");
+    const entry = page.locator(`[id="session-entry-${child}"]`);
+    const row = entry.locator(".session-row");
+    const more = entry.locator(".row-more");
+    const action = page.locator("#row-menu").getByRole("menuitem", { name: menuLabel, exact: true });
+    async function menu() {
+      if (phone) await more.tap();
+      else await row.press("Shift+F10");
+      await action.waitFor();
+    }
+    const activate = () => phone ? action.tap() : action.press("Enter");
+    await menu();
+    await activate();
+    await page.waitForURL((url) => url.searchParams.get("thread") === parent);
+    await page.locator(`[data-item-id="item-${parent}"]`).first().waitFor();
+    assert.deepEqual(api.calls.filter((q) => q.method === "thread/resume").map((q) => q.params.threadId), [parent]);
+    const draft = page.locator("#message");
+    await draft.fill("Keep the parent draft.");
+    await page.goBack();
+    await page.waitForFunction((id) => document.activeElement?.dataset.threadId === id, child);
+    await menu();
+    // The displayed catalog still has the original relationship when the host changes it.
+    api.sessions.find((t) => t.id === child).source = spawn(root);
+    await activate();
+    await page.getByText("The agent’s parent could not be verified. Refresh the session list.", { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+    assert.deepEqual(api.calls.filter((q) => q.method === "thread/resume").map((q) => q.params.threadId), [parent]);
+    await page.locator(`[data-thread-id="${parent}"].session-row`).click();
+    await page.waitForFunction(() => document.getElementById("message").value === "Keep the parent draft.");
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const browser = await (
@@ -262,6 +307,8 @@ if (require.main === module)
       await check(browser, { conflict: true });
       await check(browser, { unavailable: true });
       await checkLoadingCatalog(browser);
+      await fromCatalog(browser, false);
+      await fromCatalog(browser, true);
     } finally {
       await browser.close();
     }

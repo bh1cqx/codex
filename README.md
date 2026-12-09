@@ -195,7 +195,7 @@ Choose **Fork through this turn** beside a completed turn to start a new session
 
 Choose **Find child agents** in a saved session’s row menu or **Session actions** to see the agents it started, including agents from older turns. Open a result to read its conversation, or choose **Load more child agents** for another page.
 
-From a spawned agent’s conversation, choose **Session actions → Open parent session** to open the session that started it. Read-only agents also have an **Open parent** button beside the composer. Browser Back returns to the agent you were reading.
+When a spawned agent’s row records its parent, choose **Open parent session** from the row menu. The console checks the current account’s session list before opening the parent. From the agent’s conversation, choose **Session actions → Open parent session**. Read-only agents also have an **Open parent** button beside the composer. Browser Back returns to the agent or list you were reading.
 
 Choose the chain-link button in a turn recap to **Copy link to this turn**. For a running turn, look beside its opening prompt. Opening the link takes you to that exchange in its main session or saved side conversation. When you follow a link within the same conversation, browser Back returns to the message you were reading, even after you resize the window or rotate your phone. You can also paste the link in **Search sessions** or **Find a session**.
 
