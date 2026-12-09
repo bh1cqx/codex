@@ -1550,10 +1550,41 @@
   border-bottom: 1px solid var(--line);
 }
 .resource-chart-caption {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 2px 8px;
+}
+.resource-card svg[role="slider"] {
+  cursor: crosshair;
+  touch-action: pan-y pinch-zoom;
+}
+.resource-card svg[role="slider"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.resource-card line {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+.resource-sample {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  pointer-events: none;
+  font-size: var(--other-font-size, 12px);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+@media (pointer: coarse) {
+  .resource-card svg[role="slider"] { height: 44px; }
 }
 .resource-peak {
   font-size: var(--other-font-size, 11px);

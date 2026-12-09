@@ -14,10 +14,10 @@ import {
 const byId = (id) => document.getElementById(id);
 
 const shortDate = { month: "short", day: "numeric" };
-let monthDay, monthDayYear, clockMinutes, clockSeconds;
+let monthDay, monthDayYear, clockMinutes, clockSeconds, sampleTimeFormat;
 
 export function resetLocalTimeFormats() {
-  monthDay = monthDayYear = clockMinutes = clockSeconds = undefined;
+  monthDay = monthDayYear = clockMinutes = clockSeconds = sampleTimeFormat = undefined;
 }
 
 export function localDateLabel(date, today) {
@@ -5446,6 +5446,18 @@ const displayReading = (value, rate = false) =>
       ? `${resourceBytes(value)}/s`
       : `${Math.round(value)}%`;
 
+function resourceReading(sample, key, mount, rate, detail) {
+  const value = sample ? resourcePoint(sample, key, mount) : null;
+  const label = displayReading(value, rate);
+  if (detail && (key === "ram" || key === "used")) {
+    const disk = sample?.disks?.[mount];
+    const used = resourceBytes(key === "ram" ? sample?.ramUsedBytes : disk?.usedBytes);
+    const total = resourceBytes(key === "ram" ? sample?.ramTotalBytes : disk?.totalBytes);
+    if (used || total) return `${used ?? "—"} / ${total ?? "—"}${value === null ? "" : ` (${label})`}`;
+  }
+  return label;
+}
+
 // A gap in the sampler or an unavailable field starts a new line; a first point stands alone.
 function resourceSeries(samples, key, mount, max, interval, windowMs) {
   const end = samples.at(-1)?.atMs,
@@ -5513,7 +5525,138 @@ const readingNames = {
   read: "Read",
   write: "Write",
 };
-function resourceCard(kind, mount, mini) {
+function sampleTime(atMs) {
+  const date = new Date(atMs);
+  if (!Number.isFinite(date.getTime())) return "Time unavailable";
+  sampleTimeFormat ??= new Intl.DateTimeFormat(undefined, {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    second: "2-digit", timeZoneName: "short",
+  });
+  return sampleTimeFormat.format(date);
+}
+function resourceInspector(chart, keys, rate, mount, caption, index, claim) {
+  const readout = resourceElement("span", "resource-sample");
+  readout.dir = "auto";
+  readout.hidden = true;
+  caption.prepend(readout);
+  const marker = document.createElementNS(chart.namespaceURI, "line");
+  marker.setAttribute("y1", "0");
+  marker.setAttribute("y2", "32");
+  marker.setAttribute("vector-effect", "non-scaling-stroke");
+  marker.setAttribute("visibility", "hidden");
+  chart.append(marker);
+  chart.setAttribute("role", "slider");
+  const rangeDescription = resourceElement("span", "sr-only");
+  rangeDescription.id = `resource-range-${index}-${keys[0]}`;
+  caption.append(rangeDescription);
+  chart.setAttribute("aria-describedby", `resource-inspection-help ${rangeDescription.id}`);
+  chart.setAttribute("aria-label", [mount, keys.map((k) => readingNames[k]).join(" and ")].filter(Boolean).join(" · "));
+  chart.setAttribute("aria-valuemin", "0");
+  chart.removeAttribute("aria-hidden");
+  let samples = [], interval, selected, press;
+  function place() {
+    const view = chart.closest("#dialog-body")?.getBoundingClientRect();
+    if (!view || readout.hidden) return;
+    const box = chart.getBoundingClientRect();
+    readout.style.visibility = box.bottom < view.top || box.top > view.bottom ? "hidden" : "";
+    const height = readout.offsetHeight, below = box.bottom + 3;
+    const top = below + height <= view.bottom ? below : box.top - 3 - height;
+    readout.style.top = `${Math.max(view.top, Math.min(top, view.bottom - height)) - caption.getBoundingClientRect().top}px`;
+  }
+  function sync() {
+    const i = samples.findIndex((sample) => sample.atMs === selected);
+    const sample = samples[i] ?? samples.at(-1);
+    if (i < 0) selected = undefined;
+    const label = sample && `${sampleTime(sample.atMs)} · ${keys.map((key) =>
+      `${readingNames[key]} ${resourceReading(sample, key, mount, rate, true)}`).join(" · ")}`;
+    chart.setAttribute("tabindex", samples.length ? "0" : "-1");
+    chart.setAttribute("aria-disabled", String(!samples.length));
+    chart.setAttribute("aria-valuemax", String(Math.max(0, samples.length - 1)));
+    chart.setAttribute("aria-valuenow", String(i < 0 ? Math.max(0, samples.length - 1) : i));
+    chart.setAttribute("aria-valuetext", label || "No samples");
+    resourceText(readout, i < 0 ? "" : label);
+    readout.hidden = i < 0;
+    place();
+    marker.setAttribute("visibility", i < 0 ? "hidden" : "visible");
+    if (i >= 0) {
+      const x = 100 * (1 - (samples.at(-1).atMs - selected) / resourceDetailWindow);
+      marker.setAttribute("x1", x);
+      marker.setAttribute("x2", x);
+    }
+  }
+  function clear() { select(undefined); }
+  function select(at) {
+    if (at === selected) return;
+    if (at !== undefined) claim(clear, place);
+    selected = at;
+    sync();
+  }
+  function point(x) {
+    const box = chart.getBoundingClientRect();
+    if (!samples.length || !box.width || x < box.left || x > box.right) return;
+    const at = samples.at(-1).atMs + ((x - box.left) / box.width - 1) * resourceDetailWindow;
+    const nearest = samples.reduce((best, s) => Math.abs(s.atMs - at) < Math.abs(best.atMs - at) ? s : best);
+    // A tap in an unsampled gap must not borrow a value from its far edge.
+    select(Math.abs(nearest.atMs - at) <= interval * 0.75 ? nearest.atMs : undefined);
+  }
+  chart.onfocus = () => {
+    if (!press && selected === undefined && chart.matches(":focus-visible")) select(samples.at(-1)?.atMs);
+  };
+  chart.onblur = clear;
+  chart.onkeydown = (event) => {
+    if (!samples.length || isCompositionKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const last = samples.length - 1;
+    let next = samples.findIndex((s) => s.atMs === selected);
+    if (next < 0) next = last;
+    switch (event.key) {
+      case "ArrowLeft":
+      case "ArrowDown": next--; break;
+      case "ArrowRight":
+      case "ArrowUp": next++; break;
+      case "Home": next = 0; break;
+      case "End": next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    select(samples[Math.max(0, Math.min(next, last))].atMs);
+  };
+  chart.onpointerdown = (event) => {
+    if (event.isPrimary && event.button === 0)
+      press = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  };
+  chart.onpointermove = (event) => {
+    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 6) press = null;
+    if (event.pointerType === "mouse" && !event.buttons) {
+      point(event.clientX);
+    }
+  };
+  chart.onpointerleave = (event) => {
+    if (event.pointerType === "mouse") {
+      if (document.activeElement !== chart) clear();
+    }
+  };
+  chart.onpointercancel = () => { press = null; };
+  chart.onpointerup = (event) => {
+    const start = press;
+    press = null;
+    if (start?.id === event.pointerId && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 6) {
+      if (samples.length) chart.focus({ preventScroll: true });
+      point(event.clientX);
+    }
+  };
+  return (points, cadence, reset, ranges) => {
+    samples = points;
+    interval = cadence;
+    resourceText(rangeDescription, `Past 3 minutes. ${ranges.join(". ")}`);
+    if (reset) {
+      selected = undefined;
+      press = null;
+    }
+    sync();
+  };
+}
+
+function resourceCard(kind, mount, mini, index, claim) {
   const def = resources[kind],
     title = mount ?? def.title;
   const node = resourceElement(
@@ -5529,8 +5672,7 @@ function resourceCard(kind, mount, mini) {
   const values = new Map(),
     charts = [];
   function group(keys, rate) {
-    const traits = keys.map((k) => readingNames[k]).join(" and "),
-      row = resourceElement("span", "resource-readings");
+    const row = resourceElement("span", "resource-readings");
     for (const k of keys) {
       const tag = resourceElement("span", "resource-value");
       if (keys.length > 1) {
@@ -5552,20 +5694,23 @@ function resourceCard(kind, mount, mini) {
     node.append(row, chart);
     const scale = mini ? null : resourceElement("small", "resource-axis");
     const peak = mini ? null : resourceElement("small", "resource-peak");
+    let inspect;
     if (scale) {
+      scale.dir = peak.dir = "auto";
       const caption = resourceElement("span", "resource-chart-caption");
       caption.append(peak, scale);
       node.append(caption);
+      inspect = resourceInspector(chart, keys, rate, mount, caption, index, claim);
     }
-    charts.push({ keys, rate, chart, scale, peak, traits });
+    charts.push({ keys, rate, chart, scale, peak, inspect });
   }
   group(def.keys, kind === "network");
   if (!mini && def.rates) group(def.rates, true);
   return {
     node,
-    update(samples, interval) {
+    update(samples, interval, reset = false) {
       const last = samples.at(-1);
-      for (const { keys, rate, chart, scale, peak, traits } of charts) {
+      for (const { keys, rate, chart, scale, peak, inspect } of charts) {
         const all = keys.map((key) =>
           samples
             .map((s) => resourcePoint(s, key, mount))
@@ -5574,21 +5719,8 @@ function resourceCard(kind, mount, mini) {
         const highs = all.map((values) => values.length ? Math.max(...values) : null);
         const max = rate ? resourceScale(Math.max(0, ...highs)) : 100;
         for (let i = 0; i < keys.length; i++) {
-          const k = keys[i],
-            value = last ? resourcePoint(last, k, mount) : null;
-          let label = displayReading(value, rate);
-          if (!mini && (k === "ram" || k === "used")) {
-            const src = k === "ram" ? last : last?.disks?.[mount];
-            const used = resourceBytes(
-                k === "ram" ? src?.ramUsedBytes : src?.usedBytes,
-              ),
-              total = resourceBytes(
-                k === "ram" ? src?.ramTotalBytes : src?.totalBytes,
-              );
-            if (used || total)
-              label = `${used ?? "—"} / ${total ?? "—"}${value === null ? "" : ` (${label})`}`;
-          }
-          resourceText(values.get(k), label);
+          const k = keys[i];
+          resourceText(values.get(k), resourceReading(last, k, mount, rate, !mini));
           const d = resourceSeries(
             samples,
             k,
@@ -5612,17 +5744,10 @@ function resourceCard(kind, mount, mini) {
             scale,
             peaks.length ? caption : "No samples",
           );
-          chart.setAttribute("role", "img");
-          chart.removeAttribute("aria-hidden");
-          const descriptions = all.map((nums, i) =>
-            nums.length
-              ? `${readingNames[keys[i]]}: ${displayReading(Math.min(...nums), rate)} to ${displayReading(highs[i], rate)}`
-              : `${readingNames[keys[i]]}: no samples`,
-          );
-          chart.setAttribute(
-            "aria-label",
-            `${traits}, past 3 minutes. ${descriptions.join(". ")}`,
-          );
+          const ranges = all.map((nums, i) => nums.length
+            ? `${readingNames[keys[i]]}: ${displayReading(Math.min(...nums), rate)} to ${displayReading(highs[i], rate)}`
+            : `${readingNames[keys[i]]}: no samples`);
+          inspect(samples, interval, reset, ranges);
         }
       }
     },
@@ -5636,20 +5761,30 @@ export function installResourceMonitor(button, showDetails) {
   detail.id = "resource-details";
   const note = resourceElement("p", "resource-note");
   const grid = resourceElement("div", "resource-grid");
-  detail.append(note, grid);
+  const help = resourceElement("p", "sr-only", "Use Left and Right to read earlier and later samples. Home and End select the first and latest samples.");
+  help.id = "resource-inspection-help";
+  detail.append(note, help, grid);
   let last = null,
     visible = false,
     mountKey,
     miniCards = [],
     cards = [],
     interval = 3000,
-    samples = [];
+    samples = [],
+    clearSample, placeSample;
+  function claimSample(clear, place) {
+    if (clearSample !== clear) clearSample?.();
+    clearSample = clear;
+    placeSample = place;
+  }
+  byId("dialog-body").addEventListener("scroll", () => placeSample?.(), { passive: true });
+  new ResizeObserver(() => placeSample?.()).observe(grid);
   function build(wrapper, compact, mounts) {
     const list = [
-      resourceCard("cpu", null, compact),
-      resourceCard("ram", null, compact),
-      resourceCard("network", null, compact),
-      ...mounts.map((m) => resourceCard("disk", m, compact)),
+      resourceCard("cpu", null, compact, 0, claimSample),
+      resourceCard("ram", null, compact, 0, claimSample),
+      resourceCard("network", null, compact, 0, claimSample),
+      ...mounts.map((m, i) => resourceCard("disk", m, compact, i, claimSample)),
     ];
     wrapper.replaceChildren(...list.map((c) => c.node));
     return list;
@@ -5663,9 +5798,9 @@ export function installResourceMonitor(button, showDetails) {
         : "Resource readings unavailable.",
     );
   }
-  function updateDetail() {
+  function updateDetail(reset = false) {
     updateTime();
-    for (const card of cards) card.update(samples, interval);
+    for (const card of cards) card.update(samples, interval, reset);
   }
   function update(data, enabled = true, preferredMounts) {
     const has = Array.isArray(data?.samples) && data.samples.length > 0;
@@ -5684,6 +5819,7 @@ export function installResourceMonitor(button, showDetails) {
     visible = Boolean(enabled && has);
     button.hidden = !visible;
     if (key !== mountKey) {
+      clearSample = placeSample = undefined;
       mountKey = key;
       miniCards = build(mini, true, mounts);
       cards = build(grid, false, mounts);
@@ -5717,7 +5853,7 @@ export function installResourceMonitor(button, showDetails) {
   }
   button.onclick = () => {
     if (!visible || document.querySelector("dialog[open]")) return;
-    updateDetail();
+    updateDetail(true);
     showDetails(detail);
     if (detail.parentElement) detail.parentElement.scrollTop = 0;
   };
