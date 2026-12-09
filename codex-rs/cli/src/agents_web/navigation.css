@@ -640,10 +640,6 @@
   color: var(--muted);
   border-radius: 5px;
 }
-.row-pin .icon {
-  width: 14px;
-  height: 14px;
-}
 .row-pin:hover,
 .row-pin[aria-pressed="true"] {
   color: var(--accent);

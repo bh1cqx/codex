@@ -159,13 +159,14 @@ async function desktop(page, ids, observer) {
   );
   await verifyPinSpacing(page, target, 32);
   const entry = entryFor(row);
-  await entry
-    .locator('.row-pin[aria-pressed="true"] use[href="#pin"]')
-    .waitFor();
-  assert.equal(
-    await entry.locator('.session-face use[href="#pin"]').count(),
-    1,
-  );
+  const handle = entry.getByRole("button", { name: /^Unpin /, pressed: true });
+  await handle.waitFor();
+  assert.equal(await entry.locator(".session-face .row-pin").count(), 1);
+  const glyph = await handle.evaluate((button) => {
+    const { maskImage, width, height } = getComputedStyle(button, "::before");
+    return { painted: maskImage !== "none", width, height };
+  });
+  assert.deepEqual(glyph, { painted: true, width: "14px", height: "14px" });
   const more = entry.getByRole("button", { name: /^Actions for / });
   await more.click();
   await item(page, "Unpin").waitFor();
