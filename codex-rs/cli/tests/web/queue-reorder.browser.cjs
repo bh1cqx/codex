@@ -42,7 +42,9 @@ async function verify(browser, touch) {
         peer.onClose(() => peers.delete(peer));
       }
       let result;
-      if (method === "thread/resume")
+      if (method === "initialize")
+        result = { userAgent: "codex/0.174.0" };
+      else if (method === "thread/resume")
         result = {
           thread: {
             id,
@@ -110,6 +112,39 @@ async function verify(browser, touch) {
       );
     await order(p, ["First", "Second image", "Third"]);
     assert.equal(await p.locator("#queued-count").innerText(), "Queued (3)");
+    const edit = p.getByRole("button", { name: /^Edit queued message Second/ });
+    const remove = p.getByRole("button", { name: /^Remove queued message Second/ });
+    await remove.focus();
+    await p.keyboard.down("Space");
+    rows[2].input[0].text = "Second changed";
+    notify();
+    await order(p, ["First", "Second changed image", "Third"]);
+    await p.keyboard.up("Space");
+    assert(await remove.evaluate((el) => el === document.activeElement));
+    assert.deepEqual(writes, []);
+    await edit.focus();
+    await hit(button(other, "earlier", "Second"));
+    await order(p, ["Second changed image", "First", "Third"]);
+    assert(await edit.evaluate((el) => el === document.activeElement));
+    await button(p, "later", "Second").focus();
+    await p.keyboard.down("Enter");
+    await order(p, ["First", "Second changed image", "Third"]);
+    rows[2].input[0].text = "Second remote edit";
+    notify();
+    await order(p, ["First", "Second remote edit image", "Third"]);
+    await p.keyboard.down("Enter");
+    await p.keyboard.up("Enter");
+    await p.evaluate(() => new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done)),
+    ));
+    assert.equal(writes.length, 2);
+    assert(await button(p, "later", "Second").evaluate((el) => el === document.activeElement));
+    assert.deepEqual(writes.splice(0), [
+      ["B", retryId, "A", "C"], ["A", retryId, "B", "C"],
+    ]);
+    rows[2].input[0].text = "Second";
+    notify();
+    await order(p, ["First", "Second image", "Third"]);
     const earlier = button(p, "earlier", "Second");
     await earlier.focus();
     if (touch) await earlier.tap();
@@ -158,6 +193,8 @@ async function verify(browser, touch) {
       );
       assert.equal(writes.length, 3);
     }
+    await edit.focus();
+    await p.keyboard.down("Space");
     rows = [
       item("A", "First"),
       item(
@@ -167,6 +204,9 @@ async function verify(browser, touch) {
     ];
     notify();
     await order(p, ["First"]);
+    await p.keyboard.up("Space");
+    assert(await p.locator("#queued-count").evaluate((el) => el === document.activeElement));
+    assert(await p.locator("#dialog").isHidden());
     assert.equal(
       await p.locator("#queued-list .queue-move:visible").count(),
       0,
