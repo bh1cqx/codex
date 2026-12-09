@@ -12444,6 +12444,18 @@ function workspaceRootFacts(thread) {
   return rows.length ? rows : [["Workspace roots", "None"]];
 }
 
+function approvalReviewerLabel(reviewer) {
+  switch (reviewer) {
+    case "user":
+      return "You";
+    case "auto_review":
+    case "guardian_subagent":
+      return "Auto-reviewer";
+    default:
+      return reviewer;
+  }
+}
+
 function statusFacts(thread) {
   const usage = state.tokenUsage;
   const { used, size, percent } = contextWindow(usage);
@@ -12490,7 +12502,10 @@ function statusFacts(thread) {
           ? "Custom"
           : thread.approvalPolicy,
       ],
-      ["Approval reviewer", thread.approvalsReviewer],
+      [
+        "Approval reviewer",
+        typeof thread.approvalsReviewer === "string" ? thread.approvalsReviewer : null,
+      ],
       ["Permission profile", thread.activePermissionProfile?.id],
       ["Sandbox", thread.sandbox?.type],
     ],
@@ -12574,10 +12589,12 @@ function showSessionStatus() {
         action.setAttribute("aria-label", action.title);
         action.append(icon("copy-id"));
         const cell = el("dd");
+        const text =
+          label === "Approval reviewer" ? approvalReviewerLabel(value) : value;
         cell.append(
           label === "Permissions" && fullAccess
-            ? el("span", "full-access", value)
-            : value,
+            ? el("span", "full-access", text)
+            : text,
           action,
         );
         return [el("dt", "", label), cell];
