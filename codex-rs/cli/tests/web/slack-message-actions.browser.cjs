@@ -44,7 +44,9 @@ async function verify(browser, width) {
     const last = writes.at(-1);
     assert.equal(last.threadId, threadId);
     assert.equal(last.input.length, 1);
-    assert.deepEqual(JSON.parse(last.input[0].text.split("\n").at(-1)), { recipient, message: expected });
+    const literal = last.input[0].text;
+    assert.equal(literal.split("\n", 1)[0], `Send to ${JSON.stringify(recipient)} on Slack.`);
+    assert.equal(literal.slice(literal.indexOf("\n\n") + 2), expected);
   }
   try {
     await fixture([threadId], ({ id, method, params, peer }) => {
