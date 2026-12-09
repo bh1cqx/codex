@@ -41,8 +41,9 @@ async function setup(browser, mobile, { active = false, storageFull = false } = 
           ],
         }] } });
     } else if (q.method === "turn/start" || q.method === "thread/queue/add") {
+      const text = q.params.input[0].text;
       server.writes.push({ id: q.params.clientUserMessageId, method: q.method,
-        ...JSON.parse(q.params.input[0].text.split("\n").at(-1)) });
+        destinationLine: text.split("\n", 1)[0], message: text.slice(text.indexOf("\n\n") + 2) });
       if (server.mode === "hold") server.held = q;
       else if (server.mode === "reject" || server.mode === "side-disconnect") q.peer.send(JSON.stringify({
         id: q.id, error: server.mode === "reject" ? { code: -32602, message: "Request rejected" } :
@@ -106,8 +107,8 @@ async function interactions(browser, mobile) {
     await submit.press("Enter");
     await status.filter({ hasText: "Request rejected" }).waitFor();
     assert.equal(await submit.textContent(), "Retry request");
-    assert.deepEqual(server.writes.map(({ method, recipient, message: snapshot }) => [method, recipient, snapshot]),
-      [["turn/start", "Gate  Crew", message]]);
+    assert.deepEqual(server.writes.map(({ method, destinationLine, message: snapshot }) => [method, destinationLine, snapshot]),
+      [["turn/start", 'Send to "Gate  Crew" on Slack.', message]]);
     server.mode = "side-disconnect";
     await press(submit);
     await status.filter({ hasText: "Delivery unconfirmed" }).waitFor();
