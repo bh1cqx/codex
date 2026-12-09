@@ -1373,11 +1373,12 @@ kbd {
   margin: 0;
   font-size: var(--other-font-size, 16px);
 }
-#slack-recipient-picker label {
+#slack-recipient-picker label,
+#slack-saved-group:not([hidden]) {
   display: block;
   margin-block-start: 10px;
 }
-#slack-recipient-picker :is(input, select) {
+#slack-recipient-picker input {
   display: block;
   box-sizing: border-box;
   width: 100%;
@@ -1396,6 +1397,25 @@ kbd {
   overflow-wrap: anywhere;
   color: var(--muted);
 }
+#slack-share-saved {
+  max-block-size: min(10rem, 27dvh);
+  margin-block-start: 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+#slack-share-saved button {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 9px;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#slack-share-saved button:is(:hover, [aria-pressed="true"]) { background: var(--selected); }
+#slack-share-saved button:focus-visible { outline-offset: -3px; }
 #slack-share-status:not(:empty) { margin-block-start: 8px; }
 #slack-share-status[data-error] { color: var(--error); }
 #slack-share-reviewed { margin-block-start: 8px; }
@@ -3461,7 +3481,7 @@ kbd {
     min-inline-size: 44px;
     height: 44px;
   }
-  #slack-recipient-picker :is(input, select, button) { min-height: 44px; }
+  #slack-recipient-picker :is(input, button) { min-height: 44px; }
 }
 @container conversation (max-width: 480px) {
   .message.user { max-inline-size: calc(100% - 8px); }

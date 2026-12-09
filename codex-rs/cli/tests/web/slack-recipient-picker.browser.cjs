@@ -9,7 +9,7 @@ const command = { type: "commandExecution", id: "report", command: "show-report"
 const saved = ["@Rowan", "Gallery Team", "#notes"];
 const sendReply = (q, result) => q.peer.send(JSON.stringify({ id: q.id, result }));
 
-async function setup(browser, mobile, { active = false, storageFull = false } = {}) {
+async function setup(browser, mobile, { active = false, storageFull = false, recipients = saved } = {}) {
   const page = await browser.newPage({ viewport: { width: mobile ? 320 : 1360, height: 820 },
     isMobile: mobile, hasTouch: mobile });
   page.setDefaultTimeout(10000);
@@ -31,7 +31,7 @@ async function setup(browser, mobile, { active = false, storageFull = false } = 
     if (q.method === "web/catalogViews/owner") {
       sendReply(q, { owner: server.owner, accountPrincipal: server.principal });
     } else if (q.method === "web/preferences/get") {
-      sendReply(q, { colorScheme: "light", palette: "github", slackRecipients: saved });
+      sendReply(q, { colorScheme: "light", palette: "github", slackRecipients: recipients });
     } else if (q.method === "thread/resume" || q.method === "thread/read") {
       sendReply(q, { thread: { id: thread, name: "Gallery", cwd: "/project", canAcceptDirectInput: true,
         status: { type: active ? "active" : "idle" } }, initialTurnsPage: { nextCursor: null, data: [{
@@ -75,9 +75,15 @@ async function interactions(browser, mobile) {
   try {
     await page.evaluate(() => { document.documentElement.dir = "rtl"; });
     await open(prompt, true);
-    assert.equal(await field.evaluate(e => document.activeElement === e), true);
-    assert.deepEqual(await pop.getByRole("combobox").locator("option").allTextContents(), ["Choose a recipient", ...saved]);
-    await pop.getByRole("combobox").selectOption("Gallery Team");
+    const choices = pop.getByRole("group", { name: "Saved recipients" }).getByRole("button");
+    assert(await choices.first().evaluate(e => document.activeElement === e));
+    assert.deepEqual(await choices.allTextContents(), saved);
+    await page.keyboard.press("ArrowDown");
+    assert(await choices.nth(1).evaluate(e => document.activeElement === e));
+    assert.equal(await field.inputValue(), "");
+    await page.keyboard.press("Space");
+    assert(await submit.evaluate(e => document.activeElement === e));
+    assert.equal(await choices.nth(1).getAttribute("aria-pressed"), "true");
     assert.equal(await field.inputValue(), "Gallery Team");
     const { rect, controls, overflow, width } = await pop.evaluate(el => ({
       rect: el.getBoundingClientRect().toJSON(), controls: [...el.querySelectorAll("button:not([hidden]),input,select")]
@@ -194,6 +200,43 @@ async function disconnectedOwner(browser, mobile, boundary) {
   } finally { await page.close(); }
 }
 
+async function savedChoices(browser, mobile, recipients) {
+  const { page, server, pop, field, submit, open, closed } = await setup(browser, mobile, { recipients });
+  try {
+    await open();
+    const list = pop.getByRole("group", { name: "Saved recipients" });
+    const choices = list.getByRole("button");
+    if (!recipients.length) {
+      assert(await list.isHidden());
+      assert(await field.evaluate(el => el === document.activeElement));
+      assert(await submit.isDisabled());
+      return;
+    }
+    assert.deepEqual(await choices.evaluateAll(nodes => nodes.map(n => n.value)), recipients);
+    assert(await choices.first().evaluate(el => el === document.activeElement));
+    assert(await submit.isDisabled());
+    if (recipients.length > 1) {
+      assert(await choices.first().evaluate(el => el.parentElement.scrollHeight > el.parentElement.clientHeight));
+      await page.keyboard.press("End");
+      assert(await choices.last().evaluate(el => el === document.activeElement));
+      assert.equal(await field.inputValue(), "");
+      await page.keyboard.press("Tab");
+      assert(await field.evaluate(el => el === document.activeElement));
+      await page.keyboard.press("Shift+Tab");
+      assert(await choices.last().evaluate(el => el === document.activeElement));
+    }
+    await page.keyboard.press("Enter");
+    assert.equal(await field.inputValue(), recipients.at(-1));
+    assert(await submit.evaluate(el => el === document.activeElement));
+    assert.equal(server.writes.length, 0);
+    server.mode = "ack";
+    await page.keyboard.press("Space");
+    await closed();
+    assert.equal(server.writes.length, 1);
+    assert.equal(server.writes[0].destinationLine, `Send to ${JSON.stringify(recipients.at(-1))} on Slack.`);
+  } finally { await page.close(); }
+}
+
 async function remountedCommand(browser, mobile) {
   const { page, server, pop, field, submit, status, press, open, closed } = await setup(browser, mobile, { active: true });
   const action = page.getByRole("button", { name: "Send command output to Slack" });
@@ -240,6 +283,8 @@ async function remountedCommand(browser, mobile) {
   try {
     for (const mobile of [false, true]) {
       await interactions(browser, mobile);
+      for (const names of [[], ["李  明"], [...Array.from({ length: 25 }, (_, i) => "#room-" + i), "Amé", "Ame\u0301"]])
+        await savedChoices(browser, mobile, names);
       console.log(mobile ? "320px" : "1360px", "recipient, keyboard, RTL placement, rejection and deliberate retry passed");
       for (const boundary of ["same", "different", "provider"]) await disconnectedOwner(browser, mobile, boundary);
       console.log(mobile ? "320px" : "1360px", "same account, new account and provider-only reconnect passed");

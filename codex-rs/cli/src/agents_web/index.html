@@ -1465,9 +1465,10 @@
     <div id="row-feedback" role="status" hidden></div>
     <div id="slack-recipient-picker" popover="auto" role="dialog" aria-labelledby="slack-recipient-title">
       <h2 id="slack-recipient-title">Send to Slack</h2>
-      <label id="slack-saved-label" hidden>Saved recipients
-        <select id="slack-share-saved"></select>
-      </label>
+      <div id="slack-saved-group" role="group" aria-labelledby="slack-saved-label" hidden>
+        <span id="slack-saved-label">Saved recipients</span>
+        <div id="slack-share-saved"></div>
+      </div>
       <label>Recipient
         <input id="slack-share-recipient" name="recipient" type="text" placeholder="Name or channel"
           autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="slack-share-status" />

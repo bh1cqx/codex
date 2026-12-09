@@ -35,7 +35,7 @@ async function verify(browser, width) {
     await press(control);
     await picker.waitFor();
     const before = writes.length;
-    if (saved) await picker.getByRole("combobox").selectOption(recipient);
+    if (saved) await press(picker.getByRole("group", { name: "Saved recipients" }).getByRole("button", { name: recipient, exact: true }));
     else await picker.getByRole("textbox", { name: "Recipient", exact: true }).fill(recipient);
     assert.equal(writes.length, before);
     await press(picker.getByRole("button", { name: "Send", exact: true }));
