@@ -2222,6 +2222,50 @@ test("resolves legacy grouping by device and validates independent changes", asy
   assert.equal(client.state.preferencesError, null);
 });
 
+test("validates prompt pinning by device and preserves omitted host preferences", async (t) => {
+  const base = { colorScheme: "dark", palette: "classic" };
+  const saved = { ...base };
+  const writes = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/preferences/update") return;
+    writes.push(q.params);
+    Object.assign(saved, q.params);
+    p.respond(q, saved);
+    return true;
+  });
+  const keys = ["desktopPinTurnPrompt", "mobilePinTurnPrompt"];
+  for (const key of keys) assert(!Object.hasOwn(client.state.preferences, key));
+  await client.updatePreferences({ mobilePinTurnPrompt: true });
+  assert.equal(client.state.preferences.mobilePinTurnPrompt, true);
+  assert(!Object.hasOwn(client.state.preferences, "desktopPinTurnPrompt"));
+  await client.updatePreferences({ desktopPinTurnPrompt: false });
+  assert.equal(client.state.preferences.desktopPinTurnPrompt, false);
+  assert.equal(client.state.preferences.mobilePinTurnPrompt, true);
+
+  const previous = client.state.preferences;
+  for (const key of keys) {
+    for (const value of [null, "true", 1]) {
+      peer.notify("web/preferences/changed", { ...saved, [key]: value });
+      assert.match(client.state.preferencesError, /invalid appearance/);
+      assert.strictEqual(client.state.preferences, previous);
+      await assert.rejects(client.updatePreferences({ [key]: value }), /pin/i);
+    }
+  }
+  assert.deepEqual(writes, [
+    { mobilePinTurnPrompt: true },
+    { desktopPinTurnPrompt: false },
+  ]);
+  peer.notify("web/preferences/changed", {
+    ...base,
+    desktopPinTurnPrompt: true,
+  });
+  assert.equal(client.state.preferences.desktopPinTurnPrompt, true);
+  assert(!Object.hasOwn(client.state.preferences, "mobilePinTurnPrompt"));
+  peer.notify("web/preferences/changed", base);
+  for (const key of keys) assert(!Object.hasOwn(client.state.preferences, key));
+  assert.equal(client.state.preferencesError, null);
+});
+
 test("accepts older host widths as automatic and rejects invalid values without changing the saved size", async (t) => {
   const { client, peer } = await fixture(t);
   const base = {

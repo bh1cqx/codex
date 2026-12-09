@@ -843,7 +843,7 @@ let previousQuestions;
 let previousSubmittedQuestions,
   previousUnconfirmedQuestions,
   previousQuestionAvailability;
-let previousGroupMode;
+let previousGroupMode, previousPinPrompt;
 let previousFirst;
 let lastError;
 let previousMain;
@@ -8450,6 +8450,96 @@ for (const panel of [catalogDecisionCheck, inboxDecisionCheck]) {
 $("open-decision-inbox").onclick = () =>
   openDecisionInbox(false, $("query").value);
 const scroller = $("history");
+const pinnedPrompt = $("pinned-turn-prompt");
+const promptMarkerSelector = "[data-turn-start], .message.user, .history-gap";
+let promptMarkers = [], promptOwner, pinnedOriginal, promptFrame;
+const promptObserver = new MutationObserver((records) => {
+  for (const record of records) {
+    for (const nodes of [record.addedNodes, record.removedNodes]) {
+      for (const node of nodes) {
+        if (node.matches?.(promptMarkerSelector)) {
+          readPromptMarkers();
+          return;
+        }
+      }
+    }
+  }
+});
+
+function clearPinnedPrompt() {
+  pinnedOriginal = undefined;
+  if (!pinnedPrompt.hidden) {
+    const focused = document.activeElement === pinnedPrompt;
+    pinnedPrompt.hidden = true;
+    pinnedPrompt.querySelector(".pinned-prompt-text").textContent = "";
+    if (focused && scroller.clientHeight) scroller.focus({ preventScroll: true });
+  }
+}
+
+function readPromptMarkers() {
+  promptMarkers = $("messages").querySelectorAll(`:scope > :is(${promptMarkerSelector})`);
+  schedulePinnedPrompt();
+}
+
+function stopPinnedPrompt() {
+  if (promptOwner === undefined) return;
+  promptObserver.disconnect();
+  promptMarkers = [];
+  promptOwner = undefined;
+  clearPinnedPrompt();
+}
+
+function updatePinnedPrompt() {
+  promptFrame = 0;
+  if (promptOwner !== state.selectedId || !promptMarkers.length ||
+      !scroller.clientHeight) {
+    clearPinnedPrompt();
+    return;
+  }
+  const top = scroller.getBoundingClientRect().top;
+  let lo = 0, hi = promptMarkers.length;
+  while (lo < hi) {
+    const middle = Math.floor((lo + hi) / 2);
+    if (promptMarkers[middle].getBoundingClientRect().top <= top) lo = middle + 1;
+    else hi = middle;
+  }
+  const row = promptMarkers[lo - 1];
+  if (!row?.matches(".message.user") || row.getBoundingClientRect().bottom > top) {
+    clearPinnedPrompt();
+    return;
+  }
+  if (row === pinnedOriginal) return;
+  const content = row.querySelector(".user-content");
+  const text = content && Array.from(content.children, (part) =>
+    part.textContent.trim() || part.getAttribute("alt") || "",
+  ).filter(Boolean).join(" ");
+  if (!text) {
+    clearPinnedPrompt();
+    return;
+  }
+  pinnedOriginal = row;
+  const excerpt = text.length > 512 ? text.slice(0, 512).toWellFormed() + "…" : text;
+  pinnedPrompt.querySelector(".pinned-prompt-text").textContent = excerpt;
+  pinnedPrompt.hidden = false;
+}
+
+function schedulePinnedPrompt() {
+  if (promptMarkers.length && !promptFrame)
+    promptFrame = requestAnimationFrame(updatePinnedPrompt);
+}
+
+pinnedPrompt.onclick = () => {
+  const prompt = pinnedOriginal;
+  if (!prompt?.isConnected || promptOwner !== state.selectedId) return;
+  cancelReadingPosition();
+  followingLatest = false;
+  clearPinnedPrompt();
+  prompt.tabIndex = -1;
+  prompt.focus({ preventScroll: true });
+  prompt.scrollIntoView({ block: "start", inline: "nearest" });
+  $("jump").hidden = false;
+};
+
 let followingLatest = true;
 let touchingHistory = false;
 let historyInputFrame = 0;
@@ -8549,6 +8639,7 @@ const historyResize = new ResizeObserver((entries) => {
       `${scroller.offsetWidth - scroller.clientWidth}px`,
     );
   if (!restoreDuoReading()) alignHistoryBottom();
+  schedulePinnedPrompt();
   checkViewedResult();
 });
 historyResize.observe(scroller);
@@ -9074,6 +9165,7 @@ function checkViewedResult() {
   });
 }
 scroller.onscroll = () => {
+  schedulePinnedPrompt();
   if (!scroller.clientHeight || restoreDuoReading()) return;
   const top = scroller.scrollTop;
   const gap = scroller.scrollHeight - scroller.clientHeight - top;
@@ -10539,6 +10631,10 @@ function renderHistory(changedThread) {
     mobile ? "mobileKeepCurrentGroupCollapsed" : "desktopKeepCurrentGroupCollapsed"
   ];
   const groupMode = groups === "collapsed" && !keepCollapsed ? "live" : groups;
+  const pinPrompt = Boolean(
+    state.preferences?.[mobile ? "mobilePinTurnPrompt" : "desktopPinTurnPrompt"] &&
+    ["online", "offline"].includes(client.historyAvailability(state.selectedId)),
+  );
   const availability = questionAvailability(state.selectedId);
   const checkpoints = client.canRevert();
   const forkAccess = client.canForkThroughTurn();
@@ -10579,6 +10675,7 @@ function renderHistory(changedThread) {
     previousUnconfirmedQuestions === state.unconfirmedQuestions &&
     previousQuestionAvailability === availability &&
     previousGroupMode === groupMode &&
+    previousPinPrompt === pinPrompt &&
     previousLiveTurn === liveTurn &&
     $("older").hidden === !canLoadEarlier
   )
@@ -10612,6 +10709,7 @@ function renderHistory(changedThread) {
   previousUnconfirmedQuestions = state.unconfirmedQuestions;
   previousQuestionAvailability = availability;
   previousGroupMode = groupMode;
+  previousPinPrompt = pinPrompt;
   previousLiveTurn = liveTurn;
   const entries = [];
   const hooks = new Map();
@@ -10902,6 +11000,13 @@ function renderHistory(changedThread) {
   }
   const restoreSelection = selectedCommandOutput();
   reconcile($("messages"), entries);
+  if (!pinPrompt) stopPinnedPrompt();
+  else if (promptOwner !== state.selectedId) {
+    clearPinnedPrompt();
+    promptOwner = state.selectedId;
+    promptObserver.observe($("messages"), { childList: true });
+    readPromptMarkers();
+  } else schedulePinnedPrompt();
   restoreSelection?.();
   renderedResult =
     entries.length > newestTurnOffset
@@ -16807,6 +16912,7 @@ function render() {
   }
   renderGoal();
   if (!detail) {
+    stopPinnedPrompt();
     if (savedChildren) renderChildAgents(true);
     setTabTitle("Agents");
     return;

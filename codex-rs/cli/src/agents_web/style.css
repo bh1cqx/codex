@@ -3178,6 +3178,42 @@ kbd {
     align-items: center;
   }
 }
+.pinned-prompt-slot {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 0;
+}
+#pinned-turn-prompt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-inline-end: 3px solid var(--user-rail);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: var(--soft-shadow);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--other-font-size, 13px);
+  text-align: start;
+}
+#pinned-turn-prompt .icon {
+  flex: none;
+  color: var(--user-rail);
+}
+.pinned-prompt-text {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (pointer: coarse) {
+  #pinned-turn-prompt { min-height: 44px; }
+}
 #messages {
   display: grid;
   gap: 6px;
