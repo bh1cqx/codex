@@ -1799,6 +1799,8 @@ export function installRowMenu(
       rowAnchor.before === entry.previousElementSibling?.id &&
       rowAnchor.after === entry.nextElementSibling?.id &&
       (layoutScroll ||
+        (followLayout && openedWhileChecking &&
+          rowAnchor.top === scrollRoot.scrollTop && rowAnchor.left === scrollRoot.scrollLeft) ||
         (rowAnchor.pinned && Math.abs(contentTop - rowAnchor.contentTop) >= 1));
     if (
       visible &&
@@ -1964,6 +1966,8 @@ export function installRowMenu(
         pinned: entry.hasAttribute("data-pinned"),
         before: entry.previousElementSibling?.id,
         after: entry.nextElementSibling?.id,
+        top: scrollRoot.scrollTop,
+        left: scrollRoot.scrollLeft,
         contentTop:
           triggerBox.top - scrollRoot.getBoundingClientRect().top + scrollRoot.scrollTop,
       };
