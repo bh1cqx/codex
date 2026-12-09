@@ -167,6 +167,8 @@ Idle and saved sessions show **Last turn failed** above the last interaction whe
 
 Sessions waiting for you have a tinted row and a solid status badge. **Needs input** marks an unanswered question, including one Codex asked while continuing its work. **Approval** marks a decision about a command, file change, or permission. The **Needs you** filter brings these sessions together.
 
+An amber diamond on the main console’s terminal tab icon means that a loaded session needs attention. Session, diff, and file pop-outs keep the plain terminal icon.
+
 Choose **Needs you → Decision inbox** to review requests across the loaded sessions. Questions and approvals appear under **Decisions**. Errors have their own section. Select a session to open its current request. If several requests are pending, use **Pending decisions** to choose a question or approval by name. **Next decision** moves only when you choose it. Closing the inbox returns to the catalog or conversation you were using. Generic MCP requests that ask you to visit a website show the server's message and the HTTPS destination. Open the link, finish on the site, and choose **Mark complete**, or choose **Decline** or **Cancel**. Opening the page sends no decision.
 
 Choose **Check older sessions** in Needs you or the decision inbox to look for unanswered questions in saved sessions. The check follows your directory and color filters. In the inbox opened from the top-bar activity count, **Check older sessions** covers all directories. The count updates as recorded decisions are found. **Stop checking** pauses the search. **Continue checking** or **Retry check** resumes it.
