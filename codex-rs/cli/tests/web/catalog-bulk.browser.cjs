@@ -254,7 +254,7 @@ function mockClipboard() {
     },
   });
 }
-async function pendingCatalogMenu(browser, mobile) {
+async function pendingCatalogMenu(browser, mobile, chooseAnother = false) {
   const page = await browser.newPage({
     viewport: { width: mobile ? 320 : 1280, height: 800 }, isMobile: mobile, hasTouch: mobile,
   });
@@ -270,7 +270,8 @@ async function pendingCatalogMenu(browser, mobile) {
     const owner = api.holdOwnerCheck();
     api.reconnect();
     await catalog.requested;
-    const more = entry(page, b).locator(".row-more");
+    const target = chooseAnother ? a : b;
+    const more = entry(page, target).locator(".row-more");
     if (mobile) await more.tap();
     else await more.click();
     const checking = menu(page).getByRole("status");
@@ -284,11 +285,11 @@ async function pendingCatalogMenu(browser, mobile) {
     owner.release();
     const preview = item(page, "Preview session");
     await preview.waitFor();
-    await expectSelection(page, [b]);
+    await expectSelection(page, [target]);
     assert(await page.locator("#catalog-preview").isHidden());
     if (mobile) await preview.tap();
     else await preview.press("Enter");
-    await page.locator("#catalog-preview-title").getByText(names[1], { exact: true }).waitFor();
+    await page.locator("#catalog-preview-title").getByText(chooseAnother ? names[0] : names[1], { exact: true }).waitFor();
   } finally {
     await page.close();
   }
@@ -1262,6 +1263,7 @@ if (require.main === module)
       for (const mobile of [false, true]) {
         await reconnectSelection(b, mobile);
         await pendingCatalogMenu(b, mobile);
+        await pendingCatalogMenu(b, mobile, true);
         await pendingRowMenu(b, mobile);
         await selectionWork(b, mobile);
         await copyDirectory(b, mobile);
