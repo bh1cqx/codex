@@ -418,6 +418,77 @@ async function review(browser, width, capture = async () => {}) {
     await other.close();
   }
 }
+async function previewQuestions(browser, width) {
+  const page = await browser.newPage({
+    viewport: { width, height: 840 }, isMobile: width === 320, hasTouch: width === 320,
+  });
+  const other = await browser.newPage();
+  try {
+    const host = sample("github", "light", true);
+    await host.setup(page);
+    await host.setup(other);
+    await page.goto(origin + "/#token=field");
+    await state(page, idle, "input");
+    const first = "Which regions should the report include?";
+    const second = "Which period should it cover?";
+    const owner = row(page, idle);
+    const preview = page.locator("#catalog-preview");
+    const pending = preview.getByRole("region", { name: "Pending questions" });
+    const titles = pending.getByRole("listitem");
+    const filter = page.locator('#filters [data-filter="attention"]');
+    if (await filter.isVisible()) await filter.click();
+    else await page.locator("#more-filters").selectOption("attention");
+    const reads = host.historyCalls.length;
+    if (width === 320) {
+      await page.locator(`#session-entry-${idle} .row-more`).tap();
+      await page.getByRole("menuitem", { name: "Preview session", exact: true }).tap();
+    } else await owner.press("p");
+    await pending.waitFor();
+    assert.deepEqual(await titles.allTextContents(), [first, second]);
+    assert.equal(await pending.locator("input, textarea, button, select").count(), 0);
+    assert.equal(await preview.locator("#catalog-preview-reply").innerText(), "Checking the remaining reports.");
+    assert.equal(host.historyCalls.length, reads);
+    await preview.press("Escape");
+    const all = page.locator('#filters [data-filter="all"]');
+    if (await all.isVisible()) await all.click();
+    else await page.locator("#more-filters").selectOption("all");
+    await state(page, idle, "input");
+    if (width === 320) await page.locator("#select-sessions").tap();
+    for (const id of [failed, idle]) {
+      if (width === 320) await row(page, id).tap();
+      else await row(page, id).click({ modifiers: ["Control"] });
+    }
+    await page.locator("#selection-actions").click();
+    await page.getByRole("menuitem", { name: "Preview selected sessions" }).click();
+    await preview.getByRole("heading", { name: "Selected sessions" }).waitFor();
+    await pending.waitFor();
+    assert.deepEqual(await titles.allTextContents(), [first, second]);
+    await preview.getByRole("button", { name: "Next session" }).click();
+    assert(await pending.isHidden());
+    assert.equal(await preview.locator("#catalog-preview-questions li").count(), 0);
+    await preview.getByRole("button", { name: "Previous session" }).click();
+    await pending.waitFor();
+    await other.goto(`${origin}/?thread=${idle}#token=field`);
+    for (const [question, option] of [[first, "Both regions"], [second, "Month"]]) {
+      const form = other.locator(".feedback-request").filter({ hasText: question });
+      await form.getByRole("radio", { name: option, exact: true }).check();
+      await form.getByRole("button", { name: "Submit answer", exact: true }).click();
+      await preview.getByText(question, { exact: true }).waitFor({ state: "detached" });
+      if (question === first) {
+        await pending.getByText(second, { exact: true }).waitFor();
+        assert.deepEqual(await titles.allTextContents(), [second]);
+      }
+    }
+    assert(await preview.isVisible());
+    assert(await pending.isHidden());
+    assert(!new URL(page.url()).searchParams.has("thread"));
+    assert.equal(await page.locator("#session-selection-count").textContent(), "2 selected");
+  } finally {
+    await page.close();
+    await other.close();
+  }
+}
+
 async function unresolvedAsync(browser) {
   const catalog = await browser.newContext(),
     reader = await browser.newContext();
@@ -515,7 +586,10 @@ if (require.main === module)
       process.argv.includes("--webkit") ? webkit : chromium
     ).launch();
     try {
-      for (const w of [1320, 320]) await review(b, w);
+      for (const w of [1320, 320]) {
+        await review(b, w);
+        await previewQuestions(b, w);
+      }
       await unresolvedAsync(b);
     } finally {
       await b.close();
@@ -524,4 +598,4 @@ if (require.main === module)
     console.error(e);
     process.exitCode = 1;
   });
-module.exports = { review, sample, ids, unresolvedAsync };
+module.exports = { review, sample, ids, unresolvedAsync, previewQuestions };
