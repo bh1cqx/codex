@@ -655,7 +655,12 @@ export function installSelectionCopy({
       )
     )
       return null;
-    const raw = active.toString();
+    const output = target.closest(".command-output");
+    // Chromium's rendered selection omits the last newline of a command result.
+    const raw =
+      ranges.length === 1 && output?.contains(ranges[0].commonAncestorContainer)
+        ? ranges[0].toString()
+        : active.toString();
     return raw ? { raw, root, ranges } : null;
   }
   function markdown(pick) {
@@ -859,6 +864,18 @@ export function installSelectionCopy({
       event.key.toLowerCase() === "a"
         ? event.target
         : null;
+    if (
+      !event.defaultPrevented &&
+      !isCompositionKey(event) &&
+      keyboardSelectAll?.matches?.(".tool .command-output")
+    ) {
+      const text = keyboardSelectAll.firstChild;
+      if (text?.nodeType === Node.TEXT_NODE) {
+        event.preventDefault();
+        getSelection().setBaseAndExtent(text, 0, text, text.length);
+      }
+      return;
+    }
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10"))
       return;
     const pick = selection(event.target);
