@@ -6063,6 +6063,9 @@ dialog h2 {
   font: 12px/1.5 var(--mono);
   overflow-wrap: anywhere;
 }
+#diff-git-toggle {
+  display: none;
+}
 #diff-git-warnings {
   color: var(--attention);
   max-height: 5em;
@@ -6084,10 +6087,36 @@ dialog h2 {
   #diff-fold-all {
     min-height: 44px;
   }
+}
+@container diff (max-width: 640px) {
   #diff-git-source-info {
+    padding: 0 8px;
+  }
+  #diff-git-toggle {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    min-height: 44px;
+    padding: 2px 0;
+    text-align: start;
+  }
+  #diff-git-toggle[aria-expanded="true"] .icon {
+    transform: rotate(90deg);
+  }
+  #diff-git-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #diff-git-toggle[aria-expanded="false"] + #diff-git-info {
+    display: none;
+  }
+  #diff-git-info {
     max-height: 19dvh;
     overflow: auto;
-    padding-inline: 8px;
+    padding-bottom: 4px;
   }
 }
 .viewer-wrap {
