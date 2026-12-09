@@ -2187,6 +2187,10 @@ export function createAgentClient({
       !["auto", "collapsed", "expanded"].includes(activityGroups) ||
       !["expanded", "collapsed"].includes(desktopActivityGroups) ||
       !["expanded", "collapsed"].includes(mobileActivityGroups) ||
+      (Object.hasOwn(preferences, "desktopKeepCurrentGroupCollapsed") &&
+        typeof preferences.desktopKeepCurrentGroupCollapsed !== "boolean") ||
+      (Object.hasOwn(preferences, "mobileKeepCurrentGroupCollapsed") &&
+        typeof preferences.mobileKeepCurrentGroupCollapsed !== "boolean") ||
       !["raw", "markdown"].includes(copyFormat) ||
       !["auto", "unified", "split"].includes(diffLayout) ||
       typeof diffWrap !== "boolean" ||
@@ -8786,6 +8790,12 @@ export function createAgentClient({
           throw new Error(
             `Text sizes must be whole numbers between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE} pixels.`,
           );
+        if (
+          (key === "desktopKeepCurrentGroupCollapsed" ||
+            key === "mobileKeepCurrentGroupCollapsed") &&
+          typeof value !== "boolean"
+        )
+          throw new Error("Choose whether to keep the current activity group collapsed.");
         if (key === "sessionColorStyle" && !sessionColorStyles.has(value))
           throw new Error("Choose a marker or background for session colors.");
         if (key === "sessionColors" && !validSessionColors(value, true))

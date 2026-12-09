@@ -400,6 +400,10 @@ pub(super) struct Preferences {
         skip_serializing_if = "Option::is_none"
     )]
     mobile_activity_groups: Option<DeviceGroups>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    desktop_keep_current_group_collapsed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mobile_keep_current_group_collapsed: bool,
     #[serde(default, skip_serializing_if = "CopyFormat::is_raw")]
     copy_format: CopyFormat,
     #[serde(default, skip_serializing_if = "DiffLayout::is_auto")]
@@ -459,6 +463,8 @@ pub(super) struct Patch {
     activity_groups: Option<ActivityGroups>,
     desktop_activity_groups: Option<DeviceGroups>,
     mobile_activity_groups: Option<DeviceGroups>,
+    desktop_keep_current_group_collapsed: Option<bool>,
+    mobile_keep_current_group_collapsed: Option<bool>,
     copy_format: Option<CopyFormat>,
     diff_layout: Option<DiffLayout>,
     diff_wrap: Option<bool>,
@@ -563,7 +569,11 @@ impl Operation {
                 if !fields.is_empty()
                     && fields.iter().all(|(key, value)| match key.as_str() {
                         "sessionListWidth" => value.is_null() || value.is_u64(),
-                        "diffWrap" | "desktopViewerWrap" | "mobileViewerWrap" => value.is_boolean(),
+                        "diffWrap"
+                        | "desktopViewerWrap"
+                        | "mobileViewerWrap"
+                        | "desktopKeepCurrentGroupCollapsed"
+                        | "mobileKeepCurrentGroupCollapsed" => value.is_boolean(),
                         "desktopViewerFontSize" | "mobileViewerFontSize" => value.is_u64(),
                         "desktopHeader" | "mobileHeader" | "desktopFontSizes"
                         | "mobileFontSizes" => value.is_object(),
@@ -631,6 +641,12 @@ impl Store {
                     session_color_style: patch
                         .session_color_style
                         .unwrap_or(saved.session_color_style),
+                    desktop_keep_current_group_collapsed: patch
+                        .desktop_keep_current_group_collapsed
+                        .unwrap_or(saved.desktop_keep_current_group_collapsed),
+                    mobile_keep_current_group_collapsed: patch
+                        .mobile_keep_current_group_collapsed
+                        .unwrap_or(saved.mobile_keep_current_group_collapsed),
                     copy_format: patch.copy_format.unwrap_or(saved.copy_format),
                     diff_layout: patch.diff_layout.unwrap_or(saved.diff_layout),
                     desktop_viewer_wrap: patch.desktop_viewer_wrap.or(saved.desktop_viewer_wrap),
@@ -1050,6 +1066,8 @@ mod tests {
             json!({"desktopActivityGroups":{"expanded":null}}),
             json!({"mobileActivityGroups":"Expanded","desktopActivityGroups":"collapsed"}),
             json!({"mobileActivityGroups":false}),
+            json!({"mobileKeepCurrentGroupCollapsed":null}),
+            json!({"desktopKeepCurrentGroupCollapsed":"true"}),
             json!({"copyFormat":null}),
             json!({"copyFormat":"html"}),
             json!({"diffLayout":null}),
@@ -1555,6 +1573,44 @@ mod tests {
     }
 
     #[test]
+    fn current_group_choices_survive_independent_device_and_legacy_updates() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let original =
+            br#"{"colorScheme":"dark","palette":"classic","activityGroups":"collapsed"}"#;
+        fs::write(&store.path, original)?;
+        let old = store.execute(Operation::Get)?;
+        assert!(
+            !old.desktop_keep_current_group_collapsed && !old.mobile_keep_current_group_collapsed
+        );
+        assert_eq!(fs::read(&store.path)?, original);
+
+        let mobile = store.execute(update(json!({"mobileKeepCurrentGroupCollapsed": true})))?;
+        assert!(
+            mobile.mobile_keep_current_group_collapsed
+                && !mobile.desktop_keep_current_group_collapsed
+        );
+        let reopened = Store::new(home.path());
+        reopened.execute(update(json!({"activityGroups": "expanded"})))?;
+        let both = reopened.execute(update(json!({"desktopKeepCurrentGroupCollapsed": true})))?;
+        assert!(
+            both.desktop_keep_current_group_collapsed && both.mobile_keep_current_group_collapsed
+        );
+        let reset = store.execute(update(json!({"mobileKeepCurrentGroupCollapsed": false})))?;
+        assert!(
+            reset.desktop_keep_current_group_collapsed
+                && !reset.mobile_keep_current_group_collapsed
+        );
+        assert_eq!(reopened.execute(Operation::Get)?, reset);
+        assert!(
+            serde_json::to_value(reset)?
+                .get("mobileKeepCurrentGroupCollapsed")
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn header_overrides_merge_by_device_and_field_and_reset_without_rewriting_old_files()
     -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
@@ -1630,12 +1686,12 @@ mod tests {
         std::thread::scope(|s| -> anyhow::Result<()> {
             let dark = s.spawn(|| {
                 both_ready.wait();
-                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopViewerWrap":true,"desktopViewerFontSize":15,"desktopFontSizes":{"prompt":24},"desktopActivityGroups":"collapsed","desktopHeader":{"directory":false},"sessionColors":{(first_id.clone()):"amber"}})))
+                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopViewerWrap":true,"desktopViewerFontSize":15,"desktopFontSizes":{"prompt":24},"desktopActivityGroups":"collapsed","desktopKeepCurrentGroupCollapsed":true,"desktopHeader":{"directory":false},"sessionColors":{(first_id.clone()):"amber"}})))
             });
             let classic = s.spawn(|| {
                 both_ready.wait();
                 second.execute(update(
-                    json!({"palette":"classic","mobileViewerWrap":false,"mobileViewerFontSize":11,"desktopFontSizes":{"reply":18},"mobileFontSizes":{"prompt":11},"mobileActivityGroups":"expanded","desktopHeader":{"effort":false},"mobileHeader":{"status":false},"sessionColors":{(second_id.clone()):"green"}}),
+                    json!({"palette":"classic","mobileViewerWrap":false,"mobileViewerFontSize":11,"desktopFontSizes":{"reply":18},"mobileFontSizes":{"prompt":11},"mobileActivityGroups":"expanded","mobileKeepCurrentGroupCollapsed":true,"desktopHeader":{"effort":false},"mobileHeader":{"status":false},"sessionColors":{(second_id.clone()):"green"}}),
                 ))
             });
             dark.join().unwrap()?;
@@ -1657,6 +1713,8 @@ mod tests {
                 activity_groups: ActivityGroups::Collapsed,
                 resource_mounts: ResourceMounts::default(),
                 desktop_activity_groups: None,
+                desktop_keep_current_group_collapsed: true,
+                mobile_keep_current_group_collapsed: true,
                 mobile_activity_groups: Some(DeviceGroups::Expanded),
                 copy_format: CopyFormat::Raw,
                 diff_layout: DiffLayout::Split,
