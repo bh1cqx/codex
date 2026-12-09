@@ -438,6 +438,122 @@ async function checkDraftPlacement(browser, mobile) {
   }
 }
 
+async function previewDraft(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1360, height: 800 }, isMobile: phone, hasTouch: phone,
+  });
+  page.setDefaultTimeout(5000);
+  const draft = "Keep the sample 📦\nآخر سطر  ";
+  const session = (id, i) => ({
+    id, name: `Example ${i}`, cwd: "/sample", status: { type: "idle" }, updatedAt: 4 - i,
+    canAcceptDirectInput: i === 0, historyMode: "paginated",
+  });
+  const sessions = ids.slice(0, 2).map(session);
+  let peer, release, hold = false, resumes = 0, submissions = 0;
+  const use = (button) => phone ? button.tap() : button.press("Enter");
+  const primary = page.locator("#catalog-preview-open");
+  const preview = page.locator("#catalog-preview");
+  const editor = page.locator("#message");
+  const back = page.locator("#back");
+  const focused = (el) => el === document.activeElement;
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  async function open(id) {
+    if (phone) {
+      await page.locator(`#session-entry-${id} .row-more`).tap();
+      await use(page.getByRole("menuitem", { name: "Preview session", exact: true }));
+    } else await row(page, id).press("p");
+    await preview.waitFor();
+  }
+  try {
+    await page.addInitScript(({ ids, draft }) => {
+      if (sessionStorage.getItem("fixture-seeded")) return;
+      sessionStorage.setItem("fixture-seeded", "1");
+      sessionStorage.setItem(`codex-draft:${ids[0]}`, draft);
+      sessionStorage.setItem(`codex-draft:${ids[1]}`, "A separate note");
+    }, { ids, draft });
+    await fixture([], (request) => {
+      peer = request.peer;
+      const reply = (result) => peer.send(JSON.stringify({ id: request.id, result }));
+      const { method, params } = request;
+      if (method === "web/catalogViews/owner") reply({ owner: "a".repeat(64), accountPrincipal: true });
+      else if (method === "thread/list") reply({ data: params.archived || params.sectionId || params.sourceKinds?.length ? [] : sessions, nextCursor: null });
+      else if (method === "thread/resume") {
+        resumes++;
+        const finish = () => reply({ thread: sessions.find((s) => s.id === params.threadId), initialTurnsPage: { data: [], nextCursor: null } });
+        if (hold) release = finish;
+        else finish();
+      } else {
+        if (["turn/start", "turn/steer", "thread/queue/add"].includes(method)) submissions++;
+        return false;
+      }
+      return true;
+    })(page);
+    await page.goto(`${origin}/#token=test`);
+    await row(page, ids[0]).waitFor();
+    await open(ids[0]);
+    assert.equal(await primary.textContent(), "Open session");
+    await page.locator("#catalog-preview-close").click();
+    const drafts = page.locator('#filters [data-filter="drafts"]');
+    if (await drafts.isVisible()) await use(drafts);
+    else await page.locator("#more-filters").selectOption("drafts");
+    await use(page.locator("#select-sessions"));
+    for (const id of ids.slice(0, 2)) await use(row(page, id));
+    await use(page.locator("#selection-actions"));
+    await use(page.getByRole("menuitem", { name: "Preview selected sessions", exact: true }));
+    await page.getByRole("dialog", { name: "Selected sessions" }).waitFor();
+    assert.equal(await primary.textContent(), "Edit draft");
+    await primary.focus();
+    await page.keyboard.down("Space");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.up("Space");
+    assert.equal(await primary.textContent(), "Open session");
+    assert(await preview.isVisible());
+    assert.equal(resumes, 0);
+    await page.keyboard.press("ArrowLeft");
+    const box = await primary.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    sessions[0].canAcceptDirectInput = false;
+    await page.locator("#refresh").evaluate((button) => button.click());
+    await preview.getByRole("button", { name: "Open session" }).waitFor();
+    await page.mouse.up();
+    assert(await preview.isVisible());
+    assert.equal(resumes, 0);
+    sessions[0].canAcceptDirectInput = true;
+    await page.locator("#refresh").evaluate((button) => button.click());
+    await preview.getByRole("button", { name: "Edit draft" }).waitFor();
+    hold = true;
+    if (phone) await primary.tap();
+    else {
+      await primary.focus();
+      await page.keyboard.down("Enter");
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+    }
+    await editor.waitFor();
+    assert(await editor.evaluate(focused));
+    assert.deepEqual(await editor.evaluate((el) => [el.selectionStart, el.selectionEnd]), [draft.length, draft.length]);
+    await page.keyboard.type("!");
+    assert.equal(await editor.inputValue(), draft + "!");
+    await back.focus();
+    assert(release);
+    release();
+    await page.locator("#attach-image:enabled").waitFor();
+    assert(await back.evaluate(focused));
+    assert.equal(submissions, 0);
+    await use(back);
+    await use(page.locator("#clear-session-selection"));
+    await open(ids[1]);
+    assert.equal(await primary.textContent(), "Open session");
+    await peer.close({ code: 1000 });
+    await preview.waitFor({ state: "hidden" });
+    await frames();
+    assert.equal(resumes, 1);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
@@ -447,6 +563,7 @@ async function checkDraftPlacement(browser, mobile) {
     await checkDraftPlacement(browser, true);
     await check(browser, false);
     await check(browser, true);
+    for (const phone of [false, true]) await previewDraft(browser, phone);
   } finally {
     await browser.close();
   }
