@@ -92,6 +92,63 @@ async function check(browser, touch) {
     const focusId = () =>
       page.evaluate(() => document.activeElement.dataset.threadId);
     const scrollTop = () => catalog.evaluate((node) => node.scrollTop);
+    const preview = page.getByRole("dialog", { name: "Session preview" });
+    const centerHit = () => {
+      const row = document.activeElement;
+      const { left, top, width, height } = row.getBoundingClientRect();
+      return row.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+    };
+    const closePreviewAt = async (index) => {
+      await page.keyboard.press("Escape");
+      await preview.waitFor({ state: "hidden" });
+      assert.equal(await focusId(), ids[index]);
+      await page.waitForFunction(centerHit, undefined, { timeout: 4000 });
+    };
+    await sessions.first().press("p");
+    await preview.waitFor();
+    for (let i = 0; i < 20; i++) await page.keyboard.press("ArrowRight");
+    await closePreviewAt(20);
+    for (const edge of ["above", "below", "center"]) {
+      await sessions.nth(20).evaluate((node, edge) => {
+        const pane = document.getElementById("catalog");
+        const view = pane.getBoundingClientRect();
+        const row = node.getBoundingClientRect();
+        const top = edge === "above" ? view.top + 8 - row.height
+          : edge === "below" ? view.bottom - 8 : view.top + (view.height - row.height) / 2;
+        pane.scrollTop += row.top - top;
+      }, edge);
+      await sessions.nth(edge === "above" ? 21 : 19).evaluate((row) => row.focus({ preventScroll: true }));
+      await page.keyboard.press("p");
+      await preview.waitFor();
+      await page.keyboard.press(edge === "above" ? "ArrowLeft" : "ArrowRight");
+      const beforeClose = await scrollTop();
+      await closePreviewAt(20);
+      if (edge === "center") assert(Math.abs(await scrollTop() - beforeClose) <= 1);
+    }
+    if (touch) {
+      await page.locator("#grouping").selectOption("directory");
+      await sessions.nth(20).evaluate((node) => node.scrollIntoView({ block: "end" }));
+      const jump = page.locator("#catalog-group-jump");
+      await jump.waitFor();
+      await sessions.nth(20).evaluate((node) => {
+        const pane = document.getElementById("catalog");
+        const row = node.getBoundingClientRect();
+        const button = document.getElementById("catalog-group-jump").getBoundingClientRect();
+        pane.scrollTop += row.top + row.height / 2 - button.top - button.height / 2;
+      });
+      await page.waitForFunction(() => {
+        const row = document.querySelectorAll("#session-list .session-row")[20];
+        const box = row.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return document.getElementById("catalog-group-jump").contains(hit);
+      }, undefined, { timeout: 4000 });
+      await sessions.nth(19).evaluate((row) => row.focus({ preventScroll: true }));
+      await page.keyboard.press("p");
+      await preview.waitFor();
+      await preview.getByRole("button", { name: "Next session" }).tap();
+      await closePreviewAt(20);
+      await page.locator("#grouping").selectOption("recent");
+    }
     await sessions.nth(4).focus();
     const before = await scrollTop();
     await page.keyboard.press("PageDown");
