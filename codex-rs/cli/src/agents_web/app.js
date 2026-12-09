@@ -3222,7 +3222,8 @@ async function runBatch(ids, action, names, options = {}) {
 }
 const previewPanel = $("catalog-preview");
 const previewMark = $("catalog-preview-mark");
-let catalogPreview, pressedPreviewReceipt;
+const previewOpen = $("catalog-preview-open");
+let catalogPreview, pressedPreviewReceipt, pressedPreviewAction;
 function previewMember(id) {
   const entry = $(`session-entry-${id}`);
   return entry && !entry.hidden && catalogOwner === state.catalogAccount
@@ -3311,6 +3312,11 @@ function syncCatalogPreview() {
   const thread = previewMember(id);
   if (!thread) return closeCatalogPreview();
   syncPreviewDraft(filter === "drafts" ? id : null);
+  const edit = filter === "drafts" && canEditDraft(id);
+  if (view.primary?.id !== id || view.primary.edit !== edit) {
+    view.primary = { id, edit };
+    previewOpen.textContent = edit ? "Edit draft" : "Open session";
+  }
   const index = ids.indexOf(id);
   const runtime = catalogStatus(thread);
   const host = $("catalog-preview-badge");
@@ -3456,12 +3462,28 @@ previewMark.onclick = async (event) => {
 $("catalog-preview-close").onclick = () => closeCatalogPreview();
 $("catalog-preview-prev").onclick = () => stepCatalogPreview(-1);
 $("catalog-preview-next").onclick = () => stepCatalogPreview(1);
-$("catalog-preview-open").onclick = () => {
-  const id = currentCatalogPreview()?.id;
-  if (!id || catalogPreview.account !== state.catalogAccount || !previewMember(id))
-    return;
+previewOpen.onpointerdown = () => { pressedPreviewAction = catalogPreview?.primary; };
+previewOpen.onpointercancel = () => { pressedPreviewAction = null; };
+previewOpen.onkeydown = (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  if (event.repeat) event.preventDefault();
+  else pressedPreviewAction = catalogPreview?.primary;
+};
+previewOpen.onclick = (event) => {
+  const action = pressedPreviewAction === undefined && !event.detail
+    ? catalogPreview?.primary : pressedPreviewAction;
+  pressedPreviewAction = undefined;
+  if (frame && catalogPreview) {
+    renderCatalog();
+    syncCatalogPreview();
+  }
+  if (!action || catalogPreview?.primary !== action || draftScope.pending || accountResetting ||
+      catalogPreview.account !== state.catalogAccount || !previewMember(action.id) ||
+      (catalogPreview.selected && !sessionSelection.selectedIds.includes(action.id)) ||
+      action.edit !== (filter === "drafts" && canEditDraft(action.id))) return;
   closeCatalogPreview(false);
-  openThread(id);
+  if (action.edit) editDraft(action.id);
+  else openThread(action.id);
 };
 previewPanel.oncancel = (event) => {
   event.preventDefault();
