@@ -27,7 +27,7 @@ async function verify(browser, phone) {
   const savedReply = `🪺 The ${literal} decision is in the ledger.`;
   const searches = [],
     writes = [];
-  let failMore = true;
+  let failMore = true, retryRestore = true;
   const use = (el) => (phone ? el.tap() : el.press("Enter"));
   try {
     await page.clock.install();
@@ -94,6 +94,16 @@ async function verify(browser, phone) {
           ],
           nextCursor: null,
         });
+      } else if (method === "thread/unarchive") {
+        assert.equal(params.threadId, first.id);
+        writes.push(method);
+        if (retryRestore) {
+          retryRestore = false;
+          peer.send(JSON.stringify({ id, error: { code: -32000, message: "Try again" } }));
+        } else send({ thread: first });
+      } else if (method === "thread/resume" && params.threadId === first.id) {
+        writes.push(method);
+        send({ thread: first, initialTurnsPage: { data: [], nextCursor: null } });
       } else {
         if (
           [first.id, older.id].includes(params?.threadId) &&
@@ -230,6 +240,21 @@ async function verify(browser, phone) {
       draft,
     );
     assert.deepEqual(writes, []);
+    await field.fill(query);
+    await use(search);
+    await use(hit(first));
+    const restoreHere = preview.getByRole("button", { name: "Restore and open", exact: true });
+    await use(restoreHere);
+    await preview.getByRole("status").getByText(/Could not restore this session/).waitFor();
+    assert.equal(page.url(), route);
+    assert.deepEqual(writes, ["thread/unarchive"]);
+    await use(restoreHere);
+    await page.waitForFunction(
+      (id) => new URL(location.href).searchParams.get("thread") === id,
+      first.id,
+    );
+    await page.locator("#message:enabled").waitFor();
+    assert.deepEqual(writes, ["thread/unarchive", "thread/unarchive", "thread/resume"]);
   } finally {
     await page.close();
   }

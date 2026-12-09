@@ -2458,6 +2458,8 @@ export function installNavigator({
   const previewPanel = byId("archive-preview");
   const previewHistory = byId("archive-preview-history");
   const previewMore = byId("archive-preview-more");
+  const previewRestore = byId("archive-preview-restore");
+  const previewRestoreError = byId("archive-preview-restore-error");
   const previewStatus = byId("archive-preview-status");
   let searchDate, archiveDateTime;
   function refreshFinderDates() {
@@ -2669,7 +2671,7 @@ export function installNavigator({
     (Boolean(refreshLocalSessions) || client.state.selectedId === sourceThreadId);
   let archiveCursor = null;
   const archiveCursors = new Set();
-  let preferredArchiveId, archiveOnline, archivePreview;
+  let preferredArchiveId, archiveOnline, archivePreview, pressedArchiveRestore;
   let searchingArchiveMessages = false;
   let projectPage;
   let groupChoiceRemoved = false;
@@ -2887,33 +2889,57 @@ export function installNavigator({
       show("messages", "", query, undefined, client.sessionVisit(row.id));
   }
 
-  async function restoreArchived(row) {
+  async function restoreArchived(row, preview) {
     const visit = generation;
     if (restoring || !current(visit) || !matches.includes(row)) return;
+    if (
+      preview &&
+      (archivePreview !== preview || preview.generation !== visit ||
+        !previewPanel.open || client.state.connection !== "connected" ||
+        !client.hasArchivedSession(row.id))
+    )
+      return;
     if (searchingArchiveMessages && !client.hasArchivedSession(row.id)) {
       removeUnavailableArchiveResults();
       return;
     }
     restoring = true;
+    if (preview) {
+      previewRestoreError.textContent = "";
+      previewRestore.setAttribute("aria-disabled", "true");
+      previewRestore.textContent = "Restoring…";
+    }
     try {
-      await client.restoreSession(row.id);
-      if (current(visit)) {
-        dialog.close();
-        openThread(row.id);
+      const acknowledged = await client.restoreSession(row.id);
+      if (!current(visit) || client.state.connection !== "connected") return;
+      if (preview) {
+        if (archivePreview !== preview) return;
+        if (!acknowledged) return unavailableArchivePreview();
+        closeArchivePreview(false);
       }
+      dialog.close();
+      openThread(row.id);
     } catch (error) {
-      if (current(visit)) {
+      if (current(visit) && preview && archivePreview === preview) {
+        if (!client.hasArchivedSession(row.id)) return unavailableArchivePreview();
+        previewRestoreError.textContent = `Could not restore this session. ${error.message}`;
+      } else if (!preview && current(visit)) {
         empty.textContent = error.message;
         empty.hidden = false;
       }
     } finally {
       restoring = false;
+      if (preview && archivePreview === preview) {
+        previewRestore.removeAttribute("aria-disabled");
+        previewRestore.textContent = "Restore and open";
+      }
     }
   }
 
   function closeArchivePreview(restoreFocus = true) {
     const visit = archivePreview;
     archivePreview = null;
+    pressedArchiveRestore = null;
     visit?.controller.abort();
     if (previewPanel.open) previewPanel.close();
     previewHistory.replaceChildren();
@@ -2921,6 +2947,9 @@ export function installNavigator({
     const path = byId("archive-preview-directory");
     path.textContent = path.title = "";
     previewStatus.textContent = "";
+    previewRestoreError.textContent = "";
+    previewRestore.removeAttribute("aria-disabled");
+    previewRestore.textContent = "Restore and open";
     if (restoreFocus && visit && current(visit.generation)) {
       const opener = visit.opener.isConnected
         ? visit.opener
@@ -3127,6 +3156,26 @@ export function installNavigator({
     void loadArchivePreview();
   }
   previewMore.onclick = loadArchivePreview;
+  // A native Space release can activate the same button after another preview opens.
+  previewRestore.onpointerdown = () => { pressedArchiveRestore = archivePreview; };
+  previewRestore.onpointercancel = () => { pressedArchiveRestore = null; };
+  previewRestore.onkeydown = (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.repeat) event.preventDefault();
+    else pressedArchiveRestore = archivePreview;
+  };
+  previewRestore.onkeyup = (event) => {
+    if (event.key === " " && pressedArchiveRestore !== archivePreview)
+      event.preventDefault();
+  };
+  previewRestore.onclick = (event) => {
+    const preview = archivePreview;
+    const pressed = pressedArchiveRestore;
+    pressedArchiveRestore = undefined;
+    if (!preview || (event.detail && pressed !== preview)) return;
+    const row = matches.find((item) => item.id === preview.id);
+    if (row) void restoreArchived(row, preview);
+  };
   byId("archive-preview-close").onclick = () => closeArchivePreview();
   previewPanel.addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -5283,6 +5332,7 @@ export function installNavigator({
           update("", id);
         } else if (
           archivePreview &&
+          !restoring &&
           !client.hasArchivedSession(archivePreview.id)
         ) {
           unavailableArchivePreview();
