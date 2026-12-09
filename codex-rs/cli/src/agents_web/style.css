@@ -1351,6 +1351,61 @@ kbd {
   color: var(--ink);
   background: var(--surface);
 }
+#slack-recipient-picker {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: min(20rem, var(--menu-width, calc(100vw - 8px)));
+  max-height: calc(100dvh - 8px);
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 6px 22px #0003;
+}
+#slack-recipient-picker h2 {
+  margin: 0;
+  font-size: var(--other-font-size, 16px);
+}
+#slack-recipient-picker label {
+  display: block;
+  margin-block-start: 10px;
+}
+#slack-recipient-picker :is(input, select) {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  margin-block-start: 3px;
+  padding: 4px 7px;
+  font-size: 16px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+#slack-share-status {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+#slack-share-status:not(:empty) { margin-block-start: 8px; }
+#slack-share-status[data-error] { color: var(--error); }
+#slack-share-reviewed { margin-block-start: 8px; }
+.slack-picker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-block-start: 10px;
+}
+.slack-share[aria-disabled="true"],
+#slack-share-submit[aria-disabled="true"] { opacity: 0.55; }
 .context-menu button {
   display: flex;
   align-items: center;
@@ -3070,7 +3125,8 @@ kbd {
 #goal-toggle {
   color: var(--accent);
 }
-#goal-input {
+#goal-input,
+#slack-recipients {
   width: 100%;
   resize: vertical;
 }
@@ -3364,7 +3420,7 @@ kbd {
   gap: 10px;
   margin-bottom: 2px;
 }
-.byline :is(.message-copy, .message-revert) {
+.byline :is(.message-copy, .message-revert, .message-slack) {
   display: inline-grid;
   place-items: center;
   width: 28px;
@@ -3380,26 +3436,30 @@ kbd {
   display: inline-grid !important;
   visibility: hidden;
 }
-.message.user :is(.message-copy, .message-revert) {
+.message.user :is(.message-copy, .message-revert, .message-slack) {
   margin-inline: 0 auto;
 }
-.message.user .message-revert:has(+ .message-copy) {
+.byline .message-copy + .message-slack { margin-inline-start: 0; }
+.message.user .message-revert:has(+ .message-copy),
+.message.user .message-copy:has(+ .message-slack) {
   margin-inline-end: 0;
 }
-:is(.message-copy, .message-revert):is(:hover, :focus-visible) {
+:is(.message-copy, .message-revert, .message-slack):is(:hover, :focus-visible),
+.message-slack[aria-expanded="true"] {
   background: var(--surface);
   color: var(--accent);
 }
 @media (hover: hover) and (pointer: fine) {
-  .message:not(:hover, :focus-within) :is(.message-copy, .message-revert) {
+  .message:not(:hover, :focus-within) :is(.message-copy, .message-revert, .message-slack):not([aria-expanded="true"]) {
     opacity: 0;
   }
 }
 @media (pointer: coarse) {
-  .byline :is(.message-copy, .message-revert) {
+  .byline :is(.message-copy, .message-revert, .message-slack) {
     min-inline-size: 44px;
     height: 44px;
   }
+  #slack-recipient-picker :is(input, select, button) { min-height: 44px; }
 }
 @container conversation (max-width: 480px) and style(--other-font-size) {
   .message .byline {
@@ -3517,18 +3577,27 @@ kbd {
   color: var(--on-code);
   font: var(--other-font-size, 11px) var(--mono);
 }
-.copy-code {
+.copy-code,
+.snippet-slack,
+.output-slack {
   min-height: 26px;
   margin-left: auto;
   padding: 2px 8px;
   color: inherit;
   font: inherit;
 }
-.copy-code:focus-visible {
+.snippet-slack,
+.output-slack {
+  display: inline-grid;
+  place-items: center;
+  margin-inline-start: 2px;
+}
+.code-header:has(> .snippet-slack) > .copy-code { margin-inline: auto 0; }
+:is(.copy-code, .snippet-slack, .output-slack):focus-visible {
   outline-offset: -2px;
 }
 @media (pointer: coarse) {
-  .copy-code {
+  :is(.copy-code, .snippet-slack, .output-slack) {
     min-height: 44px;
     min-width: 44px;
   }
@@ -3946,6 +4015,7 @@ pre {
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
 }
+.tool-content:has(> .output-slack) { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
 .tool-content:has(> .output-copy) > :is(.command, .command-output) {
   grid-column: 1 / -1;
 }
@@ -3953,7 +4023,7 @@ pre {
 .tool-content:has(> .output-copy):not(:has(> .file-path)) > .command {
   grid-area: 1 / 1;
 }
-.tool-content > :is(.output-copy, .output-wrap) {
+.tool-content > :is(.output-copy, .output-wrap, .output-slack) {
   grid-area: 1 / 3;
   justify-self: end;
   display: inline-grid;
@@ -3963,6 +4033,7 @@ pre {
 .tool-content > .output-wrap {
   grid-area: 1 / 2;
 }
+.tool-content > .output-slack { grid-area: 1 / 4; }
 .output-wrap[aria-pressed="true"] {
   color: var(--accent);
   background: var(--selected);
@@ -7250,7 +7321,8 @@ dialog h2 {
 .installation-setting {
   font-weight: 600;
 }
-#installation-name {
+#installation-name,
+#slack-recipients {
   width: 100%;
   min-height: 38px;
   margin-top: 4px;

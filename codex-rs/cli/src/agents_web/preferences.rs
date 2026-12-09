@@ -275,6 +275,41 @@ impl InstallationName {
     }
 }
 
+const RECIPIENTS_ERROR: &str =
+    "Enter each Slack recipient on one line, without control characters.";
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "Vec<String>")]
+struct SlackRecipients(Vec<String>);
+
+impl SlackRecipients {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl TryFrom<Vec<String>> for SlackRecipients {
+    type Error = &'static str;
+
+    fn try_from(values: Vec<String>) -> Result<Self, Self::Error> {
+        let mut recipients = Vec::new();
+        let mut seen = HashSet::new();
+        for value in &values {
+            if value
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(RECIPIENTS_ERROR);
+            }
+            let name = value.trim();
+            if !name.is_empty() && seen.insert(name) {
+                recipients.push(name.to_owned());
+            }
+        }
+        Ok(Self(recipients))
+    }
+}
+
 const MOUNTS_ERROR: &str = "Choose disk volumes by their absolute mount paths, without duplicates.";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -384,6 +419,8 @@ pub(super) struct Preferences {
     session_color_style: SessionColorStyle,
     #[serde(default, skip_serializing_if = "InstallationName::is_empty")]
     installation_name: InstallationName,
+    #[serde(default, skip_serializing_if = "SlackRecipients::is_empty")]
+    slack_recipients: SlackRecipients,
     #[serde(default, skip_serializing_if = "ResourceMounts::is_default")]
     resource_mounts: ResourceMounts,
     #[serde(default, deserialize_with = "string_enum")]
@@ -463,6 +500,7 @@ pub(super) struct Patch {
     session_colors: BTreeMap<String, Option<SessionColor>>,
     session_color_style: Option<SessionColorStyle>,
     installation_name: Option<InstallationName>,
+    slack_recipients: Option<SlackRecipients>,
     resource_mounts: Option<ResourceMounts>,
     activity_groups: Option<ActivityGroups>,
     desktop_activity_groups: Option<DeviceGroups>,
@@ -494,16 +532,17 @@ impl Preferences {
     fn check_size(&mut self, bytes: usize) -> anyhow::Result<()> {
         ensure!(
             bytes as u64 <= MAX_BYTES,
-            "Too many session colors. Remove some colors before saving."
+            "Web preferences exceed the size limit. Remove some recipients or session colors."
         );
         if bytes > MAX_APPEARANCE_BYTES {
             ensure!(
-                !self.session_colors.is_empty(),
+                !self.session_colors.is_empty() || !self.slack_recipients.is_empty(),
                 "These preferences exceed the size limit. Select fewer disk volumes."
             );
-            // Only per-session colors use the larger file budget.
             let colors = std::mem::take(&mut self.session_colors);
+            let recipients = std::mem::take(&mut self.slack_recipients);
             let appearance = serde_json::to_vec_pretty(&*self);
+            self.slack_recipients = recipients;
             self.session_colors = colors;
             ensure!(
                 appearance?.len() < MAX_APPEARANCE_BYTES,
@@ -558,6 +597,11 @@ impl Operation {
         {
             NAME_ERROR
         } else if params
+            .and_then(|p| p.get("slackRecipients"))
+            .is_some_and(|value| serde_json::from_value::<SlackRecipients>(value.clone()).is_err())
+        {
+            RECIPIENTS_ERROR
+        } else if params
             .and_then(|p| p.get("resourceMounts"))
             .is_some_and(|value| serde_json::from_value::<ResourceMounts>(value.clone()).is_err())
         {
@@ -588,7 +632,7 @@ impl Operation {
                         "sessionColors" => value.as_object().is_some_and(|map| {
                             !map.is_empty() && map.len() <= MAX_BYTES as usize / 36
                         }),
-                        "resourceMounts" => value.is_array(),
+                        "resourceMounts" | "slackRecipients" => value.is_array(),
                         _ => value.is_string(),
                     }) =>
             {
@@ -679,6 +723,9 @@ impl Store {
                 updated.apply_grouping(&patch);
                 if let Some(name) = patch.installation_name {
                     updated.installation_name = name;
+                }
+                if let Some(recipients) = patch.slack_recipients {
+                    updated.slack_recipients = recipients;
                 }
                 if let Some(mounts) = patch.resource_mounts {
                     updated.resource_mounts = mounts;
@@ -992,6 +1039,79 @@ mod tests {
                 .resource_mounts()
                 .is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn slack_recipients_keep_order_and_spelling_across_saves_and_restarts() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let legacy = r#"{"colorScheme":"light","palette":"classic"}"#;
+        fs::write(&store.path, legacy)?;
+        let mut changes = store.subscribe();
+        assert!(store.execute(Operation::Get)?.slack_recipients.is_empty());
+        assert_eq!(fs::read_to_string(&store.path)?, legacy);
+        let names = json!(["@Morgan", "#project", "Renée  Li", "@morgan"]);
+        let saved = store.execute(update(json!({
+            "slackRecipients":["  @Morgan", "#project", "", "Renée  Li\u{2002}", "@Morgan", "@morgan"]
+        })))?;
+        assert_eq!(serde_json::to_value(&saved)?["slackRecipients"], names);
+        assert!(changes.has_changed()?);
+        assert_eq!(changes.borrow_and_update().as_ref(), Some(&saved));
+        store.execute(update(json!({"slackRecipients":names})))?;
+        assert!(!changes.has_changed()?);
+        let restarted = Store::new(home.path());
+        assert_eq!(restarted.execute(Operation::Get)?, saved);
+        let other = restarted.execute(update(json!({"copyFormat":"markdown"})))?;
+        assert_eq!(other.slack_recipients, saved.slack_recipients);
+        let contents = fs::read(&store.path)?;
+        for invalid in [
+            json!(null),
+            json!("#channel"),
+            json!([3]),
+            json!(["a\nb"]),
+            json!(["a\u{2029}b"]),
+            json!(["\tname"]),
+        ] {
+            let patch = json!({"slackRecipients":invalid});
+            assert!(Operation::parse("web/preferences/update", Some(&patch)).is_none());
+            assert_eq!(Operation::invalid_message(Some(&patch)), RECIPIENTS_ERROR);
+            let file =
+                json!({"colorScheme":"light", "palette":"classic", "slackRecipients":invalid});
+            let bad = serde_json::to_vec(&file)?;
+            fs::write(&store.path, &bad)?;
+            assert!(store.execute(Operation::Get).is_err());
+            assert!(store.execute(update(json!({"palette":"bright"}))).is_err());
+            assert_eq!(fs::read(&store.path)?, bad);
+        }
+        fs::write(&store.path, contents)?;
+        let cleared = store.execute(update(json!({"slackRecipients":[]})))?;
+        assert_eq!(cleared.copy_format, CopyFormat::Markdown);
+        assert_eq!(cleared.palette, Palette::Classic);
+        assert!(
+            serde_json::to_value(&cleared)?
+                .get("slackRecipients")
+                .is_none()
+        );
+        assert_eq!(restarted.execute(Operation::Get)?, cleared);
+        Ok(())
+    }
+
+    #[test]
+    fn recipient_lists_share_the_bounded_preference_file() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let names: Vec<_> = (0..256).map(|n| format!("Project channel {n}")).collect();
+        let saved = store.execute(update(json!({"slackRecipients": names})))?;
+        assert!(fs::metadata(&store.path)?.len() > MAX_APPEARANCE_BYTES as u64);
+        assert_eq!(Store::new(home.path()).execute(Operation::Get)?, saved);
+        let oversized = "x".repeat(MAX_BYTES as usize);
+        assert!(
+            store
+                .execute(update(json!({"slackRecipients": [oversized]})))
+                .is_err()
+        );
+        assert_eq!(store.execute(Operation::Get)?, saved);
         Ok(())
     }
 
@@ -1755,6 +1875,7 @@ mod tests {
             Preferences {
                 color_scheme: ColorScheme::Dark,
                 installation_name: InstallationName::default(),
+                slack_recipients: SlackRecipients::default(),
                 session_colors: [
                     (first_id, SessionColor("amber".into())),
                     (second_id, SessionColor("green".into()))
