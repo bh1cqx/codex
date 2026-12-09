@@ -376,6 +376,7 @@ function sessionMetadata(result) {
     reasoningEffort: effort,
     reasoningEffortSource: effort == null ? null : "session",
     collaborationMode: result.collaborationMode,
+    runtimeWorkspaceRoots: result.runtimeWorkspaceRoots,
     ...permissionSnapshot(result),
   };
 }
@@ -7684,6 +7685,7 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      openingSettings = null;
       state.temporarySideId = null;
       resetSideChats();
       recentArchive = null;
@@ -7929,6 +7931,8 @@ export function createAgentClient({
         permissionCatalog = null;
       const snapshot = {
         cwd: settings.cwd,
+        environments: settings.environments,
+        runtimeWorkspaceRoots: settings.runtimeWorkspaceRoots,
         ...(Object.hasOwn(settings, "model") ? { model: settings.model } : {}),
         ...(Object.hasOwn(settings, "modelProvider")
           ? { modelProvider: settings.modelProvider }

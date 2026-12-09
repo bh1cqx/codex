@@ -12212,6 +12212,29 @@ function statusQuotaFacts() {
   );
 }
 
+function workspaceRootFacts(thread) {
+  if (client.historyAvailability(thread.id) !== "online") return [];
+  // Older snapshots can expose the thread roots without an environment selection.
+  const groups = thread.environments === undefined && Array.isArray(thread.runtimeWorkspaceRoots)
+    ? [{ runtimeWorkspaceRoots: thread.runtimeWorkspaceRoots }]
+    : thread.environments;
+  if (!Array.isArray(groups)) return [];
+  const rows = [];
+  for (const env of groups) {
+    const roots = env?.runtimeWorkspaceRoots;
+    if (!Array.isArray(roots) || roots.some((path) => typeof path !== "string" || !path || path.includes("\0")))
+      return [];
+    if (groups.length > 1 && (typeof env.environmentId !== "string" || !env.environmentId)) return [];
+    const scope = groups.length > 1 ? ` · ${env.environmentId}` : "";
+    if (!roots.length) rows.push([`Workspace roots${scope}`, "None"]);
+    roots.forEach((path, index) => rows.push([
+      `Workspace root${roots.length > 1 ? ` ${index + 1}` : ""}${scope}`, path,
+      JSON.stringify(["workspaceRoot", env.environmentId, path]),
+    ]));
+  }
+  return rows.length ? rows : [["Workspace roots", "None"]];
+}
+
 function statusFacts(thread) {
   const usage = state.tokenUsage;
   const { used, size, percent } = contextWindow(usage);
@@ -12247,6 +12270,7 @@ function statusFacts(thread) {
       ["Session", threadTitle(thread)],
       ["Thread ID", thread.id],
       ["Directory", thread.cwd],
+      ...workspaceRootFacts(thread),
       ["Recorded Git branch", recordedGitBranch(gitInfo)],
       ["Provider", thread.modelProvider],
       ["Mode", thread.collaborationMode?.mode],
