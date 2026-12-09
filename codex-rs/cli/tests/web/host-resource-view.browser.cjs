@@ -276,6 +276,13 @@ async function check(browser, width, capture) {
           await detail.locator(".resource-note").innerText(),
           /Past 3 minutes/,
         );
+        const peaks = (selector) => detail.locator(`${selector} .resource-peak`);
+        assert.match(await peaks('[data-metric="cpu"]').innerText(), /Peak 100%/);
+        assert.match(await peaks('[data-metric="network"]').innerText(), /Peak ↓ 20 KiB\/s · ↑ 2.5 KiB\/s/);
+        assert.match(await peaks(`[data-mount="${disk}"]`).last().innerText(), /Peak R 4 KiB\/s · W 0 B\/s/);
+        assert(await detail.locator(".resource-card").evaluateAll((cards) =>
+          cards.every((card) => card.scrollWidth <= card.clientWidth + 1),
+        ), "Readings and chart captions must fit in their own cards");
         const headerBoxes = () =>
           p
             .locator(
@@ -367,6 +374,7 @@ async function check(browser, width, capture) {
         assert.equal(await detail.locator("[data-metric=disk]").count(), 0);
         data = null;
         await detail.getByText("Resource readings unavailable.").waitFor();
+        assert((await detail.locator(".resource-peak").allTextContents()).every((text) => text === ""));
         await p.getByRole("button", { name: "Close", exact: true }).click();
         assert(!(await btn.isVisible()));
         changePrefs({

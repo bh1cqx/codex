@@ -1514,6 +1514,7 @@
 }
 .resource-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 4px;
   align-content: start;
@@ -1532,6 +1533,11 @@
   font-size: var(--other-font-size, 12px);
   font-weight: 600;
 }
+.resource-card .resource-value {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .resource-card svg {
   display: block;
   height: 32px;
@@ -1539,8 +1545,19 @@
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
+.resource-chart-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.resource-peak {
+  font-size: var(--other-font-size, 11px);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .resource-axis {
-  justify-self: end;
+  margin-inline-start: auto;
 }
 @media (max-width: 520px) {
   .resource-grid {
