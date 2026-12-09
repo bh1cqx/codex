@@ -283,7 +283,9 @@ function previewSearchText(pane) {
 
 export function caretAt(x, y) {
   const point = document.caretPositionFromPoint?.(x, y);
-  if (!point) return document.caretRangeFromPoint?.(x, y);
+  // Text control caret offsets index the value. DOM ranges index their child nodes.
+  if (!point || point.offsetNode instanceof HTMLInputElement || point.offsetNode instanceof HTMLTextAreaElement)
+    return document.caretRangeFromPoint?.(x, y);
   const range = new Range();
   range.setStart(point.offsetNode, point.offset);
   range.collapse(true);

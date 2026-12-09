@@ -85,6 +85,30 @@ async function review(browser, mobile, detached, markdown) {
     let p = await ctx.newPage();
     const hit = (loc) => (mobile ? loc.tap() : loc.click());
     await p.goto(origin + "/?thread=" + id + "#token=fixture");
+    if (!detached && !markdown) {
+      const composer = p.locator("#message");
+      await composer.fill("Keep the original notes for this review.");
+      const sampled = await composer.evaluate(async (field) => {
+        const { caretAt } = await import("./file-preview.js");
+        const rect = field.getBoundingClientRect();
+        const style = getComputedStyle(field);
+        const x = rect.left + parseFloat(style.paddingLeft) + 36;
+        const y = rect.top + parseFloat(style.paddingTop) + parseFloat(style.fontSize) / 2;
+        const point = document.caretPositionFromPoint?.(x, y);
+        const nativeRange = document.caretRangeFromPoint?.(x, y);
+        const range = caretAt(x, y);
+        return {
+          hitComposer: document.elementFromPoint(x, y) === field,
+          valueOffset: point?.offsetNode === field && point.offset > field.childNodes.length,
+          agreesWithNativeRange: range?.startContainer === nativeRange?.startContainer &&
+            range?.startOffset === nativeRange?.startOffset,
+        };
+      });
+      assert(sampled.hitComposer);
+      if (sampled.valueOffset)
+        assert(sampled.agreesWithNativeRange, "A text field value offset should use the native DOM range");
+      assert.equal(await composer.inputValue(), "Keep the original notes for this review.");
+    }
     await hit(p.getByRole("link", { name: "the source" }));
     if (detached) {
       const [pop] = await Promise.all([
