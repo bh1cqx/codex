@@ -3,6 +3,25 @@ const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { mockPreferences } = require("./preferences.browser.cjs");
 
+async function assertReadableInRtl(field, message) {
+  const positions = await field.evaluate((counter) => {
+    const previous = document.documentElement.dir;
+    document.documentElement.dir = "rtl";
+    try {
+      const text = counter.firstChild;
+      return [0, text.length - 1].map((index) => {
+        const range = new Range();
+        range.setStart(text, index);
+        range.setEnd(text, index + 1);
+        return range.getBoundingClientRect().x;
+      });
+    } finally {
+      document.documentElement.dir = previous;
+    }
+  });
+  assert(positions[0] < positions[1], message);
+}
+
 async function verify(browser, phone) {
   const page = await browser.newPage({
     viewport: { width: phone ? 320 : 1280, height: 768 },
@@ -159,22 +178,7 @@ async function verify(browser, phone) {
     await preview.getByText(replies[1], { exact: true }).waitFor();
     await previewStatus.getByText("Approval", { exact: true }).waitFor();
     assert.equal(await position.innerText(), "2 of 3");
-    const numberCenters = await position.evaluate((counter) => {
-      const previous = document.documentElement.dir;
-      document.documentElement.dir = "rtl";
-      try {
-        const text = counter.firstChild;
-        return [0, text.length - 1].map((index) => {
-          const range = new Range();
-          range.setStart(text, index);
-          range.setEnd(text, index + 1);
-          return range.getBoundingClientRect().x;
-        });
-      } finally {
-        document.documentElement.dir = previous;
-      }
-    });
-    assert(numberCenters[0] < numberCenters[1], "The current position precedes the total in a right-to-left layout");
+    await assertReadableInRtl(position, "The current position precedes the total in a right-to-left layout");
     assert.equal(await branch.innerText(), branches[1]);
     assert(await branch.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
     assert(await promptEnd.isHidden());
@@ -233,6 +237,9 @@ async function verify(browser, phone) {
       if (phone) await row(index).tap();
       else await row(index).click({ modifiers: ["Control"] });
     }
+    const selectedCount = page.locator("#session-selection-count");
+    assert.equal(await selectedCount.innerText(), "2 selected");
+    await assertReadableInRtl(selectedCount, "The count precedes selected in a right-to-left layout");
     const selectedPreview = page.getByRole("dialog", {
       name: "Selected sessions",
       exact: true,
