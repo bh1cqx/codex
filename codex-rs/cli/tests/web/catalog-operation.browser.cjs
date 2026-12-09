@@ -215,6 +215,17 @@ async function verify(browser, width) {
       .locator("#conversation-title")
       .getByText(rec.name, { exact: true })
       .waitFor();
+    const visibility = await p.evaluateHandle(() => {
+      let writes = 0;
+      const observer = new MutationObserver((records) => { writes += records.length; });
+      for (const panel of document.querySelectorAll(".decision-check"))
+        observer.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+      return () => { observer.disconnect(); return writes; };
+    });
+    emit("item/agentMessage/delta", { turnId: current.id, itemId: "reply", delta: " Checked." });
+    await p.locator('[data-item-id="reply"]').getByText(/Checked\./).waitFor();
+    assert.equal(await visibility.evaluate((finish) => finish()), 0, "Streaming a reply should leave unchanged search panels alone");
+    await visibility.dispose();
     const tool = {
       id: "lookup",
       type: "mcpToolCall",
