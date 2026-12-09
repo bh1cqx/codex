@@ -3694,11 +3694,13 @@ function syncCatalogPreview() {
   const position = `${index + 1} of ${ids.length}`;
   const counter = $("catalog-preview-position");
   if (counter.textContent !== position) counter.textContent = position;
-  const focused = document.activeElement;
-  $("catalog-preview-prev").disabled = index <= 0;
-  $("catalog-preview-next").disabled = index >= ids.length - 1;
-  if (focused?.disabled && previewPanel.contains(focused))
-    $("catalog-preview-close").focus({ preventScroll: true });
+  for (const [button, atEnd] of [
+    [$("catalog-preview-prev"), index <= 0],
+    [$("catalog-preview-next"), index >= ids.length - 1],
+  ]) {
+    button.setAttribute("aria-disabled", String(atEnd));
+    button.tabIndex = atEnd ? -1 : 0;
+  }
 }
 function closeCatalogPreview(restore = true) {
   if (!catalogPreview) return;
