@@ -2256,16 +2256,17 @@ export function sessionSearchPattern(query, { global = false } = {}) {
     : null;
 }
 
-export function sessionQuestion(thread, match, state) {
+export function* pendingSessionQuestions(thread, state) {
   if (!canAcceptCatalogInput(thread)) return;
   const live = state.selectedId === thread.id && state.activeQuestionTitles;
-  if (live?.length) {
-    const question = match ? live.find((title) => match.test(title)) : live[0];
-    if (question) return question;
-  }
-  if (!thread.hasPendingAsyncQuestion) return;
-  const titles = thread.pendingQuestionTitles;
-  return match ? titles?.find((title) => match.test(title)) : titles?.[0];
+  if (live) yield* live;
+  if (thread.hasPendingAsyncQuestion && thread.pendingQuestionTitles)
+    yield* thread.pendingQuestionTitles;
+}
+
+export function sessionQuestion(thread, match, state) {
+  for (const question of pendingSessionQuestions(thread, state))
+    if (!match || match.test(question)) return question;
 }
 
 export function recordedGitBranch(gitInfo) {

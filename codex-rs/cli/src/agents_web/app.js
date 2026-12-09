@@ -87,6 +87,7 @@ import {
   localTimeLabel,
   loadedMessageMatch,
   messageExcerpt,
+  pendingSessionQuestions,
   placeContextMenu,
   recordedBranchBadge,
   recordedGitBranch,
@@ -3584,6 +3585,18 @@ function previewEntries() {
     );
   });
 }
+function syncPreviewQuestions(thread) {
+  const titles = thread ? [...pendingSessionQuestions(thread, state)] : [];
+  if (sameRowVersion(catalogPreview.questions, titles)) return;
+  catalogPreview.questions = titles;
+  const section = $("catalog-preview-questions");
+  section.querySelector("ul").replaceChildren(...titles.map((title) => {
+    const item = el("li");
+    item.append(el("bdi", "", title));
+    return item;
+  }));
+  section.hidden = !titles.length;
+}
 function syncPreviewDraft(id) {
   const text = id ? readDraft(id) : "";
   const names = id ? attachmentDrafts.names(id) : [];
@@ -3602,12 +3615,7 @@ function syncPreviewDraft(id) {
   $("catalog-preview-draft-attachments").hidden = !names.length;
   const section = $("catalog-preview-draft");
   const hidden = !text && !names.length;
-  if (section.hidden !== hidden) {
-    section.hidden = hidden;
-    section.parentElement.setAttribute("aria-label", hidden
-      ? "Latest prompt and reply excerpts"
-      : "Unsent draft and latest prompt and reply excerpts");
-  }
+  if (section.hidden !== hidden) section.hidden = hidden;
 }
 function syncCatalogPreview() {
   const view = catalogPreview;
@@ -3631,6 +3639,7 @@ function syncCatalogPreview() {
   const { id } = view;
   const thread = previewMember(id);
   if (!thread) return closeCatalogPreview();
+  syncPreviewQuestions(thread);
   syncPreviewDraft(filter === "drafts" ? id : null);
   const edit = filter === "drafts" && canEditDraft(id);
   if (view.primary?.id !== id || view.primary.edit !== edit) {
@@ -3694,6 +3703,7 @@ function syncCatalogPreview() {
 function closeCatalogPreview(restore = true) {
   if (!catalogPreview) return;
   const { id, ids, trigger, origin, account, selected } = catalogPreview;
+  syncPreviewQuestions(null);
   syncPreviewDraft(null);
   catalogPreview = null;
   $("catalog-preview-badge").replaceChildren();

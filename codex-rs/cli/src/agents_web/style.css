@@ -5835,9 +5835,16 @@ dialog h2 {
   color: var(--muted);
   font-size: var(--other-font-size, 13px);
 }
+#catalog-preview-questions ul,
 #catalog-preview-draft-files {
   margin: 4px 0 0;
   padding-inline-start: 1.4em;
+}
+#catalog-preview-questions ul {
+  font-size: var(--reply-font-size, 15px);
+  white-space: pre-wrap;
+}
+#catalog-preview-draft-files {
   font-size: var(--other-font-size, 13px);
 }
 #catalog-preview-status:not([hidden]) {
