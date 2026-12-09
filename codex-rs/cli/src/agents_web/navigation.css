@@ -1558,7 +1558,7 @@
   margin: 4px 8px;
   max-width: calc(100% - 16px);
 }
-body:has(#reconnect-review:not([hidden])) .notice {
+.notice.with-reconnect-review {
   position: static;
   order: -1;
   flex: none;

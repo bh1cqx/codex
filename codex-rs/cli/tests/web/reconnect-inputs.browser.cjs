@@ -109,6 +109,16 @@ async function verify(browser, mode) {
     await dialog.waitFor({ state: "hidden" });
     const review = p.locator("#reconnect-review");
     assert(await review.isVisible());
+    const noticePosition = () =>
+      p.locator("#notice").evaluate((node) => getComputedStyle(node).position);
+    assert.equal(await noticePosition(), "static");
+    if (mode === "main") {
+      await p.locator("#preferences").click();
+      await p.locator("#dialog[open] > #reconnect-review").waitFor();
+      assert.equal(await noticePosition(), "static");
+      await p.keyboard.press("Escape");
+      await p.locator("body > #reconnect-review").waitFor();
+    }
     await review.click();
     await dialog.waitFor();
     await p.evaluate(() => {
@@ -144,6 +154,7 @@ async function verify(browser, mode) {
     );
     await dialog.waitFor({ state: "hidden" });
     assert(await review.isHidden());
+    assert.equal(await noticePosition(), "fixed");
     await card.waitFor();
     assert.equal(await before(), true);
   } finally {
