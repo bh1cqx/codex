@@ -1494,7 +1494,8 @@ kbd {
   border-top: 1px solid var(--line);
 }
 #tmux-destinations-title,
-.tmux-list-status {
+.tmux-list-status,
+.menu-check-status {
   padding: 3px 9px;
   color: var(--muted);
   font-size: var(--other-font-size, 12px);

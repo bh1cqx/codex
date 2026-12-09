@@ -380,6 +380,7 @@ const client = createAgentClient({
         pendingDraftIdentity = null;
         draftScope.check(true);
         filePreview.closeMenu(true);
+        rowMenu.dismissPending(false);
         diffPanel.resetReviewOwner();
       }
       diffReviewAccount = next.catalogAccount;
@@ -449,6 +450,7 @@ const client = createAgentClient({
     state = next;
     if (next?.thread?.id === next.selectedId && next.connection === "connected") rememberReconnectOwner(next.selectedId);
     if (!diffWindow && selected !== next.selectedId) {
+      rowMenu.dismissPending(false);
       catalogReturnInteraction = null;
       selected = next.selectedId;
       messageBox.value = readDraft(selected);
@@ -939,6 +941,7 @@ function openThread(id, push = true, side = null, turn = null) {
   if (turn) cancelReadingPosition();
   linkActivation++;
   pendingLinkedTab?.finish();
+  rowMenu.dismissPending(false);
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
   pendingCatalogReturn = null;
   if (!sessionWindow && id && state?.mainId !== id) {
@@ -3060,13 +3063,23 @@ function restoreCheckedSessions() {
 function waitingForSelectionOwner() {
   return reconnectSelectionOwner !== undefined && state?.connection === "connected";
 }
+function pendingMenuOwner(id) {
+  const check = reconnectSelectionOwner;
+  if (!check?.owner || !waitingForSelectionOwner() || batchPending ||
+      draftScope.pending || accountResetting || catalogOwner !== state.catalogAccount)
+    return;
+  const ids = sessionSelection.selectedIds;
+  if (ids.includes(id) && ids.every((key) => check.ids.has(key)) &&
+      (state.catalogStatus === "loading" || ids.every(client.hasCatalogMembership)))
+    return check;
+}
 function syncSelectionActions(count) {
   syncRowShortcuts();
   const trigger = $("selection-actions");
   const checking = waitingForSelectionOwner();
   trigger.disabled = !count;
   trigger.title = checking ? "Checking the account for selected sessions" : "";
-  if (batchPending || checking)
+  if (batchPending || (checking && !pendingMenuOwner(sessionSelection.selectedIds[0])))
     trigger.setAttribute("aria-disabled", "true");
   else trigger.removeAttribute("aria-disabled");
 }
@@ -3453,6 +3466,7 @@ function syncRowShortcuts(row = document.activeElement) {
 }
 const sessionSelection = installSessionSelection($("session-list"), {
   onChange(ids, mode) {
+    rowMenu.dismissPending();
     reloadedSelection = null;
     const count = ids.length;
     if (count && (mode || count > 1)) checkFilterOwner(true);
@@ -3530,6 +3544,7 @@ const rowMenu = installRowMenu($("session-list"), {
   },
   colorOptions,
   selection: sessionSelection,
+  pendingMenuOwner,
   selectionTrigger: $("selection-actions"),
   selectionFallback,
   captureSelection() {
@@ -3705,6 +3720,7 @@ window.addEventListener("popstate", () => {
   pendingLinkedTab?.finish();
   decisionInbox.close(false);
   $("dialog").close();
+  rowMenu.dismissPending(false);
   const params = new URLSearchParams(location.search);
   const leavingTurn =
     pendingTurnLink ||
@@ -6149,6 +6165,7 @@ function finishSelectionOwnerCheck(owner, principal = false) {
   if (!owner) sessionSelection.clear();
   else if (!principal || owner !== selection.owner) sessionSelection.discard(selection.ids);
   syncSelectionActions(sessionSelection.count);
+  rowMenu.finishOwnerCheck(selection, principal && owner === selection.owner, client.hasCatalogMembership);
   if (sessionSelection.count < before)
     rowFeedback("Previous session selections cleared after reconnect.");
 }
