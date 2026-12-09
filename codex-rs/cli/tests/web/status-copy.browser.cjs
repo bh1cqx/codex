@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
 const { open, source } = require("./account-usage.browser.cjs");
 
 async function copyBeforePaint(page, field, update, mobile) {
@@ -275,12 +276,125 @@ async function check(browser, mobile) {
     }
   }
 }
+async function workspaceRoots(browser, mobile) {
+  const ctx = await browser.newContext({ viewport: { width: mobile ? 320 : 1360, height: 800 }, isMobile: mobile, hasTouch: mobile });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(5000);
+  const [a, b] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+  const workspace = "/sample/工作 space", extra = "/sample/peer/" + "reports ".repeat(12) + "#review";
+  const cwd = "/sample/cwd", other = "/sample/other", branch = "/sample/project-marker", grant = "/permissions-only";
+  const selection = (id, path, roots) => ({ environmentId: id, cwd: path, runtimeWorkspaceRoots: roots });
+  const sessions = [a, b].map((id) => ({ id, name: "Private sample", cwd, projectId: branch, updatedAt: 1, status: { type: "idle" }, historyMode: "paginated" }));
+  const perms = { sandboxPolicy: { type: "workspaceWrite", writableRoots: [grant] } };
+  let peer, held, block = false;
+  const writes = [];
+  const use = (node) => mobile ? node.tap() : node.click();
+  async function openReport() {
+    if (mobile && await page.locator('#session-runtime').isHidden()) await use(page.locator('#session-details-toggle'));
+    await use(page.locator('#session-runtime'));
+    await use(page.getByRole('tab', { name: 'Details', exact: true }));
+  }
+  const rootRows = () => page.locator('#status-panel').evaluate((panel) =>
+    [...panel.querySelectorAll('dt')].filter(n => n.textContent.startsWith('Workspace root'))
+      .map(n => [n.textContent, n.nextElementSibling.textContent]));
+  async function roots(expected) {
+    for (let n = 0; n < 100; n++) {
+      if (JSON.stringify(await rootRows()) === JSON.stringify(expected)) return;
+      await page.waitForTimeout(20);
+    }
+    assert.deepEqual(await rootRows(), expected);
+  }
+  function notify(threadId, settings) {
+    peer.send(JSON.stringify({ method: 'thread/settings/updated', params: { threadId, threadSettings: { cwd, ...perms, ...settings } } }));
+  }
+  try {
+    await ctx.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.clip = text; } } }));
+    await fixture([a, b], (req) => {
+      peer = req.peer;
+      const answer = (result) => req.peer.send(JSON.stringify({ id: req.id, result }));
+      if (req.method === 'thread/resume') {
+        const session = sessions.find(t => t.id === req.params.threadId);
+        const finish = () => answer({ thread: session, ...perms, ...(session.id === a ? { runtimeWorkspaceRoots: [workspace, extra] } : {}), initialTurnsPage: { data: [], nextCursor: null } });
+        if (block) held = finish;
+        else finish();
+      } else if (req.method === 'thread/list') answer({data: req.params.archived || req.params.sectionId || req.params.sourceKinds?.length ? [] : sessions, nextCursor: null});
+      else {
+        if (['thread/settings/update', 'web/permissionModes/set', 'turn/start', 'thread/queue/add'].includes(req.method)) writes.push(req.method);
+        return false;
+      }
+      return true;
+    })(page);
+    await page.goto(`${origin}/?thread=${a}#token=test`);
+    await page.locator('#conversation-title').getByText('Private sample', {exact:true}).waitFor();
+    await openReport();
+    await roots([['Workspace root 1', workspace], ['Workspace root 2', extra]]);
+    const rootCopy = page.getByRole('button', { name: 'Copy Workspace root 2', exact: true });
+    await use(rootCopy);
+    assert.equal(await page.evaluate(() => window.clip), extra);
+    const dlg = page.getByRole('dialog', {name: 'Session status'});
+    assert.equal(await dlg.evaluate(n => n.scrollWidth-n.clientWidth), 0);
+    notify(b, { environments: [selection('local', other, [grant])] });
+    await page.evaluate(() => { window.clip = "unchanged"; });
+    await rootCopy.scrollIntoViewIfNeeded();
+    await copyBeforePaint(page, rootCopy, () => notify(a, {
+      cwd: other,
+      modelProvider: "second",
+      environments: [selection('local', other, [workspace])],
+    }), mobile);
+    await roots([['Workspace root', workspace]]);
+    assert.equal(await page.evaluate(() => window.clip), "unchanged");
+    // A completed older turn has no workspace settings of its own.
+    peer.send(JSON.stringify({method:'turn/completed',params:{threadId:a,turn:{id:'prior-turn',status:'completed',items:[]}}}));
+    await roots([['Workspace root', workspace]]);
+    notify(a, {cwd: other, environments: [selection('local', other, [extra])]});
+    await roots([['Workspace root', extra]]);
+    assert.equal(await page.locator('#thread-location').textContent(), other);
+    notify(a, {environments: [selection('local', cwd, [workspace]), selection('remote-b', other, [extra])]});
+    await roots([['Workspace root · local', workspace], ['Workspace root · remote-b', extra]]);
+    notify(a, {environments: []});
+    await roots([['Workspace roots','None']]);
+    notify(a, {environments: [selection('local', cwd, [workspace])]});
+    await roots([['Workspace root', workspace]]);
+    notify(a, {environments: null});
+    await roots([]);
+    notify(a, {environments: [selection('local', cwd, [workspace])]});
+    await roots([['Workspace root', workspace]]);
+    notify(a, {modelProvider: "unknown"});
+    await roots([]);
+    notify(a, {environments: [selection('local', cwd, [workspace])]});
+    await roots([['Workspace root', workspace]]);
+    notify(a, {environments: [selection('local', cwd, [workspace, 3])]});
+    await roots([]);
+    assert.ok(!(await dlg.textContent()).includes(grant));
+    assert.ok(!(await dlg.textContent()).includes(branch));
+    await page.keyboard.press('Escape');
+    await use(page.locator('#back'));
+    block = true;
+    await use(page.locator(`#session-entry-${b} .session-row`));
+    for(let n=0;n<100&&!held;n++) await page.waitForTimeout(20);
+    assert.ok(held);
+    notify(b, {environments:[selection('local',other,[extra])], cwd:other});
+    held();
+    await page.locator('#thread-location').getByText(other,{exact:true}).waitFor({state:'attached'});
+    await openReport();
+    await roots([['Workspace root',extra]]);
+    peer.send(JSON.stringify({method:'account/updated',params:{}}));
+    await dlg.waitFor({state:'hidden'});
+    await openReport();
+    await roots([]);
+    assert.deepEqual(writes, []);
+  } finally { await ctx.close(); }
+}
+
 (async () => {
   const b = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
-    for (const mobile of [false, true]) await check(b, mobile);
+    for (const mobile of [false, true]) {
+      await check(b, mobile);
+      await workspaceRoots(b, mobile);
+    }
   } finally {
     await b.close();
   }
