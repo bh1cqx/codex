@@ -424,6 +424,72 @@ function mockPreferences() {
   };
   return state;
 }
+async function verifySlackRecipients(browser, id) {
+  const host = mockPreferences();
+  const desktop = await browser.newContext({ viewport: { width: 1280, height: 820 } });
+  const phone = await browser.newContext({
+    viewport: { width: 320, height: 710 }, hasTouch: true, isMobile: true,
+  });
+  const names = ["@Morgan", "#project", "Renée  Li", "فريق <شرق>"];
+  const text = names.join("\n");
+  const input = (dialog) => dialog.getByRole("textbox", { name: "Slack recipients" });
+  const action = (dialog, name) => dialog.getByRole("button", { name, exact: true });
+  const matches = (page, expected) =>
+    page.waitForFunction((text) => document.querySelector("#slack-recipients")?.value === text, expected);
+  try {
+    async function open(context) {
+      const page = await context.newPage();
+      await fixture([id], host.handle)(page);
+      await page.goto(origin + "/#token=test");
+      await page.locator(`.session-row[data-thread-id="${id}"]`).waitFor();
+      return page;
+    }
+    const [first, second] = await Promise.all([open(desktop), open(phone)]);
+    const editor = await showSettings(first);
+    const observer = await showSettings(second);
+    assert.equal(await input(editor).inputValue(), "");
+    assert(await action(editor, "Save").isDisabled());
+    await input(editor).fill("Canceled recipient");
+    await action(editor, "Cancel").click();
+    assert.deepEqual(host.updates, []);
+
+    await showSettings(first);
+    await input(editor).fill("  @Morgan  ");
+    await input(editor).press("End");
+    await input(editor).press("Enter");
+    assert.equal(await input(editor).inputValue(), "  @Morgan  \n");
+    await input(editor).pressSequentially("#project");
+    await input(editor).fill("  @Morgan  \n#project\n\nRenée  Li\nفريق <شرق>\n@Morgan");
+    await action(editor, "Save").press("Enter");
+    await matches(second, text);
+    assert(await action(observer, "Save").isDisabled());
+    await input(observer).tap();
+    const bounds = await input(observer).boundingBox();
+    assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 320);
+    await input(observer).fill("#local edit");
+    await showSettings(first);
+    await input(editor).fill("#updated");
+    await action(editor, "Save").click();
+    await editor.waitFor({ state: "hidden" });
+    assert.equal(await input(observer).inputValue(), "#local edit");
+    await action(observer, "Cancel").tap();
+    await second.reload();
+    await showSettings(second);
+    await matches(second, "#updated");
+
+    await showSettings(first);
+    await input(observer).fill("");
+    await action(observer, "Save").tap();
+    await matches(first, "");
+    assert(await action(editor, "Save").isDisabled());
+    assert.deepEqual(host.updates, [
+      { slackRecipients: names }, { slackRecipients: ["#updated"] }, { slackRecipients: [] },
+    ]);
+  } finally {
+    await Promise.all([desktop.close(), phone.close()]);
+  }
+}
+
 async function verifyDiskVolumes(browser, id) {
   const shared = mockPreferences();
   const ctx = await browser.newContext({
@@ -592,6 +658,7 @@ if (require.main === module) {
       ]);
       await verifyFailure(b, id);
       await verifyDiskVolumes(b, id);
+      await verifySlackRecipients(b, id);
       await verifyReturningTab(b, id);
     } finally {
       await b.close();
@@ -601,4 +668,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = { verifyShared, mockPreferences, save, deviceChoice };
+module.exports = { verifyShared, verifySlackRecipients, mockPreferences, save, deviceChoice };

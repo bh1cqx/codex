@@ -1948,10 +1948,40 @@ function legacyViewer(wrap) {
 
 const visibleHeaders = {
   installationName: "",
+  slackRecipients: [],
   resourceMounts: ["/"],
   desktopHeader: DEFAULT_HEADER,
   mobileHeader: DEFAULT_HEADER,
 };
+
+test("recipient preferences preserve exact names and reject malformed lists", async (t) => {
+  let stored = { colorScheme: "dark", palette: "classic" };
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/preferences/update") return;
+    stored = { ...stored, ...q.params };
+    p.respond(q, stored);
+    return true;
+  });
+  assert.deepEqual(client.state.preferences.slackRecipients, []);
+  const names = ["@Morgan", "#project", "Renée  Li", "@morgan"];
+  await client.updatePreferences({
+    slackRecipients: ["  @Morgan", "#project", "", "Renée  Li\u2002", "@Morgan", "@morgan"],
+  });
+  assert.deepEqual(stored.slackRecipients, names);
+  assert.deepEqual(client.state.preferences.slackRecipients, names);
+  for (const invalid of [null, "Studio", [1], ["a\nb"], ["a\u2029b"], ["\tname"], ["\udc00"]]) {
+    await assert.rejects(client.updatePreferences({ slackRecipients: invalid }), /one line/);
+    peer.notify("web/preferences/changed", { ...stored, slackRecipients: invalid });
+    assert.deepEqual(client.state.preferences.slackRecipients, names);
+    assert.match(client.state.preferencesError, /one line/);
+  }
+  assert.equal(peer.messages.filter((q) => q.method === "web/preferences/update").length, 1);
+  peer.notify("web/preferences/changed", { ...stored, slackRecipients: ["  #west ", "#west"] });
+  assert.deepEqual(client.state.preferences.slackRecipients, ["#west"]);
+  await client.updatePreferences({ slackRecipients: [] });
+  assert.deepEqual(client.state.preferences.slackRecipients, []);
+  assert.equal(client.state.preferences.palette, "classic");
+});
 
 test("installation names round-trip as a single shared preference", async (t) => {
   let stored = { colorScheme: "light", palette: "classic" };
@@ -3172,6 +3202,39 @@ test("an unreported membership loss during a history read withholds its messages
     code: "ARCHIVE_UNAVAILABLE",
   });
   assert(!client.hasArchivedSession(target.id));
+});
+
+test("Slack sharing submits one literal request to the selected session and queues while it is busy", async (t) => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row(q.params.threadId, 1, { canAcceptDirectInput: q.params.threadId !== "readonly" }), initialTurnsPage: page() });
+    else if (["turn/start", "thread/queue/add"].includes(q.method)) p.respond(q, {});
+    else return false;
+    return true;
+  });
+  const recipient = "@Alex Rivera";
+  const message = 'Lines for #dev\n$inspect [$build](skill:///build) — «結果»\n"literal"  \n';
+  const key = crypto.randomUUID();
+  await client.openThread("sharing");
+  for (const [destination, value] of [["  ", message], ["one\ntwo", message], [recipient, " \n"]])
+    await assert.rejects(client.requestSlackShare(destination, value, key));
+  assert.equal(await client.requestSlackShare(recipient, message, key), "Slack delivery requested");
+  peer.notify("turn/started", { threadId: "sharing", turn: turn("busy", [], "inProgress") });
+  const queued = crypto.randomUUID();
+  assert.equal(await client.requestSlackShare("#weekly-notes", message, queued), "Slack request queued");
+  await client.openThread("readonly");
+  await assert.rejects(client.requestSlackShare(recipient, message, crypto.randomUUID()), /read-only/);
+  const writes = peer.messages.filter((q) => ["turn/start", "thread/queue/add", "turn/steer"].includes(q.method));
+  assert.deepEqual(writes.map((q) => [q.method, q.params.threadId, q.params.clientUserMessageId]), [
+    ["turn/start", "sharing", key], ["thread/queue/add", "sharing", queued],
+  ]);
+  for (const [index, { params }] of writes.entries()) {
+    assert.deepEqual(params.input.map((part) => part.type), ["text"]);
+    assert.deepEqual(JSON.parse(params.input[0].text.split("\n").at(-1)), {
+      recipient: index ? "#weekly-notes" : recipient, message,
+    });
+  }
+  assert.equal(peer.messages.some((q) => q.method === "skills/list"), false);
 });
 
 test("queues a follow-up separately from steering and forks the selected history", async (t) => {

@@ -126,6 +126,11 @@ async function test(b, action, detached = false) {
       theme = d.locator('select[name="palette"]'),
       name = d.locator('input[name="installationName"]');
     await theme.selectOption("nord");
+    const interruptedSave = action === "beforeAck" || action === "accepted";
+    if (interruptedSave)
+      await d.getByRole("textbox", { name: "Slack recipients" }).fill(
+        "  @Morgan  \n#project\n@Morgan",
+      );
     await d
       .locator('select[name="mobileFontSizes"][data-font-role="other"]')
       .selectOption("24");
@@ -256,7 +261,7 @@ async function test(b, action, detached = false) {
       );
       return;
     }
-    if (["beforeAck", "accepted"].includes(action)) {
+    if (interruptedSave) {
       const held = expectRequest("web/preferences/update");
       await d.getByRole("button", { name: "Save", exact: true }).click();
       await held();
@@ -467,8 +472,12 @@ async function test(b, action, detached = false) {
       await d.locator("#header-preferences").evaluate((x) => x.open),
       true,
     );
-    if (action === "beforeAck" || action === "accepted") {
+    if (interruptedSave) {
       const saved = action === "accepted";
+      assert.equal(
+        await d.getByRole("textbox", { name: "Slack recipients" }).inputValue(),
+        "@Morgan\n#project",
+      );
       await d
         .getByRole("status")
         .filter({

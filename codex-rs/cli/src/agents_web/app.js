@@ -27,6 +27,7 @@ import {
   reasoningPreview,
   recency,
   sessionTime,
+  slackRecipientList,
 } from "./daemon.js";
 import {
   proseFileRanges,
@@ -41,6 +42,7 @@ import {
   caretAt,
   inlineImagePreview,
   installFilePreview,
+  previewLineHash as sha256Text,
   rasterMime,
   rasterUrl,
   wrapReadingPlace,
@@ -85,6 +87,7 @@ import {
   localTimeLabel,
   loadedMessageMatch,
   messageExcerpt,
+  placeContextMenu,
   recordedBranchBadge,
   recordedGitBranch,
   resetLocalTimeFormats,
@@ -283,7 +286,8 @@ const draftScope = installDraftScope(
         "codex-web-viewed-diffs",
       ]) sessionStorage.removeItem(key);
     } catch {}
-    history.replaceState(null, "", location.href);
+    const markers = history.state?.[slackMarkerKey];
+    history.replaceState(markers ? { [slackMarkerKey]: markers } : null, "", location.href);
     location.reload();
   },
   schedule,
@@ -1194,6 +1198,278 @@ async function copyText(
   }
   return copied;
 }
+const slackPicker = $("slack-recipient-picker");
+const slackInput = $("slack-share-recipient");
+const slackSaved = $("slack-share-saved");
+const slackSubmit = $("slack-share-submit");
+const slackStatus = $("slack-share-status");
+const slackReviewed = $("slack-share-reviewed");
+const slackAttempts = new Map();
+const MAX_SLACK_ATTEMPTS = 32;
+const slackMarkerKey = "codex-web-unconfirmed-slack";
+try {
+  const markers = history.state?.[slackMarkerKey] ?? JSON.parse(sessionStorage.getItem(slackMarkerKey) || "[]");
+  for (const marker of markers.slice(0, MAX_SLACK_ATTEMPTS)) {
+    if (typeof marker?.id === "string" && /^[a-f0-9]{64}$/.test(marker.item))
+      slackAttempts.set(marker.id, { ...marker, unconfirmed: true });
+  }
+} catch {}
+let slackChoice = null, slackFitFrame = 0;
+
+function storeSlackAttempts() {
+  const markers = [...slackAttempts.values()].filter((entry) => entry.pending || entry.unconfirmed)
+    .map(({ id, item, scope, request }) => ({ id, item, scope, request }));
+  try {
+    if (markers.length) sessionStorage.setItem(slackMarkerKey, JSON.stringify(markers));
+    else sessionStorage.removeItem(slackMarkerKey);
+    if (history.state?.[slackMarkerKey]) {
+      const entry = { ...history.state };
+      delete entry[slackMarkerKey];
+      history.replaceState(entry, "");
+    }
+  } catch {
+    try { history.replaceState({ ...history.state, [slackMarkerKey]: markers }, ""); } catch {}
+  }
+}
+
+function slackAnchor(view) {
+  if (!view?.target() || !view.trigger.isConnected || view.trigger.disabled || slackShareItemKey(view.trigger) !== view.itemKey) return null;
+  const rect = view.trigger.getBoundingClientRect();
+  const clip = view.trigger.closest("#history")?.getBoundingClientRect();
+  if (!rect.width || !rect.height || getComputedStyle(view.trigger).visibility !== "visible" ||
+      (clip && (rect.bottom <= clip.top || rect.top >= clip.bottom || rect.right <= clip.left || rect.left >= clip.right))) return null;
+  return rect;
+}
+function closeSlackPicker(restore = false) {
+  const view = slackChoice;
+  if (!view) return;
+  slackChoice = null;
+  view.trigger.setAttribute("aria-expanded", "false");
+  if (slackPicker.matches(":popover-open")) slackPicker.hidePopover();
+  slackInput.value = "";
+  slackSaved.replaceChildren();
+  slackStatus.textContent = "";
+  if (restore && slackAnchor(view)) view.trigger.focus({ preventScroll: true });
+}
+function slackRecipient() {
+  if (slackChoice?.inputError) return { name: "", error: slackChoice.inputError };
+  try {
+    return { name: slackRecipientList([slackInput.value])[0] || "", error: "" };
+  } catch (error) {
+    return { name: "", error: error.message };
+  }
+}
+function slackAttemptsFor(view, opaque = false) {
+  if (view.checking) return [];
+  return [...slackAttempts.values()].filter((entry) => {
+    if (entry.item !== view.item || (view.scope && entry.scope && entry.scope !== view.scope)) return false;
+    const readable = entry.visit && (view.scope && entry.scope || entry.visit());
+    return opaque ? !readable && (entry.pending || entry.unconfirmed) : readable;
+  });
+}
+function slackAttemptFor(view, name) {
+  const attempts = slackAttemptsFor(view);
+  return attempts.find((attempt) => attempt.pending) ??
+    attempts.findLast((attempt) => attempt.name === name && (attempt.unconfirmed || attempt.text === view.text));
+}
+function syncSlackPicker() {
+  const view = slackChoice;
+  if (!view) return;
+  const rect = slackAnchor(view);
+  if (!rect) return closeSlackPicker();
+  const names = state.preferences?.slackRecipients ?? [];
+  if (!view.names || names.length !== view.names.length || names.some((name, i) => name !== view.names[i])) {
+    view.names = [...names];
+    slackSaved.replaceChildren(new Option("Choose a recipient", ""), ...names.map((name) => new Option(name, name)));
+    $("slack-saved-label").hidden = !names.length;
+  }
+  const { name, error } = slackRecipient(), attempt = slackAttemptFor(view, name);
+  const opaque = slackAttemptsFor(view, true);
+  const busy = Boolean(view.submitting || attempt?.pending || opaque.some((entry) => entry.pending));
+  const uncertain = Boolean(opaque.length || attempt?.unconfirmed);
+  const blocked = view.checking || view.storageError || uncertain && !view.reviewed;
+  slackSaved.value = names.includes(name) ? name : "";
+  slackSaved.disabled = slackInput.disabled = busy || Boolean(opaque.length && !view.reviewed);
+  slackInput.setAttribute("aria-invalid", String(Boolean(error)));
+  slackSubmit.disabled = !name || blocked;
+  slackSubmit.setAttribute("aria-disabled", String(busy || blocked || !name));
+  slackReviewed.hidden = !uncertain || busy || Boolean(view.reviewed);
+  const submitLabel = uncertain && view.reviewed ? "Request again" : attempt?.error && !blocked && !busy ? "Retry request" : "Send";
+  const cancel = $("slack-share-cancel"), cancelLabel = busy ? "Close" : "Cancel";
+  if (slackSubmit.textContent !== submitLabel) slackSubmit.textContent = submitLabel;
+  if (cancel.textContent !== cancelLabel) cancel.textContent = cancelLabel;
+  const message = view.checking ? "Checking conversation…" : uncertain && view.reviewed ? "Requesting again could create a duplicate."
+    : opaque.length ? "Delivery unconfirmed. Check the turn or queue."
+    : busy ? "Requesting delivery…" : view.storageError || error || attempt?.error || view.capacityError || "";
+  if (slackStatus.textContent !== message) slackStatus.textContent = message;
+  slackStatus.toggleAttribute("data-error", Boolean(message && !busy && !view.checking));
+  const rtl = getComputedStyle(view.trigger).direction === "rtl";
+  const viewport = window.visualViewport;
+  const bottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight);
+  const above = rect.bottom + slackPicker.offsetHeight + 8 > bottom &&
+    rect.top - (viewport?.offsetTop ?? 0) > bottom - rect.bottom;
+  placeContextMenu(slackPicker, { x: rtl ? rect.right : rect.left, endAligned: rtl,
+    y: above ? rect.top - slackPicker.offsetHeight - 4 : rect.bottom + 4 });
+}
+function scheduleSlackPicker() {
+  if (!slackChoice || slackFitFrame) return;
+  slackFitFrame = requestAnimationFrame(() => { slackFitFrame = 0; syncSlackPicker(); });
+}
+async function openSlackRecipientPicker(trigger, text) {
+  if (slackChoice?.trigger === trigger) return closeSlackPicker(true);
+  closeSlackPicker();
+  const target = slackShareTarget();
+  const itemKey = target && slackShareItemKey(trigger);
+  if (!itemKey || !slackAnchor({ trigger, target, itemKey })) {
+    rowFeedback("Slack sharing is unavailable in this conversation.");
+    return;
+  }
+  const view = slackChoice = { trigger, target, itemKey, text, checking: true };
+  slackInput.value = "";
+  trigger.setAttribute("aria-controls", slackPicker.id);
+  trigger.setAttribute("aria-expanded", "true");
+  slackPicker.showPopover();
+  syncSlackPicker();
+  slackInput.focus({ preventScroll: true });
+  try {
+    const [scope, item] = await Promise.all([slackShareSourceKey(trigger, target), sha256Text(itemKey)]);
+    view.item = item;
+    view.scope = scope ? await sha256Text(scope) : null;
+  } catch {
+    view.storageError = "This browser could not identify the message. Reopen it to try again.";
+  }
+  if (slackChoice !== view) return;
+  if (!slackAnchor(view)) return closeSlackPicker();
+  view.checking = false;
+  const retained = slackAttemptsFor(view);
+  const pending = retained.find((entry) => entry.pending);
+  if (pending || !slackInput.value) slackInput.value = (pending ??
+    retained.findLast((entry) => entry.unconfirmed || entry.text === text))?.name || "";
+  if (slackAttemptsFor(view, true).length) slackInput.value = "";
+  const focused = slackPicker.contains(document.activeElement);
+  syncSlackPicker();
+  if (slackInput.disabled && focused)
+    (slackReviewed.hidden ? $("slack-share-cancel") : slackReviewed).focus({ preventScroll: true });
+}
+slackReviewed.onclick = () => {
+  const view = slackChoice;
+  if (!view || slackReviewed.hidden || !slackAnchor(view)) return;
+  view.reviewed = true;
+  syncSlackPicker();
+  slackInput.focus({ preventScroll: true });
+};
+slackSaved.onchange = () => {
+  if (!slackSaved.value) return;
+  if (slackChoice) slackChoice.inputError = slackChoice.capacityError = "";
+  slackInput.value = slackSaved.value;
+  syncSlackPicker();
+};
+slackInput.oninput = () => {
+  if (slackChoice) slackChoice.inputError = slackChoice.capacityError = "";
+  syncSlackPicker();
+};
+slackInput.onpaste = (event) => {
+  if (!slackChoice || !event.clipboardData) return;
+  try {
+    slackRecipientList([event.clipboardData.getData("text/plain")]);
+  } catch (error) {
+    event.preventDefault();
+    slackChoice.inputError = error.message;
+    syncSlackPicker();
+  }
+};
+slackInput.onkeydown = (event) => {
+  if (event.key === "Enter" && !isCompositionKey(event)) {
+    event.preventDefault();
+    if (!slackSubmit.disabled) slackSubmit.focus({ preventScroll: true });
+  }
+};
+slackSubmit.onkeydown = (event) => {
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+};
+slackSubmit.onclick = async (event) => {
+  const view = slackChoice;
+  if (!view || view.checking || view.storageError || view.submitting || event.detail > 1) return;
+  if (!slackAnchor(view)) return closeSlackPicker();
+  const { name } = slackRecipient();
+  if (!name) return syncSlackPicker();
+  const prior = slackAttemptFor(view, name), opaque = slackAttemptsFor(view, true);
+  if (prior?.pending || opaque.some((entry) => entry.pending) || (prior?.unconfirmed || opaque.length) && !view.reviewed) return;
+  view.submitting = true;
+  syncSlackPicker();
+  let request;
+  try {
+    request = await sha256Text(JSON.stringify([view.item, view.scope, name, view.text]));
+  } catch {
+    view.storageError = "This browser could not identify the request. Reopen it to try again.";
+  } finally {
+    view.submitting = false;
+  }
+  if (slackChoice !== view || !slackAnchor(view)) return;
+  if (!request) return syncSlackPicker();
+  let attempt = prior?.request === request ? prior : opaque.find((entry) =>
+    view.scope && entry.scope === view.scope && entry.request === request);
+  if (!attempt) {
+    if (slackAttempts.size >= MAX_SLACK_ATTEMPTS) {
+      const expired = [...slackAttempts.values()].find((entry) => !entry.pending && !entry.unconfirmed);
+      if (!expired) {
+        view.capacityError = "This tab has too many unconfirmed requests. Check the turn or queue.";
+        return syncSlackPicker();
+      }
+      slackAttempts.delete(expired.id);
+    }
+    attempt = { id: crypto.randomUUID(), scope: view.scope, item: view.item, request };
+    slackAttempts.set(attempt.id, attempt);
+  }
+  Object.assign(attempt, { name, text: view.text, visit: view.target, pending: true, unconfirmed: false });
+  view.reviewed = false;
+  storeSlackAttempts();
+  syncSlackPicker();
+  try {
+    const acknowledgement = await sendSlackShare(view.target, name, view.text, attempt.id);
+    slackAttempts.delete(attempt.id);
+    const showing = slackChoice?.itemKey === view.itemKey && slackChoice.target() &&
+      (view.scope ? slackChoice.scope === view.scope : !slackChoice.scope && view.target());
+    if (showing) closeSlackPicker(true);
+    if (showing || view.target()) rowFeedback(acknowledgement);
+  } catch (error) {
+    attempt.unconfirmed = Boolean(error?.deliveryUnconfirmed || error?.connectionClosed);
+    attempt.error = attempt.unconfirmed
+      ? "Delivery unconfirmed. Check the turn or queue for this request."
+      : error?.message || "Could not request Slack delivery.";
+    if (!slackChoice && view.target()) rowFeedback(attempt.error);
+  } finally {
+    attempt.pending = false;
+    storeSlackAttempts();
+    if (slackChoice?.itemKey === view.itemKey) {
+      const focused = document.activeElement === slackSubmit;
+      syncSlackPicker();
+      if (slackChoice && focused && slackSubmit.disabled && !slackInput.disabled) slackInput.focus({ preventScroll: true });
+    }
+  }
+};
+$("slack-share-cancel").onclick = () => closeSlackPicker(true);
+slackPicker.addEventListener("toggle", () => {
+  if (!slackPicker.matches(":popover-open")) closeSlackPicker();
+});
+slackPicker.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !isCompositionKey(event)) {
+    event.preventDefault();
+    event.stopPropagation();
+    closeSlackPicker(true);
+  }
+});
+slackPicker.addEventListener("focusout", (event) => {
+  if (event.relatedTarget && !slackPicker.contains(event.relatedTarget)) closeSlackPicker();
+});
+document.addEventListener("scroll", (event) => {
+  if (slackChoice && !slackPicker.contains(event.target)) scheduleSlackPicker();
+}, true);
+document.addEventListener("toggle", scheduleSlackPicker, true);
+window.addEventListener("resize", scheduleSlackPicker);
+window.visualViewport?.addEventListener("resize", scheduleSlackPicker);
+window.visualViewport?.addEventListener("scroll", scheduleSlackPicker);
+
 function popOut(targetView, path, turnId, scope = null, git = null) {
   const id = state?.selectedId;
   if (!id || diffWindow || (sessionWindow && targetView === "session")) return;
@@ -7236,7 +7512,7 @@ function inlineText(
   }
   appendPlain(text.length);
 }
-function fencedCode(language, text) {
+function fencedCode(language, text, inTranscript) {
   const block = el("div", "code-block");
   block.dataset.language = language;
   const header = el("div", "code-header");
@@ -7255,6 +7531,8 @@ function fencedCode(language, text) {
   });
   copy.setAttribute("aria-label", "Copy code");
   header.append(copy);
+  if (inTranscript)
+    header.append(slackShareButton("code", "snippet-slack", () => text));
   block.append(header);
   if (["diff", "patch"].includes(language)) block.append(diffBlock(text));
   else {
@@ -7344,6 +7622,7 @@ function markdown(text, documentPath, citations, ranges = false) {
         fencedCode(
           fence[2],
           code.join("\n") + (i < lines.length && code.length ? "\n" : ""),
+          !documentPath,
         ),
       );
       paragraph = quote = null;
@@ -7597,7 +7876,7 @@ function appendCommandOutput(body, text) {
     size.disconnect();
     cancelAnimationFrame(wrapFrame);
   };
-  body.append(pre, copy, wrap);
+  body.append(pre, copy, slackShareButton("command output", "output-slack", () => pre.textContent), wrap);
   size.observe(pre);
   return pre;
 }
@@ -8070,9 +8349,9 @@ function renderItem(
       (!user || item.content.some((part) => part.type === "text" && part.text))
     ) {
       const name = user ? "prompt" : item.type === "plan" ? "plan" : "reply";
-      const action = messageCopyButton(article, name);
-      if (user) byline.prepend(action);
-      else byline.append(action);
+      const actions = messageActions(article, name, item.phase === "commentary" ? "update" : name);
+      if (user) byline.prepend(...actions);
+      else byline.append(...actions);
     }
     if (user) {
       // Keep the prompt text and its selection when rollback availability changes.
@@ -8125,11 +8404,65 @@ function renderItem(
   details.dataset.outcome = toolOutcome(item) || "";
   return details;
 }
-function messageCopyButton(article, name) {
-  const action = button("", "message-copy", () => {
+function canRequestSlackShare() {
+  const threadId = state?.selectedId;
+  return Boolean(threadId && renderedThread === threadId && state.thread?.id === threadId &&
+    canCompose() && client.historyAvailability(threadId) === "online");
+}
+function slackShareTarget() {
+  if (!canRequestSlackShare()) return null;
+  const current = client.sessionVisit(state.selectedId);
+  return () => current() && canRequestSlackShare();
+}
+function slackShareItemKey(trigger) {
+  const row = trigger.closest("[data-item-id], article[data-item-type='plan'][data-turn-id]");
+  if (!row || !$("messages").contains(row) || !row.dataset.turnId) return null;
+  const snippet = trigger.classList.contains("snippet-slack");
+  return JSON.stringify([state.mainId, state.selectedId, row.dataset.turnId, row.dataset.itemId ?? null,
+    snippet ? "code" : trigger.classList.contains("output-slack") ? "output" : "message",
+    snippet ? [...row.querySelectorAll(".snippet-slack")].indexOf(trigger) : 0]);
+}
+async function slackShareSourceKey(trigger, target) {
+  const source = slackShareItemKey(trigger);
+  if (!source || !target?.()) return null;
+  const identity = await readDraftIdentity().catch(() => null);
+  return target() && identity?.accountPrincipal === true && /^[a-f0-9]{64}$/.test(identity.owner)
+    ? `${identity.owner}/${source}` : null;
+}
+let slackShareAvailable;
+function syncSlackShareAvailability() {
+  const available = canRequestSlackShare();
+  if (slackShareAvailable === available) return;
+  slackShareAvailable = available;
+  for (const action of $("messages").querySelectorAll(".slack-share"))
+    action.disabled = !available;
+}
+function sendSlackShare(target, recipient, text, deliveryId) {
+  if (!target?.()) throw new Error("The session changed. Reopen the message to share it.");
+  return client.requestSlackShare(recipient, text, deliveryId);
+}
+function slackShareButton(name, className, readText) {
+  const action = button("", `slack-share ${className}`, () => {
+    if (!action.isConnected || !action.checkVisibility({ visibilityProperty: true })) return;
+    const text = readText();
+    if (!text.trim()) return showError(new Error("There is no text to share."));
+    void openSlackRecipientPicker(action, text).catch(showError);
+  });
+  action.title = `Send ${name} to Slack`;
+  action.setAttribute("aria-label", action.title);
+  action.setAttribute("aria-haspopup", "dialog");
+  action.disabled = !canRequestSlackShare();
+  action.append(icon("slack-share-icon"));
+  return action;
+}
+function messageActions(article, name, shareName = name) {
+  const readText = (format) => {
     const body = article.querySelector(":scope > .rich");
+    return body ? messageText(body, format) : "";
+  };
+  const action = button("", "message-copy", () => {
     const format = state.preferences?.copyFormat ?? "raw";
-    const text = messageText(body, format);
+    const text = readText(format);
     if (text)
       void copyText(
         text,
@@ -8142,13 +8475,14 @@ function messageCopyButton(article, name) {
   action.title = `Copy ${name}`;
   action.setAttribute("aria-label", action.title);
   action.append(icon("copy-id"));
-  return action;
+  return [action, slackShareButton(shareName, "message-slack", () => readText(state.preferences?.copyFormat ?? "raw"))];
 }
-function renderPlan(plan) {
+function renderPlan(plan, turnId) {
   const box = el("article", "message agent");
   box.dataset.itemType = "plan";
+  box.dataset.turnId = turnId;
   const byline = el("header", "byline");
-  byline.append(el("b", "speaker", "Plan"), messageCopyButton(box, "plan"));
+  byline.append(el("b", "speaker", "Plan"), ...messageActions(box, "plan"));
   const body = assistantMarkdown(plan.explanation);
   body.append(planSteps(plan.steps));
   box.append(byline, body);
@@ -9688,6 +10022,7 @@ function updateCommandOutput(node, text) {
   if (!text) {
     if (pre) {
       node.querySelector(".output-copy")?.remove();
+      node.querySelector(".output-slack")?.remove();
       node.querySelector(".output-wrap")?.remove();
       pre.stopObservingWrap();
       pre.remove();
@@ -11215,7 +11550,7 @@ function renderHistory(changedThread) {
       entries.push({
         key: `plan/${turn.id}`,
         version: turn.plan,
-        build: () => renderPlan(turn.plan),
+        build: () => renderPlan(turn.plan, turn.id),
       });
     }
     if (turn.diff)
@@ -13437,6 +13772,7 @@ function renderDraftActions(
   }
 }
 function composerState() {
+  syncSlackShareAvailability();
   const readOnly = state.thread?.canAcceptDirectInput === false;
   const online = state.connection === "connected";
   const writable = canCompose();
@@ -14614,7 +14950,9 @@ function openPreferences(initial) {
   const body =
     $("appearance-options").content.firstElementChild.cloneNode(true);
   duoLayout.prepareSetting(body);
-  const controls = body.querySelectorAll("input:not(#duo-layout-device), select");
+  const controls = body.querySelectorAll(
+    "input:not(#duo-layout-device), select, textarea",
+  );
   const fontControls = [];
   const fontRows = body.querySelector(".text-size-options tbody");
   const fontLabels = {
@@ -14742,8 +15080,15 @@ function openPreferences(initial) {
       ),
     );
     names.add("resourceMounts");
-    for (const [key, value] of Object.entries(initial.draft))
-      if (names.has(key)) draft[key] = value;
+    for (const [key, value] of Object.entries(initial.draft)) {
+      if (!names.has(key)) continue;
+      if (
+        key === "slackRecipients" &&
+        !(Array.isArray(value) && value.every((name) => typeof name === "string"))
+      )
+        continue;
+      draft[key] = value;
+    }
   }
   let previousOwner = initial?.owner,
     principal = initial?.principal === true,
@@ -14860,6 +15205,12 @@ function openPreferences(initial) {
       let saved = current?.[key];
       if (control.type === "checkbox") saved ??= false;
       if (key === "sessionColorStyle") saved ??= "marker";
+      if (key === "slackRecipients") {
+        if (sameRowVersion(saved, draft[key])) delete draft[key];
+        const text = (draft[key] ?? saved ?? []).join("\n");
+        if (control.value !== text) control.value = text;
+        continue;
+      }
       if (saved === draft[key]) delete draft[key];
       const value = draft[key] ?? saved;
       if (control.type === "radio") control.checked = control.value === value;
@@ -14990,6 +15341,8 @@ function openPreferences(initial) {
       (draft[target.name] ??= {})[target.dataset.fontRole] = target.value
         ? Number(target.value)
         : null;
+    } else if (target.name === "slackRecipients") {
+      draft.slackRecipients = target.value ? target.value.split("\n") : [];
     } else if (target.name === "resourceMounts") {
       const selected = new Set(
         draft.resourceMounts ?? state.preferences.resourceMounts,
@@ -15017,6 +15370,12 @@ function openPreferences(initial) {
     failure = "";
     sync();
     try {
+      if (attemptedSave.slackRecipients) {
+        attemptedSave.slackRecipients = slackRecipientList(
+          attemptedSave.slackRecipients,
+        );
+        draft.slackRecipients = attemptedSave.slackRecipients;
+      }
       await client.updatePreferences(attemptedSave);
       attemptedSave = null;
       if (body.isConnected) node.close();
@@ -17098,6 +17457,7 @@ function showWindowStatus(message) {
 
 function render() {
   frame = 0;
+  scheduleSlackPicker();
   if (!state || accountResetting) return;
   if (draftScope.pending) {
     $("connection").dataset.state = state.connection;

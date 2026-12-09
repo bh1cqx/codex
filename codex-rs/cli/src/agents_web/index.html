@@ -150,6 +150,9 @@
         <rect x="8" y="8" width="12" height="13" rx="2" />
         <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
       </symbol>
+      <symbol id="slack-share-icon" viewBox="0 0 24 24">
+        <path d="m21 3-6 18-4-8-8-4 18-6Zm-10 10L21 3" />
+      </symbol>
       <symbol id="link-icon" viewBox="0 0 24 24">
         <path
           d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"
@@ -1460,6 +1463,22 @@
       </button>
     </div>
     <div id="row-feedback" role="status" hidden></div>
+    <div id="slack-recipient-picker" popover="auto" role="dialog" aria-labelledby="slack-recipient-title">
+      <h2 id="slack-recipient-title">Send to Slack</h2>
+      <label id="slack-saved-label" hidden>Saved recipients
+        <select id="slack-share-saved"></select>
+      </label>
+      <label>Recipient
+        <input id="slack-share-recipient" name="recipient" type="text" placeholder="Name or channel"
+          autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="slack-share-status" />
+      </label>
+      <p id="slack-share-status" role="status" aria-atomic="true"></p>
+      <button type="button" id="slack-share-reviewed" class="secondary" hidden>I checked the turn or queue</button>
+      <div class="slack-picker-actions">
+        <button type="button" id="slack-share-cancel" class="secondary">Cancel</button>
+        <button type="button" id="slack-share-submit" class="primary">Send</button>
+      </div>
+    </div>
     <dialog id="decision-inbox" aria-labelledby="inbox-title">
       <header class="inbox-header">
         <button type="button" id="inbox-back" class="secondary" hidden>
@@ -2551,6 +2570,15 @@
           </select>
           <p class="appearance-hint">
             Applies to Cmd+C and Ctrl+C on selected session content.
+          </p>
+        </fieldset>
+        <fieldset disabled>
+          <legend><label for="slack-recipients">Slack recipients</label></legend>
+          <textarea id="slack-recipients" name="slackRecipients" rows="3"
+            dir="auto" autocomplete="off" spellcheck="false"
+            aria-describedby="slack-recipients-hint"></textarea>
+          <p id="slack-recipients-hint" class="appearance-hint">
+            Enter one display name, @name, or #channel per line.
           </p>
         </fieldset>
         <fieldset disabled>
