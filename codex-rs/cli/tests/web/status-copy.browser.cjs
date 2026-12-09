@@ -328,6 +328,30 @@ async function workspaceRoots(browser, mobile) {
     await page.locator('#conversation-title').getByText('Private sample', {exact:true}).waitFor();
     await openReport();
     await roots([['Workspace root 1', workspace], ['Workspace root 2', extra]]);
+    const reviewerCopy = page.getByRole("button", { name: "Copy Approval reviewer", exact: true });
+    const reportCopy = page.getByRole("button", { name: "Copy report", exact: true });
+    assert.equal(await reviewerCopy.count(), 0);
+    for (const [wire, label] of [
+      ["user", "You"],
+      ["auto_review", "Auto-reviewer"],
+      ["guardian_subagent", "Auto-reviewer"],
+      ["future_<queue>", "future_<queue>"],
+      ["constructor", "constructor"],
+    ]) {
+      notify(a, { approvalsReviewer: wire, runtimeWorkspaceRoots: [workspace, extra] });
+      await page.waitForFunction((expected) => Array.from(
+        document.querySelectorAll("#status-panel dt"),
+        (field) => [field.textContent, field.nextElementSibling.textContent],
+      ).some(([field, value]) => field === "Approval reviewer" && value === expected), label);
+      await use(reviewerCopy);
+      assert.equal(await page.evaluate(() => window.clip), wire);
+      await use(reportCopy);
+      assert((await page.evaluate(() => window.clip)).split("\n").includes("Approval reviewer: " + wire));
+    }
+    notify(a, { approvalsReviewer: { type: "not a reviewer" }, runtimeWorkspaceRoots: [workspace, extra] });
+    await reviewerCopy.waitFor({ state: "detached" });
+    await use(reportCopy);
+    assert(!(await page.evaluate(() => window.clip)).includes("Approval reviewer:"));
     const rootCopy = page.getByRole('button', { name: 'Copy Workspace root 2', exact: true });
     await use(rootCopy);
     assert.equal(await page.evaluate(() => window.clip), extra);
