@@ -2974,6 +2974,7 @@ kbd {
   color: var(--muted);
 }
 .history {
+  --history-inset: clamp(12px, 2.5vw, 32px);
   min-width: 0;
   background: var(--transcript-bg);
   flex: 1;
@@ -2981,8 +2982,11 @@ kbd {
   overflow: auto;
   overscroll-behavior: contain;
   overflow-anchor: none;
-  padding: 10px clamp(12px, 2.5vw, 32px);
   scrollbar-gutter: stable;
+}
+.history > .reading-width {
+  max-inline-size: calc(100% - 2 * var(--history-inset));
+  padding-block: 10px;
 }
 #session-goal {
   flex: none;
@@ -3190,12 +3194,10 @@ kbd {
   gap: 8px;
   width: 100%;
   min-height: 32px;
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-inline-end: 3px solid var(--user-rail);
-  border-radius: 6px;
-  background: var(--surface);
-  box-shadow: var(--soft-shadow);
+  padding: 4px var(--history-inset);
+  border-block-end: 1px solid color-mix(in srgb, var(--user) 35%, var(--user-bg));
+  border-inline-end: 3px solid var(--user);
+  background: var(--user-bg);
   color: var(--ink);
   font: inherit;
   font-size: var(--other-font-size, 13px);
@@ -3203,7 +3205,10 @@ kbd {
 }
 #pinned-turn-prompt .icon {
   flex: none;
-  color: var(--user-rail);
+  color: var(--user);
+}
+#pinned-turn-prompt:focus-visible {
+  outline-offset: -3px;
 }
 .pinned-prompt-text {
   flex: 1;
@@ -4628,7 +4633,10 @@ pre {
     font-size: 22px;
   }
   .history {
-    padding: 8px 12px;
+    --history-inset: 12px;
+  }
+  .history > .reading-width {
+    padding-block: 8px;
   }
   .composer-area {
     padding-inline: 10px;

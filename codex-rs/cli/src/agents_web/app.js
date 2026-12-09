@@ -8497,17 +8497,31 @@ function updatePinnedPrompt() {
     clearPinnedPrompt();
     return;
   }
-  const top = scroller.getBoundingClientRect().top;
+  const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const bottom = top + scroller.clientHeight;
   let lo = 0, hi = promptMarkers.length;
   while (lo < hi) {
     const middle = Math.floor((lo + hi) / 2);
-    if (promptMarkers[middle].getBoundingClientRect().top <= top) lo = middle + 1;
+    if (promptMarkers[middle].getBoundingClientRect().top < bottom) lo = middle + 1;
     else hi = middle;
   }
-  const row = promptMarkers[lo - 1];
-  if (!row?.matches(".message.user") || row.getBoundingClientRect().bottom > top) {
+  let row = promptMarkers[lo - 1];
+  // A zero-height turn anchor can enter the viewport before its first item.
+  if (row?.hasAttribute("data-turn-start") && !row.offsetHeight &&
+      row.nextElementSibling?.getBoundingClientRect().top >= bottom)
+    row = promptMarkers[lo - 2];
+  if (!row?.matches(".message.user")) {
     clearPinnedPrompt();
     return;
+  }
+  if (row.getBoundingClientRect().bottom > top) {
+    const start = renderedLists.get($("messages"))?.get(`turn-anchor/${row.dataset.turnId}`)?.node;
+    let prior = start?.previousElementSibling;
+    if (prior?.matches(".history-gap")) prior = prior.previousElementSibling;
+    if (start === promptMarkers[0] || !prior || prior.getBoundingClientRect().bottom <= top) {
+      clearPinnedPrompt();
+      return;
+    }
   }
   if (row === pinnedOriginal) return;
   const content = row.querySelector(".user-content");
@@ -8538,6 +8552,11 @@ pinnedPrompt.onclick = () => {
   prompt.tabIndex = -1;
   prompt.focus({ preventScroll: true });
   prompt.scrollIntoView({ block: "start", inline: "nearest" });
+  updatePinnedPrompt();
+  if (!pinnedPrompt.hidden) {
+    const overlap = pinnedPrompt.getBoundingClientRect().bottom - prompt.getBoundingClientRect().top;
+    if (overlap > 0) scroller.scrollTop -= overlap;
+  }
   $("jump").hidden = false;
 };
 
@@ -8644,7 +8663,7 @@ const historyResize = new ResizeObserver((entries) => {
   checkViewedResult();
 });
 historyResize.observe(scroller);
-historyResize.observe(scroller.firstElementChild);
+historyResize.observe(scroller.querySelector(".reading-width"));
 window.addEventListener("resize", alignHistoryBottom);
 window.visualViewport?.addEventListener("resize", alignHistoryBottom);
 function clearHistoryInput() {
