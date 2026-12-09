@@ -17,9 +17,11 @@ async function verify(browser, mobile) {
     hasTouch: mobile,
   });
   const requests = [];
+  let socket;
   let disconnectSkills = false;
   try {
     await fixture([idle, working], ({ peer, id, method, params }) => {
+      socket = peer;
       if (method === "skills/list" && disconnectSkills) {
         disconnectSkills = false;
         peer.close({ code: 1001 });
@@ -183,6 +185,33 @@ async function verify(browser, mobile) {
     await page.reload();
     await waitText("Keep editing");
     const recovery = page.locator("#side-draft-recovery");
+    if (mobile) {
+      await page.goto(`${origin}/?view=session&thread=${working}#token=test`);
+      await recovery.waitFor();
+      const notice = page.locator("#notice");
+      const position = () =>
+        notice.evaluate((node) => getComputedStyle(node).position);
+      await page.locator("#image-files").setInputFiles({
+        name: "note.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("Attachment validation fixture"),
+      });
+      await notice.waitFor();
+      assert.equal(await position(), "static");
+      const notify = (method) =>
+        socket.send(JSON.stringify({ method, params: { threadId: working } }));
+      notify("thread/archived");
+      await page
+        .getByRole("heading", { name: "Session unavailable", exact: true })
+        .waitFor();
+      await notice.waitFor();
+      assert.equal(await position(), "fixed");
+      notify("thread/unarchived");
+      await recovery.waitFor();
+      assert.equal(await position(), "static");
+      await page.goto(`${origin}/?thread=${working}#token=test`);
+      await waitText("Keep editing");
+    }
     await recovery.locator("summary").click();
     assert.match(await recovery.innerText(), /Reattach check.png/);
     assert.equal(requests.length, 5, "Reload must never resend a message");
