@@ -7503,8 +7503,15 @@ function appendCommandOutput(body, text) {
   wrap.setAttribute("aria-label", wrap.title);
   wrap.setAttribute("aria-pressed", "false");
   wrap.append(icon("wrap-lines"));
-  const size = new ResizeObserver(() => syncOutputWrap(pre));
-  pre.stopObservingWrap = () => size.disconnect();
+  let wrapFrame;
+  const size = new ResizeObserver(() => {
+    cancelAnimationFrame(wrapFrame);
+    wrapFrame = requestAnimationFrame(() => syncOutputWrap(pre));
+  });
+  pre.stopObservingWrap = () => {
+    size.disconnect();
+    cancelAnimationFrame(wrapFrame);
+  };
   body.append(pre, copy, wrap);
   size.observe(pre);
   return pre;
