@@ -15,10 +15,15 @@ async function verify(browser, phone) {
   const data = ids.map((id, i) => ({ id, name: title, cwd: "/gallery", historyMode: "paginated",
     updatedAt: 1800000030 - i, status: { type: "idle" }, canAcceptDirectInput: true }));
   const draft = "Review these notes.\n\nFinal [a+] is marked.";
+  const filenames = ["été[1]-[A+].png", "Autre Été[1].jpg", "overview.png"];
   const rpc = [];
   let peer;
   try {
-    await page.addInitScript(({ id, text }) => sessionStorage.setItem(`codex-draft:${id}`, text), { id: ids[0], text: draft });
+    await page.addInitScript(({ id, text, filenames }) => {
+      sessionStorage.setItem(`codex-draft:${id}`, text);
+      const entries = filenames.map((name, i) => ({ id: String(i), name, part: { type: "image" }, body: true }));
+      sessionStorage.setItem(`codex-attachments:${id}`, JSON.stringify(entries));
+    }, { id: ids[0], text: draft, filenames });
     await fixture(ids, (request) => {
       const { method, id, params } = request;
       peer = request.peer;
@@ -39,6 +44,9 @@ async function verify(browser, phone) {
     const row = (id) => page.locator(`#session-entry-${id}`);
     const query = page.locator("#query");
     const preview = page.getByRole("dialog", { name: "Session preview" });
+    const draftPanel = preview.locator("#catalog-preview-draft");
+    const draftText = preview.locator("#catalog-preview-draft-text");
+    const files = preview.locator("#catalog-preview-draft-files li");
     const open = async (id) => {
       if (phone) {
         await row(id).locator(".row-more").tap();
@@ -56,12 +64,30 @@ async function verify(browser, phone) {
     assert((await text.textContent()).endsWith("cafÉ"), "The expanded preview must include the match already shown in the result row");
     assert.equal(await text.locator("mark").innerText(), "cafÉ");
     assert(await preview.locator("#catalog-preview-reply-ending").isVisible());
+    assert(await draftPanel.isHidden());
+    await preview.getByRole("button", { name: "Close" }).click();
+    await query.fill("notes");
+    await row(ids[0]).locator(".snippet-line.user mark").waitFor();
+    await open(ids[0]);
+    assert.equal(await draftText.textContent(), draft);
+    assert.equal(await draftText.locator("mark").innerText(), "notes");
+    assert.deepEqual(await files.allTextContents(), []);
+    await preview.getByRole("button", { name: "Close" }).click();
+    await query.fill("ÉTÉ[1]");
+    await row(ids[0]).locator(".draft-attachment mark").waitFor();
+    await open(ids[0]);
+    assert(await draftText.isHidden());
+    assert.equal(await draftText.textContent(), "");
+    assert.deepEqual(await files.allTextContents(), filenames.slice(0, 2));
+    assert.deepEqual(await files.locator("mark").allTextContents(), ["été[1]", "Été[1]"]);
     await preview.getByRole("button", { name: "Close" }).click();
     await query.fill(term);
     await row(ids[1]).locator(".snippet-line.agent mark").waitFor();
     await open(ids[0]);
     assert.equal(await text.locator("mark").innerText(), term);
     assert.equal(await preview.locator("#catalog-preview-prompt mark").innerText(), term);
+    assert.equal(await draftText.locator("mark").innerText(), "[a+]");
+    assert.deepEqual(await files.allTextContents(), [filenames[0]]);
     assert((await text.innerText()).endsWith("r"));
     await preview.getByRole("button", { name: "Next session" }).click();
     assert.equal(await text.locator("mark").innerText(), "[a+]");
@@ -73,6 +99,7 @@ async function verify(browser, phone) {
     await query.fill("");
     await open(ids[0]);
     assert.equal(await text.locator("mark").count(), 0);
+    assert(await draftPanel.isHidden());
     assert((await text.innerText()).endsWith("r"));
     await preview.getByRole("button", { name: "Close" }).click();
     await query.fill("sign review");
@@ -84,9 +111,10 @@ async function verify(browser, phone) {
     else await page.locator("#more-filters").selectOption("drafts");
     await query.fill(term);
     await open(ids[0]);
-    const draftText = preview.locator("#catalog-preview-draft-text");
     assert.equal(await draftText.textContent(), draft);
     assert.equal(await draftText.locator("mark").innerText(), "[a+]");
+    assert.deepEqual(await files.allTextContents(), filenames);
+    assert.deepEqual(await files.locator("mark").allTextContents(), [term]);
     assert.deepEqual(rpc, expectedReads);
   } finally { await page.close(); }
 }
