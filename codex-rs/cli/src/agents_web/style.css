@@ -550,6 +550,7 @@ button {
   touch-action: manipulation;
 }
 button:disabled,
+#catalog-preview footer button[aria-disabled="true"],
 #selection-actions[aria-disabled="true"],
 #retry-catalog[aria-disabled="true"],
 #more-sessions[aria-disabled="true"] {

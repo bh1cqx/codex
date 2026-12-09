@@ -204,7 +204,9 @@ async function verify(browser, phone) {
     deliverFirst();
     await row(0).getByText(replies[0]).waitFor();
     assert(await preview.getByText(replies[1], { exact: true }).isVisible());
-    await next.click();
+    await next.focus();
+    if (phone) await next.tap();
+    else await page.keyboard.press("Enter");
     assert.equal(await position.innerText(), "3 of 3");
     assert(await directory.isHidden());
     assert.equal(await preview.locator("#catalog-preview-directory").innerText(), "/kit");
@@ -238,8 +240,24 @@ async function verify(browser, phone) {
     ])
       assert(accessible.includes(label), label);
     assert(await next.isDisabled());
-    await previous.click();
-    await preview.press("ArrowLeft");
+    assert(await next.evaluate((button) => button === document.activeElement), "Focus stays on Next at the last session");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    assert(await preview.isVisible());
+    assert.equal(await position.innerText(), "3 of 3");
+    await page.keyboard.press("Shift+Tab");
+    assert(await previous.evaluate((button) => button === document.activeElement));
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    assert(await previous.isDisabled());
+    assert(await previous.evaluate((button) => button === document.activeElement), "Focus stays on Previous at the first session");
+    await page.keyboard.press("Enter");
+    assert.equal(await position.innerText(), "1 of 3");
+    await page.keyboard.press("Tab");
+    assert(await next.evaluate((button) => button === document.activeElement));
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await position.innerText(), "2 of 3");
+    await page.keyboard.press("ArrowLeft");
     await preview.getByText(prompts[0], { exact: true }).waitFor();
     assert(await promptEnd.isHidden());
     assert(await replyEnd.isHidden());
