@@ -1600,6 +1600,7 @@ export function installRowMenu(
     selectionTrigger,
     selectionFallback,
     captureSelection,
+    pendingMenuOwner,
     clippedTitle,
     colorOptions,
     menu = byId("row-menu"),
@@ -1611,6 +1612,7 @@ export function installRowMenu(
 ) {
   let id, opener, choices, pointerOffset, triggerBox, tmuxGroup, colors;
   let selectionAtOpen, toolbarIds, keyboardAnchor, rowAnchor;
+  let checking, openedWhileChecking = false;
   const titleCaption = document.createElement("span");
   const commands = document.createElement("div");
   titleCaption.className = "menu-session-title";
@@ -1728,6 +1730,8 @@ export function installRowMenu(
     if (lostToolbar) trigger = selectionFallback?.() || byId("select-sessions");
     setExpanded(row, false);
     id = null;
+    checking = null;
+    openedWhileChecking = false;
     triggerBox = null;
     selectionAtOpen = null;
     toolbarIds = null;
@@ -1819,6 +1823,13 @@ export function installRowMenu(
   function sync(resized = false) {
     if (!id) return;
     const row = currentRow();
+    if (checking) {
+      if (checking.row !== row || checking.trigger !== triggerFor(row) ||
+          !row?.getClientRects().length || pendingMenuOwner(id) !== checking.owner)
+        dismiss(menu.contains(document.activeElement));
+      else dismissIfMoved(row, true, resized, true);
+      return;
+    }
     const snapshot = selectionAtOpen;
     const items = actionsFor(id, snapshot);
     if (
@@ -1911,9 +1922,10 @@ export function installRowMenu(
     dismiss();
     const rowId = row.getAttribute(rowAttribute);
     const fromToolbar = anchor === selectionTrigger;
+    const owner = pendingMenuOwner?.(rowId);
     if (!fromToolbar) selection?.targetsFor(rowId);
-    const snapshot = captureSelection?.();
-    if (!actionsFor(rowId, snapshot).length) return false;
+    const snapshot = owner ? null : captureSelection?.();
+    if (!owner && !actionsFor(rowId, snapshot).length) return false;
     resetTypeahead();
     toolbarIds = fromToolbar ? new Set(selection.selectedIds) : null;
     selectionAtOpen = snapshot;
@@ -1928,12 +1940,24 @@ export function installRowMenu(
     opener = anchor?.closest(moreSelector) ? "more" : "row";
     choices = null;
     menu.hidden = false;
-    sync();
-    if (menu.hidden) return false;
-    const items = menu.querySelectorAll(menuChoices);
-    items[event.key === "ArrowUp" ? items.length - 1 : 0].focus({
-      preventScroll: true,
-    });
+    if (owner) {
+      const status = document.createElement("div");
+      status.className = "menu-check-status";
+      status.setAttribute("role", "status");
+      status.tabIndex = -1;
+      status.textContent = "Checking the account for selected sessions…";
+      checking = { owner, row, trigger: triggerFor(row), last: event.key === "ArrowUp" };
+      openedWhileChecking = true;
+      menu.setAttribute("aria-label", "Session actions");
+      commands.replaceChildren(status);
+      menu.replaceChildren(commands);
+      setExpanded(row, true);
+      status.focus({ preventScroll: true });
+    } else {
+      sync();
+      if (menu.hidden) return false;
+      focusAction(event.key === "ArrowUp");
+    }
     triggerBox = triggerFor(row).getBoundingClientRect();
     if (!fromToolbar && (selection?.count ?? 1) === 1) {
       rowAnchor = {
@@ -1955,9 +1979,31 @@ export function installRowMenu(
     desktopInput = event.pointerType
       ? event.pointerType === "mouse"
       : matchMedia("(hover: hover) and (pointer: fine)").matches;
-    if (listTmux && desktopViewport.matches && desktopInput && connected())
-      loadTmux();
+    loadDesktopTmux();
     return true;
+  }
+  function focusAction(last) {
+    const items = menu.querySelectorAll(menuChoices);
+    items[last ? items.length - 1 : 0]?.focus({ preventScroll: true });
+  }
+  function loadDesktopTmux() {
+    if (id && !checking && listTmux && !tmuxGroup && desktopViewport.matches && desktopInput && connected())
+      loadTmux();
+  }
+  function finishOwnerCheck(owner, confirmed, member) {
+    if (!checking || checking.owner !== owner) return;
+    const { row, trigger, last } = checking;
+    if (!confirmed || row !== currentRow() || trigger !== triggerFor(row) ||
+        !selection.selectedIds.every(member) || !menu.contains(document.activeElement)) {
+      dismiss(menu.contains(document.activeElement));
+      return;
+    }
+    checking = null;
+    selectionAtOpen = captureSelection?.();
+    sync();
+    if (menu.hidden) return;
+    focusAction(last);
+    loadDesktopTmux();
   }
   if (selectionTrigger) {
     const showSelection = (event) =>
@@ -2006,6 +2052,10 @@ export function installRowMenu(
     titleCaption.scrollTop += step * titleCaption.clientHeight;
     if (titleCaption.scrollTop !== before) event.preventDefault();
   });
+  for (const type of ["keydown", "keyup"]) menu.addEventListener(type, (event) => {
+    if (openedWhileChecking && (event.key === "Enter" || event.key === " ") &&
+        (checking || (type === "keydown" && event.repeat))) event.preventDefault();
+  });
   const resetTypeahead = installMenuKeys(menu, dismiss);
   function dismissOutside(event) {
     if (
@@ -2023,15 +2073,7 @@ export function installRowMenu(
   const onResize = () => {
     if (!id) return;
     sync(true);
-    if (
-      id &&
-      listTmux &&
-      !tmuxGroup &&
-      desktopViewport.matches &&
-      desktopInput &&
-      connected()
-    )
-      loadTmux();
+    loadDesktopTmux();
   };
   window.addEventListener("resize", onResize);
   window.visualViewport?.addEventListener("resize", onResize);
@@ -2042,6 +2084,10 @@ export function installRowMenu(
     dismiss,
     captureRowPosition,
     finishRowLayout,
+    finishOwnerCheck,
+    dismissPending(restore = true) {
+      if (checking) dismiss(restore && menu.contains(document.activeElement));
+    },
     get focusedTrigger() {
       return !toolbarIds && id && menu.contains(document.activeElement)
         ? triggerFor(currentRow())
