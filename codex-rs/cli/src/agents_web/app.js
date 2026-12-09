@@ -7240,6 +7240,47 @@ function tableCells(line) {
   if (!cells.at(-1)) cells.pop();
   return cells.map((cell) => cell.trim());
 }
+class MarkdownTableScroll extends HTMLElement {
+  #size = new ResizeObserver(() => {
+    const overflowing = this.clientWidth > 0 && this.scrollWidth > this.clientWidth;
+    if (overflowing === this.hasAttribute("tabindex")) return;
+    if (overflowing) {
+      this.tabIndex = 0;
+      this.setAttribute("role", "region");
+      this.setAttribute("aria-label", "Scrollable table");
+    } else {
+      this.removeAttribute("tabindex");
+      this.removeAttribute("role");
+      this.removeAttribute("aria-label");
+    }
+  });
+
+  constructor() {
+    super();
+    this.addEventListener("keydown", (event) => {
+      if (
+        event.target !== this ||
+        !this.hasAttribute("tabindex") ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        event.defaultPrevented || isCompositionKey(event) ||
+        (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+      ) return;
+      event.preventDefault();
+      this.scrollLeft += event.key === "ArrowRight" ? 40 : -40;
+    });
+  }
+
+  connectedCallback() {
+    this.#size.observe(this);
+    this.#size.observe(this.firstElementChild);
+  }
+
+  disconnectedCallback() {
+    this.#size.disconnect();
+  }
+}
+customElements.define("markdown-table-scroll", MarkdownTableScroll);
+
 function markdown(text, documentPath, citations, ranges = false) {
   const inline = (parent, part) =>
     inlineText(parent, part, documentPath, true, citations, ranges);
@@ -7272,7 +7313,7 @@ function markdown(text, documentPath, citations, ranges = false) {
       ) && tableCells(lines[i + 1]);
     const headings = divider && tableCells(line);
     if (headings && headings.length === divider.length) {
-      const wrap = el("div", "table-scroll");
+      const wrap = el("markdown-table-scroll", "table-scroll");
       const table = el("table");
       const headers = table.createTHead().insertRow();
       for (const [index, heading] of headings.entries()) {
@@ -7869,6 +7910,12 @@ function updateMarkdownChildren(parent, fresh) {
     }
     const previous = current;
     current = current.nextSibling;
+    // Retain the focusable scroller as table rows arrive.
+    if (previous instanceof MarkdownTableScroll && next instanceof MarkdownTableScroll) {
+      if (!previous.firstElementChild.isEqualNode(next.firstElementChild))
+        updateMarkdownChildren(previous.firstElementChild, next.firstElementChild);
+      continue;
+    }
     if (previous.isEqualNode(next)) continue;
     // Keep a reader's expanded image while the surrounding reply streams.
     if (
@@ -7886,7 +7933,7 @@ function updateMarkdownChildren(parent, fresh) {
       previous.appendData(next.data.slice(previous.length));
     } else if (
       previous.cloneNode(false).isEqualNode(next.cloneNode(false)) &&
-      (["P", "UL", "OL", "LI", "BLOCKQUOTE"].includes(previous.nodeName) ||
+      (["P", "UL", "OL", "LI", "BLOCKQUOTE", "THEAD", "TBODY", "TR", "TH", "TD"].includes(previous.nodeName) ||
         previous.querySelector?.('.markdown-image-toggle[aria-expanded="true"]'))
     ) {
       updateMarkdownChildren(previous, next);
