@@ -1904,7 +1904,14 @@
         </button>
       </form>
       <div id="diff-git-source-info" hidden>
-        <p id="diff-git-info" dir="auto"></p>
+        <button id="diff-git-toggle" type="button" aria-expanded="false" aria-controls="diff-git-info" title="Worktree details">
+          <span class="sr-only">Worktree details: </span>
+          <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+          <span id="diff-git-comparison"></span>
+          <span aria-hidden="true">·</span>
+          <bdi id="diff-git-name"></bdi>
+        </button>
+        <p id="diff-git-info" dir="auto" tabindex="-1"></p>
         <p id="diff-git-warnings" role="status" hidden></p>
       </div>
       <p id="diff-display-error" role="alert" hidden></p>

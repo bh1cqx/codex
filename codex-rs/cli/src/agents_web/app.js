@@ -2274,6 +2274,7 @@ const diffPanel = installDiffPanel({
   loadOlder: () => client.loadOlderTurns(),
   retryThread: (id) => openThread(id, false),
   listWorktrees: readRegisteredWorktrees,
+  directoryLabels,
   readWorktree: (path, mode) => client.readWorktreeDiff(path, mode),
   onSource: (git, file) => (git ? openWorktreeDiff(git.root, git.mode, file) : openDiff()),
   onSelect: (path, turnId, scope, git) =>

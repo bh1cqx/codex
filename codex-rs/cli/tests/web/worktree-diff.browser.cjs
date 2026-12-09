@@ -7,7 +7,7 @@ const { openDiffControl } = require("./diff-mobile-controls.cjs");
 
 const thread = "00000000-0000-4000-8000-000000000001";
 const primary = "/example/weekly export";
-const linked = "/example/other worktree";
+const linked = "/example/other/weekly export";
 const patch = (path, value) =>
   `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+${value}\n`;
 const paths = ["ledger.txt", "weekly note.md"];
@@ -170,6 +170,27 @@ async function verify(browser, phone) {
     );
     assert.equal(await p.locator(".diff-file").count(), 2);
     assert.equal(await p.locator(".diff-edit[data-turn-id]").count(), 0);
+    const identity = p.locator("#diff-git-info");
+    const toggleIdentity = p.getByRole("button", { name: /Worktree details:/ });
+    const sourceReads = reads.length;
+    if (phone) {
+      const options = p.locator("#diff-options-toggle");
+      if (await options.getAttribute("aria-expanded") === "true") await options.tap();
+      assert.match(await toggleIdentity.innerText(), /Branch changes.*example\/weekly export/s);
+      assert(await identity.isHidden());
+      await toggleIdentity.tap();
+      assert.equal(await toggleIdentity.getAttribute("aria-expanded"), "true");
+      await toggleIdentity.press("Tab");
+      assert(await identity.evaluate((node) => document.activeElement === node));
+      await identity.press("Shift+Tab");
+    }
+    assert((await identity.innerText()).includes(primary));
+    assert((await identity.innerText()).includes("a".repeat(40)));
+    if (phone) {
+      await toggleIdentity.press("Enter");
+      assert(await identity.isHidden());
+    } else assert(await toggleIdentity.isHidden());
+    assert.equal(reads.length, sourceReads, "Reading worktree details should use the current comparison");
     await expectDownload("branch-changes.patch", snapshot);
     await choose("layout", "unified");
     if (phone) await p.locator("#diff-options-toggle").click();

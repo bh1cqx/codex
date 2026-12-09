@@ -355,6 +355,7 @@ export function installDiffPanel({
   onAsk,
   onOpenFile,
   listWorktrees,
+  directoryLabels,
   readWorktree,
   onSource,
 }) {
@@ -657,7 +658,18 @@ export function installDiffPanel({
   };
   results.onclick = (event) =>
     chooseSource(event.target.closest("[data-root]")?.dataset.root);
+  const gitToggle = $("diff-git-toggle"), gitInfo = $("diff-git-info");
+  function showGitDetails(open) {
+    gitToggle.setAttribute("aria-expanded", String(open));
+    gitInfo.tabIndex = open ? 0 : -1;
+  }
+  gitToggle.onclick = () => showGitDetails(gitToggle.getAttribute("aria-expanded") !== "true");
   function sourceOptions() {
+    if (git) {
+      const labels = registry && directoryLabels(registry.map((entry) => entry.path));
+      const name = labels?.get(git.root) ?? git.root?.split("/").at(-1);
+      setText($("diff-git-name"), name || git.root || "Invalid worktree");
+    }
     const searchable = registry?.length >= SEARCHABLE_WORKTREE_COUNT;
     source.hidden = Boolean(searchable);
     findSource.hidden = !searchable;
@@ -692,6 +704,10 @@ export function installDiffPanel({
     source.value = git?.root ?? "";
   }
   function resetGit() {
+    showGitDetails(false);
+    setText(gitInfo, "");
+    setText($("diff-git-warnings"), "");
+    $("diff-git-warnings").hidden = true;
     gitJob = null;
     gitModel = gitReview = null;
     gitError = "";
@@ -2050,22 +2066,22 @@ export function installDiffPanel({
     download.title = gitReview?.warnings.length
       ? "Some changes were omitted from this comparison"
       : "Save all files in this worktree comparison";
-    const info = $("diff-git-info"),
-      warn = $("diff-git-warnings"),
+    const warn = $("diff-git-warnings"),
       warnings = gitReview?.warnings ?? [];
     $("diff-git-source-info").hidden = !git;
     if (git) {
+      setText($("diff-git-comparison"), compare.selectedOptions[0]?.label ?? "Git comparison");
       const meta = gitReview
         ? [
             gitReview.branch || "Detached HEAD",
             gitReview.baseLabel,
-            gitReview.baseOid?.slice(0, 12),
+            gitReview.baseOid,
           ]
             .filter(Boolean)
             .join(" · ")
         : "";
       setText(
-        info,
+        gitInfo,
         [git.root || "Invalid worktree", meta].filter(Boolean).join(" · "),
       );
       setText(warn, warnings.join(" "));
