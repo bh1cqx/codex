@@ -331,6 +331,12 @@ const client = createAgentClient({
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   beforeDisconnect(current) {
+    reconnectFilter =
+      !sessionWindow && !accountResetting && !draftScope.pending &&
+      catalogOwner === current.catalogAccount && selectionOwner &&
+      selectionOwner === savedFilterOwner
+        ? { owner: selectionOwner, filter, draftsWithAttachments, account: catalogOwner }
+        : null;
     pendingDraftIdentity = null;
     draftScope.interrupted();
     closeCatalogPreview(false);
@@ -379,6 +385,8 @@ const client = createAgentClient({
     if (accountResetting) return;
     if (diffReviewAccount !== next.catalogAccount) {
       if (diffReviewAccount !== undefined) {
+        if (reconnectFilter && reconnectFilter.account !== diffReviewAccount)
+          reconnectFilter = null;
         pendingDraftIdentity = null;
         draftScope.check(true);
         filePreview.closeMenu(true);
@@ -851,6 +859,7 @@ let pendingDirectoryFilter = "";
 const recentDirectoryFilters = new Map();
 let catalogColor = "";
 let savedFilterOwner, filterOwnerCheck, savedViewFailure, lastAppliedViewName, clearSavedViewPicker;
+let reconnectFilter;
 let unverifiedDirectory = "";
 let selected;
 let renderedThread;
@@ -966,6 +975,7 @@ function updateUrl(id, replace = false, side = null, turn = null) {
 let linkActivation = 0;
 let pendingLinkedTab;
 function openThread(id, push = true, side = null, turn = null) {
+  reconnectFilter = null;
   if (push) reloadedSelection = null;
   if (turn) cancelReadingPosition();
   linkActivation++;
@@ -3754,6 +3764,7 @@ const {
   restorePrompt,
 });
 window.addEventListener("popstate", () => {
+  reconnectFilter = null;
   if (catalogPreview && filter === "drafts") closeCatalogPreview(false);
   pendingLinkedTab?.finish();
   decisionInbox.close(false);
@@ -3953,7 +3964,10 @@ searchSummary.addEventListener("focusout", (event) => {
   else if (event.target.matches(".catalog-search-action") && searchOptions.offsetWidth)
     searchOptions.focus({ preventScroll: true });
 });
-$("query").oninput = () => renderCatalog();
+$("query").oninput = () => {
+  reconnectFilter = null;
+  renderCatalog();
+};
 const catalogLookup = $("catalog-lookup");
 let pendingTitlePage;
 const titleSearchStates = {
@@ -4085,11 +4099,24 @@ function loadCatalogLookup(query, link) {
   if (exactSessionId(query)) return client.searchCatalogById(query);
   return client.searchCatalogTitles(query);
 }
+function rememberFilterChoice() {
+  if (!reconnectFilter) return;
+  if (reconnectFilter.account !== state.catalogAccount || state.connection !== "connected" ||
+      draftScope.pending || accountResetting) {
+    reconnectFilter = null;
+    return;
+  }
+  // The unqualified reconnect notice can arrive after this control accepts input.
+  reconnectFilter.filter = filter;
+  reconnectFilter.draftsWithAttachments = filter === "drafts" && draftsWithAttachments;
+}
 $("filter-draft-attachments").onclick = () => {
   draftsWithAttachments = !draftsWithAttachments;
+  rememberFilterChoice();
   renderCatalog();
 };
 $("reset-catalog-filters").onclick = () => {
+  reconnectFilter = null;
   filter = "all";
   catalogDirectory = "";
   catalogColor = "";
@@ -4121,6 +4148,7 @@ function updateGroupFoldOption(id, expanded) {
   if (option.disabled !== disabled) option.disabled = option.hidden = disabled;
 }
 groupingSelect.onchange = (event) => {
+  reconnectFilter = null;
   const action = groupingSelect.selectedOptions[0];
   if (action?.value === "collapse" || action?.value === "expand") {
     groupingSelect.value = catalogGrouping;
@@ -4143,6 +4171,7 @@ groupingSelect.onchange = (event) => {
 };
 $("catalog-group-jump").onclick = openCatalogGroups;
 const catalogColorFilter = installCatalogColorFilter((color) => {
+  reconnectFilter = null;
   catalogColor = color;
   renderCatalog();
 });
@@ -4160,6 +4189,7 @@ $("more-filters").onchange = (event) => {
     return;
   }
   filter = choice.value;
+  rememberFilterChoice();
   renderCatalog();
   if (focusOnChoice) activeCatalogFilter()?.focus({ preventScroll: true });
   schedule();
@@ -4222,6 +4252,7 @@ $("filters").onclick = (event) => {
   const target = event.target.closest("button[data-filter]");
   if (target) {
     filter = target.dataset.filter;
+    rememberFilterChoice();
     schedule();
   }
 };
@@ -4971,7 +5002,7 @@ window.addEventListener("codex:before-reconnect-reload", (event) => {
   });
 });
 function rememberCatalogView(bookmark = lastCatalogPosition) {
-  if (sessionWindow) return;
+  if (sessionWindow || accountResetting) return;
   try {
     const query = $("query").value;
     const validQuery = !pastedSessionLink(query.trim())?.error;
@@ -6220,6 +6251,7 @@ function checkFilterOwner(force = false) {
     state.catalogStatus !== "ready" ||
     !(
       force ||
+      (reconnectFilter && reconnectFilter.filter !== "all") ||
       reconnectSelectionOwner !== undefined ||
       reloadedSelection ||
       savedFilterOwner ||
@@ -6232,7 +6264,19 @@ function checkFilterOwner(force = false) {
   const request = client.catalogViewOwner().then(
     (result) => {
       if (request !== filterOwnerCheck) return;
-      if (syncFilterOwner(result?.owner, result?.accountPrincipal === true)) renderCatalog();
+      const saved = reconnectFilter;
+      const changed = syncFilterOwner(result?.owner, result?.accountPrincipal === true);
+      const reset = saved && saved.account !== state.catalogAccount;
+      // Older daemons can announce routing readiness after the new socket's first owner check.
+      if (saved && (reset || selectionOwner !== saved.owner)) reconnectFilter = null;
+      if (
+        reset && saved.filter !== "all" && selectionOwner === saved.owner && filter === "all" &&
+        !accountResetting && !draftScope.pending && catalogOwner === state.catalogAccount
+      ) {
+        filter = saved.filter;
+        draftsWithAttachments = saved.draftsWithAttachments;
+        renderCatalog();
+      } else if (changed) renderCatalog();
       if (reloadedSelection) schedule();
       if (!pendingCatalogReturn && $("catalog").scrollTop)
         captureCatalogPosition();
@@ -6240,6 +6284,7 @@ function checkFilterOwner(force = false) {
     },
     () => {
       if (request === filterOwnerCheck) {
+        reconnectFilter = null;
         reloadedSelection = null;
         finishSelectionOwnerCheck();
       }
@@ -15235,6 +15280,7 @@ function recentDirectories(field, choose, forFilter = false) {
   };
 }
 function selectDirectory(path) {
+  reconnectFilter = null;
   unverifiedDirectory = "";
   catalogDirectory = path;
   pendingDirectoryFilter = path;
@@ -15541,6 +15587,7 @@ $("saved-views").onclick = () => {
           throw new Error(
             "This view changed. Choose it again to apply its updated filters.",
           );
+        reconnectFilter = null;
         filter = view.filter;
         catalogColor = view.color;
         pendingDirectoryFilter = catalogDirectory = view.directory;
