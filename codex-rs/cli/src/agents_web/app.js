@@ -8316,8 +8316,10 @@ function syncUnreadSearch() {
   const coverage = client.unreadCoverage;
   if (filter !== "unread" && coverage?.status === "checking")
     client.stopUnreadSearch();
-  unreadSearch.hidden =
-    filter !== "unread" || (!coverage && !client.hasMoreCatalogThreads);
+  unreadSearch.toggleAttribute(
+    "hidden",
+    filter !== "unread" || (!coverage && !client.hasMoreCatalogThreads),
+  );
   if (unreadSearch.hidden) return;
   const [status, button] = unreadSearch.children;
   const count = `${coverage?.checked ?? 0} ${coverage?.checked === 1 ? "receipt" : "receipts"} checked`;
@@ -8338,8 +8340,10 @@ function syncUnreadSearch() {
   ];
   if (status.textContent !== note) status.textContent = note;
   if (button.textContent !== label) button.textContent = label;
-  button.disabled =
-    state.connection !== "connected" || state.catalogStatus !== "ready";
+  button.toggleAttribute(
+    "disabled",
+    state.connection !== "connected" || state.catalogStatus !== "ready",
+  );
 }
 unreadSearch.querySelector("button").onclick = () => {
   if (client.unreadCoverage?.status === "checking") client.stopUnreadSearch();
@@ -8366,7 +8370,7 @@ function syncDecisionChecks() {
   ]) {
     const global = panel === inboxDecisionCheck && globalDecisionInbox;
     if (!shown && decisionCheckOrigin !== panel) {
-      panel.hidden = true;
+      panel.toggleAttribute("hidden", true);
       continue;
     }
     const coverage = client.decisionCoverage(global);
@@ -8378,7 +8382,7 @@ function syncDecisionChecks() {
     )
       return client.stopDecisionCheck();
     if (!shown) {
-      panel.hidden = true;
+      panel.toggleAttribute("hidden", true);
       continue;
     }
     const sessions = coverage?.checked === 1 ? "session" : "sessions";
@@ -8402,16 +8406,18 @@ function syncDecisionChecks() {
           : coverage?.status === "done"
             ? "Check again"
             : "Check older sessions";
-    panel.hidden =
-      !shown ||
-      (!coverage &&
-        !(global ? state.hasMoreThreads : client.hasMoreCatalogThreads));
+    panel.toggleAttribute(
+      "hidden",
+      !coverage && !(global ? state.hasMoreThreads : client.hasMoreCatalogThreads),
+    );
     if (panel.hidden) continue;
     const [note, action] = panel.children;
     if (note.textContent !== status) note.textContent = status;
     if (action.textContent !== label) action.textContent = label;
-    action.disabled =
-      state.connection !== "connected" || state.catalogStatus !== "ready";
+    action.toggleAttribute(
+      "disabled",
+      state.connection !== "connected" || state.catalogStatus !== "ready",
+    );
   }
 }
 for (const panel of [catalogDecisionCheck, inboxDecisionCheck]) {
