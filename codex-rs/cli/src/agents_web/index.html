@@ -1136,15 +1136,15 @@
             role="region"
             aria-label="Conversation history"
           >
+            <div class="pinned-prompt-slot">
+              <button id="pinned-turn-prompt" type="button" title="Go to original prompt" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#pin" /></svg>
+                <span class="sr-only">Go to original prompt</span>
+                <span class="pinned-prompt-text" dir="auto"></span>
+                <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
+              </button>
+            </div>
             <div class="reading-width">
-              <div class="pinned-prompt-slot">
-                <button id="pinned-turn-prompt" type="button" title="Go to original prompt" hidden>
-                  <svg class="icon" aria-hidden="true"><use href="#pin" /></svg>
-                  <span class="sr-only">Go to original prompt</span>
-                  <span class="pinned-prompt-text" dir="auto"></span>
-                  <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
-                </button>
-              </div>
               <div id="catchup-tools" hidden>
                 <button
                   type="button"

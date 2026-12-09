@@ -16,11 +16,19 @@ const reply = (id) => ({
   text: Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1} for ${id}. Review the ledger before proceeding.`).join("\n\n"),
 });
 const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEBoAAAAASUVORK5CYII=";
+const briefTurn = (id, text) => ({
+  id, status: "completed", items: [
+    prompt(id + "-prompt", text),
+    { id: id + "-reply", type: "agentMessage", text: "Done." },
+  ],
+});
 const turns = [
   { id: "image-turn", status: "completed", items: [
     { id: "image-prompt", type: "userMessage", content: [{ type: "image", url: image }] },
     reply("image-answer"),
   ] },
+  briefTurn("upper", "Review the outline"),
+  briefTurn("lower", "Review the conclusion"),
   { id: "first-turn", status: "completed", items: [
     prompt("original", first + "\n\n```js\n" + code + "\n```\n\n" + "Use the supplied Unicode data. ".repeat(40)),
     reply("first-answer"), prompt("correction", correction), reply("corrected-answer"),
@@ -45,7 +53,7 @@ async function place(page, id, position) {
 
 async function verify(browser, phone, large = false) {
   const page = await browser.newPage({
-    viewport: { width: phone ? 320 : 1280, height: 800 },
+    viewport: { width: phone ? 320 : 1600, height: 800 },
     hasTouch: phone, isMobile: phone, reducedMotion: "reduce",
   });
   page.setDefaultTimeout(5000);
@@ -105,6 +113,23 @@ async function verify(browser, phone, large = false) {
       assert(geometry.height >= 44 && geometry.overflow <= 1);
       if (large) assert.equal(geometry.font, 24);
     }
+    const paneHeight = await page.locator("#history").evaluate((el) => el.clientHeight);
+    await place(page, "lower-prompt", paneHeight + 2);
+    await pin.getByText("Review the outline", { exact: true }).waitFor();
+    await place(page, "lower-prompt", paneHeight - 4);
+    await pin.getByText("Review the conclusion", { exact: true }).waitFor();
+    await place(page, "lower-prompt", paneHeight + 2);
+    await pin.getByText("Review the outline", { exact: true }).waitFor();
+    await place(page, "lower-reply", paneHeight - 12);
+    await pin.getByText("Review the conclusion", { exact: true }).waitFor();
+    if (phone) await pin.tap(); else await pin.press("Enter");
+    const lower = item(page, "lower-prompt");
+    assert(await lower.evaluate((el) => el === document.activeElement), "Return to the lower turn's original prompt");
+    const barAfterJump = await pin.boundingBox();
+    if (barAfterJump)
+      assert((await lower.boundingBox()).y >= barAfterJump.y + barAfterJump.height - 1, "The bar must not cover the jump target");
+    await place(page, "background-answer", paneHeight - 4);
+    await pin.waitFor({ state: "hidden" });
     const original = item(page, "original");
     await place(page, "original", -24);
     assert(await original.evaluate((el) => {
@@ -117,13 +142,27 @@ async function verify(browser, phone, large = false) {
     await pin.getByText(first, { exact: false }).waitFor();
     assert((await pin.textContent()).includes(code), "Show literal code from the prompt");
     assert.equal(await pin.locator("a, img, pre, code").count(), 0);
-    const isAtTop = await pin.evaluate((el) => {
-      const rect = el.getBoundingClientRect(), history = document.getElementById("history").getBoundingClientRect();
-      return rect.top >= history.top - 1 && rect.top - history.top <= rect.height &&
-        rect.left >= history.left - 1 && rect.right <= history.right + 1 &&
-        rect.height < history.height / 3 && el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    const bar = await pin.evaluate((el) => {
+      const pane = document.getElementById("history");
+      const history = pane.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      return {
+        top: rect.top - history.top,
+        left: rect.left - history.left - pane.clientLeft,
+        width: rect.width,
+        paneWidth: pane.clientWidth,
+        columnWidth: document.getElementById("messages").getBoundingClientRect().width,
+        height: rect.height,
+        background: getComputedStyle(el).backgroundColor,
+        promptBackground: getComputedStyle(document.querySelector(".message.user")).backgroundColor,
+        reachable: el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+      };
     });
-    assert(isAtTop, "The compact prompt must be reachable at the top of the history viewport");
+    assert(Math.abs(bar.top) <= 1 && Math.abs(bar.left) <= 1 && bar.reachable);
+    assert(Math.abs(bar.width - bar.paneWidth) <= 1, "The pin spans the conversation pane");
+    assert(bar.columnWidth < bar.width, "The transcript keeps its reading width");
+    if (!large) assert.equal(bar.height, phone ? 44 : 32);
+    assert.equal(bar.background, bar.promptBackground, "The pin uses the theme’s user prompt color");
     const readingLine = item(page, "first-answer");
     const before = await offset(readingLine);
     async function append(text) {
