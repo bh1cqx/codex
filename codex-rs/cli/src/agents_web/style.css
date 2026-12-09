@@ -5679,10 +5679,33 @@ dialog h2 {
   text-align: start;
 }
 .catalog-preview-position,
-#catalog-preview-directory,
+.catalog-preview-path,
 #catalog-preview-status {
   color: var(--muted);
   font: var(--other-font-size, 12px) var(--mono);
+}
+.catalog-preview-path { position: relative; }
+#catalog-preview-directory {
+  display: block;
+  white-space: pre;
+  overflow: hidden;
+}
+#catalog-preview-path-details:not([hidden]) + #catalog-preview-directory {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 0;
+  visibility: hidden;
+}
+#catalog-preview-path-details summary {
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#catalog-preview-path-full {
+  display: block;
+  white-space: pre-wrap;
+  user-select: text;
 }
 .catalog-preview-state {
   display: flex;
@@ -5751,6 +5774,10 @@ dialog h2 {
   line-height: 1.5;
 }
 @media (pointer: coarse) {
+  #catalog-preview-path-details summary {
+    min-height: 44px;
+    align-content: center;
+  }
   #catalog-preview button {
     min-height: 44px;
   }

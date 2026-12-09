@@ -58,10 +58,12 @@ async function verify(browser, phone) {
       "Details ".repeat(60),
     ];
     const branches = ["feature/review-east", `feature/${"review/".repeat(9)}west`, "HEAD"];
+    const parent = "/work/" + "archived-projects/".repeat(8);
+    const directories = [parent + "north/studio", parent + "south/studio", "/kit"];
     const threads = ids.map((id, i) => ({
       id,
       name: "Similar report",
-      cwd: "/fixture",
+      cwd: directories[i],
       gitInfo: { branch: branches[i] },
       status: i === 1 ? { type: "active", activeFlags: ["waitingOnApproval"] } : { type: "idle" },
       updatedAt: 1700000000 - i,
@@ -174,10 +176,23 @@ async function verify(browser, phone) {
     const promptEnd = preview.locator("#catalog-preview-prompt-ending");
     const replyEnd = preview.locator("#catalog-preview-reply-ending");
     assert.equal(await position.innerText(), "1 of 3");
+    const directory = preview.locator("#catalog-preview-path-details");
+    const summary = directory.locator("summary");
+    await summary.getByText("north/studio", { exact: true }).waitFor();
+    if (phone) await summary.tap();
+    else await summary.press("Enter");
+    assert.equal(await preview.locator("#catalog-preview-path-full").innerText(), directories[0]);
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: { writeText: async (path) => { window.copiedPreviewDirectory = path; } },
+    }));
+    await directory.getByRole("button", { name: "Copy path" }).click();
+    assert.equal(await page.evaluate(() => window.copiedPreviewDirectory), directories[0]);
     await next.click();
     await preview.getByText(replies[1], { exact: true }).waitFor();
     await previewStatus.getByText("Approval", { exact: true }).waitFor();
     assert.equal(await position.innerText(), "2 of 3");
+    assert.equal(await directory.evaluate((node) => node.open), false);
+    await summary.getByText("south/studio", { exact: true }).waitFor();
     await assertReadableInRtl(position, "The current position precedes the total in a right-to-left layout");
     assert.equal(await branch.innerText(), branches[1]);
     assert(await branch.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
@@ -191,6 +206,8 @@ async function verify(browser, phone) {
     assert(await preview.getByText(replies[1], { exact: true }).isVisible());
     await next.click();
     assert.equal(await position.innerText(), "3 of 3");
+    assert(await directory.isHidden());
+    assert.equal(await preview.locator("#catalog-preview-directory").innerText(), "/kit");
     assert(await branch.isHidden());
     assert.equal(
       await preview.locator("#catalog-preview-prompt").textContent(),
