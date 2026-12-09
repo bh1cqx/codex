@@ -916,6 +916,151 @@ test("quota reads keep distinct buckets, newer rolling windows and sparse metada
   assert.equal(peer.messages.filter((q) => q.method === quotaMethod).length, 1);
 });
 
+async function threadQuotaFixture(t, version = "0.175.0") {
+  const reads = [], resumes = [];
+  const fixtureState = await fixture(t, (peer, q) => {
+    if (q.method === "initialize") {
+      peer.respond(q, { userAgent: `codex/${version}` });
+      return true;
+    }
+    if (q.method === quotaMethod) {
+      reads.push(q);
+      return true;
+    }
+    if (q.method === "thread/resume") {
+      resumes.push(q);
+      return true;
+    }
+  });
+  const { client, peer } = fixtureState;
+  async function select(id, provider, direct = true) {
+    const i = resumes.length;
+    const opened = client.openThread(id);
+    await until(() => resumes.length === i + 1);
+    assert.equal(client.state.rateLimits, null);
+    peer.respond(resumes[i], {
+      thread: row(id, 1, { modelProvider: provider, cwd: "/fixture", canAcceptDirectInput: direct }),
+      initialTurnsPage: page(),
+    });
+    await opened;
+  }
+  return { ...fixtureState, reads, resumes, select };
+}
+
+test("scoped usage follows the loaded thread and provider and drops stale quota frames", async (t) => {
+  const { client, peer, reads, select } = await threadQuotaFixture(t);
+  const a = projectRow(1).id, b = projectRow(2).id;
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].params, undefined);
+  await select(a, "alpha");
+  assert.deepEqual(reads[1].params, { threadId: a });
+  await select(b, "beta", false);
+  assert.deepEqual(reads[2].params, { threadId: b });
+  peer.respond(reads[1], { rateLimits: limits(quota(95, 300), null, "alpha") });
+  peer.respond(reads[0], { rateLimits: limits(quota(99, 300), null) });
+  peer.notify("account/rateLimits/updated", { rateLimits: limits(quota(96, 300), null) });
+  await setImmediate();
+  assert.equal(client.state.rateLimits, null);
+  const wait = client.refreshAccountRateLimits();
+  assert.equal(client.refreshAccountRateLimits(), wait);
+  peer.respond(reads[2], {
+    rateLimits: limits(null, quota(23, 10080), "beta"),
+    rateLimitsByLimitId: { beta: limits(null, quota(23, 10080), "beta"), other: limits(quota(88, 300), null, "other") },
+  });
+  await wait;
+  assert.equal(client.state.rateLimits.limitId, "beta");
+  assert.equal(client.state.rateLimits.primary, null);
+  assert.equal(client.state.rateLimits.secondary.usedPercent, 23);
+  peer.notify("account/rateLimits/updated", { rateLimits: limits(quota(97, 300), null, "alpha") });
+  peer.notify("thread/settings/updated", { threadId: b, threadSettings: { modelProvider: "new-provider" } });
+  assert.equal(client.state.rateLimits, null);
+  assert.deepEqual(reads[3].params, { threadId: b });
+  const waiting = client.refreshAccountRateLimits();
+  peer.respond(reads[3], { rateLimits: { ...limits(null, null, "new-provider"), individualLimit: { unit: "usd", used: "1.00", limit: "2.00" } } });
+  await waiting;
+  assert.deepEqual(client.state.accountRateLimits, []);
+  for (let i = 0; i < 5; i++) {
+    peer.notify("account/updated", { reason: "workspaceRoutingReady" });
+    client.refreshAccountRateLimits();
+  }
+  assert.equal(reads.length, 4);
+  peer.notify("account/updated", {});
+  assert.equal(client.state.rateLimits, null);
+  assert.equal(reads.length, 4);
+});
+
+test("usageUnavailable and unsupported scoped reads never fall back to default account limits", async (t) => {
+  const { client, peer, reads, select } = await threadQuotaFixture(t);
+  for (const [index, error] of [
+    { code: -32600, data: { reason: "usageUnavailable" } },
+    { code: -32602, message: "Unsupported thread parameter" },
+    { code: -32601, message: "Method not found" },
+  ].entries()) {
+    const id = projectRow(index + 1).id;
+    await select(id, "gateway");
+    const wait = client.refreshAccountRateLimits();
+    const current = reads.at(-1);
+    assert.deepEqual(current.params, { threadId: id });
+    peer.receive({ id: current.id, error });
+    await wait;
+    peer.notify("account/rateLimits/updated", { rateLimits: limits(quota(10, 300), null) });
+    assert.equal(client.state.rateLimits, null);
+    await client.refreshAccountRateLimits();
+    assert.equal(reads.length, 2 + index);
+  }
+});
+
+test("a saved transcript read has no loaded provider and a fresh connection cannot reuse its old quota", async (t) => {
+  const { client, peer, peers, reads, resumes, select } = await threadQuotaFixture(t);
+  const a = projectRow(1).id, b = projectRow(2).id;
+  await select(a, "alpha");
+  const wait = client.refreshAccountRateLimits();
+  peer.respond(reads[1], { rateLimits: limits(quota(19, 300), null, "alpha") });
+  await wait;
+  const fallback = client.openThread(b);
+  await until(() => resumes.length === 2);
+  peer.receive({ id: resumes[1].id, error: { code: -32600, message: "Saved transcript only" } });
+  await fallback;
+  assert.equal(client.state.thread.id, b);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  assert.equal(client.state.rateLimits, null);
+  assert.equal(reads.length, 2);
+  await select(a, "alpha");
+  const staleRead = reads[2];
+  client.close();
+  client.start();
+  await until(() => peers.length === 2 && resumes.length === 4);
+  assert.equal(reads.length, 3);
+  peer.respond(staleRead, { rateLimits: limits(quota(1, 300), null, "alpha") });
+  assert.equal(client.state.rateLimits, null);
+  const rebound = peers[1];
+  rebound.respond(resumes[3], { thread: row(a, 1, { modelProvider: "omega", cwd: "/fixture" }), initialTurnsPage: page() });
+  await until(() => reads.length === 4);
+  assert.deepEqual(reads[3].params, { threadId: a });
+  const current = client.refreshAccountRateLimits();
+  rebound.respond(reads[3], { rateLimits: limits(null, quota(2, 10080), "omega") });
+  await current;
+  assert.equal(client.state.rateLimits.limitId, "omega");
+  assert.equal(client.state.rateLimits.primary, null);
+});
+
+test("older daemons read default quota only for the catalog and a first-party session", async (t) => {
+  const { client, peer, reads, select } = await threadQuotaFixture(t, "0.174.0");
+  await select(projectRow(1).id, "fixture-unavailable");
+  assert.equal(reads.length, 1);
+  await select(projectRow(3).id, undefined);
+  assert.equal(reads.length, 1);
+  peer.notify("account/rateLimits/updated", { rateLimits: limits(quota(40, 300), null) });
+  assert.equal(client.state.rateLimits, null);
+  await select(projectRow(2).id, "openai");
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1].params, undefined);
+  const wait = client.refreshAccountRateLimits();
+  peer.respond(reads[1], { rateLimits: limits(quota(15, 300), null) });
+  await wait;
+  assert.equal(client.state.rateLimits.primary.usedPercent, 15);
+});
+
 test("account changes and disconnects discard old windows and pending replies", async (t) => {
   const reads = [];
   const { client, peer } = await fixture(t, (_p, q) => {
@@ -9237,6 +9382,38 @@ function sideResponses({
     return true;
   };
 }
+
+test("side quotas use the confirmed attached or temporary child, never the parent", async (t) => {
+  for (const storage of ["attached", "temporary"]) {
+    const reads = [];
+    const fallback = sideResponses({ storage });
+    const { client, peer } = await fixture(t, (p, request) => {
+      if (request.method === "initialize") {
+        p.respond(request, { userAgent: "codex/0.175.0" });
+        return true;
+      }
+      if (request.method === quotaMethod) {
+        reads.push(request);
+        return true;
+      }
+      return fallback(p, request);
+    });
+    await client.openThread(sideParent);
+    const parentRead = reads.at(-1);
+    await client.openThread(sideParent, sideChild);
+    assert.deepEqual(reads.map((r) => r.params?.threadId), [undefined, sideParent, sideChild]);
+    const wait = client.refreshAccountRateLimits();
+    peer.respond(parentRead, { rateLimits: limits(quota(80, 300), null) });
+    peer.respond(reads.at(-1), { rateLimits: limits(null, quota(20, 10080), "child") });
+    await wait;
+    assert.equal(client.state.rateLimits.limitId, "child");
+    assert.equal(client.state.rateLimits.primary, null);
+    await client.openThread(sideParent);
+    assert.equal(client.state.rateLimits, null);
+    assert.deepEqual(reads.at(-1).params, { threadId: sideParent });
+    client.close();
+  }
+});
 
 test("side availability ignores superseded reads and checks a verified replacement after archive", async (t) => {
   const probes = [],
