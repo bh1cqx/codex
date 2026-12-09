@@ -5619,10 +5619,11 @@ dialog h2 {
   color: var(--muted);
   font-size: var(--other-font-size, 13px);
 }
-#catalog-preview .catalog-preview-body section:first-of-type h4 {
+#catalog-preview .catalog-preview-prompt h4,
+#catalog-preview-draft h4 {
   color: var(--user);
 }
-#catalog-preview .catalog-preview-body section:last-of-type h4 {
+#catalog-preview .catalog-preview-reply h4 {
   color: var(--agent);
 }
 .catalog-preview-position {
@@ -5642,8 +5643,19 @@ dialog h2 {
 #catalog-preview footer button {
   padding-inline: 8px;
 }
-.catalog-preview-body section:first-of-type p {
+.catalog-preview-body .catalog-preview-prompt p,
+#catalog-preview-draft p {
   font-size: var(--prompt-font-size, 15px);
+}
+#catalog-preview-files-heading {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: var(--other-font-size, 13px);
+}
+#catalog-preview-draft-files {
+  margin: 4px 0 0;
+  padding-inline-start: 1.4em;
+  font-size: var(--other-font-size, 13px);
 }
 #catalog-preview-status:not([hidden]) {
   margin-top: 14px;

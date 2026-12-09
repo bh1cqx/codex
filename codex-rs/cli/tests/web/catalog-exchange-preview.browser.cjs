@@ -14,6 +14,20 @@ async function verify(browser, phone) {
     const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
     const reads = [],
       actions = [];
+    const unsent = "A draft line\n\n" + "تقرير طويل ".repeat(30) + " آخر سطر";
+    const filenames = ["مراجعة.png", "比較 🪵.jpg"];
+    await page.addInitScript(({ id, unsent, filenames }) => {
+      sessionStorage.setItem(`codex-draft:${id}`, unsent);
+      sessionStorage.setItem(`codex-attachments:${id}`, JSON.stringify(
+        filenames.map((name, i) => ({ id: String(i), name, part: { type: "image" }, body: true })),
+      ));
+      const read = Storage.prototype.getItem;
+      window.previewBodyReads = 0;
+      Storage.prototype.getItem = function (key) {
+        if (key.startsWith("codex-attachment-body:")) window.previewBodyReads++;
+        return read.call(this, key);
+      };
+    }, { id: ids[0], unsent, filenames });
     const prompts = [
       "First question…",
       "界".repeat(240),
@@ -102,11 +116,36 @@ async function verify(browser, phone) {
       .waitFor();
     const originalReads = [...reads];
     assert(deliverFirst);
+    const draft = page.locator("#catalog-preview-draft");
+    const draftText = page.locator("#catalog-preview-draft-text");
+    const fileItems = page.locator("#catalog-preview-draft-files li");
+    const drafts = page.locator('#filters [data-filter="drafts"]');
+    if (await drafts.isVisible()) await drafts.click();
+    else await page.locator("#more-filters").selectOption("drafts");
+    await row(1).waitFor({ state: "detached" });
+    await row(0).press("p");
+    await preview.getByRole("heading", { name: "Unsent draft" }).waitFor();
+    assert.equal(await draftText.textContent(), unsent);
+    await preview.getByRole("list", { name: "Attachments", exact: true }).waitFor();
+    assert.deepEqual(await fileItems.allTextContents(), filenames);
+    assert.equal(await page.evaluate(() => window.previewBodyReads), 0);
+    await preview.getByText(/No excerpt/).waitFor();
+    await preview.getByRole("button", { name: "Close" }).click();
+    assert.equal(await draftText.textContent(), "");
+    assert.equal(await fileItems.count(), 0);
+    await page.locator('#filters [data-filter="all"]').click();
+    await row(2).waitFor();
     if (phone) {
       await page.locator(`#session-entry-${ids[0]} .row-more`).tap();
       await page.getByRole("menuitem", { name: "Preview session" }).tap();
     } else await row(0).press("p");
     await preview.waitFor();
+    assert(await draft.isHidden());
+    assert.equal(await draftText.textContent(), "");
+    assert.equal(
+      await preview.locator(".catalog-preview-body").getAttribute("aria-label"),
+      "Latest prompt and reply excerpts",
+    );
     await preview.getByText(/No excerpt/).waitFor();
     const previewStatus = preview.getByRole("status", { name: "Session status" });
     await previewStatus.getByText("Idle", { exact: true }).waitFor();

@@ -1623,11 +1623,19 @@
           </span>
           <button id="catalog-preview-mark" type="button" class="secondary" hidden></button>
         </div>
-        <section>
+        <section id="catalog-preview-draft" aria-labelledby="catalog-preview-draft-heading" hidden>
+          <h4 id="catalog-preview-draft-heading">Unsent draft</h4>
+          <p id="catalog-preview-draft-text" dir="auto"></p>
+          <div id="catalog-preview-draft-attachments" hidden>
+            <h5 id="catalog-preview-files-heading">Attachments</h5>
+            <ul id="catalog-preview-draft-files" aria-labelledby="catalog-preview-files-heading"></ul>
+          </div>
+        </section>
+        <section class="catalog-preview-prompt">
           <h4>Latest prompt</h4>
           <p dir="auto"><span id="catalog-preview-prompt"></span><span id="catalog-preview-prompt-ending" class="preview-ending" hidden><span aria-hidden="true">…</span><span class="sr-only"> Prompt continues in the conversation. </span></span></p>
         </section>
-        <section>
+        <section class="catalog-preview-reply">
           <h4>Latest reply</h4>
           <p dir="auto"><span id="catalog-preview-reply" class="preview-reply"></span><span id="catalog-preview-reply-ending" class="preview-ending" hidden><span aria-hidden="true">…</span><span class="sr-only"> Reply continues in the conversation. </span></span></p>
         </section>
