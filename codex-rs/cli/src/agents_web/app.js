@@ -843,7 +843,7 @@ let previousQuestions;
 let previousSubmittedQuestions,
   previousUnconfirmedQuestions,
   previousQuestionAvailability;
-let previousGroupsExpanded;
+let previousGroupMode;
 let previousFirst;
 let lastError;
 let previousMain;
@@ -9434,7 +9434,7 @@ function activityBreakdown(rows) {
   return { count, issues };
 }
 
-function addActivityRun(entries, rows, expanded) {
+function addActivityRun(entries, rows, mode) {
   if (rows.length < 2) {
     entries.push(...rows);
     return;
@@ -9447,7 +9447,9 @@ function addActivityRun(entries, rows, expanded) {
     update(box) {
       const key = rows[0].key;
       const live = rows.some((row) => row.toolState?.live);
-      const open = groupChoices.get(key) ?? (expanded || live);
+      const open =
+        groupChoices.get(key) ??
+        (mode === "expanded" || (mode === "live" && live));
       if (box.open !== open) {
         if (!open)
           box.querySelectorAll(openCommands).forEach(rememberCommandOutput);
@@ -10530,9 +10532,14 @@ function renderHistory(changedThread) {
     toolChoices.clear();
     groupChoices.clear();
   }
-  const expanded = mobileActivityLayout.matches
-    ? state.preferences?.mobileActivityGroups === "expanded"
-    : state.preferences?.desktopActivityGroups !== "collapsed";
+  const mobile = mobileActivityLayout.matches;
+  const groups =
+    state.preferences?.[mobile ? "mobileActivityGroups" : "desktopActivityGroups"] ??
+    (mobile ? "collapsed" : "expanded");
+  const keepCollapsed = state.preferences?.[
+    mobile ? "mobileKeepCurrentGroupCollapsed" : "desktopKeepCurrentGroupCollapsed"
+  ];
+  const groupMode = groups === "collapsed" && !keepCollapsed ? "live" : groups;
   const availability = questionAvailability(state.selectedId);
   const checkpoints = client.canRevert();
   const forkAccess = client.canForkThroughTurn();
@@ -10572,7 +10579,7 @@ function renderHistory(changedThread) {
     previousSubmittedQuestions === state.submittedQuestions &&
     previousUnconfirmedQuestions === state.unconfirmedQuestions &&
     previousQuestionAvailability === availability &&
-    previousGroupsExpanded === expanded &&
+    previousGroupMode === groupMode &&
     previousLiveTurn === liveTurn &&
     $("older").hidden === !canLoadEarlier
   )
@@ -10605,7 +10612,7 @@ function renderHistory(changedThread) {
   previousSubmittedQuestions = state.submittedQuestions;
   previousUnconfirmedQuestions = state.unconfirmedQuestions;
   previousQuestionAvailability = availability;
-  previousGroupsExpanded = expanded;
+  previousGroupMode = groupMode;
   previousLiveTurn = liveTurn;
   const entries = [];
   const hooks = new Map();
@@ -10619,7 +10626,7 @@ function renderHistory(changedThread) {
       build: () => renderItem(run),
     });
   }
-  addActivityRun(entries, hooks.get(null) || [], expanded);
+  addActivityRun(entries, hooks.get(null) || [], groupMode);
   const { turns: displayTurns, questions } = historyWithQuestions();
   let newestTurnOffset = 0;
   let resultIndex;
@@ -10666,7 +10673,7 @@ function renderHistory(changedThread) {
     let finalIndex, finalItem;
     let activities = [];
     function flush() {
-      addActivityRun(entries, activities, expanded);
+      addActivityRun(entries, activities, groupMode);
       activities = [];
     }
     const syncByAnchor = new Map();
@@ -14433,8 +14440,9 @@ function openPreferences(initial) {
     for (const group of fields) group.disabled = disabled;
     for (const control of controls) {
       const key = control.name;
-      const saved =
-        current?.[key] ?? (key === "sessionColorStyle" ? "marker" : undefined);
+      let saved = current?.[key];
+      if (control.type === "checkbox") saved ??= false;
+      if (key === "sessionColorStyle") saved ??= "marker";
       if (saved === draft[key]) delete draft[key];
       const value = draft[key] ?? saved;
       if (control.type === "radio") control.checked = control.value === value;

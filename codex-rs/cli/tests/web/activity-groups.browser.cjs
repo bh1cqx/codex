@@ -1,6 +1,6 @@
 // Run with Playwright installed. Native notifications arrive through the mocked WebSocket.
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { mockPreferences, save } = require("./preferences.browser.cjs");
 const id = "00000000-0000-4000-8000-000000000001";
@@ -282,6 +282,85 @@ async function verify(browser, width, touch) {
     await context.close();
   }
 }
+async function currentGroupPreferences(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 810 } });
+  try {
+    const prefs = mockPreferences();
+    const live = source(prefs);
+    const page = await context.newPage();
+    await fixture([id, other], live.handle)(page);
+    await page.goto(origin + "/?thread=" + id + "#token=test");
+    const group = groups(page).first();
+    await openState(group, true);
+    const dialog = page.getByRole("dialog", { name: "Preferences", exact: true });
+    const section = dialog.getByRole("group", { name: "Activity groups", exact: true });
+    const device = (name) => section.getByRole("group", { name, exact: true });
+    const keep = (name) => device(name).getByRole("checkbox", {
+      name: "Keep the current group collapsed", exact: true,
+    });
+    async function settings() {
+      await page.getByRole("button", { name: "Preferences", exact: true }).click();
+      await dialog.waitFor();
+    }
+    await settings();
+    assert(await keep("Desktop").isHidden());
+    assert(!(await keep("Mobile").isChecked()));
+    await keep("Mobile").check();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.deepEqual(prefs.updates, []);
+
+    await settings();
+    assert(!(await keep("Mobile").isChecked()));
+    await device("Desktop").getByRole("radio", { name: "Collapsed", exact: true }).check();
+    await keep("Mobile").check();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await openState(group, true);
+    await page.setViewportSize({ width: 390, height: 810 });
+    await openState(group, false);
+    const prompt = page.locator('#messages > [data-item-id="question"]');
+    const withinHistory = () => prompt.evaluate((node) => {
+      const bounds = node.getBoundingClientRect();
+      const view = document.querySelector("#history").getBoundingClientRect();
+      return bounds.top >= view.top - 1 && bounds.bottom <= view.bottom + 1;
+    });
+    await prompt.scrollIntoViewIfNeeded();
+    live.notify("item/commandExecution/outputDelta", {
+      itemId: "one-new", delta: "Still scanning\n".repeat(80),
+    });
+    await latest(group, /Still scanning/);
+    await openState(group, false);
+    assert(await withinHistory());
+    await page.setViewportSize({ width: 1280, height: 810 });
+    await openState(group, true);
+    await page.setViewportSize({ width: 390, height: 810 });
+    await openState(group, false);
+
+    await page.reload();
+    await openState(group, false);
+    await settings();
+    await device("Mobile").getByRole("radio", { name: "Expanded", exact: true }).check();
+    assert(await keep("Mobile").isHidden());
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await openState(group, true);
+    await settings();
+    await device("Mobile").getByRole("radio", { name: "Collapsed", exact: true }).check();
+    assert(await keep("Mobile").isChecked());
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await openState(group, false);
+    await summary(group).click();
+    live.notify("item/started", { item: command("next", "second scan") });
+    await latest(group, /second scan/);
+    await openState(group, true);
+    await summary(group).click();
+    live.notify("item/commandExecution/outputDelta", { itemId: "next", delta: "progress" });
+    await latest(group, /progress/);
+    await openState(group, false);
+  } finally {
+    await context.close();
+  }
+}
+
 async function independent(browser) {
   const desktop = await browser.newContext({
       viewport: { width: 1280, height: 840 },
@@ -341,10 +420,12 @@ async function independent(browser) {
 }
 if (require.main === module)
   (async () => {
-    const b = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
-    });
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const b = await engine.launch(
+      engine === chromium ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {},
+    );
     try {
+      await currentGroupPreferences(b);
       await independent(b);
       for (const [width, touch] of [
         [1280, false],

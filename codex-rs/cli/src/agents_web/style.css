@@ -7305,6 +7305,22 @@ dialog h2 {
   align-items: center;
   column-gap: 6px;
 }
+#dialog-body .current-activity-choice {
+  grid-column: -2 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  font-size: 13px;
+  cursor: pointer;
+}
+#dialog-body .device-choices:not(:has(input[value="collapsed"]:checked)) .current-activity-choice {
+  display: none;
+}
+.current-activity-choice input {
+  margin: 0;
+  accent-color: var(--accent);
+}
 .device-choices + .device-choices {
   margin-top: 4px;
 }
@@ -7340,6 +7356,7 @@ dialog h2 {
   color: var(--error);
 }
 @media (pointer: coarse) {
+  #dialog-body .current-activity-choice,
   #dialog-body .appearance-options label,
   #web-theme,
   #copy-format {

@@ -2202,6 +2202,8 @@ test("resolves legacy grouping by device and validates independent changes", asy
     { desktopActivityGroups: "auto" },
     { desktopActivityGroups: false },
     { mobileActivityGroups: null },
+    { mobileKeepCurrentGroupCollapsed: null },
+    { desktopKeepCurrentGroupCollapsed: "true" },
     {
       desktopActivityGroups: "expanded",
       mobileActivityGroups: { expanded: null },
@@ -2211,6 +2213,10 @@ test("resolves legacy grouping by device and validates independent changes", asy
     assert.match(client.state.preferencesError, /invalid appearance/);
     assert.deepEqual(modes(), ["collapsed", "expanded"]);
   }
+  change({ mobileKeepCurrentGroupCollapsed: true, desktopKeepCurrentGroupCollapsed: false });
+  assert.equal(client.state.preferences.mobileKeepCurrentGroupCollapsed, true);
+  assert.equal(client.state.preferences.desktopKeepCurrentGroupCollapsed, false);
+  await assert.rejects(client.updatePreferences({ desktopKeepCurrentGroupCollapsed: 1 }));
   change({});
   assert.deepEqual(modes(), ["expanded", "collapsed"]);
   assert.equal(client.state.preferencesError, null);
