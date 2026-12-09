@@ -1748,10 +1748,16 @@ fn client_message(
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
-        JSONRPCMessage::Request(req) if tab.saved_searches.contains(&req.id)
-            || tab.terminal_reads.contains_key(&req.id)
-            || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX)) => {
-            return Err(rpc_error(Some(&req.id), -32600, "Request ID is unavailable."));
+        JSONRPCMessage::Request(req)
+            if tab.saved_searches.contains(&req.id)
+                || tab.terminal_reads.contains_key(&req.id)
+                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX)) =>
+        {
+            return Err(rpc_error(
+                Some(&req.id),
+                -32600,
+                "Request ID is unavailable.",
+            ));
         }
         JSONRPCMessage::Request(req) if req.method == "thread/search/cancel" => {
             #[derive(Deserialize)]
@@ -1764,7 +1770,11 @@ fn client_message(
                 .as_ref()
                 .and_then(|p| Cancel::deserialize(p).ok());
             if !target.is_some_and(|target| tab.saved_searches.contains(&target.request_id)) {
-                return Err(rpc_error(Some(&req.id), -32602, "No matching pending session search."));
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "No matching pending session search.",
+                ));
             }
         }
         JSONRPCMessage::Request(req) if req.method == "web/goal/change" => {
@@ -2027,10 +2037,14 @@ fn client_message(
             }));
         }
         JSONRPCMessage::Request(req) if req.method == "web/agentParent/available" => {
-            let relation = req.params.as_ref()
+            let relation = req
+                .params
+                .as_ref()
                 .and_then(agent_parent::Relation::parse)
                 .filter(|relation| relation.matches(tab))
-                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Open the agent to check its parent."))?;
+                .ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32602, "Open the agent to check its parent.")
+                })?;
             return Ok(Some(BrowserRequest::AgentParent(req.id.clone(), relation)));
         }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/linkedSide" => {
@@ -2663,7 +2677,9 @@ impl BrowserTab {
                     return Err("Open the selected session to list its background commands.");
                 }
                 if params.cursor.as_deref().is_some_and(str::is_empty)
-                    || params.limit.is_some_and(|limit| !(1..=100).contains(&limit))
+                    || params
+                        .limit
+                        .is_some_and(|limit| !(1..=100).contains(&limit))
                 {
                     return Err("Invalid background command page.");
                 }
@@ -2671,8 +2687,12 @@ impl BrowserTab {
                     return Err("Too many pending background command reads.");
                 }
                 // An omitted native limit returns every terminal in this session.
-                req.params.as_mut().expect("validated parameters")["limit"] = json!(params.limit.unwrap_or(100));
-                self.terminal_reads.insert(req.id.clone(), (params.thread_id, self.selection_generation));
+                req.params.as_mut().expect("validated parameters")["limit"] =
+                    json!(params.limit.unwrap_or(100));
+                self.terminal_reads.insert(
+                    req.id.clone(),
+                    (params.thread_id, self.selection_generation),
+                );
                 req.id = RequestId::String(format!("{TERMINAL_REQUEST_PREFIX}{}", json!(req.id)));
             }
             "thread/goal/get" => {
@@ -2886,7 +2906,9 @@ impl BrowserTab {
             let id = note.params["threadId"].as_str();
             if matches!(envelope.method, Some("thread/archived" | "thread/deleted"))
                 && self.confirmed_agent_parent.is_some_and(|r| {
-                    id.is_some_and(|id| id == r.thread_id.to_string() || id == r.parent_thread_id.to_string())
+                    id.is_some_and(|id| {
+                        id == r.thread_id.to_string() || id == r.parent_thread_id.to_string()
+                    })
                 })
             {
                 self.confirmed_agent_parent = None;
@@ -2894,9 +2916,10 @@ impl BrowserTab {
             if matches!(envelope.method, Some("thread/archived" | "thread/deleted"))
                 && let (Some(id), Some(thread)) = (id, &self.thread)
                 && (thread.attached_to.as_deref() == Some(id)
-                    || self.temporary_owner.as_ref().is_some_and(|(child, parent)| {
-                        child == &thread.id && parent == id
-                    }))
+                    || self
+                        .temporary_owner
+                        .as_ref()
+                        .is_some_and(|(child, parent)| child == &thread.id && parent == id))
             {
                 self.readable_selection = false;
             }

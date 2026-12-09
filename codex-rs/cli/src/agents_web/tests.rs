@@ -2593,7 +2593,12 @@ fn session_goals_read_only_the_confirmed_owner_and_redact_superseded_results() -
         (safe, safe, json!(safe), json!(safe)),
         (safe + 1, 0, json!("9007199254740992"), json!(0)),
         (1, safe + 2, json!(1), json!("9007199254740993")),
-        (i64::MAX, i64::MAX, json!(i64::MAX.to_string()), json!(i64::MAX.to_string())),
+        (
+            i64::MAX,
+            i64::MAX,
+            json!(i64::MAX.to_string()),
+            json!(i64::MAX.to_string()),
+        ),
     ] {
         get(&mut tab, 2, "one")?;
         let mut goal = sample("one");

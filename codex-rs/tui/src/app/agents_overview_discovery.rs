@@ -43,7 +43,11 @@ fn listed_threads(page: ThreadListResponse) -> impl Iterator<Item = (Thread, boo
     })
 }
 
-fn pin_query(handle: &AppServerRequestHandle, archived: bool, source_kinds: Vec<ThreadSourceKind>) -> ThreadListParams {
+fn pin_query(
+    handle: &AppServerRequestHandle,
+    archived: bool,
+    source_kinds: Vec<ThreadSourceKind>,
+) -> ThreadListParams {
     ThreadListParams {
         include_attached_threads: false,
         current_account_only: true,
@@ -121,13 +125,17 @@ pub(crate) async fn list_pinned_threads(
     handle: &AppServerRequestHandle,
     archived: bool,
 ) -> Result<Option<Vec<(Thread, bool)>>, String> {
-    let standard_query = pin_query(handle, archived, vec![
-        ThreadSourceKind::Cli,
-        ThreadSourceKind::VsCode,
-        ThreadSourceKind::Exec,
-        ThreadSourceKind::AppServer,
-        ThreadSourceKind::SubAgent,
-    ]);
+    let standard_query = pin_query(
+        handle,
+        archived,
+        vec![
+            ThreadSourceKind::Cli,
+            ThreadSourceKind::VsCode,
+            ThreadSourceKind::Exec,
+            ThreadSourceKind::AppServer,
+            ThreadSourceKind::SubAgent,
+        ],
+    );
     let legacy_query = pin_query(handle, archived, Vec::new());
     let Some(standard) = all_pins(handle, standard_query.clone()).await? else {
         return Ok(None);

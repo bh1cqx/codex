@@ -228,6 +228,34 @@ fn api_key_auth_commands_work_when_log_dir_is_unavailable() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_login_status_ignores_saved_chatgpt_auth_without_contacting_the_issuer()
+-> Result<()> {
+    if !codex_http_client::BEDROCK_ONLY {
+        return Ok(());
+    }
+    let home = TempDir::new()?;
+    write_file_auth_config(home.path())?;
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("stored-token").account_id("workspace"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    let server = MockServer::start().await;
+    codex_command(home.path())?
+        .env_remove(CODEX_ACCESS_TOKEN_ENV_VAR)
+        .env_remove(OPENAI_FEDERATION_RULE_ID_ENV_VAR)
+        .env_remove(OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR)
+        .env_remove("OPENAI_API_KEY")
+        .env("CODEX_AUTHAPI_BASE_URL", server.uri())
+        .args(["login", "status"])
+        .assert()
+        .failure()
+        .stderr(contains("Not logged in"));
+    assert!(server.received_requests().await.unwrap().is_empty());
+    Ok(())
+}
+
 #[test]
 fn login_status_reports_auth_storage_errors() -> Result<()> {
     let codex_home = TempDir::new()?;

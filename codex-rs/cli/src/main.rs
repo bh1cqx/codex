@@ -1179,9 +1179,9 @@ async fn dispatch_cli(
                 "This build uses Amazon Bedrock credentials. Configure AWS credentials or choose Amazon Bedrock in the TUI."
             );
         }
-        Some(
-            Subcommand::Cloud(_) | Subcommand::TcpTunnel(_) | Subcommand::ResponsesApiProxy(_),
-        ) if codex_http_client::BEDROCK_ONLY => {
+        Some(Subcommand::TcpTunnel(_) | Subcommand::ResponsesApiProxy(_))
+            if codex_http_client::BEDROCK_ONLY =>
+        {
             anyhow::bail!(
                 "This command uses a hosted service and is unavailable in this Bedrock-only build."
             );

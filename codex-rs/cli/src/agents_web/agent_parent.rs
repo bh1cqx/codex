@@ -292,7 +292,8 @@ mod tests {
 
     #[tokio::test]
     async fn hidden_parent_requires_its_own_active_account_membership() -> anyhow::Result<()> {
-        use futures::{SinkExt, StreamExt};
+        use futures::SinkExt;
+        use futures::StreamExt;
         use tokio_tungstenite::tungstenite::Message;
 
         let root = ThreadId::new();

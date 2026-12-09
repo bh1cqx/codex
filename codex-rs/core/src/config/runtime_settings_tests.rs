@@ -1334,7 +1334,7 @@ beta = "two"
 
     assert_eq!(
         config.otel.headers_helper.as_deref(),
-        Some("company-auth telemetry-headers")
+        (!codex_http_client::BEDROCK_ONLY).then_some("company-auth telemetry-headers")
     );
     assert_eq!(
         config
