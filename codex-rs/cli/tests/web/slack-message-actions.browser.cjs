@@ -3,17 +3,20 @@ const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const threadId = "00000000-0000-4000-8000-000000000081";
-const prompt = "Review the draft.";
+const prompt = "OK";
 const update = "Checking the short list.";
 const code = "const cost = '$inspect';\n";
 const result = "First line\nSecond line  \n";
 const markdown = "**Ready** for review.\n\n```js\n" + code + "```";
 
-async function verify(browser, mobile) {
+async function verify(browser, width) {
+  const mobile = width <= 390;
   const page = await browser.newPage({
-    viewport: { width: mobile ? 320 : 1360, height: 900 },
+    viewport: { width, height: 900 },
     isMobile: mobile,
     hasTouch: mobile,
+    locale: "en-US",
+    timezoneId: "UTC",
   });
   const writes = [], errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -46,10 +49,12 @@ async function verify(browser, mobile) {
   try {
     await fixture([threadId], ({ id, method, params, peer }) => {
       let response;
-      if (method === "web/preferences/get") response = { palette: "github", colorScheme: "dark", copyFormat: "markdown", slackRecipients: ["#reviews", "@Dev Partner"] };
+      if (method === "web/preferences/get") response = { palette: "github", colorScheme: "dark", copyFormat: "markdown",
+        slackRecipients: ["#reviews", "@Dev Partner"], ...(width === 390 && { mobileFontSizes: { other: 24 } }) };
       else if (method === "thread/resume" || method === "thread/read") response = {
         thread: { id: threadId, name: "Report review", cwd: "/project", status: { type: "idle" }, historyMode: "paginated", canAcceptDirectInput: true },
-        initialTurnsPage: { data: [{ id: "first", status: "completed", items }], nextCursor: null },
+        initialTurnsPage: { data: [{ id: "00000000-0000-4000-8001-000000000081", status: "completed",
+          startedAt: Date.UTC(2024, 10, 21, 21, 43) / 1000, items }], nextCursor: null },
       };
       else if (method === "turn/start") { writes.push(params); response = {}; }
       else return false;
@@ -58,6 +63,27 @@ async function verify(browser, mobile) {
     })(page);
     await page.goto(`${origin}/?thread=${threadId}#token=test`);
     await row("reply").waitFor();
+    if (mobile) {
+      await row("request").getByRole("button", { name: "Roll back to before this prompt" }).waitFor();
+      for (const id of ["request", "progress", "reply"]) {
+        const geometry = await row(id).locator(".byline").evaluate(header => {
+          const time = header.querySelector("time"), speaker = header.querySelector(".speaker");
+          const range = new Range();
+          range.selectNodeContents(time);
+          return {
+            date: time.dateTime,
+            lines: new Set([...range.getClientRects()].map(r => r.y)).size,
+            speakerHeight: speaker.getBoundingClientRect().height,
+            lineHeight: parseFloat(getComputedStyle(speaker).lineHeight),
+            controls: [...header.querySelectorAll("button:not([hidden])")].map(b => b.getBoundingClientRect().toJSON()),
+          };
+        });
+        assert.equal(geometry.date, "2024-11-21T21:43:00.000Z");
+        assert(geometry.lines <= (width === 390 ? 1 : 2), `Dated ${id} byline at ${width}px`);
+        assert(geometry.controls.every(r => r.width >= 44 && r.height >= 44));
+        if (Number.isFinite(geometry.lineHeight)) assert(geometry.speakerHeight <= Math.ceil(geometry.lineHeight));
+      }
+    }
     const draft = page.locator("#message");
     await draft.fill("Keep this draft.");
     const command = row("run");
@@ -76,6 +102,6 @@ async function verify(browser, mobile) {
 
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
-  try { for (const mobile of [false, true]) await verify(browser, mobile); }
+  try { for (const width of [1360, 320, 390]) await verify(browser, width); }
   finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });
