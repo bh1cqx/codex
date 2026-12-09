@@ -1120,7 +1120,7 @@ export function installFilePreview({
     $("source").setAttribute("aria-pressed", String(mode === "source"));
     $("rendered").setAttribute("aria-pressed", String(mode === "rendered"));
     $("download").hidden = false;
-    $("download").textContent =
+    $("download").title = $("download-label").textContent =
       data.kind === "directory" ? "Download folder" : "Download file";
     const type =
       data.kind === "directory"

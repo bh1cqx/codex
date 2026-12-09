@@ -409,6 +409,18 @@ async function verify(browser, width, capture = async () => {}) {
     );
     const copyPreview = dialog.getByRole("group", { name: "File actions" })
       .getByRole("button", { name: "Copy preview link", exact: true });
+    const downloadFile = dialog.getByRole("button", { name: "Download file", exact: true });
+    assert.equal(await downloadFile.locator("svg").isVisible(), mobile);
+    assert.equal(await downloadFile.locator("span").isVisible(), !mobile);
+    if (mobile) {
+      const find = dialog.getByRole("button", { name: "Find in file", exact: true });
+      const findBox = await find.boundingBox();
+      const downloadBox = await downloadFile.boundingBox();
+      assert.equal(downloadBox.y, findBox.y);
+      assert(downloadBox.width >= 44 && downloadBox.height >= 44);
+      await find.press("Tab");
+      assert(await downloadFile.evaluate((node) => node.matches(":focus")));
+    }
     await open(copyPreview);
     const headingLink = new URL(await page.evaluate(() => window.copiedPath));
     assert.deepEqual(Object.fromEntries(headingLink.searchParams), {
@@ -565,7 +577,7 @@ async function verify(browser, width, capture = async () => {}) {
     assert(await target.isVisible());
     await download(
       page,
-      () => open(dialog.locator("#file-preview-download")),
+      () => open(downloadFile),
       "counts & totals.csv",
       texts.get(data),
     );
@@ -605,7 +617,7 @@ async function verify(browser, width, capture = async () => {}) {
     );
     await download(
       page,
-      () => open(dialog.locator("#file-preview-download")),
+      () => open(dialog.getByRole("button", { name: "Download folder", exact: true })),
       "notes.tar",
       "fixture archive bytes",
     );
