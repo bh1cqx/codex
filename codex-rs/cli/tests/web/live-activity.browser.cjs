@@ -145,16 +145,26 @@ async function run(browser, mobile) {
       });
     });
     const copyOutput = row("b").getByRole("button", { name: "Copy command output" });
-    const layout = await copyOutput.evaluate((button) => {
-      const body = button.parentElement;
-      const bounds = (selector) => body.querySelector(selector).getBoundingClientRect();
-      const command = bounds(".command"), output = bounds(".command-output"), copy = button.getBoundingClientRect();
-      return {
-        sameRow: command.top < copy.bottom && copy.top < command.bottom,
-        outputBelow: output.top >= Math.max(command.bottom, copy.bottom),
-      };
-    });
-    assert(layout.sameRow && layout.outputBelow, "A command without a directory shares its row with Copy");
+    async function checkOutputLayout() {
+      const layout = await copyOutput.evaluate((button) => {
+        const body = button.parentElement;
+        const command = body.querySelector(".command").getBoundingClientRect();
+        const output = body.querySelector(".command-output").getBoundingClientRect();
+        const style = getComputedStyle(body);
+        const contentWidth = body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const controls = [...body.querySelectorAll(".output-copy, .output-wrap:not([hidden])")]
+          .map((node) => node.getBoundingClientRect());
+        return {
+          onHeader: controls.every((r) => command.top < r.bottom && r.top < command.bottom && command.right <= r.left + 1),
+          below: output.top >= Math.max(command.bottom, ...controls.map((r) => r.bottom)),
+          fullWidth: Math.abs(output.width - contentWidth) <= 1,
+          usableOnTouch: controls.every((r) => r.width >= 44 && r.height >= 44),
+        };
+      });
+      assert(layout.onHeader && layout.below && layout.fullWidth, "Controls share the command row above full-width output");
+      if (mobile) assert(layout.usableOnTouch, "Each visible output control has a 44px touch target");
+    }
+    await checkOutputLayout();
     await output.press("Tab");
     assert(await copyOutput.evaluate((button) => button === document.activeElement));
     if (mobile) await copyOutput.tap();
@@ -178,6 +188,22 @@ async function run(browser, mobile) {
     });
     assert.equal(copied, "Second command output.\n");
     await output.evaluate(() => getSelection().removeAllRanges());
+    const wrap = row("b").getByRole("button", { name: "Wrap lines", exact: true });
+    assert(await wrap.isHidden());
+    const diagnostic = "diagnostic=" + "0123456789abcdef".repeat(30) + "\t東京\n\n";
+    outputDelta("b", diagnostic);
+    await wrap.waitFor();
+    await checkOutputLayout();
+    if (mobile) await wrap.tap();
+    else await wrap.press("Space");
+    assert.equal(await wrap.getAttribute("aria-pressed"), "true");
+    assert(await output.evaluate((pre) => pre.scrollWidth <= pre.clientWidth + 1));
+    await copyOutput.click();
+    assert.equal(await page.evaluate(() => window.copiedCommandOutput), "Second command output.\n" + diagnostic);
+    if (mobile) await wrap.tap();
+    else await wrap.press("Enter");
+    assert.equal(await wrap.getAttribute("aria-pressed"), "false");
+    assert(await output.evaluate((pre) => pre.scrollWidth > pre.clientWidth));
     outputDelta("b", outputLines(1, 80));
     await atOutputEnd("b");
     await output.evaluate((pre) => {

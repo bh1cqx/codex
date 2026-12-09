@@ -371,7 +371,7 @@ function placeReadingPoint(range, element, offset) {
 }
 
 // Wrap changes the layout but leaves the text nodes in place.
-function wrapReadingPlace(pane, match, scrolledBlock) {
+export function wrapReadingPlace(pane, match, scrolledBlock) {
   const viewport = pane.getBoundingClientRect();
   if (!viewport.width || !viewport.height) return;
   const selection = document.getSelection();
