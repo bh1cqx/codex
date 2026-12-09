@@ -7338,12 +7338,27 @@ function toolCode(value, language, className = "") {
   highlightToolText(pre, pretty(value) ?? "", language);
   return pre;
 }
-function commandOutput(text) {
+function appendCommandOutput(body, text) {
   const pre = el("pre", "command-output", text);
   pre.tabIndex = 0;
   pre.setAttribute("role", "region");
   pre.setAttribute("aria-label", "Command output");
   pre.setAttribute("aria-keyshortcuts", "Control+A Meta+A");
+  const copy = button("", "copy-code output-copy", () => {
+    const value = pre.textContent;
+    const markdown = state.preferences?.copyFormat === "markdown";
+    void copyText(
+      markdown ? fencedMarkdown(value, "text") : value,
+      markdown ? "Markdown copied" : "Raw text copied",
+      "Copy this command output",
+      true,
+      () => !draftScope.pending && copy.checkVisibility({ visibilityProperty: true }),
+    );
+  });
+  copy.title = "Copy command output";
+  copy.setAttribute("aria-label", copy.title);
+  copy.append(icon("copy-id"));
+  body.append(pre, copy);
   return pre;
 }
 function toolResultText(text) {
@@ -7458,7 +7473,7 @@ function toolContent(item) {
       body.append(directory);
     }
     if (item.command) body.append(toolCode(item.command, "sh", "command"));
-    if (item.aggregatedOutput) body.append(commandOutput(item.aggregatedOutput));
+    if (item.aggregatedOutput) appendCommandOutput(body, item.aggregatedOutput);
   } else if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
     const result = item.error ?? item.result ?? item.contentItems;
     const dynamic = item.type === "dynamicToolCall";
@@ -9310,12 +9325,17 @@ function patchCommandOutput(node, old, item) {
 
 function updateCommandOutput(node, text) {
   const pre = node.querySelector(".command-output");
-  if (!text) return pre?.remove();
+  if (!text) {
+    if (pre) {
+      node.querySelector(".output-copy")?.remove();
+      pre.remove();
+    }
+    return;
+  }
   const live =
     node.hasAttribute("data-live") && !node.closest("details:not([open])");
   if (!pre) {
-    const output = commandOutput(text);
-    node.lastElementChild.append(output);
+    const output = appendCommandOutput(node.lastElementChild, text);
     if (live) output.scrollTop = output.scrollHeight;
     return;
   }
