@@ -3289,7 +3289,12 @@ function closeCatalogPreview(restore = true) {
       (selected || id === origin) && trigger.isConnected && trigger === document.activeElement
         ? trigger
         : catalogFocusTarget($("session-list"), ids, id);
-    focus?.focus({ preventScroll: true });
+    if (focus) {
+      focus.focus({ preventScroll: true });
+      const { left, top, width, height } = focus.getBoundingClientRect();
+      if (!focus.contains(document.elementFromPoint(left + width / 2, top + height / 2)))
+        focus.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   }
 }
 function currentCatalogPreview() {
