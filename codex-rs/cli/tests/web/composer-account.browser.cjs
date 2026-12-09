@@ -208,9 +208,12 @@ async function firstEditAfterEmpty(browser) {
       return true;
     })(page);
     const editor = page.locator("#message:not(:disabled)");
-    const verified = () => page.waitForFunction((owner) =>
-      JSON.parse(sessionStorage.getItem("codex-draft-accounts"))?.active === owner &&
-      !document.getElementById("workspace").inert, principal.repeat(64));
+    const verified = async () => {
+      await page.waitForFunction((owner) =>
+        JSON.parse(sessionStorage.getItem("codex-draft-accounts"))?.active === owner &&
+        !document.getElementById("workspace").inert, principal.repeat(64));
+      await editor.waitFor({ state: "visible" });
+    };
     const switchOwner = async (owner) => {
       principal = owner;
       const reloaded = page.waitForEvent("domcontentloaded");
@@ -226,6 +229,7 @@ async function firstEditAfterEmpty(browser) {
     await page.reload();
     await verified();
     await editor.pressSequentially("First edit under B");
+    assert.equal(await editor.inputValue(), "First edit under B");
     await switchOwner("a");
     assert.equal(await editor.inputValue(), "");
     await switchOwner("b");
