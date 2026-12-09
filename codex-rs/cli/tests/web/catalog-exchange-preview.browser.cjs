@@ -165,7 +165,7 @@ async function verify(browser, phone) {
     assert.equal(await draftText.textContent(), "");
     assert.equal(
       await preview.locator(".catalog-preview-body").getAttribute("aria-label"),
-      "Latest prompt and reply excerpts",
+      "Session details",
     );
     await preview.getByText(/No excerpt/).waitFor();
     const previewStatus = preview.getByRole("status", { name: "Session status" });
