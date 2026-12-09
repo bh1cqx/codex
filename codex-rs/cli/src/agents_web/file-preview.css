@@ -292,7 +292,7 @@
 #file-preview-content > .rich :is(img, table) {
   max-inline-size: 100%;
 }
-#file-preview-content > .rich table {
+#file-preview-content > .rich table:not(.table-scroll > table) {
   display: block;
   overflow-x: auto;
 }
