@@ -143,8 +143,50 @@ async function verify(browser, width) {
       assert.equal(await row(i).locator(".row-branch").count(), 0);
     await page.evaluate(() =>
       Object.defineProperty(navigator, "clipboard", {
-        value: { writeText: async (value) => (window.copiedBranch = value) },
+        value: {
+          writeText: async (value) => {
+            if (window.holdBranchCopy)
+              return new Promise((_, reject) => {
+                window.denyBranchCopy = () => reject(new Error("Clipboard unavailable"));
+              });
+            window.copiedBranch = value;
+          },
+        },
       }),
+    );
+    const menu = page.locator("#row-menu");
+    const copyBranch = menu.getByRole("menuitem", { name: "Copy Git branch", exact: true });
+    for (const i of [0, 1, 8, 9]) {
+      if (phone) {
+        await page.locator(`#session-entry-${ids[i]} .row-more`).tap();
+      } else {
+        await row(i).press("Shift+F10");
+      }
+      await menu.waitFor();
+      if (i < 2) {
+        if (phone) await copyBranch.tap();
+        else await copyBranch.press("Enter");
+        assert.equal(await page.evaluate(() => window.copiedBranch), threads[i].gitInfo.branch);
+        assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+      } else {
+        assert.equal(await copyBranch.count(), 0);
+        await page.keyboard.press("Escape");
+      }
+    }
+    await page.evaluate(() => { window.holdBranchCopy = true; });
+    const more = (i) => page.locator(`#session-entry-${ids[i]} .row-more`);
+    await tap(more(0));
+    await tap(copyBranch);
+    await page.waitForFunction(() => Boolean(window.denyBranchCopy));
+    await tap(more(1));
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      window.holdBranchCopy = false;
+      window.denyBranchCopy();
+    });
+    assert.equal(
+      await page.getByRole("dialog", { name: "Clipboard unavailable" }).isVisible(),
+      false,
     );
     for (const i of [6, 7]) {
       await tap(row(i));
