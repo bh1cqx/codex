@@ -1137,6 +1137,14 @@
             aria-label="Conversation history"
           >
             <div class="reading-width">
+              <div class="pinned-prompt-slot">
+                <button id="pinned-turn-prompt" type="button" title="Go to original prompt" hidden>
+                  <svg class="icon" aria-hidden="true"><use href="#pin" /></svg>
+                  <span class="sr-only">Go to original prompt</span>
+                  <span class="pinned-prompt-text" dir="auto"></span>
+                  <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
+                </button>
+              </div>
               <div id="catchup-tools" hidden>
                 <button
                   type="button"
@@ -2522,6 +2530,17 @@
           <p class="appearance-hint">
             Applies to Cmd+C and Ctrl+C on selected session content.
           </p>
+        </fieldset>
+        <fieldset disabled>
+          <legend>Conversation</legend>
+          <table class="header-options">
+            <thead><tr><td></td><th scope="col">Desktop</th><th scope="col">Mobile</th></tr></thead>
+            <tbody><tr>
+              <th scope="row">Pin turn prompt while scrolling</th>
+              <td><label><input type="checkbox" name="desktopPinTurnPrompt" aria-label="Desktop pin turn prompt" /></label></td>
+              <td><label><input type="checkbox" name="mobilePinTurnPrompt" aria-label="Mobile pin turn prompt" /></label></td>
+            </tr></tbody>
+          </table>
         </fieldset>
         <fieldset disabled>
           <legend>Diff and file previews</legend>

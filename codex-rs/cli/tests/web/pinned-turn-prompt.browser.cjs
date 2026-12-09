@@ -1,0 +1,180 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const { mockPreferences } = require("./preferences.browser.cjs");
+
+const main = "00000000-0000-4000-8000-000000000074";
+const other = "00000000-0000-4000-8000-000000000075";
+const first = "First request — 東京 🪵 <report>";
+const correction = "Correction — إعادة التقرير";
+const code = "const answer = 42;";
+const current = "Current request — résumé";
+const prompt = (id, text) => ({ id, type: "userMessage", content: [{ type: "text", text }] });
+const reply = (id) => ({
+  id,
+  type: "agentMessage",
+  text: Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 1} for ${id}. Review the ledger before proceeding.`).join("\n\n"),
+});
+const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEBoAAAAASUVORK5CYII=";
+const turns = [
+  { id: "image-turn", status: "completed", items: [
+    { id: "image-prompt", type: "userMessage", content: [{ type: "image", url: image }] },
+    reply("image-answer"),
+  ] },
+  { id: "first-turn", status: "completed", items: [
+    prompt("original", first + "\n\n```js\n" + code + "\n```\n\n" + "Use the supplied Unicode data. ".repeat(40)),
+    reply("first-answer"), prompt("correction", correction), reply("corrected-answer"),
+  ] },
+  { id: "without-prompt", status: "completed", items: [reply("background-answer")] },
+  { id: "current-turn", status: "inProgress", items: [prompt("latest-prompt", current), reply("live-answer")] },
+];
+
+const settle = (page) => page.evaluate(() => new Promise((done) =>
+  requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))));
+const item = (page, id) => page.locator(`#messages [data-item-id="${id}"]`);
+function offset(node) {
+  return node.evaluate((el) => el.getBoundingClientRect().top - document.getElementById("history").getBoundingClientRect().top);
+}
+async function place(page, id, position) {
+  await item(page, id).evaluate((el, top) => {
+    const view = document.getElementById("history");
+    view.scrollTop += el.getBoundingClientRect().top - view.getBoundingClientRect().top - top;
+  }, position);
+  await settle(page);
+}
+
+async function verify(browser, phone, large = false) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1280, height: 800 },
+    hasTouch: phone, isMobile: phone, reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    const preferences = mockPreferences();
+    if (large) preferences.replaceOnDisk({
+      ...preferences.current, mobileFontSizes: { prompt: 24, reply: 24, other: 24 },
+    });
+    let peer;
+    await fixture([main, other], (request) => {
+      if (preferences.handle(request)) return true;
+      if (!["thread/resume", "thread/read"].includes(request.method)) return false;
+      peer = request.peer;
+      const id = request.params.threadId;
+      const data = id === main ? [...turns].reverse() : [
+        { id: "another-turn", status: "completed", items: [reply("another-answer")] },
+      ];
+      peer.send(JSON.stringify({ id: request.id, result: {
+        thread: { id, name: id === main ? "Ledger review" : "Other session", cwd: "/fixture",
+          status: { type: id === main ? "active" : "idle" }, canAcceptDirectInput: true },
+        initialTurnsPage: { data, nextCursor: null },
+      } }));
+      return true;
+    })(page);
+    await page.goto(`${origin}/?thread=${main}#token=test`);
+    await item(page, "live-answer").waitFor();
+    const pin = page.locator("#pinned-turn-prompt");
+    const latest = page.getByRole("button", { name: "Latest", exact: true });
+    const composer = page.locator("#message");
+    const use = (loc) => phone ? loc.tap() : loc.click();
+    await composer.fill("Keep this draft here");
+    await place(page, "first-answer", -160);
+    assert(await pin.isHidden(), "Pinning is off by default");
+
+    async function setPreference(device) {
+      await use(page.getByRole("button", { name: "Preferences", exact: true }));
+      const dialog = page.getByRole("dialog", { name: "Preferences", exact: true });
+      const section = dialog.getByRole("group", { name: "Conversation", exact: true });
+      const control = section.locator(`input[name="${device}PinTurnPrompt"]`);
+      assert(!(await control.isChecked()));
+      await control.check();
+      await use(dialog.getByRole("button", { name: "Save", exact: true }));
+      await dialog.waitFor({ state: "hidden" });
+    }
+    await setPreference(phone ? "desktop" : "mobile");
+    assert(await pin.isHidden(), "Changing the other device must not enable pinning here");
+    await setPreference(phone ? "mobile" : "desktop");
+    await place(page, "image-answer", -160);
+    await pin.getByText("Attached image", { exact: false }).waitFor();
+    assert.equal(await pin.locator("img").count(), 0, "Pin the attachment label without duplicating the image");
+    if (phone) {
+      const geometry = await pin.evaluate((el) => ({
+        height: el.getBoundingClientRect().height,
+        font: parseFloat(getComputedStyle(el).fontSize),
+        overflow: document.documentElement.scrollWidth - innerWidth,
+      }));
+      assert(geometry.height >= 44 && geometry.overflow <= 1);
+      if (large) assert.equal(geometry.font, 24);
+    }
+    const original = item(page, "original");
+    await place(page, "original", -24);
+    assert(await original.evaluate((el) => {
+      const view = document.getElementById("history").getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      return rect.top < view.top && rect.bottom > view.top;
+    }));
+    assert(await pin.isHidden(), "A partially visible prompt must not be duplicated");
+    await place(page, "first-answer", -160);
+    await pin.getByText(first, { exact: false }).waitFor();
+    assert((await pin.textContent()).includes(code), "Show literal code from the prompt");
+    assert.equal(await pin.locator("a, img, pre, code").count(), 0);
+    const isAtTop = await pin.evaluate((el) => {
+      const rect = el.getBoundingClientRect(), history = document.getElementById("history").getBoundingClientRect();
+      return rect.top >= history.top - 1 && rect.top - history.top <= rect.height &&
+        rect.left >= history.left - 1 && rect.right <= history.right + 1 &&
+        rect.height < history.height / 3 && el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    });
+    assert(isAtTop, "The compact prompt must be reachable at the top of the history viewport");
+    const readingLine = item(page, "first-answer");
+    const before = await offset(readingLine);
+    async function append(text) {
+      peer.send(JSON.stringify({ method: "item/agentMessage/delta", params: {
+        threadId: main, turnId: "current-turn", itemId: "live-answer", delta: text,
+      } }));
+      await item(page, "live-answer").getByText(new RegExp(text)).waitFor({ state: "attached" });
+      await settle(page);
+    }
+    await append("A new line while reading history");
+    assert(Math.abs(await offset(readingLine) - before) <= 1, "Streaming moved the earlier reading position");
+    assert(await latest.isVisible());
+    if (phone) await pin.tap(); else await pin.press("Enter");
+    await pin.waitFor({ state: "hidden" });
+    const view = await page.locator("#history").boundingBox();
+    if (!phone) assert(await original.evaluate((el) => el === document.activeElement));
+    const returned = await offset(original);
+    assert(returned >= -1 && returned < view.height, "Activation should reveal the original user prompt");
+    await place(page, "correction", 90);
+    assert(await pin.isHidden() || !(await pin.textContent()).includes(correction), "A visible correction must not echo in the pin");
+    await place(page, "corrected-answer", -160);
+    await pin.getByText(correction, { exact: false }).waitFor();
+    await place(page, "background-answer", -160);
+    await pin.waitFor({ state: "hidden" });
+    await place(page, "live-answer", -160);
+    await pin.getByText(current, { exact: false }).waitFor();
+    await use(latest);
+    await latest.waitFor({ state: "hidden" });
+    await append("Tail update after jumping to Latest");
+    const gap = await page.locator("#history").evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    assert(Math.abs(gap) <= 1 && await latest.isHidden(), "Streaming should keep following the bottom");
+    assert.equal(await composer.inputValue(), "Keep this draft here");
+
+    await use(page.locator("#back"));
+    await pin.waitFor({ state: "hidden" });
+    await use(page.locator(`.session-row[data-thread-id="${other}"]`));
+    await item(page, "another-answer").waitFor();
+    await place(page, "another-answer", -160);
+    assert(await pin.isHidden(), "Another session must not inherit a pinned prompt");
+  } finally {
+    await page.close();
+  }
+}
+
+(async () => {
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+  try {
+    await verify(browser, false);
+    await verify(browser, true);
+    await verify(browser, true, true);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => { console.error(error); process.exitCode = 1; });

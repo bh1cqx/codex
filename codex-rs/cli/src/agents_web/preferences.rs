@@ -404,6 +404,10 @@ pub(super) struct Preferences {
     desktop_keep_current_group_collapsed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     mobile_keep_current_group_collapsed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    desktop_pin_turn_prompt: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mobile_pin_turn_prompt: bool,
     #[serde(default, skip_serializing_if = "CopyFormat::is_raw")]
     copy_format: CopyFormat,
     #[serde(default, skip_serializing_if = "DiffLayout::is_auto")]
@@ -465,6 +469,8 @@ pub(super) struct Patch {
     mobile_activity_groups: Option<DeviceGroups>,
     desktop_keep_current_group_collapsed: Option<bool>,
     mobile_keep_current_group_collapsed: Option<bool>,
+    desktop_pin_turn_prompt: Option<bool>,
+    mobile_pin_turn_prompt: Option<bool>,
     copy_format: Option<CopyFormat>,
     diff_layout: Option<DiffLayout>,
     diff_wrap: Option<bool>,
@@ -573,7 +579,9 @@ impl Operation {
                         | "desktopViewerWrap"
                         | "mobileViewerWrap"
                         | "desktopKeepCurrentGroupCollapsed"
-                        | "mobileKeepCurrentGroupCollapsed" => value.is_boolean(),
+                        | "mobileKeepCurrentGroupCollapsed"
+                        | "desktopPinTurnPrompt"
+                        | "mobilePinTurnPrompt" => value.is_boolean(),
                         "desktopViewerFontSize" | "mobileViewerFontSize" => value.is_u64(),
                         "desktopHeader" | "mobileHeader" | "desktopFontSizes"
                         | "mobileFontSizes" => value.is_object(),
@@ -647,6 +655,12 @@ impl Store {
                     mobile_keep_current_group_collapsed: patch
                         .mobile_keep_current_group_collapsed
                         .unwrap_or(saved.mobile_keep_current_group_collapsed),
+                    desktop_pin_turn_prompt: patch
+                        .desktop_pin_turn_prompt
+                        .unwrap_or(saved.desktop_pin_turn_prompt),
+                    mobile_pin_turn_prompt: patch
+                        .mobile_pin_turn_prompt
+                        .unwrap_or(saved.mobile_pin_turn_prompt),
                     copy_format: patch.copy_format.unwrap_or(saved.copy_format),
                     diff_layout: patch.diff_layout.unwrap_or(saved.diff_layout),
                     desktop_viewer_wrap: patch.desktop_viewer_wrap.or(saved.desktop_viewer_wrap),
@@ -1068,6 +1082,9 @@ mod tests {
             json!({"mobileActivityGroups":false}),
             json!({"mobileKeepCurrentGroupCollapsed":null}),
             json!({"desktopKeepCurrentGroupCollapsed":"true"}),
+            json!({"desktopPinTurnPrompt":null}),
+            json!({"mobilePinTurnPrompt":"true","desktopPinTurnPrompt":true}),
+            json!({"mobilePinTurnPrompt":1}),
             json!({"copyFormat":null}),
             json!({"copyFormat":"html"}),
             json!({"diffLayout":null}),
@@ -1611,6 +1628,41 @@ mod tests {
     }
 
     #[test]
+    fn prompt_pinning_preserves_legacy_fields_and_omits_disabled_devices() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::new(home.path());
+        let original = br#"{"colorScheme":"dark","palette":"nord","activityGroups":"collapsed","mobileKeepCurrentGroupCollapsed":true}"#;
+        fs::write(&store.path, original)?;
+        let old = store.execute(Operation::Get)?;
+        assert!(!old.desktop_pin_turn_prompt && !old.mobile_pin_turn_prompt);
+        assert_eq!(fs::read(&store.path)?, original);
+
+        let mobile = store.execute(update(json!({"mobilePinTurnPrompt": true})))?;
+        assert!(!mobile.desktop_pin_turn_prompt && mobile.mobile_pin_turn_prompt);
+        let reopened = Store::new(home.path());
+        assert_eq!(reopened.execute(Operation::Get)?, mobile);
+        let both = reopened.execute(update(json!({"desktopPinTurnPrompt": true})))?;
+        assert!(both.desktop_pin_turn_prompt && both.mobile_pin_turn_prompt);
+        let desktop = store.execute(update(json!({"mobilePinTurnPrompt": false})))?;
+        assert!(desktop.desktop_pin_turn_prompt && !desktop.mobile_pin_turn_prompt);
+        let mut expected: Value = serde_json::from_slice(original)?;
+        expected["desktopPinTurnPrompt"] = json!(true);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&store.path)?)?,
+            expected
+        );
+        assert_eq!(
+            reopened.execute(update(json!({"desktopPinTurnPrompt": false})))?,
+            old
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&store.path)?)?,
+            serde_json::from_slice::<Value>(original)?
+        );
+        Ok(())
+    }
+
+    #[test]
     fn header_overrides_merge_by_device_and_field_and_reset_without_rewriting_old_files()
     -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
@@ -1686,12 +1738,12 @@ mod tests {
         std::thread::scope(|s| -> anyhow::Result<()> {
             let dark = s.spawn(|| {
                 both_ready.wait();
-                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopViewerWrap":true,"desktopViewerFontSize":15,"desktopFontSizes":{"prompt":24},"desktopActivityGroups":"collapsed","desktopKeepCurrentGroupCollapsed":true,"desktopHeader":{"directory":false},"sessionColors":{(first_id.clone()):"amber"}})))
+                first.execute(update(json!({"colorScheme":"dark","diffLayout":"split","desktopViewerWrap":true,"desktopViewerFontSize":15,"desktopFontSizes":{"prompt":24},"desktopActivityGroups":"collapsed","desktopKeepCurrentGroupCollapsed":true,"desktopPinTurnPrompt":true,"desktopHeader":{"directory":false},"sessionColors":{(first_id.clone()):"amber"}})))
             });
             let classic = s.spawn(|| {
                 both_ready.wait();
                 second.execute(update(
-                    json!({"palette":"classic","mobileViewerWrap":false,"mobileViewerFontSize":11,"desktopFontSizes":{"reply":18},"mobileFontSizes":{"prompt":11},"mobileActivityGroups":"expanded","mobileKeepCurrentGroupCollapsed":true,"desktopHeader":{"effort":false},"mobileHeader":{"status":false},"sessionColors":{(second_id.clone()):"green"}}),
+                    json!({"palette":"classic","mobileViewerWrap":false,"mobileViewerFontSize":11,"desktopFontSizes":{"reply":18},"mobileFontSizes":{"prompt":11},"mobileActivityGroups":"expanded","mobileKeepCurrentGroupCollapsed":true,"mobilePinTurnPrompt":true,"desktopHeader":{"effort":false},"mobileHeader":{"status":false},"sessionColors":{(second_id.clone()):"green"}}),
                 ))
             });
             dark.join().unwrap()?;
@@ -1715,6 +1767,8 @@ mod tests {
                 desktop_activity_groups: None,
                 desktop_keep_current_group_collapsed: true,
                 mobile_keep_current_group_collapsed: true,
+                desktop_pin_turn_prompt: true,
+                mobile_pin_turn_prompt: true,
                 mobile_activity_groups: Some(DeviceGroups::Expanded),
                 copy_format: CopyFormat::Raw,
                 diff_layout: DiffLayout::Split,

@@ -2191,6 +2191,10 @@ export function createAgentClient({
         typeof preferences.desktopKeepCurrentGroupCollapsed !== "boolean") ||
       (Object.hasOwn(preferences, "mobileKeepCurrentGroupCollapsed") &&
         typeof preferences.mobileKeepCurrentGroupCollapsed !== "boolean") ||
+      (Object.hasOwn(preferences, "desktopPinTurnPrompt") &&
+        typeof preferences.desktopPinTurnPrompt !== "boolean") ||
+      (Object.hasOwn(preferences, "mobilePinTurnPrompt") &&
+        typeof preferences.mobilePinTurnPrompt !== "boolean") ||
       !["raw", "markdown"].includes(copyFormat) ||
       !["auto", "unified", "split"].includes(diffLayout) ||
       typeof diffWrap !== "boolean" ||
@@ -8796,6 +8800,11 @@ export function createAgentClient({
           typeof value !== "boolean"
         )
           throw new Error("Choose whether to keep the current activity group collapsed.");
+        if (
+          (key === "desktopPinTurnPrompt" || key === "mobilePinTurnPrompt") &&
+          typeof value !== "boolean"
+        )
+          throw new Error("Choose whether to pin the current prompt.");
         if (key === "sessionColorStyle" && !sessionColorStyles.has(value))
           throw new Error("Choose a marker or background for session colors.");
         if (key === "sessionColors" && !validSessionColors(value, true))
