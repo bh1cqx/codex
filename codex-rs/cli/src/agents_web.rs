@@ -116,6 +116,13 @@ mod local_files;
 #[path = "agents_web/preferences.rs"]
 mod preferences;
 
+#[cfg(target_os = "linux")]
+#[path = "agents_web/process_network.rs"]
+mod process_network;
+
+#[path = "agents_web/processes.rs"]
+mod processes;
+
 #[path = "agents_web/resources.rs"]
 mod resources;
 
@@ -164,6 +171,7 @@ struct WebState {
     content_policy: HeaderValue,
     preferences: preferences::Store,
     resources: resources::Resources,
+    processes: processes::Processes,
     downloads: local_files::Downloads,
     side_locks: ThreadLocks,
     side_changes: tokio::sync::broadcast::Sender<ThreadId>,
@@ -216,6 +224,7 @@ impl WebState {
             content_policy,
             preferences,
             resources,
+            processes: processes::Processes::default(),
             downloads: local_files::Downloads::default(),
             side_locks: ThreadLocks::default(),
             side_changes: tokio::sync::broadcast::channel(32).0,
@@ -501,6 +510,7 @@ async fn relay(
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
+    let mut process_reads = tokio::task::JoinSet::new();
     let mut worktree_jobs = tokio::task::JoinSet::new();
     let mut catalog_marks = tokio::task::JoinSet::new();
     let mut revert_checks = tokio::task::JoinSet::new();
@@ -673,6 +683,16 @@ async fn relay(
                     Ok(Some(BrowserRequest::HostResources(id, after))) => {
                         let snapshot = state.resources.snapshot(after);
                         browser.send(BrowserMessage::text(json!({"id":id,"result":snapshot}).to_string())).await?;
+                    }
+                    Ok(Some(BrowserRequest::Processes(id, sort, query))) => {
+                        if process_reads.len() >= 4 {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Process readings are busy."))).await?;
+                        } else {
+                            let state = Arc::clone(&state);
+                            process_reads.spawn(async move {
+                                (id, account_generation, state.processes.snapshot(sort, query).await)
+                            });
+                        }
                     }
                     Ok(Some(BrowserRequest::Worktree(id, scope, operation))) => {
                         if let Ok(slot) = Arc::clone(&state.worktree_slots).try_acquire_owned() {
@@ -1050,6 +1070,17 @@ async fn relay(
             Some(reply) = tmux_jobs.join_next(), if !tmux_jobs.is_empty() => {
                 browser.send(BrowserMessage::text(reply?)).await?;
             }
+            Some(done) = process_reads.join_next(), if !process_reads.is_empty() => {
+                let (id, account, result) = done?;
+                let message = if account != account_generation {
+                    rpc_error(Some(&id), -32000, "The account changed during the process read.")
+                } else if let Ok(snapshot) = result {
+                    json!({"id":id,"result":snapshot}).to_string()
+                } else {
+                    rpc_error(Some(&id), -32000, "Process readings unavailable.")
+                };
+                browser.send(BrowserMessage::text(message)).await?;
+            }
             Some(reply) = worktree_jobs.join_next(), if !worktree_jobs.is_empty() => {
                 let (id, scope, account, result) = reply?;
                 let reply = if account != account_generation || !scope.matches_readable(&tab) {
@@ -1249,6 +1280,7 @@ enum BrowserRequest {
     Forward(String),
     ScheduledWakes(RequestId),
     HostResources(RequestId, Option<u64>),
+    Processes(RequestId, processes::Sort, String),
     Worktree(RequestId, ThreadScope, WorktreeRead),
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
@@ -1935,6 +1967,26 @@ fn client_message(
             return Ok(Some(BrowserRequest::HostResources(
                 req.id.clone(),
                 params.after_ms,
+            )));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/resources/processes" => {
+            #[derive(Default, Deserialize)]
+            #[serde(default, deny_unknown_fields)]
+            struct Params {
+                sort: processes::Sort,
+                query: String,
+            }
+            let invalid = || rpc_error(Some(&req.id), -32602, "Invalid process ranking request.");
+            let params: Params =
+                serde_json::from_value(req.params.clone().unwrap_or_else(|| json!({})))
+                    .map_err(|_| invalid())?;
+            if params.query.chars().count() > 128 {
+                return Err(invalid());
+            }
+            return Ok(Some(BrowserRequest::Processes(
+                req.id.clone(),
+                params.sort,
+                params.query,
             )));
         }
         JSONRPCMessage::Request(req)
