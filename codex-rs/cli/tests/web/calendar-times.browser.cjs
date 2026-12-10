@@ -252,12 +252,77 @@ async function check(browser, phone) {
     await p.close();
   }
 }
+
+async function checkFinder(browser, phone) {
+  const zone = phone ? "Asia/Tokyo" : "America/Los_Angeles";
+  const before = phone ? Date.UTC(2026, 11, 31, 14, 59) : epoch;
+  const rows = [-15, -90, -2 * day, -370 * day].map((minutes, i) => ({
+    ...threads[i],
+    updatedAt: before / 1000 + minutes * 60,
+    createdAt: before / 1000 + (minutes - day) * 60,
+  }));
+  const p = await browser.newPage({
+    viewport: { width: phone ? 320 : 1360, height: 840 },
+    isMobile: phone, hasTouch: phone, locale: "en-US", timezoneId: zone,
+  });
+  const use = (node) => phone ? node.tap() : node.click();
+  try {
+    await p.clock.install({ time: new Date(before) });
+    await fixture([], ({ peer, id, method, params }) => {
+      let data;
+      if (method === "thread/list") data = params.sectionId || params.archived || params.sourceKinds?.length ? [] : rows;
+      else if (method === "thread/search") data = rows.map((thread) => ({ thread, snippet: null }));
+      else return false;
+      peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
+      return true;
+    })(p);
+    await p.goto(`${origin}/#token=test`);
+    await p.locator("#session-list .session-row").first().waitFor();
+    await use(p.locator("#switch-session"));
+    const finder = p.locator("#navigator");
+    const field = finder.getByRole("combobox");
+    await field.fill("Review");
+    const options = finder.locator(".navigator-option");
+    await options.nth(3).locator("time").waitFor();
+    await field.press("ArrowDown");
+    const selected = () => options.and(p.locator('[aria-selected="true"]')).locator("strong").innerText();
+    const original = await selected();
+    const fmt = (at, options) => new Intl.DateTimeFormat("en-US", { timeZone: zone, ...options }).format(at);
+    async function verify(now, key) {
+      for (const row of rows) {
+        const at = row[key] * 1000;
+        const sameDay = fmt(at, { dateStyle: "short" }) === fmt(now, { dateStyle: "short" });
+        const sameYear = fmt(at, { year: "numeric" }) === fmt(now, { year: "numeric" });
+        const label = fmt(at, sameDay ? { hour: "numeric", minute: "2-digit" } :
+          { ...shortDate, ...(!sameYear && { year: "numeric" }) });
+        const time = options.filter({ hasText: row.name }).locator("time");
+        assert.equal(await time.getAttribute("datetime"), new Date(at).toISOString());
+        assert.equal(normalize(await time.textContent()), normalize(label), row.name);
+        const full = await time.getAttribute("title");
+        assert.match(full, key === "createdAt" ? /^Created:/ : /^Last active:/);
+        assert.equal(await time.getAttribute("aria-label"), full);
+      }
+    }
+    await verify(before, "updatedAt");
+    await p.clock.fastForward(125_000);
+    await verify(before + 125_000, "updatedAt");
+    assert.equal(await selected(), original);
+    assert.equal(await field.inputValue(), "Review");
+    await use(finder.locator("#navigator-sort"));
+    await verify(before + 125_000, "createdAt");
+  } finally {
+    await p.close();
+  }
+}
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
-    for (const phone of [false, true]) await check(browser, phone);
+    for (const phone of [false, true]) {
+      await check(browser, phone);
+      await checkFinder(browser, phone);
+    }
   } finally {
     await browser.close();
   }
