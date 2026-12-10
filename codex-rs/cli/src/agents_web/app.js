@@ -1520,9 +1520,8 @@ window.addEventListener("resize", scheduleSlackPicker);
 window.visualViewport?.addEventListener("resize", scheduleSlackPicker);
 window.visualViewport?.addEventListener("scroll", scheduleSlackPicker);
 
-function popOut(targetView, path, turnId, scope = null, git = null, pick = null) {
-  const id = state?.selectedId;
-  if (!id || diffWindow || (sessionWindow && targetView === "session")) return;
+function popOutUrl(targetView, path, turnId, scope = null, git = null, pick = null) {
+  const id = state.selectedId;
   const focus =
     targetView === "session" &&
     transcriptTurnTarget(new URLSearchParams(location.search));
@@ -1542,7 +1541,11 @@ function popOut(targetView, path, turnId, scope = null, git = null, pick = null)
       if (git.mode !== "branch") url.searchParams.set("compare", git.mode);
     }
   }
-  openPrivateTab(url, true);
+  return url;
+}
+function popOut(targetView, ...review) {
+  if (!state?.selectedId || diffWindow || (sessionWindow && targetView === "session")) return;
+  openPrivateTab(popOutUrl(targetView, ...review), true);
 }
 $("pop-out-session").onclick = () => popOut("session");
 
@@ -2612,6 +2615,15 @@ const diffPanel = installDiffPanel({
   onPopOut: (path, turnId, scope, git, pick) =>
     popOut("diff", path, turnId, scope, git, pick),
   canPopOut: () => !sideSelected() || state.sideStorage !== "temporary",
+  canCopyLink: () => !accountResetting && !draftScope.pending && canLinkTurn(),
+  onCopyLink: (path, turnId, scope, pick, current) => {
+    const main = state.mainId;
+    return copyText(
+      popOutUrl("diff", path, turnId, scope, null, pick).href,
+      "Diff link copied", "Copy this diff link", false,
+      () => state.mainId === main && current(),
+    );
+  },
   onAsk: askAboutDiff,
   onOpenFile: openFileTab,
   onClose() {
