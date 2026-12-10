@@ -344,7 +344,7 @@ async function verifySort(browser, phone) {
     await page.locator("#switch-session").click();
     const box = page.locator("#navigator"),
       search = box.locator("#navigator-search"),
-      sort = box.getByRole("button", { name: "Sort by creation time" }),
+      sort = box.locator("#navigator-sort"),
       more = box.getByRole("button", { name: "More matches" });
     const results = box.locator("#navigator-list .navigator-option");
     const chosen = () =>
@@ -387,7 +387,7 @@ async function verifySort(browser, phone) {
     assert(pending);
     await hit(sort);
     await ordering(["E", "B", "A"]);
-    assert.equal(await sort.getAttribute("aria-pressed"), "true");
+    assert.equal(await sort.innerText(), "Created");
     pending();
     await hit(more);
     await ordering(["E", "B", "C", "A", "Undated"]);
@@ -409,12 +409,14 @@ async function verifySort(browser, phone) {
     await ordering(["C", "D", "A", "B", "Undated"]);
     legacy = true;
     await hit(sort);
+    assert.equal(await sort.innerText(), "Relevance");
+    await hit(sort);
     await box
       .getByRole("status")
       .filter({ hasText: "rejected creation-time search" })
       .waitFor();
     await ordering(["C", "D", "A", "B", "Undated"]);
-    assert.equal(await sort.getAttribute("aria-pressed"), "false");
+    assert.equal(await sort.innerText(), "Last active");
     assert.equal(await chosen().innerText(), "Report C");
     assert.deepEqual(calls.slice(-2), [
       ["created_at", undefined],
@@ -438,6 +440,8 @@ async function verifySort(browser, phone) {
     assert.equal(calls.length, lookupCount);
     // A keyboard choice on the first page supersedes the offscreen result.
     legacy = false;
+    await hit(sort);
+    assert.equal(await sort.innerText(), "Relevance");
     await hit(sort);
     await ordering(["E", "B", "A"]);
     await search.press(
