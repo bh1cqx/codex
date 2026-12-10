@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium, webkit } = require("playwright");
+const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const threadId = "00000000-0000-4000-8000-000000000001";
@@ -137,7 +137,27 @@ async function verify(browser) {
       await card.locator("pre.command").textContent(),
       command.command,
     );
+    const wrap = card.getByRole("button", { name: "Wrap lines", exact: true });
+    assert.equal(await wrap.count(), 0);
     await answer("Allow once", { decision: "accept" });
+    const commandText = 'wc -l  "North Hall.csv" \\\n\t' + "gallery-notes.csv ".repeat(20);
+    await open("commandExecution", { ...command, command: commandText }, [
+      "Allow once", "Deny", "Cancel turn",
+    ]);
+    const pre = card.locator("pre.command");
+    assert(await pre.evaluate((node) => node.scrollWidth > node.clientWidth));
+    await expect(wrap, "An overflowing command offers Wrap lines").toBeVisible();
+    const tokens = await pre.locator("span").allTextContents();
+    assert(tokens.length > 0);
+    await wrap.tap();
+    assert.equal(await wrap.getAttribute("aria-pressed"), "true");
+    assert(await pre.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+    assert.equal(await pre.textContent(), commandText);
+    assert.deepEqual(await pre.locator("span").allTextContents(), tokens);
+    await wrap.press("Space");
+    assert.equal(await wrap.getAttribute("aria-pressed"), "false");
+    assert.deepEqual(received, responses);
+    await elsewhere();
     await open(
       "commandExecution",
       { ...command, command: "", availableDecisions: decisions },

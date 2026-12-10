@@ -7939,10 +7939,7 @@ function toolCode(value, language, className = "") {
   highlightToolText(pre, pretty(value) ?? "", language);
   return pre;
 }
-function syncOutputWrap(pre) {
-  const control = pre.parentElement?.querySelector(".output-wrap");
-  if (!control) return;
-  const wrapped = pre.closest(".tool")?.hasAttribute("data-output-wrap") ?? false;
+function syncWrapControl(pre, control, wrapped) {
   if (control.getAttribute("aria-pressed") !== String(wrapped))
     control.setAttribute("aria-pressed", String(wrapped));
   if (pre.clientWidth) {
@@ -7950,6 +7947,17 @@ function syncOutputWrap(pre) {
     if (hide && document.activeElement === control) pre.focus({ preventScroll: true });
     if (control.hidden !== hide) control.hidden = hide;
   }
+}
+function syncOutputWrap(pre) {
+  const control = pre.parentElement?.querySelector(".output-wrap");
+  if (!control) return;
+  syncWrapControl(pre, control, pre.closest(".tool")?.hasAttribute("data-output-wrap") ?? false);
+}
+function keepCodeSelection(event, pre) {
+  const selection = getSelection();
+  if (!event.button && !selection.isCollapsed &&
+      pre.contains(selection.anchorNode) && pre.contains(selection.focusNode))
+    event.preventDefault();
 }
 function appendCommandOutput(body, text) {
   const pre = el("pre", "command-output", text);
@@ -7982,12 +7990,7 @@ function appendCommandOutput(body, text) {
     if (atTail) pre.scrollTop = pre.scrollHeight;
     else restore?.();
   });
-  wrap.onmousedown = (event) => {
-    const selection = getSelection();
-    if (!event.button && !selection.isCollapsed &&
-        pre.contains(selection.anchorNode) && pre.contains(selection.focusNode))
-      event.preventDefault();
-  };
+  wrap.onmousedown = (event) => keepCodeSelection(event, pre);
   wrap.hidden = true;
   wrap.title = "Wrap lines";
   wrap.setAttribute("aria-label", wrap.title);
@@ -8698,6 +8701,52 @@ function approvalTitle(request) {
   if (p.kind === "writeStdin") return "Review terminal input";
   return p.networkApprovalContext ? "Review network access" : "Review command";
 }
+class ApprovalCommand extends HTMLElement {
+  #frame;
+  #size = new ResizeObserver(() => {
+    cancelAnimationFrame(this.#frame);
+    this.#frame = requestAnimationFrame(() => this.#sync());
+  });
+
+  #sync() {
+    const [wrap, pre] = this.children;
+    syncWrapControl(pre, wrap, this.hasAttribute("data-wrap"));
+    const scrolls = pre.scrollHeight > pre.clientHeight || pre.scrollWidth > pre.clientWidth;
+    pre.tabIndex = scrolls ? 0 : -1;
+  }
+
+  setCommand(command) {
+    const pre = toolCode(command, "sh", "command"), code = el("code");
+    code.append(...pre.childNodes);
+    pre.append(code);
+    pre.tabIndex = -1;
+    pre.setAttribute("role", "region");
+    pre.setAttribute("aria-label", "Requested command");
+    const wrap = button("Wrap lines", "secondary approval-wrap", () => {
+      const restore = wrapReadingPlace(pre);
+      this.toggleAttribute("data-wrap");
+      this.#sync();
+      restore?.();
+    });
+    wrap.hidden = true;
+    wrap.setAttribute("aria-pressed", "false");
+    wrap.prepend(icon("wrap-lines"));
+    wrap.onmousedown = (event) => keepCodeSelection(event, pre);
+    this.append(wrap, pre);
+  }
+
+  connectedCallback() {
+    const pre = this.lastElementChild;
+    this.#size.observe(pre);
+    this.#size.observe(pre.firstElementChild);
+  }
+  disconnectedCallback() {
+    this.#size.disconnect();
+    cancelAnimationFrame(this.#frame);
+  }
+}
+customElements.define("approval-command", ApprovalCommand);
+
 function renderApproval(request, allowed = () => true) {
   const { method, params: p } = request;
   const permissions = method === "item/permissions/requestApproval";
@@ -8717,8 +8766,11 @@ function renderApproval(request, allowed = () => true) {
   if (p.reason) form.append(el("p", "plain", p.reason));
   const command =
     typeof p.command === "string" && p.command.trim() ? p.command : null;
-  if (command) form.append(toolCode(command, "sh", "command"));
-  else if (human)
+  if (command) {
+    const evidence = el("approval-command");
+    evidence.setCommand(command);
+    form.append(evidence);
+  } else if (human)
     form.append(el("p", "plain", "The exact command is unavailable."));
   else if (p.commandActions?.length)
     form.append(toolCode(p.commandActions, "json"));
