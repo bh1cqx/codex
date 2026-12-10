@@ -4006,6 +4006,10 @@ pre {
 .tool-content pre {
   margin: 3px 0;
 }
+.hook-prompt {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .tool-result-text {
   margin: 4px 0;
   white-space: pre-wrap;

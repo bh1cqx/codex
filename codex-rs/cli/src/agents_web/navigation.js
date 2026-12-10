@@ -656,8 +656,8 @@ export function installSelectionCopy({
       )
     )
       return null;
-    const output = target.closest(".command-output");
-    // Chromium's rendered selection omits the last newline of a command result.
+    const output = target.closest(".command-output, .hook-prompt dd");
+    // Chromium can omit the final newline of preformatted text from a rendered selection.
     const raw =
       ranges.length === 1 && output?.contains(ranges[0].commonAncestorContainer)
         ? ranges[0].toString()
