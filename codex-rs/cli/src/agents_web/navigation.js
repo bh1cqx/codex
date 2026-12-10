@@ -2301,13 +2301,14 @@ export function recordedBranchBadge(branchName) {
   return badge;
 }
 
-export function sessionSearchFields(thread, projectName, statusText) {
+export function sessionSearchFields(thread, projectName, statusText, failureReason) {
   return [
     ["Branch", recordedGitBranch(thread.gitInfo)],
     ["Project", projectName],
     ["Model", thread.model],
     ["Provider", thread.modelProvider],
     ["Status", statusText],
+    ["Failure reason", failureReason],
   ];
 }
 
@@ -2459,6 +2460,7 @@ export function installNavigator({
   pill,
   sessionGroup,
   statusText,
+  failureReason,
   readComposerSelection,
   restorePrompt,
   jumpToTurn,
@@ -3295,6 +3297,7 @@ export function installNavigator({
         const field = document.createElement("small");
         field.dir = "auto";
         field.title = text;
+        if (label === "Failure reason") field.classList.add("failure-match");
         field.append(`${label} · `);
         if (row.matchedField.excerpt)
           appendSavedExcerpt(field, text, row.matchedField.excerpt);
@@ -3742,7 +3745,7 @@ export function installNavigator({
     }
   }
 
-  function matchingSessionField(thread, match, projectName) {
+  function matchingSessionField(thread, match, projectName, reason) {
     if (!match) return;
     const question = sessionQuestion(thread, match, client.state);
     if (question)
@@ -3751,13 +3754,13 @@ export function installNavigator({
         text: question,
         parts: catalogMatchParts(question, match, true),
       };
-    for (const [label, text] of sessionSearchFields(thread, projectName)) {
+    for (const [label, text] of sessionSearchFields(thread, projectName, undefined, reason)) {
       const parts = catalogMatchParts(text, match, true);
       if (parts) return { label, text, parts };
     }
   }
 
-  function sessionEntry(thread, match, exactId, snippetPattern, status) {
+  function sessionEntry(thread, match, exactId, snippetPattern, status, reason) {
     const exact = thread.id === exactId;
     const snippet =
       typeof thread.searchSnippet === "string" ? thread.searchSnippet : "";
@@ -3773,6 +3776,7 @@ export function installNavigator({
           thread,
           match,
           client.projectName(thread.projectId),
+          reason,
         ),
       statusMatch: !exact && status && match?.test(status) ? match : undefined,
       snippetMatch: !exact && catalogMatch(snippet, snippetPattern, true),
@@ -3985,6 +3989,7 @@ export function installNavigator({
             thread,
             client.projectName(thread.projectId),
             statusText(thread),
+            failureReason?.(thread),
           ).some(([, text]) => typeof text === "string" && match.test(text)) ||
           [
             threadTitle(thread),
@@ -4001,6 +4006,7 @@ export function installNavigator({
           exactId,
           undefined,
           match && statusText(thread),
+          match && failureReason?.(thread),
         ),
       );
   }
@@ -4036,6 +4042,7 @@ export function installNavigator({
         null,
         search.snippetPattern,
         membership && statusText(membership),
+        membership && failureReason?.(membership),
       ),
       findInSession:
         typeof thread.searchSnippet === "string" &&

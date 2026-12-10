@@ -2069,6 +2069,20 @@ kbd {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.snippet .failure-match {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.snippet .failure-match b {
+  color: var(--error);
+}
+.snippet .failure-match bdi {
+  flex: 1 1 16ch;
+  min-width: 0;
+}
 .snippet .row-question {
   display: -webkit-box;
   -webkit-box-orient: vertical;

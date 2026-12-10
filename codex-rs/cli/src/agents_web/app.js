@@ -573,6 +573,12 @@ function hasFailedLastTurn(thread, statusKey) {
     thread.latestTurn?.status === "failed"
   );
 }
+function catalogFailureReason(thread, statusKey) {
+  const message = thread.latestTurn?.errorMessage;
+  return message && hasFailedLastTurn(thread, statusKey ?? catalogStatus(thread)[0])
+    ? message
+    : "";
+}
 function scheduledStatus(wake, today = new Date(Date.now())) {
   const when = new Date(wake.atMs);
   const clock = when.toLocaleTimeString(undefined, {
@@ -3768,10 +3774,9 @@ function syncCatalogPreview(calendarChanged = false) {
   branchField.hidden = !branch;
   const failed = hasFailedLastTurn(thread, runtime[0]);
   $("catalog-preview-failed").hidden = !failed || runtime[0] === "error";
-  const reason = (failed && thread.latestTurn.errorMessage) || "";
+  const reason = catalogFailureReason(thread, runtime[0]);
   const failure = $("catalog-preview-failure");
-  const message = failure.querySelector("p");
-  if (message.textContent !== reason) message.textContent = reason;
+  previewText(failure.querySelector("p"), reason);
   failure.hidden = !reason;
   const receipt = state.connection === "connected" && client.canVerifyCatalogIds && thread.readState;
   previewMark.hidden = !receipt;
@@ -4257,6 +4262,7 @@ const {
     pill(thread, previous, catalogStatus(thread), match),
   sessionGroup: (thread) => statusGroup(catalogStatus(thread)[0]),
   statusText: catalogStatusText,
+  failureReason: catalogFailureReason,
   jumpToTurn,
   turnOutline,
   readComposerSelection,
@@ -5215,6 +5221,7 @@ function updateCatalogRowSearch(node, thread, search) {
     previous.model === search.model &&
     previous.provider === search.provider &&
     previous.statusText === search.statusText &&
+    previous.failureReason === search.failureReason &&
     previous.savedMatch === savedMatch &&
     previous.question === search.question &&
     sameRowVersion(previous.draftPreview, draftPreview) &&
@@ -5352,12 +5359,13 @@ function updateCatalogRowSearch(node, thread, search) {
   }
   let contextMatch = Boolean(pathExcerpt);
   for (const [label, text] of match
-    ? sessionSearchFields(thread, search.projectName)
+    ? sessionSearchFields(thread, search.projectName, undefined, search.failureReason)
     : []) {
     const parts = catalogMatchParts(text, match, true);
     if (!parts) continue;
     contextMatch = true;
     const line = el("span", "snippet-line");
+    if (label === "Failure reason") line.classList.add("failure-match");
     const preview = el("bdi");
     appendSearchMatch(preview, parts);
     line.append(el("b", "", label), preview);
@@ -7016,6 +7024,7 @@ function renderCatalog(calendarChanged = false) {
           : null;
     const projectName = match ? client.projectName(thread.projectId) : "";
     const statusText = match ? catalogStatusText(thread, displayStatus) : label;
+    const failureReason = match && catalogFailureReason(thread, key);
     const question =
       match || (key === "input" && filter !== "drafts")
         ? sessionQuestion(thread, match, state)
@@ -7025,7 +7034,7 @@ function renderCatalog(calendarChanged = false) {
       !question &&
       !savedMatch &&
       !Array.isArray(draftPreview) &&
-      !sessionSearchFields(thread, projectName, statusText).some(
+      !sessionSearchFields(thread, projectName, statusText, failureReason).some(
         ([, text]) => typeof text === "string" && match.test(text),
       ) &&
       ![
@@ -7064,6 +7073,7 @@ function renderCatalog(calendarChanged = false) {
       ),
       directoryLabel: rowDirectorySuffixes.get(thread.cwd),
       statusText,
+      failureReason,
       branch,
       question,
       projectName,

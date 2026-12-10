@@ -91,7 +91,7 @@ If the connection drops while removing a queued message, the browser checks that
 
 Opening a session loads its latest turn first. You can reply or steer as soon as the daemon confirms the attachment while earlier turns fill in above it. Bookmark the conversation URL to open it directly.
 
-Choose **Failed** in the session list to see sessions whose latest turn failed, including those currently showing **Error**. Starting a retry removes that session from the filter.
+Choose **Failed** in the session list to see sessions whose latest turn failed, including those currently showing **Error**. Search for text shown under **Failure reason** in the list or in **Find a session**. Starting a retry removes the previous failure from the filter and search results.
 
 The session list shows **Last active**. Hover over a time to see the exact local date and time. **New session** lists recent directories by the last activity in each one.
 

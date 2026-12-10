@@ -13,6 +13,28 @@ const liveError = "The connection closed before the response finished.";
 const debugDetails = "Diagnostic detail reserved for the transcript.";
 const commandOutput = "Detailed stdout from a tool, not the turn error.";
 
+function completeMatchFits(field) {
+  const bounds = field.getBoundingClientRect();
+  const label = field.querySelector("b")?.firstChild ?? field.firstChild;
+  const hit = field.querySelector("mark").firstChild;
+  if (field.scrollLeft !== 0) return false;
+  for (const node of [label, hit]) {
+    for (let i = 0; i < node.length; i++) {
+      if (node.data[i].trim() === "") continue;
+      const range = new Range();
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const rect = range.getBoundingClientRect();
+      if (
+        !rect.width || !rect.height || rect.left < bounds.left - 1 ||
+        rect.right > bounds.right + 1 || rect.top < bounds.top - 1 ||
+        rect.bottom > bounds.bottom + 1
+      ) return false;
+    }
+  }
+  return true;
+}
+
 async function check(browser, phone) {
   const page = await browser.newPage({
     viewport: { width: phone ? 320 : 1360, height: 800 },
@@ -171,6 +193,46 @@ async function check(browser, phone) {
       .getByText("The inventory is available.", { exact: true })
       .waitFor();
     await nextPaint();
+    const query = page.locator("#query");
+    const beforeFilter = reads().length;
+    await query.fill("TiMeD OuT bEfOrE iT CoUlD");
+    await nextPaint();
+    assert.equal(
+      await row(0).count(),
+      1,
+      "Find the session by its recorded failure reason",
+    );
+    const line = row(0).locator(".snippet-line").filter({ hasText: "Failure reason" });
+    await line.locator("mark").getByText("timed out before it could", { exact: true }).waitFor();
+    assert(
+      await line.evaluate(completeMatchFits),
+      "Show the complete field label and matching phrase without horizontal scrolling",
+    );
+    await open(0);
+    await reason.locator("mark").getByText("timed out before it could", { exact: true }).waitFor();
+    await use(preview.getByRole("button", { name: "Close", exact: true }));
+    await query.fill(debugDetails);
+    await nextPaint();
+    assert.equal(await row(1).count(), 0);
+    await query.fill("");
+    assert.equal(reads().length, beforeFilter);
+    if (phone) await use(page.locator("#switch-session"));
+    else await page.keyboard.press("Control+k");
+    const finder = page.locator("#navigator[open]");
+    await finder.getByRole("combobox").fill("NOT BE VALIDATED. CHECK THE DATE RANGE");
+    const hit = finder.locator(".navigator-option").filter({ hasText: "Retry notes" });
+    const excerpt = hit.locator("small").filter({ hasText: "Failure reason" });
+    await excerpt.locator("mark").getByText("not be validated. Check the date range", { exact: true }).waitFor();
+    assert(await excerpt.evaluate(completeMatchFits), "Keep the whole Finder match visible");
+    const searchRetry = { id: "search-retry", status: "inProgress", startedAt: 3 };
+    turns[1] = searchRetry;
+    emit("turn/started", { turn: searchRetry });
+    await hit.waitFor({ state: "detached" });
+    turns[1] = { ...searchRetry, status: "failed", error: error(pagedError) };
+    emit("turn/completed", { turn: turns[1] });
+    await excerpt.locator("mark").getByText("not be validated. Check the date range", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await finder.waitFor({ state: "hidden" });
     const warm = reads().length;
     await open(0);
     await badge.waitFor();
