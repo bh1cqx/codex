@@ -3544,6 +3544,7 @@ async function runBatch(ids, action, names, options = {}) {
 const previewPanel = $("catalog-preview");
 const previewMark = $("catalog-preview-mark");
 const previewOpen = $("catalog-preview-open");
+const previewLastActive = $("catalog-preview-last-active");
 const previewDirectory = $("catalog-preview-directory");
 const previewPathDetails = $("catalog-preview-path-details");
 let catalogPreview, pressedPreviewReceipt, pressedPreviewAction;
@@ -3716,7 +3717,7 @@ function syncPreviewDraft(id) {
   const hidden = !text && !names.length;
   if (section.hidden !== hidden) section.hidden = hidden;
 }
-function syncCatalogPreview() {
+function syncCatalogPreview(calendarChanged = false) {
   const view = catalogPreview;
   if (!view) return;
   if (draftScope.pending || accountResetting || view.account !== state.catalogAccount)
@@ -3738,6 +3739,12 @@ function syncCatalogPreview() {
   const { id } = view;
   const thread = previewMember(id);
   if (!thread) return closeCatalogPreview();
+  const lastActive = recency(thread);
+  if (view.lastActive !== lastActive || calendarChanged) {
+    view.lastActive = lastActive;
+    setTime(previewLastActive.querySelector("time"), lastActive);
+    previewLastActive.hidden = lastActive === null;
+  }
   syncPreviewQuestions(thread);
   syncPreviewDraft(filter === "drafts" || catalogMatch ? id : null);
   const edit = filter === "drafts" && canEditDraft(id);
@@ -3804,6 +3811,8 @@ function closeCatalogPreview(restore = true) {
   catalogPreview = null;
   $("catalog-preview-badge").replaceChildren();
   $("catalog-preview-failed").hidden = true;
+  previewLastActive.hidden = true;
+  setTime(previewLastActive.querySelector("time"), null);
   previewMark.hidden = true;
   previewMark.receipt = null;
   pressedPreviewReceipt = null;
@@ -17806,7 +17815,7 @@ function render() {
     $("session-window-empty").hidden = detail;
   } else {
     renderCatalog(calendarChanged);
-    syncCatalogPreview();
+    syncCatalogPreview(calendarChanged);
     rowMenu.sync(returningToCatalog);
     resumeCatalogReturn();
     restoreCheckedSessions();

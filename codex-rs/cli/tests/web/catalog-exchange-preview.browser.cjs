@@ -27,9 +27,12 @@ async function verify(browser, phone) {
     viewport: { width: phone ? 320 : 1280, height: 768 },
     isMobile: phone,
     hasTouch: phone,
+    locale: "en-US",
+    timezoneId: "America/Los_Angeles",
   });
   try {
     page.setDefaultTimeout(5000);
+    await page.clock.setFixedTime(new Date("2026-03-02T18:00:00Z"));
     const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
     const reads = [],
       actions = [];
@@ -66,7 +69,8 @@ async function verify(browser, phone) {
       cwd: directories[i],
       gitInfo: { branch: branches[i] },
       status: i === 1 ? { type: "active", activeFlags: ["waitingOnApproval"] } : { type: "idle" },
-      updatedAt: 1700000000 - i,
+      recencyAt: i === 0 ? Date.parse("2025-11-15T01:07:27Z") / 1000 : undefined,
+      updatedAt: i === 2 ? undefined : Date.parse("2025-11-14T20:15:00Z") / 1000,
       historyMode: "paginated",
       canAcceptDirectInput: true,
     }));
@@ -130,6 +134,8 @@ async function verify(browser, phone) {
     await page.goto(origin + "/#token=test");
     const row = (i) => page.locator(`#session-entry-${ids[i]} .session-row`);
     const preview = page.getByRole("dialog", { name: "Session preview" });
+    const lastActive = page.locator("#catalog-preview-last-active");
+    const activityTime = lastActive.locator("time[datetime]");
     const next = preview.getByRole("button", { name: "Next session" });
     const previous = preview.getByRole("button", { name: "Previous session" });
     await page
@@ -169,6 +175,11 @@ async function verify(browser, phone) {
     );
     await preview.getByText(/No excerpt/).waitFor();
     const previewStatus = preview.getByRole("status", { name: "Session status" });
+    assert.match(await lastActive.innerText(), /Last active/);
+    assert.equal(await activityTime.getAttribute("datetime"), "2025-11-15T01:07:27.000Z");
+    assert.match(await activityTime.innerText(), /Nov(?:ember)? 14,? 2025/i);
+    assert.match(await activityTime.innerText(), /5:07(?::27)?\s*PM/i);
+    assert.match(await activityTime.getAttribute("title"), /5:07:27\s*PM/i);
     await previewStatus.getByText("Idle", { exact: true }).waitFor();
     const branch = page.locator("#catalog-preview-branch");
     await preview.getByRole("img", { name: `Recorded Git branch: ${branches[0]}`, exact: true }).waitFor();
@@ -197,6 +208,7 @@ async function verify(browser, phone) {
     await pressNext();
     await preview.getByText(replies[1], { exact: true }).waitFor();
     await previewStatus.getByText("Approval", { exact: true }).waitFor();
+    assert.equal(await activityTime.getAttribute("datetime"), "2025-11-14T20:15:00.000Z");
     assert.equal(await position.innerText(), "2 of 3");
     assert.equal(await directory.evaluate((node) => node.open), false);
     await summary.getByText("south/studio", { exact: true }).waitFor();
@@ -216,6 +228,8 @@ async function verify(browser, phone) {
       "The paging target stays under the pointer when the session changes");
     await pressNext();
     assert.equal(await position.innerText(), "3 of 3");
+    assert(await lastActive.isHidden());
+    assert.equal(await activityTime.count(), 0);
     assert(await directory.isHidden());
     assert.equal(await preview.locator("#catalog-preview-directory").innerText(), "/kit");
     assert(await branch.isHidden());
@@ -272,6 +286,7 @@ async function verify(browser, phone) {
     await preview.press("Escape");
     await preview.waitFor({ state: "hidden" });
     assert.equal(await branch.textContent(), "");
+    assert.equal(await activityTime.count(), 0);
     assert.equal(await page.locator(".unread-dot").count(), ids.length);
     assert.equal(new URL(page.url()).searchParams.get("thread"), null);
     const actionsButton = page.locator("#selection-actions");
@@ -301,11 +316,13 @@ async function verify(browser, phone) {
       await page.locator("#catalog-preview-position").textContent(),
       "1 of 2",
     );
+    assert.equal(await activityTime.getAttribute("datetime"), "2025-11-15T01:07:27.000Z");
     await page.locator("#catalog-preview-next").click();
     assert.equal(
       await page.locator("#catalog-preview-position").textContent(),
       "2 of 2",
     );
+    assert(await lastActive.isHidden());
     assert.equal(
       await page.locator(".preview-reply").textContent(),
       "Details ".repeat(30).trimEnd(),
@@ -382,6 +399,7 @@ async function verify(browser, phone) {
     );
     assert.deepEqual(reads, originalReads);
     assert.deepEqual(actions, []);
+    assert.equal(await page.evaluate(() => window.previewBodyReads), 0);
   } finally {
     await page.close();
   }
