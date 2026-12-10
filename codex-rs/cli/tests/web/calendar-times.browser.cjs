@@ -141,6 +141,29 @@ async function check(browser, phone) {
       field = finder.getByRole("combobox");
     const options = finder.locator(".navigator-option");
     await options.filter({ hasText: "Review ledger" }).waitFor();
+    async function verifyRowTime(thread, at, now) {
+      const rowTime = p.locator(
+        `.session-row[data-thread-id="${thread.id}"] .row-time`,
+      );
+      const date = (value, options) =>
+        new Intl.DateTimeFormat("en-US", {
+          timeZone: zone,
+          ...options,
+        }).format(value);
+      if (
+        date(at, { ...shortDate, year: "numeric" }) !==
+        date(now, { ...shortDate, year: "numeric" })
+      ) {
+        const year =
+          date(at, { year: "numeric" }) === date(now, { year: "numeric" })
+            ? {}
+            : { year: "numeric" };
+        assert.equal(
+          normalize(await rowTime.textContent()),
+          normalize(date(at, { ...shortDate, ...year })),
+        );
+      } else assert.match(await rowTime.textContent(), /ago|Just now/);
+    }
     for (const now of [before, before + 125_000]) {
       if (now !== before) {
         await p.clock.fastForward(now - before);
@@ -166,27 +189,7 @@ async function check(browser, phone) {
           );
         const first = turn.items[0];
         verifyClock(await stamp(first.id).textContent(), at, now, zone);
-        const rowTime = p.locator(
-          `.session-row[data-thread-id="${threads[i].id}"] .row-time`,
-        );
-        const date = (value, options) =>
-          new Intl.DateTimeFormat("en-US", {
-            timeZone: zone,
-            ...options,
-          }).format(value);
-        if (
-          date(at, { ...shortDate, year: "numeric" }) !==
-          date(now, { ...shortDate, year: "numeric" })
-        ) {
-          const year =
-            date(at, { year: "numeric" }) === date(now, { year: "numeric" })
-              ? {}
-              : { year: "numeric" };
-          assert.equal(
-            normalize(await rowTime.textContent()),
-            normalize(date(at, { ...shortDate, ...year })),
-          );
-        } else assert.match(await rowTime.textContent(), /ago|Just now/);
+        if (!phone) await verifyRowTime(threads[i], at, now);
       }
       verifyClock(
         await stamp("a-ledger").textContent(),
@@ -240,6 +243,11 @@ async function check(browser, phone) {
     await p
       .locator('[data-turn-start="invoices"][data-catchup-target]')
       .waitFor({ state: "attached" });
+    if (phone) {
+      await p.locator("#back").tap();
+      for (const [i, turn] of turns.entries())
+        await verifyRowTime(threads[i], turn.startedAt * 1000, before + 125_000);
+    }
   } finally {
     await p.close();
   }
