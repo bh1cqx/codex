@@ -1048,6 +1048,15 @@ function sessionUrl(thread, side, turn = null) {
   if (turn) url.searchParams.set("focusTurn", turn);
   return url;
 }
+function linkedWindowUrl(link) {
+  const url = sessionUrl(link.main, link.side, link.turn);
+  if (link.review) {
+    const { path, turn, scope, pick } = link.review;
+    return diffWindowUrl(url, path, turn, scope, null, pick);
+  }
+  url.searchParams.set("view", "session");
+  return url;
+}
 function linkedThreadParam(params) {
   const thread = params.get("thread");
   if (
@@ -1530,16 +1539,20 @@ function popOutUrl(targetView, path, turnId, scope = null, git = null, pick = nu
     sideSelected() ? id : null,
     focus?.owner === id ? focus.turn : null,
   );
+  if (targetView === "diff") return diffWindowUrl(url, path, turnId, scope, git, pick);
   url.searchParams.set("view", targetView);
-  if (targetView === "diff") {
-    url.searchParams.set("diff", path ?? "");
-    if (!git && pick !== null) url.searchParams.set("pick", pick);
-    if (turnId) url.searchParams.set("turn", turnId);
-    if (turnId && scope === "turn") url.searchParams.set("scope", "turn");
-    if (git) {
-      url.searchParams.set("worktree", git.root);
-      if (git.mode !== "branch") url.searchParams.set("compare", git.mode);
-    }
+  return url;
+}
+
+function diffWindowUrl(url, path, turnId, scope, git, pick) {
+  url.searchParams.set("view", "diff");
+  url.searchParams.set("diff", path ?? "");
+  if (!git && pick !== null) url.searchParams.set("pick", pick);
+  if (turnId) url.searchParams.set("turn", turnId);
+  if (turnId && scope === "turn") url.searchParams.set("scope", "turn");
+  if (git) {
+    url.searchParams.set("worktree", git.root);
+    if (git.mode !== "branch") url.searchParams.set("compare", git.mode);
   }
   return url;
 }
@@ -4263,6 +4276,8 @@ const {
   client,
   sessionWindow,
   openThread,
+  reserveLinkedSessionTab,
+  linkedWindowUrl,
   newProjectSession: (id, label) => editDialog("create", null, { id, label }),
   openDecisionInbox: (query) => openDecisionInbox(true, query),
   threadTitle,
@@ -4992,6 +5007,11 @@ function draftMarker() {
   return marker;
 }
 function reserveLinkedSessionTab(restoreResultFocus) {
+  pendingLinkedTab?.finish();
+  if (!client.canVerifyCatalogIds) {
+    rowFeedback("This host cannot verify a session link for a new tab.");
+    return;
+  }
   // Keep the handle only while this neutral document still belongs to the gesture.
   const tab = window.open("about:blank", "_blank");
   if (!tab) {
@@ -5059,12 +5079,8 @@ function linkedSessionRow(query, link, title, detail) {
     pendingLinkedTab?.finish();
     const attempt = ++linkActivation;
     let reserved;
-    if (separate) {
+    if (separate || link.review) {
       event.preventDefault();
-      if (!client.canVerifyCatalogIds) {
-        rowFeedback("This host cannot verify a session link for a new tab.");
-        return;
-      }
       reserved = reserveLinkedSessionTab(document.activeElement === row);
       if (!reserved) return;
     }
@@ -5086,9 +5102,7 @@ function linkedSessionRow(query, link, title, detail) {
           document.activeElement === document.body
         )
           visible.focus({ preventScroll: true });
-        const url = sessionUrl(link.main, link.side, link.turn);
-        url.searchParams.set("view", "session");
-        reserved.finish(url);
+        reserved.finish(linkedWindowUrl(link));
       } else openThread(link.main, true, link.side, link.turn ?? null);
     } finally {
       reserved?.finish();
@@ -5104,7 +5118,7 @@ function linkedSessionRow(query, link, title, detail) {
   }
   labels.append(name, context);
   row.append(
-    icon(link.side ? "side-chat-icon" : "folder"),
+    icon(link.review ? "diff-icon" : link.side ? "side-chat-icon" : "folder"),
     labels,
     icon("chevron"),
   );
@@ -7018,6 +7032,7 @@ function renderCatalog(calendarChanged = false) {
           savedSearch.side,
           threadTitle,
           link.turn,
+          link.review,
         );
         visible.push({
           thread,
