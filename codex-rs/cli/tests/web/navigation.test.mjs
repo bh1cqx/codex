@@ -336,6 +336,26 @@ test("pasted turn links preserve opaque identifiers and distinguish destinations
   );
 });
 
+test("describes requested recorded-diff rows from a canonical selection", () => {
+  const thread = { name: "Review", cwd: "/project" };
+  const file = "folder/part/compare #.js";
+  const review = { path: "", turn: null, scope: null, pick: null };
+  const token = (mask, path = file) => JSON.stringify(["turn-A", path, "a".repeat(64), mask]);
+  const label = (fields) => linkedSessionLabels(thread, null, (t) => t.name, null, { ...review, ...fields });
+  assert.equal(label({ pick: token("4A==") }).requested, "3 rows requested · compare #.js");
+  assert.equal(label({ pick: token("AAE="), path: file, turn: "turn-A" }).requested, "1 row requested · compare #.js");
+  assert.equal(label({ pick: token("gQAB") }).requested, "3 rows requested · compare #.js");
+  assert.equal(label({ pick: token("AQ==", null) }).requested, "1 row requested");
+  assert.equal(label({ pick: token("AQ==", "C:\\work\\<read>.txt") }).requested, "1 row requested · <read>.txt");
+  assert.equal(label({ pick: token("AQ==", "/project/" + "long-".repeat(12) + "final-test.ts") }).requested.endsWith("final-test.ts"), true);
+  for (const invalid of [token(""), token("AA=="), token("AQA="), token("%%%"), token("AQ"), token("AR=="), token("AQ==", "bad\nname"), token(btoa("x".repeat(501))), "[]", "{"]) {
+    assert.equal(label({ pick: invalid }).requested, "Selection requested");
+  }
+  assert.equal(label({ pick: token("4A=="), path: "outer.js" }).requested, "Selection requested · outer.js");
+  assert.equal(label({ pick: token("4A=="), turn: "elsewhere" }).requested, "Selection requested");
+  assert.equal(label({ pick: null }).requested, undefined);
+});
+
 test("recorded diff links retain file, turn and selection while rejecting mixed routes", () => {
   const page = new URL("https://console.example/app/"),
     main = "f5200000-0000-4000-a000-000000000001",

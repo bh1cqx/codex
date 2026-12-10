@@ -1,4 +1,5 @@
 import { selectionMarkdown } from "./copy-markdown.js";
+import { readPickLink } from "./diff-patch.js";
 import { assistantPreviewText } from "./file-citations.js";
 import { parseQuestionReply } from "./questions.js";
 import {
@@ -2238,6 +2239,32 @@ function shortTurnLabel(turn) {
     : turn;
 }
 
+function requestedDiffRows(review) {
+  const pick = readPickLink(review.pick);
+  if (
+    !pick ||
+    (pick.path !== null && (!pick.path || /[\u0000-\u001f\u007f-\u009f]/u.test(pick.path))) ||
+    !validTurnLinkId(pick.turn) ||
+    (review.path && pick.path !== review.path) ||
+    (review.turn && pick.turn !== review.turn)
+  ) return null;
+
+  let rows = 0;
+  for (let i = 0; i < pick.bits.length; i++) {
+    // Clear the lowest selected bit on each iteration.
+    for (let byte = pick.bits.charCodeAt(i); byte; byte &= byte - 1) rows++;
+  }
+  return { path: pick.path, rows };
+}
+
+function linkedDiffFilename(path) {
+  const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  const chars = [...name];
+  return chars.length > 24
+    ? `${chars.slice(0, 5).join("")}…${chars.slice(-18).join("")}`
+    : name;
+}
+
 export function linkedSessionLabels(thread, side, threadTitle, turn, review) {
   const parent = threadTitle(thread);
   const title = side ? side.name || "Saved side chat" : parent;
@@ -2247,11 +2274,19 @@ export function linkedSessionLabels(thread, side, threadTitle, turn, review) {
       ? `Linked session · ${thread.cwd}`
       : "Linked session";
   if (review) {
-    const target = [
-      title, side && parent, review.path, review.turn && `Turn ${review.turn}`,
-      review.pick !== null && "Selected lines",
-    ].filter(Boolean).join(" · ");
-    return { title: "Open recorded diff", detail: target };
+    const context = [title, side && parent];
+    if (review.pick === null) {
+      context.push(review.path, review.turn && `Turn ${review.turn}`);
+      return { title: "Open recorded diff", detail: context.filter(Boolean).join(" · ") };
+    }
+    const selection = requestedDiffRows(review);
+    const path = selection?.path || review.path;
+    const requested = selection
+      ? `${selection.rows} ${selection.rows === 1 ? "row" : "rows"} requested`
+      : "Selection requested";
+    const target = path ? `${requested} · ${linkedDiffFilename(path)}` : requested;
+    context.push(review.turn && `Turn ${review.turn}`);
+    return { title: "Open recorded diff", detail: context.filter(Boolean).join(" · "), requested: target };
   }
   return { title, detail: turn ? `Turn ${turn} · ${detail}` : detail };
 }
@@ -3333,6 +3368,12 @@ export function installNavigator({
         ]);
       } else title.textContent = row.title;
       name.append(title);
+      if (row.requested) {
+        const requested = document.createElement("small");
+        requested.className = "linked-diff-detail";
+        requested.textContent = row.requested;
+        name.append(requested);
+      }
       if (row.matchedField) {
         const { label, text, parts } = row.matchedField;
         const field = document.createElement("small");

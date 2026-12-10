@@ -1285,6 +1285,9 @@ kbd {
   overflow-wrap: anywhere;
   white-space: normal;
 }
+.linked-result-labels .linked-diff-detail {
+  -webkit-line-clamp: unset;
+}
 .linked-result-labels small {
   color: var(--muted);
   font-size: var(--other-font-size, 12px);
