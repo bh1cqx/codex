@@ -269,6 +269,7 @@ async function checkWebUpdate() {
 }
 
 let accountResetting = false;
+let activeRecordedImage;
 let pendingDraftIdentity;
 function readDraftIdentity() {
   if (pendingDraftIdentity) return pendingDraftIdentity;
@@ -394,6 +395,7 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    if (activeRecordedImage && !activeRecordedImage.current(next)) closeRecordedImage(false);
     if (accountResetting) return;
     if (diffReviewAccount !== next.catalogAccount) {
       if (diffReviewAccount !== undefined) {
@@ -8012,12 +8014,117 @@ function assistantMarkdown(text, live = false) {
   if (prepared?.pending) body.dataset.pendingFollowup = "";
   return body;
 }
+const imageDialog = $("recorded-image");
+const imageTitle = $("recorded-image-title");
+const imageArea = $("recorded-image-area");
+const fullImage = imageArea.querySelector("img");
+const imageSizeButton = $("recorded-image-size");
+function setRecordedImageTitle(caption, position) {
+  imageTitle.setAttribute("aria-label", caption);
+  imageTitle.firstElementChild.textContent = caption;
+  imageTitle.lastElementChild.textContent = position || "Image";
+}
+function fitRecordedImage() {
+  imageArea.removeAttribute("data-actual-size");
+  imageArea.tabIndex = -1;
+  imageSizeButton.textContent = "Actual size";
+  imageArea.scrollTo(0, 0);
+}
+function syncRecordedImageSize() {
+  if (!imageDialog.open || !fullImage.naturalWidth) return;
+  imageSizeButton.hidden =
+    fullImage.naturalWidth <= imageArea.clientWidth &&
+    fullImage.naturalHeight <= imageArea.clientHeight;
+  if (imageSizeButton.hidden) fitRecordedImage();
+}
+const recordedResize = new ResizeObserver(syncRecordedImageSize);
+const recordedHistory = new MutationObserver(() => {
+  if (activeRecordedImage && !activeRecordedImage.current(state))
+    closeRecordedImage(false);
+});
+fullImage.onload = syncRecordedImageSize;
+imageSizeButton.onclick = () => {
+  if (imageArea.hasAttribute("data-actual-size")) fitRecordedImage();
+  else {
+    imageArea.setAttribute("data-actual-size", "");
+    imageArea.tabIndex = 0;
+    imageSizeButton.textContent = "Fit to screen";
+    imageArea.focus({ preventScroll: true });
+  }
+};
+function closeRecordedImage(restore = true) {
+  const active = activeRecordedImage;
+  if (!active) return;
+  activeRecordedImage = null;
+  recordedResize.disconnect();
+  recordedHistory.disconnect();
+  imageDialog.close();
+  fullImage.removeAttribute("src");
+  fullImage.alt = "";
+  imageSizeButton.hidden = true;
+  setRecordedImageTitle("Attached image", "");
+  fitRecordedImage();
+  if (restore && active.current(state))
+    active.opener.focus({ preventScroll: true });
+}
+$("recorded-image-close").onclick = () => closeRecordedImage();
+imageDialog.oncancel = (event) => {
+  event.preventDefault();
+  closeRecordedImage();
+};
+imageDialog.onclose = () => {
+  if (!imageDialog.open) closeRecordedImage();
+};
+function recordedThumbnail(url, label, position) {
+  const caption = position ? `${label} ${position}` : label;
+  const owner = state.selectedId,
+    account = state.catalogAccount;
+  const thumbnail = el("img", "attachment");
+  const current = (s) =>
+    !accountResetting &&
+    !draftScope.pending &&
+    opener.isConnected &&
+    s?.catalogAccount === account &&
+    s.selectedId === owner &&
+    s.thread?.id === owner &&
+    !s.sessionUnavailable &&
+    ["online", "offline"].includes(client.historyAvailability(owner));
+  const opener = button("", "attachment-opener", () => {
+    if (!current(state) || document.querySelector("dialog[open]")) return;
+    activeRecordedImage = { opener, current };
+    opener.focus({ preventScroll: true });
+    setRecordedImageTitle(caption, position);
+    fullImage.alt = caption;
+    imageSizeButton.hidden = true;
+    fullImage.src = url;
+    imageDialog.showModal();
+    recordedResize.observe(imageArea);
+    recordedHistory.observe($("messages"), { childList: true, subtree: true });
+    syncRecordedImageSize();
+  });
+  opener.title = `Open ${caption.toLowerCase()}`;
+  opener.setAttribute("aria-label", opener.title);
+  opener.setAttribute("aria-haspopup", "dialog");
+  thumbnail.alt = label;
+  thumbnail.loading = "lazy";
+  thumbnail.decoding = "async";
+  thumbnail.onerror = () => {
+    if (activeRecordedImage?.opener === opener) closeRecordedImage(false);
+    opener.replaceWith(thumbnail);
+  };
+  thumbnail.src = url;
+  opener.append(thumbnail);
+  return opener;
+}
+function isRecordedImage(part) {
+  return part.type === "image" && inlineImage.test(part.url || "");
+}
 function userAttachment(part, inputs) {
   if (part.type === "skill" || part.type === "mention")
     return inputs.some((p) => p.type === "text" && p.text.includes(part.name))
       ? null
       : { label: part.name };
-  if (part.type === "image" && inlineImage.test(part.url || ""))
+  if (isRecordedImage(part))
     return { label: "Attached image", image: part.url };
   const label =
     { image: "Image", localImage: "Image", audio: "Audio", localAudio: "Audio" }[
@@ -8031,6 +8138,8 @@ function userAttachment(part, inputs) {
 }
 function userContent(inputs = []) {
   const body = el("div", "rich user-content");
+  const images = inputs.filter(isRecordedImage).length;
+  let index = 0;
   for (const part of inputs) {
     if (part.type === "text") {
       const paragraph = el("p", "plain", part.text);
@@ -8044,12 +8153,8 @@ function userContent(inputs = []) {
     if (part.type === "skill" || part.type === "mention") {
       body.append(el("code", "", label));
     } else if (image) {
-      const img = el("img", "attachment");
-      img.alt = label;
-      img.loading = "lazy";
-      img.decoding = "async";
-      img.src = image;
-      body.append(img);
+      const position = images > 1 ? `${++index} of ${images}` : "";
+      body.append(recordedThumbnail(image, label, position));
     } else {
       const entry = el("p", "file-path", label);
       if (target) entry.append(" · ", part.path ? pathLink(part.path) : target);
@@ -9429,7 +9534,10 @@ function updatePinnedPrompt() {
   if (row === pinnedOriginal) return;
   const content = row.querySelector(".user-content");
   const text = content && Array.from(content.children, (part) =>
-    part.textContent.trim() || part.getAttribute("alt") || "",
+    part.textContent.trim() ||
+    part.getAttribute("alt") ||
+    part.querySelector("img.attachment")?.alt ||
+    "",
   ).filter(Boolean).join(" ");
   if (!text) {
     clearPinnedPrompt();

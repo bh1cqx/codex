@@ -2404,6 +2404,20 @@
         </button>
       </div>
     </dialog>
+    <dialog id="recorded-image" aria-labelledby="recorded-image-title">
+      <header>
+        <h2 id="recorded-image-title" aria-label="Attached image">
+          <span>Attached image</span><span class="recorded-image-compact" aria-hidden="true">Image</span>
+        </h2>
+        <button id="recorded-image-size" class="secondary" type="button" hidden>Actual size</button>
+        <button id="recorded-image-close" class="secondary" type="button" aria-label="Close" title="Close" autofocus>
+          <span>Close</span><span class="recorded-image-compact" aria-hidden="true">×</span>
+        </button>
+      </header>
+      <div id="recorded-image-area" role="region" aria-label="Image" tabindex="-1">
+        <img class="preview-image" alt="" />
+      </div>
+    </dialog>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form id="dialog-form">
         <h2 id="dialog-title"></h2>
