@@ -5804,8 +5804,20 @@ function processTable(onDemand) {
   heading("#").setAttribute("aria-label", "Rank");
   heading("Process");
   const columns = processMetrics.map(({ key, label }) => {
-    const cell = heading(label);
+    const cell = heading("");
     cell.dataset.processMetric = key;
+    const rank = resourceElement("button", "process-rank", label);
+    rank.type = "button";
+    rank.setAttribute("aria-label", `Rank by ${label}`);
+    rank.onclick = () => {
+      if (sort.value === key) return;
+      sort.value = key;
+      changed();
+    };
+    const arrow = resourceElement("span", "process-sort-arrow", "↓");
+    arrow.setAttribute("aria-hidden", "true");
+    rank.append(arrow);
+    cell.append(rank, resourceElement("span", "process-rank-label", label));
     if (key === "network") cell.title = "TCP connections observed across samples";
     if (key === "cpu") cell.title = "100% equals one CPU core";
     return cell;
@@ -5855,7 +5867,7 @@ function processTable(onDemand) {
       : "No processes reported.";
     resourceText(message, status);
     message.hidden = !status;
-    table.hidden = !readings.length;
+    table.hidden = !readings.length && !header.contains(document.activeElement);
     summary.hidden = !readings.length;
     resourceText(count, readings.length
       ? `${readings.length} of ${filtered ? snapshot.matchedCount : snapshot.processCount} ${filtered ? "matches" : "processes"}` : "");

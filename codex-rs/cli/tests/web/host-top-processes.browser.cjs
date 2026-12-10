@@ -189,6 +189,7 @@ async function profile(browser, engine, width, font, out) {
     await expect(
       dialog.getByText("100% equals one CPU core.", { exact: true }),
     ).toBeVisible();
+    await expect(table.getByRole("button", { name: /^Rank by / })).toHaveCount(mobile ? 0 : 4);
     const geom = () =>
       dialog.evaluate((el) => {
         const wrapper = el.querySelector("#resource-processes"),
@@ -331,10 +332,16 @@ async function profile(browser, engine, width, font, out) {
         if ((await sort.inputValue()) !== "memory")
           await page.keyboard.press("Enter");
         await expect(sort).toHaveValue("memory");
+      } else if (!mobile) {
+        const rank = table.getByRole("button", { name: key === "network" ? "Rank by Network" : "Rank by Disk" });
+        if (key === "network") await rank.click();
+        else await rank.press("Enter");
+        await expect(rank).toBeFocused();
+        await expect(sort).toHaveValue(key);
       } else await sort.selectOption(key);
       request = await take((p) => p.sort === key && !p.query);
       request.reply(readings(request.params));
-      await expect(table.locator('th[aria-sort="descending"]')).toHaveText(
+      await expect(table.locator('th[aria-sort="descending"] .process-rank-label')).toHaveText(
         { memory: "Memory", network: "Network", disk: "Disk" }[key],
       );
       await expect(body.locator("tr")).toHaveCount(20);
@@ -447,6 +454,18 @@ async function profile(browser, engine, width, font, out) {
     );
     await expect(body.locator("bdi")).toHaveText(literalName);
     assert.equal(await table.locator("[data-process-test]").count(), 0);
+    if (!mobile) {
+      const cpu = table.getByRole("button", { name: "Rank by CPU" });
+      await cpu.press("Space");
+      request = await take((p) => p.sort === "cpu" && p.query === "4090");
+      request.reply(readings(request.params, []));
+      await expect(dialog.getByRole("status")).toHaveText("No matching processes.");
+      await expect(cpu).toBeFocused();
+      await table.getByRole("button", { name: "Rank by Disk" }).click();
+      request = await take((p) => p.sort === "disk" && p.query === "4090");
+      request.reply(readings(request.params, [rows[20]]));
+      await expect(body.locator("tr")).toHaveCount(1);
+    }
     await filter.fill("🌿".repeat(129));
     await expect(dialog.getByRole("status")).toHaveText(
       "Use 128 characters or fewer.",

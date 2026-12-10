@@ -1616,6 +1616,21 @@
   color: var(--muted);
   background: var(--subtle);
 }
+.process-table thead th[data-process-metric] { padding: 0; }
+.process-rank {
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 6px;
+  color: inherit;
+  font: inherit;
+  text-align: end;
+  border-radius: 3px;
+}
+.process-rank:is(:hover, :focus-visible) { background: var(--selected); }
+.process-rank:focus-visible { outline-offset: -3px; }
+.process-sort-arrow { margin-inline-start: .3em; visibility: hidden; }
+.process-table [aria-sort] .process-sort-arrow { visibility: visible; }
+.process-rank-label { display: none; }
 .process-table tr > :first-child {
   width: 2.6ch;
   padding-inline: 3px;
@@ -1666,6 +1681,8 @@
   background-repeat: no-repeat;
 }
 @container (max-width: 610px) {
+  .process-rank { display: none; }
+  .process-rank-label { display: block; padding: 6px; }
   .process-table tr > :nth-child(2) { width: 43%; }
   .process-pane:is([data-sort="cpu"], [data-sort="memory"]) .process-table tr > :nth-child(2) {
     width: auto;
@@ -1688,7 +1705,7 @@
   .process-summary { margin-block: 6px; }
 }
 @media (pointer: coarse) {
-  .resource-views button, .process-controls :is(select, input) { min-height: 44px; }
+  .resource-views button, .process-controls :is(select, input), .process-rank { min-height: 44px; }
   .process-controls input { font-size: max(16px, var(--other-font-size, 16px)); }
 }
 
