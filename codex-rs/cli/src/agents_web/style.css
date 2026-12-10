@@ -4955,6 +4955,9 @@ approval-command[data-wrap] code {
   font: inherit;
   font-size: var(--other-font-size, 13px);
 }
+#grouping:where(:has(option[value="created"]:checked)) {
+  max-width: calc(7.5em + 30px);
+}
 .catalog-search {
   --grouping-icon-width: 34px;
   position: relative;

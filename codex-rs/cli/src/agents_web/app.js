@@ -682,7 +682,7 @@ function refreshCatalogTimes(calendarChanged = false) {
       }
       if (time.textContent !== text) time.textContent = text;
       if (calendarChanged) {
-        time.title = `Last active ${date.toLocaleString()}`;
+        time.title = `${time.closest(".session-entry").timeLabel} ${date.toLocaleString()}`;
         time.setAttribute("aria-label", time.title);
       }
     }
@@ -5872,9 +5872,9 @@ function catalogEntries(
     if (thread.isPinned) {
       key = "pinned";
       label = "Pinned";
-    } else if (grouping === "recent") {
-      key = "recent";
-      label = "Recent";
+    } else if (grouping === "recent" || grouping === "created") {
+      key = grouping;
+      label = grouping === "created" ? "Newest created" : "Recent";
     } else if (grouping === "day") {
       lastActive = recency(thread);
       const date = lastActive == null ? null : new Date(lastActive * 1000);
@@ -5925,7 +5925,7 @@ function catalogEntries(
   if (grouping === "project") qualifyProjectGroups(groups);
   if (grouping === "branch") labelBranchGroups(groups);
   else branchTails = undefined;
-  const showHeadings = grouping !== "recent" || groups.has("pinned");
+  const showHeadings = (grouping !== "recent" && grouping !== "created") || groups.has("pinned");
   const order = Object.keys(groupNames);
   const entries = [...groups]
     .sort(([a, left], [b, right]) => {
@@ -6853,6 +6853,7 @@ function renderCatalog(calendarChanged = false) {
     catalogColor,
     filter === "drafts" ? catalogDraftIds() : null,
     catalogDirectory,
+    catalogGrouping === "created",
   );
   syncDecisionChecks();
   syncUnreadSearch();
@@ -6876,6 +6877,9 @@ function renderCatalog(calendarChanged = false) {
     catalogMatch = link ? null : sessionSearchPattern(query);
   }
   const grouping = catalogGrouping;
+  const timeLabel = grouping === "created" ? "Created" : "Last active";
+  const timeHeading = $("session-time-heading");
+  if (timeHeading.textContent !== timeLabel) timeHeading.textContent = timeLabel;
   const draftAtDate =
     draftTimeColumn &&
     !phoneHeader.matches &&
@@ -7063,7 +7067,7 @@ function renderCatalog(calendarChanged = false) {
       ].some((s) => s && match.test(s))
     )
       continue;
-    const lastActive = recency(thread);
+    const catalogTime = grouping === "created" ? sessionTime(thread.createdAt) : recency(thread);
     const color = colors?.[thread.id];
     const branch = recordedGitBranch(thread.gitInfo);
     const rowBranch =
@@ -7143,11 +7147,12 @@ function renderCatalog(calendarChanged = false) {
             node.unreadDot.toggleAttribute("hidden", !unread);
             node.unreadDot.classList.toggle("unread-dot", unread);
           }
-          if (node.lastActive !== lastActive) {
+          if (node.catalogTime !== catalogTime || node.timeLabel !== timeLabel) {
             const time = node.querySelector(".row-time");
-            setTime(time, lastActive, "", "Last active");
+            setTime(time, catalogTime, "", timeLabel);
+            node.timeLabel = timeLabel;
             delete time.nextLabelAt;
-            node.lastActive = lastActive;
+            node.catalogTime = catalogTime;
           }
           if (draft && Boolean(node.draftAtDate) !== draftAtDate) {
             const marker = node.querySelector(".draft-marker");
