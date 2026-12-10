@@ -4660,10 +4660,20 @@ if (!sessionWindow && !diffWindow && !fileWindow) {
   const observer = new IntersectionObserver(
     (entries) => {
       const entry = entries.at(-1);
-      jump.hidden =
+      const hide =
         entry.isIntersecting ||
         !entry.rootBounds ||
         entry.boundingClientRect.bottom >= entry.rootBounds.top;
+      if (jump.hidden === hide) return;
+      // Keep pressed targets, open menus and pending page navigation anchored.
+      const followEnd =
+        !hide &&
+        catalog.scrollTop > 0 &&
+        catalog.scrollHeight - catalog.clientHeight - catalog.scrollTop <= 1 &&
+        !pendingTitlePage && !ordinaryCatalogLoad &&
+        $("row-menu").hidden && !catalog.querySelector("button:active");
+      jump.hidden = hide;
+      if (followEnd) catalog.scrollTop = catalog.scrollHeight;
     },
     { root: catalog },
   );
