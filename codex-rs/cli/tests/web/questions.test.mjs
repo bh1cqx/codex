@@ -3,6 +3,9 @@ import test from "node:test";
 import {
   asyncAnswerText,
   asyncQuestionNarrative,
+  catalogQuestionScan,
+  earliestDecisionTime,
+  pendingDecisionTime,
   finishQuestion,
   isAsyncQuestionOnly,
   observeQuestion,
@@ -284,4 +287,39 @@ test("only unambiguous non-secret values get a submitted-answer label", () => {
       [[], false],
     ],
   );
+});
+
+test("pending clocks require an unresolved recorded question or a current approval", () => {
+  const start = 1_700_000_000_123;
+  const question = { type: "agentMessage", id: "question", questions: [{ title: "Which day?" }], startedAtMs: start };
+  for (const value of [undefined, null, "1700000000123", Infinity, 9e15]) {
+    const scan = catalogQuestionScan(false);
+    scan.observe({ ...question, startedAtMs: value }, "turn");
+    assert.equal(scan.sources.get(question.id).startedAtMs, undefined);
+  }
+  const scan = catalogQuestionScan(false);
+  scan.observe(question, "turn");
+  assert.equal(scan.sources.get(question.id).startedAtMs, start);
+  const row = { id: "owner", hasPendingAsyncQuestion: true, pendingQuestionStartedAtMs: start };
+  const state = { connection: "connected", selectedId: row.id, thread: row, activeTurnId: "turn", requests: [] };
+  const live = { threadId: row.id, turnId: "turn", startedAtMs: start - 1 };
+  const timing = pendingDecisionTime(row, state);
+  assert.deepEqual(timing, { at: start, label: "Asked" });
+  for (const kind of ["commandExecution", "fileChange", "permissions"]) {
+    state.requests = [{ method: `item/${kind}/requestApproval`, params: live }];
+    assert.deepEqual(pendingDecisionTime(row, state), { at: start - 1, label: "Requested" });
+    for (const fields of [{ threadId: "other" }, { turnId: "past" }, { startedAtMs: null }]) {
+      state.requests[0].params = { ...live, ...fields };
+      assert.deepEqual(pendingDecisionTime(row, state), timing);
+    }
+  }
+  for (const method of ["item/tool/requestUserInput", "mcpServer/elicitation/request"]) {
+    state.requests = [{ method, params: live }];
+    assert.equal(pendingDecisionTime({ ...row, hasPendingAsyncQuestion: false }, state), undefined);
+  }
+  assert.equal(pendingDecisionTime(row, { ...state, connection: "disconnected" }), undefined);
+  assert.equal(earliestDecisionTime([{ timing }]), undefined);
+  assert.equal(earliestDecisionTime([{ timing }, {}]), start);
+  assert.equal(earliestDecisionTime([{}, {}]), undefined);
+  assert.equal(earliestDecisionTime([{ timing }, { timing: { ...timing } }]), start);
 });

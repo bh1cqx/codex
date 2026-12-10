@@ -1830,6 +1830,13 @@ kbd {
   font-weight: 600;
   letter-spacing: -0.02em;
 }
+.decision-time {
+  font: var(--other-font-size, 11px) / 1.4 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+}
 .row-time-with-draft {
   display: grid;
   justify-items: start;
