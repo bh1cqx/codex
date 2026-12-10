@@ -502,12 +502,16 @@ async function previewDraft(browser, phone) {
     await use(page.getByRole("menuitem", { name: "Preview selected sessions", exact: true }));
     await page.getByRole("dialog", { name: "Selected sessions" }).waitFor();
     assert.equal(await primary.textContent(), "Edit draft");
+    const newTab = preview.getByRole("button", { name: "Open in new tab", exact: true });
+    assert(await newTab.isHidden());
     await primary.focus();
     await page.keyboard.down("Space");
     await page.keyboard.press("ArrowRight");
     await page.keyboard.up("Space");
     assert.equal(await primary.textContent(), "Open session");
+    assert(await newTab.isVisible());
     assert(await preview.isVisible());
+    assert.equal(page.context().pages().length, 1);
     assert.equal(resumes, 0);
     await page.keyboard.press("ArrowLeft");
     const box = await primary.boundingBox();
@@ -522,6 +526,7 @@ async function previewDraft(browser, phone) {
     sessions[0].canAcceptDirectInput = true;
     await page.locator("#refresh").evaluate((button) => button.click());
     await preview.getByRole("button", { name: "Edit draft" }).waitFor();
+    assert(await newTab.isHidden());
     hold = true;
     if (phone) await primary.tap();
     else {

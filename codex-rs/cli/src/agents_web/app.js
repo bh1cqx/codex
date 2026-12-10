@@ -3544,6 +3544,7 @@ async function runBatch(ids, action, names, options = {}) {
 const previewPanel = $("catalog-preview");
 const previewMark = $("catalog-preview-mark");
 const previewOpen = $("catalog-preview-open");
+const previewTab = $("catalog-preview-tab");
 const previewLastActive = $("catalog-preview-last-active");
 const previewDirectory = $("catalog-preview-directory");
 const previewPathDetails = $("catalog-preview-path-details");
@@ -3750,7 +3751,9 @@ function syncCatalogPreview(calendarChanged = false) {
   const edit = filter === "drafts" && canEditDraft(id);
   if (view.primary?.id !== id || view.primary.edit !== edit) {
     view.primary = { id, edit };
+    if (edit && document.activeElement === previewTab) previewOpen.focus({ preventScroll: true });
     previewOpen.textContent = edit ? "Edit draft" : "Open session";
+    previewTab.hidden = edit || !sessionIdPattern.test(id);
   }
   const index = ids.indexOf(id);
   const runtime = catalogStatus(thread);
@@ -3906,14 +3909,7 @@ previewMark.onclick = async (event) => {
 $("catalog-preview-close").onclick = () => closeCatalogPreview();
 $("catalog-preview-prev").onclick = () => stepCatalogPreview(-1);
 $("catalog-preview-next").onclick = () => stepCatalogPreview(1);
-previewOpen.onpointerdown = () => { pressedPreviewAction = catalogPreview?.primary; };
-previewOpen.onpointercancel = () => { pressedPreviewAction = null; };
-previewOpen.onkeydown = (event) => {
-  if (event.key !== "Enter" && event.key !== " ") return;
-  if (event.repeat) event.preventDefault();
-  else pressedPreviewAction = catalogPreview?.primary;
-};
-previewOpen.onclick = (event) => {
+function activatePreviewSession(event) {
   const action = pressedPreviewAction === undefined && !event.detail
     ? catalogPreview?.primary : pressedPreviewAction;
   pressedPreviewAction = undefined;
@@ -3925,10 +3921,38 @@ previewOpen.onclick = (event) => {
       catalogPreview.account !== state.catalogAccount || !previewMember(action.id) ||
       (catalogPreview.selected && !sessionSelection.selectedIds.includes(action.id)) ||
       action.edit !== (filter === "drafts" && canEditDraft(action.id))) return;
+  const separate = event.currentTarget === previewTab || event.button === 1 ||
+    (!action.edit && (event.ctrlKey || event.metaKey));
+  if (separate) {
+    if (!action.edit) void runRowAction(action.id, "open-tab");
+    return;
+  }
   closeCatalogPreview(false);
   if (action.edit) editDraft(action.id);
   else openThread(action.id);
-};
+}
+for (const control of [previewOpen, previewTab]) {
+  control.onpointerdown = () => { pressedPreviewAction = catalogPreview?.primary; };
+  control.onpointercancel = () => { pressedPreviewAction = null; };
+  control.onkeydown = (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.repeat) event.preventDefault();
+    else {
+      pressedPreviewAction = catalogPreview?.primary;
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !pressedPreviewAction?.edit) {
+        event.preventDefault();
+        activatePreviewSession(event);
+      }
+    }
+  };
+  control.onclick = activatePreviewSession;
+  control.onauxclick = (event) => {
+    if (event.button === 1) {
+      event.preventDefault();
+      activatePreviewSession(event);
+    }
+  };
+}
 previewPanel.oncancel = (event) => {
   event.preventDefault();
   closeCatalogPreview();
