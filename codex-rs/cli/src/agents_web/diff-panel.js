@@ -394,6 +394,7 @@ export function installDiffPanel({
   onClose,
   onPopOut,
   canPopOut,
+  canReviewRecordedRows,
   canCopyLink,
   onCopyLink,
   onSelect,
@@ -938,10 +939,14 @@ export function installDiffPanel({
     setText(lineStatus, message);
   }
   function currentPick() {
+    const state = getState();
     return (
       picked &&
       isVisible() &&
-      threadId === getState()?.selectedId &&
+      state?.thread &&
+      !state.sessionUnavailable &&
+      (!state.thread.id || state.thread.id === threadId) &&
+      threadId === state.selectedId &&
       (!git || currentGitReview()) &&
       content.contains(picked.block) &&
       !picked.block.closest("[hidden]") &&
@@ -959,14 +964,24 @@ export function installDiffPanel({
     return selection.unique;
   }
   function recordedLink() {
-    if (!currentPick()) return null;
+    if (!currentPick() || canReviewRecordedRows?.() === false) return null;
     if (!picked.link) return picked.link ?? null;
     return uniquePick(picked, blocks.get(picked.block)) ? picked.link : "";
   }
   function canCopyPick() {
     return Boolean(
-      onCopyLink && picked?.link && canCopyLink?.() &&
-      getState().thread?.canAcceptDirectInput !== false && recordedLink(),
+      onCopyLink && picked?.link && canCopyLink?.() && recordedLink(),
+    );
+  }
+  function readOnlyPickProblem(selection, info) {
+    if (git || getState().thread?.canAcceptDirectInput !== false) return;
+    if (!selection.rows.length || !canReviewRecordedRows?.())
+      return "This session is read-only.";
+    if (!uniquePick(selection, info)) return missingPick;
+  }
+  function canAskPick() {
+    return Boolean(
+      !asking && onAsk && currentPick() && getState().thread.canAcceptDirectInput !== false,
     );
   }
   copyLink.onclick = () => {
@@ -1087,14 +1102,15 @@ export function installDiffPanel({
     if (!info || block.closest("[hidden]")) return clearPick();
     clearPick();
     if (git && !currentGitReview()) return;
-    const readOnly = getState().thread?.canAcceptDirectInput === false;
-    if (readOnly && !git) return clearPick("This session is read-only.");
     const selection =
       raw === null
         ? patchExcerpt(info.patch, rows)
         : { excerpt: raw, oldLines: null, newLines: null };
     if (!selection.excerpt) return;
-    picked = { block, rows, anchor, last, selection };
+    const current = { block, rows, anchor, last, selection };
+    const problem = readOnlyPickProblem(current, info);
+    if (problem) return clearPick(problem);
+    picked = current;
     for (const row of rows) row.setAttribute("data-line-selected", "");
     const coords = [
       selection.oldLines && `Old ${selection.oldLines}`,
@@ -1104,9 +1120,8 @@ export function installDiffPanel({
       lineStatus,
       [info.path || "Unattributed patch", ...coords].join(" · "),
     );
-    ask.disabled = readOnly || asking || !onAsk;
+    ask.disabled = !canAskPick();
     extend.hidden = !rows.length;
-    const current = picked;
     if (
       !git && rows.length &&
       (onCopyLink || (onPopOut && !document.documentElement.hasAttribute("data-diff-window")))
@@ -1201,9 +1216,9 @@ export function installDiffPanel({
     const here =
       (picked?.block === block && picked.last) ||
       event.target.closest(".diff-code");
-    if (here && event.key === "Enter" && !ask.disabled) {
+    if (here && event.key === "Enter") {
       event.preventDefault();
-      ask.click();
+      if (canAskPick()) ask.click();
       return;
     }
     const index = here
@@ -1224,12 +1239,7 @@ export function installDiffPanel({
     else pick(picked.block, picked.rows, picked.anchor, picked.last);
   };
   ask.onclick = async () => {
-    if (
-      asking ||
-      !currentPick() ||
-      getState().thread?.canAcceptDirectInput === false
-    )
-      return;
+    if (!canAskPick()) return;
     const current = picked,
       owner = threadId;
     const { path, oldPath, newPath, turnId } = blocks.get(current.block);
@@ -1261,10 +1271,7 @@ export function installDiffPanel({
         );
     } finally {
       asking = false;
-      ask.disabled =
-        !currentPick() ||
-        !onAsk ||
-        getState().thread?.canAcceptDirectInput === false;
+      ask.disabled = !canAskPick();
     }
   };
   wide.addEventListener("change", sync);
@@ -2514,9 +2521,11 @@ export function installDiffPanel({
       clearPick(target && !layoutChanged ? missingPick : undefined);
       if (target && layoutChanged) pendingPick = { target };
     }
-    if (picked)
-      ask.disabled =
-        asking || !onAsk || state.thread?.canAcceptDirectInput === false;
+    if (picked) {
+      const problem = readOnlyPickProblem(picked, blocks.get(picked.block));
+      if (problem) clearPick(problem);
+      else ask.disabled = !canAskPick();
+    }
     restoreAnchor(details, anchor);
     if (!findForm.hidden) paintFind(false);
     syncLinkActions();

@@ -2555,14 +2555,17 @@ async function askAboutDiff({
   excerpt,
   git,
 }) {
-  if (
-    state.selectedId !== threadId ||
-    state.thread?.id !== threadId ||
-    state.sessionUnavailable
-  )
-    throw new Error("This session is no longer open.");
-  if (state.thread.canAcceptDirectInput === false)
-    throw new Error("This session is read-only.");
+  function requireWritableSession() {
+    if (
+      state.selectedId !== threadId ||
+      state.thread?.id !== threadId ||
+      state.sessionUnavailable
+    )
+      throw new Error("This session is no longer open.");
+    if (state.thread.canAcceptDirectInput === false)
+      throw new Error("This session is read-only.");
+  }
+  requireWritableSession();
   const filename =
     oldPath && newPath && oldPath !== newPath
       ? `${oldPath} → ${newPath}`
@@ -2579,6 +2582,7 @@ async function askAboutDiff({
     const current = client.sessionVisit(threadId);
     if (!(await draftScope.ready()) || !current() || accountResetting)
       throw new Error("The session changed. Select the diff lines again.");
+    requireWritableSession();
     const next = [readDraft(threadId), note].filter(Boolean).join("\n\n");
     try {
       if (!attachmentDrafts.saveValue(`${draftPrefix}${threadId}`, next))
@@ -2611,6 +2615,7 @@ async function askAboutDiff({
   appendToDraft(threadId, note, []);
 }
 
+const canReviewRecordedRows = () => !accountResetting && canLinkTurn();
 const diffPanel = installDiffPanel({
   getState: () => state,
   readReviewOwner: () => client.catalogViewOwner(),
@@ -2628,7 +2633,8 @@ const diffPanel = installDiffPanel({
   onPopOut: (path, turnId, scope, git, pick) =>
     popOut("diff", path, turnId, scope, git, pick),
   canPopOut: () => !sideSelected() || state.sideStorage !== "temporary",
-  canCopyLink: () => !accountResetting && !draftScope.pending && canLinkTurn(),
+  canReviewRecordedRows,
+  canCopyLink: () => !draftScope.pending && canReviewRecordedRows(),
   onCopyLink: (path, turnId, scope, pick, current) => {
     const main = state.mainId;
     return copyText(
