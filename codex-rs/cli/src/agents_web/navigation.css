@@ -1583,6 +1583,11 @@
   width: 100%;
   font-size: var(--other-font-size, 14px);
 }
+.process-controls button { min-height: 34px; padding-inline: 8px; }
+.process-controls button[aria-disabled="true"] {
+  opacity: 0.48;
+  cursor: default;
+}
 .process-summary, .process-coverage, .process-status {
   margin: 8px 0;
   color: var(--muted);
@@ -1702,10 +1707,11 @@
   }
   #dialog-form:has(#resource-processes:not([hidden])) { max-height: calc(94dvh - 2px); }
   #dialog-body:has(#resource-processes:not([hidden])) { padding-inline: 10px; }
+  .process-controls { column-gap: 6px; }
   .process-summary { margin-block: 6px; }
 }
 @media (pointer: coarse) {
-  .resource-views button, .process-controls :is(select, input), .process-rank { min-height: 44px; }
+  .resource-views button, .process-controls :is(select, button, input), .process-rank { min-height: 44px; }
   .process-controls input { font-size: max(16px, var(--other-font-size, 16px)); }
 }
 

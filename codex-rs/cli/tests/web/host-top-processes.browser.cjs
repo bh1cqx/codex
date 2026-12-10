@@ -156,6 +156,8 @@ async function profile(browser, engine, width, font, out) {
   const sort = dialog.getByRole("combobox", { name: "Rank by" });
   const table = dialog.getByRole("table", { name: "Process rankings" });
   const body = table.locator("tbody");
+  const pause = dialog.getByRole("button", { name: "Pause updates", exact: true });
+  const resume = dialog.getByRole("button", { name: "Resume updates", exact: true });
   const result = { width, font, engine };
   try {
     await page.goto(origin + "/#token=fixture");
@@ -171,6 +173,7 @@ async function profile(browser, engine, width, font, out) {
       await page.keyboard.press("Enter");
     }
     await expect(dialog.getByRole("status")).toHaveText("Loading processes…");
+    await expect(pause).toBeDisabled();
     const first = await take((p) => p.sort === "cpu" && !p.query);
     const initial = readings(first.params);
     first.reply({ ...initial, warmingUp: true, rows: [] });
@@ -541,6 +544,37 @@ async function profile(browser, engine, width, font, out) {
     await expect(sort).toHaveValue("memory");
     await expect(filter).toHaveValue("new filter");
     await expect(filter).toBeFocused();
+    const beforePause = await body.innerText();
+    const timestamp = dialog.locator(".process-summary time");
+    const sampledAt = await timestamp.getAttribute("datetime");
+    assert.equal(sampledAt, new Date(sample).toISOString());
+    const outstanding = await take((p) => p.query === "new filter" && p.sort === "memory");
+    if (mobile) await pause.tap();
+    else await pause.press("Space");
+    await expect(resume).toBeEnabled();
+    if (!mobile) await expect(resume).toBeFocused();
+    await expect(sort).toBeDisabled();
+    await expect(filter).toBeDisabled();
+    if (!mobile) await expect(table.getByRole("button", { name: "Rank by CPU" })).toBeDisabled();
+    await expect(timestamp).toHaveText(/^Sampled /);
+    const pausedReads = requests.length;
+    trap(outstanding, "late paused sample");
+    await page.waitForTimeout(3250);
+    assert.equal(requests.length, pausedReads);
+    assert.equal(await body.innerText(), beforePause);
+    await expect(timestamp).toHaveAttribute("datetime", sampledAt);
+    if (mobile) await resume.tap();
+    else await resume.press("Enter");
+    const resumed = await take((p) => p.query === "new filter" && p.sort === "memory");
+    assert.equal(requests.length, pausedReads + 1);
+    await expect(body.locator("tr")).toHaveCount(0);
+    await expect(pause).toBeDisabled();
+    if (!mobile) await expect(pause).toBeFocused();
+    trap(resumed, "fresh process sample");
+    await expect(body.locator("bdi")).toHaveText("fresh process sample");
+    await expect(pause).toBeEnabled();
+    await expect(filter).toBeEnabled();
+    if (!mobile) await expect(pause).toBeFocused();
     await filter.fill("closing");
     const closing = await take((p) => p.query === "closing");
     await dialog
@@ -582,6 +616,11 @@ async function profile(browser, engine, width, font, out) {
     const replacement = await take((p) => p.sort === "cpu" && !p.query);
     trap(replacement, "new account process");
     await expect(body.locator("bdi")).toHaveText("new account process");
+    await click(pause);
+    await expect(resume).toBeVisible();
+    socket.send(JSON.stringify({ method: "account/updated", params: {} }));
+    await expect(dialog).not.toBeVisible();
+    assert(!(await page.locator("#resource-details").textContent()).includes("new account process"));
     capture = false;
     await page.keyboard.press("Escape");
     await expect(dialog).not.toBeVisible();
