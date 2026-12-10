@@ -3034,6 +3034,8 @@ function actionsFor(id) {
     catalogOwner === state.catalogAccount && state.threads.includes(thread);
   if (canPreviewCatalogSession(id))
     links.unshift({ key: "preview", label: "Preview session", icon: "thought" });
+  if (canReviewDecision(thread))
+    links.unshift({ key: "review-decision", label: "Review decision", icon: "thought" });
   if (listed && sessionIdPattern.test(id))
     links.unshift({
       key: "open-tab",
@@ -3224,6 +3226,8 @@ async function runRowAction(id, key, revision) {
   const thread = sessionById(id);
   if (!thread || !actionsFor(id).some((a) => a.key === key)) return;
   if (key === "preview") return openCatalogPreview(id);
+  if (key === "review-decision")
+    return reviewCatalogDecision(id, null, $(`session-entry-${id}`)?.querySelector(".row-more"));
   if (key === "agent-parent") {
     if (!revision?.visit() || client.catalogAgentParent(id) !== revision.parent) return;
     return openSessionOrigin(id, "parent", revision.parent, true).catch(showError);
@@ -3640,17 +3644,52 @@ function previewEntries() {
   if (!view.selected) view.visibleIds = ids;
   return ids;
 }
+function canReviewDecision(thread) {
+  return thread && state.connection === "connected" && !draftScope.pending && !accountResetting &&
+    catalogOwner === state.catalogAccount && thread.canAcceptDirectInput !== false &&
+    client.hasCatalogMembership(thread.id) && ["input", "approval"].includes(catalogStatus(thread)[0]);
+}
+function reviewCatalogDecision(id, question, trigger) {
+  const thread = previewMember(id);
+  if (!canReviewDecision(thread) || (question && !client.catalogPendingQuestionKeys(thread).some(
+    item => item.id === question.id && item.turn === question.turn && item.title === question.title
+  ))) return;
+  client.stopDecisionCheck();
+  globalDecisionInbox = false;
+  decisionInbox.open(null, "", thread, question, trigger);
+  syncDecisionChecks();
+}
 function syncPreviewQuestions(thread) {
   const titles = thread ? [...pendingSessionQuestions(thread, state)] : [];
-  if (sameRowVersion(catalogPreview.questions, titles)) return;
-  catalogPreview.questions = titles;
-  const section = $("catalog-preview-questions");
-  section.querySelector("ul").replaceChildren(...titles.map((title) => {
-    const item = el("li");
-    item.append(el("bdi", "", title));
-    return item;
-  }));
-  section.hidden = !titles.length;
+  const refs = thread && canReviewDecision(thread) ? client.catalogPendingQuestionKeys(thread) : [];
+  const same = titles.length === refs.length && titles.every((title, i) => title === refs[i].title);
+  const view = catalogPreview;
+  const version = JSON.stringify([thread?.id, titles, same ? refs.map(q => [q.turn, q.id]) : []]);
+  if (view.questionVersion !== version) {
+    view.questionVersion = version;
+    const list = $("catalog-preview-questions").querySelector("ul");
+    list.replaceChildren(...titles.map((title, i) => {
+      const li = el("li"), text = el("bdi", "", title);
+      const question = same && refs[i] && titles.indexOf(title) === titles.lastIndexOf(title) && refs[i];
+      if (question) {
+        const action = button("", "preview-question-review", () => {
+          if (catalogPreview === view && view.id === thread.id && action.isConnected)
+            reviewCatalogDecision(thread.id, question, action);
+        });
+        action.setAttribute("aria-label", "Review " + title);
+        action.append(text);
+        li.append(action);
+      } else li.append(text);
+      return li;
+    }));
+  }
+  $("catalog-preview-questions").hidden = !titles.length;
+  const generic = $("catalog-preview-review");
+  generic.hidden = !thread || !canReviewDecision(thread) ||
+    (same && refs.length > 0 && new Set(titles).size === titles.length);
+  generic.onclick = generic.hidden ? null : () => {
+    if (catalogPreview === view && view.id === thread.id) reviewCatalogDecision(thread.id, null, generic);
+  };
 }
 function syncPreviewDraft(id) {
   const match = id ? catalogMatch : null;
@@ -3773,7 +3812,8 @@ function closeCatalogPreview(restore = true) {
   if (previewPanel.open) previewPanel.close();
   for (const key of ["title", "directory", "path-label", "path-full", "branch", "prompt", "reply", "position", "status"])
     $(`catalog-preview-${key}`).textContent = "";
-  if (restore && account === state.catalogAccount) {
+  if (!restore || account !== state.catalogAccount) return;
+  const restoreFocus = () => {
     const focus =
       (selected || id === origin) && trigger.isConnected && trigger === document.activeElement
         ? trigger
@@ -3784,7 +3824,15 @@ function closeCatalogPreview(restore = true) {
       if (!focus.contains(document.elementFromPoint(left + width / 2, top + height / 2)))
         focus.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
-  }
+  };
+  if (!state.selectedId && renderedThread) {
+    const before = document.activeElement;
+    requestAnimationFrame(() => {
+      if (!state.selectedId && !catalogPreview && account === state.catalogAccount &&
+          (document.activeElement === before || document.activeElement === document.body))
+        restoreFocus();
+    });
+  } else restoreFocus();
 }
 function currentCatalogPreview() {
   if (frame && catalogPreview?.selected) {

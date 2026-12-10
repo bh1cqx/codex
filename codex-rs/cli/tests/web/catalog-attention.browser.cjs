@@ -445,7 +445,10 @@ async function previewQuestions(browser, width) {
     } else await owner.press("p");
     await pending.waitFor();
     assert.deepEqual(await titles.allTextContents(), [first, second]);
-    assert.equal(await pending.locator("input, textarea, button, select").count(), 0);
+    assert.deepEqual(await pending.getByRole("button").evaluateAll(
+      buttons => buttons.map(button => button.getAttribute("aria-label")),
+    ), [`Review ${first}`, `Review ${second}`]);
+    assert.equal(await pending.locator("input, textarea, select").count(), 0);
     assert.equal(await preview.locator("#catalog-preview-reply").innerText(), "Checking the remaining reports.");
     assert.equal(host.historyCalls.length, reads);
     await preview.press("Escape");
