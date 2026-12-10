@@ -217,7 +217,7 @@ The header shows the percentage remaining in each 5-hour or weekly Codex limit t
 
 On Linux, **Host resources** shows CPU use, RAM use, network receive and send rates, and space used on each selected disk volume. The header charts cover the past minute. Select them, or tap the activity icon on a phone, for the full three-minute history and each volume’s read and write rates. Rates are shown in bytes per second. A dash or a break in a chart means the reading was unavailable.
 
-Choose mounts in **Preferences → Header → Disk volumes**. A new installation starts with `/`. You can show or hide **Host resources** separately on desktop and mobile. Both use the same volume selection. The web service samples host counters every three seconds, including while browsers are closed. History starts fresh when the service restarts.
+Choose mounts in **Preferences → Header → Disk volumes**. A new installation starts with `/`. You can show or hide **Host resources** separately on desktop and mobile. Both use the same volume selection. The web service samples host counters every three seconds, including while browsers are closed. A tab requests readings while its resource header, detailed charts, or disk settings are visible. History starts fresh when the service restarts.
 
 Set **Preferences → Header → Installation name** to identify a host in the header and at the start of each browser tab title. For example, a session named **Parser** on the **Workshop** installation appears as **Workshop · Parser**. Clear the field to restore the default titles.
 

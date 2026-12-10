@@ -299,6 +299,7 @@ const client = createAgentClient({
   singleThreadId,
   filePreviewOnly,
   monitorHost: !diffWindow && !fileWindow,
+  hostResourcesVisible,
   initialSideId: launchSide,
   onSideDraft: recordDraftDelivery,
   onCommandCompleted: (id, item) => backgroundCommandView?.complete(id, item),
@@ -12483,6 +12484,12 @@ let lastHeaderProfile,
   lastHeaderRates,
   lastHeaderDevice,
   visibleQuotas = [];
+function hostResourcesVisible() {
+  if (lastHeaderProfile?.resources && (state?.preferences || state?.preferencesError)) return true;
+  return $("dialog").open && Boolean(
+    $("resource-details") || $("header-preferences")?.matches("[open]:not([hidden])")
+  );
+}
 function accountQuotas(rates) {
   const windows = [rates?.primary, rates?.secondary];
   const year = new Date(Date.now()).getFullYear();
@@ -14324,6 +14331,7 @@ function showBackgroundCommands() {
 $("dialog").addEventListener("close", (event) => {
   if (!event.currentTarget.open) {
     backgroundCommandView?.close();
+    if ($("resource-details")) client.syncHostResourcePolling();
     if (duoLayout.tracksReading && !followingLatest && !duoReadingPlace) rememberDuoReading();
   }
 });
@@ -15102,7 +15110,9 @@ function openPreferences(initial) {
       select.add(new Option(`${px} px`, String(px)));
   const fields = body.querySelectorAll("fieldset");
   const groups = body.querySelectorAll(":scope > fieldset, :scope > details");
-  const headerRows = body.querySelector("#header-preferences tbody");
+  const headerSettings = body.querySelector("#header-preferences");
+  const headerRows = headerSettings.querySelector("tbody");
+  headerSettings.addEventListener("toggle", client.syncHostResourcePolling);
   const volumes = body.querySelector("#resource-volumes");
   const volumeChoices = body.querySelector("#resource-volume-choices");
   const headerControls = [];
@@ -15283,8 +15293,7 @@ function openPreferences(initial) {
       });
   }
   identifyEditor();
-  if (initial?.headerOpen)
-    body.querySelector("#header-preferences").open = true;
+  if (initial?.headerOpen) headerSettings.open = true;
   let working = "",
     failure = "";
 
@@ -15523,12 +15532,14 @@ function openPreferences(initial) {
       applyTheme(state?.preferences);
       applyInstallationName(state?.preferences?.installationName);
       renderHeader(state?.preferences);
+      client.syncHostResourcePolling();
     },
     { once: true },
   );
   sync();
   dialog("Preferences", body, [reload, retry, cancel, save]);
   refreshDialog = sync;
+  client.syncHostResourcePolling();
 }
 $("preferences").onclick = openPreferences;
 let directoryThreads,
@@ -17651,6 +17662,7 @@ function render() {
     $("dialog").close();
   else if ($("dialog").open) refreshDialog?.();
   else refreshDialog = null;
+  client.syncHostResourcePolling();
   if (fileWindow) {
     const route = new URLSearchParams(location.search);
     if (route.has("diff")) {
@@ -17893,6 +17905,7 @@ function refreshVisibleSideChats() {
 }
 window.addEventListener("focus", refreshVisibleSideChats);
 document.addEventListener("visibilitychange", () => {
+  client.syncHostResourcePolling();
   resumeCalendar();
   if (!sessionWindow) {
     if (document.hidden) {

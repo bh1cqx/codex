@@ -1034,6 +1034,7 @@ export function createAgentClient({
   initialSideId = null,
   filePreviewOnly = false,
   monitorHost = true,
+  hostResourcesVisible = () => true,
   onSideDraft = () => {},
   onQueueSnapshot = () => {},
   onSideArchived = () => {},
@@ -2117,15 +2118,24 @@ export function createAgentClient({
     changed();
   });
 
+  function shouldReadHostResources() {
+    return monitorHost && !filePreviewOnly && !resourcesUnsupported &&
+      state.connection === "connected" && !globalThis.document?.hidden && hostResourcesVisible();
+  }
+  function syncHostResourcePolling() {
+    const poll = shouldReadHostResources();
+    if (poll === (resourceTimer !== undefined)) return;
+    if (poll) {
+      resourceTimer = setInterval(refreshHostResources, 3000);
+      refreshHostResources();
+    } else {
+      clearInterval(resourceTimer);
+      resourceTimer = undefined;
+    }
+  }
+
   function refreshHostResources() {
-    if (
-      filePreviewOnly ||
-      !monitorHost ||
-      resourcesUnsupported ||
-      state.connection !== "connected" ||
-      globalThis.document?.hidden
-    )
-      return;
+    if (!shouldReadHostResources()) return;
     if (resourceJob) return resourceJob;
     const peer = socket;
     const after = state.hostResources?.samples.at(-1)?.atMs;
@@ -2145,7 +2155,7 @@ export function createAgentClient({
       .catch((error) => {
         if (peer !== socket) return;
         resourcesUnsupported = error.code === -32601;
-        if (resourcesUnsupported) clearInterval(resourceTimer);
+        if (resourcesUnsupported) syncHostResourcePolling();
         if (state.hostResources) {
           state.hostResources = null;
           changed();
@@ -8394,6 +8404,7 @@ export function createAgentClient({
     state.autoAnswer = null;
     goalsUnsupported = false;
     clearInterval(resourceTimer);
+    resourceTimer = undefined;
     resourceJob = null;
     resourcesUnsupported = false;
     revertUnsupported = false;
@@ -8514,10 +8525,7 @@ export function createAgentClient({
               refresh(true).catch(reportIfConnected);
           }, 4000);
         };
-        if (monitorHost) {
-          refreshHostResources();
-          resourceTimer = setInterval(refreshHostResources, 3000);
-        }
+        syncHostResourcePolling();
         // Queue the selected resume first. The catalog can still load if it takes a while.
         if (!singleThreadId) queueMicrotask(catalog);
       } catch (error) {
@@ -8870,6 +8878,7 @@ export function createAgentClient({
     setAutoAnswer,
     refreshAccountRateLimits: quotas.refresh,
     refreshHostResources,
+    syncHostResourcePolling,
     loadPreferences,
     catalogViewOwner: () => requestCatalogViews("owner", {}),
     listCatalogViews: () => requestCatalogViews("list", {}),
