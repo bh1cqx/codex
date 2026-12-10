@@ -305,12 +305,40 @@ async function checkBackgroundPolling(browser, width) {
   }
 }
 
+async function checkAnonymousFocus(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 750 } });
+  const errors = [];
+  const requests = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await fixture([], ({ method }) => {
+      requests.push(method);
+    })(page);
+    await page.goto(origin);
+    await page
+      .getByText("Open the private URL printed by the Codex CLI to view your sessions.")
+      .waitFor();
+    await page.evaluate(() => {
+      window.dispatchEvent(new FocusEvent("focus"));
+      return new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(requests, []);
+    assert.equal(await page.locator(".session-row").count(), 0);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
     for (const width of [1360, 320]) {
+      await checkAnonymousFocus(browser, width);
       await verify(browser, width);
       await checkBackgroundPolling(browser, width);
     }
