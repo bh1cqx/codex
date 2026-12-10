@@ -8161,7 +8161,15 @@ function appendMcpResult(body, { content, structuredContent, ...details }) {
 }
 function toolContent(item) {
   const body = el("div", "tool-content");
-  if (item.type === "preToolCheck") {
+  if (item.type === "hookPrompt") {
+    const runs = el("dl", "hook-prompt");
+    for (const { text, hookRunId } of item.fragments) {
+      const prompt = el("dd", "tool-result-text", text);
+      prompt.dir = "auto";
+      runs.append(el("dt", "tool-field", `Run ${hookRunId}`), prompt);
+    }
+    body.append(runs.childElementCount ? runs : toolResultText("No prompt text."));
+  } else if (item.type === "preToolCheck") {
     if (item.statusMessage) body.append(el("p", "", item.statusMessage));
     for (const entry of item.entries) {
       const label = {
@@ -8349,6 +8357,7 @@ function toolLabel(item) {
   return (
     {
       fileChange: "Files",
+      hookPrompt: "Hook prompt",
       mcpToolCall: "Tool",
       dynamicToolCall: "Tool",
       functionCallOutput: "Output",
