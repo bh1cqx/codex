@@ -5759,7 +5759,199 @@ function resourceCard(kind, mount, mini, index, claim) {
   };
 }
 
-export function installResourceMonitor(button, showDetails) {
+const processMetrics = [
+  { key: "cpu", label: "CPU", fields: ["cpuPercent"] },
+  { key: "memory", label: "Memory", fields: ["memoryBytes"] },
+  { key: "network", label: "Network", fields: ["networkRxBytesPerSec", "networkTxBytesPerSec"], directions: ["Rx", "Tx"] },
+  { key: "disk", label: "Disk", fields: ["diskReadBytesPerSec", "diskWriteBytesPerSec"], directions: ["Read", "Write"] },
+];
+
+function processTable(onDemand) {
+  const pane = resourceElement("section", "process-pane");
+  pane.id = "resource-processes";
+  const controls = resourceElement("div", "process-controls");
+  const sortLabel = resourceElement("label", "", "Rank by");
+  const sort = resourceElement("select");
+  sort.id = "resource-process-sort";
+  for (const { key, label } of processMetrics) sort.add(new Option(label, key));
+  sortLabel.append(sort);
+  const filter = resourceElement("input");
+  filter.type = "search";
+  filter.id = "resource-process-filter";
+  filter.placeholder = "Name or PID";
+  filter.setAttribute("aria-label", "Filter by name or PID");
+  filter.onkeydown = (event) => {
+    if (event.key === "Enter") event.preventDefault();
+  };
+  controls.append(sortLabel, filter);
+
+  const message = resourceElement("p", "process-status");
+  message.setAttribute("role", "status");
+  const count = resourceElement("span");
+  const time = resourceElement("time");
+  const summary = resourceElement("p", "process-summary");
+  summary.append(count, time);
+  const coverage = resourceElement("p", "process-coverage");
+  const table = resourceElement("table", "process-table");
+  table.setAttribute("aria-label", "Process rankings");
+  const header = table.createTHead().insertRow();
+  function heading(text) {
+    const cell = resourceElement("th", "", text);
+    cell.scope = "col";
+    header.append(cell);
+    return cell;
+  }
+  heading("#").setAttribute("aria-label", "Rank");
+  heading("Process");
+  const columns = processMetrics.map(({ key, label }) => {
+    const cell = heading(label);
+    cell.dataset.processMetric = key;
+    if (key === "network") cell.title = "TCP connections observed across samples";
+    if (key === "cpu") cell.title = "100% equals one CPU core";
+    return cell;
+  });
+  const rows = table.createTBody();
+  pane.append(controls, message, summary, coverage, table);
+  let lastSnapshot, pendingSnapshot;
+  function selectingRows() {
+    const selection = document.getSelection();
+    return selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(rows);
+  }
+  document.addEventListener("selectionchange", () => {
+    if (pendingSnapshot && !selectingRows()) render(pendingSnapshot);
+  });
+  function request() {
+    const query = filter.value.trim();
+    return [...query].length <= 128 ? { sort: sort.value, query } : null;
+  }
+  function render(snapshot, error) {
+    if (lastSnapshot === snapshot && !error && snapshot) return;
+    if (snapshot?.supported && !error && !pane.hidden && selectingRows()) {
+      pendingSnapshot = snapshot;
+      resourceText(message, "Updates paused while text is selected.");
+      message.hidden = false;
+      return;
+    }
+    pendingSnapshot = null;
+    lastSnapshot = snapshot;
+    pane.dataset.sort = sort.value;
+    for (const cell of columns) {
+      if (cell.dataset.processMetric === sort.value) cell.setAttribute("aria-sort", "descending");
+      else cell.removeAttribute("aria-sort");
+    }
+    const valid = request();
+    const readings = valid && snapshot?.supported && !error ? snapshot.rows : [];
+    const ranking = processMetrics.find(({ key }) => key === sort.value);
+    const filtered = !!filter.value.trim();
+    let status = "";
+    if (!valid) status = "Use 128 characters or fewer.";
+    else if (error) status = "Process readings unavailable.";
+    else if (!snapshot) status = "Loading processes…";
+    else if (!snapshot.supported) status = "Process readings unavailable on this host.";
+    else if (filtered && !snapshot.matchedCount) status = "No matching processes.";
+    else if (snapshot.warmingUp) status = "Collecting initial rate readings…";
+    else if (!readings.length) status = snapshot.matchedCount
+      ? `${ranking.label} readings unavailable for these processes.`
+      : "No processes reported.";
+    resourceText(message, status);
+    message.hidden = !status;
+    table.hidden = !readings.length;
+    summary.hidden = !readings.length;
+    resourceText(count, readings.length
+      ? `${readings.length} of ${filtered ? snapshot.matchedCount : snapshot.processCount} ${filtered ? "matches" : "processes"}` : "");
+    resourceText(time, readings.length ? `Updated ${localTimeLabel(new Date(snapshot.sampledAtMs), undefined, true)}` : "");
+    let context = "";
+    if (snapshot?.supported && !error && valid) {
+      if (sort.value === "cpu") context = "100% equals one CPU core.";
+      if (sort.value === "network" && snapshot.matchedCount) context = snapshot.networkScope === "tcp"
+        ? "TCP connections observed across samples. ≥ marks a lower bound."
+        : "Per-process network rates are unavailable.";
+    }
+    resourceText(coverage, context);
+    coverage.hidden = !context;
+    while (rows.rows.length > readings.length) rows.deleteRow(-1);
+    const scores = readings.map(row => {
+      const values = ranking.fields.map((field) => resourceNumber(row[field]));
+      if (values.includes(null) && !(ranking.key === "network" && row.networkPartial)) return 0;
+      return values.reduce((sum, value) => sum + (value ?? 0), 0);
+    });
+    const peak = Math.max(0, ...scores);
+    for (const [index, reading] of readings.entries()) {
+      let row = rows.rows[index];
+      if (!row) {
+        row = rows.insertRow();
+        row.insertCell().textContent = String(index + 1);
+        const identity = resourceElement("th", "process-identity");
+        identity.scope = "row";
+        identity.append(resourceElement("bdi"), resourceElement("small"));
+        row.append(identity);
+        for (const { key, directions } of processMetrics) {
+          const cell = row.insertCell();
+          cell.dataset.processMetric = key;
+          for (const direction of directions ?? [""]) {
+            const pair = resourceElement("span", "process-reading");
+            if (direction) {
+              const prefix = resourceElement("small", "", direction);
+              const longName = { Rx: "Received", Tx: "Sent" }[direction];
+              if (longName) {
+                prefix.title = longName;
+                prefix.replaceChildren(resourceElement("span", "sr-only", longName));
+                const short = resourceElement("span", "", direction);
+                short.setAttribute("aria-hidden", "true");
+                prefix.append(short);
+              }
+              pair.append(prefix);
+            }
+            pair.append(resourceElement("span"));
+            cell.append(pair);
+          }
+        }
+      }
+      const identity = row.cells[1];
+      resourceText(identity.firstElementChild, reading.name);
+      identity.firstElementChild.title = reading.name;
+      resourceText(identity.lastElementChild, `PID ${reading.pid}`);
+      row.dataset.pid = String(reading.pid);
+      row.style.setProperty("--process-share", `${peak ? 100 * scores[index] / peak : 0}%`);
+      for (const [i, { key, fields }] of processMetrics.entries()) {
+        const cell = row.cells[i + 2];
+        fields.forEach((field, j) => {
+          const raw = resourceNumber(reading[field]);
+          const partial = key === "network" && reading.networkPartial === true;
+          const value = partial && raw === 0 ? null : raw;
+          const output = cell.children[j].lastElementChild;
+          const text = key === "memory" ? resourceBytes(value) ?? "—" : displayReading(value, key !== "cpu");
+          const atLeast = partial && value !== null;
+          resourceText(output, atLeast ? `≥${text}` : text);
+          if (value === null || atLeast) {
+            const description = atLeast ? `At least ${text}` : "Unavailable";
+            output.title = description;
+            output.setAttribute("role", "img");
+            output.setAttribute("aria-label", description);
+          } else {
+            output.removeAttribute("title");
+            output.removeAttribute("role");
+            output.removeAttribute("aria-label");
+          }
+        });
+      }
+    }
+  }
+  function changed() {
+    render(null);
+    onDemand?.();
+  }
+  sort.onchange = changed;
+  filter.oninput = changed;
+  function reset() {
+    filter.value = "";
+    sort.value = "cpu";
+    render(null);
+  }
+  return { pane, render, reset, request };
+}
+
+export function installResourceMonitor(button, showDetails, processDemandChanged) {
   const mini = button.querySelector(".resource-miniature"),
     compactReading = button.querySelector(".resource-compact-reading");
   const detail = resourceElement("div", "resource-details");
@@ -5768,7 +5960,44 @@ export function installResourceMonitor(button, showDetails) {
   const grid = resourceElement("div", "resource-grid");
   const help = resourceElement("p", "sr-only", "Use Left and Right to read earlier and later samples. Home and End select the first and latest samples.");
   help.id = "resource-inspection-help";
-  detail.append(note, help, grid);
+  const overview = resourceElement("section");
+  overview.id = "resource-overview";
+  overview.append(note, help, grid);
+  const processes = processTable(processDemandChanged);
+  const views = resourceElement("div", "resource-views");
+  views.setAttribute("role", "group");
+  views.setAttribute("aria-label", "Resource view");
+  const choices = [overview, processes.pane].map((panel, i) => {
+    const choice = resourceElement("button", "", i ? "Top processes" : "Overview");
+    choice.type = "button";
+    choice.setAttribute("aria-controls", panel.id);
+    choice.onclick = () => selectView(i === 1);
+    views.append(choice);
+    return choice;
+  });
+  detail.append(views, overview, processes.pane);
+  function selectView(open, notify = true) {
+    if (notify && processes.pane.hidden === !open) return;
+    if (open) clearSample?.();
+    overview.hidden = open;
+    processes.pane.hidden = !open;
+    choices[0].setAttribute("aria-pressed", String(!open));
+    choices[1].setAttribute("aria-pressed", String(open));
+    if (!open) {
+      processes.reset();
+      if (notify && detail.closest("dialog[open]")) updateDetail();
+    }
+    if (detail.parentElement) detail.parentElement.scrollTop = 0;
+    if (notify) processDemandChanged?.();
+  }
+  function processRequest() {
+    return !document.hidden && !processes.pane.hidden && detail.closest("dialog[open]") &&
+      processes.pane.checkVisibility({ visibilityProperty: true }) ? processes.request() : null;
+  }
+  byId("dialog").addEventListener("close", () => {
+    if (!processes.pane.hidden && !detail.closest("dialog[open]")) selectView(false);
+  });
+  selectView(false, false);
   let last = null,
     visible = false,
     mountKey,
@@ -5854,13 +6083,14 @@ export function installResourceMonitor(button, showDetails) {
           ? "Host resources"
           : `Host resources · CPU ${displayReading(cpu)}`;
     }
-    if (detail.closest("dialog[open]")) updateDetail();
+    if (!overview.hidden && detail.closest("dialog[open]")) updateDetail();
   }
   button.onclick = () => {
     if (!visible || document.querySelector("dialog[open]")) return;
+    selectView(false, false);
     updateDetail(true);
     showDetails(detail);
     if (detail.parentElement) detail.parentElement.scrollTop = 0;
   };
-  return { update, updateTime };
+  return { update, updateTime, processRequest, updateProcesses: processes.render };
 }

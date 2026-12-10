@@ -301,6 +301,9 @@ const client = createAgentClient({
   filePreviewOnly,
   monitorHost: !diffWindow && !fileWindow,
   hostResourcesVisible,
+  hostProcessRequest: () =>
+    !accountResetting && dialogAccount === state?.catalogAccount ? resourceMonitor.processRequest() : null,
+  onHostProcesses: (snapshot, error) => resourceMonitor.updateProcesses(snapshot, error),
   initialSideId: launchSide,
   onSideDraft: recordDraftDelivery,
   onCommandCompleted: (id, item) => backgroundCommandView?.complete(id, item),
@@ -12482,9 +12485,9 @@ const resourceMonitor = installResourceMonitor($("host-resources"), (body) => {
     event.preventDefault();
     $("dialog").close();
   };
-  dialog("Host resources", body, [close]);
+  dialog("Host resources", body, [close], state.catalogAccount);
   close.focus();
-});
+}, () => client.syncHostResourcePolling());
 let lastHeaderProfile,
   lastHeaderRates,
   lastHeaderDevice,
@@ -12492,7 +12495,7 @@ let lastHeaderProfile,
 function hostResourcesVisible() {
   if (lastHeaderProfile?.resources && (state?.preferences || state?.preferencesError)) return true;
   return $("dialog").open && Boolean(
-    $("resource-details") || $("header-preferences")?.matches("[open]:not([hidden])")
+    $("resource-overview")?.matches(":not([hidden])") || $("header-preferences")?.matches("[open]:not([hidden])")
   );
 }
 function accountQuotas(rates) {
