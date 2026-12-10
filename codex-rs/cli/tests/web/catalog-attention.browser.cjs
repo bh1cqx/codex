@@ -33,6 +33,7 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, direct
     peers = new Map(),
     pending = new Map(),
     historyCalls = [],
+    searches = [],
     responses = [];
   const pendingPrompt = {
     id: "which-regions",
@@ -94,6 +95,9 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, direct
       threadId,
     );
   };
+  let previewsReady;
+  const initialPreviews = new Promise((resolve) => { previewsReady = resolve; });
+  const previewed = new Set();
   const setup = fixture(ids, ({ peer, id, method, params, response }) => {
     if (!peers.has(peer)) {
       peers.set(peer, null);
@@ -109,6 +113,7 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, direct
       ].includes(method)
     )
       historyCalls.push(method);
+    if (method === "thread/search") searches.push(params.searchTerm);
     if (!method) {
       const threadId = pending.get(id);
       if (!threadId) return false;
@@ -152,6 +157,8 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, direct
           .map((item) => ({ item })),
         nextCursor: null,
       });
+      previewed.add(params.threadId);
+      if (records.every((row) => previewed.has(row.id))) previewsReady();
     } else if (method === "turn/start" && params.threadId === idle) {
       const answer = params.input[0].text;
       assert(
@@ -193,7 +200,7 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, direct
     } else return false;
     return true;
   });
-  return { setup, status, request, responses, historyCalls };
+  return { setup, status, request, responses, historyCalls, searches, initialPreviews };
 }
 const row = (p, id) => p.locator(`.session-row[data-thread-id="${id}"]`);
 async function state(p, id, kind) {
@@ -368,24 +375,6 @@ async function review(browser, width, capture = async () => {}) {
       "A selected session must show its delivered blocking prompt in the catalog",
     );
     assert.equal(await row(p, question).locator(".row-question").count(), 0);
-    const calls = [...host.historyCalls];
-    await q.locator("#query").fill("cutoff");
-    await preview
-      .locator("mark")
-      .getByText("cutoff", { exact: true })
-      .waitFor();
-    await q.locator("#query").fill("");
-    await q.keyboard.press("Control+k");
-    const finder = q.locator("#navigator[open]");
-    await finder.getByRole("combobox").fill("cutoff");
-    await finder
-      .getByRole("option")
-      .filter({ hasText: names[0] })
-      .locator("mark")
-      .getByText("cutoff", { exact: true })
-      .waitFor();
-    await q.keyboard.press("Escape");
-    assert.deepEqual(host.historyCalls, calls);
     await fc.getByRole("radio", { name: /Table/ }).check();
     await fc.getByRole("button", { name: "Next", exact: true }).click();
     await fc.getByRole("radio", { name: /Noon/ }).check();
@@ -418,6 +407,66 @@ async function review(browser, width, capture = async () => {}) {
     await other.close();
   }
 }
+async function searchDeliveredQuestion(browser, width) {
+  const page = await browser.newPage({
+    viewport: { width, height: 820 }, isMobile: width === 320, hasTouch: width === 320,
+  });
+  try {
+    page.setDefaultTimeout(6000);
+    const time = new Date("2026-05-29T12:00:00Z");
+    await page.clock.install({ time });
+    await page.clock.pauseAt(new Date(time.getTime() + 1000));
+    const host = sample();
+    await host.setup(page);
+    await page.goto(`${origin}/?thread=${question}#token=fixture`);
+    // The five initial previews each read the one turn and item page in this fixture.
+    await host.initialPreviews;
+    await page.clock.runFor(60);
+    await page.locator("#conversation-title").getByText(names[0], { exact: true }).waitFor();
+    host.request(question, 501, "item/tool/requestUserInput", {
+      questions: [{
+        id: "cutoff", header: "Schedule", question: "When should the cutoff apply?",
+        options: [{ label: "Noon", description: "Use noon." }, { label: "Evening", description: "Use evening." }],
+      }],
+    });
+    const matches = (container) => container.locator("mark").getByText("cutoff", { exact: true });
+    await page.clock.runFor(60);
+    await page.locator(".feedback-request").getByRole("radio", { name: /Noon/ }).waitFor();
+    const before = [...host.historyCalls];
+    if (width > 760) {
+      await page.locator("#query").fill("cutoff");
+      await page.clock.runFor(60);
+      await matches(row(page, question).locator(".row-question")).waitFor();
+      await page.locator("#query").fill("");
+      await page.clock.runFor(60);
+    }
+    const openFinder = () => width === 320
+      ? page.getByRole("button", { name: "Switch sessions", exact: true }).tap()
+      : page.keyboard.press("Control+k");
+    await openFinder();
+    const finder = page.locator("#navigator[open]");
+    await finder.getByRole("combobox").fill("cutoff");
+    await page.clock.runFor(300);
+    await matches(finder.getByRole("option").filter({ hasText: names[0] })).waitFor();
+    assert.deepEqual(host.searches, ["cutoff"]);
+    await page.keyboard.press("Escape");
+    assert.deepEqual(host.historyCalls, before);
+
+    // Explicitly opening a result is a separate action which must reach session history.
+    await openFinder();
+    await finder.getByRole("combobox").fill(names[2]);
+    await page.clock.runFor(300);
+    const result = finder.getByRole("option").filter({ hasText: names[2] });
+    if (width === 320) await result.tap();
+    else await result.press("Enter");
+    await page.clock.runFor(60);
+    await page.getByRole("heading", { name: names[2], exact: true }).waitFor();
+    assert(host.historyCalls.slice(before.length).includes("thread/resume"));
+  } finally {
+    await page.close();
+  }
+}
+
 async function previewQuestions(browser, width) {
   const page = await browser.newPage({
     viewport: { width, height: 840 }, isMobile: width === 320, hasTouch: width === 320,
@@ -591,6 +640,7 @@ if (require.main === module)
     try {
       for (const w of [1320, 320]) {
         await review(b, w);
+        await searchDeliveredQuestion(b, w);
         await previewQuestions(b, w);
       }
       await unresolvedAsync(b);
