@@ -2,6 +2,7 @@
 
 use anyhow::Context;
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::Request;
 use axum::extract::State;
 use axum::extract::ws::Message as BrowserMessage;
@@ -9,7 +10,6 @@ use axum::extract::ws::WebSocket;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::middleware;
 use axum::middleware::Next;
-use axum::response::Html;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
@@ -39,6 +39,8 @@ use codex_websocket_auth::WebsocketAuthSettings;
 use codex_websocket_auth::WebsocketCapabilityTokenSource;
 use codex_websocket_auth::authorize_upgrade;
 use codex_websocket_auth::policy_from_settings;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use futures::SinkExt;
 use futures::StreamExt;
 use http::HeaderMap;
@@ -58,6 +60,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_tungstenite::WebSocketStream;
@@ -370,41 +373,150 @@ static UI_REVISION: LazyLock<String> = LazyLock::new(|| {
     format!("{:x}", hash.finalize())
 });
 
-async fn static_asset(uri: http::Uri) -> Response {
-    match uri.path() {
+struct StaticAsset {
+    body: Bytes,
+    gzip: OnceLock<std::io::Result<Bytes>>,
+}
+
+impl StaticAsset {
+    fn new(body: impl Into<Bytes>) -> Self {
+        Self {
+            body: body.into(),
+            gzip: OnceLock::new(),
+        }
+    }
+
+    fn gzipped(&self) -> Result<&Bytes, &std::io::Error> {
+        self.gzip
+            .get_or_init(|| {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::new(5));
+                encoder.write_all(&self.body)?;
+                encoder.finish().map(Bytes::from)
+            })
+            .as_ref()
+    }
+}
+
+static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
+    let html = INDEX_HTML
+        .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID)
+        .replace("__CODEX_WEB_REVISION__", &UI_REVISION);
+    [
+        "<html ",
+        "<html data-session-window ",
+        "<html data-session-window data-diff-window ",
+        "<html data-session-window data-file-window ",
+    ]
+    .map(|root| StaticAsset::new(html.replacen("<html ", root, 1)))
+});
+static CSS_ASSET: LazyLock<StaticAsset> = LazyLock::new(|| StaticAsset::new(STYLESHEET));
+static JS_ASSETS: LazyLock<HashMap<&str, StaticAsset>> = LazyLock::new(|| {
+    JS_MODULES
+        .iter()
+        .map(|&(path, body)| (path, StaticAsset::new(body)))
+        .collect()
+});
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AssetEncoding {
+    Gzip,
+    Identity,
+}
+
+// HTTP quality values have at most three decimal digits.
+fn encoding_quality(parameter: &str) -> Option<u16> {
+    let (name, value) = parameter.split_once('=')?;
+    if !name.trim().eq_ignore_ascii_case("q") {
+        return None;
+    }
+    let value = value.trim();
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match whole {
+        "0" => Some(
+            fraction
+                .bytes()
+                .zip([100, 10, 1])
+                .map(|(digit, place)| u16::from(digit - b'0') * place)
+                .sum(),
+        ),
+        "1" if fraction.bytes().all(|digit| digit == b'0') => Some(1000),
+        _ => None,
+    }
+}
+
+fn asset_encoding(headers: &HeaderMap) -> Option<AssetEncoding> {
+    let (mut gzip, mut identity, mut wildcard): (Option<u16>, Option<u16>, Option<u16>) =
+        (None, None, None);
+    for value in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(value) = value.to_str() else { continue };
+        for item in value.split(',') {
+            let (name, quality) = match item.split_once(';') {
+                Some((name, parameter)) => (name, encoding_quality(parameter).unwrap_or(0)),
+                None => (item, 1000),
+            };
+            let preference = match name.trim() {
+                name if name.eq_ignore_ascii_case("gzip")
+                    || name.eq_ignore_ascii_case("x-gzip") =>
+                {
+                    &mut gzip
+                }
+                name if name.eq_ignore_ascii_case("identity") => &mut identity,
+                "*" => &mut wildcard,
+                _ => continue,
+            };
+            // A specific refusal still applies when duplicate fields list the coding again.
+            *preference = match (*preference, quality) {
+                (Some(0), _) | (_, 0) => Some(0),
+                (old, quality) => old.max(Some(quality)),
+            };
+        }
+    }
+    let gzip = gzip.or(wildcard).unwrap_or(0);
+    if gzip > 0 && gzip >= identity.unwrap_or(0) {
+        Some(AssetEncoding::Gzip)
+    } else if identity.map_or(wildcard != Some(0), |quality| quality > 0) {
+        Some(AssetEncoding::Identity)
+    } else {
+        None
+    }
+}
+
+async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
+    let (asset, content_type) = match uri.path() {
         "/" => {
-            let mut html = INDEX_HTML
-                .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID)
-                .replace("__CODEX_WEB_REVISION__", &UI_REVISION);
             let view = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
                 .find(|(name, _)| name == "view");
-            let root = match view.as_ref().map(|(_, value)| value.as_ref()) {
-                Some("session") => Some("<html data-session-window "),
-                Some("diff") => Some("<html data-session-window data-diff-window "),
-                Some("file") => Some("<html data-session-window data-file-window "),
-                _ => None,
+            let index = match view.as_ref().map(|(_, value)| value.as_ref()) {
+                Some("session") => 1,
+                Some("diff") => 2,
+                Some("file") => 3,
+                _ => 0,
             };
-            if let Some(root) = root {
-                html = html.replacen("<html ", root, 1);
-            }
-            Html(html).into_response()
+            (&HTML_ASSETS[index], "text/html; charset=utf-8")
         }
-        "/style.css" => (
-            [
-                ("content-type", "text/css; charset=utf-8"),
-                (UI_REVISION_HEADER, UI_REVISION.as_str()),
-            ],
-            STYLESHEET,
-        )
-            .into_response(),
-        path => match JS_MODULES.iter().find(|(name, _)| *name == path) {
-            Some((_, body)) => (
-                [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                *body,
-            )
-                .into_response(),
-            None => StatusCode::NOT_FOUND.into_response(),
+        "/style.css" => (&*CSS_ASSET, "text/css; charset=utf-8"),
+        path => match JS_ASSETS.get(path) {
+            Some(asset) => (asset, "text/javascript; charset=utf-8"),
+            None => return StatusCode::NOT_FOUND.into_response(),
         },
+    };
+    let vary = [(header::VARY, "Accept-Encoding")];
+    let response = match asset_encoding(&headers) {
+        Some(AssetEncoding::Gzip) => match asset.gzipped() {
+            Ok(body) => ([(header::CONTENT_ENCODING, "gzip")], body.clone()).into_response(),
+            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, vary).into_response(),
+        },
+        Some(AssetEncoding::Identity) => asset.body.clone().into_response(),
+        None => return (StatusCode::NOT_ACCEPTABLE, vary).into_response(),
+    };
+    let response = ([(header::CONTENT_TYPE, content_type)], vary, response);
+    if uri.path() == "/style.css" {
+        ([(UI_REVISION_HEADER, UI_REVISION.as_str())], response).into_response()
+    } else {
+        response.into_response()
     }
 }
 
