@@ -259,7 +259,7 @@ async function run(browser, mobile) {
       [imageUrl(png), imageUrl(second)],
     );
     await p.reload();
-    await row(p, ids[0]).waitFor({ state: "attached" });
+    await p.locator("#message:enabled").waitFor();
     assert.equal(await list.locator("li").count(), 0);
     await count(p, 0);
     assert.deepEqual(

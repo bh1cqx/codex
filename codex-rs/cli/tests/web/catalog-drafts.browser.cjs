@@ -252,10 +252,12 @@ async function check(browser, mobile) {
       "Typing outside the search result leaves the catalog in place",
     );
     await composer.fill("Check the fixture diagram");
+    if (mobile) await back.tap();
     await row(page, ids[0])
       .locator(".snippet mark")
       .getByText("fixture", { exact: true })
       .waitFor({ state: "attached" });
+    if (mobile) await first.tap();
     await composer.fill("  ");
     await draftCount(page, 0);
     await page.locator("#image-files").setInputFiles({
@@ -432,7 +434,7 @@ async function checkDraftPlacement(browser, mobile) {
     await editor.fill("");
     await page.locator("#back").click();
     await draftCount(page, 0);
-    assert.equal(await chip.count(), 0);
+    await chip.waitFor({ state: "detached" });
   } finally {
     await page.close();
   }

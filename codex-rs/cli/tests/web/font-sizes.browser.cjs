@@ -202,8 +202,14 @@ async function verify(browser, capture = async () => {}) {
       p.on("pageerror", (e) => errors.push(e.message));
       await p.goto(`${url}#token=test`);
       await rendered(p, defaults);
-      await font(p.locator(".session-row .row-title").first(), 15);
       await font(p.locator("#message"), 16);
+      if (p === m) await p.locator("#back").tap();
+      const first = p.locator(".session-row").first();
+      await font(first.locator(".row-title"), 15);
+      if (p === m) {
+        await first.tap();
+        await rendered(p, defaults);
+      }
     }
     await capture(d, "desktop-default");
     await capture(m, "mobile-default");
