@@ -3473,7 +3473,7 @@ export function installNavigator({
       if (row.timestamp != null) {
         const date = new Date(row.timestamp * 1000);
         const time = document.createElement("time");
-        const sortLabel = sortButton.textContent;
+        const sortLabel = searchSort === "created" ? "Created" : "Last active";
         time.className = "item-time";
         time.dateTime = date.toISOString();
         time.refreshClock = () => {
@@ -3876,24 +3876,41 @@ export function installNavigator({
     return byCreation ? sessionTime(thread.createdAt) : recency(thread);
   }
 
-  function orderSessionMatches(rows, byCreation) {
-    for (const row of rows)
-      row.timestamp = sessionTimestamp(row.thread, byCreation);
+  function orderSessionMatches(rows, sort, query = "") {
+    const term = query.toLowerCase();
+    for (const row of rows) {
+      row.timestamp = sessionTimestamp(row.thread, sort === "created");
+      row.titlePriority = 0;
+      if (sort === "relevance" && term) {
+        const title = row.title.trim().split(/\r?\n/, 1)[0].toLowerCase();
+        if (title === term) row.titlePriority = 3;
+        else if (title.startsWith(term)) row.titlePriority = 2;
+        else if (title.includes(term)) row.titlePriority = 1;
+      }
+    }
     return rows.sort(
       (a, b) =>
         Number(b.exact) - Number(a.exact) ||
+        b.titlePriority - a.titlePriority ||
         (b.timestamp ?? -Infinity) - (a.timestamp ?? -Infinity),
     );
   }
-  let searchByCreation = false;
-  function setSearchSort(byCreation) {
-    searchByCreation = byCreation;
-    sortButton.setAttribute("aria-label", "Sort by creation time");
-    sortButton.setAttribute("aria-pressed", String(byCreation));
-    sortButton.textContent = byCreation ? "Created" : "Last active";
-    sortButton.title = byCreation
-      ? "Show last active first"
-      : "Show newest created first";
+  let searchSort = "relevance";
+  function showSearchSort() {
+    const created = searchSort === "created";
+    const archived = mode === "archived";
+    const label = created ? "Created" : searchSort === "relevance" && !archived
+      ? "Relevance" : "Last active";
+    sortButton.textContent = label;
+    if (archived) {
+      sortButton.setAttribute("aria-label", "Sort by creation time");
+      sortButton.setAttribute("aria-pressed", String(created));
+    } else {
+      sortButton.setAttribute("aria-label", `Sort sessions: ${label}`);
+      sortButton.removeAttribute("aria-pressed");
+    }
+    sortButton.title = created ? "Show last active first"
+      : archived || searchSort === "relevance" ? "Show newest created first" : "Show title matches first";
   }
 
   function activeSessionSearch(search) {
@@ -4110,9 +4127,14 @@ export function installNavigator({
 
   function savedSessionEntry(search, thread, known, catalog) {
     const merged = { ...known?.thread, ...thread };
+    const renamed = client.savedSearchName(thread.id);
+    if (renamed !== undefined) merged.name = renamed;
     // A saved search page can predate catalog metadata changes.
     const membership = catalog.get(thread.id);
     if (membership) {
+      for (const field of ["name", "preview"])
+        if (!Object.hasOwn(merged, field) && Object.hasOwn(membership, field))
+          merged[field] = membership[field];
       merged.projectId = membership.projectId;
       merged.status = membership.status;
       merged.hasPendingAsyncQuestion = membership.hasPendingAsyncQuestion;
@@ -4162,7 +4184,7 @@ export function installNavigator({
           : "No matching sessions.";
     }
     draw(
-      orderSessionMatches([...rows.values()], search.byCreation),
+      orderSessionMatches([...rows.values()], search.sort, search.query),
       [search.note, notice].filter(Boolean).join(" "),
       search.restoreId ?? matches?.[selected]?.id,
     );
@@ -4212,7 +4234,7 @@ export function installNavigator({
             ...matches.filter((row) => row.id !== target.id),
           ];
           draw(
-            orderSessionMatches(rows, search.byCreation),
+            orderSessionMatches(rows, search.sort),
             search.note,
             search.restoreId ??
               (search.userSelected ? matches[selected]?.id : target.id),
@@ -4229,7 +4251,7 @@ export function installNavigator({
       const page = await client.searchSessions(
         search.query,
         search.cursor,
-        search.byCreation ? "created_at" : "recency_at",
+        search.sort === "created" ? "created_at" : "recency_at",
       );
       if (!activeSessionSearch(search)) return;
       const rows = new Map(matches.map((row) => [row.id, row]));
@@ -4259,12 +4281,12 @@ export function installNavigator({
     } catch (error) {
       if (!activeSessionSearch(search)) return;
       if (
-        search.byCreation &&
+        search.sort === "created" &&
         (error.code === -32602 ||
           (error.code === -32600 &&
             /sort.?key|created_at/i.test(error.message)))
       ) {
-        setSearchSort(false);
+        searchSort = "recent";
         update(
           "This server rejected creation-time search. Showing last active first.",
           search.restoreId ?? matches?.[selected]?.id,
@@ -4335,12 +4357,11 @@ export function installNavigator({
     const link = mode === "sessions" && pastedSessionLink(term);
     if (!hasVisitOrder()) {
       recentlyOpenedFirst = false;
-      setSearchSort(searchByCreation);
+      showSearchSort();
     }
     sortButton.hidden =
       mode !== "archived" &&
       (mode !== "sessions" || Boolean(scope || link) || !query);
-    const byCreation = searchByCreation;
     historyAvailability = availableHistory();
     if (mode === "groups") {
       groupChoiceRemoved = false;
@@ -4576,7 +4597,7 @@ export function installNavigator({
         if ((focused === more && hideMore) || (focused === retry && hideRetry))
           keyboardTarget.focus({ preventScroll: true });
         draw(
-          exactId ? orderSessionMatches(rows, byCreation) : rows,
+          query ? orderSessionMatches(rows, searchSort, query) : rows,
           localSessionNotice(rows.length > 0),
         );
       };
@@ -4596,7 +4617,7 @@ export function installNavigator({
       saved: new Map(),
       metadataRevision: client.state.catalogMetadataRevision,
       catalog: client.state.threads,
-      byCreation,
+      sort: searchSort,
       note,
       restoreId,
       cursor: null,
@@ -4605,7 +4626,7 @@ export function installNavigator({
     });
     const local = localSessionMatches(query, match, exactId, confirmed);
     draw(
-      orderSessionMatches(local, byCreation),
+      orderSessionMatches(local, searchSort, query),
       note || (local.length ? "" : "Searching sessions…"),
       restoreId,
     );
@@ -4744,7 +4765,7 @@ export function installNavigator({
       messages ? query.replace(/\p{White_Space}+/gu, " ") : query,
     );
     const requestedId = !messages && exactSessionId(query);
-    const byCreation = searchByCreation;
+    const byCreation = searchSort === "created";
     const sort = byCreation ? "created_at" : "recency_at";
     function drawPage(message) {
       if (messages) {
@@ -4821,7 +4842,7 @@ export function installNavigator({
         /created_at|sort.?key/i.test(error.message) &&
         !/cursor/i.test(error.message)
       ) {
-        setSearchSort(false);
+        searchSort = "recent";
         update(
           "This server rejected creation-time sorting. Showing last active first.",
           preferredArchiveId ?? matches[selected]?.id,
@@ -4869,7 +4890,7 @@ export function installNavigator({
     recentlyOpenedFirst = false;
     const initialGroup = mode === "groups" ? filter : null;
     sourceAccount = client.state.catalogAccount;
-    setSearchSort(false);
+    searchSort = "relevance";
     byId("navigator-author").hidden = mode !== "messages";
     outlineButton.hidden = !canSwitchToOutline();
     author.value = saved?.author ?? "all";
@@ -5022,8 +5043,9 @@ export function installNavigator({
     const id =
       mode === "archived"
         ? (preferredArchiveId ?? matches[selected]?.id)
-        : matches[selected]?.id;
-    setSearchSort(!searchByCreation);
+        : (sessionSearch?.restoreId ?? matches[selected]?.id);
+    if (mode === "archived") searchSort = searchSort === "created" ? "recent" : "created";
+    else searchSort = searchSort === "relevance" ? "created" : searchSort === "created" ? "recent" : "relevance";
     update("", id);
   };
   archive.onclick = () => {

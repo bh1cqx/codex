@@ -1179,7 +1179,7 @@ export function createAgentClient({
   let serial = 0;
   let nextActivityOrder = 0;
   const pending = new Map();
-  let savedSearchVisit, childAgentVisit;
+  let savedSearchVisit, savedSearchRenames, childAgentVisit;
   let visible = THREAD_PAGE;
   let catalogByCreation = false;
   let listing, catalogPeer, sessionBatch;
@@ -3416,6 +3416,7 @@ export function createAgentClient({
   function cancelSavedSearches() {
     savedSearchVisit?.abort();
     savedSearchVisit = null;
+    savedSearchRenames = null;
   }
 
   async function savedSearchPage(
@@ -8239,6 +8240,8 @@ export function createAgentClient({
                     pinnedSectionId && p.sectionId === pinnedSectionId,
                   ),
                 };
+      if (method === "thread/name/updated")
+        savedSearchRenames?.set(id, fields.name);
       if (fields.status && childAgentVisit?.current()) {
         childAgentVisit.pendingStatuses?.set(id, fields.status);
         const child = childAgentVisit.rows.get(id);
@@ -9166,7 +9169,11 @@ export function createAgentClient({
       recentArchive = null;
       changed();
     },
+    savedSearchName(id) {
+      return savedSearchRenames?.get(id);
+    },
     searchSessions(searchTerm, cursor = null, sortKey = "recency_at") {
+      savedSearchRenames ??= new Map();
       return savedSearchPage({ cursor, sortKey, searchTerm }, false);
     },
     async listTmuxSessions() {
