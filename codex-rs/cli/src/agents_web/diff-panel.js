@@ -394,6 +394,8 @@ export function installDiffPanel({
   onClose,
   onPopOut,
   canPopOut,
+  canCopyLink,
+  onCopyLink,
   onSelect,
   onAsk,
   onOpenFile,
@@ -570,13 +572,15 @@ export function installDiffPanel({
   const layout = $("diff-layout"),
     filter = $("diff-filter"),
     foldAll = $("diff-fold-all");
-  const wrap = $("diff-wrap");
-  wrap.addEventListener("mousedown", (event) => {
-    if (event.button === 0 && selectionTouches(details)) {
-      event.preventDefault();
-      wrap.focus({ preventScroll: true });
-    }
-  });
+  const wrap = $("diff-wrap"),
+    copyLink = $("diff-copy-link");
+  for (const action of [wrap, copyLink])
+    action.addEventListener("mousedown", (event) => {
+      if (event.button === 0 && selectionTouches(details)) {
+        event.preventDefault();
+        action.focus({ preventScroll: true });
+      }
+    });
   const reading = installViewerDisplay(
     panel,
     wrap,
@@ -908,9 +912,10 @@ export function installDiffPanel({
     extending = false,
     asking = false;
 
-  function syncPopOut() {
+  function syncLinkActions() {
     $("diff-popout").disabled =
       Boolean(picked?.preparingLink) || canPopOut?.() === false;
+    copyLink.hidden = !canCopyPick();
   }
 
   function clearPick(message = "Select lines in one patch.") {
@@ -924,7 +929,7 @@ export function installDiffPanel({
       row.removeAttribute("data-line-selected");
     picked = null;
     pendingPick = null;
-    syncPopOut();
+    syncLinkActions();
     extending = false;
     extend.hidden = true;
     openFile.hidden = true;
@@ -943,6 +948,32 @@ export function installDiffPanel({
       blocks.has(picked.block)
     );
   }
+  function uniquePick(selection, { groupPath, model }) {
+    const file = filesByPath.get(groupPath);
+    if (file !== selection.checkedFile) {
+      selection.checkedFile = file;
+      selection.unique =
+        file?.byKey.get(model.key) === model &&
+        !file.models.some((other) => other !== model && samePatch(other, model, model.patch.text));
+    }
+    return selection.unique;
+  }
+  function recordedLink() {
+    if (!currentPick()) return null;
+    if (!picked.link) return picked.link ?? null;
+    return uniquePick(picked, blocks.get(picked.block)) ? picked.link : "";
+  }
+  function canCopyPick() {
+    return Boolean(
+      onCopyLink && picked?.link && canCopyLink?.() &&
+      getState().thread?.canAcceptDirectInput !== false && recordedLink(),
+    );
+  }
+  copyLink.onclick = () => {
+    const selection = picked;
+    const current = () => picked === selection && canCopyPick();
+    if (current()) void onCopyLink(reference, turnId, turnScope, selection.link, current);
+  };
   async function selectionDigest(model, mask) {
     const patch = await (model.pickDigest ??= previewLineHash(
       JSON.stringify([
@@ -960,27 +991,17 @@ export function installDiffPanel({
 
   async function preparePickLink(current, info) {
     current.preparingLink = true;
-    syncPopOut();
+    syncLinkActions();
     try {
-      const model = info.model;
-      const siblings = filesByPath.get(info.groupPath).models;
-      const ambiguous = siblings.some(
-        (other) => other !== model && samePatch(other, model, model.patch.text),
-      );
       const mask = patchRowMask(current.rows);
-      current.link = ambiguous
-        ? ""
-        : JSON.stringify([
-            info.turnId,
-            info.path,
-            await selectionDigest(model, mask),
-            mask,
-          ]);
+      current.link = uniquePick(current, info)
+        ? JSON.stringify([info.turnId, info.path, await selectionDigest(info.model, mask), mask])
+        : "";
     } catch {
       current.link = "";
     } finally {
       current.preparingLink = false;
-      if (picked === current) syncPopOut();
+      if (picked === current) syncLinkActions();
     }
   }
 
@@ -1087,8 +1108,8 @@ export function installDiffPanel({
     extend.hidden = !rows.length;
     const current = picked;
     if (
-      !git && rows.length && onPopOut &&
-      !document.documentElement.hasAttribute("data-diff-window")
+      !git && rows.length &&
+      (onCopyLink || (onPopOut && !document.documentElement.hasAttribute("data-diff-window")))
     )
       void preparePickLink(current, info);
     if (rows.length)
@@ -1592,7 +1613,7 @@ export function installDiffPanel({
   };
   $("diff-this-turn").onclick = () => select(null, turnId, "turn");
   $("diff-popout").onclick = () =>
-    onPopOut(reference, turnId, turnScope, git, currentPick() ? picked.link : null);
+    onPopOut(reference, turnId, turnScope, git, recordedLink());
   function dismiss() {
     if (!expandedInline) return onClose();
     expandedInline = false;
@@ -2498,7 +2519,7 @@ export function installDiffPanel({
         asking || !onAsk || state.thread?.canAcceptDirectInput === false;
     restoreAnchor(details, anchor);
     if (!findForm.hidden) paintFind(false);
-    syncPopOut();
+    syncLinkActions();
     if (
       pendingPick && confirmed && pendingPick.snapshot !== diff &&
       (complete || !pendingPick.target || state.turns.some((turn) => turn.id === pendingPick.target.turn))
