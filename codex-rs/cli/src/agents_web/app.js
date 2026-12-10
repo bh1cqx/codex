@@ -896,6 +896,7 @@ let previousFirst;
 let lastError;
 let previousMain;
 const sending = new Map();
+const directoryRequests = new Map();
 const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
 const mobileActivityLayout = matchMedia(
   "(max-width: 760px), (pointer: coarse)",
@@ -11952,6 +11953,7 @@ const commands = [
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
   ["new", "Start a session in this working directory"],
+  ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
   ["history", "Recall a previous prompt into your draft (Ctrl+R)"],
   ["goal", "Create or manage this session’s goal"],
@@ -11993,6 +11995,7 @@ function recordCommand(name) {
 
 const otherSessionCommands = new Set([
   "agents",
+  "cd",
   "new",
   "resume",
   "fork",
@@ -12332,6 +12335,7 @@ function updatePicker() {
     const options = commands
       .filter(([name]) => !sessionWindow || !otherSessionCommands.has(name))
       .filter(([name]) => name !== "goal" || client.goalScope())
+      .filter(([name]) => name !== "cd" || directoryActionAvailable(state.selectedId))
       .filter(
         ([name]) =>
           (!sideSelected() || sideCommands.has(name)) &&
@@ -13459,6 +13463,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       "side",
       "btw",
       "new",
+      "cd",
       "model",
       "rename",
       "resume",
@@ -13509,6 +13514,8 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     }
     case "fork":
       return forkSelectedSession();
+    case "cd":
+      return continueInDirectory(thread, args);
     case "history":
       return recallPrompt();
     case "resume": {
@@ -15854,13 +15861,63 @@ function focusPickerChoice(event, choice) {
     behavior: "instant",
   });
 }
-function recentDirectories(field, choose, forFilter = false) {
+function directoryPathField(field, pathHint, initial) {
+  function selectPath(path) {
+    field.value = directoryPathText(path);
+    setPathEscaping(field.value !== path);
+  }
+  function setPathEscaping(escaped) {
+    pathHint.hidden = !escaped;
+    if (pathHint.hidden) field.removeAttribute("aria-describedby");
+    else field.setAttribute("aria-describedby", pathHint.id);
+  }
+  function workingDirectory() {
+    const text = field.value;
+    if (pathHint.hidden) return text;
+    return text.replace(/\\(\\|n|t|r|x20|u[\da-fA-F]{4}|.?)/gu, (_, escape) => {
+      if (escape.startsWith("u") && escape.length === 5) {
+        const code = parseInt(escape.slice(1), 16);
+        if (code && (code < 0xd800 || code > 0xdfff))
+          return String.fromCharCode(code);
+      }
+      const decoded = {
+        "\\": "\\",
+        "n": "\n",
+        "t": "\t",
+        "r": "\r",
+        "x20": " ",
+      }[escape];
+      if (decoded !== undefined) return decoded;
+      throw new Error(
+        "Invalid path escape. Write \\\\ for a literal backslash.",
+      );
+    });
+  }
+  pathHint.textContent = "Escaped path. Use \\\\ for a backslash, \\n, \\r or \\t for line breaks and tabs, \\x20 for a space, or \\uXXXX for Unicode.";
+  selectPath(initial);
+  let selectingAll = false;
+  field.addEventListener("beforeinput", () => {
+    selectingAll =
+      field.selectionStart === 0 &&
+      field.selectionEnd === field.value.length;
+  });
+  field.addEventListener("input", () => {
+    if (selectingAll || !field.value.startsWith("/"))
+      setPathEscaping(false);
+    selectingAll = false;
+  });
+  return { select: selectPath, value: workingDirectory };
+}
+
+function recentDirectories(field, choose, forFilter = false, showFullPaths = false) {
   let directories = forFilter ? null : catalogDirectories();
   const section = el("section", "recent-directories");
   if (forFilter) section.classList.add("directory-filter-choices");
   const heading = el("div", "directory-heading");
   const fullPaths = el("input");
   fullPaths.type = "checkbox";
+  fullPaths.checked = showFullPaths;
+  section.classList.toggle("full-paths", showFullPaths);
   const label = el("label");
   label.append(fullPaths, "Full paths");
   heading.append(el("h3", "", "Recent directories"), label);
@@ -16005,6 +16062,190 @@ function recentDirectories(field, choose, forFilter = false) {
     },
   };
 }
+function showContinueDirectoryDialog({
+  thread, account, current, prepare, confirm, onCreated, initialDirectory = "",
+}) {
+  if (!current() || document.querySelector("dialog[open]") || !thread?.id || !thread.cwd) return;
+  const modal = $("dialog"), form = $("dialog-form");
+  const body = el("div", "continue-directory");
+  const source = el("dl"), sourceName = el("dd", "directory-path");
+  const pathText = (path) => {
+    const node = el("bdi", "", directoryPathText(path));
+    node.dir = "auto";
+    return node;
+  };
+  sourceName.append(pathText(thread.cwd));
+  source.append(el("dt", "", "Current directory"), sourceName);
+  const label = el("label", "", "Destination directory");
+  const field = el("input", "answer-field");
+  field.id = "continue-directory-path";
+  field.autocomplete = "off";
+  field.autocapitalize = "none";
+  field.spellcheck = false;
+  label.append(field);
+  const hint = el("small", "directory-policy");
+  hint.id = "continue-directory-path-hint";
+  const path = directoryPathField(field, hint, initialDirectory);
+  const choices = recentDirectories(field, (value) => {
+    path.select(value);
+    field.dispatchEvent(new Event("input"));
+    reviewButton.focus({ preventScroll: true });
+  }, false, true).section;
+  const review = el("section", "directory-review");
+  const reviewTitle = el("h3", "", "Review destination");
+  reviewTitle.id = "continue-directory-review";
+  reviewTitle.tabIndex = -1;
+  review.setAttribute("aria-labelledby", reviewTitle.id);
+  review.hidden = true;
+  const feedback = el("p", "directory-feedback");
+  feedback.setAttribute("role", "status");
+  const cancel = button("Cancel", "secondary", () => modal.close());
+  const reviewButton = button("Review directory", "primary", () => void check());
+  const accept = button("", "primary", () => void submit());
+  accept.hidden = true;
+  body.append(source, label, hint, choices, review, feedback);
+  let prepared, version = 0, pending = false, attempted = false;
+  const attached = () => modal.open && body.parentNode === $("dialog-body");
+  const valid = () => attached() && current();
+  function clearReview() {
+    version++;
+    prepared = null;
+    attempted = false;
+    review.hidden = accept.hidden = true;
+    review.replaceChildren();
+    reviewButton.hidden = false;
+    reviewButton.disabled = !field.value;
+    choices.inert = false;
+    field.readOnly = false;
+    feedback.textContent = "";
+  }
+  function fact(list, name, value, isPath = false) {
+    const term = el("dt", "", name), definition = el("dd", isPath ? "directory-path" : "");
+    if (isPath) definition.append(pathText(value));
+    else definition.textContent = value;
+    list.append(term, definition);
+  }
+  function present(next) {
+    if (next?.threadId !== thread.id || typeof next.operationId !== "string" || !next.operationId ||
+        !["start","fork"].includes(next.mode) || !["trusted","untrusted","unrecorded"].includes(next.trust) ||
+        typeof next.destinationCwd !== "string" || !next.destinationCwd ||
+        typeof next.sourceCwd !== "string" || !next.sourceCwd ||
+        next.destinationCwd === next.sourceCwd ||
+        typeof next.permissions?.profile !== "string" || !next.permissions.profile ||
+        (next.trust === "unrecorded" && (typeof next.trustRoot !== "string" || !next.trustRoot)))
+      throw new Error("Could not verify this destination. Review the directory again.");
+    const trust = next.trust === "unrecorded";
+    const summary = el("dl");
+    fact(summary, "Destination", next.destinationCwd, true);
+    fact(summary, "Directory trust", {trusted:"Trusted",untrusted:"Untrusted",unrecorded:"No recorded choice"}[next.trust]);
+    const history = el("p", "", next.mode === "fork"
+      ? "The new session will include this session’s saved conversation."
+      : "This session has no saved conversation. A new session will start in the destination directory.");
+    const nodes = [reviewTitle, summary, history];
+    if (trust) {
+      const notice = el("p", "", "Trust ");
+      notice.append(pathText(next.trustRoot), " to review the permissions for the new session.");
+      nodes.push(notice);
+    } else {
+      const permissions = el("dl");
+      fact(permissions, "Permissions", next.permissions.profile);
+      if (typeof next.permissions.networkAccess === "boolean")
+        fact(permissions, "Network access", next.permissions.networkAccess ? "Enabled" : "Restricted");
+      const policy = next.permissions.approvalPolicy;
+      const approval = {"untrusted":"For untrusted commands","on-request":"On request","on-failure":"On failure","never":"Never"}[policy];
+      if (policy != null) fact(permissions,"Ask for approval",approval || (typeof policy === "string" ? policy : "Custom policy"));
+      if (next.permissions.approvalsReviewer) fact(permissions, "Approval reviewer", approvalReviewerLabel(next.permissions.approvalsReviewer));
+      const roots = next.permissions.workspaceRoots;
+      if (Array.isArray(roots) && roots.length && !(roots.length === 1 && roots[0] === next.destinationCwd)) {
+        const term = el("dt", "", "Workspace roots"), value = el("dd", "directory-path");
+        for (const root of roots) value.append(pathText(root));
+        permissions.append(term,value);
+      }
+      nodes.push(permissions);
+    }
+    prepared = next;
+    sourceName.replaceChildren(pathText(next.sourceCwd));
+    review.replaceChildren(...nodes);
+    review.hidden = false;
+    reviewButton.hidden = true;
+    choices.hidden = true;
+    accept.hidden = false;
+    accept.disabled = false;
+    accept.textContent = trust ? "Trust directory" : "Create session";
+    reviewTitle.focus({ preventScroll: true });
+    reviewTitle.scrollIntoView({ block: "start", inline: "nearest" });
+  }
+  async function check() {
+    if (!valid() || pending || reviewButton.disabled || !field.value) return;
+    clearReview();
+    const request = version;
+    reviewButton.disabled = true;
+    feedback.textContent = "Checking directory…";
+    try {
+      const result = await prepare(path.value());
+      if (!valid() || request !== version) return;
+      present(result);
+      feedback.textContent = "";
+    } catch (error) {
+      if (!valid() || request !== version) return;
+      clearReview();
+      feedback.textContent = error.message || "Could not check this directory.";
+    }
+  }
+  async function submit() {
+    if (!valid() || pending || !prepared || accept.hidden) return;
+    const preview = prepared, trust = preview.trust === "unrecorded", request = version;
+    pending = true;
+    attempted = true;
+    field.readOnly = true;
+    choices.inert = true;
+    accept.disabled = true;
+    feedback.textContent = trust ? "Saving directory trust…" : "Creating session…";
+    try {
+      const answer = await confirm(preview, trust);
+      if (!valid() || request !== version) return;
+      if (answer?.state === "review" && trust && answer.preview?.trust === "trusted" &&
+          answer.preview.destinationCwd === preview.destinationCwd && answer.preview.sourceCwd === preview.sourceCwd) {
+        present(answer.preview);
+        attempted = false;
+        feedback.textContent = "";
+      } else if (!trust && answer?.state === "completed" && answer.replacement?.sourceThreadId === thread.id &&
+                 typeof answer.replacement.threadId === "string" && answer.replacement.threadId &&
+                 answer.replacement.threadId !== thread.id &&
+                 answer.replacement.cwd === preview.destinationCwd && answer.replacement.mode === preview.mode) {
+        modal.close();
+        onCreated(answer.replacement);
+      } else throw new Error("Could not verify the new session. Check the session list.");
+    } catch (error) {
+      if (!valid() || request !== version) return;
+      if (error.code === -32602) {
+        clearReview();
+        feedback.textContent = error.message || "Review the destination again.";
+        field.focus();
+        return;
+      }
+      feedback.textContent = error.message || "Could not confirm this request.";
+      accept.textContent = "Check request again";
+    } finally {
+      pending = false;
+      if (valid() && request === version) {
+        field.readOnly = attempted;
+        choices.inert = attempted;
+        accept.disabled = false;
+      }
+    }
+  }
+  field.addEventListener("input", clearReview);
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!prepared && !pending) void check();
+  };
+  dialog("Continue in another directory", body, [cancel, reviewButton, accept], account);
+  refreshDialog = () => { if (attached() && !current()) modal.close(); };
+  clearReview();
+  field.focus();
+}
+
 function selectDirectory(path) {
   reconnectFilter = null;
   unverifiedDirectory = "";
@@ -16488,37 +16729,8 @@ function editDialog(mode, target = state?.thread, project) {
         ? "Archive session?"
         : "Rename session";
   let field, body, summary, pathHint;
-  function selectPath(path) {
-    field.value = directoryPathText(path);
-    setPathEscaping(field.value !== path);
-  }
-  function setPathEscaping(escaped) {
-    pathHint.hidden = !escaped;
-    if (pathHint.hidden) field.removeAttribute("aria-describedby");
-    else field.setAttribute("aria-describedby", pathHint.id);
-  }
-  function workingDirectory() {
-    const text = field.value;
-    if (pathHint.hidden) return text;
-    return text.replace(/\\(\\|n|t|r|x20|u[\da-fA-F]{4}|.?)/gu, (_, escape) => {
-      if (escape.startsWith("u") && escape.length === 5) {
-        const code = parseInt(escape.slice(1), 16);
-        if (code && (code < 0xd800 || code > 0xdfff))
-          return String.fromCharCode(code);
-      }
-      const decoded = {
-        "\\": "\\",
-        "n": "\n",
-        "t": "\t",
-        "r": "\r",
-        "x20": " ",
-      }[escape];
-      if (decoded !== undefined) return decoded;
-      throw new Error(
-        "Invalid path escape. Write \\\\ for a literal backslash.",
-      );
-    });
-  }
+  let pathInput;
+
   if (archiving) {
     body = el(
       "p",
@@ -16546,24 +16758,9 @@ function editDialog(mode, target = state?.thread, project) {
     field.autocomplete = "off";
     if (creating) {
       field.placeholder = "Use the launch directory";
-      pathHint = el(
-        "small",
-        "",
-        "Escaped path. Use \\\\ for a backslash, \\n, \\r or \\t for line breaks and tabs, \\x20 for a space, or \\uXXXX for Unicode.",
-      );
+      pathHint = el("small");
       pathHint.id = "create-directory-hint";
-      selectPath(target?.cwd ?? "");
-      let selectingAll = false;
-      field.addEventListener("beforeinput", () => {
-        selectingAll =
-          field.selectionStart === 0 &&
-          field.selectionEnd === field.value.length;
-      });
-      field.addEventListener("input", () => {
-        if (selectingAll || !field.value.startsWith("/"))
-          setPathEscaping(false);
-        selectingAll = false;
-      });
+      pathInput = directoryPathField(field, pathHint, target?.cwd ?? "");
       field.spellcheck = false;
       field.setAttribute("autocapitalize", "none");
     } else
@@ -16605,7 +16802,7 @@ function editDialog(mode, target = state?.thread, project) {
         label,
         pathHint,
         recentDirectories(field, (path) => {
-          selectPath(path);
+          pathInput.select(path);
           field.dispatchEvent(new Event("input"));
           submit.focus({ preventScroll: true });
         }).section,
@@ -16632,7 +16829,7 @@ function editDialog(mode, target = state?.thread, project) {
       if (!creating && !sideArchive && !sessionById(id))
         throw new Error("This session is no longer available.");
       if (creating) {
-        const created = await client.createSession(workingDirectory(), {
+        const created = await client.createSession(pathInput.value(), {
           summary: summary.value,
           projectId: project?.id,
         });
@@ -16747,6 +16944,139 @@ async function forkSelectedSession(lastTurnId, parent) {
   const id = await client.forkSession(lastTurnId, parent);
   if (!id || id !== state.selectedId) return false;
   updateUrl(id);
+}
+function savedDirectoryRequest(key) {
+  if (directoryRequests.has(key)) return directoryRequests.get(key);
+  let value = history.state?.[key];
+  try {
+    value ??= JSON.parse(sessionStorage.getItem(key) ?? "null");
+  } catch {}
+  if (value && sessionIdPattern.test(value.operationId) &&
+      typeof value.destinationCwd === "string" && value.destinationCwd &&
+      typeof value.sourceCwd === "string" && value.sourceCwd &&
+      ["fork", "start"].includes(value.mode)) {
+    directoryRequests.set(key, value);
+    return value;
+  }
+  return null;
+}
+function rememberDirectoryRequest(key, preview) {
+  if (!sessionIdPattern.test(preview.operationId))
+    throw new Error("Codex returned an invalid directory request.");
+  const { operationId, sourceCwd, destinationCwd, mode } = preview;
+  const record = { operationId, sourceCwd, destinationCwd, mode };
+  directoryRequests.set(key, record);
+  try { sessionStorage.setItem(key, JSON.stringify(record)); }
+  catch {
+    try { history.replaceState({ ...history.state, [key]: record }, ""); } catch {}
+  }
+}
+function forgetDirectoryRequest(key, operationId) {
+  if (savedDirectoryRequest(key)?.operationId !== operationId) return;
+  directoryRequests.delete(key);
+  try { sessionStorage.removeItem(key); } catch {}
+  if (history.state?.[key]) {
+    const remaining = { ...history.state };
+    delete remaining[key];
+    try { history.replaceState(remaining, ""); } catch {}
+  }
+}
+function directoryActionAvailable(id) {
+  return !accountResetting && !draftScope.pending && client.canContinueDirectory(id);
+}
+async function continueInDirectory(thread, initialDirectory = "") {
+  const id = thread?.id;
+  const scope = id && client.directoryScope(id);
+  const current = () => scope?.current() && !accountResetting && !draftScope.pending;
+  if (!current() || !directoryActionAvailable(id) ||
+      (sending.has(id) && sending.get(id) !== "command"))
+    throw new Error("Open an idle primary session with no queued messages to change directories.");
+  const account = state.catalogAccount;
+  const modal = $("dialog");
+  const identity = await readDraftIdentity();
+  if (!current() || modal.open) return false;
+  if (typeof identity?.owner !== "string" || !/^[a-f0-9]{64}$/.test(identity.owner))
+    throw new Error("Codex could not verify the session owner. Reconnect and try again.");
+  const key = `codex-pending-directory:${identity.owner}:${id}`;
+  const reportHere = (error) => { if (current()) showError(error); };
+  async function openCreated(result, operationId) {
+    if (!current()) return;
+    try {
+      if (await scope.open(result)) {
+        updateUrl(result.threadId);
+        forgetDirectoryRequest(key, operationId);
+      } else if (current()) {
+        throw new Error("The new session could not be opened. Check the directory request again.");
+      }
+    } catch (error) { reportHere(error); }
+  }
+  const pending = savedDirectoryRequest(key);
+  if (pending) {
+    const pendingId = pending.operationId;
+    const status = await scope.status(pendingId);
+    if (!current() || savedDirectoryRequest(key)?.operationId !== pendingId || modal.open) return false;
+    const matches = status?.threadId === id && status.sourceCwd === pending.sourceCwd &&
+      status.destinationCwd === pending.destinationCwd && status.mode === pending.mode;
+    if (matches && status.state === "completed" && status.replacement?.sourceThreadId === id &&
+        sessionIdPattern.test(status.replacement.threadId) && status.replacement.threadId !== id &&
+        status.replacement.cwd === pending.destinationCwd && status.replacement.mode === pending.mode) {
+      const body = el("div");
+      body.append(el("p", "", "Your session was created in this directory."),
+        el("bdi", "directory-path", directoryPathText(status.replacement.cwd)));
+      dialog("Directory request", body, [
+        button("Stay here", "secondary", () => {
+          if (current()) forgetDirectoryRequest(key, pendingId);
+          modal.close();
+        }),
+        button("Open new session", "primary", () => {
+          modal.close();
+          void openCreated(status.replacement, pendingId);
+        }),
+      ], account);
+      refreshDialog = () => { if (!current() && modal.open) modal.close(); };
+      return true;
+    }
+    if (!matches || !["ready", "failed"].includes(status?.state)) {
+      const waiting = status?.state === "pending";
+      const message = waiting ? "Codex is still processing this directory request."
+        : "Codex could not verify the outcome. Check the session list before starting another request.";
+      const check = button("Check again", "primary", () => {
+        modal.close();
+        if (current()) void continueInDirectory(thread, initialDirectory).catch(reportHere);
+      });
+      const close = button("Close", "secondary", () => modal.close());
+      const dismiss = button("Dismiss request", "secondary", () => {
+        if (current()) forgetDirectoryRequest(key, pendingId);
+        modal.close();
+      });
+      dialog("Directory request", el("p", "", message), waiting ? [close, check] : [close, dismiss, check], account);
+      refreshDialog = () => { if (!current() && modal.open) modal.close(); };
+      return true;
+    }
+    forgetDirectoryRequest(key, pendingId);
+  }
+  if (!current() || !client.canContinueDirectory(id)) return false;
+  let confirmedId;
+  showContinueDirectoryDialog({
+    thread, account, initialDirectory,
+    current: () => current() && client.canContinueDirectory(id),
+    prepare: scope.prepare,
+    async confirm(preview, trustDirectory) {
+      confirmedId = preview.operationId;
+      rememberDirectoryRequest(key, preview);
+      try {
+        const result = await scope.confirm(confirmedId, trustDirectory);
+        if (trustDirectory && result?.state === "review")
+          forgetDirectoryRequest(key, confirmedId);
+        return result;
+      } catch (error) {
+        if (error.code === -32602) forgetDirectoryRequest(key, confirmedId);
+        throw error;
+      }
+    },
+    onCreated: (result) => void openCreated(result, confirmedId),
+  });
+  return true;
 }
 function visitSessionOrigin(control, child, kind) {
   const target = client.sessionOrigin(kind);
@@ -17291,6 +17621,7 @@ const syncHeaderActions = installHeaderActions({
   getGoalLabel: () =>
     client.goalScope() && (state.goal ? "Manage goal" : "Create goal…"),
   canShowOutline,
+  canChangeDirectory: directoryActionAvailable,
   canRevert: () =>
     client.canRevert() &&
     (state.hasOlderTurns || checkpointTurns().some(checkpointPrompt)),
@@ -17322,6 +17653,8 @@ const syncHeaderActions = installHeaderActions({
       openPreferences();
     } else if (action === "background-commands") {
       showBackgroundCommands();
+    } else if (action === "change-directory") {
+      busy(item, () => continueInDirectory(thread));
     } else if (action === "fork") {
       busy(item, () => {
         if (state.selectedId === thread.id) return forkSelectedSession();

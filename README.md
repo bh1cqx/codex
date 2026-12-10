@@ -81,6 +81,10 @@ Choose **New session** to use the launch directory, type a path, or pick a recen
 
 When choosing a recent directory, press **Down** from the input to focus the first match. **Home** and **End** move to the first and last matches. **Page Up** and **Page Down** move through a long list a screen at a time. Press **Enter** to choose the focused path.
 
+To keep a conversation when changing directories, open an idle primary session and choose **Session actions → Continue in another directory…**, or enter `/cd` followed by a path. Choose **Review directory** to see the resolved path and the permissions Codex will use there. If the destination needs a trust decision, **Trust directory** shows the resulting permissions before you choose **Create session**.
+
+The new session opens in the same tab with its own working directory and a copy of the saved conversation. An empty source starts a fresh session. Your original session, its draft, and other tabs stay where they were. If the connection drops during creation, reopen **Continue in another directory…** in the source session to check the request.
+
 You can write your next reply while the daemon confirms a submission, including a prompt sent with `/plan`, `/review`, `/side`, or `/btw`. A rejected message returns to its original draft. If the connection drops before confirmation, check the conversation or queue, then open **Unconfirmed drafts** to restore or dismiss the message. After a reload, the recovery entry names any images to reattach. If the browser cannot save a recovery copy, the original prompt stays in the editor and shows **Sending…** until the request finishes.
 
 If the connection drops while removing a queued message, the browser checks that session’s queue when you reopen it or reconnect. A message still in the queue stays there. If it has disappeared, **Add to draft** lets you recover the captured message for editing. If the queue is unavailable, you can copy the text or retry the check.
