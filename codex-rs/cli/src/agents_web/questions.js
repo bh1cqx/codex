@@ -869,11 +869,27 @@ export function questionDetails(rows, renderInline) {
   return list;
 }
 
+export function watchDirectoryFit(plain, details) {
+  const summary = details.querySelector("summary");
+  function fit() {
+    if (!plain.clientWidth) return;
+    const fits = plain.scrollWidth <= plain.clientWidth && !/[\r\n]/.test(plain.textContent);
+    if (details.hidden === fits) return;
+    const focused = fits ? details.contains(document.activeElement) : document.activeElement === plain;
+    if (fits) details.open = false;
+    details.hidden = fits;
+    if (focused) (fits ? plain : summary).focus({ preventScroll: true });
+  }
+  new ResizeObserver(() => requestAnimationFrame(fit)).observe(plain);
+  return fit;
+}
+
 // The inbox attaches only the session the reader chooses. Decisions stay bound to their original owner.
 export function installDecisionInbox({
   getState,
   catalogStatus,
   threadTitle,
+  directoryLabel,
   sessionQuestion,
   sessionSearchPattern,
   approvalTitle,
@@ -894,6 +910,9 @@ export function installDecisionInbox({
     body = $("decisions"),
     picker = $("choice"),
     filter = $("query");
+  const location = $("location"), pathDetails = $("location-details");
+  const fitDirectory = watchDirectoryFit(location, pathDetails);
+  let directoryOwner;
   let selected,
     original,
     opener,
@@ -916,6 +935,29 @@ export function installDecisionInbox({
   const isDecision = (kind) => kind === "input" || kind === "approval";
   const setText = (el, text) => {
     if (el.textContent !== text) el.textContent = text;
+  };
+  function setDirectory(owner, path = "") {
+    const changed = owner !== directoryOwner || location.textContent !== path;
+    if (changed) {
+      const focused = pathDetails.contains(document.activeElement) || document.activeElement === location;
+      directoryOwner = owner;
+      pathDetails.open = false;
+      setText(location, path);
+      setText($("location-full"), path);
+      $("directory").hidden = !path;
+      if (path) fitDirectory();
+      if (focused && panel.open) {
+        const target = !path ? $("owner") : pathDetails.hidden ? location : pathDetails.querySelector("summary");
+        target.focus({ preventScroll: true });
+      }
+    }
+    setText($("location-label"), path ? directoryLabel(path) : "");
+  }
+  $("select-location").onclick = () => {
+    const state = getState();
+    if (panel.open && pathDetails.open && directoryOwner === selected?.id && draftOwner === state.catalogAccount &&
+        state.selectedId === directoryOwner && state.mainId === directoryOwner)
+      window.getSelection()?.selectAllChildren($("location-full"));
   };
   function selectDecision(choice) {
     if (!choice) return;
@@ -1263,6 +1305,7 @@ export function installDecisionInbox({
     $("next").hidden = true;
     const id = selected?.id;
     if (!id) {
+      setDirectory(null);
       $("picker").hidden = true;
       setText($("owner"), "Select a session");
       setText($("status"), "Choose a session to review its current request.");
@@ -1270,7 +1313,7 @@ export function installDecisionInbox({
     }
     const owner = s.threads.find((t) => t.id === id);
     setText($("owner"), owner ? titleFor(owner) : selected.title);
-    setText($("location"), owner?.cwd ?? selected.cwd);
+    setDirectory(id, owner?.cwd ?? selected.cwd);
     const attached =
       s.connection === "connected" &&
       !s.loadingThread &&
@@ -1425,7 +1468,7 @@ export function installDecisionInbox({
     chosen = chosenRequest = cardVersion = listVersion = null;
     choices = [];
     body.replaceChildren();
-    setText($("location"), "");
+    setDirectory(null);
     panel.dataset.pane = "list";
     panel.toggleAttribute("data-direct", Boolean(direct));
     panel.showModal();
@@ -1464,6 +1507,7 @@ export function installDecisionInbox({
     pressed = null;
     clearTimeout(releaseTimer);
     panel.close();
+    setDirectory(null);
     if (restore && wasSelected && current.selectedId === wasSelected && from)
       restoreOwner(from.id, from.side);
     const target = opener;

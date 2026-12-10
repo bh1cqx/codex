@@ -5791,24 +5791,24 @@ dialog h2 {
   font: var(--other-font-size, 12px) var(--mono);
 }
 .catalog-preview-path { position: relative; }
-#catalog-preview-directory {
+.catalog-preview-path > bdi {
   display: block;
   white-space: pre;
   overflow: hidden;
 }
-#catalog-preview-path-details:not([hidden]) + #catalog-preview-directory {
+.catalog-preview-path > details:not([hidden]) + bdi {
   position: absolute;
   inset-inline: 0;
   inset-block-start: 0;
   visibility: hidden;
 }
-#catalog-preview-path-details summary {
+.catalog-preview-path summary {
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#catalog-preview-path-full {
+.catalog-preview-path details > bdi {
   display: block;
   white-space: pre-wrap;
   user-select: text;
@@ -5893,7 +5893,7 @@ dialog h2 {
   line-height: 1.5;
 }
 @media (pointer: coarse) {
-  #catalog-preview-path-details summary {
+  .catalog-preview-path summary {
     min-height: 44px;
     align-content: center;
   }
