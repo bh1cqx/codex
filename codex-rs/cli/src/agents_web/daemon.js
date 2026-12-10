@@ -2601,6 +2601,38 @@ export function createAgentClient({
     updateRow(id, fields);
   }
 
+  function catalogFailureMessage(error) {
+    if (typeof error?.message !== "string") return;
+    let message = error.message.trim();
+    // Some providers put their whole JSON error response in the message field.
+    if (message.startsWith("{") || message.startsWith("[")) {
+      if (message.length > 16_384) return;
+      try {
+        const body = JSON.parse(message);
+        const reason = body?.error?.message ?? body?.message;
+        if (typeof reason !== "string") return;
+        message = reason.trim();
+      } catch {
+        return;
+      }
+      if (message.startsWith("{") || message.startsWith("[")) return;
+    }
+    if (!message) return;
+    const { text, end } = catalogExcerpt(message);
+    return end === undefined ? text : text.slice(0, end) + "…";
+  }
+
+  function catalogTurn(turn) {
+    const summary = {
+      id: turn.id,
+      status: turn.status,
+      startedAt: turn.startedAt,
+      completedAt: turn.completedAt,
+    };
+    if (turn.status === "failed") summary.errorMessage = catalogFailureMessage(turn.error);
+    return summary;
+  }
+
   async function latestExchange(row, current, job, read = request) {
     const legacy = row.historyMode === "legacy";
     // Legacy rollouts support turn reads but do not have a paginated item index.
@@ -2628,13 +2660,7 @@ export function createAgentClient({
       for (const turn of turns.data) {
         if (!current()) return null;
         const latest = !job.latestTurn;
-        if (latest)
-          job.latestTurn = {
-            id: turn.id,
-            status: turn.status,
-            startedAt: turn.startedAt,
-            completedAt: turn.completedAt,
-          };
+        if (latest) job.latestTurn = catalogTurn(turn);
         const itemCursors = new Set();
         let cursor;
         do {
@@ -2822,12 +2848,7 @@ export function createAgentClient({
         return;
       fields = {
         currentOperation: null,
-        latestTurn: {
-          id: turn.id,
-          status: turn.status,
-          startedAt: turn.startedAt,
-          completedAt: turn.completedAt,
-        },
+        latestTurn: catalogTurn(turn),
       };
       if (
         method === "turn/started" &&
@@ -5455,7 +5476,16 @@ export function createAgentClient({
               cached?.version !== version(entry) ||
               cached?.retryAfter === 0
             ) {
-              if (!Object.hasOwn(batch.patches.get(row.id) ?? {}, "latestTurn"))
+              const sameFailedTurn =
+                entry.status.type === "systemError" &&
+                previous?.status.type === "systemError" &&
+                cached?.snippet.latestTurn?.status === "failed" &&
+                previous.latestTurn?.id === cached.snippet.latestTurn.id &&
+                version(previous) === version(entry);
+              if (
+                !sameFailedTurn &&
+                !Object.hasOwn(batch.patches.get(row.id) ?? {}, "latestTurn")
+              )
                 delete entry.latestTurn;
               if (
                 !Object.hasOwn(

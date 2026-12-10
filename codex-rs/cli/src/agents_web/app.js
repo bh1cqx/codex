@@ -3766,7 +3766,15 @@ function syncCatalogPreview(calendarChanged = false) {
   if (branchField.textContent !== (branch ?? ""))
     branchField.replaceChildren(...(branch ? [recordedBranchBadge(branch)] : []));
   branchField.hidden = !branch;
-  $("catalog-preview-failed").hidden = !hasFailedLastTurn(thread, runtime[0]);
+  const failed = hasFailedLastTurn(thread, runtime[0]);
+  $("catalog-preview-failed").hidden = !failed;
+  const showFailure =
+    failed || (runtime[0] === "error" && thread.latestTurn?.status === "failed");
+  const reason = (showFailure && thread.latestTurn.errorMessage) || "";
+  const failure = $("catalog-preview-failure");
+  const message = failure.querySelector("p");
+  if (message.textContent !== reason) message.textContent = reason;
+  failure.hidden = !reason;
   const receipt = state.connection === "connected" && client.canVerifyCatalogIds && thread.readState;
   previewMark.hidden = !receipt;
   previewMark.setAttribute("aria-disabled", String(view.pendingMark?.id === id && !view.pendingMark.confirmed));
@@ -3815,6 +3823,8 @@ function closeCatalogPreview(restore = true) {
   catalogPreview = null;
   $("catalog-preview-badge").replaceChildren();
   $("catalog-preview-failed").hidden = true;
+  $("catalog-preview-failure").hidden = true;
+  $("catalog-preview-failure").querySelector("p").textContent = "";
   previewLastActive.hidden = true;
   setTime(previewLastActive.querySelector("time"), null);
   previewMark.hidden = true;

@@ -167,7 +167,7 @@ Choose **Unread** to see sessions with unread results across all statuses, inclu
 
 In the mobile session list, a dot shows the connection is healthy when **Connected** would crowd the header. If the connection drops, the header spells out **Reconnecting**. On narrow phones, the session title gets its own line. On desktop and mobile, **More** contains the status filters and counts that do not fit in the row. In the session switcher, **Open here** marks the current conversation and **Previous session** returns to the last conversation you opened in this tab.
 
-Idle and saved sessions show **Last turn failed** above the last interaction when their most recent turn failed. Open the session to see the error.
+Idle and saved sessions show **Last turn failed** above the last interaction when their most recent turn failed. **Preview session** shows the failure reason when available. Open the conversation to read a longer message in full.
 
 Sessions waiting for you have a tinted row and a solid status badge. **Needs input** marks an unanswered question, including one Codex asked while continuing its work. **Approval** marks a decision about a command, file change, or permission. The **Needs you** filter brings these sessions together.
 

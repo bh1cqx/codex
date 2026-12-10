@@ -1,0 +1,362 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const ids = [1, 2, 3, 4].map(
+  (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+);
+const savedError =
+  "The provider timed out before it could finish <this request>. Try again.";
+const pagedError =
+  "The report could not be validated. Check the date range and try again.";
+const liveError = "The connection closed before the response finished.";
+const debugDetails = "Diagnostic detail reserved for the transcript.";
+const commandOutput = "Detailed stdout from a tool, not the turn error.";
+
+async function check(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 320 : 1360, height: 800 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  page.setDefaultTimeout(5000);
+  const calls = [];
+  const sessions = ids.map((id, index) => ({
+    id,
+    name: ["Invoice report", "Retry notes", "Delivery summary", "New account"][
+      index
+    ],
+    historyMode: index === 0 ? "legacy" : "paginated",
+    status: { type: "idle" },
+    cwd: "/project",
+    updatedAt: 100 - index,
+  }));
+  const error = (message) => ({
+    message,
+    additionalDetails: debugDetails,
+    codexErrorInfo: { other: {} },
+  });
+  const turns = [
+    {
+      id: "saved-failure",
+      status: "failed",
+      startedAt: 1,
+      error: error(savedError),
+    },
+    {
+      id: "paged-failure",
+      status: "failed",
+      startedAt: 2,
+      error: error(
+        JSON.stringify({
+          error: {
+            message: pagedError,
+            type: "invalid_request_error",
+            param: "input",
+          },
+          debug: debugDetails,
+        }),
+      ),
+    },
+    { id: "no-message", status: "failed", startedAt: 3, error: error("  ") },
+    {
+      id: "new-account",
+      status: "completed",
+      startedAt: 4,
+      error: error("An old failure does not describe this turn."),
+    },
+  ];
+  const items = [
+    {
+      id: "tool",
+      type: "commandExecution",
+      status: "failed",
+      command: "sample validation",
+      aggregatedOutput: commandOutput,
+    },
+    { id: "agent", type: "agentMessage", text: "The inventory is available." },
+    {
+      id: "user",
+      type: "userMessage",
+      content: [{ type: "text", text: "Check the inventory." }],
+    },
+  ];
+  let socket,
+    hold,
+    foreign = false,
+    markStatusRefresh = false;
+  const deferred = [];
+  const nextPaint = () =>
+    page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+  try {
+    await fixture([], ({ id, method, params, peer }) => {
+      socket = peer;
+      calls.push({ method, thread: params?.threadId });
+      const send = (result) => peer.send(JSON.stringify({ id, result }));
+      const index = ids.indexOf(params?.threadId);
+      if (method === "web/preferences/get")
+        send({
+          palette: "github",
+          colorScheme: "light",
+          desktopFontSizes: { other: 24, reply: 24 },
+          mobileFontSizes: { other: 24, reply: 24 },
+        });
+      else if (method === "thread/list") {
+        if (markStatusRefresh) sessions[1].name = "Refreshed retry notes";
+        send({
+          data:
+            params.archived || params.sectionId || params.sourceKinds?.length
+              ? []
+              : sessions.filter((_, i) => (foreign ? i === 3 : i < 3)),
+          nextCursor: null,
+          readStates: {},
+        });
+      } else if (method === "thread/turns/list" && index >= 0) {
+        const turn = { ...turns[index], items: items.toReversed() };
+        const reply = () => send({ data: [turn], nextCursor: null });
+        if (hold === index) deferred.push(reply);
+        else reply();
+      } else if (method === "thread/items/list") {
+        assert.equal(params.deferOutput.commandExecution, true);
+        send({
+          data: items.map((item) => ({ turnId: params.turnId, item })),
+          nextCursor: null,
+        });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const row = (i) => page.locator(`#session-entry-${ids[i]} .session-row`);
+    const preview = page.locator("#catalog-preview");
+    const reason = preview.getByRole("region", {
+      name: "Failure reason",
+      exact: true,
+    });
+    const badge = preview.getByText("Last turn failed", { exact: true });
+    const open = async (i) => {
+      if (phone) {
+        await page.locator(`#session-entry-${ids[i]} .row-more`).tap();
+        await page
+          .getByRole("menuitem", { name: "Preview session", exact: true })
+          .tap();
+      } else await row(i).press("p");
+      await preview.waitFor();
+    };
+    const use = (elem) => (phone ? elem.tap() : elem.click());
+    const emit = (method, params) =>
+      socket.send(
+        JSON.stringify({ method, params: { threadId: ids[1], ...params } }),
+      );
+    const reads = () =>
+      calls.filter(({ method }) =>
+        [
+          "thread/turns/list",
+          "thread/items/list",
+          "thread/read",
+          "thread/resume",
+          "thread/search",
+          "thread/readState/update",
+          "web/catalog/readState/update",
+        ].includes(method),
+      );
+    await row(0).getByText("Last turn failed", { exact: true }).waitFor();
+    await row(1).getByText("Last turn failed", { exact: true }).waitFor();
+    await row(2).getByText("Last turn failed", { exact: true }).waitFor();
+    await row(2)
+      .getByText("The inventory is available.", { exact: true })
+      .waitFor();
+    await nextPaint();
+    const warm = reads().length;
+    await open(0);
+    await badge.waitFor();
+    await reason.getByText(savedError, { exact: true }).waitFor();
+    assert.equal(await reason.locator("h4").textContent(), "Failure reason");
+    assert.equal(await reason.locator("this").count(), 0);
+    assert(!(await row(0).innerText()).includes(savedError));
+    assert(!(await preview.innerText()).includes(debugDetails));
+    assert(!(await preview.innerText()).includes(commandOutput));
+    await use(
+      preview.getByRole("button", { name: "Next session", exact: true }),
+    );
+    await preview.getByText("Retry notes", { exact: true }).waitFor();
+    assert(await badge.isVisible());
+    await reason.getByText(pagedError, { exact: true }).waitFor();
+    assert(!(await preview.innerText()).includes(debugDetails));
+    await use(
+      preview.getByRole("button", { name: "Next session", exact: true }),
+    );
+    await preview.getByText("Delivery summary", { exact: true }).waitFor();
+    assert(await badge.isVisible());
+    assert(await reason.isHidden());
+    await use(
+      preview.getByRole("button", { name: "Previous session", exact: true }),
+    );
+    await reason.getByText(pagedError, { exact: true }).waitFor();
+    assert.equal(
+      reads().length,
+      warm,
+      "Opening and paging a warmed preview must not read history or write a receipt",
+    );
+
+    hold = 1;
+    const retry = { id: "retry", status: "inProgress", startedAt: 5 };
+    turns[1] = retry;
+    emit("turn/started", { turn: retry });
+    await badge.waitFor({ state: "hidden" });
+    const stopped = {
+      ...retry,
+      status: "failed",
+      completedAt: 6,
+      error: error(liveError),
+    };
+    turns[1] = stopped;
+    emit("turn/completed", { turn: stopped });
+    await reason.getByText(liveError, { exact: true }).waitFor();
+    await badge.waitFor();
+    assert(
+      deferred.length > 0,
+      "The matching failure must be visible before the outstanding history returns",
+    );
+    assert(!(await row(1).innerText()).includes(liveError));
+    sessions[1].status = { type: "systemError" };
+    emit("thread/status/changed", { status: sessions[1].status });
+    await preview
+      .locator("#catalog-preview-badge")
+      .getByText("Error", { exact: true })
+      .waitFor();
+    markStatusRefresh = true;
+    await page.locator("#refresh").dispatchEvent("click");
+    await preview.getByText("Refreshed retry notes", { exact: true }).waitFor();
+    assert(deferred.length > 0);
+    assert(await reason.getByText(liveError, { exact: true }).isVisible());
+    assert(await badge.isHidden());
+    assert.equal(await row(1).locator(".row-last-failure").count(), 0);
+    sessions[1].recencyAt = sessions[1].updatedAt + 1;
+    sessions[1].name = "Changed retry history";
+    markStatusRefresh = false;
+    await page.locator("#refresh").dispatchEvent("click");
+    await preview.getByText("Changed retry history", { exact: true }).waitFor();
+    assert(await reason.isHidden());
+    hold = undefined;
+    for (const finish of deferred.splice(0)) finish();
+    await reason.getByText(liveError, { exact: true }).waitFor();
+    hold = 1;
+    const old = {
+      id: "no-message",
+      status: "failed",
+      startedAt: 2,
+      error: error("Superseded failure"),
+    };
+    emit("turn/completed", { turn: old });
+    await nextPaint();
+    assert.equal(await reason.locator("p").innerText(), liveError);
+    sessions[1].status = { type: "active", activeFlags: [] };
+    emit("thread/status/changed", { status: sessions[1].status });
+    await reason.waitFor({ state: "hidden" });
+    assert(await badge.isHidden());
+    assert(!(await preview.textContent()).includes(liveError));
+    sessions[1].status = { type: "idle" };
+    emit("thread/status/changed", { status: sessions[1].status });
+    assert(await reason.isHidden());
+    for (const [index, unknown] of [
+      JSON.stringify({ output: commandOutput, details: debugDetails }),
+      JSON.stringify({ error: { message: '{"debug":"private"}' } }),
+      JSON.stringify({
+        error: { message: liveError },
+        detail: "x".repeat(20_000),
+      }),
+    ].entries()) {
+      const turn = {
+        id: "attempt-" + index,
+        status: "inProgress",
+        startedAt: 7 + index,
+      };
+      turns[1] = turn;
+      emit("turn/started", { turn });
+      await badge.waitFor({ state: "hidden" });
+      turns[1] = { ...turn, status: "failed", error: error(unknown) };
+      emit("turn/completed", { turn: turns[1] });
+      await badge.waitFor();
+      assert(await reason.isHidden());
+      assert(!(await preview.textContent()).includes(debugDetails));
+    }
+    const later = { id: "last", status: "inProgress", startedAt: 12 };
+    turns[1] = later;
+    emit("turn/started", { turn: later });
+    // The 240-code-unit boundary falls inside the emoji.
+    const prefix = "The remote worker could not finish. ".padEnd(239, "x");
+    const long = prefix + "👩🏽‍💻" + " supplemental text".repeat(150);
+    turns[1] = {
+      ...later,
+      status: "failed",
+      completedAt: 15,
+      error: error(long),
+    };
+    emit("turn/completed", { turn: turns[1] });
+    await reason.getByText(prefix + "…", { exact: true }).waitFor();
+    const bounded = await reason.locator("p").textContent();
+    assert(bounded.length <= 241 && !bounded.includes("supplemental"));
+    assert.equal(await reason.locator("p").getAttribute("dir"), "auto");
+    assert(await reason.evaluate((n) => n.scrollWidth <= n.clientWidth + 1));
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+    );
+    hold = undefined;
+    for (const finish of deferred.splice(0)) finish();
+    await nextPaint();
+    assert(await reason.getByText(prefix + "…", { exact: true }).isVisible());
+    await use(
+      preview.getByRole("button", { name: "Next session", exact: true }),
+    );
+    await preview.getByText("Delivery summary", { exact: true }).waitFor();
+    assert(await reason.isHidden());
+    assert(!(await preview.textContent()).includes(prefix));
+    await use(
+      preview.getByRole("button", { name: "Previous session", exact: true }),
+    );
+    await reason.getByText(prefix + "…", { exact: true }).waitFor();
+    foreign = true;
+    socket.send(JSON.stringify({ method: "account/updated", params: {} }));
+    await preview.waitFor({ state: "hidden" });
+    await row(3).waitFor();
+    await open(3);
+    assert(await reason.isHidden());
+    assert(!(await preview.textContent()).includes(prefix));
+    assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+    assert.equal(
+      calls.filter(({ method }) =>
+        [
+          "thread/resume",
+          "thread/readState/update",
+          "web/catalog/readState/update",
+          "turn/start",
+          "turn/steer",
+          "thread/queue/add",
+        ].includes(method),
+      ).length,
+      0,
+    );
+  } finally {
+    await page.close();
+  }
+}
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const phone of [false, true]) await check(browser, phone);
+  } finally {
+    await browser.close();
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
