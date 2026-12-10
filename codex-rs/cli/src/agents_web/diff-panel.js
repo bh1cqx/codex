@@ -2424,7 +2424,7 @@ export function installDiffPanel({
               : "No file changes recorded in this session.",
       );
       const count = `${files.length} ${files.length === 1 ? "file" : "files"}`;
-      setText($("diff-count"), count);
+      setText($("diff-count"), String(files.length));
       setText($("diff-desktop-count"), count);
     }
     const remaining =

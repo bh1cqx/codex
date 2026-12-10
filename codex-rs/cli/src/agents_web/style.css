@@ -6180,6 +6180,7 @@ dialog h2 {
 .diff-file-count {
   margin-inline-end: auto;
 }
+.diff-close-icon,
 #diff-files-toggle,
 #diff-options-toggle {
   display: none;
@@ -6916,7 +6917,7 @@ dialog h2 {
   .diff-panel-header {
     height: var(--diff-header-height);
     padding: 0 6px;
-    gap: 4px;
+    gap: 2px;
   }
   .diff-panel-header .title-stack {
     flex: 1;
@@ -6946,6 +6947,18 @@ dialog h2 {
     border-color: transparent;
     background: transparent;
     color: var(--ink);
+  }
+  #diff-files-toggle,
+  #diff-close {
+    padding-inline: 0;
+  }
+  #diff-close .diff-close-label {
+    display: none;
+  }
+  #diff-close .diff-close-icon {
+    display: inline;
+    font-size: 24px;
+    line-height: 1;
   }
   #diff-files-toggle[aria-expanded="true"],
   #diff-options-toggle[aria-expanded="true"] {
