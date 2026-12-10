@@ -1112,6 +1112,9 @@ async function verifyRowDirectories(browser, split) {
         split ? ".directory-match mark" : ".row-project bdi",
       );
       await field.scrollIntoViewIfNeeded();
+      // Scrolling to the last filtered checkout reveals the floating Filters button.
+      if (split && thread === west)
+        await page.locator("#catalog-filter-jump").waitFor();
       const segment = split ? "customer-billing" : `${checkout}/service`;
       const shown = await field.evaluate((element, text) => {
         const node = element.firstChild,

@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
+const { deferFilterReveal } = require("./catalog-filter-reveal.cjs");
 
 const sessions = Array.from({ length: 153 }, (_, i) => ({
   id: `00000000-1000-4000-8000-${String(i + 1).padStart(12, "0")}`,
@@ -15,7 +16,7 @@ const sessions = Array.from({ length: 153 }, (_, i) => ({
 
 sessions[31].gitInfo = { branch: "topic/local-search-only" };
 
-async function verify(browser, phone) {
+async function verify(browser, phone, scrollWhileLoading = false) {
   const page = await browser.newPage({
     viewport: { width: phone ? 390 : 1280, height: phone ? 844 : 820 },
     isMobile: phone,
@@ -60,6 +61,7 @@ async function verify(browser, phone) {
     const action = (name) => page.getByRole("button", { name, exact: true });
     const row = (i) =>
       page.locator(`.session-row[data-thread-id="${sessions[i].id}"]`);
+    const reveal = await deferFilterReveal(page);
     await page.goto(`${origin}/#token=fixture`);
     await row(0).waitFor();
     await query.fill("Cedar");
@@ -71,10 +73,29 @@ async function verify(browser, phone) {
     const waiting = new Promise((resolve) => {
       waitPage = resolve;
     });
+    await reveal.hold();
     await activate(footer);
     const reply = await waiting;
     await footer.and(page.locator('[aria-disabled="true"]')).waitFor();
     assert(await footer.evaluate((n) => n === document.activeElement));
+    await reveal.release();
+    if (scrollWhileLoading) {
+      const catalog = page.locator("#catalog");
+      const start = await catalog.evaluate((pane) => pane.scrollTop);
+      const bounds = await catalog.boundingBox();
+      await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      await page.mouse.wheel(0, -200);
+      await page.waitForFunction(
+        (top) => document.getElementById("catalog").scrollTop < top,
+        start,
+      );
+      reply();
+      await row(115).waitFor();
+      await action("Load more title matches").waitFor();
+      assert(await footer.evaluate((node) => node === document.activeElement));
+      assert((await catalog.evaluate((pane) => pane.scrollTop)) < start);
+      return;
+    }
     reply();
     await row(115).and(page.locator(":focus")).waitFor();
     assert(
@@ -111,6 +132,7 @@ async function verify(browser, phone) {
   ).launch();
   try {
     for (const phone of [false, true]) await verify(browser, phone);
+    await verify(browser, false, true);
   } finally {
     await browser.close();
   }
