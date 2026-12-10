@@ -353,6 +353,31 @@ async function verify(browser, width) {
     await failure.waitFor();
     assert.equal(await failure.locator("mark").count(), 0);
     assert.equal(historyReads(), initialReads);
+    rec.status = { type: "systemError" };
+    emit("thread/status/changed", { status: rec.status });
+    await p.waitForFunction(
+      () => document.querySelector('[data-filter="attention"] .count').textContent === "1",
+    );
+    assert.equal(
+      await failed.locator(".count").textContent(),
+      "1",
+      "Keep a confirmed failed turn in Failed when the daemon reports Error",
+    );
+    await row.getByText("Error", { exact: true }).waitFor();
+    assert(await failure.isHidden());
+    await selectFilter("attention");
+    await row.getByText("Error", { exact: true }).waitFor();
+    await selectFilter("failed");
+    const beforeSearch = historyReads();
+    await query.fill("last turn");
+    await failure.locator("mark").getByText("Last turn", { exact: true }).waitFor();
+    await query.fill("");
+    await row.getByText("Error", { exact: true }).waitFor();
+    assert(await failure.isHidden());
+    assert.equal(historyReads(), beforeSearch);
+    rec.status = { type: "notLoaded" };
+    emit("thread/status/changed", { status: rec.status });
+    await failure.waitFor();
     await p.reload();
     await failure.waitFor();
     assert.equal(await failed.getAttribute("aria-pressed"), "true");
@@ -383,6 +408,13 @@ async function verify(browser, width) {
     await row.getByText("Idle", { exact: true }).waitFor();
     assert(!(await failure.isVisible()));
     assert(!(await p.evaluate(() => window.failureCountChanges.includes("1"))));
+    rec.status = { type: "systemError" };
+    emit("thread/status/changed", { status: rec.status });
+    await row.getByText("Error", { exact: true }).waitFor();
+    assert.equal(await failed.locator(".count").textContent(), "0");
+    rec.status = { type: "idle" };
+    emit("thread/status/changed", { status: rec.status });
+    await row.getByText("Idle", { exact: true }).waitFor();
     current = {
       id: "another-failure",
       status: "inProgress",

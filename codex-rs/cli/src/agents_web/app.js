@@ -569,7 +569,7 @@ function catalogStatus(thread, runtime = status(thread)) {
 const failedTurnLabel = "Last turn failed";
 function hasFailedLastTurn(thread, statusKey) {
   return (
-    (statusKey === "idle" || statusKey === "saved") &&
+    (statusKey === "idle" || statusKey === "saved" || statusKey === "error") &&
     thread.latestTurn?.status === "failed"
   );
 }
@@ -3767,10 +3767,8 @@ function syncCatalogPreview(calendarChanged = false) {
     branchField.replaceChildren(...(branch ? [recordedBranchBadge(branch)] : []));
   branchField.hidden = !branch;
   const failed = hasFailedLastTurn(thread, runtime[0]);
-  $("catalog-preview-failed").hidden = !failed;
-  const showFailure =
-    failed || (runtime[0] === "error" && thread.latestTurn?.status === "failed");
-  const reason = (showFailure && thread.latestTurn.errorMessage) || "";
+  $("catalog-preview-failed").hidden = !failed || runtime[0] === "error";
+  const reason = (failed && thread.latestTurn.errorMessage) || "";
   const failure = $("catalog-preview-failure");
   const message = failure.querySelector("p");
   if (message.textContent !== reason) message.textContent = reason;
@@ -6960,6 +6958,8 @@ function renderCatalog(calendarChanged = false) {
     const displayStatus = catalogStatus(thread);
     const [key, label] = displayStatus;
     const lastTurnFailed = hasFailedLastTurn(thread, key);
+    const showFailureBadge =
+      lastTurnFailed && (key !== "error" || Boolean(match?.test(failedTurnLabel)));
     const group = statusGroup(key);
     if (group in globalActivity) globalActivity[group]++;
     if (!matchesCatalogScope(thread)) continue;
@@ -7091,7 +7091,7 @@ function renderCatalog(calendarChanged = false) {
           thread.cwd,
           Boolean(rowBranch),
           grouping === "status" && !thread.isPinned && group,
-          lastTurnFailed,
+          showFailureBadge,
           JSON.stringify(upcomingWake(thread)),
           thread.id === state.mainId,
         ],
@@ -7101,7 +7101,7 @@ function renderCatalog(calendarChanged = false) {
             rowBranch,
             displayStatus,
             color,
-            lastTurnFailed,
+            showFailureBadge,
           ),
         update(node, expanded = true) {
           node.toggleAttribute("hidden", !expanded);
