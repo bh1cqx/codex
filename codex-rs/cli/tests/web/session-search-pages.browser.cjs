@@ -149,7 +149,7 @@ async function verify(browser, phone) {
     await input.fill("replacement");
     await results
       .filter({ hasText: "Fixture replacement" })
-      .locator("mark")
+      .locator("small mark")
       .waitFor();
     assert(delayed);
     assert(canceled.includes(savedIds.get("wait")));
@@ -169,7 +169,7 @@ async function verify(browser, phone) {
     await input.fill("replacement");
     await results
       .filter({ hasText: "Fixture replacement" })
-      .locator("mark")
+      .locator("small mark")
       .waitFor();
     assert(!(await more.isVisible()));
     await input.fill(`  ${exactQuery}  `);

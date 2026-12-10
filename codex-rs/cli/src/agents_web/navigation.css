@@ -360,6 +360,14 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.finder-match-prefix {
+  display: inline-block;
+  max-inline-size: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  vertical-align: bottom;
+}
 .navigator-option:has(.failure-match) {
   flex-wrap: wrap;
   gap: 2px 6px;

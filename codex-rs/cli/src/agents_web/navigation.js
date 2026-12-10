@@ -2501,6 +2501,13 @@ export function appendSearchMatch(node, [before, match, after]) {
   node.append(before, mark, after);
 }
 
+function appendFinderMatch(node, [before, hit, after]) {
+  const prefix = document.createElement("span");
+  prefix.className = "finder-match-prefix";
+  prefix.textContent = before;
+  appendSearchMatch(node, [prefix, hit, after]);
+}
+
 export function appendSavedExcerpt(detail, snippet, { start, parts }) {
   detail.title = snippet;
   // The omitted prefix still determines the direction of the original paragraph.
@@ -3359,7 +3366,8 @@ export function installNavigator({
       if (row.timeInTitle) title.className = "outline-clock";
       if (row.titleMatch) {
         title.title = row.title;
-        appendSavedExcerpt(title, row.title, row.titleMatch);
+        if (sessions) appendFinderMatch(title, row.titleMatch.parts);
+        else appendSavedExcerpt(title, row.title, row.titleMatch);
       } else if (row.range) {
         const { start, end } = row.range;
         appendSearchMatch(title, [
@@ -3386,6 +3394,10 @@ export function installNavigator({
           const reason = document.createElement("bdi");
           appendSavedExcerpt(reason, text, row.matchedField);
           field.append(reason);
+        } else if (label === "Directory") {
+          const path = document.createElement("bdi");
+          appendFinderMatch(path, parts);
+          field.append(path);
         } else if (row.matchedField.excerpt)
           appendSavedExcerpt(field, text, row.matchedField.excerpt);
         else if (parts) appendSearchMatch(field, parts);
@@ -3583,6 +3595,8 @@ export function installNavigator({
           key: row.id,
           version: [
             row.title,
+            row.titleMatch?.parts[0].length,
+            row.titleMatch?.parts[1].length,
             row.detail,
             row.thread?.gitInfo?.branch,
             row.range?.start,
@@ -3847,16 +3861,20 @@ export function installNavigator({
       );
       if (found) return { label, text, ...found };
     }
+    const parts = catalogMatchParts(thread.cwd, match);
+    if (parts) return { label: "Directory", text: thread.cwd, parts };
   }
 
   function sessionEntry(thread, match, exactId, snippetPattern, status, reason) {
     const exact = thread.id === exactId;
+    const title = threadTitle(thread);
     const snippet =
       typeof thread.searchSnippet === "string" ? thread.searchSnippet : "";
     return {
       id: thread.id,
       exact,
-      title: threadTitle(thread),
+      title,
+      titleMatch: exact ? null : catalogMatch(title, match),
       detail: exact ? `Exact ID · ${thread.id}` : snippet || thread.cwd,
       matchedField:
         !exact &&
