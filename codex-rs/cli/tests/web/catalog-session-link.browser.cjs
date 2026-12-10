@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { backend } = require("./side-conversations.browser.cjs");
+const { deferFilterReveal } = require("./catalog-filter-reveal.cjs");
 
 async function check(browser, phone) {
   const page = await browser.newPage({
@@ -10,6 +11,7 @@ async function check(browser, phone) {
     hasTouch: phone,
   });
   page.setDefaultTimeout(5000);
+  const reveal = await deferFilterReveal(page);
   const app = backend();
   const sessions = Array.from({ length: 47 }, (_, i) => ({
     id: `f0000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
@@ -141,8 +143,23 @@ async function check(browser, phone) {
     }
     await page.goto(origin + "/#token=test");
     const mainEntry = page.locator(`#session-entry-${main.id}`);
-    await click(mainEntry.locator(".row-more"));
+    const more = mainEntry.locator(".row-more");
+    await reveal.hold();
+    await click(more);
+    await reveal.release();
     const mainLink = await copy("#row-menu");
+    if (!phone) {
+      await catalog.evaluate((list) => { list.scrollTop = 0; });
+      await page.locator("#catalog-filter-jump").waitFor({ state: "hidden" });
+      await reveal.hold();
+      await more.scrollIntoViewIfNeeded();
+      const box = await more.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await reveal.release();
+      await page.mouse.up();
+      assert.equal(await copy("#row-menu"), mainLink);
+    }
     await click(mainEntry.locator(".session-row"));
     await click(page.locator("#side-conversations"));
     await click(
