@@ -365,7 +365,7 @@ async function check(browser, phone) {
     review.searchParams.set("turn", "saved-side");
     review.searchParams.set("scope", "turn");
     const otherReview = new URL(review);
-    otherReview.searchParams.set("pick", selection.replace("QA==", "gA=="));
+    otherReview.searchParams.set("pick", selection.replace("QA==", "4A=="));
     const open = async (control, expected) => {
       const [tab] = await Promise.all([
         page.context().waitForEvent("page"), click(control),
@@ -386,7 +386,7 @@ async function check(browser, phone) {
     await click(findSide);
     const reviewRow = catalog.locator(".linked-session-result");
     await reviewRow.getByText("Open recorded diff", { exact: true }).waitFor();
-    assert((await reviewRow.innerText()).includes("src/review + #.js"));
+    assert((await reviewRow.innerText()).includes("1 row requested · review + #.js"));
     await open(reviewRow, review);
     assert.equal(await query.inputValue(), review.href);
     const bundle = [review, otherReview, review].join(" ");
@@ -396,6 +396,8 @@ async function check(browser, phone) {
     await picker.getByText("2 of 2 linked destinations found.").waitFor();
     assert.equal(await reviews.count(), 2);
     assert.match(await reviews.nth(1).innerText(), /Link 2/);
+    assert.match(await reviews.nth(0).innerText(), /1 row requested · review \+ #\.js/);
+    assert.match(await reviews.nth(1).innerText(), /3 rows requested · review \+ #\.js/);
     await open(reviews.nth(1), otherReview);
     assert(await picker.isVisible());
     await click(picker.locator("#close-navigator"));
