@@ -2558,9 +2558,8 @@ export function installNavigator({
   const previewRestore = byId("archive-preview-restore");
   const previewRestoreError = byId("archive-preview-restore-error");
   const previewStatus = byId("archive-preview-status");
-  let searchDate, archiveDateTime;
+  let archiveDateTime;
   function refreshFinderDates() {
-    searchDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
     archiveDateTime = new Intl.DateTimeFormat(undefined, {
       dateStyle: "medium",
       timeStyle: "medium",
@@ -3491,10 +3490,13 @@ export function installNavigator({
         time.dateTime = date.toISOString();
         time.refreshClock = () => {
           time.title = `${sortLabel}: ${date.toLocaleString()}`;
-          time.textContent = (archived ? archiveDateTime : searchDate).format(
-            date,
-          );
+          const today = new Date(Date.now());
+          time.textContent = archived ? archiveDateTime.format(date)
+            : date.toDateString() === today.toDateString()
+              ? localTimeLabel(date, today)
+              : localDateLabel(date, today);
           if (archived) setArchiveLabel(`${sortLabel} ${time.textContent}`);
+          else time.setAttribute("aria-label", time.title);
         };
         time.refreshClock();
         facts.append(time);
