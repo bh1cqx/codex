@@ -299,6 +299,7 @@ const draftScope = installDraftScope(
 );
 let diffReviewAccount;
 const reconnectInputs = installReconnectInputs();
+let activeSearchSources = null;
 const client = createAgentClient({
   singleThreadId,
   filePreviewOnly,
@@ -395,6 +396,7 @@ const client = createAgentClient({
     else requestAnimationFrame(() => setTimeout(read, 0));
   },
   onChange(next) {
+    if (activeSearchSources && !activeSearchSources.current(next)) activeSearchSources.dismiss();
     if (activeRecordedImage && !activeRecordedImage.current(next)) closeRecordedImage(false);
     if (accountResetting) return;
     if (diffReviewAccount !== next.catalogAccount) {
@@ -11064,6 +11066,137 @@ function openFailedTool(turnId, itemId) {
   summary.scrollIntoView({ block: "center", inline: "nearest" });
 }
 
+function* recordedSearchSources(items) {
+  const text = (value) => typeof value === "string" && value.trim();
+  for (const item of items ?? []) {
+    if (item.type !== "webSearch") continue;
+    const action = item.action;
+    if (action?.type === "search") {
+      if (text(action.query)) yield { label: "Query", text: action.query };
+      const queries = Array.isArray(action.queries) ? action.queries : [];
+      for (const query of queries)
+        if (text(query)) yield { label: "Query", text: query };
+      if (!text(action.query) && !queries.some(text) && text(item.query))
+        yield { label: "Query", text: item.query };
+    } else if (action?.type === "openPage" || action?.type === "findInPage") {
+      const pattern = action.type === "findInPage" && text(action.pattern) ? action.pattern : null;
+      if (text(action.url) || pattern) {
+        yield {
+          label: action.type === "findInPage" ? "Find on page" : "Visited page",
+          url: text(action.url) ? action.url : null,
+          text: pattern,
+        };
+      } else if (text(item.query)) yield { label: "Search", text: item.query };
+    } else if (text(item.query)) yield { label: "Search", text: item.query };
+
+    if (Array.isArray(item.results)) {
+      for (const result of item.results) {
+        const title = text(result?.title) ? result.title : null;
+        const url = text(result?.url) ? result.url : null;
+        const snippet = text(result?.snippet) ? result.snippet : null;
+        if (url || title || snippet) yield { label: "Result", text: title, url, snippet };
+      }
+    }
+  }
+}
+
+function searchSourceUrl(raw) {
+  if (
+    !/^https?:\/\/[^/\\\s]/i.test(raw) ||
+    /[\s\\\u0000-\u001f\u007f-\u009f]/u.test(raw)
+  ) {
+    return null;
+  }
+  try {
+    const url = new URL(raw);
+    if (!url.username && !url.password) return url;
+  } catch {}
+  return null;
+}
+
+function showSearchSources(turn, opener, owner, account) {
+  const modal = $("dialog");
+  const visit = client.sessionVisit(owner, { allowOffline: true });
+  const current = (snapshot = state) =>
+    !accountResetting &&
+    !draftScope.pending &&
+    visit() &&
+    snapshot.catalogAccount === account &&
+    snapshot.thread?.id === owner &&
+    !snapshot.sessionUnavailable &&
+    (snapshot.historyTurn === turn || snapshot.turns.includes(turn));
+  if (!opener.isConnected || document.querySelector("dialog[open]") || !current()) return;
+
+  const list = el("ol", "turn-search-sources");
+  const rows = recordedSearchSources(turn.items);
+  let entry = rows.next();
+  if (entry.done) return;
+  const more = button("Show more sources", "secondary", () => append(true));
+  const close = button("Close", "secondary", () => modal.close());
+  let previousKind;
+  function append(reveal = false) {
+    if (!current()) return;
+    const start = list.children.length;
+    // Mount one page of recorded facts without a network read.
+    for (let i = 0; i < 40 && !entry.done; i++, entry = rows.next()) {
+      const fact = entry.value;
+      const row = el("li");
+      const kind = el("small", "source-kind", fact.label);
+      if (previousKind === fact.label) kind.classList.add("sr-only");
+      row.append(kind);
+      previousKind = fact.label;
+      if (fact.text) row.append(el("bdi", "", fact.text));
+      if (fact.url) {
+        const url = searchSourceUrl(fact.url);
+        const address = el(url ? "a" : "bdi", "source-url", fact.url);
+        if (url) {
+          address.href = url.href;
+          address.target = "_blank";
+          address.rel = "noopener noreferrer";
+          address.referrerPolicy = "no-referrer";
+          address.dir = "auto";
+        }
+        row.append(address);
+      }
+      if (fact.snippet) row.append(el("bdi", "source-snippet", fact.snippet));
+      list.append(row);
+    }
+    more.hidden = entry.done;
+    if (reveal && list.children[start]) {
+      const first = list.children[start];
+      first.tabIndex = -1;
+      first.focus({ preventScroll: true });
+      first.scrollIntoView({ block: "nearest" });
+    }
+  }
+  const follow = (event) => {
+    if (event.target.closest("a") &&
+        (!modal.open || !list.isConnected || !current())) event.preventDefault();
+  };
+  list.addEventListener("click", follow);
+  list.addEventListener("auxclick", follow);
+  opener.focus({ preventScroll: true });
+  append();
+  dialog("Search sources", list, [more, close], state.catalogAccount);
+  close.focus({ preventScroll: true });
+  $("dialog-form").onsubmit = (event) => event.preventDefault();
+  const view = {
+    current,
+    dismiss() {
+      activeSearchSources = null;
+      if (list.isConnected && modal.open) modal.close();
+      list.replaceChildren();
+    },
+  };
+  activeSearchSources = view;
+  modal.addEventListener("close", () => {
+    if (activeSearchSources === view) activeSearchSources = null;
+    list.replaceChildren();
+    if (!modal.open && current() && opener.isConnected)
+      opener.focus({ preventScroll: true });
+  }, { once: true });
+}
+
 const recapCache = new WeakMap();
 function turnRecapEntry(turn, diff, canFork, canLink) {
   const cached = recapCache.get(turn);
@@ -11149,6 +11282,14 @@ function renderRecap(
     );
   if (calls)
     row.append(el("span", "", `${calls} tool call${calls === 1 ? "" : "s"}`));
+  if (!recordedSearchSources(turn.items).next().done) {
+    const { selectedId, catalogAccount } = state;
+    const sources = button("Search sources", "recap-sources", () =>
+      showSearchSources(turn, sources, selectedId, catalogAccount),
+    );
+    sources.setAttribute("aria-haspopup", "dialog");
+    row.append(sources);
+  }
   if (hasChanges) {
     const link = diffLink(
       null,
