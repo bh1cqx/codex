@@ -10143,12 +10143,12 @@ function checkViewedResult() {
     const thread = state?.thread;
     const receipt = thread?.readState;
     if (
+      !receipt?.firstUnread ||
       openingUnread?.id === state.selectedId ||
       pendingReading ||
       (pendingTurnLink &&
         pendingTurnLink.owner === state.selectedId &&
         pendingTurnLink.turn !== state.turns.at(-1)?.id) ||
-      !receipt?.firstUnread ||
       state.readConflictRevision === receipt.revision ||
       state.selectedId !== thread.id ||
       state.loadingThread ||
