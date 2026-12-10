@@ -4060,12 +4060,13 @@ pre {
   grid-area: 1 / 2;
 }
 .tool-content > .output-slack { grid-area: 1 / 4; }
-.output-wrap[aria-pressed="true"] {
+:is(.output-wrap, .approval-wrap)[aria-pressed="true"] {
   color: var(--accent);
   background: var(--selected);
   border-color: var(--accent);
 }
-.tool[data-output-wrap] .command-output {
+.tool[data-output-wrap] .command-output,
+approval-command[data-wrap] .command {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -4416,6 +4417,28 @@ pre {
   overflow: auto;
   margin: 0;
 }
+approval-command {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+approval-command code {
+  display: inline-block;
+  vertical-align: top;
+  width: max-content;
+  font: inherit;
+}
+approval-command[data-wrap] code {
+  width: 100%;
+}
+.approval-wrap {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  font-size: var(--other-font-size, 12px);
+}
 @media (hover: hover) {
   .question-choice:not(:has(:checked)):hover,
   .question-collapse:hover {
@@ -4424,6 +4447,7 @@ pre {
 }
 @media (pointer: coarse) {
   .question-choice,
+  .approval-wrap,
   .question-card .question-card-actions button,
   .question-collapse {
     min-height: 44px;
