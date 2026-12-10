@@ -8,7 +8,7 @@ const ids = Array.from(
   (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
 );
 
-async function setup(page, appearance = {}) {
+async function setup(page, appearance = {}, preferenceGate, rows = ids) {
   let socket;
   const preferences = {
     colorScheme: "system",
@@ -17,7 +17,7 @@ async function setup(page, appearance = {}) {
     sessionColors: { [ids[0]]: "blue", [ids[1]]: "rose" },
     ...appearance,
   };
-  const threads = ids.map((id, i) => ({
+  const threads = rows.map((id, i) => ({
     id,
     name: `Fixture ${i}`,
     cwd: "/project",
@@ -36,6 +36,10 @@ async function setup(page, appearance = {}) {
   await fixture(ids, ({ id, method, params, peer }) => {
     socket = peer;
     let result;
+    if (method === "web/preferences/get" && preferenceGate) {
+      preferenceGate.then(() => peer.send(JSON.stringify({ id, result: preferences })));
+      return true;
+    }
     if (method === "web/preferences/get") result = preferences;
     else if (method === "web/preferences/update")
       result = Object.assign(preferences, params);
@@ -79,6 +83,7 @@ const frame = (page) =>
         requestAnimationFrame(() => requestAnimationFrame(done)),
       ),
   );
+const focused = (node) => node.evaluate((el) => el === document.activeElement);
 const button = (page, value) =>
   page.locator(`#filters [data-filter="${value}"]`);
 const more = (page) =>
@@ -312,8 +317,6 @@ async function checkLargeTextHitTargets(browser) {
 
 async function checkDelayedOverflowChange(page, editor) {
   const picker = page.locator("#more-filters");
-  const focused = (node) =>
-    node.evaluate((el) => el === document.activeElement);
   const commit = (value, clearDraft = false) =>
     picker.evaluate(
       (field, [value, clearDraft]) => {
@@ -508,6 +511,38 @@ async function check(browser, mobile) {
   }
 }
 
+async function checkLateAppearance(browser) {
+  const page = await browser.newPage({ viewport: { width: 1360, height: 840 } });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    const gate = Promise.withResolvers();
+    await setup(page, { desktopFontSizes: { other: 24 } }, gate.promise, []);
+    await page.goto(origin + "/#token=test");
+    const all = button(page, "all");
+    await all.waitFor();
+    await frame(page);
+    assert(await more(page).isHidden());
+    await all.focus();
+    gate.resolve();
+    await more(page).waitFor();
+    await frame(page);
+    assert(await focused(all));
+    assert((await layout(page, false)).options.includes("idle"));
+    await select(page, "idle");
+    assert(await focused(more(page)));
+    assert.equal(await more(page).inputValue(), "idle");
+    await page.setViewportSize({ width: 800, height: 840 });
+    await frame(page);
+    assert((await layout(page, false)).options.includes("idle"));
+    assert(await focused(more(page)));
+    assert.equal(await button(page, "idle").getAttribute("aria-pressed"), "true");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkLiveStatusCounts(browser) {
   const page = await browser.newPage({
     viewport: { width: 320, height: 780 },
@@ -553,6 +588,7 @@ async function checkLiveStatusCounts(browser) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await checkLateAppearance(browser);
     await checkLiveStatusCounts(browser);
     await checkLargeTextHitTargets(browser);
     await checkStandaloneFilterHeight(browser);
