@@ -15,6 +15,7 @@ async function check(browser, phone) {
   const contains = record(2, "Retail invoice review", 60, 70);
   const older = record(3, "Invoice repair", 20, 90), prefix = record(4, "Invoice cleanup", 35);
   const exact = record(5, "INVOICE", 10), saved = record(6, "Invoice", 15);
+  const raw = "A literal <cwd>/invoice</cwd> in a saved message.";
   const transcript = record(7, "Letters", 95), loaded = [other, contains, prefix, older, exact];
   const active = { type: "active", activeFlags: [] };
   for (const r of loaded) r.status = active;
@@ -29,11 +30,15 @@ async function check(browser, phone) {
         send(params.sectionId || params.sourceKinds?.length || params.archived ? [] : loaded);
       else if (method === "thread/search") {
         calls.push([params.searchTerm, params.sortKey, params.cursor]);
-        const hits = (threads) => threads.map((thread) => ({ thread: { ...thread }, snippet: "Recorded invoice note" }));
+        const hits = (threads) => threads.map((thread) => ({
+          thread: { ...thread },
+          snippet: thread === other ? `<cwd>${other.cwd}</cwd> <shell>zsh</shell>` :
+            thread === transcript ? raw : "Recorded invoice note",
+        }));
         if (params.cursor) {
           const page = hits([saved, transcript, contains]);
           release = () => send(page);
-        } else send(hits([contains]), "older");
+        } else send(hits([contains, other]), "older");
       } else if (method === "thread/resume") {
         opens.push(params.threadId);
         peer.send(JSON.stringify({ id, result: { thread: loaded.find((r) => r.id === params.threadId), initialTurnsPage: { data: [], nextCursor: null } } }));
@@ -53,6 +58,20 @@ async function check(browser, phone) {
     const order = (...threads) => expect.poll(titles).toEqual(threads.map((r) => r.name));
     await more.waitFor();
     await order(exact, prefix, older, contains, other);
+    const row = (r) => finder.locator(`#navigator-session-${r.id}`);
+    const title = (r) => row(r).locator("strong");
+    const detail = (r) => row(r).locator(".option-name small");
+    await expect(title(exact).locator("mark")).toHaveText("INVOICE");
+    await expect(title(prefix).locator("mark")).toHaveText("Invoice");
+    await expect(title(contains).locator("mark")).toHaveText("invoice");
+    await expect(title(contains)).toHaveText(contains.name);
+    assert.equal(await title(contains).innerText(), contains.name);
+    await expect(detail(contains).locator("mark")).toHaveText("invoice");
+    await expect(detail(other)).toHaveText("Directory · /projects/invoice");
+    await expect(detail(other).locator("mark")).toHaveText("invoice");
+    await expect(detail(other)).toHaveAttribute("title", other.cwd);
+    await expect(finder.getByRole("button", { name: "Find matches in Quarterly budget" }))
+      .toHaveAttribute("aria-description", `<cwd>${other.cwd}</cwd> <shell>zsh</shell>`);
     assert.deepEqual(calls, [["iNvoiCe", "recency_at", undefined]]);
     await expect(sort).toHaveText("Relevance");
     await expect(options.first().locator("time")).toHaveAttribute("title", /^Last active:/);
@@ -76,6 +95,11 @@ async function check(browser, phone) {
     rename(contains, "Retail invoice review");
     rename(transcript, "Letters");
     await order(saved, exact, prefix, older, contains, transcript, other);
+    await expect(title(transcript).locator("mark")).toHaveCount(0);
+    await expect(detail(transcript)).toHaveAttribute("title", raw);
+    await expect(detail(transcript).locator("mark")).toHaveText("invoice");
+    await expect(detail(transcript)).toContainText("invoice</cwd>");
+    await expect(detail(transcript).locator("cwd")).toHaveCount(0);
     rename(contains, "Invoice detail revised");
     await order(saved, exact, contains, prefix, older, transcript, other);
     await expect(selected.locator("strong")).toHaveText(prefix.name);
@@ -89,6 +113,20 @@ async function check(browser, phone) {
     await expect(sort).toHaveText("Relevance");
     await order(exact, contains, prefix, older, other);
     await expect(selected.locator("strong")).toHaveText(prefix.name);
+    const longTitle = "A long statement with repeated project details ".repeat(5) +
+      "invoice closing notes";
+    rename(contains, longTitle);
+    await expect(title(contains)).toHaveText(longTitle);
+    await expect(title(contains)).toHaveAttribute("title", longTitle);
+    assert(await title(contains).evaluate((node, text) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const box = node.getBoundingClientRect(), mark = node.querySelector("mark").getBoundingClientRect();
+      return range.toString() === text && node.innerText === text && mark.width > 0 && mark.left >= box.left - 1 &&
+        mark.right <= box.right + 1 && mark.bottom <= box.bottom + 1;
+    }, longTitle));
+    rename(contains, "Invoice detail revised");
+    await order(exact, contains, prefix, older, other);
     await finder.locator("#close-navigator").click();
     await page.locator("#query").fill("");
     await expect.poll(() => page.locator("#session-list .row-title bdi").allTextContents()).toEqual(original.map((n) => n === "Retail invoice review" ? contains.name : n));
