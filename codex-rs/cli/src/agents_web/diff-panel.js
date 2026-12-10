@@ -12,6 +12,7 @@ import { installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 const $ = (id) => document.getElementById(id);
 const RENDERED_PATCH_LINES = 4000;
 const SEARCHABLE_WORKTREE_COUNT = 8;
+const missingPick = "These selected lines could not be verified in the recorded patch.";
 const changeKinds = {
   add: "Add",
   delete: "Delete",
@@ -29,6 +30,36 @@ function element(tag, className, text) {
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
+
+// Split layout interleaves old and new rows. Keep the exact indices in patch order.
+function patchRowMask(rows) {
+  const indices = rows.map((row) => Number(row.dataset.patchLine));
+  const bytes = new Uint8Array((Math.max(...indices) >> 3) + 1);
+  for (const index of indices) bytes[index >> 3] |= 1 << (index & 7);
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function readPickLink(value) {
+  try {
+    const parts = JSON.parse(value);
+    if (!Array.isArray(parts) || parts.length !== 4) return null;
+    const [turn, path, digest, mask] = parts;
+    if (
+      typeof turn !== "string" ||
+      !turn ||
+      !(path === null || typeof path === "string") ||
+      typeof digest !== "string" ||
+      !/^[0-9a-f]{64}$/.test(digest) ||
+      typeof mask !== "string" ||
+      !mask
+    )
+      return null;
+    return { turn, path, digest, mask };
+  } catch {
+    return null;
+  }
+}
+
 function pathLabel(path) {
   const label = element("bdi", "diff-path");
   const split = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
@@ -126,6 +157,17 @@ function restoreAnchor(pane, anchor) {
     pane.getBoundingClientRect().top -
     (original ? anchor.offset : anchor.cardOffset);
   if (Math.abs(delta) >= 1) pane.scrollTop += delta;
+}
+
+function samePatch(model, change, text) {
+  return (
+    model.turnId === change.turnId &&
+    model.itemId === change.itemId &&
+    model.kind === change.kind &&
+    model.oldPath === change.oldPath &&
+    model.newPath === change.newPath &&
+    model.patch.text === text
+  );
 }
 
 function identifiablePatch({ patch, kind }) {
@@ -351,6 +393,7 @@ export function installDiffPanel({
   retryThread,
   onClose,
   onPopOut,
+  canPopOut,
   onSelect,
   onAsk,
   onOpenFile,
@@ -860,8 +903,15 @@ export function installDiffPanel({
     extend = $("diff-extend"),
     lineStatus = $("diff-line-status");
   let picked,
+    requestedPick = null,
+    pendingPick,
     extending = false,
     asking = false;
+
+  function syncPopOut() {
+    $("diff-popout").disabled =
+      Boolean(picked?.preparingLink) || canPopOut?.() === false;
+  }
 
   function clearPick(message = "Select lines in one patch.") {
     ask.parentElement.toggleAttribute(
@@ -873,6 +923,8 @@ export function installDiffPanel({
     for (const row of picked?.rows ?? [])
       row.removeAttribute("data-line-selected");
     picked = null;
+    pendingPick = null;
+    syncPopOut();
     extending = false;
     extend.hidden = true;
     openFile.hidden = true;
@@ -890,6 +942,95 @@ export function installDiffPanel({
       !picked.block.closest("[hidden]") &&
       blocks.has(picked.block)
     );
+  }
+  async function selectionDigest(model, mask) {
+    const patch = await (model.pickDigest ??= previewLineHash(
+      JSON.stringify([
+        threadId,
+        model.turnId,
+        model.itemId,
+        model.kind,
+        model.oldPath,
+        model.newPath,
+        model.patch.text,
+      ]),
+    ));
+    return previewLineHash(patch + ":" + mask);
+  }
+
+  async function preparePickLink(current, info) {
+    current.preparingLink = true;
+    syncPopOut();
+    try {
+      const model = info.model;
+      const siblings = filesByPath.get(info.groupPath).models;
+      const ambiguous = siblings.some(
+        (other) => other !== model && samePatch(other, model, model.patch.text),
+      );
+      const mask = patchRowMask(current.rows);
+      current.link = ambiguous
+        ? ""
+        : JSON.stringify([
+            info.turnId,
+            info.path,
+            await selectionDigest(model, mask),
+            mask,
+          ]);
+    } catch {
+      current.link = "";
+    } finally {
+      current.preparingLink = false;
+      if (picked === current) syncPopOut();
+    }
+  }
+
+  async function restorePick(request, snapshot) {
+    const target = request.target;
+    if (!target) return clearPick(missingPick);
+    const matches = [];
+    for (const path of groups.keys()) {
+      for (const model of filesByPath.get(path).models) {
+        if (
+          model.turnId === target.turn &&
+          (model.newPath ?? model.oldPath ?? path) === target.path &&
+          model.patch.lines &&
+          target.mask.length <= 4 * Math.ceil(model.patch.lines.length / 24)
+        )
+          matches.push({ path, model });
+      }
+    }
+    let card, bits;
+    try {
+      const digests = await Promise.all(
+        matches.map(({ model }) => selectionDigest(model, target.mask)),
+      );
+      if (request !== pendingPick || snapshot !== diff) return;
+      const exact = matches.filter((_, i) => digests[i] === target.digest);
+      if (exact.length !== 1) return clearPick(missingPick);
+      const [{ path, model }] = exact;
+      bits = atob(target.mask);
+      if (folded.delete(path)) redraw();
+      card = groups.get(path)?.cards.get(model.key);
+      if (!card || card.patch !== model.patch) return clearPick(missingPick);
+      mount(card, true);
+    } catch {
+      if (request === pendingPick && snapshot === diff) clearPick(missingPick);
+      return;
+    }
+    const rows = [...card.block.querySelectorAll("[data-patch-line]")].filter(
+      (row) => {
+        const index = Number(row.dataset.patchLine);
+        return bits.charCodeAt(index >> 3) & (1 << (index & 7));
+      },
+    );
+    if (!rows.length || patchRowMask(rows) !== target.mask)
+      return clearPick(missingPick);
+    pick(card.block, rows, rows[0], rows.at(-1));
+    if (currentPick()) {
+      picked.restored = target;
+      jump(rows[0]);
+      card.block.focus({ preventScroll: true });
+    }
   }
   async function prepareFile(current, info) {
     const path = info.newPath;
@@ -945,6 +1086,11 @@ export function installDiffPanel({
     ask.disabled = readOnly || asking || !onAsk;
     extend.hidden = !rows.length;
     const current = picked;
+    if (
+      !git && rows.length && onPopOut &&
+      !document.documentElement.hasAttribute("data-diff-window")
+    )
+      void preparePickLink(current, info);
     if (rows.length)
       void prepareFile(current, info).catch(() => {
         if (picked === current)
@@ -1445,7 +1591,8 @@ export function installDiffPanel({
     panel.dispatchEvent(new Event("diffcontextchange"));
   };
   $("diff-this-turn").onclick = () => select(null, turnId, "turn");
-  $("diff-popout").onclick = () => onPopOut(reference, turnId, turnScope, git);
+  $("diff-popout").onclick = () =>
+    onPopOut(reference, turnId, turnScope, git, currentPick() ? picked.link : null);
   function dismiss() {
     if (!expandedInline) return onClose();
     expandedInline = false;
@@ -1521,7 +1668,7 @@ export function installDiffPanel({
     opener = null;
   }
 
-  function show(path = null, turn = null, scope = null, requestedGit = null, routed = false) {
+  function show(path = null, turn = null, scope = null, requestedGit = null, routed = false, link = null) {
     const state = getState();
     if (!state?.selectedId) return;
     if (parked || (isVisible() && threadId !== state.selectedId)) close();
@@ -1541,7 +1688,8 @@ export function installDiffPanel({
       !isVisible() ||
       path !== reference ||
       turn !== turnId ||
-      scope !== turnScope;
+      scope !== turnScope ||
+      link !== requestedPick;
     const scopedTurn = git
       ? JSON.stringify(["git", git.root, git.mode])
       : scope
@@ -1595,8 +1743,10 @@ export function installDiffPanel({
     reference = path;
     turnId = turn;
     turnScope = scope;
+    requestedPick = link;
     if (changed) {
       clearPick();
+      if (link !== null && !git) pendingPick = { target: readPickLink(link) };
       lastSelection = undefined;
       pendingJump = Boolean(turn && !scope);
       openSelected = path !== null;
@@ -1646,19 +1796,14 @@ export function installDiffPanel({
       occurrences.set(patch.turnId, occurrence + 1);
       const key = `${patch.turnId}/${occurrence}`;
       const old = before?.byKey.get(key);
-      const same =
-        old &&
-        old.turnId === patch.turnId &&
-        old.kind === patch.kind &&
-        old.oldPath === patch.oldPath &&
-        old.newPath === patch.newPath &&
-        old.patch.text === patch.text;
+      const same = old && samePatch(old, patch, patch.text);
       if (!same || before?.models[i] !== old) unchanged = false;
       const model = same
         ? old
         : {
             key,
             turnId: patch.turnId,
+            itemId: patch.itemId,
             kind: patch.kind,
             oldPath: patch.oldPath,
             newPath: patch.newPath,
@@ -1956,15 +2101,8 @@ export function installDiffPanel({
       return group.node;
     }
     const cards = new Map();
-    for (const {
-      key,
-      turnId,
-      kind,
-      patch,
-      oldPath,
-      newPath,
-      lineCount,
-    } of file.models) {
+    for (const model of file.models) {
+      const { key, turnId, kind, patch, oldPath, newPath, lineCount } = model;
       let card = group.cards.get(key);
       if (!card) {
         const node = element("section", "diff-edit");
@@ -1994,6 +2132,8 @@ export function installDiffPanel({
         card.lineCount = lineCount;
         card.display = display;
         card.info = {
+          model,
+          groupPath: path,
           patch,
           turnId,
           path: newPath ?? oldPath ?? path,
@@ -2348,12 +2488,24 @@ export function installDiffPanel({
       void readHistory(job);
     }
     ask.hidden = Boolean(git) && state.thread?.canAcceptDirectInput === false;
-    if (picked && !currentPick()) clearPick();
+    if (picked && !currentPick()) {
+      const target = picked.restored;
+      clearPick(target && !layoutChanged ? missingPick : undefined);
+      if (target && layoutChanged) pendingPick = { target };
+    }
     if (picked)
       ask.disabled =
         asking || !onAsk || state.thread?.canAcceptDirectInput === false;
     restoreAnchor(details, anchor);
     if (!findForm.hidden) paintFind(false);
+    syncPopOut();
+    if (
+      pendingPick && confirmed && pendingPick.snapshot !== diff &&
+      (complete || !pendingPick.target || state.turns.some((turn) => turn.id === pendingPick.target.turn))
+    ) {
+      pendingPick.snapshot = diff;
+      void restorePick(pendingPick, diff);
+    }
   }
   return { show, sync, close, expand, setDuoVisible, isInline, alongsideChat, resetReviewOwner };
 }

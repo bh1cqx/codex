@@ -411,7 +411,7 @@ function rawBlocks(text) {
   return starts.map((start, i) => text.slice(start, starts[i + 1]));
 }
 
-function itemChange(change, cwd) {
+function itemChange(change, cwd, itemId) {
   const path = normalizedPath(change.path, cwd);
   const move = normalizedPath(change.kind?.move_path, cwd);
   let kind = change.kind?.type || "update",
@@ -422,6 +422,7 @@ function itemChange(change, cwd) {
     text = text.replace(/[^\n]*\n|[^\n]+$/g, (line) => prefix + line);
   }
   return {
+    itemId,
     oldPath: kind === "add" ? null : path,
     newPath: kind === "delete" ? null : move || path,
     kind,
@@ -435,10 +436,10 @@ export function sessionDiff(turns, cwd = "") {
     current = new Map(),
     turnOrder = new Map(turns.map((turn, index) => [turn.id, index]));
   function record(change, turnId) {
-    const { oldPath, newPath, kind, text } = change;
+    const { oldPath, newPath, kind, text, itemId } = change;
     const path = newPath || oldPath;
     if (!path) {
-      if (text) other.push({ turnId, text });
+      if (text) other.push({ turnId, text, ...(itemId && { itemId }) });
       return;
     }
     const oldKey = oldPath && pathKey(oldPath, cwd),
@@ -464,7 +465,9 @@ export function sessionDiff(turns, cwd = "") {
     file.path = path;
     for (const alias of [oldPath, newPath])
       if (alias && !file.aliases.includes(alias)) file.aliases.push(alias);
-    file.patches.push({ turnId, text, kind, oldPath, newPath });
+    file.patches.push({
+      turnId, text, kind, oldPath, newPath, ...(itemId && { itemId }),
+    });
     current.set(key, file);
   }
   for (const turn of turns) {
@@ -477,7 +480,7 @@ export function sessionDiff(turns, cwd = "") {
           item.status !== "declined",
       )
       .flatMap((item) =>
-        (item.changes || []).map((change) => itemChange(change, cwd)),
+        (item.changes || []).map((change) => itemChange(change, cwd, item.id)),
       );
     // Older producers sometimes stream a hunk without file headers. Attribute it only with unique evidence.
     if (
@@ -495,7 +498,7 @@ export function sessionDiff(turns, cwd = "") {
             change.newPath === first.newPath,
         )
       )
-        raw[0] = { ...first, text: raw[0].text };
+        Object.assign(raw[0], { oldPath: first.oldPath, newPath: first.newPath, kind: first.kind });
     }
     const covered = new Set(
       raw

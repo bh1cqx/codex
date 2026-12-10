@@ -974,6 +974,7 @@ function updateUrl(id, replace = false, side = null, turn = null) {
   else url.searchParams.delete("diff");
   url.searchParams.delete("turn");
   url.searchParams.delete("scope");
+  url.searchParams.delete("pick");
   url.searchParams.delete("worktree");
   url.searchParams.delete("compare");
   clearFileTarget(url);
@@ -1519,7 +1520,7 @@ window.addEventListener("resize", scheduleSlackPicker);
 window.visualViewport?.addEventListener("resize", scheduleSlackPicker);
 window.visualViewport?.addEventListener("scroll", scheduleSlackPicker);
 
-function popOut(targetView, path, turnId, scope = null, git = null) {
+function popOut(targetView, path, turnId, scope = null, git = null, pick = null) {
   const id = state?.selectedId;
   if (!id || diffWindow || (sessionWindow && targetView === "session")) return;
   const focus =
@@ -1533,6 +1534,7 @@ function popOut(targetView, path, turnId, scope = null, git = null) {
   url.searchParams.set("view", targetView);
   if (targetView === "diff") {
     url.searchParams.set("diff", path ?? "");
+    if (!git && pick !== null) url.searchParams.set("pick", pick);
     if (turnId) url.searchParams.set("turn", turnId);
     if (turnId && scope === "turn") url.searchParams.set("scope", "turn");
     if (git) {
@@ -2126,6 +2128,7 @@ function currentDiff(snapshot = state, turnId = null) {
 function diffUrl(path, turnId, scope = null, git = null) {
   const url = new URL(location.href);
   clearFileTarget(url);
+  url.searchParams.delete("pick");
   url.searchParams.delete("focusTurn");
   url.searchParams.set("thread", state.mainId ?? state.selectedId);
   if (sideSelected()) url.searchParams.set("side", state.selectedId);
@@ -2172,6 +2175,7 @@ function fileHref(target) {
   clearFileTarget(url);
   for (const key of [
     "diff",
+    "pick",
     "scope",
     "turn",
     "worktree",
@@ -2575,6 +2579,7 @@ async function askAboutDiff({
     url.searchParams.set("view", "session");
     for (const name of [
       "diff",
+      "pick",
       "turn",
       "scope",
       "worktree",
@@ -2604,8 +2609,9 @@ const diffPanel = installDiffPanel({
   onSource: (git, file) => (git ? openWorktreeDiff(git.root, git.mode, file) : openDiff()),
   onSelect: (path, turnId, scope, git) =>
     writeDiffRoute(diffUrl(path, turnId, scope, git)),
-  onPopOut: (path, turnId, scope, git) =>
-    popOut("diff", path, turnId, scope, git),
+  onPopOut: (path, turnId, scope, git, pick) =>
+    popOut("diff", path, turnId, scope, git, pick),
+  canPopOut: () => !sideSelected() || state.sideStorage !== "temporary",
   onAsk: askAboutDiff,
   onOpenFile: openFileTab,
   onClose() {
@@ -2644,6 +2650,9 @@ function syncDiffRoute() {
           }
         : null,
       true,
+      diffWindow && !params.has("worktree") && params.has("pick")
+        ? (params.getAll("pick").length === 1 ? params.get("pick") : "")
+        : null,
     );
   } else if (diffPanel.alongsideChat()) diffPanel.sync();
   else diffPanel.close();
@@ -18277,7 +18286,6 @@ function render() {
   if (badge !== previous) statusSlot.replaceChildren(...(badge ? [badge] : []));
   const temporarySide = sideSelected() && state.sideStorage === "temporary";
   $("pop-out-session").disabled = !state.thread || temporarySide;
-  $("diff-popout").disabled = temporarySide;
   $("pop-out-session").title = temporarySide
     ? "Temporary side chats stay in this tab"
     : "Pop out session";
