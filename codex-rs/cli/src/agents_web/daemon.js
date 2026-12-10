@@ -1181,6 +1181,7 @@ export function createAgentClient({
   const pending = new Map();
   let savedSearchVisit, childAgentVisit;
   let visible = THREAD_PAGE;
+  let catalogByCreation = false;
   let listing, catalogPeer, sessionBatch;
   const projectNames = new Map();
   let projectLookup, projectListing;
@@ -1203,7 +1204,7 @@ export function createAgentClient({
   let filterPage = newFilterPage();
   let pinOrder = [];
   let pinRevision = 0;
-  const storedPages = new Map();
+  let storedPages = new Map();
   let historyChanged = false;
   let selection = 0;
   let loadedHistoryAccount;
@@ -2570,13 +2571,21 @@ export function createAgentClient({
     );
   }
 
+  function byCatalogOrder(left, right) {
+    if (!catalogByCreation) return byRecency(left, right);
+    return (
+      (sessionTime(right.createdAt) ?? -Infinity) - (sessionTime(left.createdAt) ?? -Infinity) ||
+      right.id.localeCompare(left.id)
+    );
+  }
+
   function orderRows(rows) {
     const ranks = new Map(pinOrder.map((id, index) => [id, index]));
     return rows.sort(
       (left, right) =>
         Number(right.isPinned) - Number(left.isPinned) ||
         (ranks.get(left.id) ?? Infinity) - (ranks.get(right.id) ?? Infinity) ||
-        byRecency(left, right),
+        byCatalogOrder(left, right),
     );
   }
 
@@ -3606,7 +3615,9 @@ export function createAgentClient({
     let missingReceipts = false;
     let cursor = null;
     const seenCursors = new Set();
-    const cached = storedPages.get(sourceKinds);
+    const sortKey = catalogByCreation ? "created_at" : "recency_at";
+    const pages = storedPages;
+    const cached = pages.get(sourceKinds);
     const peer = socket,
       account = catalogAccount;
     do {
@@ -3614,11 +3625,9 @@ export function createAgentClient({
         sourceKinds,
         Math.min(100, limit - rows.length),
         cursor,
-        pinned && {
-          sectionId: pinnedSectionId,
-          sortKey: "section_position",
-          sortDirection: "asc",
-        },
+        pinned
+          ? { sectionId: pinnedSectionId, sortKey: "section_position", sortDirection: "asc" }
+          : { sortKey },
       );
       if (socket !== peer) throw new Error("Disconnected from Codex.");
       if (account !== catalogAccount)
@@ -3651,7 +3660,7 @@ export function createAgentClient({
         };
       }
       if (!cursor && !pinned)
-        storedPages.set(sourceKinds, {
+        pages.set(sourceKinds, {
           limit,
           head: rows.map((row) => row.id),
           boundary: page.nextCursor,
@@ -3662,7 +3671,7 @@ export function createAgentClient({
       cursor = page.nextCursor;
     } while (cursor && rows.length < limit);
     if (!pinned) {
-      const cache = storedPages.get(sourceKinds);
+      const cache = pages.get(sourceKinds);
       Object.assign(cache, {
         until: Date.now() + CATALOG_PAGE_TTL_MS,
         tail: rows.slice(cache.head.length),
@@ -4622,8 +4631,12 @@ export function createAgentClient({
     return ids.filter((id) => matchesSessionColor(catalogColor, colors[id]));
   }
 
-  function setCatalogFilter(color, draftIds = null, directory = "") {
+  function setCatalogFilter(
+    color, draftIds = null, directory = "", byCreation = false,
+  ) {
+    const orderChanged = byCreation !== catalogByCreation;
     if (
+      !orderChanged &&
       color === catalogColor &&
       draftIds === catalogDraftIds &&
       directory === catalogDirectory
@@ -4633,14 +4646,17 @@ export function createAgentClient({
     stopDecisionCheck(true);
     clearUnreadSearch();
     const newView =
+      orderChanged ||
       directory !== catalogDirectory ||
       color !== catalogColor ||
       (draftIds === null) !== (catalogDraftIds === null);
     const keepDirectoryPages =
+      !orderChanged &&
       directory &&
       directory === catalogDirectory &&
       (!verifyLoadedMembership || filterPage.useCwdOnly);
     if (
+      orderChanged ||
       (directory !== catalogDirectory &&
         directory !== catalogSearch?.directory) ||
       (catalogSearch?.kind === "title" &&
@@ -4648,6 +4664,13 @@ export function createAgentClient({
         (color || draftIds !== null))
     )
       clearCatalogSearch();
+    if (orderChanged) {
+      catalogByCreation = byCreation;
+      visible = THREAD_PAGE;
+      storedPages = new Map();
+      listing = null;
+      replaceCatalogRows(orderRows([...state.threads]));
+    }
     catalogDirectory = directory;
     catalogColor = color;
     catalogDraftIds = draftIds;
@@ -4705,7 +4728,7 @@ export function createAgentClient({
       );
     if (
       state.connection === "connected" &&
-      (catalogColor !== "none" || previousPages || usesFilterPage())
+      (newView || catalogColor !== "none" || previousPages || usesFilterPage())
     )
       refresh(true).catch(report);
   }
@@ -4844,6 +4867,7 @@ export function createAgentClient({
       const limit = Math.min(THREAD_PAGE, page.limit - rows.size);
       try {
         result = await catalogPage(sourceKinds, limit, cursor, {
+          sortKey: catalogByCreation ? "created_at" : "recency_at",
           ...(directory && { cwd: directory }),
           archived: false,
           ...(page.query && { searchTerm: page.query }),
@@ -4885,6 +4909,7 @@ export function createAgentClient({
           )
         ) {
           const control = await catalogPage(sourceKinds, 1, null, {
+            sortKey: catalogByCreation ? "created_at" : "recency_at",
             ...(directory && { cwd: directory }),
             archived: false,
             searchTerm: crypto.randomUUID(),
@@ -5148,7 +5173,7 @@ export function createAgentClient({
           }
         }
         const previous = new Map(state.threads.map((row) => [row.id, row]));
-        const hits = [...found.values()].sort(byRecency).slice(0, page.limit);
+        const hits = [...found.values()].sort(byCatalogOrder).slice(0, page.limit);
         const rows = new Map(previous);
         for (const id of page.extra) rows.delete(id);
         const more = found.size > page.limit || sources.some((s) => s.cursor);
@@ -5256,7 +5281,7 @@ export function createAgentClient({
     }
     page.extra = new Set();
     for (const row of [...found.values()]
-      .sort(byRecency)
+      .sort(byCatalogOrder)
       .slice(0, page.limit)) {
       if (candidates.has(row.id)) continue;
       page.extra.add(row.id);
@@ -5315,6 +5340,7 @@ export function createAgentClient({
     };
     const peer = socket;
     listing = batch;
+    const currentListing = () => listing === batch && socket === peer && batch.account === catalogAccount;
     batch.promise = Promise.all([
       Promise.all(
         SOURCES.map((sources) =>
@@ -5326,14 +5352,14 @@ export function createAgentClient({
       request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
     ])
       .then(async ([pages, loaded, pinnedRows, schedules]) => {
-        if (socket !== peer || batch.account !== catalogAccount) return;
+        if (!currentListing()) return;
         state.wakes = schedules.wakes ?? {};
         const stored = new Map(
           pages.flatMap((page) => page.rows.map((row) => [row.id, row])),
         );
         const candidates = new Map(
           [...stored.values()]
-            .sort(byRecency)
+            .sort(byCatalogOrder)
             .slice(0, visible)
             .map((row) => [row.id, row]),
         );
@@ -5355,10 +5381,10 @@ export function createAgentClient({
             acceptsListIds && offset < missing.length;
             offset += THREAD_LIST_ID_LIMIT
           ) {
-            if (socket !== peer || batch.account !== catalogAccount) return;
+            if (!currentListing()) return;
             const ids = missing.slice(offset, offset + THREAD_LIST_ID_LIMIT);
             const rows = await listLoadedMetadata(ids, peer, listed);
-            if (socket !== peer || batch.account !== catalogAccount) return;
+            if (!currentListing()) return;
             // Custom interactive sources are not expressible in the named source filter.
             if (ownerChanged && acceptsListIds) {
               const unmatched = ids.filter((id) => !listed.has(id));
@@ -5387,7 +5413,7 @@ export function createAgentClient({
             offset < unknown.length;
             offset += THREAD_LIST_ID_LIMIT
           ) {
-            if (socket !== peer || batch.account !== catalogAccount) return;
+            if (!currentListing()) return;
             const ids = unknown.slice(offset, offset + THREAD_LIST_ID_LIMIT);
             const reply = await request("web/catalog/loadedMembership", {
               threadIds: ids,
@@ -5407,7 +5433,7 @@ export function createAgentClient({
           offset < unresolved.length;
           offset += METADATA_READ_CONCURRENCY
         ) {
-          if (socket !== peer || batch.account !== catalogAccount) return;
+          if (!currentListing()) return;
           const reads = await Promise.allSettled(
             unresolved
               .slice(offset, offset + METADATA_READ_CONCURRENCY)
@@ -5545,11 +5571,9 @@ export function createAgentClient({
         loadPreviews();
       })
       .catch((error) => {
-        if (batch.account !== catalogAccount) return;
-        if (socket === peer) {
-          state.catalogStatus = "error";
-          changed();
-        }
+        if (!currentListing()) return;
+        state.catalogStatus = "error";
+        changed();
         throw error;
       })
       .finally(() => {
