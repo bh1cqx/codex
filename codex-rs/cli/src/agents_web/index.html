@@ -1508,7 +1508,14 @@
         </div>
         <section id="inbox-detail" aria-labelledby="inbox-owner">
           <h3 id="inbox-owner" tabindex="-1">Select a session</h3>
-          <p id="inbox-location" dir="auto"></p>
+          <div id="inbox-directory" class="catalog-preview-path" hidden>
+            <details id="inbox-location-details" hidden>
+              <summary><span class="sr-only">Working directory </span><bdi id="inbox-location-label"></bdi></summary>
+              <bdi id="inbox-location-full"></bdi>
+              <button id="inbox-select-location" type="button" class="secondary">Select path</button>
+            </details>
+            <bdi id="inbox-location" tabindex="-1"></bdi>
+          </div>
           <label id="inbox-picker" hidden>
             Pending decisions
             <select id="inbox-choice"></select>

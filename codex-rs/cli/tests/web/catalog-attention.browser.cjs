@@ -13,11 +13,11 @@ const names = [
   "Review sample tests",
   "Inspect failed import",
 ];
-function sample(theme = "aurora", scheme = "dark", asyncQuestion = false) {
+function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, directories = []) {
   const records = ids.map((id, i) => ({
       id,
       name: names[i],
-      cwd: "/workspace/reports",
+      cwd: directories[i] ?? "/workspace/reports",
       source: "cli",
       status:
         i <= 2

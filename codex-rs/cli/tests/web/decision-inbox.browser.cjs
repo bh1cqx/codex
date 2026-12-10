@@ -215,7 +215,9 @@ async function reviewFromCatalog(browser, width) {
   const phone = width === 320;
   const page = await browser.newPage({ viewport: { width, height: 820 }, isMobile: phone, hasTouch: phone });
   const [input, approval, , async] = ids;
-  const host = sample("aurora", "dark", true);
+  const parent = "/work/" + "project-archives/".repeat(14);
+  const directories = ["/studio", parent + "جنوب/gallery", "/inventory", parent + "شمال/gallery"];
+  const host = sample("aurora", "dark", true, directories);
   const entry = id => page.locator(`#session-entry-${id}`);
   const modal = page.locator("#catalog-preview"), inbox = page.locator("#decision-inbox");
   const click = control => phone ? control.tap() : control.click();
@@ -233,10 +235,28 @@ async function reviewFromCatalog(browser, width) {
     await click(second);
     await inbox.waitFor();
     await inbox.locator("#inbox-decisions").getByText("Which period should it cover?").waitFor();
+    const path = inbox.locator("#inbox-location-details"), location = inbox.locator("#inbox-location");
+    const showPath = async (index, suffix) => {
+      const control = path.locator("summary");
+      await control.getByText(suffix, { exact: true }).waitFor();
+      if (phone) await control.tap();
+      else await control.press("Enter");
+      const full = path.locator("#inbox-location-full");
+      assert.equal(await full.innerText(), directories[index]);
+      const select = path.getByRole("button", { name: "Select path", exact: true });
+      if (phone) await select.tap();
+      else await select.press("Enter");
+      assert.equal(await page.evaluate(() => getSelection().toString()), directories[index]);
+    };
+    const reads = [...host.historyCalls];
+    await showPath(3, "شمال/gallery");
+    assert.deepEqual(host.historyCalls, reads);
     assert.equal(await inbox.locator("#inbox-choice").inputValue(),
       JSON.stringify(["async", JSON.stringify(["request_user_input_async", "which-regions", 1])]));
     await page.keyboard.press("Escape");
     await modal.waitFor();
+    assert.equal(await location.textContent(), "");
+    assert.equal(await path.locator("#inbox-location-full").textContent(), "");
     assert(await second.evaluate(n => n === document.activeElement));
     await page.keyboard.press("Escape");
     await modal.waitFor({ state: "hidden" });
@@ -246,8 +266,11 @@ async function reviewFromCatalog(browser, width) {
     await click(page.getByRole("menuitem", { name: "Review decision", exact: true }));
     await inbox.getByText("Waiting for a confirmed request from this session.").waitFor();
     assert.equal(await inbox.locator("#inbox-decisions button").count(), 0);
-    host.request(approval, 940, "item/commandExecution/requestApproval", { command: "echo example" });
+    host.request(approval, 940, "item/commandExecution/requestApproval", { command: "echo example", cwd: "/sandbox/command-cwd" });
     await inbox.locator("pre.command").getByText("echo example", { exact: true }).waitFor();
+    assert(!(await path.evaluate(el => el.open)));
+    await showPath(1, "جنوب/gallery");
+    assert((await inbox.locator("#inbox-decisions").innerText()).includes("/sandbox/command-cwd"));
     await page.keyboard.press("Escape");
     assert.deepEqual(host.responses, []);
     await page.waitForFunction(id => document.getElementById("session-entry-" + id)?.contains(document.activeElement), approval);
