@@ -372,25 +372,29 @@ async function openCatalogTab(browser, phone, secure) {
     assert(before.scroll > 0);
     assert.deepEqual(before.selected, [target]);
     assert.equal(before.draft, "Leave this draft in the original tab");
-    const [child] = await Promise.all([ctx.waitForEvent("page"), use(opener)]);
-    await child
-      .locator("#messages")
-      .getByText("Other response", { exact: true })
-      .waitFor();
-    const url = new URL(child.url());
-    assert.equal(url.origin, base);
-    assert.deepEqual([...url.searchParams].sort(), [
-      ["thread", target],
-      ["view", "session"],
-    ]);
-    assert.equal(url.hash, "");
-    assert.equal(
-      await child.evaluate(() => window.arrivedWithFragment),
-      !secure,
-    );
-    assert.equal(await child.evaluate(() => window.opener), null);
-    assert(await child.locator("#catalog").isHidden());
-    assert.equal(await child.locator("#message").inputValue(), "");
+    async function detached(activate, id) {
+      const [child] = await Promise.all([ctx.waitForEvent("page"), activate()]);
+      await child
+        .locator("#messages")
+        .getByText("Other response", { exact: true })
+        .waitFor();
+      const url = new URL(child.url());
+      assert.equal(url.origin, base);
+      assert.deepEqual([...url.searchParams].sort(), [
+        ["thread", id],
+        ["view", "session"],
+      ]);
+      assert.equal(url.hash, "");
+      assert.equal(
+        await child.evaluate(() => window.arrivedWithFragment),
+        !secure,
+      );
+      assert.equal(await child.evaluate(() => window.opener), null);
+      assert(await child.locator("#catalog").isHidden());
+      assert.equal(await child.locator("#message").inputValue(), "");
+      return child;
+    }
+    const child = await detached(() => use(opener), target);
     assert.deepEqual(await parentState(), before);
     assert.equal(ctx.pages().length, 2);
     assert.deepEqual(
@@ -432,6 +436,53 @@ async function openCatalogTab(browser, phone, secure) {
       );
       assert.deepEqual(await parentState(), original);
       assert.equal(ctx.pages().length, 2);
+      await tab.close();
+    } else await child.close();
+    await main.bringToFront();
+    await use(main.locator("#clear-session-selection"));
+    if (phone) {
+      await main.locator(`#session-entry-${target} .row-more`).tap();
+      await use(main.getByRole("menuitem", { name: "Preview session", exact: true }));
+    } else await row(target).press("p");
+    const preview = main.locator("#catalog-preview");
+    const primaryAction = preview.getByRole("button", { name: "Open session", exact: true });
+    const newTab = preview.getByRole("button", { name: "Open in new tab", exact: true });
+    await preview.waitFor();
+    const title = await main.locator("#catalog-preview-title").textContent();
+    const position = await main.locator("#catalog-preview-position").textContent();
+    const parent = await parentState();
+    const takeAction = phone ? () => newTab.tap()
+      : secure ? () => primaryAction.click({ button: "middle" })
+      : () => primaryAction.click({ modifiers: ["Control"] });
+    const independent = await detached(takeAction, target);
+    assert(await preview.isVisible());
+    assert.equal(await main.locator("#catalog-preview-title").textContent(), title);
+    assert.equal(await main.locator("#catalog-preview-position").textContent(), position);
+    assert.deepEqual(await parentState(), parent);
+    await independent.close();
+    await main.bringToFront();
+
+    await newTab.focus();
+    await main.keyboard.down("Space");
+    await main.keyboard.press("ArrowRight");
+    await main.keyboard.up("Space");
+    assert.notEqual(await main.locator("#catalog-preview-position").textContent(), position);
+    assert(await preview.isVisible());
+    assert.equal(ctx.pages().length, 1);
+    if (!phone) {
+      await main.keyboard.press("ArrowLeft");
+      const keyTab = await detached(() => primaryAction.press("Meta+Enter"), target);
+      assert(await preview.isVisible());
+      assert.deepEqual(await parentState(), parent);
+      await keyTab.close();
+      await main.bringToFront();
+      await newTab.focus();
+      await main.keyboard.down("Space");
+      const ownerPeer = [...host.peers.keys()][0];
+      ownerPeer.send(JSON.stringify({ method: "account/updated", params: {} }));
+      await preview.waitFor({ state: "hidden" });
+      await main.keyboard.up("Space");
+      assert.equal(ctx.pages().length, 1);
     }
   } finally {
     await ctx.close();
