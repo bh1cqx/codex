@@ -667,8 +667,17 @@ async function check(browser, phone) {
         params: { threadId: threads[17].id, status: threads[17].status },
       }),
     );
+    if (phone) {
+      await page.locator("#session-details-toggle").tap();
+      await page.locator('#thread-status .pill[data-status="idle"]').waitFor();
+    } else await row(17).waitFor({ state: "detached" });
+    await back.click();
+    await returned(row(18), y);
     await row(17).waitFor({ state: "detached" });
-    await page.locator("#back").click();
+    if (phone) await row(18).tap();
+    else await row(18).click();
+    await page.getByRole("heading", { name: threads[18].name, exact: true }).waitFor();
+    await back.click();
     await returned(row(18), y);
     await row(18).press("ArrowDown");
     assert(await row(19).evaluate((el) => el === document.activeElement));

@@ -336,6 +336,10 @@ async function verify(browser, scenario, mobile) {
       }
       release();
     }
+    if (scenario === "hiddenSidebar") {
+      await page.locator("#message:enabled").waitFor();
+      await page.setViewportSize({ width: 1280, height: 780 });
+    }
     await ready();
     const wanted = [
       "weak",

@@ -650,12 +650,20 @@ function upcomingWake(thread) {
   const wake = state?.wakes?.[thread.id];
   return wake?.atMs > Date.now() ? wake : null;
 }
-let catalogClock, lastCatalogTick;
+function catalogIsShown() {
+  return !state?.selectedId ||
+    (duoLayout.mode ? duoLayout.mode === "sessions-chat" : !phoneHeader.matches);
+}
+
+let catalogClock, lastCatalogTick, catalogClockFormat;
 function refreshCatalogTimes(calendarChanged = false) {
   clearTimeout(catalogClock);
-  if (document.hidden) return;
+  if (document.hidden || !catalogIsShown()) return;
   const now = Date.now();
   const today = new Date(now);
+  calendarChanged ||= catalogClockFormat !== calendarFormat ||
+    (lastCatalogTick !== undefined && lastCatalogTick < calendarStart);
+  catalogClockFormat = calendarFormat;
   const day = today.toDateString();
   let next = Infinity;
   for (const time of $("session-list").querySelectorAll(
@@ -6858,6 +6866,13 @@ function checkFilterOwner(force = false) {
   filterOwnerCheck = request;
   return request;
 }
+function showCatalogActivity(counts) {
+  for (const node of $("session-activity").querySelectorAll("button")) {
+    const count = node.querySelector(".count");
+    const value = String(counts[node.dataset.scope]);
+    if (count.textContent !== value) count.textContent = value;
+  }
+}
 function renderCatalog(calendarChanged = false) {
   if (!state) return;
   if (pendingLinkedTab && pendingLinkedTab.scope !== catalogReturnScope())
@@ -6928,11 +6943,10 @@ function renderCatalog(calendarChanged = false) {
   const selectedOperation = state.thread
     ? catalogOperation(state.thread, selectedStatus, selectedTool)
     : null;
-  const catalogShown =
-    !document.hidden && (!state.selectedId || (duoLayout.mode
-      ? duoLayout.mode === "sessions-chat" : !phoneHeader.matches));
+  const catalogShown = catalogIsShown();
   const options = JSON.stringify([
     catalogShown,
+    document.hidden,
     query,
     grouping,
     filter,
@@ -6961,6 +6975,31 @@ function renderCatalog(calendarChanged = false) {
     catalogColors === colors
   )
     return;
+  const list = $("session-list");
+  if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
+    const ownedFocus =
+      list.contains(document.activeElement) ||
+      document.activeElement === moreSessions ||
+      document.activeElement === retryCatalog ||
+      $("row-menu").contains(document.activeElement) ||
+      selectionBar.contains(document.activeElement);
+    ordinaryCatalogLoad = null;
+    moreSessions.removeAttribute("aria-disabled");
+    retryCatalog.removeAttribute("aria-disabled");
+    rowMenu.dismiss();
+    if (!catalogShown) {
+      reconcile(list, []);
+      visibleCatalogEntries = undefined;
+      catalogGroupChoices = [];
+      sessionSelection.sync();
+    }
+    if (ownedFocus) $("catalog-title").focus({ preventScroll: true });
+  }
+  refreshScopedSessions(selectedStatus, calendarChanged);
+  catalogOwner = state.catalogAccount;
+  catalogThreads = threads;
+  catalogOptions = options;
+  catalogColors = colors;
   if (grouping === "project" || (query && !link && !exactId))
     void client.loadProjectNames();
   const previewHeading = $("session-preview-heading");
@@ -6983,10 +7022,6 @@ function renderCatalog(calendarChanged = false) {
     : "";
   clearDirectory.title = `Show all directories · ${directoryPathText(catalogDirectory)}`;
   clearDirectory.setAttribute("aria-label", clearDirectory.title);
-  refreshScopedSessions(selectedStatus, calendarChanged);
-  catalogThreads = threads;
-  catalogOptions = options;
-  catalogColors = colors;
   if (pendingDirectoryFilter !== catalogDirectory) pendingDirectoryFilter = "";
   if (pendingDirectoryFilter) {
     const session = client.sessionInDirectory(pendingDirectoryFilter);
@@ -7006,13 +7041,13 @@ function renderCatalog(calendarChanged = false) {
     failed: 0,
     drafts: 0,
   };
-  catalogDirectoryLabels();
+  if (catalogShown) catalogDirectoryLabels();
+  const globalActivity = { working: 0, attention: 0 };
   const visible = [];
   const moreToCheck = filterStatus
     ? filterStatus !== "done"
     : state.hasMoreThreads;
   const uncheckedDrafts = moreToCheck ? draftCandidateIds() : null;
-  const globalActivity = { working: 0, attention: 0 };
   for (const thread of threads) {
     uncheckedDrafts?.delete(thread.id);
     const displayStatus = catalogStatus(thread);
@@ -7032,7 +7067,7 @@ function renderCatalog(calendarChanged = false) {
     if (unread) counts.unread++;
     if (draft) counts.drafts++;
     if (lastTurnFailed) counts.failed++;
-    if (!matchesStatusFilter(group, unread, draft, lastTurnFailed)) continue;
+    if (!catalogShown || !matchesStatusFilter(group, unread, draft, lastTurnFailed)) continue;
     if (link) {
       if (found && thread.id === link.main) {
         const { title, detail, requested } = linkedSessionLabels(
@@ -7230,22 +7265,12 @@ function renderCatalog(calendarChanged = false) {
     { ...counts, drafts: draftCount },
     draftCountHint,
   );
-  for (const node of $("session-activity").querySelectorAll("button"))
-    node.querySelector(".count").textContent =
-      globalActivity[node.dataset.scope];
-  const list = $("session-list");
-  if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
-    const ownedFocus =
-      list.contains(document.activeElement) ||
-      document.activeElement === moreSessions ||
-      document.activeElement === retryCatalog ||
-      $("row-menu").contains(document.activeElement) ||
-      selectionBar.contains(document.activeElement);
-    ordinaryCatalogLoad = null;
-    moreSessions.removeAttribute("aria-disabled");
-    retryCatalog.removeAttribute("aria-disabled");
-    rowMenu.dismiss();
-    if (ownedFocus) $("catalog-title").focus({ preventScroll: true });
+  showCatalogActivity(globalActivity);
+  if (!catalogShown) {
+    client.setCatalogPreviewPriority(null);
+    client.setFocusedPreview(null);
+    clearTimeout(catalogClock);
+    return;
   }
   const focused = document.activeElement;
   const menuTrigger = rowMenu.focusedTrigger;
@@ -7304,12 +7329,11 @@ function renderCatalog(calendarChanged = false) {
     focused.matches(":focus-visible") &&
     catalogControlInView(focused);
   const browseScroll = browse ? $("catalog").scrollTop : null;
-  catalogOwner = state.catalogAccount;
   const folds = catalogGroupFolds(query);
   const filtered = Boolean(
     query || filter !== "all" || catalogColor || catalogDirectory,
   );
-  const preferred = catalogShown && (filtered || folds.size) ? new Set() : null;
+  const preferred = !document.hidden && (filtered || folds.size) ? new Set() : null;
   const menuBeforeLayout = rowMenu.captureRowPosition();
   reconcile(list, catalogEntries(visible, grouping, folds, exactId, preferred));
   visibleCatalogEntries = undefined;
@@ -7317,7 +7341,7 @@ function renderCatalog(calendarChanged = false) {
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
   rowMenu.finishRowLayout(menuBeforeLayout);
   client.setCatalogPreviewPriority(preferred);
-  if (!catalogShown) client.setFocusedPreview(null);
+  if (document.hidden) client.setFocusedPreview(null);
   refreshCatalogTimes();
   const noGroupChoice = catalogGroupChoices.length < 2;
   const groupAction = $("choose-catalog-group");
