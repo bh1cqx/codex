@@ -9053,6 +9053,23 @@ export function createAgentClient({
     setCatalogFilter,
     narrowCatalogSearch,
     catalogSessionById,
+    catalogPendingQuestionKeys(row) {
+      const saved = details.get(row.id);
+      const sources = saved?.pendingSources ?? saved?.questionSources;
+      const keys = [];
+      if (!row.hasPendingAsyncQuestion || !sources || !canAcceptCatalogInput(row)) return keys;
+      const active = row.latestTurn?.status === "inProgress" && row.latestTurn.id;
+      const submitted = submissions.get(row.id);
+      const unknown = unconfirmed.get(row.id);
+      for (const source of sources.values()) {
+        if (!source || (active && active !== source.turnId)) continue;
+        for (const question of source.questions) {
+          if (!submitted?.has(question.id) && !unknown?.has(question.id))
+            keys.push({ id: question.id, title: question.title, turn: source.turnId });
+        }
+      }
+      return keys;
+    },
     hasCatalogMembership,
     get canVerifyCatalogIds() {
       return verifyLoadedMembership && acceptsListIds;

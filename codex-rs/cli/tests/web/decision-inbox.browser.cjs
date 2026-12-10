@@ -211,6 +211,52 @@ async function heldInboxEntry(browser) {
   }
 }
 
+async function reviewFromCatalog(browser, width) {
+  const phone = width === 320;
+  const page = await browser.newPage({ viewport: { width, height: 820 }, isMobile: phone, hasTouch: phone });
+  const [input, approval, , async] = ids;
+  const host = sample("aurora", "dark", true);
+  const entry = id => page.locator(`#session-entry-${id}`);
+  const modal = page.locator("#catalog-preview"), inbox = page.locator("#decision-inbox");
+  const click = control => phone ? control.tap() : control.click();
+  async function menu(id) {
+    await click(entry(id).locator(".row-more"));
+    await page.locator("#row-menu").waitFor();
+  }
+  try {
+    await host.setup(page);
+    await page.goto(origin + "/#token=fixture");
+    await entry(async).locator(".row-question").waitFor();
+    await menu(async);
+    await click(page.getByRole("menuitem", { name: "Preview session", exact: true }));
+    const second = modal.getByRole("button", { name: "Review Which period should it cover?" });
+    await click(second);
+    await inbox.waitFor();
+    await inbox.locator("#inbox-decisions").getByText("Which period should it cover?").waitFor();
+    assert.equal(await inbox.locator("#inbox-choice").inputValue(),
+      JSON.stringify(["async", JSON.stringify(["request_user_input_async", "which-regions", 1])]));
+    await page.keyboard.press("Escape");
+    await modal.waitFor();
+    assert(await second.evaluate(n => n === document.activeElement));
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+    await page.waitForFunction(id => document.getElementById("session-entry-" + id)?.contains(document.activeElement), async);
+    host.status(approval, "waitingOnApproval");
+    await menu(approval);
+    await click(page.getByRole("menuitem", { name: "Review decision", exact: true }));
+    await inbox.getByText("Waiting for a confirmed request from this session.").waitFor();
+    assert.equal(await inbox.locator("#inbox-decisions button").count(), 0);
+    host.request(approval, 940, "item/commandExecution/requestApproval", { command: "echo example" });
+    await inbox.locator("pre.command").getByText("echo example", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    assert.deepEqual(host.responses, []);
+    await page.waitForFunction(id => document.getElementById("session-entry-" + id)?.contains(document.activeElement), approval);
+    assert(await entry(input).isVisible());
+  } finally {
+    await page.close();
+  }
+}
+
 async function check(browser, width) {
   const host = sample("aurora", "dark", true);
   const [q, a, other, async, failed] = ids;
@@ -554,6 +600,7 @@ async function check(browser, width) {
   try {
     for (const w of [1280, 320]) {
       await check(b, w);
+      await reviewFromCatalog(b, w);
       await focusAfterRemoval(b, w);
       await filterInbox(b, w);
     }

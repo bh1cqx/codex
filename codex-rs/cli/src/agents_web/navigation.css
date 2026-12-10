@@ -1000,6 +1000,9 @@
 #inbox-back {
   display: none;
 }
+#decision-inbox[data-direct] .inbox-panels { display: block; }
+#decision-inbox[data-direct] #inbox-list-pane,
+#decision-inbox[data-direct] #inbox-count { display: none; }
 .inbox-panels {
   flex: 1;
   min-height: 0;

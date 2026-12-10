@@ -5870,6 +5870,12 @@ dialog h2 {
   color: var(--muted);
   font-size: var(--other-font-size, 13px);
 }
+.preview-question-review {
+  min-height: 44px;
+  padding: 4px 6px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
 #catalog-preview-questions ul,
 #catalog-preview-draft-files {
   margin: 4px 0 0;

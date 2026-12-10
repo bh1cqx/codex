@@ -910,7 +910,7 @@ export function installDecisionInbox({
     visited = new Set();
   let projectionInputs, projected, fetchCheckpoint, cardEvidence;
   const edits = new Map();
-  let inScope;
+  let inScope, direct;
   let draftOwner, pickerItems, pressed, releaseTimer;
   const titleFor = (row) => threadTitle(row);
   const isDecision = (kind) => kind === "input" || kind === "approval";
@@ -920,10 +920,11 @@ export function installDecisionInbox({
   function selectDecision(choice) {
     if (!choice) return;
     chosen = choice.key;
+    selected.expectedTurn = choice.turnId;
     chosenRequest = choice.request;
     sync();
   }
-  function selectRow(row) {
+  function selectRow(row, question) {
     if (!row || !panel.open) return;
     const s = getState();
     if (
@@ -948,7 +949,9 @@ export function installDecisionInbox({
     };
     const id = selected.id;
     const mine = ++generation;
-    chosen = chosenRequest = cardVersion = null;
+    chosen = question ? JSON.stringify(["async", question.id]) : null;
+    selected.expectedTurn = question?.turn;
+    chosenRequest = cardVersion = null;
     body.replaceChildren();
     cardEpoch++;
     loading = false;
@@ -1253,8 +1256,9 @@ export function installDecisionInbox({
       edits.clear();
     if (draftOwner !== s.catalogAccount) cardVersion = undefined;
     draftOwner = s.catalogAccount;
-    updateList(s);
-    $("back").hidden = !selected || panel.dataset.pane !== "detail";
+    if (direct && (direct.account !== s.catalogAccount || s.connection !== "connected")) return close(false);
+    if (!direct) updateList(s);
+    $("back").hidden = Boolean(direct) || !selected || panel.dataset.pane !== "detail";
     $("earlier").hidden = true;
     $("next").hidden = true;
     const id = selected?.id;
@@ -1279,14 +1283,15 @@ export function installDecisionInbox({
       !s.sessionUnavailable;
     const data = available ? projection(s) : { items: [], complete: true };
     choices = data.items;
-    if (!chosen && choices.length) {
+    if (!chosen && choices.length && (!direct || choices.length === 1)) {
       chosen = choices[0].key;
       chosenRequest = choices[0].request;
     }
     const current = available
       ? choices.find(
           (c) =>
-            c.key === chosen && (!c.request || c.request === chosenRequest),
+            c.key === chosen && (!selected.expectedTurn || c.turnId === selected.expectedTurn) &&
+            (!c.request || c.request === chosenRequest),
         )
       : null;
     updatePicker(choices, current);
@@ -1304,6 +1309,7 @@ export function installDecisionInbox({
         "This session is unavailable.";
     else if (!available) status = "This session is read-only.";
     else if (!current && chosen) status = "This decision is no longer pending.";
+    else if (!current && choices.length) status = "Choose a pending decision.";
     else if (!current && owner && catalogStatus(owner)[0] === "error")
       status =
         s.turns.findLast((turn) => turn.error)?.error?.message ||
@@ -1317,7 +1323,7 @@ export function installDecisionInbox({
     const version =
       current?.request ??
       (current &&
-        JSON.stringify([current.key, current.title, current.row.options]));
+        JSON.stringify([current.turnId, current.key, current.title, current.row.options]));
     const evidence =
       current?.request?.method === "item/fileChange/requestApproval"
         ? s.turns
@@ -1346,7 +1352,7 @@ export function installDecisionInbox({
             return false;
           return projection(latest).items.some(
             (c) =>
-              c.key === current.key &&
+              c.key === current.key && c.turnId === current.turnId &&
               (!c.request || c.request === current.request),
           );
         };
@@ -1403,31 +1409,40 @@ export function installDecisionInbox({
     )
       checkEarlier();
   }
-  function open(matchesSession, query = "") {
+  function open(matchesSession, query = "", target, question, trigger) {
     if (panel.open) return;
     const s = getState();
     if (!s) return;
+    direct = target && { account: s.catalogAccount };
     inScope = matchesSession;
     filter.value = query;
     original = {
       id: s.mainId,
       side: s.selectedId !== s.mainId ? s.selectedId : null,
     };
-    opener = document.activeElement;
+    opener = trigger ?? document.activeElement;
     selected = null;
     chosen = chosenRequest = cardVersion = listVersion = null;
     choices = [];
     body.replaceChildren();
     setText($("location"), "");
     panel.dataset.pane = "list";
+    panel.toggleAttribute("data-direct", Boolean(direct));
     panel.showModal();
-    sync();
-    (list.querySelector("button") ?? $("close")).focus({ preventScroll: true });
+    if (target) {
+      rows = [];
+      selectRow(target, question);
+    } else {
+      sync();
+      (list.querySelector("button") ?? $("close")).focus({ preventScroll: true });
+    }
   }
   function close(restore = true) {
     if (!panel.open) return;
     onClose?.();
     const from = original;
+    direct = null;
+    panel.removeAttribute("data-direct");
     const current = getState();
     const wasSelected = selected?.id;
     generation++;
