@@ -5741,6 +5741,15 @@ dialog h2 {
   max-height: 86dvh;
   padding: 0;
 }
+#catalog-preview[data-paging] { height: min(32rem, 86dvh); }
+#catalog-preview[data-paging] .catalog-preview-body { flex: 1 1 auto; }
+@media (max-width: 760px) {
+  #catalog-preview[data-paging] {
+    height: fit-content;
+    inset-block-start: auto;
+    margin-block: 0 max(10px, env(safe-area-inset-bottom));
+  }
+}
 #catalog-preview :is(header, footer) {
   display: flex;
   align-items: center;
