@@ -746,6 +746,12 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadEnvironmentAttachResponse,
     },
+    #[experimental("thread/directory/continue")]
+    ThreadDirectoryContinue => "thread/directory/continue" {
+        params: v2::ThreadDirectoryParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadDirectoryResponse,
+    },
     #[experimental("thread/settings/update")]
     ThreadSettingsUpdate => "thread/settings/update" {
         params: v2::ThreadSettingsUpdateParams,

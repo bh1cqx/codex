@@ -1166,6 +1166,7 @@ export function createAgentClient({
   let previewWatch;
   const reverting = new Set();
   let revertUnsupported = false;
+  let directoryContinuationUnsupported = false;
   let daemonVersion;
   let resourceTimer,
     resourceJob,
@@ -6399,6 +6400,9 @@ export function createAgentClient({
     function verify(thread) {
       if (thread.id !== id)
         throw new Error("The daemon returned a different session.");
+      if (fromOrigin?.destinationCwd !== undefined &&
+          (thread.cwd !== fromOrigin.destinationCwd || thread.canAcceptDirectInput !== true))
+        throw new Error("The new session did not confirm the reviewed working directory.");
       if (fromOrigin && (fromOrigin.removed || !activeOriginSession(thread)))
         throw new Error(
           `The ${fromOrigin.kind} session is no longer available.`,
@@ -8469,6 +8473,7 @@ export function createAgentClient({
     resourceJob = null;
     resourcesUnsupported = false;
     revertUnsupported = false;
+    directoryContinuationUnsupported = false;
     acceptsListIds = true;
     verifyLoadedMembership = false;
     daemonVersion = null;
@@ -8692,6 +8697,71 @@ export function createAgentClient({
       !state.creatingSide &&
       !reverting.has(id)
     );
+  }
+
+  function directorySourceAttached(id) {
+    return Boolean(id && !singleThreadId && !filePreviewOnly && !directoryContinuationUnsupported &&
+      state.mainId === id && state.selectedId === id && subscription === id &&
+      !state.loadingThread && !state.sessionUnavailable && state.thread?.id === id &&
+      state.thread.canAcceptDirectInput === true && activeOriginSession(state.thread) &&
+      !state.thread.source?.subAgent && state.thread.threadSource !== "subagent" &&
+      historyAvailability(id) === "online");
+  }
+
+  function canContinueDirectory(id = state.selectedId) {
+    return directorySourceAttached(id) && state.thread.status?.type === "idle" &&
+      !state.activeTurnId && !state.creatingSide && !state.queued.length &&
+      !state.queueStartingId && !state.requests.length && !reverting.has(id) && !creating;
+  }
+
+  function directoryScope(id) {
+    if (!directorySourceAttached(id)) return null;
+    const visit = sessionVisit(id);
+    const sourceCwd = state.thread.cwd;
+    const current = () => visit() && directorySourceAttached(id) && state.thread.cwd === sourceCwd;
+    async function call(method, params) {
+      if (!current() || (method !== "status" && !canContinueDirectory(id)))
+        throw new Error("Return to the idle source session to continue.");
+      let reply;
+      try {
+        reply = await request(`web/sessionDirectory/${method}`, { threadId: id, ...params });
+      } catch (error) {
+        if (error.code === -32601 && current()) {
+          directoryContinuationUnsupported = true;
+          changed();
+          throw new Error("This host does not support continuing in another directory.");
+        }
+        throw error;
+      }
+      if (!current()) throw new Error("The source session changed. Reopen its directory request.");
+      return reply;
+    }
+    return {
+      current,
+      prepare: (directory) => call("preview", { directory }),
+      confirm: (operationId, trustDirectory) => call("confirm", { operationId, trustDirectory }),
+      status: (operationId) => call("status", { operationId }),
+      async open(replacement) {
+        if (!current() || openingOrigin || !replacement || replacement.sourceThreadId !== id ||
+            !uuid.test(replacement.threadId) || replacement.threadId === id ||
+            !replacement.cwd || !["fork", "start"].includes(replacement.mode)) return false;
+        const peer = socket;
+        const staged = {
+          kind: "continued", id: replacement.threadId, previous: id,
+          current, removed: false, opened: false, wasAttached: true,
+          destinationCwd: replacement.cwd,
+        };
+        openingOrigin = staged;
+        try {
+          await attach(staged.id, selection, peer, null, INITIAL_HISTORY, staged);
+          return staged.opened && state.selectedId === staged.id;
+        } finally {
+          if (openingOrigin === staged) openingOrigin = null;
+          if (!staged.opened && visit() && subscription === id)
+            await restoreOriginChild(id, peer, visit, true);
+        }
+      },
+    };
   }
 
   function canRevert() {
@@ -9203,6 +9273,8 @@ export function createAgentClient({
       }
     },
     createSession,
+    canContinueDirectory,
+    directoryScope,
     canForkThroughTurn,
     canRevert,
     checkpointScope,

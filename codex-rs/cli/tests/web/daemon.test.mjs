@@ -124,6 +124,87 @@ function projectFixture(t, version, respond) {
   });
 }
 
+test("directory continuation stays scoped to an attached idle primary visit", async (t) => {
+  const source = "00000000-0000-4000-8000-000000000721";
+  const other = "00000000-0000-4000-8000-000000000722";
+  const turnId = "active-turn";
+  let fields = {};
+  let turns = [];
+  let delayed;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, {
+        thread: row(q.params.threadId, 1, {
+          cwd: "/project",
+          source: "cli",
+          canAcceptDirectInput: true,
+          ...fields,
+        }),
+        initialTurnsPage: page(turns),
+      });
+    } else if (q.method === "web/sessionDirectory/preview") {
+      delayed = q;
+    } else return false;
+    return true;
+  });
+  await client.openThread(source);
+  const view = client.directoryScope(source);
+  assert.ok(view.current() && client.canContinueDirectory(source));
+  const first = view.prepare("../elsewhere");
+  await until(() => delayed);
+  assert.deepEqual(delayed.params, { threadId: source, directory: "../elsewhere" });
+  await client.openThread(other);
+  peer.respond(delayed, {});
+  await assert.rejects(first, /source session changed/i);
+  await assert.rejects(view.confirm("stale", true), /source session/i);
+  assert.equal(client.state.selectedId, other);
+  for (const incompatible of [
+    { canAcceptDirectInput: false },
+    { attachedToThreadId: other },
+    { ephemeral: true },
+    { source: { subAgent: { thread_spawn: { parent_thread_id: other } } } },
+    { status: { type: "active", activeFlags: ["waitingOnApproval"] } },
+    { status: { type: "active", activeFlags: ["waitingOnUserInput"] } },
+  ]) {
+    await client.openThread(null);
+    fields = incompatible;
+    if (fields.attachedToThreadId)
+      await assert.rejects(client.openThread(source), /side conversation/i);
+    else await client.openThread(source);
+    assert.equal(client.canContinueDirectory(source), false);
+  }
+  fields = {};
+  turns = [turn(turnId, [], "inProgress")];
+  await client.openThread(null);
+  await client.openThread(source);
+  assert.equal(client.canContinueDirectory(source), false);
+  assert.equal(view.current(), false);
+  assert(!peer.messages.some((q) => q.method === "web/sessionDirectory/confirm"));
+});
+
+test("an older host reports an unavailable directory action before any change", async (t) => {
+  const id = "00000000-0000-4000-8000-000000000723";
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") {
+      p.respond(q, {
+        thread: row(id, 1, { cwd: "/project", canAcceptDirectInput: true }),
+        initialTurnsPage: page(),
+      });
+    } else if (q.method === "web/sessionDirectory/preview") {
+      p.receive({ id: q.id, error: { code: -32601, message: "Method not found" } });
+    } else return false;
+    return true;
+  });
+  await client.openThread(id);
+  await assert.rejects(client.directoryScope(id).prepare("../other"), /not support/i);
+  assert.equal(client.canContinueDirectory(id), false);
+  assert.equal(client.directoryScope(id), null);
+  assert.equal(client.state.selectedId, id);
+  assert(!peer.messages.some((q) =>
+    ["thread/start", "thread/fork", "web/sessionDirectory/confirm"].includes(q.method),
+  ));
+});
+
 test("child agent pages belong to the readable parent and the account that requested them", async (t) => {
   const parent = projectRow(21),
     other = projectRow(22),

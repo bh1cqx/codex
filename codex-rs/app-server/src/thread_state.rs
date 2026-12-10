@@ -119,6 +119,8 @@ pub(crate) struct TurnSummary {
 
 #[derive(Default)]
 pub(crate) struct ThreadState {
+    pub(crate) directory_creator: Option<(ConnectionId, String)>,
+    pub(crate) directory_reviews: HashMap<String, (String, String, bool, std::time::Instant)>,
     goal_resume_lock: Arc<Mutex<()>>,
     pub(crate) pending_interrupts: PendingInterruptQueue,
     pub(crate) network_approvals: HashMap<String, PendingNetworkApproval>,

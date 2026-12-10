@@ -7174,6 +7174,49 @@ dialog h2 {
   color: var(--muted);
   font: var(--other-font-size, 11px) / 1.4 var(--mono);
 }
+.continue-directory {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  color: var(--ink);
+}
+#dialog:has(.continue-directory) {
+  width: min(540px, calc(100% - 24px));
+  max-width: calc(100% - 12px);
+}
+.continue-directory :is(p, dl, dd, h3) { margin: 0; }
+.continue-directory h3 { font-size: inherit; }
+.continue-directory .directory-choices { max-height: min(25dvh, 220px); }
+.continue-directory .directory-choice { min-width: 0; }
+.continue-directory .answer-field { width: 100%; min-width: 0; }
+.continue-directory dt, .continue-directory .directory-policy {
+  color: var(--muted);
+  font-size: var(--other-font-size, 13px);
+}
+.continue-directory .directory-path {
+  color: var(--ink);
+  font: var(--other-font-size, 13px) / 1.4 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.continue-directory dd.directory-path > bdi { display: block; }
+.continue-directory dl dd + dt { margin-top: 5px; }
+.continue-directory .directory-review {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+.continue-directory .directory-feedback:empty { display: none; }
+@media (max-width: 420px) {
+  #dialog:has(.continue-directory) { width: calc(100% - 12px); max-height: 94dvh; }
+  #dialog-form:has(.continue-directory) { max-height: calc(94dvh - 2px); }
+  #dialog-body:has(.continue-directory) { padding-inline: 12px; }
+}
+
 .saved-view-picker,
 .saved-view-list {
   display: grid;
@@ -7269,27 +7312,27 @@ dialog h2 {
   margin-top: 17px;
   justify-content: end;
 }
-#dialog:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
+#dialog:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
   padding: 0;
   overflow: hidden;
 }
-#dialog-form:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
+#dialog-form:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
   display: flex;
   flex-direction: column;
   max-height: calc(85dvh - 2px);
 }
-#dialog-form:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker) h2 {
+#dialog-form:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker) h2 {
   flex: none;
   margin: 0;
   padding: 14px 18px 8px;
 }
-#dialog-body:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
+#dialog-body:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker) {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 18px 10px;
 }
-#dialog-body:has(.appearance, .new-session-options, .goal-dialog, .saved-view-picker, .pin-destination-picker)
+#dialog-body:has(.appearance, .new-session-options, .continue-directory, .goal-dialog, .saved-view-picker, .pin-destination-picker)
   + #dialog-actions {
   flex: none;
   margin: 0;

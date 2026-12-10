@@ -75,7 +75,7 @@ pub(super) async fn create_thread(
     let recorder = create_thread::create_thread(store, params, writer_lock.clone()).await?;
     if let Some((state, _source_ownership)) = attachment {
         recorder.persist().await.map_err(thread_store_io_error)?;
-        if let Err(error) = index_attached_thread(store, state, recorder.rollout_path()).await {
+        if let Err(error) = index_rollout_header(store, state, recorder.rollout_path()).await {
             recorder.discard().await.map_err(thread_store_io_error)?;
             super::delete_thread::delete_rollout_file(store, recorder.rollout_path())?;
             super::delete_thread::delete_state_rows(store, &[thread_id]).await?;
@@ -393,7 +393,7 @@ pub(super) async fn discard_thread(
         .map_err(thread_store_io_error)
 }
 
-async fn index_attached_thread(
+pub(super) async fn index_rollout_header(
     store: &LocalThreadStore,
     state: &codex_state::StateRuntime,
     path: &std::path::Path,
@@ -405,7 +405,7 @@ async fn index_attached_thread(
     let items = [RolloutItem::SessionMeta(Box::new(meta))];
     let builder = codex_rollout::builder_from_items(&items, path).ok_or_else(|| {
         ThreadStoreError::Internal {
-            message: format!("invalid attached thread metadata at {}", path.display()),
+            message: format!("invalid thread metadata at {}", path.display()),
         }
     })?;
     let mut metadata = Box::new(state.build_thread_metadata(&builder));
@@ -421,10 +421,7 @@ async fn index_attached_thread(
         )
         .await
         .map_err(|err| ThreadStoreError::Internal {
-            message: format!(
-                "failed to index attached thread at {}: {err}",
-                path.display()
-            ),
+            message: format!("failed to index thread at {}: {err}", path.display()),
         })
 }
 

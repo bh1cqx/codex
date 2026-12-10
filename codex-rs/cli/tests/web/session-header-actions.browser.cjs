@@ -393,6 +393,7 @@ async function verify(browser, mobile) {
       "Turn outline",
       "Background commands",
       "Fork",
+      "Continue in another directory…",
       "Archive",
     ]);
     assert.equal(await p.locator("dialog[open]").count(), 0);
@@ -448,7 +449,15 @@ async function verify(browser, mobile) {
     await p.keyboard.press("Escape");
     await closed();
     await open();
-    await p.locator("#message").click();
+    if (mobile) {
+      const box = await draft.boundingBox();
+      const dropdown = await panel.boundingBox();
+      assert(
+        dropdown.y + dropdown.height <= box.y,
+        "Keep the draft visible below the open menu",
+      );
+      await draft.tap();
+    } else await draft.click();
     await closed();
     assert(
       await p.locator("#message").evaluate((n) => n === document.activeElement),
