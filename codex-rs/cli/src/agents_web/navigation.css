@@ -359,6 +359,19 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.navigator-option:has(.failure-match) {
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+.navigator-option:has(.failure-match) .option-name {
+  flex-basis: 100%;
+}
+.navigator-option:has(.failure-match) > .pill {
+  margin-inline-start: auto;
+}
+.navigator-option .option-name small.failure-match {
+  -webkit-line-clamp: unset;
+}
 .branch-group-option .option-name strong:has(mark) {
   -webkit-line-clamp: none;
 }
