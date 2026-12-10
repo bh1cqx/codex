@@ -56,6 +56,61 @@ pub enum ThreadStartSource {
 
 // === Threads, Turns, and Items ===
 // Thread APIs
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum ThreadDirectoryAction {
+    Preview,
+    Trust,
+    Continue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export_to = "v2/")]
+pub struct ThreadDirectoryParams {
+    pub thread_id: String,
+    pub directory: String,
+    pub action: ThreadDirectoryAction,
+    #[ts(optional = nullable)]
+    pub expected_revision: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadDirectoryPreview {
+    pub thread_id: String,
+    pub source_cwd: String,
+    pub destination_cwd: String,
+    pub trust_root: String,
+    pub trust: String,
+    pub mode: String,
+    pub permissions: ThreadDirectoryPermissions,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadDirectoryPermissions {
+    pub profile: String,
+    pub profile_id: Option<String>,
+    pub approval_policy: AskForApproval,
+    pub approvals_reviewer: ApprovalsReviewer,
+    pub workspace_roots: Vec<String>,
+    pub network_access: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(untagged)]
+#[ts(export_to = "v2/")]
+pub enum ThreadDirectoryResponse {
+    Preview(ThreadDirectoryPreview),
+    Started(#[schemars(schema_with = "ThreadStartResponse::json_schema")] ThreadStartResponse),
+    Forked(#[schemars(schema_with = "ThreadForkResponse::json_schema")] ThreadForkResponse),
+}
+
 #[derive(
     Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema, TS, ExperimentalApi,
 )]

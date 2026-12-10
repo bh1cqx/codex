@@ -60,6 +60,18 @@ pub(crate) struct ThreadQueueRequestProcessor {
 }
 
 impl ThreadQueueRequestProcessor {
+    pub(super) async fn pending_for_directory(
+        &self,
+        thread: ThreadId,
+    ) -> Result<bool, JSONRPCErrorError> {
+        Ok(!self
+            .service()?
+            .list_page(thread, 0, 1)
+            .await
+            .map_err(queue_error)?
+            .is_empty())
+    }
+
     pub(crate) fn new(
         thread_manager: Arc<ThreadManager>,
         thread_store: Arc<dyn ThreadStore>,

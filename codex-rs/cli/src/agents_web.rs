@@ -129,6 +129,9 @@ mod resources;
 #[path = "agents_web/queue_edit.rs"]
 mod queue_edit;
 
+#[path = "agents_web/session_directory.rs"]
+mod session_directory;
+
 #[path = "agents_web/session_revert.rs"]
 mod session_revert;
 
@@ -500,6 +503,9 @@ async fn relay(
     state: Arc<WebState>,
 ) -> anyhow::Result<()> {
     let mut tab = BrowserTab::default();
+    let mut directory_checks = tokio::task::JoinSet::new();
+    let mut directory_results = tokio::task::JoinSet::new();
+    let mut directory_reads=HashMap::new();
     let mut file_preview: Option<local_files::watch::Subscription> = None;
     let mut preferences = state.preferences.subscribe();
     let mut auto_answer_runs = state.auto_answers.subscribe();
@@ -805,6 +811,33 @@ async fn relay(
                             browser.send(BrowserMessage::text(auto_answer_control::error(&id, "A queued message is already being edited."))).await?;
                         }
                     }
+                    Ok(Some(BrowserRequest::Directory(id,op,home))) => {
+                        if directory_checks.len() + directory_results.len() >= 4 {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id),-32000,"Directory operations are busy. Check the current request again."))).await?;
+                        } else {
+                            let scope=(tab.selection_generation,account_generation,tab.checkpoint_activity);
+                            directory_reads.retain(|_,sender: &mut tokio::sync::oneshot::Sender<anyhow::Result<codex_app_server_protocol::ThreadDirectoryPreview>>| !sender.is_closed());
+                            let original=if let Some(path)=op.directory(){
+                                let internal=format!("{}{}",session_directory::INTERNAL_ID_PREFIX,uuid::Uuid::new_v4());
+                                let (tx,rx)=tokio::sync::oneshot::channel();
+                                directory_reads.insert(internal.clone(),tx);
+                                daemon.send(DaemonMessage::text(json!({"id":internal,"method":"thread/directory/continue","params":{"threadId":op.thread(),"directory":path,"action":"preview"}}).to_string())).await?;
+                                Some(rx)
+                            }else{None};
+                            let socket=state.socket.clone();
+                            directory_checks.spawn(async move {
+                                let prepare=async {
+                                    let view=match original {
+                                        Some(rx)=>Some(rx.await.context("The selected session disconnected.")??),
+                                        None=>None,
+                                    };
+                                    session_directory::check(socket,home,op,view).await
+                                };
+                                let result=tokio::time::timeout(std::time::Duration::from_secs(30),prepare).await.map_err(anyhow::Error::from).and_then(|r|r);
+                                (id,scope,result)
+                            });
+                        }
+                    }
                     Ok(Some(BrowserRequest::Revert(id, request))) => {
                         let guard = state.revert_locks.for_thread(request.thread).try_lock_owned();
                         if let Ok(guard) = guard && revert_checks.is_empty() && reverting.is_none() {
@@ -1037,6 +1070,24 @@ async fn relay(
                 queue_write = None;
                 browser.send(BrowserMessage::text(done?)).await?;
             }
+            Some(done)=directory_checks.join_next(), if !directory_checks.is_empty() => {
+                let (id,scope,review)=done?;
+                match review {
+                    Ok(checked) if scope==(tab.selection_generation,account_generation,tab.checkpoint_activity) && checked.selected(&tab)=>{
+                        let source=checked.source();let task=tokio::spawn(checked.run());
+                        directory_results.spawn(async move{(id,source,scope,task.await)});
+                    }
+                    Ok(_)=>browser.send(BrowserMessage::text(rpc_error(Some(&id),-32602,"The selected session changed. Review its directory again."))).await?,
+                    Err(e)=>browser.send(BrowserMessage::text(session_directory::error(&id,e))).await?,
+                }
+            }
+            Some(done)=directory_results.join_next(), if !directory_results.is_empty() => {
+                let (id,source,scope,result)=done?;
+                let response=if scope.0!=tab.selection_generation || scope.1!=account_generation || tab.permission_thread(&source.to_string()).is_none() {
+                    rpc_error(Some(&id),-32602,"The selected session changed. Check the original session for the result.")
+                }else{match result?{Ok(v)=>json!({"id":id,"result":v}).to_string(),Err(e)=>session_directory::error(&id,e)}};
+                browser.send(BrowserMessage::text(response)).await?;
+            }
             Some(done) = revert_checks.join_next(), if !revert_checks.is_empty() => {
                 let (id, request, scope, activity, peer, guard) = done?;
                 match peer {
@@ -1174,6 +1225,9 @@ async fn relay(
             }
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
+                    if text.contains(session_directory::INTERNAL_ID_PREFIX)
+                        && let Ok(reply)=serde_json::from_str::<serde_json::Value>(&text)
+                        && session_directory::accept_internal(&reply,&mut directory_reads) {continue;}
                     let mut cancelled_view = None;
                     if !outgoing_answers.is_empty() { state.answers.settled(&mut outgoing_answers, &text); }
                     if state.answers.has_claims()
@@ -1268,6 +1322,7 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 enum BrowserRequest {
     QueueEdit(RequestId, queue_edit::Edit),
     Goal(RequestId, goal_actions::Change),
+    Directory(RequestId, session_directory::Operation, PathBuf),
     Revert(RequestId, session_revert::Request),
     FilePreview(RequestId, local_files::watch::Request),
     AsyncAnswer(async_replies::Submission),
@@ -1803,6 +1858,30 @@ fn client_message(
             let change = goal_actions::Change::parse(req, tab)
                 .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
             return Ok(Some(BrowserRequest::Goal(req.id.clone(), change)));
+        }
+        JSONRPCMessage::Request(req) if matches!(&req.id, RequestId::String(id) if id.starts_with(session_directory::INTERNAL_ID_PREFIX))=>{
+            return Err(rpc_error(Some(&req.id),-32602,"Reserved request ID."));
+        }
+        JSONRPCMessage::Request(req) if req.method.starts_with("web/sessionDirectory/") => {
+            let op = session_directory::Operation::parse(&req.method, req.params.as_ref())
+                .ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32602, "Invalid session directory request.")
+                })?;
+            if !op.selected(tab) {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Select the saved primary session before changing its directory.",
+                ));
+            }
+            let home = tab.home.clone().ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "The daemon's session home is unavailable.",
+                )
+            })?;
+            return Ok(Some(BrowserRequest::Directory(req.id.clone(), op, home)));
         }
         JSONRPCMessage::Request(req) if req.method == "web/thread/revert" => {
             let request = session_revert::Request::parse(req, tab)

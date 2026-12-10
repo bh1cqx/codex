@@ -1363,6 +1363,7 @@ export function installHeaderActions({
   canFindChildAgents,
   getAutoAnswer,
   getGoalLabel,
+  canChangeDirectory,
   canRevert,
   canShowOutline,
   sessionWindow,
@@ -1421,6 +1422,10 @@ export function installHeaderActions({
         item.hidden = !thread || !canRevert();
         continue;
       }
+      if (action === "change-directory") {
+        item.hidden = !thread || !canChangeDirectory?.(thread.id);
+        continue;
+      }
       if (action === "auto-answer") {
         const mode = getAutoAnswer();
         item.hidden = !thread || typeof mode?.enabled !== "boolean";
@@ -1472,9 +1477,17 @@ export function installHeaderActions({
 
     const below = Math.max(top, anchor.bottom + 3);
     const above = Math.min(bottom, anchor.top - 3);
+    const composer = byId("composer").getBoundingClientRect();
+    const overlapsComposer =
+      composer.left < end && composer.right > end - menu.offsetWidth;
+    const lowerEdge =
+      overlapsComposer && composer.top >= below + 2 * anchor.height
+        ? Math.min(bottom, composer.top)
+        : bottom;
+    const spaceBelow = lowerEdge - below;
     const openAbove =
-      bottom - below < menu.scrollHeight && above - top > bottom - below;
-    menu.style.maxHeight = `${openAbove ? above - top : bottom - below}px`;
+      spaceBelow < menu.scrollHeight && above - top > spaceBelow;
+    menu.style.maxHeight = `${openAbove ? above - top : spaceBelow}px`;
     menu.style.top = `${(openAbove ? above - menu.offsetHeight : below) - anchor.top}px`;
   }
   window.addEventListener("resize", fitMenu);
