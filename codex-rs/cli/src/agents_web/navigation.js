@@ -5806,11 +5806,30 @@ function resourceCard(kind, mount, mini, index, claim) {
 }
 
 const processMetrics = [
-  { key: "cpu", label: "CPU", fields: ["cpuPercent"] },
-  { key: "memory", label: "Memory", fields: ["memoryBytes"] },
-  { key: "network", label: "Network", fields: ["networkRxBytesPerSec", "networkTxBytesPerSec"], directions: ["Rx", "Tx"] },
-  { key: "disk", label: "Disk", fields: ["diskReadBytesPerSec", "diskWriteBytesPerSec"], directions: ["Read", "Write"] },
+  { key: "cpu", label: "CPU", fields: ["cpuPercent"], sampleLabels: ["CPU"] },
+  { key: "memory", label: "Memory", fields: ["memoryBytes"], sampleLabels: ["Resident memory"] },
+  { key: "network", label: "Network", fields: ["networkRxBytesPerSec", "networkTxBytesPerSec"], directions: ["Rx", "Tx"], sampleLabels: ["TCP received", "TCP sent"] },
+  { key: "disk", label: "Disk", fields: ["diskReadBytesPerSec", "diskWriteBytesPerSec"], directions: ["Read", "Write"], sampleLabels: ["Disk read", "Disk written"] },
 ];
+
+function setProcessReading(output, key, field, reading) {
+  const raw = resourceNumber(reading[field]);
+  const partial = key === "network" && reading.networkPartial === true;
+  const value = partial && raw === 0 ? null : raw;
+  const text = key === "memory" ? resourceBytes(value) ?? "—" : displayReading(value, key !== "cpu");
+  const atLeast = partial && value !== null;
+  resourceText(output, atLeast ? `≥${text}` : text);
+  if (value === null || atLeast) {
+    const description = atLeast ? `At least ${text}` : "Unavailable";
+    output.title = description;
+    output.setAttribute("role", "img");
+    output.setAttribute("aria-label", description);
+  } else {
+    output.removeAttribute("title");
+    output.removeAttribute("role");
+    output.removeAttribute("aria-label");
+  }
+}
 
 function processTable(onDemand) {
   const pane = resourceElement("section", "process-pane");
@@ -5872,7 +5891,58 @@ function processTable(onDemand) {
   });
   const rows = table.createTBody();
   pane.append(controls, message, summary, coverage, table);
-  let paused = false, lastSnapshot, pendingSnapshot;
+  let paused = false, lastSnapshot, pendingSnapshot, sampleDialog, pressingProcess;
+  function focusReading(reading) {
+    const index = lastSnapshot?.rows.findIndex(r => r.pid === reading.pid && r.name === reading.name);
+    const target = rows.rows[index]?.cells[1].firstElementChild ?? (paused ? pause : sort);
+    if (document.activeElement !== target) target.focus();
+  }
+  function inspect(row) {
+    const snapshot = lastSnapshot;
+    const reading = snapshot?.rows[row.sectionRowIndex];
+    if (sampleDialog || !reading || !pane.closest("dialog[open]")) return;
+    const dialog = resourceElement("dialog", "process-sample");
+    dialog.setAttribute("aria-label", `Process sample for ${reading.name}, PID ${reading.pid}`);
+    const name = resourceElement("h2");
+    name.tabIndex = -1;
+    name.autofocus = true;
+    name.append(resourceElement("bdi", "", reading.name));
+    const sampledAt = new Date(snapshot.sampledAtMs);
+    const stamp = resourceElement("time", "", `Sampled ${sampledAt.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })}`);
+    stamp.dateTime = sampledAt.toISOString();
+    const values = resourceElement("dl");
+    processMetrics.forEach(({ key, fields, sampleLabels }) => {
+      fields.forEach((field, i) => {
+        const definition = resourceElement("dd");
+        const value = resourceElement("span");
+        setProcessReading(value, key, field, reading);
+        definition.append(value);
+        values.append(resourceElement("dt", "", sampleLabels[i]), definition);
+      });
+    });
+    const back = resourceElement("button", "secondary", "Back to rankings");
+    back.type = "button";
+    dialog.append(name, resourceElement("p", "", `PID ${reading.pid}`), stamp, values);
+    if (snapshot.networkScope !== "tcp") dialog.append(resourceElement("p", "", "Per-process network rates are unavailable."));
+    else if (reading.networkPartial) dialog.append(resourceElement("p", "", "≥ marks a lower bound when TCP connections change."));
+    dialog.append(back);
+    function dismiss() {
+      if (sampleDialog !== dialog) return;
+      sampleDialog = null;
+      dialog.close();
+      dialog.remove();
+      focusReading(reading);
+    }
+    back.onclick = dismiss;
+    dialog.onclose = dismiss;
+    dialog.oncancel = event => {
+      event.preventDefault();
+      dismiss();
+    };
+    sampleDialog = dialog;
+    pane.append(dialog);
+    dialog.showModal();
+  }
   function setPaused(value) {
     paused = value;
     pendingSnapshot = null;
@@ -5896,8 +5966,19 @@ function processTable(onDemand) {
     const selection = document.getSelection();
     return selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(rows);
   }
-  document.addEventListener("selectionchange", () => {
-    if (pendingSnapshot && !selectingRows()) render(pendingSnapshot);
+  function flushPending() {
+    if (pendingSnapshot && !pressingProcess && !selectingRows()) render(pendingSnapshot);
+  }
+  function releasePress() {
+    pressingProcess = false;
+    flushPending();
+  }
+  document.addEventListener("selectionchange", flushPending);
+  document.addEventListener("pointercancel", releasePress);
+  window.addEventListener("blur", releasePress);
+  document.addEventListener("pointerup", () => {
+    // The click must read the row that received the press.
+    if (pressingProcess) setTimeout(releasePress, 0);
   });
   function request() {
     const query = filter.value.trim();
@@ -5905,13 +5986,24 @@ function processTable(onDemand) {
   }
   function render(snapshot, error) {
     if (lastSnapshot === snapshot && !error && snapshot) return;
-    if (snapshot?.supported && !error && !pane.hidden && selectingRows()) {
+    if (!snapshot) pressingProcess = false;
+    if (!snapshot && !error && sampleDialog) {
+      const dialog = sampleDialog;
+      sampleDialog = null;
+      dialog.close();
+      dialog.remove();
+    }
+    if (snapshot?.supported && !error && !pane.hidden && (pressingProcess || selectingRows())) {
       pendingSnapshot = snapshot;
-      resourceText(message, "Updates paused while text is selected.");
-      message.hidden = false;
+      if (!pressingProcess) {
+        resourceText(message, "Updates paused while text is selected.");
+        message.hidden = false;
+      }
       return;
     }
     pendingSnapshot = null;
+    const focusedButton = document.activeElement?.closest(".process-inspect");
+    const focusedReading = focusedButton && lastSnapshot?.rows[focusedButton.closest("tr").sectionRowIndex];
     if (paused) setPaused(false);
     lastSnapshot = snapshot;
     pane.dataset.sort = sort.value;
@@ -5971,7 +6063,16 @@ function processTable(onDemand) {
         row.insertCell().textContent = String(index + 1);
         const identity = resourceElement("th", "process-identity");
         identity.scope = "row";
-        identity.append(resourceElement("bdi"), resourceElement("small"));
+        const inspectButton = resourceElement("button", "process-inspect");
+        inspectButton.type = "button";
+        inspectButton.setAttribute("aria-haspopup", "dialog");
+        inspectButton.onpointerdown = event => { pressingProcess = event.isPrimary && event.button === 0; };
+        inspectButton.onclick = () => {
+          if (row.isConnected) inspect(row);
+          releasePress();
+        };
+        inspectButton.append(resourceElement("bdi"));
+        identity.append(inspectButton, resourceElement("small"));
         row.append(identity);
         for (const { key, directions } of processMetrics) {
           const cell = row.insertCell();
@@ -5996,34 +6097,20 @@ function processTable(onDemand) {
         }
       }
       const identity = row.cells[1];
-      resourceText(identity.firstElementChild, reading.name);
-      identity.firstElementChild.title = reading.name;
+      const inspectButton = identity.firstElementChild;
+      identity.setAttribute("aria-label", `${reading.name}, PID ${reading.pid}`);
+      resourceText(inspectButton.firstElementChild, reading.name);
+      inspectButton.setAttribute("aria-label", `View metrics for ${reading.name}, PID ${reading.pid}`);
+      inspectButton.title = reading.name;
       resourceText(identity.lastElementChild, `PID ${reading.pid}`);
       row.dataset.pid = String(reading.pid);
       row.style.setProperty("--process-share", `${peak ? 100 * scores[index] / peak : 0}%`);
       for (const [i, { key, fields }] of processMetrics.entries()) {
         const cell = row.cells[i + 2];
-        fields.forEach((field, j) => {
-          const raw = resourceNumber(reading[field]);
-          const partial = key === "network" && reading.networkPartial === true;
-          const value = partial && raw === 0 ? null : raw;
-          const output = cell.children[j].lastElementChild;
-          const text = key === "memory" ? resourceBytes(value) ?? "—" : displayReading(value, key !== "cpu");
-          const atLeast = partial && value !== null;
-          resourceText(output, atLeast ? `≥${text}` : text);
-          if (value === null || atLeast) {
-            const description = atLeast ? `At least ${text}` : "Unavailable";
-            output.title = description;
-            output.setAttribute("role", "img");
-            output.setAttribute("aria-label", description);
-          } else {
-            output.removeAttribute("title");
-            output.removeAttribute("role");
-            output.removeAttribute("aria-label");
-          }
-        });
+        fields.forEach((field, j) => setProcessReading(cell.children[j].lastElementChild, key, field, reading));
       }
     }
+    if (focusedReading && !pane.hidden && pane.closest("dialog[open]")) focusReading(focusedReading);
   }
   function changed() {
     render(null);

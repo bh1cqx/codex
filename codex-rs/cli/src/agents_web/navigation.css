@@ -1668,6 +1668,36 @@
   font-weight: 650;
   overflow-wrap: anywhere;
 }
+.process-inspect {
+  display: block;
+  width: 100%;
+  padding: 0;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+  text-decoration-color: var(--muted);
+}
+.process-sample {
+  width: min(420px, calc(100vw - 20px));
+  max-width: calc(100vw - 12px);
+  max-height: 94dvh;
+  padding: clamp(12px, 4vw, 20px);
+  font-size: var(--other-font-size, 14px);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.process-sample h2 { margin-block-end: 0; font-size: max(20px, var(--other-font-size, 20px)); }
+.process-sample :is(p, time) { color: var(--muted); }
+.process-sample time { display: block; }
+.process-sample dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  gap: 7px 12px;
+  margin-block: 16px;
+}
+.process-sample dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.process-sample button { margin-block-start: 8px; }
 .process-identity small, .process-reading small {
   font-size: var(--other-font-size, 11px);
   font-weight: 400;
@@ -1724,7 +1754,7 @@
   .process-summary { margin-block: 6px; }
 }
 @media (pointer: coarse) {
-  .resource-views button, .process-controls :is(select, button, input), .process-rank { min-height: 44px; }
+  .resource-views button, .process-controls :is(select, button, input), .process-rank, .process-inspect { min-height: 44px; }
   .process-controls input { font-size: max(16px, var(--other-font-size, 16px)); }
 }
 
