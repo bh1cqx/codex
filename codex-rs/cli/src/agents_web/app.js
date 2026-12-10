@@ -5067,7 +5067,7 @@ function reserveLinkedSessionTab(restoreResultFocus) {
   return pendingLinkedTab;
 }
 
-function linkedSessionRow(query, link, title, detail) {
+function linkedSessionRow(query, link, title, detail, requested) {
   const item = el("li", "session-entry");
   item.id = `session-entry-${link.main}`;
   const row = button("", "session-row linked-session-result", activate);
@@ -5122,7 +5122,9 @@ function linkedSessionRow(query, link, title, detail) {
     field.dir = "auto";
     field.title = field.textContent;
   }
-  labels.append(name, context);
+  labels.append(name);
+  if (requested) labels.append(el("small", "linked-diff-detail", requested));
+  labels.append(context);
   row.append(
     icon(link.review ? "diff-icon" : link.side ? "side-chat-icon" : "folder"),
     labels,
@@ -7033,7 +7035,7 @@ function renderCatalog(calendarChanged = false) {
     if (!matchesStatusFilter(group, unread, draft, lastTurnFailed)) continue;
     if (link) {
       if (found && thread.id === link.main) {
-        const { title, detail } = linkedSessionLabels(
+        const { title, detail, requested } = linkedSessionLabels(
           thread,
           savedSearch.side,
           threadTitle,
@@ -7044,8 +7046,8 @@ function renderCatalog(calendarChanged = false) {
           thread,
           row: {
             key: thread.id,
-            version: ["link", query, title, detail],
-            build: () => linkedSessionRow(query, link, title, detail),
+            version: ["link", query, title, detail, requested],
+            build: () => linkedSessionRow(query, link, title, detail, requested),
           },
         });
       }

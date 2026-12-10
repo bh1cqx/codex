@@ -1,5 +1,6 @@
 import {
   parsePatch,
+  readPickLink,
   renderPatch,
   patchExcerpt,
   patchSourceRange,
@@ -37,27 +38,6 @@ function patchRowMask(rows) {
   const bytes = new Uint8Array((Math.max(...indices) >> 3) + 1);
   for (const index of indices) bytes[index >> 3] |= 1 << (index & 7);
   return btoa(String.fromCharCode(...bytes));
-}
-
-function readPickLink(value) {
-  try {
-    const parts = JSON.parse(value);
-    if (!Array.isArray(parts) || parts.length !== 4) return null;
-    const [turn, path, digest, mask] = parts;
-    if (
-      typeof turn !== "string" ||
-      !turn ||
-      !(path === null || typeof path === "string") ||
-      typeof digest !== "string" ||
-      !/^[0-9a-f]{64}$/.test(digest) ||
-      typeof mask !== "string" ||
-      !mask
-    )
-      return null;
-    return { turn, path, digest, mask };
-  } catch {
-    return null;
-  }
 }
 
 function pathLabel(path) {
@@ -1035,7 +1015,7 @@ export function installDiffPanel({
           matches.push({ path, model });
       }
     }
-    let card, bits;
+    let card;
     try {
       const digests = await Promise.all(
         matches.map(({ model }) => selectionDigest(model, target.mask)),
@@ -1044,7 +1024,6 @@ export function installDiffPanel({
       const exact = matches.filter((_, i) => digests[i] === target.digest);
       if (exact.length !== 1) return clearPick(missingPick);
       const [{ path, model }] = exact;
-      bits = atob(target.mask);
       if (folded.delete(path)) redraw();
       card = groups.get(path)?.cards.get(model.key);
       if (!card || card.patch !== model.patch) return clearPick(missingPick);
@@ -1056,7 +1035,7 @@ export function installDiffPanel({
     const rows = [...card.block.querySelectorAll("[data-patch-line]")].filter(
       (row) => {
         const index = Number(row.dataset.patchLine);
-        return bits.charCodeAt(index >> 3) & (1 << (index & 7));
+        return target.bits.charCodeAt(index >> 3) & (1 << (index & 7));
       },
     );
     if (!rows.length || patchRowMask(rows) !== target.mask)
