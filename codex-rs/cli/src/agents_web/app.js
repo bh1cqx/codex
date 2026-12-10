@@ -751,8 +751,6 @@ function syncCalendar() {
   const changed =
     calendarStart !== undefined &&
     (calendarStart !== start || calendarFormat !== format);
-  if (calendarFormat !== undefined && calendarFormat !== format)
-    refreshFinderDates();
   calendarStart = start;
   calendarEnd = new Date(now).setHours(24, 0, 0, 0);
   calendarFormat = format;
@@ -760,6 +758,7 @@ function syncCalendar() {
   calendarTimer = setTimeout(resumeCalendar, calendarEnd - now);
   if (changed) {
     resetLocalTimeFormats();
+    refreshFinderDates();
     const anchor = !followingLatest && historyReadingAnchor();
     for (const time of $("messages").querySelectorAll("time[datetime]")) {
       const date = new Date(time.dateTime);
