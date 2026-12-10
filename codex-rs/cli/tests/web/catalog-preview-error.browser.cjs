@@ -200,6 +200,8 @@ async function check(browser, phone) {
     const replyLine = row(0).locator(".snippet-line.agent");
     const replyHit = replyLine.locator("mark");
     await replyHit.waitFor();
+    const failureLabel = row(0).locator(".row-last-failure");
+    assert(await failureLabel.isVisible());
     assert.equal(await replyHit.evaluate((n) => n.previousSibling.data), "…");
     assert(await replyLine.evaluate(completeMatchFits));
     await query.fill("TiMeD OuT bEfOrE iT CoUlD");
@@ -211,6 +213,7 @@ async function check(browser, phone) {
     );
     const line = row(0).locator(".snippet-line").filter({ hasText: "Failure reason" });
     await line.locator("mark").getByText("timed out before it could", { exact: true }).waitFor();
+    assert(await failureLabel.isHidden(), "A matched failure reason only needs one label");
     assert.equal(await line.locator("mark").evaluate((n) => n.previousSibling.data), "…provider ");
     assert(
       await line.evaluate(completeMatchFits),
@@ -219,6 +222,9 @@ async function check(browser, phone) {
     await open(0);
     await reason.locator("mark").getByText("timed out before it could", { exact: true }).waitFor();
     await use(preview.getByRole("button", { name: "Close", exact: true }));
+    await query.fill("t");
+    await line.locator("mark").waitFor();
+    await failureLabel.locator("mark").waitFor();
     await query.fill(debugDetails);
     await nextPaint();
     assert.equal(await row(1).count(), 0);
