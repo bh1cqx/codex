@@ -325,7 +325,9 @@ async function verify(browser, phone) {
     variant = "original";
     writable = false;
     await fileView.reload();
-    await declined(fileView);
+    await fileView.getByRole("button", { name: "Copy link to selected lines" }).waitFor();
+    assert.deepEqual(await observed(fileView), recentRows);
+    assert(await fileView.locator("#diff-ask").isDisabled());
     writable = true;
     const changedRows = JSON.parse(url.searchParams.get("pick"));
     const mask = Buffer.from(changedRows[3], "base64");
