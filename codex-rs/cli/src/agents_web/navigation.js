@@ -4,6 +4,7 @@ import { parseQuestionReply } from "./questions.js";
 import {
   canAcceptCatalogInput,
   exactSessionId,
+  excerptDisplayEnd,
   isStreamRetry,
   itemLifecycle,
   recency,
@@ -2367,6 +2368,7 @@ export function loadedMessageMatch(text, query, locale) {
   return null;
 }
 
+const CATALOG_MATCH_LEAD = 6;
 let excerptGraphemes;
 
 export function messageExcerpt(text, pos, length, before = 40) {
@@ -2382,18 +2384,37 @@ export function messageExcerpt(text, pos, length, before = 40) {
   };
 }
 
-function catalogMatch(text, match, excerpt) {
+export function catalogMatch(text, match, excerpt) {
   const found = typeof text === "string" && match?.exec(text);
   if (!found) return null;
   return matchAt(text, found.index, found.index + found[0].length, excerpt);
+}
+
+function excerptWordStart(text, start, index, compact) {
+  if (!start) return 0;
+  const prefix = text.slice(start - 1, index);
+  const gap = /^\S*\s+/u.exec(prefix);
+  if (gap && (compact || gap[0].length < prefix.length))
+    return start - 1 + gap[0].length;
+  if (compact) return start;
+  // Wrapping rows can recover a nearby word start.
+  const floor = Math.max(0, start - CATALOG_MATCH_LEAD);
+  const boundary = floor + text.slice(floor, start).search(/\S*$/u);
+  return !boundary || /\s/u.test(text[boundary - 1]) ? boundary : start;
 }
 
 function matchAt(text, index, after, excerpt) {
   let start = 0;
   let end = text.length;
   if (excerpt) {
-    start = Math.max(0, index - 6);
+    start = Math.max(0, index - CATALOG_MATCH_LEAD);
     end = Math.min(end, after + 120);
+    const compact = excerpt === "compact-words";
+    if (compact || excerpt === "words") {
+      start = excerptWordStart(text, start, index, compact);
+      if (end < text.length)
+        end = after + excerptDisplayEnd(text.slice(after, end), text.slice(end, end + 2));
+    }
     const touchesCluster = (offset) =>
       offset > 0 &&
       offset < text.length &&
@@ -2432,13 +2453,12 @@ export function appendSearchMatch(node, [before, match, after]) {
   node.append(before, mark, after);
 }
 
-function appendSavedExcerpt(detail, snippet, { start, parts }) {
+export function appendSavedExcerpt(detail, snippet, { start, parts }) {
   detail.title = snippet;
   // The omitted prefix still determines the direction of the original paragraph.
   if (start > 0) {
     const prefix = document.createElement("span");
-    prefix.className = "sr-only";
-    prefix.setAttribute("aria-hidden", "true");
+    prefix.hidden = true;
     prefix.textContent = snippet.slice(0, start);
     detail.append(prefix);
   }
@@ -3297,9 +3317,13 @@ export function installNavigator({
         const field = document.createElement("small");
         field.dir = "auto";
         field.title = text;
-        if (label === "Failure reason") field.classList.add("failure-match");
         field.append(`${label} · `);
-        if (row.matchedField.excerpt)
+        if (label === "Failure reason") {
+          field.classList.add("failure-match");
+          const reason = document.createElement("bdi");
+          appendSavedExcerpt(reason, text, row.matchedField);
+          field.append(reason);
+        } else if (row.matchedField.excerpt)
           appendSavedExcerpt(field, text, row.matchedField.excerpt);
         else if (parts) appendSearchMatch(field, parts);
         else field.append(text);
@@ -3755,8 +3779,10 @@ export function installNavigator({
         parts: catalogMatchParts(question, match, true),
       };
     for (const [label, text] of sessionSearchFields(thread, projectName, undefined, reason)) {
-      const parts = catalogMatchParts(text, match, true);
-      if (parts) return { label, text, parts };
+      const found = catalogMatch(
+        text, match, label === "Failure reason" ? "words" : true,
+      );
+      if (found) return { label, text, ...found };
     }
   }
 
@@ -3779,7 +3805,7 @@ export function installNavigator({
           reason,
         ),
       statusMatch: !exact && status && match?.test(status) ? match : undefined,
-      snippetMatch: !exact && catalogMatch(snippet, snippetPattern, true),
+      snippetMatch: !exact && catalogMatch(snippet, snippetPattern, "compact-words"),
       thread,
     };
   }

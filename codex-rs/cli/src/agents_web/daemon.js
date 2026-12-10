@@ -555,16 +555,19 @@ function catalogExcerpt(text) {
     }
   }
   const prefix = text.slice(0, end);
-  let displayEnd = prefix.trimEnd().length;
-  // Drop a short unfinished word, while retaining the cached prefix for list search.
-  if (
-    displayEnd === end &&
-    /^[\p{L}\p{N}\p{M}_]/u.test(text.slice(end, end + 2))
-  ) {
+  return {
+    text: prefix,
+    end: excerptDisplayEnd(prefix, text.slice(end, end + 2)),
+  };
+}
+
+export function excerptDisplayEnd(prefix, following) {
+  let end = prefix.trimEnd().length;
+  if (end === prefix.length && /^[\p{L}\p{N}\p{M}_]/u.test(following)) {
     const fragment = /\s+[\p{L}\p{N}\p{M}_]{1,16}$/u.exec(prefix);
-    if (fragment) displayEnd = fragment.index;
+    if (fragment) end = fragment.index;
   }
-  return { text: prefix, end: displayEnd };
+  return end;
 }
 
 function userPreview(item) {

@@ -70,6 +70,50 @@ test("catalog excerpts keep accents, joined emoji, flags, and line breaks togeth
   }
 });
 
+test("session prose excerpts keep whole nearby words and the exact source match", () => {
+  const parts = (text, query) =>
+    catalogMatchParts(text, sessionSearchPattern(query), "words");
+  assert.deepEqual(parts("The report service was temporarily unavailable while refreshing totals.", "TEMPORARILY UNAVAILABLE"), [
+    "…was ", "temporarily unavailable", " while refreshing totals.",
+  ]);
+  assert.deepEqual(parts("The provider sent a result.", "sent"), [
+    "…provider ", "sent", " a result.",
+  ]);
+  assert.deepEqual(parts("Loading was unavailable.", "available"), [
+    "…was un", "available", ".",
+  ]);
+  assert.deepEqual(catalogMatchParts("The provider finished syncing.", sessionSearchPattern("finished"), "compact-words"), [
+    "…", "finished", " syncing.",
+  ]);
+  assert.deepEqual(catalogMatchParts("The provider failed.", sessionSearchPattern("failed"), "compact-words"), [
+    "…", "failed", ".",
+  ]);
+  const padding = " review".repeat(17);
+  assert.deepEqual(parts("Ready" + padding + " pending.", "ready"), [
+    "", "Ready", padding,
+  ]);
+  const trailing = " " + "x".repeat(115);
+  assert.deepEqual(parts("Ready" + trailing + " checking.", "ready"), [
+    "", "Ready", trailing,
+  ]);
+});
+
+test("prose excerpts keep unbroken tokens and complete graphemes at the edges", () => {
+  const token = "/lib/fixtures/" + "m".repeat(10000) + "012345MatchID" + "x".repeat(300);
+  const pattern = sessionSearchPattern("MatchID");
+  assert.deepEqual(catalogMatchParts(token, pattern, "words"), [
+    "…012345", "MatchID", "x".repeat(120),
+  ]);
+  const joined = "👩🏽‍💻";
+  const text = "Check " + joined + " marked" + "x".repeat(119) + joined;
+  assert.deepEqual(catalogMatchParts(text, sessionSearchPattern("marked"), "words"), [
+    "…" + joined + " ", "marked", "x".repeat(119) + joined,
+  ]);
+  assert.deepEqual(catalogMatchParts("הדוח נמנע בעקבות תקלה was RetryLimit.", sessionSearchPattern("retrylimit"), "words"), [
+    "…was ", "RetryLimit", ".",
+  ]);
+});
+
 test("pasted session links identify one main session and optional saved chat on this installation", () => {
   const page = new URL("https://console.example/agent/");
   const main = "abcdef23-4567-4567-abcd-0123456789ab";
