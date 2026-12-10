@@ -72,6 +72,7 @@ import {
   questionDetails,
   questionProjection,
   recordedQuestion,
+  watchDirectoryFit,
 } from "./questions.js";
 import {
   appendSearchMatch,
@@ -3543,17 +3544,11 @@ const previewOpen = $("catalog-preview-open");
 const previewDirectory = $("catalog-preview-directory");
 const previewPathDetails = $("catalog-preview-path-details");
 let catalogPreview, pressedPreviewReceipt, pressedPreviewAction;
-function fitPreviewDirectory() {
-  if (!previewPanel.open || !previewDirectory.clientWidth) return;
-  const fits = previewDirectory.scrollWidth <= previewDirectory.clientWidth &&
-    !/[\r\n]/.test(previewDirectory.textContent);
-  if (previewPathDetails.hidden === fits) return;
-  const focused = fits ? previewPathDetails.contains(document.activeElement) : document.activeElement === previewDirectory;
-  if (fits) previewPathDetails.open = false;
-  previewPathDetails.hidden = fits;
-  if (focused) (fits ? previewDirectory : previewPathDetails.querySelector("summary")).focus({ preventScroll: true });
+const fitPreviewDirectory = watchDirectoryFit(previewDirectory, previewPathDetails);
+function compactSessionDirectory(path) {
+  const name = catalogDirectoryLabels().get(path);
+  return rowDirectorySuffixes.get(path)?.display ?? directoryPathText(name || path, path);
 }
-new ResizeObserver(() => requestAnimationFrame(fitPreviewDirectory)).observe(previewDirectory);
 function syncPreviewDirectory(id, path) {
   const changed = catalogPreview.directoryId !== id || previewDirectory.textContent !== path;
   if (changed) {
@@ -3570,8 +3565,7 @@ function syncPreviewDirectory(id, path) {
     }
   }
   const label = $("catalog-preview-path-label");
-  const name = path && catalogDirectoryLabels().get(path);
-  const short = path && (rowDirectorySuffixes.get(path)?.display ?? directoryPathText(name || path, path));
+  const short = path && compactSessionDirectory(path);
   if (label.textContent !== short) label.textContent = short;
 }
 $("catalog-preview-path-copy").onclick = () => {
@@ -9014,6 +9008,7 @@ const decisionInbox = installDecisionInbox({
   getState: () => state,
   catalogStatus,
   threadTitle,
+  directoryLabel: compactSessionDirectory,
   sessionQuestion,
   sessionSearchPattern,
   approvalTitle,
