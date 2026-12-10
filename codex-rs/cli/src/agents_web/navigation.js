@@ -1184,7 +1184,8 @@ export function installStatusFilters() {
         preventScroll: true,
       });
   }
-  const observer = new ResizeObserver(fit);
+  // Showing More can change the height of the observed filter row.
+  const observer = new ResizeObserver(() => requestAnimationFrame(fit));
   observer.observe(space);
   observer.observe(buttons[0]);
   phone.addEventListener("change", fit);
