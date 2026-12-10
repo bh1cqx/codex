@@ -2140,8 +2140,9 @@ export function createAgentClient({
   }
 
   function processDemand() {
-    return monitorHost && !filePreviewOnly && socket && state.connection === "connected" &&
-      !globalThis.document?.hidden ? hostProcessRequest() : null;
+    const demand = monitorHost && !filePreviewOnly && socket && state.connection === "connected"
+      ? hostProcessRequest() : null;
+    return !globalThis.document?.hidden || demand?.paused ? demand : null;
   }
 
   function sameProcessRequest(view, demand) {
@@ -2152,16 +2153,21 @@ export function createAgentClient({
   function syncHostProcessPolling() {
     const demand = processDemand();
     const previous = processView;
-    if ((!demand && !previous) || sameProcessRequest(previous, demand)) return;
+    const same = sameProcessRequest(previous, demand);
+    if ((!demand && !previous) || (same && Boolean(previous.paused) === Boolean(demand.paused))) return;
     if (previous) {
       clearTimeout(previous.timer);
       previous.controller.abort();
+    }
+    if (same && demand.paused) {
+      processView = { ...previous, paused: true };
+      return;
     }
     processView = null;
     onHostProcesses(null);
     if (!demand) return;
 
-    const view = { ...demand, peer: socket, account: catalogAccount, controller: new AbortController() };
+    const view = { ...demand, paused: false, peer: socket, account: catalogAccount, controller: new AbortController() };
     processView = view;
     if (previous && previous.query !== view.query && previous.sort === view.sort) {
       view.timer = setTimeout(() => pollProcesses(view), 150);
@@ -2178,6 +2184,7 @@ export function createAgentClient({
         { sort: view.sort, query: view.query }, undefined, view.controller.signal);
       if (!current()) return syncHostProcessPolling();
       if (typeof frame?.supported !== "boolean" || !Array.isArray(frame.rows) ||
+          (frame.rows.length && (!Number.isSafeInteger(frame.sampledAtMs) || !Number.isFinite(new Date(frame.sampledAtMs).getTime()))) ||
           frame.rows.length > 20 || !frame.rows.every(row => Number.isSafeInteger(row?.pid) && typeof row.name === "string")) {
         throw new Error("Invalid process readings.");
       }

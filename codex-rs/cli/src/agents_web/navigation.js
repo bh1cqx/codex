@@ -5796,7 +5796,9 @@ function processTable(onDemand) {
   filter.onkeydown = (event) => {
     if (event.key === "Enter") event.preventDefault();
   };
-  controls.append(sortLabel, filter);
+  const pause = resourceElement("button", "secondary", "Pause updates");
+  pause.type = "button";
+  controls.append(sortLabel, pause, filter);
 
   const message = resourceElement("p", "process-status");
   message.setAttribute("role", "status");
@@ -5837,7 +5839,26 @@ function processTable(onDemand) {
   });
   const rows = table.createTBody();
   pane.append(controls, message, summary, coverage, table);
-  let lastSnapshot, pendingSnapshot;
+  let paused = false, lastSnapshot, pendingSnapshot;
+  function setPaused(value) {
+    paused = value;
+    pendingSnapshot = null;
+    message.classList.toggle("sr-only", paused);
+    resourceText(pause, paused ? "Resume updates" : "Pause updates");
+    sort.disabled = filter.disabled = paused;
+    for (const cell of columns) cell.firstElementChild.disabled = paused;
+  }
+  pause.onclick = () => {
+    if (pause.getAttribute("aria-disabled") === "true") return;
+    setPaused(!paused);
+    if (paused) {
+      resourceText(message, "Updates paused. Resume to change the rank or filter.");
+      message.hidden = false;
+      const sampledAt = new Date(lastSnapshot.sampledAtMs);
+      resourceText(time, `Sampled ${sampledAt.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })}`);
+    }
+    onDemand?.();
+  };
   function selectingRows() {
     const selection = document.getSelection();
     return selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(rows);
@@ -5847,7 +5868,7 @@ function processTable(onDemand) {
   });
   function request() {
     const query = filter.value.trim();
-    return [...query].length <= 128 ? { sort: sort.value, query } : null;
+    return [...query].length <= 128 ? { sort: sort.value, query, paused } : null;
   }
   function render(snapshot, error) {
     if (lastSnapshot === snapshot && !error && snapshot) return;
@@ -5858,6 +5879,7 @@ function processTable(onDemand) {
       return;
     }
     pendingSnapshot = null;
+    if (paused) setPaused(false);
     lastSnapshot = snapshot;
     pane.dataset.sort = sort.value;
     for (const cell of columns) {
@@ -5866,6 +5888,7 @@ function processTable(onDemand) {
     }
     const valid = request();
     const readings = valid && snapshot?.supported && !error ? snapshot.rows : [];
+    pause.setAttribute("aria-disabled", String(!readings.length));
     const ranking = processMetrics.find(({ key }) => key === sort.value);
     const filtered = !!filter.value.trim();
     let status = "";
@@ -5884,7 +5907,14 @@ function processTable(onDemand) {
     summary.hidden = !readings.length;
     resourceText(count, readings.length
       ? `${readings.length} of ${filtered ? snapshot.matchedCount : snapshot.processCount} ${filtered ? "matches" : "processes"}` : "");
-    resourceText(time, readings.length ? `Updated ${localTimeLabel(new Date(snapshot.sampledAtMs), undefined, true)}` : "");
+    if (readings.length) {
+      const sampledAt = new Date(snapshot.sampledAtMs);
+      time.dateTime = sampledAt.toISOString();
+      resourceText(time, `Updated ${localTimeLabel(sampledAt, undefined, true)}`);
+    } else {
+      time.removeAttribute("datetime");
+      resourceText(time, "");
+    }
     let context = "";
     if (snapshot?.supported && !error && valid) {
       if (sort.value === "cpu") context = "100% equals one CPU core.";
@@ -6016,7 +6046,7 @@ export function installResourceMonitor(button, showDetails, processDemandChanged
     if (notify) processDemandChanged?.();
   }
   function processRequest() {
-    return !document.hidden && !processes.pane.hidden && detail.closest("dialog[open]") &&
+    return !processes.pane.hidden && detail.closest("dialog[open]") &&
       processes.pane.checkVisibility({ visibilityProperty: true }) ? processes.request() : null;
   }
   byId("dialog").addEventListener("close", () => {
