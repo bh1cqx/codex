@@ -75,7 +75,9 @@ import {
   watchDirectoryFit,
 } from "./questions.js";
 import {
+  appendSavedExcerpt,
   appendSearchMatch,
+  catalogMatch as catalogTextMatch,
   catalogMatchParts,
   catalogColorLabel,
   catalogRowTop,
@@ -5361,13 +5363,15 @@ function updateCatalogRowSearch(node, thread, search) {
   for (const [label, text] of match
     ? sessionSearchFields(thread, search.projectName, undefined, search.failureReason)
     : []) {
-    const parts = catalogMatchParts(text, match, true);
-    if (!parts) continue;
+    const failure = label === "Failure reason";
+    const found = catalogTextMatch(text, match, failure ? "words" : true);
+    if (!found) continue;
     contextMatch = true;
     const line = el("span", "snippet-line");
-    if (label === "Failure reason") line.classList.add("failure-match");
+    if (failure) line.classList.add("failure-match");
     const preview = el("bdi");
-    appendSearchMatch(preview, parts);
+    if (failure) appendSavedExcerpt(preview, text, found);
+    else appendSearchMatch(preview, found.parts);
     line.append(el("b", "", label), preview);
     line.title = text;
     snippet.append(line);
@@ -5414,8 +5418,9 @@ function updateCatalogRowSearch(node, thread, search) {
       `snippet-line ${label === "You" ? "user" : "agent"}`,
     );
     const preview = el("bdi");
-    if (match?.test(text)) {
-      markCatalogMatch(preview, text, match, true);
+    const found = catalogTextMatch(text, match, "compact-words");
+    if (found) {
+      appendSavedExcerpt(preview, text, found);
     } else {
       const firstParagraph = text.trim().split(/\n\s*\n/, 1)[0];
       preview.textContent = firstParagraph.replace(/(\*\*|`)(.*?)\1/g, "$2");

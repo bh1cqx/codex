@@ -11,6 +11,7 @@ const pagedError =
   "The report could not be validated. Check the date range and try again.";
 const liveError = "The connection closed before the response finished.";
 const debugDetails = "Diagnostic detail reserved for the transcript.";
+const inventoryReply = "The inventory is available. The provider finished syncing.";
 const commandOutput = "Detailed stdout from a tool, not the turn error.";
 
 function completeMatchFits(field) {
@@ -96,7 +97,7 @@ async function check(browser, phone) {
       command: "sample validation",
       aggregatedOutput: commandOutput,
     },
-    { id: "agent", type: "agentMessage", text: "The inventory is available." },
+    { id: "agent", type: "agentMessage", text: inventoryReply },
     {
       id: "user",
       type: "userMessage",
@@ -190,11 +191,17 @@ async function check(browser, phone) {
     await row(1).getByText("Last turn failed", { exact: true }).waitFor();
     await row(2).getByText("Last turn failed", { exact: true }).waitFor();
     await row(2)
-      .getByText("The inventory is available.", { exact: true })
+      .getByText(inventoryReply, { exact: true })
       .waitFor();
     await nextPaint();
     const query = page.locator("#query");
     const beforeFilter = reads().length;
+    await query.fill("finished");
+    const replyLine = row(0).locator(".snippet-line.agent");
+    const replyHit = replyLine.locator("mark");
+    await replyHit.waitFor();
+    assert.equal(await replyHit.evaluate((n) => n.previousSibling.data), "…");
+    assert(await replyLine.evaluate(completeMatchFits));
     await query.fill("TiMeD OuT bEfOrE iT CoUlD");
     await nextPaint();
     assert.equal(
@@ -204,6 +211,7 @@ async function check(browser, phone) {
     );
     const line = row(0).locator(".snippet-line").filter({ hasText: "Failure reason" });
     await line.locator("mark").getByText("timed out before it could", { exact: true }).waitFor();
+    assert.equal(await line.locator("mark").evaluate((n) => n.previousSibling.data), "…provider ");
     assert(
       await line.evaluate(completeMatchFits),
       "Show the complete field label and matching phrase without horizontal scrolling",
@@ -219,6 +227,10 @@ async function check(browser, phone) {
     if (phone) await use(page.locator("#switch-session"));
     else await page.keyboard.press("Control+k");
     const finder = page.locator("#navigator[open]");
+    await finder.getByRole("combobox").fill("timed out");
+    const savedHit = finder.locator(".failure-match mark").getByText("timed out", { exact: true });
+    await savedHit.waitFor();
+    assert.equal(await savedHit.evaluate((n) => n.previousSibling.data), "…provider ");
     await finder.getByRole("combobox").fill("NOT BE VALIDATED. CHECK THE DATE RANGE");
     const hit = finder.locator(".navigator-option").filter({ hasText: "Retry notes" });
     const excerpt = hit.locator("small").filter({ hasText: "Failure reason" });
