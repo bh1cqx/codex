@@ -7915,22 +7915,43 @@ dialog h2 {
   color: var(--ink);
   white-space: pre-wrap;
 }
-#dialog:has(.status-report) {
+#dialog:has(.status-report),
+#dialog:has(.turn-search-sources) {
   padding: 16px;
 }
-#dialog-form:has(.status-report) {
+#dialog-form:has(.status-report),
+#dialog-form:has(.turn-search-sources) {
   display: flex;
   flex-direction: column;
   max-block-size: calc(85dvh - 34px);
 }
-#dialog-body:has(.status-report) {
+#dialog-body:has(.status-report),
+#dialog-body:has(.turn-search-sources) {
   min-block-size: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-#dialog:has(.status-report) #dialog-actions {
+#dialog:has(.status-report) #dialog-actions,
+#dialog:has(.turn-search-sources) #dialog-actions {
   flex-wrap: wrap;
   margin-top: 8px;
+}
+.turn-search-sources {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding-inline-start: 1.7em;
+  font-size: var(--other-font-size, 14px);
+  overflow-wrap: anywhere;
+}
+.turn-search-sources li > :not(.sr-only) { display: block; white-space: pre-wrap; }
+.turn-search-sources .source-kind,
+.turn-search-sources .source-snippet { color: var(--muted); }
+.turn-search-sources .source-url { font-family: var(--mono); }
+.turn-search-sources a.source-url { color: var(--link); }
+@media (pointer: coarse) {
+  .turn-search-sources a,
+  #dialog:has(.turn-search-sources) button { min-block-size: 44px; }
 }
 .status-tabs {
   position: sticky;
