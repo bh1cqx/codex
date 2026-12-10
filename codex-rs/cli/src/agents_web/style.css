@@ -2025,6 +2025,9 @@ kbd {
   min-width: 0;
   gap: 2px;
 }
+.row-failed-interaction:has(.failure-match) > .row-last-failure:not(:has(mark)) {
+  display: none;
+}
 .row-last-failure {
   color: var(--error);
   font-size: var(--other-font-size, 12px);
