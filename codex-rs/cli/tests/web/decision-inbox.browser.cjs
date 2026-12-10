@@ -280,6 +280,50 @@ async function reviewFromCatalog(browser, width) {
   }
 }
 
+async function enlargedApproval(browser) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 780 }, hasTouch: true, isMobile: true });
+  const host = sample();
+  const owner = ids[1];
+  const card = page.locator("#inbox-decisions .approval-request");
+  async function assertReadable() {
+    const geometry = await card.evaluate(form => {
+      const pane = form.closest("#inbox-detail"), heading = form.querySelector("h3");
+      const range = new Range();
+      range.selectNodeContents(heading);
+      const lines = [...range.getClientRects()].filter(line => line.width);
+      const bounds = pane.getBoundingClientRect();
+      return {
+        lines: new Set(lines.map(line => Math.round(line.top))).size,
+        contained: lines.every(line => line.left >= bounds.left - 1 && line.right <= bounds.right + 1),
+        overflow: pane.scrollWidth - pane.clientWidth,
+      };
+    });
+    assert(geometry.lines <= 2 && geometry.contained, "The complete enlarged approval heading fits in two lines");
+    assert(geometry.overflow <= 1, "Approval evidence fits inside the decision pane");
+  }
+  try {
+    await host.setup(page);
+    await page.goto(origin + "/#token=fixture");
+    await page.locator("#session-entry-" + owner).waitFor();
+    await page.addStyleTag({ content: "#inbox-detail { --other-font-size: 24px; }" });
+    host.status(owner, "waitingOnApproval");
+    await page.locator("#session-entry-" + owner + " .row-more").tap();
+    await page.getByRole("menuitem", { name: "Review decision", exact: true }).tap();
+    await page.locator("#inbox-status").getByText("Waiting for a confirmed request from this session.").waitFor();
+    host.request(owner, 955, "item/commandExecution/requestApproval", { kind: "humanCommand", command: "wc -l inventory.csv", cwd: "/samples" });
+    await card.locator("pre.command").getByText("wc -l inventory.csv", { exact: true }).waitFor();
+    await assertReadable();
+    await page.evaluate(() => { document.documentElement.dir = "rtl"; });
+    const readonly = "/permissions/confirmed/" + "long-directory-".repeat(5) + "inventory/品目.csv";
+    host.request(owner, 956, "item/permissions/requestApproval", { permissions: { fileSystem: { read: [readonly] } } });
+    const choices = page.locator("#inbox-choice");
+    await choices.selectOption(JSON.stringify(["request", 956]));
+    await card.locator("dd").getByText(readonly, { exact: true }).waitFor();
+    await assertReadable();
+    assert.deepEqual(host.responses, []);
+  } finally { await page.close(); }
+}
+
 async function check(browser, width) {
   const host = sample("aurora", "dark", true);
   const [q, a, other, async, failed] = ids;
@@ -627,6 +671,7 @@ async function check(browser, width) {
       await focusAfterRemoval(b, w);
       await filterInbox(b, w);
     }
+    await enlargedApproval(b);
     if (!process.argv.includes("--webkit")) await heldInboxEntry(b);
   } finally {
     await b.close();

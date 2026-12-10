@@ -4241,6 +4241,9 @@ pre {
 .approval-request {
   --card-accent: var(--attention);
 }
+.approval-request .question-card-header {
+  flex-wrap: wrap;
+}
 #requests .question-card {
   margin-block-start: 8px;
 }
@@ -4397,6 +4400,10 @@ pre {
 .approval-context,
 .approval-context dd {
   margin: 0;
+}
+.approval-context dd {
+  min-width: 0;
+  max-width: 100%;
 }
 .approval-context > div {
   display: flex;
