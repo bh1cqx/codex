@@ -357,6 +357,60 @@ async function check(browser, phone) {
     );
     await sideResult.waitFor({ state: "hidden" });
 
+    const review = new URL(sideLink);
+    review.searchParams.set("view", "diff");
+    review.searchParams.set("diff", "src/review + #.js");
+    const selection = JSON.stringify(["saved-side", "src/review + #.js", "a".repeat(64), "QA=="]);
+    review.searchParams.set("pick", selection);
+    review.searchParams.set("turn", "saved-side");
+    review.searchParams.set("scope", "turn");
+    const otherReview = new URL(review);
+    otherReview.searchParams.set("pick", selection.replace("QA==", "gA=="));
+    const open = async (control, expected) => {
+      const [tab] = await Promise.all([
+        page.context().waitForEvent("page"), click(control),
+      ]);
+      try {
+        await tab.locator("#diff-panel[open]").waitFor();
+        await tab.getByText("These selected lines could not be verified in the recorded patch.").waitFor();
+        assert.equal(new URL(tab.url()).href, expected.href);
+        assert(await tab.evaluate(() => window.opener === null));
+        assert.equal(await tab.locator("[data-line-selected]").count(), 0);
+        assert(await tab.locator("#diff-ask").isDisabled());
+        assert.equal(new URL(page.url()).search, "");
+      } finally {
+        await tab.close();
+      }
+    };
+    await query.fill(review.href);
+    await click(findSide);
+    const reviewRow = catalog.locator(".linked-session-result");
+    await reviewRow.getByText("Open recorded diff", { exact: true }).waitFor();
+    assert((await reviewRow.innerText()).includes("src/review + #.js"));
+    await open(reviewRow, review);
+    assert.equal(await query.inputValue(), review.href);
+    const bundle = [review, otherReview, review].join(" ");
+    await query.fill(bundle);
+    await click(btn("Find linked sessions"));
+    const reviews = picker.getByRole("option");
+    await picker.getByText("2 of 2 linked destinations found.").waitFor();
+    assert.equal(await reviews.count(), 2);
+    assert.match(await reviews.nth(1).innerText(), /Link 2/);
+    await open(reviews.nth(1), otherReview);
+    assert(await picker.isVisible());
+    await click(picker.locator("#close-navigator"));
+    assert.equal(await query.inputValue(), bundle);
+    await query.fill(review.href);
+    await click(findSide);
+    await reviewRow.waitFor();
+    child = null;
+    const [unavailable] = await Promise.all([
+      page.context().waitForEvent("page"), click(reviewRow),
+    ]);
+    await btn("Link not found").waitFor();
+    assert(unavailable.isClosed() || await unavailable.waitForEvent("close").then(() => true));
+    child = side;
+
     const invalid = [
       mainLink.replace(origin, "https://elsewhere.example"),
       mainLink.replace("/?", "/other/?"),

@@ -335,3 +335,43 @@ test("pasted turn links preserve opaque identifiers and distinguish destinations
     { title: "Review", detail: `Turn ${opaque} · Side chat · Triage` },
   );
 });
+
+test("recorded diff links retain file, turn and selection while rejecting mixed routes", () => {
+  const page = new URL("https://console.example/app/"),
+    main = "f5200000-0000-4000-a000-000000000001",
+    side = "f5200000-0000-4000-a000-000000000002";
+  const path = "src/a + #?.rs", turn = "turn A +, §";
+  const pick = JSON.stringify([turn, path, "0".repeat(64), "AQ=="]);
+  const route = new URL(page);
+  route.search = new URLSearchParams({ thread: main, side, view: "diff", diff: path, turn, scope: "turn", pick });
+  const parse = (s) => pastedSessionLink(s, page);
+  const review = { path, turn, scope: "turn", pick };
+  assert.deepEqual(parse(route.href), { main, side, review });
+  const next = new URL(route);
+  next.searchParams.set("pick", pick.replace("AQ==", "Ag=="));
+  assert.deepEqual(parse([route, next, route].join("\n")).links, [
+    { main, side, review },
+    { main, side, review: { ...review, pick: next.searchParams.get("pick") } },
+  ]);
+  assert.deepEqual(parse(`${page}?thread=${main}&view=diff&diff=`), {
+    main, side: null, review: { path: "", turn: null, scope: null, pick: null },
+  });
+  for (const invalid of [
+    "worktree=/project", "compare=staged", "file=other.rs", "focusTurn=else",
+    "turn=else", "diff=else", "pick=else", "scope=turn", "token=fixture",
+  ]) assert(parse(route.href + "&" + invalid).error, invalid);
+  for (const key of ["thread", "diff", "view", "turn"]) {
+    const missing = new URL(route);
+    missing.searchParams.delete(key);
+    assert(parse(missing.href).error, key);
+  }
+  assert(parse(route.href + "#token=fixture").error);
+  assert(parse(route.href.replace("console.example", "another.example")).error);
+  assert(parse(route.href.replace("/app/", "/elsewhere/")).error);
+  const scope = new URL(route);
+  scope.searchParams.set("scope", "worktree");
+  assert(parse(scope.href).error);
+  const primary = new URL(route);
+  primary.searchParams.set("thread", " " + main);
+  assert(parse(primary.href).error);
+});

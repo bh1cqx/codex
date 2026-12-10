@@ -2127,8 +2127,8 @@ export function validTurnLinkId(id) {
   );
 }
 
-function linkedDestinationKey({ main, side, turn }) {
-  return JSON.stringify([main, side ?? null, turn ?? null]);
+function linkedDestinationKey({ main, side, turn, review }) {
+  return JSON.stringify([main, side ?? null, turn ?? null, review ?? null]);
 }
 
 function copiedMarkdownUrls(text) {
@@ -2149,7 +2149,7 @@ export function pastedSessionLink(text, page = location) {
   if (!sessionLinkStart.test(text)) return null;
   const invalid = {
     error:
-      "Paste only session or turn links. To copy a list, choose Copy session links or Copy links as Markdown.",
+      "Paste only session, turn or recorded diff links. To copy a list, choose Copy session links or Copy links as Markdown.",
   };
   const source = text.trim();
   const pastedWord = (part) => {
@@ -2201,29 +2201,34 @@ function parseSessionLink(text, page, invalid) {
   }
   if (url.origin !== page.origin || url.pathname !== page.pathname)
     return { error: "This session link belongs to another installation." };
+  const recorded = params.get("view") === "diff";
+  const fields = recorded
+    ? ["thread", "side", "view", "diff", "turn", "scope", "pick"]
+    : ["thread", "side", "view", "focusTurn"];
   if (
     !/^https?:\/\//i.test(text) ||
     /[\s\\#]/.test(text) ||
-    params.getAll("thread").length !== 1 ||
-    params.getAll("side").length > 1 ||
-    params.getAll("view").length > 1 ||
-    params.getAll("focusTurn").length > 1 ||
-    (params.has("view") && params.get("view") !== "session") ||
-    [...params.keys()].some(
-      (key) => !["thread", "side", "view", "focusTurn"].includes(key),
-    )
+    !params.has("thread") ||
+    (params.has("view") && !recorded && params.get("view") !== "session") ||
+    [...params.keys()].some((key) => !fields.includes(key) || params.getAll(key).length !== 1)
   )
     return invalid;
   const main = exactSessionId(params.get("thread")),
     side = exactSessionId(params.get("side")),
-    turn = params.get("focusTurn");
-  return main &&
-    (turn === null || validTurnLinkId(turn)) &&
-    main !== side &&
-    main === params.get("thread").toLowerCase() &&
-    (!params.has("side") || (side && side === params.get("side").toLowerCase()))
-    ? { main, side, ...(turn !== null && { turn }) }
-    : invalid;
+    turn = params.get(recorded ? "turn" : "focusTurn");
+  if (
+    !main ||
+    main === side ||
+    main !== params.get("thread").toLowerCase() ||
+    (params.has("side") && side !== params.get("side").toLowerCase()) ||
+    (turn !== null && !validTurnLinkId(turn))
+  ) return invalid;
+  if (recorded) {
+    const path = params.get("diff"), scope = params.get("scope");
+    if (path === null || (scope !== null && (scope !== "turn" || !turn))) return invalid;
+    return { main, side, review: { path, turn, scope, pick: params.get("pick") } };
+  }
+  return { main, side, ...(turn !== null && { turn }) };
 }
 
 function shortTurnLabel(turn) {
@@ -2233,7 +2238,7 @@ function shortTurnLabel(turn) {
     : turn;
 }
 
-export function linkedSessionLabels(thread, side, threadTitle, turn) {
+export function linkedSessionLabels(thread, side, threadTitle, turn, review) {
   const parent = threadTitle(thread);
   const title = side ? side.name || "Saved side chat" : parent;
   const detail = side
@@ -2241,6 +2246,13 @@ export function linkedSessionLabels(thread, side, threadTitle, turn) {
     : thread.cwd
       ? `Linked session · ${thread.cwd}`
       : "Linked session";
+  if (review) {
+    const target = [
+      title, side && parent, review.path, review.turn && `Turn ${review.turn}`,
+      review.pick !== null && "Selected lines",
+    ].filter(Boolean).join(" · ");
+    return { title: "Open recorded diff", detail: target };
+  }
   return { title, detail: turn ? `Turn ${turn} · ${detail}` : detail };
 }
 
@@ -2475,6 +2487,8 @@ export function installNavigator({
   client,
   sessionWindow,
   openThread,
+  reserveLinkedSessionTab,
+  linkedWindowUrl,
   threadTitle,
   reconcile,
   pill,
@@ -2805,9 +2819,16 @@ export function installNavigator({
       return;
     }
     if (mode === "sessions" && item.link) {
-      if (sessionSearch?.link?.links)
-        return openBundledLink(sessionSearch, item);
-      return findLinkedSession(sessionSearch, true);
+      const tab = item.link.review ? reserveLinkedSessionTab(false) : null;
+      if (item.link.review && !tab) return;
+      try {
+        if (sessionSearch?.link?.links)
+          await openBundledLink(sessionSearch, item, tab);
+        else await findLinkedSession(sessionSearch, true, tab);
+      } finally {
+        tab?.finish();
+      }
+      return;
     }
     if (mode === "sessions" && item.exact) {
       const n = generation,
@@ -3855,7 +3876,7 @@ export function installNavigator({
   function bundleRow(link, result, turnLabel) {
     if (!result.thread || !linkInScope(link, result.thread)) return null;
     return {
-      id: link.turn ? linkedDestinationKey(link) : link.side || link.main,
+      id: link.turn || link.review ? linkedDestinationKey(link) : link.side || link.main,
       link,
       turnLabel,
       thread: result.thread,
@@ -3864,6 +3885,7 @@ export function installNavigator({
         result.side,
         threadTitle,
         link.turn,
+        link.review,
       ),
     };
   }
@@ -3883,13 +3905,15 @@ export function installNavigator({
         continue;
       }
       const row = bundleRow(link, result, search.turnLabels.get(link));
-      if (row) rows.push(row);
-      else if (result.thread) filtered++;
+      if (row) {
+        if (link.review) row.detail = `Link ${i + 1} · ${row.detail}`;
+        rows.push(row);
+      } else if (result.thread) filtered++;
       else if (result.status === "retry") retry++;
       else if (result.status === "unsupported") unavailable++;
       else missing++;
     }
-    const noun = links.some((link) => link.turn) ? "destination" : "session";
+    const noun = links.some((link) => link.turn || link.review) ? "destination" : "session";
     const note = [
       `${rows.length} of ${links.length} linked ${noun}${links.length === 1 ? "" : "s"} found.`,
       pending && `Checking ${pending} more…`,
@@ -3944,7 +3968,15 @@ export function installNavigator({
     }
   }
 
-  async function openBundledLink(search, item) {
+  function openCheckedLink(link, tab) {
+    if (tab) tab.finish(linkedWindowUrl(link));
+    else {
+      dialog.close();
+      openThread(link.main, true, link.side, link.turn ?? null);
+    }
+  }
+
+  async function openBundledLink(search, item, tab) {
     const attempt = ++lookup;
     const valid = () => activeSessionSearch(search) && lookup === attempt;
     if (!valid()) return;
@@ -3957,11 +3989,10 @@ export function installNavigator({
       drawBundle(search);
       return;
     }
-    dialog.close();
-    openThread(item.link.main, true, item.link.side, item.link.turn ?? null);
+    openCheckedLink(item.link, tab);
   }
 
-  async function findLinkedSession(search, open = false) {
+  async function findLinkedSession(search, open = false, tab) {
     if (!search?.link || !activeSessionSearch(search) || search.loading) return;
     const link = search.link;
     search.loading = true;
@@ -3979,19 +4010,18 @@ export function installNavigator({
       if (!thread || !linkInScope(link, thread)) {
         draw([], sessionLinkStatus(status));
       } else if (open) {
-        dialog.close();
-        openThread(link.main, true, link.side, link.turn ?? null);
+        openCheckedLink(link, tab);
       } else {
         draw(
           [
             {
-              id: link.turn
+              id: link.turn || link.review
                 ? linkedDestinationKey(link)
                 : link.side || link.main,
               link,
               thread,
               turnLabel: link.turn && shortTurnLabel(link.turn),
-              ...linkedSessionLabels(thread, side, threadTitle, link.turn),
+              ...linkedSessionLabels(thread, side, threadTitle, link.turn, link.review),
             },
           ],
           "",
