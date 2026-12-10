@@ -10,13 +10,13 @@ const TEST_TOKEN: &str = "browser-capability-in-tests";
 
 #[tokio::test]
 async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
-    let css = static_asset("/style.css".parse()?).await;
+    let css = static_asset("/style.css".parse()?, HeaderMap::new()).await;
     let revision = css.headers()[UI_REVISION_HEADER].to_str()?;
     assert_eq!(revision.len(), 64);
     assert!(revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
     let meta = format!(r#"name="codex-web-revision" content="{revision}""#);
     for location in ["/", "/?view=session", "/?view=diff", "/?view=file"] {
-        let response = static_asset(location.parse()?).await;
+        let response = static_asset(location.parse()?, HeaderMap::new()).await;
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         assert!(std::str::from_utf8(&bytes)?.contains(&meta));
     }
@@ -41,7 +41,7 @@ async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> 
             include_bytes!("tool-syntax.js").as_slice(),
         ),
     ] {
-        let response = static_asset(path.parse()?).await;
+        let response = static_asset(path.parse()?, HeaderMap::new()).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()[header::CONTENT_TYPE],
@@ -50,7 +50,9 @@ async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> 
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         assert_eq!(bytes.as_ref(), contents);
         assert_eq!(
-            static_asset(format!("{path}.map").parse()?).await.status(),
+            static_asset(format!("{path}.map").parse()?, HeaderMap::new())
+                .await
+                .status(),
             StatusCode::NOT_FOUND
         );
     }
@@ -77,7 +79,7 @@ async fn detached_windows_are_marked_before_scripts_load() -> anyhow::Result<()>
         ),
         ("/?view=diff", true, true),
     ] {
-        let response = static_asset(url.parse()?).await;
+        let response = static_asset(url.parse()?, HeaderMap::new()).await;
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         let html = std::str::from_utf8(&bytes)?;
         let root = html
@@ -97,6 +99,90 @@ async fn detached_windows_are_marked_before_scripts_load() -> anyhow::Result<()>
             diff,
             "{url}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn negotiates_gzip_and_identity_for_embedded_assets() {
+    use AssetEncoding::Gzip;
+    use AssetEncoding::Identity;
+
+    let cases: &[(&[&str], Option<AssetEncoding>)] = &[
+        (&[], Some(Identity)),
+        (&[""], Some(Identity)),
+        (&["br, deflate"], Some(Identity)),
+        (&["identity"], Some(Identity)),
+        (&["br, GZip"], Some(Gzip)),
+        (&["x-gzip"], Some(Gzip)),
+        (&["gzip;q=0.001"], Some(Gzip)),
+        (&["gzip;q=0.5, identity;q=0.8"], Some(Identity)),
+        (&["gzip;q=0.500", "identity;Q=0.5"], Some(Gzip)),
+        (&["gzip;q=1.000", "IDENTITY;q=0"], Some(Gzip)),
+        (&["gzip;q=0", "br, *;q=1"], Some(Identity)),
+        (&[" gzip ; Q=0.000, gzip "], Some(Identity)),
+        (&["gzip", "GZIP;q=0"], Some(Identity)),
+        (&["*;q=0", "gzip;q=0.3"], Some(Gzip)),
+        (&["*;q=0", "identity;q=1"], Some(Identity)),
+        (&["*", "gzip;q=0"], Some(Identity)),
+        (&["*, identity;q=0"], Some(Gzip)),
+        (&["*;q=0"], None),
+        (&["identity;q=0, gzip;q=0, br"], None),
+        (&["identity;q=0"], None),
+        (&["gzip;q=1.1", "identity"], Some(Identity)),
+        (&["gzip;q=0.1000, *;q=1"], Some(Identity)),
+    ];
+    for &(fields, expected) in cases {
+        let mut headers = HeaderMap::new();
+        for &field in fields {
+            headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static(field));
+        }
+        assert_eq!(asset_encoding(&headers), expected, "{fields:?}");
+    }
+}
+
+#[tokio::test]
+async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> {
+    use std::io::Read as _;
+
+    let asset = StaticAsset::new("Example static module");
+    assert!(asset.gzip.get().is_none());
+    assert!(matches!(
+        (asset.gzipped(), asset.gzipped()),
+        (Ok(first), Ok(next)) if std::ptr::eq(first, next)
+    ));
+
+    let mut gzip = HeaderMap::new();
+    gzip.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    let mut locations = vec![
+        "/",
+        "/?instant=one&view=session",
+        "/?view=diff",
+        "/?view=file",
+        "/?view=unrecognized",
+        "/?another=tab&view=session",
+        "/style.css",
+    ];
+    locations.extend(JS_MODULES.iter().map(|&(path, _)| path));
+    for location in locations {
+        let identity = static_asset(location.parse()?, HeaderMap::new()).await;
+        let compressed = static_asset(location.parse()?, gzip.clone()).await;
+        assert_eq!(identity.status(), StatusCode::OK);
+        assert_eq!(compressed.status(), StatusCode::OK);
+        assert_eq!(identity.headers()[header::VARY], "Accept-Encoding");
+        assert_eq!(compressed.headers()[header::VARY], "Accept-Encoding");
+        assert!(identity.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(
+            identity.headers()[header::CONTENT_TYPE],
+            compressed.headers()[header::CONTENT_TYPE]
+        );
+        let plain = axum::body::to_bytes(identity.into_body(), 1 << 20).await?;
+        let bytes = axum::body::to_bytes(compressed.into_body(), 1 << 20).await?;
+        assert!(bytes.len() < plain.len(), "{location}");
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(bytes.as_ref()).read_to_end(&mut decoded)?;
+        assert_eq!(decoded.as_slice(), plain.as_ref(), "{location}");
     }
     Ok(())
 }
@@ -1340,7 +1426,7 @@ fn new_session_reasoning_summary_is_the_only_permitted_config_override() -> anyh
 #[tokio::test]
 async fn serves_the_same_pinned_section_as_the_tui_and_limits_section_edits() -> anyhow::Result<()>
 {
-    let html = static_asset(http::Uri::from_static("/")).await;
+    let html = static_asset(http::Uri::from_static("/"), HeaderMap::new()).await;
     let body = axum::body::to_bytes(html.into_body(), 1 << 20).await?;
     assert!(
         std::str::from_utf8(&body)?.contains(&format!("content=\"{PINNED_THREAD_SECTION_ID}\""))
