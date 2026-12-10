@@ -2547,11 +2547,10 @@ export function createAgentClient({
     state.threads = state.threads.map((row) => {
       if (row.id !== id) return row;
       if (
-        Object.hasOwn(fields, "pendingQuestionTitles") &&
-        questionTitlesChanged(
-          row.pendingQuestionTitles,
-          fields.pendingQuestionTitles,
-        )
+        (Object.hasOwn(fields, "pendingQuestionTitles") &&
+          questionTitlesChanged(row.pendingQuestionTitles, fields.pendingQuestionTitles)) ||
+        (Object.hasOwn(fields, "pendingQuestionStartedAtMs") &&
+          row.pendingQuestionStartedAtMs !== fields.pendingQuestionStartedAtMs)
       )
         state.catalogMetadataRevision++;
       return { ...row, ...fields };
@@ -2591,6 +2590,7 @@ export function createAgentClient({
 
   function pendingQuestionFields(row, sources, latestTurn) {
     const titles = [];
+    let earliest;
     const active = latestTurn?.status === "inProgress" ? latestTurn.id : null;
     if (canAcceptCatalogInput(row)) {
       const submitted = submissions.get(row.id);
@@ -2598,12 +2598,17 @@ export function createAgentClient({
       for (const source of sources.values()) {
         if (!source || (active && active !== source.turnId)) continue;
         for (const { id, title } of source.questions)
-          if (!submitted?.has(id) && !unknown?.has(id)) titles.push(title);
+          if (!submitted?.has(id) && !unknown?.has(id)) {
+            titles.push(title);
+            if (source.startedAtMs !== undefined && (earliest === undefined || source.startedAtMs < earliest))
+              earliest = source.startedAtMs;
+          }
       }
     }
     return {
       hasPendingAsyncQuestion: titles.length > 0,
       pendingQuestionTitles: titles.length ? titles : undefined,
+      pendingQuestionStartedAtMs: earliest,
     };
   }
 
@@ -2824,6 +2829,7 @@ export function createAgentClient({
       ...row,
       hasPendingAsyncQuestion: undefined,
       pendingQuestionTitles: undefined,
+      pendingQuestionStartedAtMs: undefined,
       currentOperation: null,
     }));
   }
@@ -2877,6 +2883,7 @@ export function createAgentClient({
         Object.assign(fields, {
           hasPendingAsyncQuestion: undefined,
           pendingQuestionTitles: undefined,
+          pendingQuestionStartedAtMs: undefined,
         });
       }
     } else if (itemEvent) {
@@ -2950,9 +2957,11 @@ export function createAgentClient({
       if (reverted && row.hasPendingAsyncQuestion) {
         delete saved?.snippet.hasPendingAsyncQuestion;
         delete saved?.snippet.pendingQuestionTitles;
+        delete saved?.snippet.pendingQuestionStartedAtMs;
         updateRow(id, {
           hasPendingAsyncQuestion: undefined,
           pendingQuestionTitles: undefined,
+          pendingQuestionStartedAtMs: undefined,
         });
         changed();
       }
@@ -3064,6 +3073,7 @@ export function createAgentClient({
             currentOperation: null,
             hasPendingAsyncQuestion: undefined,
             pendingQuestionTitles: undefined,
+            pendingQuestionStartedAtMs: undefined,
           };
           details.set(row.id, {
             ...saved,
@@ -5016,6 +5026,7 @@ export function createAgentClient({
             old.pendingQuestionTitles,
             row.pendingQuestionTitles,
           ) ||
+          old.pendingQuestionStartedAtMs !== row.pendingQuestionStartedAtMs ||
           old.model !== row.model ||
           old.modelProvider !== row.modelProvider ||
           (old.gitInfo && old.gitInfo.branch) !==
@@ -5533,6 +5544,7 @@ export function createAgentClient({
                 delete entry.currentOperation;
               delete entry.hasPendingAsyncQuestion;
               delete entry.pendingQuestionTitles;
+              delete entry.pendingQuestionStartedAtMs;
             }
             rows.set(row.id, entry);
           }
