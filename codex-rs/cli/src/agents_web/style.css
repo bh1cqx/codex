@@ -5817,6 +5817,7 @@ dialog h2 {
 }
 .catalog-preview-position,
 .catalog-preview-path,
+#catalog-preview-last-active,
 #catalog-preview-status {
   color: var(--muted);
   font: var(--other-font-size, 12px) var(--mono);
