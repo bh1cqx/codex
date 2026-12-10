@@ -1035,6 +1035,8 @@ export function createAgentClient({
   filePreviewOnly = false,
   monitorHost = true,
   hostResourcesVisible = () => true,
+  hostProcessRequest = () => null,
+  onHostProcesses = () => {},
   onSideDraft = () => {},
   onQueueSnapshot = () => {},
   onSideArchived = () => {},
@@ -1168,6 +1170,7 @@ export function createAgentClient({
   let resourceTimer,
     resourceJob,
     resourcesUnsupported = false;
+  let processView;
   let running = false;
   let serial = 0;
   let nextActivityOrder = 0;
@@ -2123,6 +2126,7 @@ export function createAgentClient({
       state.connection === "connected" && !globalThis.document?.hidden && hostResourcesVisible();
   }
   function syncHostResourcePolling() {
+    syncHostProcessPolling();
     const poll = shouldReadHostResources();
     if (poll === (resourceTimer !== undefined)) return;
     if (poll) {
@@ -2132,6 +2136,61 @@ export function createAgentClient({
       clearInterval(resourceTimer);
       resourceTimer = undefined;
     }
+  }
+
+  function processDemand() {
+    return monitorHost && !filePreviewOnly && socket && state.connection === "connected" &&
+      !globalThis.document?.hidden ? hostProcessRequest() : null;
+  }
+
+  function sameProcessRequest(view, demand) {
+    return view && demand && view.peer === socket && view.account === catalogAccount &&
+      view.sort === demand.sort && view.query === demand.query;
+  }
+
+  function syncHostProcessPolling() {
+    const demand = processDemand();
+    const previous = processView;
+    if ((!demand && !previous) || sameProcessRequest(previous, demand)) return;
+    if (previous) {
+      clearTimeout(previous.timer);
+      previous.controller.abort();
+    }
+    processView = null;
+    onHostProcesses(null);
+    if (!demand) return;
+
+    const view = { ...demand, peer: socket, account: catalogAccount, controller: new AbortController() };
+    processView = view;
+    if (previous && previous.query !== view.query && previous.sort === view.sort) {
+      view.timer = setTimeout(() => pollProcesses(view), 150);
+    } else {
+      void pollProcesses(view);
+    }
+  }
+
+  async function pollProcesses(view) {
+    const current = () => processView === view && sameProcessRequest(view, processDemand());
+    if (!current()) return syncHostProcessPolling();
+    try {
+      const frame = await request("web/resources/processes",
+        { sort: view.sort, query: view.query }, undefined, view.controller.signal);
+      if (!current()) return syncHostProcessPolling();
+      if (typeof frame?.supported !== "boolean" || !Array.isArray(frame.rows) ||
+          frame.rows.length > 20 || !frame.rows.every(row => Number.isSafeInteger(row?.pid) && typeof row.name === "string")) {
+        throw new Error("Invalid process readings.");
+      }
+      onHostProcesses(frame);
+      if (!frame.supported) return;
+    } catch (error) {
+      if (!current()) return syncHostProcessPolling();
+      if (error.code === -32601) {
+        onHostProcesses({ supported: false, rows: [] });
+        return;
+      }
+      onHostProcesses(null, error);
+    }
+    view.timer = setTimeout(() => pollProcesses(view), 3000);
   }
 
   function refreshHostResources() {
@@ -7746,6 +7805,7 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      syncHostProcessPolling();
       openingSettings = null;
       state.temporarySideId = null;
       resetSideChats();
@@ -8394,6 +8454,7 @@ export function createAgentClient({
       rememberQuestion(unconfirmed, threadId, id);
     sendingQuestions.clear();
     socket = null;
+    syncHostProcessPolling();
     recentArchive = null;
     restoringArchives.clear();
     childAgentVisit = null;

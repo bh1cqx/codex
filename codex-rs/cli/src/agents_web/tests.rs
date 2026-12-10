@@ -341,6 +341,29 @@ fn host_resource_reads_are_local_and_accept_only_the_sample_cursor() {
 }
 
 #[test]
+fn process_rankings_accept_only_bounded_sort_and_filter_inputs() {
+    let mut tab = BrowserTab::default();
+    let message =
+        |params| json!({"id":1,"method":"web/resources/processes","params":params}).to_string();
+    assert!(matches!(
+        client_message(&message(json!({})), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::Processes(_, processes::Sort::Cpu, q))) if q.is_empty()
+    ));
+    assert!(matches!(
+        client_message(&message(json!({"sort":"disk","query":"loader"})), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::Processes(_, processes::Sort::Disk, q))) if q == "loader"
+    ));
+    for value in [
+        json!({"sort":"other"}),
+        json!({"query":123}),
+        json!({"query":"a".repeat(129)}),
+        json!({"pid":5}),
+    ] {
+        assert!(client_message(&message(value), &mut tab, "/fixture").is_err());
+    }
+}
+
+#[test]
 fn thread_quotas_require_a_supporting_daemon_and_the_current_loaded_owner() -> anyhow::Result<()> {
     let id = ThreadId::new().to_string();
     let other = ThreadId::new().to_string();
