@@ -36,12 +36,13 @@ const file = (n) =>
         edit(file(from + n), n % 7 === 0 ? 245 : 64, n % 5 === 0),
       ),
     );
-function source() {
+function source(otherSize) {
   const pending = new Map();
   let prefs = {
     palette: "codex",
     colorScheme: "dark",
     diffLayout: "auto",
+    ...(otherSize && { mobileFontSizes: { other: otherSize } }),
     mobileViewerWrap: false,
     desktopViewerWrap: false,
   };
@@ -99,7 +100,7 @@ async function probe(browser, width, capture = async () => {}) {
     });
   try {
     const p = await ctx.newPage(),
-      s = source(),
+      s = source(width === 320 ? 24 : undefined),
       errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
     p.on("crash", () => errors.push("Renderer process crashed"));
@@ -205,10 +206,29 @@ async function probe(browser, width, capture = async () => {}) {
     const count = panel.locator(mobile ? "#diff-count" : "#diff-desktop-count");
     s.release("older-1", { data: [old("more", 0, 14)], nextCursor: "older-2" });
     await s.held("older-2");
-    await count.getByText("15 files", { exact: true }).waitFor();
+    await count.getByText(mobile ? "15" : "15 files", { exact: true }).waitFor();
+    if (width === 320) {
+      const filePicker = panel.getByRole("button", {
+        name: "Changed files",
+        exact: true,
+      });
+      assert.equal(
+        await filePicker.getAttribute("aria-describedby"),
+        "diff-desktop-count",
+      );
+      assert.equal(await panel.locator("#diff-desktop-count").textContent(), "15 files");
+      const close = panel.getByRole("button", { name: "Close", exact: true });
+      const closeBox = await close.boundingBox();
+      assert(closeBox.width >= 44 && closeBox.height >= 44);
+      assert(await panel.locator("#diff-title").evaluate((title) => {
+        const text = document.createRange();
+        text.selectNodeContents(title);
+        return text.getBoundingClientRect().width <= title.clientWidth + 1;
+      }), "The title fits with large controls and a two-digit file count");
+    }
     values.push(await stats("second"));
     s.release("older-2", { data: [old("oldest", 14, 28)], nextCursor: null });
-    await count.getByText("43 files", { exact: true }).waitFor();
+    await count.getByText(mobile ? "43" : "43 files", { exact: true }).waitFor();
     values.push(await stats("last"));
     await panel.getByRole("button", { name: "Ask Codex about this" }).click();
     await panel.waitFor({ state: "hidden" });
