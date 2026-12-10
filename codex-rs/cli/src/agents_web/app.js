@@ -3618,6 +3618,7 @@ function openCatalogPreview(id, selection) {
   catalogPreview = {
     id, ids, trigger, origin: id, account: state.catalogAccount, selected: Boolean(selection),
   };
+  previewPanel.toggleAttribute("data-paging", ids.length > 1);
   $("catalog-preview-heading").textContent = selection ? "Selected sessions" : "Session preview";
   syncCatalogPreview();
   previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;

@@ -176,6 +176,11 @@ async function verify(browser, phone) {
     const promptEnd = preview.locator("#catalog-preview-prompt-ending");
     const replyEnd = preview.locator("#catalog-preview-reply-ending");
     assert.equal(await position.innerText(), "1 of 3");
+    const bounds = await next.boundingBox();
+    const fixedNext = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    const pressNext = () => phone
+      ? page.touchscreen.tap(fixedNext.x, fixedNext.y)
+      : page.mouse.click(fixedNext.x, fixedNext.y);
     const directory = preview.locator("#catalog-preview-path-details");
     const summary = directory.locator("summary");
     await summary.getByText("north/studio", { exact: true }).waitFor();
@@ -187,7 +192,9 @@ async function verify(browser, phone) {
     }));
     await directory.getByRole("button", { name: "Copy path" }).click();
     assert.equal(await page.evaluate(() => window.copiedPreviewDirectory), directories[0]);
-    await next.click();
+    assert(await next.evaluate((button, p) => button.contains(document.elementFromPoint(p.x, p.y)), fixedNext),
+      "The paging target stays under the pointer after content expands");
+    await pressNext();
     await preview.getByText(replies[1], { exact: true }).waitFor();
     await previewStatus.getByText("Approval", { exact: true }).waitFor();
     assert.equal(await position.innerText(), "2 of 3");
@@ -205,8 +212,9 @@ async function verify(browser, phone) {
     await row(0).getByText(replies[0]).waitFor();
     assert(await preview.getByText(replies[1], { exact: true }).isVisible());
     await next.focus();
-    if (phone) await next.tap();
-    else await page.keyboard.press("Enter");
+    assert(await next.evaluate((button, p) => button.contains(document.elementFromPoint(p.x, p.y)), fixedNext),
+      "The paging target stays under the pointer when the session changes");
+    await pressNext();
     assert.equal(await position.innerText(), "3 of 3");
     assert(await directory.isHidden());
     assert.equal(await preview.locator("#catalog-preview-directory").innerText(), "/kit");
