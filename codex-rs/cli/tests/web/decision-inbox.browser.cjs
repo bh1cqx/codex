@@ -331,6 +331,8 @@ async function check(browser, width) {
     viewport: { width, height: 820 },
     isMobile: width < 600,
     hasTouch: width < 600,
+    timezoneId: "UTC",
+    locale: "en-US",
   });
   const observer = await browser.newContext();
   try {
@@ -339,6 +341,7 @@ async function check(browser, width) {
     const p = await ctx.newPage(),
       second = await observer.newPage();
     p.setDefaultTimeout(4500);
+    await p.clock.install({ time: new Date("2027-01-01T23:59:40Z") });
     second.setDefaultTimeout(4500);
     await p.goto(origin + "/#token=sample");
     await second.goto(`${origin}/?thread=${a}#token=sample`);
@@ -372,13 +375,26 @@ async function check(browser, width) {
     await box
       .getByText("Waiting for a confirmed request from this session.")
       .waitFor();
+    const requested = new Date("2027-01-01T11:23:45Z");
+    assert.equal(await pick(a).locator("time").count(), 0);
     host.request(a, 801, "item/commandExecution/requestApproval", {
+      startedAtMs: requested.getTime(),
       kind: "humanCommand",
       command: "wc -l sample.csv",
       availableDecisions: ["accept", "decline"],
     });
     const allow = box.getByRole("button", { name: "Allow once" });
     await allow.waitFor();
+    const status = box.locator("#inbox-status");
+    await status.getByText(/Requested.*11:23/).waitFor();
+    assert.doesNotMatch(await status.textContent(), /Jan/);
+    await p.clock.fastForward(30_000);
+    await status.getByText(/Requested.*Jan 1.*11:23/).waitFor();
+    assert.equal(await pick(a).locator("time").getAttribute("datetime"), requested.toISOString());
+    assert.match(await pick(a).locator("time").textContent(), /Jan 1.*11:23.*Earliest known/);
+    if (width >= 600)
+      assert.match(await p.locator(`.session-row[data-thread-id="${a}"] .decision-time`).textContent(), /Jan 1/);
+    assert.equal(await pick(q).locator("time").count(), 0);
     assert(!(await picker.isVisible()), "one pending request needs no picker");
     assert.equal(
       await box.locator("pre.command").textContent(),
@@ -426,6 +442,8 @@ async function check(browser, width) {
     ask();
     const form = box.getByRole("form", { name: "Question", exact: true });
     await form.getByText("Question", { exact: true }).waitFor();
+    assert.equal(await box.locator("#inbox-status").textContent(), "");
+    assert.equal(await pick(q).locator("time").count(), 0);
     await form
       .getByRole("group", { name: "Choose the layout?", exact: true })
       .getByText("Your answer", { exact: true })

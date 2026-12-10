@@ -92,6 +92,45 @@ function fitsQuestionId(id) {
   return id.length <= 512 && encoder.encode(id).length <= 512;
 }
 
+function decisionStart(value) {
+  return Number.isSafeInteger(value) && Number.isFinite(new Date(value).getTime())
+    ? value : undefined;
+}
+
+function approvalStart(request) {
+  return ["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"].includes(request.method)
+    ? decisionStart(request.params.startedAtMs) : undefined;
+}
+
+// A status flag alone has no request clock. Live approvals belong to the subscribed session.
+export function pendingDecisionTime(row, state) {
+  if (!row || state.connection !== "connected" || row.canAcceptDirectInput === false) return;
+  let at = row.hasPendingAsyncQuestion ? row.pendingQuestionStartedAtMs : undefined;
+  let label = "Asked";
+  if (state.thread?.id === row.id && state.selectedId === row.id && state.thread.canAcceptDirectInput !== false && !state.loadingThread && !state.sessionUnavailable) {
+    for (const request of state.requests) {
+      if (request.params.threadId !== row.id ||
+          (state.activeTurnId && request.params.turnId && request.params.turnId !== state.activeTurnId)) continue;
+      const start = approvalStart(request);
+      if (start !== undefined && (at === undefined || start < at)) {
+        at = start;
+        label = "Requested";
+      }
+    }
+  }
+  if (at !== undefined) return { at, label };
+}
+
+export function earliestDecisionTime(candidates) {
+  let earliest = Infinity, known = 0;
+  for (const { timing } of candidates) {
+    if (!timing) continue;
+    earliest = Math.min(earliest, timing.at);
+    known++;
+  }
+  return known && candidates.length > 1 ? earliest : undefined;
+}
+
 // Read newest first until the prompt that supersedes earlier suggestions.
 export function catalogQuestionScan(legacy) {
   const sources = new Map(),
@@ -165,6 +204,7 @@ export function catalogQuestionScan(legacy) {
       });
       merge(item.id, {
         turnId,
+        startedAtMs: decisionStart(item.startedAtMs),
         single: batch.length === 1,
         questions,
       });
@@ -892,6 +932,7 @@ export function installDecisionInbox({
   directoryLabel,
   sessionQuestion,
   sessionSearchPattern,
+  decisionTimeLabel,
   approvalTitle,
   renderRequest,
   renderAsyncQuestions,
@@ -1047,6 +1088,7 @@ export function installDecisionInbox({
       items.push({
         key: JSON.stringify(["request", request.id]),
         request,
+        startedAtMs: approvalStart(request),
         title: question
           ? request.params.questions[0].question ||
             request.params.questions[0].header ||
@@ -1085,6 +1127,7 @@ export function installDecisionInbox({
             key: JSON.stringify(["async", key]),
             title: row.prompt,
             kind: "input",
+            startedAtMs: pending.startedAtMs,
             turnId: turn.id,
             row,
           });
@@ -1150,20 +1193,24 @@ export function installDecisionInbox({
         ![title, row.cwd, label].some((text) => text && match.test(text))
       )
         continue;
-      candidates.push({ row, kind, label, title, question });
+      const timing = isDecision(kind) && pendingDecisionTime(row, s);
+      candidates.push({ row, kind, label, title, question, timing });
     }
     rows = candidates;
     const decisions = candidates.filter(({ kind }) => isDecision(kind));
     const errors = candidates.filter(({ kind }) => kind === "error");
+    const earliest = earliestDecisionTime(decisions);
     const version = JSON.stringify([
       selected?.id,
       query,
-      candidates.map(({ row, kind, title, question }) => [
+      candidates.map(({ row, kind, title, question, timing }) => [
         row.id,
         kind,
         title,
         row.cwd,
         question,
+        timing?.at,
+        timing && decisionTimeLabel(timing, earliest),
       ]),
     ]);
     setText(
@@ -1199,7 +1246,7 @@ export function installDecisionInbox({
         );
         continue;
       }
-      for (const { row, kind, label, title, question } of group) {
+      for (const { row, kind, label, title, question, timing } of group) {
         const button = element("button", "inbox-entry");
         button.type = "button";
         button.dataset.inboxThread = row.id;
@@ -1218,6 +1265,13 @@ export function installDecisionInbox({
         }
         if (question)
           button.append(element("span", "inbox-question", question));
+        if (timing) {
+          const time = element("time", "inbox-cwd", decisionTimeLabel(timing, earliest));
+          const date = new Date(timing.at);
+          time.dateTime = date.toISOString();
+          time.title = `${timing.label} ${date.toLocaleString()}`;
+          button.append(time);
+        }
         fragment.append(button);
       }
     }
@@ -1360,6 +1414,8 @@ export function installDecisionInbox({
     else if (!current && owner && isDecision(catalogStatus(owner)[0]))
       status = "Waiting for a confirmed request from this session.";
     else if (!current) status = "No pending decision in this session.";
+    if (current?.startedAtMs !== undefined)
+      status = decisionTimeLabel({ at: current.startedAtMs, label: current.kind === "approval" ? "Requested" : "Asked" });
     if (failure && attached) status = failure;
     setText($("status"), status);
     if (current) visited.add(current.request || current.key);

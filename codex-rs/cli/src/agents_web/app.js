@@ -62,6 +62,8 @@ import {
 import { highlightToolText } from "./tool-syntax.js";
 import {
   asyncQuestionNarrative,
+  earliestDecisionTime,
+  pendingDecisionTime,
   ELICITATION_REQUEST,
   elicitationForm,
   feedbackCard,
@@ -599,6 +601,10 @@ function scheduledStatus(wake, today = new Date(Date.now())) {
       ? ""
       : ` · ${localDateLabel(when, today)}`;
   return { when, label, date };
+}
+function decisionTimeLabel(timing, earliest) {
+  const date = new Date(timing.at);
+  return `${timing.label} ${localTimeLabel(date)}${timing.at === earliest ? " · Earliest known" : ""}`;
 }
 function catalogStatusText(thread, [key, label] = catalogStatus(thread)) {
   const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
@@ -6939,6 +6945,7 @@ function renderCatalog(calendarChanged = false) {
     !$("workspace").classList.contains("reading");
   const colors = state.preferences?.sessionColors;
   const selectedStatus = state.thread ? status(state.thread)[0] : null;
+  const selectedTiming = filter === "attention" && pendingDecisionTime(state.thread, state);
   const active =
     state.activeTurnId &&
     state.turns.findLast((turn) => turn.id === state.activeTurnId);
@@ -6963,6 +6970,10 @@ function renderCatalog(calendarChanged = false) {
     state.mainId,
     state.selectedId,
     selectedStatus,
+    selectedTiming?.at,
+    selectedTiming?.label,
+    filter === "attention" && calendarStart,
+    filter === "attention" && calendarFormat,
     selectedOperation,
     client.hasMoreCatalogThreads,
     filter === "unread" && client.unreadCoverage?.status === "unavailable",
@@ -7048,6 +7059,7 @@ function renderCatalog(calendarChanged = false) {
   if (catalogShown) catalogDirectoryLabels();
   const globalActivity = { working: 0, attention: 0 };
   const visible = [];
+  let earliest;
   const moreToCheck = filterStatus
     ? filterStatus !== "done"
     : state.hasMoreThreads;
@@ -7141,6 +7153,8 @@ function renderCatalog(calendarChanged = false) {
       ].some((s) => s && match.test(s))
     )
       continue;
+    const timing = filter === "attention" && (key === "input" || key === "approval")
+      && pendingDecisionTime(thread, state);
     const catalogTime = grouping === "created" ? sessionTime(thread.createdAt) : recency(thread);
     const color = colors?.[thread.id];
     const branch = recordedGitBranch(thread.gitInfo);
@@ -7182,6 +7196,7 @@ function renderCatalog(calendarChanged = false) {
       color,
       branch,
       needsResponse: key === "input" || key === "approval",
+      timing,
       row: {
         key: thread.id,
         version: [
@@ -7228,6 +7243,22 @@ function renderCatalog(calendarChanged = false) {
             delete time.nextLabelAt;
             node.catalogTime = catalogTime;
           }
+          if (timing) {
+            const time = node.decisionTime ??= el("time", "decision-time");
+            const label = decisionTimeLabel(timing, earliest);
+            if (time.textContent !== label || time.at !== timing.at) {
+              const date = new Date(timing.at);
+              time.textContent = label;
+              time.dateTime = date.toISOString();
+              time.title = `${timing.label} ${date.toLocaleString()}`;
+              time.setAttribute("aria-label", time.title + (timing.at === earliest ? " · Earliest known" : ""));
+              time.at = timing.at;
+            }
+            if (!time.parentNode) node.querySelector(".row-labels").append(time);
+          } else if (node.decisionTime) {
+            node.decisionTime.remove();
+            node.decisionTime = null;
+          }
           if (draft && Boolean(node.draftAtDate) !== draftAtDate) {
             const marker = node.querySelector(".draft-marker");
             const time = node.querySelector(".row-time");
@@ -7246,6 +7277,7 @@ function renderCatalog(calendarChanged = false) {
       },
     });
   }
+  if (filter === "attention") earliest = earliestDecisionTime(visible.filter((entry) => entry.needsResponse));
   const partialDraftCount =
     uncheckedDrafts &&
     [...uncheckedDrafts].some(
@@ -9324,6 +9356,7 @@ const decisionInbox = installDecisionInbox({
   directoryLabel: compactSessionDirectory,
   sessionQuestion,
   sessionSearchPattern,
+  decisionTimeLabel,
   approvalTitle,
   renderRequest,
   renderAsyncQuestions,
