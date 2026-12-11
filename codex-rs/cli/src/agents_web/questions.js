@@ -925,6 +925,7 @@ export function installDecisionInbox({
   directoryLabel,
   sessionQuestion,
   sessionSearchPattern,
+  renderQuestionMatch,
   decisionTimeLabel,
   approvalTitle,
   renderRequest,
@@ -1268,8 +1269,11 @@ export function installDecisionInbox({
           }
           button.append(cwd);
         }
-        if (question)
-          button.append(element("span", "inbox-question", question));
+        if (question) {
+          const excerpt = element("bdi", "inbox-question");
+          renderQuestionMatch(excerpt, question, match);
+          button.append(excerpt);
+        }
         if (timing) {
           const time = element("time", "inbox-cwd", decisionTimeLabel(timing, earliest));
           const date = new Date(timing.at);
