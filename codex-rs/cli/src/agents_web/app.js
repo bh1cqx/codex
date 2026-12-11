@@ -18777,6 +18777,10 @@ function refreshVisibleSideChats() {
   });
 }
 window.addEventListener("focus", refreshVisibleSideChats);
+function retryVisibleConnection() {
+  if (!document.hidden && navigator.onLine !== false) client.retryConnection();
+}
+window.addEventListener("online", retryVisibleConnection);
 document.addEventListener("visibilitychange", () => {
   client.syncHostResourcePolling();
   resumeCalendar();
@@ -18792,7 +18796,10 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     attemptedRead = null;
     if (!catalogViewHidden) rememberCatalogView();
-  } else checkViewedResult();
+  } else {
+    retryVisibleConnection();
+    checkViewedResult();
+  }
   if (!diffWindow) renderTurnStatus();
   if (
     document.visibilityState === "visible" &&

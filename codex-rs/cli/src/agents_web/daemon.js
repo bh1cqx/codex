@@ -9393,6 +9393,11 @@ export function createAgentClient({
         dial();
       }
     },
+    retryConnection() {
+      if (!running || socket !== null || state.connection !== "disconnected") return;
+      clearTimeout(retry);
+      dial();
+    },
     close() {
       running = false;
       clearTimeout(retry);

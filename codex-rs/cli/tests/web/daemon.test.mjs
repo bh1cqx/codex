@@ -114,6 +114,59 @@ const projectRow = (n, time = n, fields = {}) =>
     ...fields,
   });
 
+test("network recovery starts one attempt and retains the timer if that attempt fails", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const peers = [];
+  let fail = false, attempts = 0;
+  const client = createAgentClient({
+    connect() {
+      attempts++;
+      if (fail) throw new Error("Connection unavailable");
+      const peer = new Peer(() => {});
+      peers.push(peer);
+      return peer;
+    },
+    onChange() {},
+  });
+  t.after(() => client.close());
+  client.retryConnection();
+  assert.equal(attempts, 0);
+  client.start();
+  client.retryConnection();
+  assert.equal(attempts, 1);
+  peers[0].open();
+  await until(() => client.state.connection === "connected");
+  client.retryConnection();
+  assert.equal(attempts, 1);
+  peers[0].close();
+  t.mock.timers.tick(300);
+  fail = true;
+  client.retryConnection();
+  assert.equal(attempts, 2);
+  assert.equal(client.state.connection, "disconnected");
+  fail = false;
+  t.mock.timers.tick(1_999);
+  assert.equal(attempts, 2);
+  t.mock.timers.tick(1);
+  assert.equal(attempts, 3);
+  client.retryConnection();
+  client.retryConnection();
+  assert.equal(attempts, 3);
+  peers[1].open();
+  await until(() => client.state.connection === "connected");
+  peers[1].close();
+  client.retryConnection();
+  client.retryConnection();
+  peers[2].open();
+  await until(() => client.state.connection === "connected");
+  t.mock.timers.tick(2_000);
+  assert.equal(attempts, 4);
+  client.close();
+  client.retryConnection();
+  t.mock.timers.tick(2_000);
+  assert.equal(attempts, 4);
+});
+
 function projectFixture(t, version, respond) {
   return fixture(t, (peer, q) => {
     if (q.method === "initialize")
