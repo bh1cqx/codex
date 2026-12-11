@@ -5259,18 +5259,11 @@ function currentCatalogResult(row) {
     ? entry.querySelector(".session-row[data-thread-id]")
     : null;
 }
-function sessionRow(
-  thread,
-  branchName,
-  displayStatus,
-  color,
-  lastTurnFailed,
-) {
+function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   const li = el("li", "session-entry");
   li.id = `session-entry-${thread.id}`;
   li.toggleAttribute("data-pinned", Boolean(thread.isPinned));
   const face = el("div", "session-face");
-  if (color) face.dataset.color = color;
   const row = button("", "session-row", (event) => {
     const current = currentCatalogResult(row);
     if (!current || !sessionSelection.activate(event, thread.id, current))
@@ -5292,12 +5285,6 @@ function sessionRow(
   title.append(el("bdi"));
   if (hasDraft(thread.id)) title.prepend(draftMarker());
   if (thread.isPinned) title.prepend(el("span", "sr-only", "Pinned. "));
-  if (color) {
-    const marker = el("span", "session-color-swatch");
-    marker.setAttribute("role", "img");
-    showSessionColor(marker, color);
-    title.prepend(marker);
-  }
   const project = el("span", "row-project");
   project.title = thread.cwd || thread.id;
   project.append(el("bdi"));
@@ -6694,6 +6681,7 @@ function revealCatalogFocus(
           : top,
       );
   };
+  reveal();
   requestAnimationFrame(() => {
     reveal();
     // Offscreen rows can acquire their measured heights after the scroll.
@@ -7285,7 +7273,6 @@ function renderCatalog(calendarChanged = false) {
         key: thread.id,
         version: [
           state.catalogAccount,
-          color,
           thread.isPinned,
           draft,
           filter === "drafts",
@@ -7297,15 +7284,25 @@ function renderCatalog(calendarChanged = false) {
           thread.id === state.mainId,
         ],
         build: () =>
-          sessionRow(
-            thread,
-            rowBranch,
-            displayStatus,
-            color,
-            showFailureBadge,
-          ),
+          sessionRow(thread, rowBranch, displayStatus, showFailureBadge),
         update(node, expanded = true) {
           node.toggleAttribute("hidden", !expanded);
+          const face = node.firstElementChild;
+          if (face.dataset.color !== color) {
+            let marker = face.querySelector(".row-title > .session-color-swatch");
+            if (color) {
+              if (!marker) {
+                marker = el("span", "session-color-swatch");
+                marker.setAttribute("role", "img");
+                face.querySelector(".row-title").prepend(marker);
+              }
+              showSessionColor(marker, color);
+              face.dataset.color = color;
+            } else {
+              marker?.remove();
+              delete face.dataset.color;
+            }
+          }
           if (unread && !node.unreadDot) {
             const dot = el("span", "unread-dot");
             dot.title = "Unread";
