@@ -4999,11 +4999,15 @@ function sameRowVersion(a, b) {
   );
 }
 function reconcile(container, entries) {
+  let structureChanged = false;
   const existing = renderedLists.get(container) || new Map();
   const remaining = new Map();
   for (const { key } of entries) remaining.set(key, existing.get(key));
   for (const [key, record] of existing)
-    if (!remaining.has(key)) record.node.remove();
+    if (!remaining.has(key)) {
+      record.node.remove();
+      structureChanged = true;
+    }
   let next = container.firstElementChild;
   for (const { key, version, build, update, group, toolState } of entries) {
     const previous = remaining.get(key);
@@ -5043,6 +5047,7 @@ function reconcile(container, entries) {
       sameVersion = true;
     }
     if (!sameVersion) {
+      structureChanged = true;
       const node = build();
       if (record) {
         if (record.node.contains(document.activeElement))
@@ -5070,6 +5075,7 @@ function reconcile(container, entries) {
       record = { version, node };
     }
     if (record.node !== next) {
+      structureChanged = true;
       const focused = document.activeElement;
       const keepFocus =
         focused?.matches(
@@ -5101,6 +5107,7 @@ function reconcile(container, entries) {
     if (record !== previous) remaining.set(key, record);
   }
   renderedLists.set(container, remaining);
+  return structureChanged;
 }
 function catalogOperation(thread, status, selectedTool) {
   if (status !== "working" || state.connection !== "connected") return null;
@@ -7172,6 +7179,7 @@ function renderCatalog(calendarChanged = false) {
   if (catalogShown) catalogDirectoryLabels();
   const globalActivity = { working: 0, attention: 0 };
   const visible = [];
+  let visibilityChanged = false;
   let earliest;
   const moreToCheck = filterStatus
     ? filterStatus !== "done"
@@ -7327,7 +7335,10 @@ function renderCatalog(calendarChanged = false) {
         build: () =>
           sessionRow(thread, rowBranch, displayStatus, showFailureBadge),
         update(node, expanded = true) {
-          node.toggleAttribute("hidden", !expanded);
+          if (node.hidden === expanded) {
+            node.hidden = !expanded;
+            visibilityChanged = true;
+          }
           const face = node.firstElementChild;
           if (face.dataset.color !== color) {
             let marker = face.querySelector(".row-title > .session-color-swatch");
@@ -7493,7 +7504,7 @@ function renderCatalog(calendarChanged = false) {
   );
   const preferred = !document.hidden && (filtered || folds.size) ? new Set() : null;
   const menuBeforeLayout = rowMenu.captureRowPosition();
-  reconcile(list, catalogEntries(visible, grouping, folds, exactId, preferred));
+  const structureChanged = reconcile(list, catalogEntries(visible, grouping, folds, exactId, preferred));
   visibleCatalogEntries = undefined;
   if (catalogPreview) catalogPreview.visibleIds = undefined;
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);
@@ -7515,7 +7526,7 @@ function renderCatalog(calendarChanged = false) {
   updateGroupFoldOption("collapse-catalog-groups", true);
   updateGroupFoldOption("expand-catalog-groups", false);
   refreshGroupChoices();
-  sessionSelection.sync();
+  if (structureChanged || visibilityChanged) sessionSelection.sync();
   syncSelectionActions(sessionSelection.count);
   syncPinReorder();
   if (focusedId) {

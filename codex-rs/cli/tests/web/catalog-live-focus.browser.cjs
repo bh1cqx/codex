@@ -365,12 +365,25 @@ async function verify(browser, phone, liveMoves = false) {
       );
     };
     await more(4).focus();
+    const selectionLookups = await page.evaluateHandle(() => {
+      const lookups = [];
+      for (const entry of document.querySelectorAll("#session-list .session-entry")) {
+        const query = entry.querySelector;
+        entry.querySelector = function (selector) {
+          if (selector === "button.session-row[data-thread-id]") lookups.push(this.id);
+          return query.call(this, selector);
+        };
+      }
+      return lookups;
+    });
     rename("Updated report");
     await row(4)
       .locator(".row-title")
       .filter({ hasText: "Updated report" })
       .waitFor();
     await focusOn(more(4));
+    assert.equal(await selectionLookups.evaluate((rows) => rows.length), 0,
+      "renaming a row in place preserves the selection index");
     if (phone) await more(4).tap();
     else await row(4).click({ button: "right" });
     const menu = page.locator("#row-menu");
@@ -382,6 +395,9 @@ async function verify(browser, phone, liveMoves = false) {
     read(4);
     await menu.waitFor({ state: "hidden" });
     await focusOn(row(5));
+    assert(await selectionLookups.evaluate((rows) => rows.length > 0),
+      "removing a member of the unread filter rebuilds the selection index");
+    await selectionLookups.dispose();
     assert(!new URL(page.url()).searchParams.has("thread"));
 
     const query = page.locator("#query");
