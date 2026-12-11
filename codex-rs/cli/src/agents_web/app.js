@@ -399,7 +399,7 @@ const client = createAgentClient({
   },
   onChange(next) {
     if (activeSearchSources && !activeSearchSources.current(next)) activeSearchSources.dismiss();
-    if (activeRecordedImage && !activeRecordedImage.current(next)) closeRecordedImage(false);
+    if (activeRecordedImage && !activeRecordedImage.current(next, activeRecordedImage.opener)) closeRecordedImage(false);
     if (accountResetting) return;
     if (diffReviewAccount !== next.catalogAccount) {
       if (diffReviewAccount !== undefined) {
@@ -8052,15 +8052,68 @@ const imageTitle = $("recorded-image-title");
 const imageArea = $("recorded-image-area");
 const fullImage = imageArea.querySelector("img");
 const imageSizeButton = $("recorded-image-size");
+const imagePrevious = $("recorded-image-prev");
+const imageNext = $("recorded-image-next");
+function recordedImagesInMessage() {
+  const active = activeRecordedImage;
+  if (!active || !active.current(state, active.opener)) return [];
+  const message = active.opener.parentElement;
+  return [...message.querySelectorAll(":scope > .attachment-opener")].filter(opener => {
+    const image = opener.firstElementChild;
+    return image.complete && image.naturalWidth > 0;
+  });
+}
+function syncRecordedImageNavigation() {
+  const images = recordedImagesInMessage();
+  const opener = activeRecordedImage.opener;
+  const index = images.indexOf(opener);
+  const position = images.length > 1 && index >= 0 ? `${index + 1} of ${images.length}` : "";
+  const label = opener.firstElementChild.alt;
+  const caption = position ? `${label} ${position}` : label;
+  setRecordedImageTitle(caption, position);
+  fullImage.alt = caption;
+  imagePrevious.hidden = imageNext.hidden = images.length < 2 || index < 0;
+  imagePrevious.setAttribute("aria-disabled", String(index <= 0));
+  imageNext.setAttribute("aria-disabled", String(index < 0 || index + 1 >= images.length));
+}
+function showRecordedImage(opener) {
+  activeRecordedImage.opener = opener;
+  const thumbnail = opener.firstElementChild;
+  fitRecordedImage();
+  const fits = thumbnail.naturalWidth <= imageArea.clientWidth &&
+    thumbnail.naturalHeight <= imageArea.clientHeight;
+  if (fits && document.activeElement === imageSizeButton)
+    $("recorded-image-close").focus({ preventScroll: true });
+  imageSizeButton.hidden = fits;
+  fullImage.src = thumbnail.src;
+  syncRecordedImageNavigation();
+}
+function stepRecordedImage(offset) {
+  const images = recordedImagesInMessage();
+  const index = images.indexOf(activeRecordedImage?.opener);
+  if (index >= 0 && images[index + offset]) showRecordedImage(images[index + offset]);
+}
+imagePrevious.onclick = () => stepRecordedImage(-1);
+imageNext.onclick = () => stepRecordedImage(1);
+imageDialog.onkeydown = event => {
+  if (imageNext.hidden || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      isCompositionKey(event) || !["ArrowLeft", "ArrowRight"].includes(event.key) ||
+      (event.target === imageArea && imageArea.hasAttribute("data-actual-size"))) return;
+  event.preventDefault();
+  stepRecordedImage(event.key === "ArrowLeft" ? -1 : 1);
+};
 function setRecordedImageTitle(caption, position) {
+  if (imageTitle.getAttribute("aria-label") === caption) return;
   imageTitle.setAttribute("aria-label", caption);
   imageTitle.firstElementChild.textContent = caption;
-  imageTitle.lastElementChild.textContent = position || "Image";
+  imageTitle.lastElementChild.textContent = position ? position.replace(" of ", "/") : "Image";
 }
 function fitRecordedImage() {
   imageArea.removeAttribute("data-actual-size");
   imageArea.tabIndex = -1;
-  imageSizeButton.textContent = "Actual size";
+  imageSizeButton.setAttribute("aria-label", "Actual size");
+  imageSizeButton.firstElementChild.textContent = "Actual size";
+  imageSizeButton.lastElementChild.textContent = "1:1";
   imageArea.scrollTo(0, 0);
 }
 function syncRecordedImageSize() {
@@ -8072,7 +8125,7 @@ function syncRecordedImageSize() {
 }
 const recordedResize = new ResizeObserver(syncRecordedImageSize);
 const recordedHistory = new MutationObserver(() => {
-  if (activeRecordedImage && !activeRecordedImage.current(state))
+  if (activeRecordedImage && !activeRecordedImage.current(state, activeRecordedImage.opener))
     closeRecordedImage(false);
 });
 fullImage.onload = syncRecordedImageSize;
@@ -8081,7 +8134,9 @@ imageSizeButton.onclick = () => {
   else {
     imageArea.setAttribute("data-actual-size", "");
     imageArea.tabIndex = 0;
-    imageSizeButton.textContent = "Fit to screen";
+    imageSizeButton.setAttribute("aria-label", "Fit to screen");
+    imageSizeButton.firstElementChild.textContent = "Fit to screen";
+    imageSizeButton.lastElementChild.textContent = "Fit";
     imageArea.focus({ preventScroll: true });
   }
 };
@@ -8089,6 +8144,7 @@ function closeRecordedImage(restore = true) {
   const active = activeRecordedImage;
   if (!active) return;
   activeRecordedImage = null;
+  imagePrevious.hidden = imageNext.hidden = true;
   recordedResize.disconnect();
   recordedHistory.disconnect();
   imageDialog.close();
@@ -8097,7 +8153,7 @@ function closeRecordedImage(restore = true) {
   imageSizeButton.hidden = true;
   setRecordedImageTitle("Attached image", "");
   fitRecordedImage();
-  if (restore && active.current(state))
+  if (restore && active.current(state, active.opener))
     active.opener.focus({ preventScroll: true });
 }
 $("recorded-image-close").onclick = () => closeRecordedImage();
@@ -8108,31 +8164,31 @@ imageDialog.oncancel = (event) => {
 imageDialog.onclose = () => {
   if (!imageDialog.open) closeRecordedImage();
 };
-function recordedThumbnail(url, label, position) {
+function recordedThumbnail(body, url, label, position) {
   const caption = position ? `${label} ${position}` : label;
   const owner = state.selectedId,
     account = state.catalogAccount;
   const thumbnail = el("img", "attachment");
-  const current = (s) =>
+  const current = (s, target) =>
     !accountResetting &&
     !draftScope.pending &&
-    opener.isConnected &&
+    target.isConnected && target.parentElement === body &&
     s?.catalogAccount === account &&
     s.selectedId === owner &&
     s.thread?.id === owner &&
     !s.sessionUnavailable &&
     ["online", "offline"].includes(client.historyAvailability(owner));
   const opener = button("", "attachment-opener", () => {
-    if (!current(state) || document.querySelector("dialog[open]")) return;
+    if (!current(state, opener) || document.querySelector("dialog[open]")) return;
     activeRecordedImage = { opener, current };
     opener.focus({ preventScroll: true });
-    setRecordedImageTitle(caption, position);
-    fullImage.alt = caption;
-    imageSizeButton.hidden = true;
-    fullImage.src = url;
+    showRecordedImage(opener);
     imageDialog.showModal();
     recordedResize.observe(imageArea);
     recordedHistory.observe($("messages"), { childList: true, subtree: true });
+    for (const image of body.querySelectorAll(":scope > .attachment-opener > img")) {
+      if (!image.complete) image.loading = "eager";
+    }
     syncRecordedImageSize();
   });
   opener.title = `Open ${caption.toLowerCase()}`;
@@ -8141,9 +8197,13 @@ function recordedThumbnail(url, label, position) {
   thumbnail.alt = label;
   thumbnail.loading = "lazy";
   thumbnail.decoding = "async";
+  thumbnail.onload = () => {
+    if (activeRecordedImage?.opener.parentElement === body) syncRecordedImageNavigation();
+  };
   thumbnail.onerror = () => {
     if (activeRecordedImage?.opener === opener) closeRecordedImage(false);
     opener.replaceWith(thumbnail);
+    if (activeRecordedImage?.opener.parentElement === body) syncRecordedImageNavigation();
   };
   thumbnail.src = url;
   opener.append(thumbnail);
@@ -8187,7 +8247,7 @@ function userContent(inputs = []) {
       body.append(el("code", "", label));
     } else if (image) {
       const position = images > 1 ? `${++index} of ${images}` : "";
-      body.append(recordedThumbnail(image, label, position));
+      body.append(recordedThumbnail(body, image, label, position));
     } else {
       const entry = el("p", "file-path", label);
       if (target) entry.append(" · ", part.path ? pathLink(part.path) : target);

@@ -90,7 +90,9 @@ async function verify(browser, phone) {
       calls.push(q.method);
       const send = (result) =>
         q.peer.send(JSON.stringify({ id: q.id, result }));
-      if (q.method === "thread/resume" || q.method === "thread/read") {
+      if (q.method === "web/preferences/get" && phone) {
+        send({ colorScheme: "dark", palette: "aurora", mobileFontSizes: { other: 24 } });
+      } else if (q.method === "thread/resume" || q.method === "thread/read") {
         peer = q.peer;
         send({
           thread: {
@@ -148,7 +150,7 @@ async function verify(browser, phone) {
     async function assertImage(i, w, h, streamReply = false) {
       await viewer.waitFor();
       const img = viewer.getByRole("img", {
-        name: `Attached image ${i} of 3`,
+        name: `Attached image ${i} of 2`,
         exact: true,
       });
       await img.waitFor();
@@ -298,6 +300,58 @@ async function verify(browser, phone) {
       );
       assert.equal(await viewer.locator("img").getAttribute("src"), null);
     }
+    const previous = viewer.getByRole("button", { name: "Previous image" });
+    const next = viewer.getByRole("button", { name: "Next image" });
+    await center(thumbnail(1));
+    const readerTop = await scroll();
+    await hit(thumbnail(1));
+    await next.waitFor();
+    assert(await previous.isDisabled());
+    assert(await next.isEnabled());
+    if (phone) {
+      const title = p.locator("#recorded-image-title");
+      assert.equal(await title.evaluate(n => getComputedStyle(n).fontSize), "24px");
+      assert(await title.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+      for (const control of [previous, next, viewer.getByRole("button", { name: "Actual size" }), viewer.getByRole("button", { name: "Close" })]) {
+        const bounds = await control.boundingBox();
+        assert(bounds.width >= 44 && bounds.height >= 44);
+        assert(bounds.x >= 0 && bounds.x + bounds.width <= 321);
+      }
+      await next.tap();
+    } else {
+      await p.keyboard.press("ArrowLeft");
+      assert.equal(await viewer.locator("img").getAttribute("src"), images[0]);
+      await p.keyboard.press("ArrowRight");
+    }
+    await viewer.getByRole("img", { name: "Attached image 2 of 2" }).waitFor();
+    assert.equal(await viewer.locator("img").getAttribute("src"), images[1]);
+    assert(await previous.isEnabled());
+    assert(await next.isDisabled());
+    if (!phone) {
+      const size = viewer.getByRole("button", { name: "Actual size", exact: true });
+      await size.focus();
+      await p.keyboard.press("ArrowLeft");
+      await viewer.getByRole("img", { name: "Attached image 1 of 2" }).waitFor();
+      assert(await size.evaluate(n => n === document.activeElement));
+      await p.keyboard.press("ArrowRight");
+      await viewer.getByRole("img", { name: "Attached image 2 of 2" }).waitFor();
+    }
+    await previous.focus();
+    await p.keyboard.press("Enter");
+    await viewer.getByRole("img", { name: "Attached image 1 of 2" }).waitFor();
+    assert(await previous.evaluate(n => n === document.activeElement));
+    await hit(viewer.getByRole("button", { name: "Actual size" }));
+    await p.keyboard.press("ArrowRight");
+    const area = p.locator("#recorded-image-area");
+    await p.waitForFunction(() => document.getElementById("recorded-image-area").scrollLeft > 0);
+    assert.equal(await viewer.locator("img").getAttribute("src"), images[0]);
+    await hit(next);
+    await viewer.getByRole("img", { name: "Attached image 2 of 2" }).waitFor();
+    assert.equal(await area.getAttribute("data-actual-size"), null);
+    assert.equal(await area.evaluate(n => n.scrollLeft + n.scrollTop), 0);
+    await p.keyboard.press("Escape");
+    assert(await thumbnail(2).evaluate(n => n === document.activeElement));
+    assert(Math.abs((await scroll()) - readerTop) <= 1);
     const broken = article.locator('img[src="data:image/png;base64,broken"]');
     await broken.evaluate((n) => {
       n.loading = "eager";
@@ -323,6 +377,10 @@ async function verify(browser, phone) {
     await viewer.waitFor();
     await viewer.locator("img").evaluate((n) => n.decode());
     assert(await p.locator("#recorded-image-size").isHidden());
+    assert(await previous.isHidden());
+    assert(await next.isHidden());
+    await p.keyboard.press("ArrowLeft");
+    assert.equal(await viewer.locator("img").getAttribute("src"), images[2]);
     assert.deepEqual(
       await viewer
         .locator("img")
@@ -345,6 +403,8 @@ async function verify(browser, phone) {
     const staleAccount = await thumbnail(2).elementHandle();
     await hit(thumbnail(2));
     await assertImage(2, 660, 1800);
+    await hit(previous);
+    await viewer.getByRole("img", { name: "Attached image 1 of 2" }).waitFor();
     peer.send(JSON.stringify({ method: "account/updated", params: {} }));
     await viewer.waitFor({ state: "hidden" });
     await staleAccount.evaluate((n) => n.click());
