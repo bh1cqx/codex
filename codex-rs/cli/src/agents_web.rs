@@ -914,7 +914,7 @@ async fn relay(
                         let guard = state.queue_edit_locks.for_thread(edit.thread).try_lock_owned();
                         if let Ok(guard) = guard && queue_checks.is_empty() && queue_write.is_none() {
                             let socket = state.socket.clone();
-                            let scope = (tab.selection_generation, account_generation, tab.checkpoint_activity);
+                            let scope = (tab.selection_generation, account_generation, tab.checkpoint_activity, tab.queue_turn_activity);
                             queue_checks.spawn(async move {
                                 let prepared = edit.prepare(&socket).await;
                                 (id, edit, scope, prepared, guard)
@@ -1168,7 +1168,9 @@ async fn relay(
             Some(done) = queue_checks.join_next(), if !queue_checks.is_empty() => {
                 let (id, edit, scope, prepared, guard) = done?;
                 match prepared {
-                    Ok((peer, params)) if scope == (tab.selection_generation, account_generation, tab.checkpoint_activity) && edit.selected(&tab) => {
+                    Ok((peer, params, guarded)) if scope.0 == tab.selection_generation && scope.1 == account_generation
+                        && scope.3 == tab.queue_turn_activity && edit.selected(&tab)
+                        && (scope.2 == tab.checkpoint_activity || guarded) => {
                         queue_write = Some(tokio::spawn(async move {
                             let _guard = guard;
                             queue_edit::save(peer, params, &id).await
@@ -2669,6 +2671,7 @@ struct ThreadReference {
 struct BrowserTab {
     selection_generation: u64,
     checkpoint_activity: u64,
+    queue_turn_activity: u64,
     catalog_membership: catalog_membership::LoadedSessions,
     catalog_projects_generation: u64,
     interactive_attachment: bool,
@@ -3088,6 +3091,9 @@ impl BrowserTab {
                 .is_ok_and(|note| note.params.thread_id == thread.id)
         {
             self.checkpoint_activity = self.checkpoint_activity.wrapping_add(1);
+            if envelope.method != Some("thread/queue/changed") {
+                self.queue_turn_activity = self.queue_turn_activity.wrapping_add(1);
+            }
         }
         if envelope.method == Some("thread/readState/changed") {
             if self.interactive_attachment
