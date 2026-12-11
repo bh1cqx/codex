@@ -80,7 +80,26 @@ async function verify(browser, phone) {
     })(page);
     await page.goto(`${origin}/#token=test`);
     await tap(page.locator("#switch-session"));
-    await tap(dialog.locator("#navigator-archive"));
+    const archive = dialog.getByRole("button", { name: "Archived", exact: true });
+    if (phone) {
+      const size = await page.addStyleTag({ content: "#navigator { --other-font-size: 24px; }" });
+      try {
+        const title = await dialog.getByRole("heading").boundingBox();
+        const close = dialog.getByRole("button", { name: "Close search" });
+        const button = await close.boundingBox();
+        const archived = await archive.boundingBox();
+        assert(archived.width >= 44 && archived.height >= 44);
+        assert(button.width >= 44 && button.height >= 44);
+        assert(title.y >= button.y && title.y + title.height <= button.y + button.height &&
+          button.x >= archived.x + archived.width, "Close search should stay at the end of the title row");
+        await tap(close);
+        await dialog.waitFor({ state: "hidden" });
+        await tap(page.locator("#switch-session"));
+        await tap(archive);
+      } finally {
+        await size.evaluate((node) => node.remove());
+      }
+    } else await tap(archive);
     await options.nth(24).waitFor();
     assert(
       await sort.isVisible(),
