@@ -5928,6 +5928,23 @@ dialog h2 {
   white-space: pre-wrap;
   font-size: var(--reply-font-size, 15px);
 }
+.preview-message-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.preview-message-heading button {
+  min-height: 32px;
+  padding: 2px 4px;
+  color: var(--link);
+  font-size: var(--other-font-size, 12px);
+}
+.preview-message-heading button:is(:hover, :focus-visible) { text-decoration: underline; }
+@media (pointer: coarse) {
+  .preview-message-heading button { min-height: 44px; }
+}
 #catalog-preview footer {
   border-top: 1px solid var(--line);
   flex-wrap: wrap;

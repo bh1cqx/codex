@@ -3,6 +3,7 @@ import {
   itemLifecycle,
   canAcceptCatalogInput,
   editableQueueText,
+  fullCatalogMessageText,
   editPluginBindings,
   recalledPluginPrompt,
   catalogOperationLabel,
@@ -316,6 +317,7 @@ const client = createAgentClient({
   initialSideId: launchSide,
   onSideDraft: recordDraftDelivery,
   onCommandCompleted: (id, item) => backgroundCommandView?.complete(id, item),
+  observeCatalogMessage,
   onQueueSnapshot(threadId, rows) {
     for (const draft of draftDeliveries.values()) {
       if (
@@ -3753,6 +3755,58 @@ function canPreviewCatalogSession(id) {
     catalogOwner === state.catalogAccount && client.catalogSessionById(id),
   );
 }
+
+function observeCatalogMessage(owner, turn, item, streaming) {
+  if (catalogPreview?.id !== owner) return;
+  const role = item.type === "agentMessage" ? "reply" : "prompt";
+  const target = $(`catalog-preview-${role}-read`).messageTarget;
+  if (target?.turn !== turn || target.item !== item.id ||
+      (!target.loading && target.text === undefined)) return;
+  // Only an explicitly opened message retains its complete body between list refreshes.
+  target.text = fullCatalogMessageText(item, streaming);
+}
+for (const control of previewPanel.querySelectorAll(".preview-message-heading button")) {
+  const role = control.dataset.role;
+  let pressed;
+  control.onpointerdown = () => { pressed = control.messageTarget; };
+  control.onpointercancel = () => { pressed = null; };
+  control.onblur = () => { if (pressed !== undefined) pressed = null; };
+  control.onkeydown = (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.repeat || isCompositionKey(event)) event.preventDefault();
+    else pressed = control.messageTarget;
+  };
+  control.onclick = async (event) => {
+    const view = currentCatalogPreview();
+    const target = pressed === undefined && !event.detail ? control.messageTarget : pressed;
+    pressed = undefined;
+    const row = view && previewMember(view.id);
+    const page = row && client.catalogMessagePage(row, role);
+    if (!target || control.hidden || !page || target !== control.messageTarget ||
+        target.view !== view || target.owner !== row.id ||
+        target.turn !== row.latestTurn?.id || target.item !== page.id ||
+        target.revision !== client.catalogMessageRevision(row.id)) return;
+    if (target.loading) return;
+    target.error = "";
+    if (target.text !== undefined) {
+      delete target.text;
+      return syncCatalogPreview();
+    }
+    target.loading = true;
+    syncCatalogPreview();
+    try {
+      const text = await client.readCatalogMessage(row.id, role, page, () =>
+        catalogPreview === view && control.messageTarget === target && view.id === row.id,
+      );
+      target.text ??= text;
+    } catch (error) {
+      if (target.text === undefined) target.error = error.message;
+    } finally {
+      target.loading = false;
+      if (catalogPreview === view && control.messageTarget === target) syncCatalogPreview();
+    }
+  };
+}
 function openCatalogPreview(id, selection) {
   if (draftScope.pending || accountResetting || !previewMember(id)) return;
   // Keep the browsing order fixed while the background list receives live updates.
@@ -3942,19 +3996,40 @@ function syncCatalogPreview(calendarChanged = false) {
   const prompt = thread.latestPrompt;
   const reply = thread.lastMessage;
   const available = prompt !== undefined || reply !== undefined;
+  const errors = [];
+  const messageRevision = client.catalogMessageRevision(id);
   for (const [role, text, end] of [
     ["prompt", prompt, thread.promptExcerptEnd],
     ["reply", reply, thread.replyExcerptEnd],
   ]) {
     const field = $(`catalog-preview-${role}`);
-    if (text) previewText(field, text, catalogMatch, end);
+    const control = $(`catalog-preview-${role}-read`);
+    const page = end !== undefined && client.catalogMessagePage(thread, role);
+    let target = control.messageTarget;
+    if (!page || target?.view !== view || target.owner !== id ||
+        target.turn !== thread.latestTurn.id || target.item !== page.id ||
+        target.excerpt !== text || target.revision !== messageRevision)
+      target = control.messageTarget = page && {
+        view, owner: id, turn: thread.latestTurn.id, item: page.id, excerpt: text, revision: messageRevision,
+      };
+    const expanded = target?.text !== undefined;
+    if (!target && document.activeElement === control)
+      previewPanel.querySelector(".catalog-preview-body").focus({ preventScroll: true });
+    control.hidden = !target;
+    if (control.ariaExpanded !== String(expanded)) control.ariaExpanded = String(expanded);
+    if (control.ariaDisabled !== String(Boolean(target?.loading))) control.ariaDisabled = String(Boolean(target?.loading));
+    const label = target?.loading ? `Loading ${role}…` : expanded ? `Show ${role} excerpt` : `Read full ${role}`;
+    if (control.textContent !== label) control.textContent = label;
+    if (target?.error) errors.push(target.error);
+    if (expanded) previewText(field, target.text, catalogMatch);
+    else if (text) previewText(field, text, catalogMatch, end);
     else previewText(field, `No ${role} text in the latest turn.`, null);
     field.closest("section").hidden = !available;
-    $(`catalog-preview-${role}-ending`).hidden = end === undefined;
+    $(`catalog-preview-${role}-ending`).hidden = expanded || end === undefined;
   }
   syncPreviewDirectory(id, thread.cwd || "");
   previewText($("catalog-preview-title"), threadTitle(thread));
-  const notice = [available ? "" : "No excerpt is available in the session list yet.", view.receiptError].filter(Boolean).join(" ");
+  const notice = [available ? "" : "No excerpt is available in the session list yet.", view.receiptError, ...errors].filter(Boolean).join(" ");
   const statusField = $("catalog-preview-status");
   if (statusField.textContent !== notice) statusField.textContent = notice;
   statusField.hidden = !notice;
@@ -3975,6 +4050,10 @@ function closeCatalogPreview(restore = true) {
   syncPreviewQuestions(null);
   syncPreviewDraft(null);
   catalogPreview = null;
+  for (const control of previewPanel.querySelectorAll(".preview-message-heading button")) {
+    control.messageTarget = null;
+    control.hidden = true;
+  }
   showSessionColor($("catalog-preview-color"));
   $("catalog-preview-badge").replaceChildren();
   $("catalog-preview-failed").hidden = true;
