@@ -5006,7 +5006,7 @@ export function createAgentClient({
   }
 
   function setCatalogFilter(
-    color, draftIds = null, directory = "", creationOrder = null,
+    color, draftIds = null, directory = "", creationOrder = null, initialLimit = THREAD_PAGE,
   ) {
     const order = creationOrder === "asc" ? "asc" : creationOrder ? "desc" : null;
     const orderChanged = order !== catalogCreationOrder;
@@ -5049,13 +5049,14 @@ export function createAgentClient({
     catalogDirectory = directory;
     catalogColor = color;
     catalogDraftIds = draftIds;
-    updateFilterPage(newView, keepDirectoryPages, previousPages);
+    updateFilterPage(newView, keepDirectoryPages, previousPages, initialLimit);
   }
 
   function updateFilterPage(
     newView,
     keepDirectoryPages = false,
     previousPages = usesFilterPage(),
+    initialLimit = THREAD_PAGE,
   ) {
     const ids = filteredCatalogIds(state.preferences);
     const prior = filterPage;
@@ -5068,6 +5069,7 @@ export function createAgentClient({
     if (!decisionCheck?.global) stopDecisionCheck(true);
     clearUnreadSearch();
     filterPage = newFilterPage(ids);
+    filterPage.limit = initialLimit;
     if (
       keepDirectoryPages ||
       (!newView &&

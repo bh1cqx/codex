@@ -5503,6 +5503,8 @@ approval-command[data-wrap] code {
   #reset-catalog-filters > span {
     display: none;
   }
+  #reset-catalog-filters[data-undo] > span { display: inline; }
+  #reset-catalog-filters[data-undo] .icon { display: none; }
 }
 @container (max-width: 285px) {
   @media (pointer: fine) {

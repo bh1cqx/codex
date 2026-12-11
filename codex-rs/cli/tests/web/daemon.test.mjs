@@ -5498,11 +5498,18 @@ test("exact directory pages merge source cursors without advancing the ordinary 
     receipt,
   );
   assert(!requests.some((r) => !r.cwd && r.cursor));
+  const depth = client.catalogPageLimit;
   client.setCatalogFilter("");
   await client.refresh(true);
   assert.equal(directoryRows().length, 0);
   assert.equal(client.state.threads.length, 25);
   assert(client.hasMoreCatalogThreads);
+  scoped.at(-1).name = "Renamed while filters were cleared";
+  client.setCatalogFilter("", null, cwd, null, depth);
+  await client.refresh(true);
+  assert.equal(client.catalogPageLimit, depth);
+  assert.equal(directoryRows().at(-1).name, "Renamed while filters were cleared");
+  assert.equal(client.catalogFilterStatus, "done");
 });
 
 test("directory scopes intersect draft and color IDs and fall back to the directory on older daemons", async (t) => {
