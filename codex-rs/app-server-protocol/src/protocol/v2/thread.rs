@@ -1756,6 +1756,11 @@ pub enum SortDirection {
 #[ts(export_to = "v2/")]
 pub struct ThreadListResponse {
     pub data: Vec<Thread>,
+    /// Millisecond creation times keyed by thread ID, for merging creation-ordered pages.
+    #[experimental("thread/list.creationTimesMs")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub creation_times_ms: Option<HashMap<String, i64>>,
     /// Local receipts for eligible threads on this page, keyed by thread ID.
     /// Null means durable read state is unavailable; an absent key means that row is ineligible.
     #[experimental("thread/list.readStates")]

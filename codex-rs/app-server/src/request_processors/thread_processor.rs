@@ -3055,6 +3055,19 @@ impl ThreadRequestProcessor {
         let backwards_cursor = stored_threads.first().and_then(|thread| {
             thread_backwards_cursor_for_sort_key(thread, store_sort_key, sort_direction)
         });
+        let creation_times_ms = (store_sort_key == StoreThreadSortKey::CreatedAt
+            && !stored_threads.is_empty())
+        .then(|| {
+            stored_threads
+                .iter()
+                .map(|thread| {
+                    (
+                        thread.thread_id.to_string(),
+                        thread.created_at.timestamp_millis(),
+                    )
+                })
+                .collect()
+        });
         let mut data = Vec::with_capacity(stored_threads.len());
         let fallback_provider = self.config.model_provider_id.clone();
 
@@ -3077,6 +3090,7 @@ impl ThreadRequestProcessor {
         let read_states = super::thread_read_state::snapshots(self.state_db.as_ref(), &data).await;
         Ok(ThreadListResponse {
             data,
+            creation_times_ms,
             read_states,
             next_cursor,
             backwards_cursor,

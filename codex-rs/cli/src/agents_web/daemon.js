@@ -19,6 +19,7 @@ export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 export const activityOrder = Symbol("activity order");
 export const reasoningPreview = Symbol("latest reasoning part");
 export const itemLifecycle = Symbol("observed item lifecycle");
+const creationPosition = Symbol("native creation order");
 const CATALOG_EXCERPT_LENGTH = 240;
 export const MIN_FONT_SIZE = 11;
 export const MAX_FONT_SIZE = 24;
@@ -1425,7 +1426,7 @@ export function createAgentClient({
   const pending = new Map();
   let savedSearchVisit, savedSearchRenames, childAgentVisit;
   let visible = THREAD_PAGE;
-  let catalogByCreation = false;
+  let catalogCreationOrder = null;
   let listing, catalogPeer, sessionBatch;
   const projectNames = new Map();
   let projectLookup, projectListing;
@@ -2816,10 +2817,19 @@ export function createAgentClient({
   }
 
   function byCatalogOrder(left, right) {
-    if (!catalogByCreation) return byRecency(left, right);
+    if (!catalogCreationOrder) return byRecency(left, right);
+    if (catalogCreationOrder === "desc") [left, right] = [right, left];
+    const unknown = catalogCreationOrder === "asc" ? Infinity : -Infinity;
+    const seconds =
+      (sessionTime(left.createdAt) ?? unknown) - (sessionTime(right.createdAt) ?? unknown);
+    if (seconds) return seconds;
+    const a = left[creationPosition], b = right[creationPosition];
+    // A source bucket keeps legacy native page order when its daemon only exposes whole seconds.
     return (
-      (sessionTime(right.createdAt) ?? -Infinity) - (sessionTime(left.createdAt) ?? -Infinity) ||
-      right.id.localeCompare(left.id)
+      (a?.ms ?? Infinity) - (b?.ms ?? Infinity) ||
+      (a?.source ?? Infinity) - (b?.source ?? Infinity) ||
+      (a?.rank ?? Infinity) - (b?.rank ?? Infinity) ||
+      left.id.localeCompare(right.id)
     );
   }
 
@@ -3861,6 +3871,19 @@ export function createAgentClient({
     return { turns, nextCursor: page.nextCursor ?? null };
   }
 
+  function catalogCreationPosition(row, page, source, rank, direction) {
+    const ms = page.creationTimesMs?.[row.id];
+    const exact = Number.isSafeInteger(ms) && Math.floor(ms / 1000) === row.createdAt;
+    if (exact) return { ms };
+    return { source: SOURCES.indexOf(source), rank: direction === "asc" ? rank : -rank };
+  }
+
+  function catalogListOrder() {
+    return catalogCreationOrder
+      ? { sortKey: "created_at", sortDirection: catalogCreationOrder }
+      : { sortKey: "recency_at" };
+  }
+
   async function listSource(
     sourceKinds,
     limit,
@@ -3871,7 +3894,7 @@ export function createAgentClient({
     let missingReceipts = false;
     let cursor = null;
     const seenCursors = new Set();
-    const sortKey = catalogByCreation ? "created_at" : "recency_at";
+    const sort = catalogListOrder();
     const pages = storedPages;
     const cached = pages.get(sourceKinds);
     const peer = socket,
@@ -3883,7 +3906,7 @@ export function createAgentClient({
         cursor,
         pinned
           ? { sectionId: pinnedSectionId, sortKey: "section_position", sortDirection: "asc" }
-          : { sortKey },
+          : sort,
       );
       if (socket !== peer) throw new Error("Disconnected from Codex.");
       if (account !== catalogAccount)
@@ -3893,6 +3916,9 @@ export function createAgentClient({
       for (const row of pinned ? page.data : page.data.filter(visibleThread))
         rows.push({
           ...row,
+          ...(sort.sortKey === "created_at" && !pinned && {
+            [creationPosition]: catalogCreationPosition(row, page, sourceKinds, rows.length, sort.sortDirection),
+          }),
           readState: readReceipt(page.readStates?.[row.id]),
         });
       // Reuse older pages for one minute while the newest page has the same members and boundary.
@@ -4888,9 +4914,10 @@ export function createAgentClient({
   }
 
   function setCatalogFilter(
-    color, draftIds = null, directory = "", byCreation = false,
+    color, draftIds = null, directory = "", creationOrder = null,
   ) {
-    const orderChanged = byCreation !== catalogByCreation;
+    const order = creationOrder === "asc" ? "asc" : creationOrder ? "desc" : null;
+    const orderChanged = order !== catalogCreationOrder;
     if (
       !orderChanged &&
       color === catalogColor &&
@@ -4921,7 +4948,7 @@ export function createAgentClient({
     )
       clearCatalogSearch();
     if (orderChanged) {
-      catalogByCreation = byCreation;
+      catalogCreationOrder = order;
       visible = THREAD_PAGE;
       storedPages = new Map();
       listing = null;
@@ -5012,6 +5039,9 @@ export function createAgentClient({
           if (directory && row.cwd !== directory) continue;
           rows.set(row.id, {
             ...row,
+            ...(reply.creationTimesMs && {
+              [creationPosition]: catalogCreationPosition(row, reply, source, rows.size, "desc"),
+            }),
             readState: readReceipt(reply.readStates?.[row.id]),
           });
         }
@@ -5118,12 +5148,13 @@ export function createAgentClient({
     const seen = extend ? new Set(cached.seen) : new Set();
     let head = extend ? cached.head : null;
     const directory = catalogDirectory;
+    const sort = catalogListOrder();
     do {
       let result;
       const limit = Math.min(THREAD_PAGE, page.limit - rows.size);
       try {
         result = await catalogPage(sourceKinds, limit, cursor, {
-          sortKey: catalogByCreation ? "created_at" : "recency_at",
+          ...sort,
           ...(directory && { cwd: directory }),
           archived: false,
           ...(page.query && { searchTerm: page.query }),
@@ -5165,7 +5196,7 @@ export function createAgentClient({
           )
         ) {
           const control = await catalogPage(sourceKinds, 1, null, {
-            sortKey: catalogByCreation ? "created_at" : "recency_at",
+            ...sort,
             ...(directory && { cwd: directory }),
             archived: false,
             searchTerm: crypto.randomUUID(),
@@ -5183,6 +5214,9 @@ export function createAgentClient({
       for (const row of visible) {
         rows.set(row.id, {
           ...row,
+          ...(sort.sortKey === "created_at" && {
+            [creationPosition]: catalogCreationPosition(row, result, sourceKinds, rows.size, sort.sortDirection),
+          }),
           readState: readReceipt(result.readStates?.[row.id]),
         });
         fresh.add(row.id);
