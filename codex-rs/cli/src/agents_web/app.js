@@ -6119,6 +6119,7 @@ function catalogEntries(
           suffix ||
           (directory && label !== name ? directoryPathText(label) : ""),
         count: rows.length,
+        waiting,
         expanded,
       });
       const heading = {
