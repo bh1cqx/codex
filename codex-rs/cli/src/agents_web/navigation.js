@@ -3730,6 +3730,19 @@ export function installNavigator({
           ],
           build: () => buildOption(row, index),
           update(node) {
+            if (mode === "groups") {
+              let badge = node.querySelector(".group-waiting");
+              if (row.waiting) {
+                if (!badge) {
+                  badge = document.createElement("span");
+                  badge.className = "group-waiting";
+                  node.append(badge);
+                }
+                const label = `${row.waiting} waiting`;
+                if (badge.textContent !== label) badge.textContent = label;
+              } else badge?.remove();
+              return;
+            }
             if (!sessions) return;
             const previous = hasActions
               ? node.querySelector(".pill")
@@ -5129,6 +5142,7 @@ export function installNavigator({
           },
         }),
         detail: group.detail || (group.expanded ? count : `${count} · Collapsed`),
+        waiting: group.waiting,
         snippetMatch: detailMatch,
       });
     }
