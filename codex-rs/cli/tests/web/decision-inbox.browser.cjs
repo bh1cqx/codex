@@ -211,6 +211,62 @@ async function heldInboxEntry(browser) {
   }
 }
 
+async function inboxDirectories(browser, width) {
+  const phone = width === 320;
+  const page = await browser.newPage({ viewport: { width, height: 820 }, isMobile: phone, hasTouch: phone });
+  const root = "/projects/" + "archived-checkouts/".repeat(14);
+  const longName = "weekly-export-".repeat(16) + "reports";
+  const directories = [root + "from-archive/شمال/studio", root + longName, root + "active/جنوب/studio"];
+  const host = sample("aurora", "dark", false, directories);
+  const [first, second, sibling] = ids;
+  const row = id => page.locator(`#inbox-list [data-inbox-thread="${id}"]`);
+  const input = page.getByRole("searchbox", { name: "Filter inbox sessions" });
+  try {
+    await host.setup(page);
+    await page.goto(origin + "/#token=fixture");
+    await page.locator(".session-row").first().waitFor();
+    host.status(first, "waitingOnUserInput");
+    host.status(second, "waitingOnApproval");
+    await page.locator("[data-filter=attention]").click();
+    await page.locator("#open-decision-inbox").click();
+    const button = row(first), path = button.locator("bdi.inbox-cwd");
+    await path.waitFor();
+    assert.equal(await path.innerText(), "شمال/studio");
+    assert.equal(await path.getAttribute("title"), directories[0]);
+    assert((await button.ariaSnapshot()).includes(directories[0]));
+    await page.evaluate(() => { document.documentElement.dir = "rtl"; });
+    await input.fill("FROM-ARCHIVE");
+    await path.locator("mark").getByText("from-archive", { exact: true }).waitFor();
+    assert((await path.innerText()).includes("شمال/studio"));
+    assert.equal(await page.locator("#inbox-list .inbox-entry").count(), 1);
+    await input.fill("from-archive/شمال/studio");
+    await row(first).waitFor();
+    await input.fill("");
+    const longLabel = row(second).locator("bdi.inbox-cwd");
+    await longLabel.waitFor();
+    assert.equal(await longLabel.textContent(), longName);
+    assert.equal(await longLabel.getAttribute("title"), directories[1]);
+    assert(await longLabel.evaluate(n => n.getBoundingClientRect().height <= 2 * parseFloat(getComputedStyle(n).lineHeight) + 1));
+    const resumes = host.historyCalls.filter(m => m === "thread/resume").length;
+    await button.focus();
+    host.archive(sibling);
+    await page.waitForFunction(id => document.querySelector(`[data-inbox-thread="${id}"] bdi.inbox-cwd`)?.textContent === "studio", first);
+    assert(await button.evaluate(n => n === document.activeElement));
+    assert.equal(host.historyCalls.filter(m => m === "thread/resume").length, resumes);
+    if (phone) await button.tap();
+    else await button.press("Enter");
+    const details = page.locator("#inbox-location-details");
+    const summary = details.locator("summary");
+    await summary.waitFor();
+    if (phone) await summary.tap();
+    else await summary.press("Enter");
+    assert.equal(await details.locator("#inbox-location-full").innerText(), directories[0]);
+    assert.deepEqual(host.responses, []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function reviewFromCatalog(browser, width) {
   const phone = width === 320;
   const page = await browser.newPage({ viewport: { width, height: 820 }, isMobile: phone, hasTouch: phone });
@@ -688,6 +744,7 @@ async function check(browser, width) {
       await reviewFromCatalog(b, w);
       await focusAfterRemoval(b, w);
       await filterInbox(b, w);
+      await inboxDirectories(b, w);
     }
     await enlargedApproval(b);
     if (!process.argv.includes("--webkit")) await heldInboxEntry(b);
