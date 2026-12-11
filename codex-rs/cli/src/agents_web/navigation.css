@@ -281,6 +281,34 @@
   .navigator-result-action {
     min-height: 44px;
   }
+  #navigator-list {
+    container: finder-results / inline-size;
+    font-size: var(--other-font-size, 13px);
+  }
+  @container finder-results (max-width: 14em) {
+    .navigator-result {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto auto auto;
+      row-gap: 2px;
+    }
+    #navigator-list .navigator-result .navigator-option {
+      grid-area: 1 / 1 / 4 / 2;
+    }
+    .navigator-result .option-name {
+      grid-area: 1 / 1;
+    }
+    .navigator-result .option-facts {
+      grid-area: 2 / 1;
+      justify-content: flex-start;
+    }
+    .navigator-result .item-time {
+      white-space: nowrap;
+    }
+    .navigator-result > div[role="gridcell"] {
+      grid-area: 3 / 1;
+      justify-self: start;
+    }
+  }
 }
 
 .navigator-option {

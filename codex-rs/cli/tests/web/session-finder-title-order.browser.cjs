@@ -75,6 +75,29 @@ async function check(browser, phone) {
     assert.deepEqual(calls, [["iNvoiCe", "recency_at", undefined]]);
     await expect(sort).toHaveText("Relevance");
     await expect(options.first().locator("time")).toHaveAttribute("title", /^Last active:/);
+    if (phone) {
+      const result = finder.locator(".navigator-result").first();
+      const size = await page.addStyleTag({ content: "#navigator { --other-font-size: 24px; }" });
+      try {
+        const action = result.locator(".find-in-result");
+        await action.scrollIntoViewIfNeeded();
+        await expect.poll(() => result.evaluate((row) => {
+          const area = row.closest("#navigator-list").getBoundingClientRect();
+          return [row.querySelector(".pill"), row.querySelector("time")].every((label) => {
+            const text = document.createRange();
+            text.selectNodeContents(label);
+            const rects = [...text.getClientRects()].filter((rect) => rect.width && rect.height);
+            return rects.length > 0 && rects.every((rect) =>
+              rect.left >= area.left - 1 && rect.right <= area.right + 1);
+          });
+        })).toBe(true);
+        const bounds = await action.boundingBox();
+        assert(bounds.width >= 44 && bounds.height >= 44);
+        await action.tap({ trial: true });
+      } finally {
+        await size.evaluate((node) => node.remove());
+      }
+    }
     await field.press("ArrowDown");
     await expect(selected.locator("strong")).toHaveText(prefix.name);
     await activate(more);
