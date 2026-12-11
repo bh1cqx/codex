@@ -136,6 +136,36 @@ async function check(browser, phone) {
     await expect(sort).toHaveText("Relevance");
     await order(exact, contains, prefix, older, other);
     await expect(selected.locator("strong")).toHaveText(prefix.name);
+    await expect.poll(() => calls.some(call => call[0] === "map")).toBe(false);
+    await field.fill("map");
+    await expect.poll(() => calls.at(-1)?.[0]).toBe("map");
+    const completedSearches = calls.length;
+    const compose = (text, start = false) => field.evaluate((node, [value, begin]) => {
+      if (begin) node.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      node.value = value;
+      node.dispatchEvent(new InputEvent("input", {
+        bubbles: true, data: value, inputType: "insertCompositionText", isComposing: true,
+      }));
+    }, [text, start]);
+    await compose("地", true);
+    await expect.poll(() => field.inputValue()).toBe("地");
+    // Let the normal saved-search debounce expire while the input method is still open.
+    await page.waitForTimeout(350);
+    await compose("地図");
+    assert.equal(calls.length, completedSearches);
+    await field.evaluate(node => node.dispatchEvent(new CompositionEvent("compositionend", {
+      bubbles: true, data: node.value,
+    })));
+    await expect.poll(() => calls.slice(completedSearches).map(call => call[0])).toEqual(["地図"]);
+    await compose("地図案", true);
+    await field.evaluate(node => {
+      node.value = "地図";
+      node.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+    });
+    await page.waitForTimeout(350);
+    assert.deepEqual(calls.slice(completedSearches).map(call => call[0]), ["地図"]);
+    await field.fill("iNvoiCe");
+    await order(exact, contains, prefix, older, other);
     const longTitle = "A long statement with repeated project details ".repeat(5) +
       "invoice closing notes";
     rename(contains, longTitle);
