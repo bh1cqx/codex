@@ -4398,7 +4398,9 @@ export function installNavigator({
     );
   }
 
+  let compositionStartValue;
   function update(note = "", restoreId, refreshPages = 0) {
+    if (compositionStartValue !== undefined) return;
     resultTab?.finish();
     if (archivePreview) closeArchivePreview(false);
     const current = ++generation;
@@ -4467,7 +4469,7 @@ export function installNavigator({
       more.hidden = true;
       draw([], "Searching conversation…");
       timer = setTimeout(
-        () => findMessages(current, input.value.trim(), null),
+        () => findMessages(current, term, null),
         160,
       );
       return;
@@ -4944,6 +4946,7 @@ export function installNavigator({
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
+    compositionStartValue = undefined;
     openedFromSearchAction = document.activeElement === byId("search-all-sessions");
     recentlyOpenedFirst = false;
     const initialGroup = mode === "groups" ? filter : null;
@@ -5153,7 +5156,19 @@ export function installNavigator({
     if (mode === "project" && projectPage?.online)
       newProjectSession(scope, byId("navigator-project").textContent);
   };
-  input.oninput = () => {
+  input.addEventListener("compositionstart", () => {
+    if (dialog.open) compositionStartValue = input.value;
+  });
+  input.addEventListener("compositionend", () => {
+    const previous = compositionStartValue;
+    compositionStartValue = undefined;
+    if (dialog.open && previous !== undefined && previous !== input.value) {
+      searchingArchiveMessages = false;
+      update();
+    }
+  });
+  input.oninput = (event) => {
+    if (compositionStartValue !== undefined || event.isComposing) return;
     searchingArchiveMessages = false;
     update();
   };
@@ -5291,6 +5306,7 @@ export function installNavigator({
     }
   };
   dialog.addEventListener("close", () => {
+    compositionStartValue = undefined;
     resultTab?.finish();
     if (dialog.open) return;
     releaseSessionResult();
