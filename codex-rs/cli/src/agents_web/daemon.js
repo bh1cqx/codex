@@ -3130,6 +3130,8 @@ export function createAgentClient({
         currentOperation: null,
         latestTurn: catalogTurn(turn),
       };
+      if (method === "turn/completed" && turn.status === "failed")
+        fields.latestTurn.liveFailure = true;
       if (
         method === "turn/started" &&
         row.latestTurn?.id !== turn.id &&
@@ -5803,21 +5805,31 @@ export function createAgentClient({
               cached?.version !== version(entry) ||
               cached?.retryAfter === 0
             ) {
-              const sameFailedTurn =
-                entry.status.type === "systemError" &&
-                previous &&
-                (previous.status.type === "systemError" ||
-                  batch.patches.get(row.id)?.status?.type === "systemError") &&
-                cached?.snippet.latestTurn?.status === "failed" &&
-                previous.latestTurn?.id === cached.snippet.latestTurn.id &&
+              const priorFailure = previous?.latestTurn;
+              const sameFailureHistory =
+                priorFailure?.status === "failed" &&
                 previous.updatedAt === entry.updatedAt &&
                 recency(previous) === recency(entry) &&
                 canAcceptCatalogInput(previous) === canAcceptCatalogInput(entry);
-              if (
-                !sameFailedTurn &&
-                !Object.hasOwn(batch.patches.get(row.id) ?? {}, "latestTurn")
-              )
-                delete entry.latestTurn;
+              const observedFailure =
+                sameFailureHistory &&
+                priorFailure.liveFailure &&
+                ["idle", "notLoaded", "systemError"].includes(entry.status.type);
+              const sameFailedTurn =
+                sameFailureHistory &&
+                entry.status.type === "systemError" &&
+                (previous.status.type === "systemError" ||
+                  batch.patches.get(row.id)?.status?.type === "systemError") &&
+                cached?.snippet.latestTurn?.status === "failed" &&
+                priorFailure.id === cached.snippet.latestTurn.id;
+              if (!Object.hasOwn(batch.patches.get(row.id) ?? {}, "latestTurn")) {
+                if (
+                  observedFailure &&
+                  (!entry.latestTurn || entry.latestTurn === priorFailure)
+                )
+                  entry.latestTurn = priorFailure;
+                else if (!sameFailedTurn) delete entry.latestTurn;
+              }
               if (
                 !Object.hasOwn(
                   batch.patches.get(row.id) ?? {},
