@@ -5769,10 +5769,14 @@ export function createAgentClient({
             ) {
               const sameFailedTurn =
                 entry.status.type === "systemError" &&
-                previous?.status.type === "systemError" &&
+                previous &&
+                (previous.status.type === "systemError" ||
+                  batch.patches.get(row.id)?.status?.type === "systemError") &&
                 cached?.snippet.latestTurn?.status === "failed" &&
                 previous.latestTurn?.id === cached.snippet.latestTurn.id &&
-                version(previous) === version(entry);
+                previous.updatedAt === entry.updatedAt &&
+                recency(previous) === recency(entry) &&
+                canAcceptCatalogInput(previous) === canAcceptCatalogInput(entry);
               if (
                 !sameFailedTurn &&
                 !Object.hasOwn(batch.patches.get(row.id) ?? {}, "latestTurn")

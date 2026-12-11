@@ -5900,7 +5900,13 @@ dialog h2 {
 }
 #catalog-preview-badge { max-width: 100%; }
 #catalog-preview-runtime .pill { white-space: normal; }
-#catalog-preview-mark { margin-inline-start: auto; }
+.catalog-preview-read-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+#catalog-preview-unread { color: var(--accent); }
 .catalog-preview-body section {
   margin-top: 14px;
 }

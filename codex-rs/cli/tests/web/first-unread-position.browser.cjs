@@ -29,7 +29,8 @@ async function verify(browser, mobile, action) {
   page.setDefaultTimeout(5000);
   const headers = Promise.withResolvers(),
     recent = Promise.withResolvers(),
-    resumed = Promise.withResolvers();
+    resumed = Promise.withResolvers(),
+    pendingResume = Promise.withResolvers();
   const thread = {
     id: threadId,
     name: "Saved transcript",
@@ -96,10 +97,12 @@ async function verify(browser, mobile, action) {
         });
       else if (method === "thread/resume") {
         attached = true;
-        send({
+        const reply = () => send({
           thread,
           initialTurnsPage: { data: [turns[0]], nextCursor: "1" },
         });
+        if (action === "loading-painted") pendingResume.resolve(reply);
+        else reply();
       } else if (method === "thread/read") {
         send({ thread, readState: receipt });
         if (attached) resumed.resolve();
@@ -127,7 +130,7 @@ async function verify(browser, mobile, action) {
           recent.resolve(reply);
         else if (
           attached &&
-          action !== "target-first" &&
+          action !== "target-first" && action !== "loading-painted" &&
           params.itemsView === "notLoaded" &&
           params.limit === 32
         )
@@ -143,8 +146,27 @@ async function verify(browser, mobile, action) {
     const row = page.locator(`#session-entry-${threadId}`);
     await row.locator(".unread-dot").waitFor();
     await row.locator(".row-more").click();
-    const open = page.getByRole("menuitem", { name: "Open at first unread" });
-    if (action === "target-first") {
+    let open;
+    if (action === "preview") {
+      await page.getByRole("menuitem", { name: "Preview session" }).click();
+      const preview = page.getByRole("dialog", { name: "Session preview" });
+      open = preview.getByRole("button", { name: "Open at first unread", exact: true });
+      await open.waitFor();
+      assert.deepEqual(writes, []);
+      assert.equal(attached, false);
+    } else open = page.getByRole("menuitem", { name: "Open at first unread" });
+    if (action === "loading-painted") {
+      await open.click();
+      const reply = await pendingResume.promise;
+      await page.locator("#messages[inert]").waitFor({ state: "attached" });
+      await page.evaluate(() => window.holdFrames(true));
+      reply();
+      await marked.waitFor({ state: "attached" });
+      const focused = await marked.evaluate((node) => node === document.activeElement && !node.closest("[inert]"));
+      await page.evaluate(() => window.holdFrames(false));
+      (await recent.promise)();
+      assert(focused, "A completed resume must make the visible unread marker interactive before focusing it");
+    } else if (action === "target-first") {
       await open.evaluate((item) => {
         window.holdFrames(true);
         item.click();
@@ -154,7 +176,8 @@ async function verify(browser, mobile, action) {
       await marked.waitFor();
       (await recent.promise)();
     } else {
-      await open.click();
+      if (mobile) await open.tap();
+      else await open.click();
       (await recent.promise)();
       await page
         .locator('[data-item-id="result-turn-5"]')
@@ -176,7 +199,7 @@ async function verify(browser, mobile, action) {
       await settle();
       const position = await history.evaluate((h) => h.scrollTop);
       release();
-      if (action !== "recent-first") {
+      if (action !== "recent-first" && action !== "preview") {
         await settle();
         assert.equal(await marked.count(), 0);
         if (action === "scroll")
@@ -218,8 +241,10 @@ async function verify(browser, mobile, action) {
   try {
     for (const mobile of [false, true])
       for (const action of [
+        "loading-painted",
         "target-first",
         "recent-first",
+        "preview",
         "scroll",
         "latest",
         "leave",

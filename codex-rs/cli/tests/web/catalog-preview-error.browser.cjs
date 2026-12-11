@@ -107,7 +107,8 @@ async function check(browser, phone) {
   let socket,
     hold,
     foreign = false,
-    markStatusRefresh = false;
+    markStatusRefresh = false,
+    pendingList;
   const deferred = [];
   const nextPaint = () =>
     page.evaluate(
@@ -131,14 +132,19 @@ async function check(browser, phone) {
         });
       else if (method === "thread/list") {
         if (markStatusRefresh) sessions[1].name = "Refreshed retry notes";
-        send({
-          data:
-            params.archived || params.sectionId || params.sourceKinds?.length
-              ? []
-              : sessions.filter((_, i) => (foreign ? i === 3 : i < 3)),
+        const listed = !(params.archived || params.sectionId || params.sourceKinds?.length);
+        const result = {
+          data: listed
+            ? sessions.filter((_, i) => (foreign ? i === 3 : i < 3)).map((row) => ({ ...row }))
+            : [],
           nextCursor: null,
           readStates: {},
-        });
+        };
+        if (pendingList && listed) {
+          const pending = pendingList;
+          pendingList = null;
+          pending.resolve(() => send(result));
+        } else send(result);
       } else if (method === "thread/turns/list" && index >= 0) {
         const turn = { ...turns[index], items: items.toReversed() };
         const reply = () => send({ data: [turn], nextCursor: null });
@@ -303,14 +309,19 @@ async function check(browser, phone) {
       "The matching failure must be visible before the outstanding history returns",
     );
     assert(!(await row(1).innerText()).includes(liveError));
+    // The list starts with an idle row and returns after its live status changes.
+    pendingList = Promise.withResolvers();
+    const listReply = pendingList.promise;
+    markStatusRefresh = true;
+    await page.locator("#refresh").dispatchEvent("click");
+    const releaseList = await listReply;
     sessions[1].status = { type: "systemError" };
     emit("thread/status/changed", { status: sessions[1].status });
     await preview
       .locator("#catalog-preview-badge")
       .getByText("Error", { exact: true })
       .waitFor();
-    markStatusRefresh = true;
-    await page.locator("#refresh").dispatchEvent("click");
+    releaseList();
     await preview.getByText("Refreshed retry notes", { exact: true }).waitFor();
     assert(deferred.length > 0);
     assert(await reason.getByText(liveError, { exact: true }).isVisible());

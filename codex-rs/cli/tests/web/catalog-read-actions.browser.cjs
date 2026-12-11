@@ -163,6 +163,19 @@ async function verify(browser, mobile, previewOnly = false) {
       } else await row(report).press("p");
       const preview = p.getByRole("dialog", { name: "Session preview" });
       const previewMark = preview.getByRole("button", { name: "Mark as read", exact: true });
+      const jump = preview.getByRole("button", { name: "Open at first unread", exact: true });
+      await jump.focus();
+      await p.keyboard.down("Space");
+      receipt(report, { firstUnread: { type: "turn", turnId: "middle" }, revision: "moved" });
+      await p.waitForFunction(() => document.querySelector("#catalog-preview-mark").receipt?.revision === "moved");
+      await p.keyboard.up("Space");
+      assert(await preview.isVisible());
+      assert.deepEqual(resumes, []);
+      await jump.dispatchEvent("pointerdown");
+      await jump.dispatchEvent("pointercancel");
+      await jump.evaluate((button) => button.click());
+      assert(await preview.isVisible());
+      assert.deepEqual(resumes, []);
       await previewMark.focus();
       await p.keyboard.down("Space");
       receipt(report, { firstUnread: { type: "turn", turnId: "later" }, revision: "new-activity" });
@@ -185,6 +198,17 @@ async function verify(browser, mobile, previewOnly = false) {
       ]);
       return;
     }
+    await action(report, "Preview session");
+    const openUnread = p.locator("#catalog-preview-unread");
+    await openUnread.focus();
+    receipt(report, { firstUnread: null, revision: "read-elsewhere" });
+    await openUnread.waitFor({ state: "hidden" });
+    assert(await p.locator("#catalog-preview-mark").evaluate((button) => document.activeElement === button));
+    assert.deepEqual(writes, []);
+    assert.deepEqual(resumes, []);
+    await p.keyboard.press("Escape");
+    receipt(report, { firstUnread: { type: "turn", turnId: "end" }, revision: "one" });
+    await dot(report).waitFor();
     await show(agent);
     assert.equal(
       await menu.getByRole("menuitem", { name: /Mark as/ }).count(),
