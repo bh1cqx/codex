@@ -165,8 +165,12 @@ async function check(browser, phone) {
 
     await query.fill("");
     await row(exact).waitFor({ state: "detached" });
-    if (phone) await page.locator("#more-filters").selectOption("drafts");
-    else await activate(page.locator('[data-filter="drafts"]'));
+    const drafts = page.locator('#filters [data-filter="drafts"]');
+    if (await drafts.isVisible()) await activate(drafts);
+    else await page.locator("#more-filters").selectOption("drafts");
+    await page.locator('#filters [data-filter="drafts"][aria-pressed="true"]').waitFor({
+      state: "attached",
+    });
     await query.fill(sessions.at(-2).id);
     await page.locator("#list-empty").waitFor();
     const draftLookups = () =>
