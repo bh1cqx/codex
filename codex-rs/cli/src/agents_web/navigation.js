@@ -1232,6 +1232,7 @@ export function installStatusFilters() {
       fit();
   }
   return {
+    fit,
     sync,
     isAvailable: (key) =>
       eligible.some((button) => button.dataset.filter === key),
