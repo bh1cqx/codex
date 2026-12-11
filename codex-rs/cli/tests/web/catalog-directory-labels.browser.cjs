@@ -88,6 +88,8 @@ async function check(browser, mobile) {
     }, value);
   };
   try {
+    // Exclude the catalog's recurring refresh while measuring local label lookups.
+    await page.clock.install();
     await fixture(
       records.map((x) => x.id),
       ({ id, params, peer, method }) => {
@@ -268,6 +270,7 @@ async function check(browser, mobile) {
       "A literal POSIX backslash is not a separator",
     );
 
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     const prior = calls.length;
     const query = page.locator("#query");
     for (const phrase of ["Inspect shipments", "Inventory reviewed"]) {
@@ -349,6 +352,7 @@ async function check(browser, mobile) {
         .some((m) => m === "thread/list" || m === "web/catalog/projectNames"),
       "Directory label changes need no additional native lookup",
     );
+    await page.clock.resume();
     if (!mobile) {
       large = false;
       await page.setViewportSize({ width: 1440, height: 860 });
