@@ -217,6 +217,7 @@ base_url = "{}/v1"
     assert_eq!(
         queue,
         ThreadQueueListResponse {
+            supports_expected_input: true,
             data: vec![queued.queued_submission.clone()],
             next_cursor: None,
         }

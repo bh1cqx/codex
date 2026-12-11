@@ -1073,6 +1073,9 @@ pub struct ThreadQueueListParams {
 #[ts(export_to = "v2/")]
 pub struct ThreadQueueListResponse {
     pub data: Vec<QueuedSubmission>,
+    /// Whether updates can atomically require the original queued input.
+    #[serde(default)]
+    pub supports_expected_input: bool,
     /// Opaque cursor for the next page, or `null` when no submissions remain.
     pub next_cursor: Option<String>,
 }
@@ -1084,6 +1087,10 @@ pub struct ThreadQueueUpdateParams {
     pub thread_id: String,
     pub queued_submission_id: String,
     pub input: Vec<UserInput>,
+    /// If supplied, update only while the stored input still matches these parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub expected_input: Option<Vec<UserInput>>,
     /// Non-empty metadata replaces the input's metadata; omission or an empty map preserves it.
     #[ts(optional = nullable)]
     pub responsesapi_client_metadata: Option<HashMap<String, String>>,
