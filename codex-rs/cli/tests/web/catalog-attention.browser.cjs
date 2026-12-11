@@ -13,7 +13,7 @@ const names = [
   "Review sample tests",
   "Inspect failed import",
 ];
-function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, directories = []) {
+function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, directories = [], questionStartedAtMs) {
   const records = ids.map((id, i) => ({
       id,
       name: names[i],
@@ -38,6 +38,7 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, direct
   const pendingPrompt = {
     id: "which-regions",
     type: "agentMessage",
+    startedAtMs: questionStartedAtMs,
     delivery: "async",
     phase: "final_answer",
     text: "Which regions should the report include?",
@@ -411,6 +412,51 @@ async function review(browser, width, capture = async () => {}) {
     await other.close();
   }
 }
+async function jumpToEarliest(browser, width) {
+  const host = sample("aurora", "dark", true, ["/recent", "/recent", "/recent", "/archive"], 1700000000000);
+  const p = await browser.newPage({ viewport: { width, height: 820 }, hasTouch: width === 320, isMobile: width === 320 });
+  try {
+    await host.setup(p);
+    await p.goto(origin + "/#token=sample");
+    const target = row(p, idle);
+    await target.waitFor();
+    host.status(approval, "waitingOnApproval");
+    await p.locator('[data-filter="attention"]').click();
+    await p.locator("#grouping").selectOption("directory");
+    const jump = p.getByRole("button", { name: "Go to earliest known decision" });
+    await jump.waitFor();
+    const group = p.locator('.group-toggle[data-group="directory//archive"]');
+    await group.click();
+    await target.waitFor({ state: "hidden" });
+    if (width === 320) await jump.tap(); else await jump.press("Enter");
+    await target.waitFor();
+    assert(await target.evaluate((el) => el === document.activeElement));
+    assert(await target.evaluate((el) => getComputedStyle(el).outlineStyle === "solid"));
+    assert.equal(await p.locator("#grouping").inputValue(), "directory");
+    assert.equal(await p.locator("#decision-inbox[open]").count(), 0);
+    await jump.focus();
+    await target.waitFor({ state: "hidden" });
+    assert(!(await target.evaluate((el) => el.classList.contains("decision-jump-target"))));
+    assert.equal(await group.getAttribute("aria-expanded"), "false");
+    const center = await jump.boundingBox();
+    await p.mouse.move(center.x + center.width / 2, center.y + center.height / 2);
+    await p.mouse.down();
+    await p.locator("#query").focus();
+    await p.mouse.up();
+    assert(await p.locator("#query").evaluate((el) => el === document.activeElement));
+    assert.equal(await group.getAttribute("aria-expanded"), "false");
+    await jump.click();
+    await target.waitFor();
+    assert(await target.evaluate((el) => el === document.activeElement));
+    await p.locator("#query").fill("Approve the report check");
+    await jump.waitFor({ state: "hidden" });
+    assert.deepEqual(host.responses, []);
+    assert(!host.historyCalls.includes("thread/resume"));
+  } finally {
+    await p.close();
+  }
+}
+
 async function searchDeliveredQuestion(browser, width) {
   const page = await browser.newPage({
     viewport: { width, height: 820 }, isMobile: width === 320, hasTouch: width === 320,
@@ -644,6 +690,7 @@ if (require.main === module)
     try {
       for (const w of [1320, 320]) {
         await review(b, w);
+        await jumpToEarliest(b, w);
         await searchDeliveredQuestion(b, w);
         await previewQuestions(b, w);
       }
