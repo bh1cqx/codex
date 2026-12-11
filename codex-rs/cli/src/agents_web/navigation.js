@@ -2675,7 +2675,7 @@ export function installNavigator({
     localSearch,
     lookup = 0;
   let refreshLocalSessions, highlightedOption;
-  let heldSessionResult, releasedTouchResult;
+  let heldSessionResult, releasedTouchResult, resultTab;
   function resultKey(target) {
     const button = target.closest?.(
       ".navigator-option, .navigator-result-action",
@@ -2716,7 +2716,7 @@ export function installNavigator({
   list.addEventListener("pointerdown", (event) => {
     const key = resultKey(event.target);
     if (
-      event.button !== 0 ||
+      (event.button !== 0 && event.button !== 1) ||
       !event.isPrimary ||
       (!sessionSearch?.saved && !recentlyOpenedFirst) ||
       !key
@@ -2824,7 +2824,22 @@ export function installNavigator({
     if (scroll) active.scrollIntoView({ block: "nearest" });
   }
 
-  async function choose(index, opener = input) {
+  async function openResultTab(index) {
+    if (!matches[index] || !current(generation)) return;
+    const tab = reserveLinkedSessionTab(false);
+    if (!tab) return;
+    resultTab = tab;
+    try {
+      await choose(index, input, tab);
+    } catch (error) {
+      if (resultTab === tab && current(generation)) draw(matches, error.message);
+    } finally {
+      if (resultTab === tab) resultTab = null;
+      tab.finish();
+    }
+  }
+
+  async function choose(index, opener = input, destinationTab = null) {
     const item = matches[index];
     if (!item || restoring || sourceAccount !== client.state.catalogAccount)
       return;
@@ -2863,7 +2878,7 @@ export function installNavigator({
       return;
     }
     if (mode === "sessions" && item.link) {
-      const tab = item.link.review ? reserveLinkedSessionTab(false) : null;
+      const tab = destinationTab ?? (item.link.review ? reserveLinkedSessionTab(false) : null);
       if (item.link.review && !tab) return;
       try {
         if (sessionSearch?.link?.links)
@@ -2874,7 +2889,7 @@ export function installNavigator({
       }
       return;
     }
-    if (mode === "sessions" && item.exact) {
+    if (mode === "sessions" && (item.exact || destinationTab)) {
       const n = generation,
         token = ++lookup;
       const valid = () => current(n) && token === lookup;
@@ -2882,12 +2897,14 @@ export function installNavigator({
         item.id,
         "",
         valid,
+        Boolean(destinationTab),
       );
       if (!valid()) return;
       if (!thread) {
+        const retry = status === "retry" || status === "unsupported";
         draw(
-          matches.filter((row) => row !== item),
-          status === "retry"
+          destinationTab && retry ? matches : matches.filter((row) => row.id !== item.id),
+          retry
             ? "Could not verify this session. Search again to retry."
             : "This session is no longer available.",
         );
@@ -2938,6 +2955,11 @@ export function installNavigator({
       if (!activeSessionSearch(sessionSearch)) return;
       refreshMetadataMatches(sessionSearch, true);
       if (!matches.some((row) => row.id === item.id)) return;
+    }
+    if (destinationTab) {
+      if (matches.some((row) => row.id === item.id))
+        destinationTab.finish(linkedWindowUrl({ main: item.id }));
+      return;
     }
     dialog.close();
     if (mode === "sessions" || mode === "project") openThread(item.id);
@@ -3533,12 +3555,26 @@ export function installNavigator({
           option.setAttribute("aria-haspopup", "dialog");
         }
       }
-      option.onclick = () => {
-        if (keyedMode) {
-          if (list.contains(option))
-            choose(matches.findIndex((match) => match.id === row.id));
-        } else if (matches[index] === row) choose(index, option);
+      const canOpenTab = mode === "sessions" || mode === "project";
+      const resultIndex = () => keyedMode
+        ? matches.findIndex((item) => item.id === row.id)
+        : (matches[index] === row ? index : -1);
+      const openSeparate = (event) => {
+        event.preventDefault();
+        if (!event.repeat && list.contains(option)) void openResultTab(resultIndex());
       };
+      option.onclick = (event) => {
+        if (canOpenTab && (event.ctrlKey || event.metaKey)) openSeparate(event);
+        else if (list.contains(option)) choose(resultIndex(), option);
+      };
+      if (canOpenTab) {
+        option.setAttribute("aria-keyshortcuts", "Control+Enter Meta+Enter");
+        option.onauxclick = (event) => { if (event.button === 1) openSeparate(event); };
+        option.onkeydown = (event) => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) &&
+              !event.altKey && !event.shiftKey && !isCompositionKey(event)) openSeparate(event);
+        };
+      }
       if (!hasActions) return option;
       const wrapper = document.createElement("div");
       wrapper.setAttribute("role", "row");
@@ -4363,6 +4399,7 @@ export function installNavigator({
   }
 
   function update(note = "", restoreId, refreshPages = 0) {
+    resultTab?.finish();
     if (archivePreview) closeArchivePreview(false);
     const current = ++generation;
     clearTimeout(timer);
@@ -5179,7 +5216,10 @@ export function installNavigator({
         !sessionSearch.userSelected
       )
         return;
-      choose(selected);
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.altKey &&
+          !event.shiftKey && (mode === "sessions" || mode === "project")) {
+        void openResultTab(selected);
+      } else choose(selected);
     }
   });
   retry.onclick = () => {
@@ -5251,6 +5291,7 @@ export function installNavigator({
     }
   };
   dialog.addEventListener("close", () => {
+    resultTab?.finish();
     if (dialog.open) return;
     releaseSessionResult();
     if (document.activeElement === document.body || dialog.contains(document.activeElement)) {

@@ -19,6 +19,7 @@ async function verify(browser, phone) {
     "New study",
   ].map((name, i) => ({
     name,
+    source: "cli",
     id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
     cwd: "/studio",
     updatedAt: i === 4 ? 200 : 100 - i,
@@ -28,7 +29,7 @@ async function verify(browser, phone) {
   }));
   const rows = [first, choice, next, last];
   const opens = [];
-  let socket, load, nextPoll;
+  let socket, load, nextPoll, holdLookup;
   const initial = new Promise((resolve) => (load = resolve));
   function setup(page) {
     return fixture([], ({ id, method, params, peer }) => {
@@ -36,7 +37,18 @@ async function verify(browser, phone) {
       const notify = (method, params) =>
         socket.send(JSON.stringify({ method, params }));
       const thread = rows.find((t) => t.id === params?.threadId);
-      if (method === "thread/list") {
+      if (method === "initialize") {
+        reply({ userAgent: "codex/0.177.0" });
+      } else if (method === "thread/list" && params.includedThreadIds) {
+        assert.equal(params.currentAccountOnly, true);
+        assert.equal(params.archived, false);
+        const send = () => reply({ data: rows.filter(r => params.includedThreadIds.includes(r.id)), nextCursor: null });
+        if (holdLookup) {
+          const hold = holdLookup;
+          holdLookup = null;
+          hold(send);
+        } else send();
+      } else if (method === "thread/list") {
         const main =
           !params.archived && !params.sectionId && !params.sourceKinds?.length;
         if (page === viewer && main) {
@@ -126,6 +138,39 @@ async function verify(browser, phone) {
     await option(first).waitFor();
     await input.press("ArrowDown");
     await check(choice);
+    if (!phone) {
+      await viewer.context().route(origin + "/**", route => route.fulfill({ contentType: "text/html", body: "<title>Session</title>" }));
+      const openTab = async (gesture) => {
+        const pending = new Promise(resolve => { holdLookup = resolve; });
+        const [tab, reply] = await Promise.all([viewer.context().waitForEvent("page"), pending, gesture()]);
+        assert.equal(tab.url(), "about:blank");
+        assert(await tab.evaluate(() => window.opener === null && sessionStorage.length === 0));
+        return { tab, reply };
+      };
+      for (const gesture of [() => option(choice).click({ button: "middle" }),
+          () => input.press("Control+Enter"), () => option(choice).focus().then(() => viewer.keyboard.press("Meta+Enter"))]) {
+        const { tab, reply } = await openTab(gesture);
+        reply();
+        await tab.waitForURL(url => url.searchParams.get("thread") === choice.id);
+        assert.equal(new URL(tab.url()).searchParams.get("view"), "session");
+        assert.equal(await tab.evaluate(() => document.referrer), "");
+        assert(await finder.isVisible());
+        assert.equal(await input.inputValue(), "");
+        assert.equal(new URL(viewer.url()).searchParams.has("thread"), false);
+        await tab.close();
+      }
+      const stale = await openTab(() => option(choice).click({ modifiers: ["Control"] }));
+      const closed = stale.tab.waitForEvent("close");
+      await input.fill("Review");
+      await closed;
+      stale.reply();
+      assert.deepEqual(opens, []);
+      await finder.getByRole("button", { name: "Close search" }).click();
+      await viewer.locator("#switch-session").click();
+      await option(first).waitFor();
+      await input.press("ArrowDown");
+      await check(choice);
+    }
     const held = await active.elementHandle();
     await new Promise((resolve, reject) => {
       const timer = setTimeout(
