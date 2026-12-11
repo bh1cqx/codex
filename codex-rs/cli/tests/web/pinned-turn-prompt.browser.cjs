@@ -88,6 +88,19 @@ async function verify(browser, phone, large = false) {
     await place(page, "first-answer", -160);
     assert(await pin.isHidden(), "Pinning is off by default");
 
+    const marked = page.locator("#context-outline-list [aria-current=location]");
+    if (!phone) {
+      await page.locator("#context-outline summary").click();
+      const height = await page.locator("#history").evaluate((node) => node.clientHeight);
+      await page.locator("#message").focus();
+      await place(page, "lower-prompt", height + 2);
+      await marked.getByText("Review the outline", { exact: true }).waitFor();
+      await place(page, "lower-prompt", height - 4);
+      await marked.getByText("Review the conclusion", { exact: true }).waitFor();
+      assert.equal(await marked.count(), 1);
+      assert(await page.locator("#message").evaluate((field) => field === document.activeElement));
+      assert(await pin.isHidden());
+    }
     async function setPreference(device) {
       await use(page.getByRole("button", { name: "Preferences", exact: true }));
       const dialog = page.getByRole("dialog", { name: "Preferences", exact: true });
@@ -118,6 +131,7 @@ async function verify(browser, phone, large = false) {
     await pin.getByText("Review the outline", { exact: true }).waitFor();
     await place(page, "lower-prompt", paneHeight - 4);
     await pin.getByText("Review the conclusion", { exact: true }).waitFor();
+    if (!phone) await marked.getByText("Review the conclusion", { exact: true }).waitFor();
     await place(page, "lower-prompt", paneHeight + 2);
     await pin.getByText("Review the outline", { exact: true }).waitFor();
     await place(page, "lower-reply", paneHeight - 12);
