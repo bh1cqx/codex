@@ -10,7 +10,10 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    pub(super) fn from_request(request: McpServerElicitationRequest) -> Option<Self> {
+    pub(super) fn from_request(
+        request: McpServerElicitationRequest,
+        schema: &Value,
+    ) -> Option<Self> {
         match request {
             McpServerElicitationRequest::Url {
                 url,
@@ -40,7 +43,8 @@ impl Kind {
                     .flatten()
                     .all(|key| requested_schema.properties.contains_key(key)) =>
             {
-                Some(Self::Form(serde_json::to_value(requested_schema).ok()?))
+                // Older typed schemas store number bounds as f64. Keep the original JSON for replies.
+                Some(Self::Form(schema.clone()))
             }
             _ => None,
         }
@@ -81,6 +85,41 @@ impl Kind {
             },
             _ => false,
         }
+    }
+}
+
+pub(super) fn encode_browser_numbers(schema: &mut Value) -> bool {
+    let Some(fields) = schema["properties"].as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for field in fields.values_mut() {
+        if !matches!(field["type"].as_str(), Some("integer" | "number")) {
+            continue;
+        }
+        for key in ["minimum", "maximum", "default"] {
+            if let Some(value) = field.get_mut(key)
+                && let Some(integer) = value.as_number().and_then(Number::as_i128)
+                && integer.unsigned_abs() > (1_u128 << 53) - 1
+            {
+                *value = Value::String(integer.to_string());
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn below(left: &Number, right: &Number) -> bool {
+    match (left.as_i128(), right.as_i128()) {
+        (Some(a), Some(b)) => a < b,
+        (Some(a), None) => right
+            .as_f64()
+            .is_some_and(|b| b >= -(i128::MIN as f64) || a < b.ceil() as i128),
+        (None, Some(b)) => left
+            .as_f64()
+            .is_some_and(|a| a < i128::MIN as f64 || (a.floor() as i128) < b),
+        (None, None) => left.as_f64() < right.as_f64(),
     }
 }
 
@@ -126,19 +165,18 @@ fn prepare_field(field: &Value, value: &mut Value) -> bool {
             let Some(n) = number.as_f64().filter(|n| n.is_finite()) else {
                 return false;
             };
-            let min = field["minimum"].as_f64();
-            let max = field["maximum"].as_f64();
-            if let Some(integer) = number.as_i128() {
-                if min.is_some_and(|bound| integer < bound.ceil() as i128)
-                    || max.is_some_and(|bound| integer > bound.floor() as i128)
-                {
-                    return false;
-                }
+            if field["minimum"]
+                .as_number()
+                .is_some_and(|bound| below(&number, bound))
+                || field["maximum"]
+                    .as_number()
+                    .is_some_and(|bound| below(bound, &number))
+            {
+                return false;
+            }
+            if number.as_i128().is_some() {
                 *value = Value::Number(number);
             } else {
-                if min.is_some_and(|bound| n < bound) || max.is_some_and(|bound| n > bound) {
-                    return false;
-                }
                 *value = Value::from(n);
             }
             true

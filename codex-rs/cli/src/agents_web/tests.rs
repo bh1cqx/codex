@@ -2712,6 +2712,47 @@ fn mcp_forms_validate_the_offered_fields_and_preserve_integer_digits() -> anyhow
         json!({"revision":9007199254740993_u64,"format":"full","enabled":false,"percent":0.25,"note":"🌿","labels":["one"]})
     );
     assert!(send(&mut tab, json!({"action":"cancel"})).is_none());
+    for (number, lower, upper) in [
+        ("9007199254740993", "9007199254740992", "9007199254740994"),
+        (
+            "-9007199254740993",
+            "-9007199254740994",
+            "-9007199254740992",
+        ),
+        (
+            "18446744073709551615",
+            "18446744073709551614",
+            "18446744073709551616",
+        ),
+        (
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "-9223372036854775807",
+        ),
+    ] {
+        let exact = serde_json::from_str::<Value>(number)?;
+        let schema = json!({"type":"integer","minimum":exact,"maximum":exact,"default":exact});
+        params["requestedSchema"]["properties"]["revision"] = schema;
+        let frame =
+            json!({"id":82,"method":"mcpServer/elicitation/request","params":params}).to_string();
+        let offered = browser_daemon_message(&frame, &mut tab, true).expect("attached form");
+        let form: Value = serde_json::from_str(&offered)?;
+        let revision = &form["params"]["requestedSchema"]["properties"]["revision"];
+        for key in ["default", "minimum", "maximum"] {
+            assert_eq!(revision[key], number);
+        }
+        let reply = |value| json!({"action":"accept","content":{"revision":value,"format":"full"}});
+        for invalid in [lower, upper] {
+            assert!(send(&mut tab, reply(invalid)).is_none());
+        }
+        let Some(BrowserRequest::Forward(wire)) = send(&mut tab, reply(number)) else {
+            anyhow::bail!("exact form integer was rejected");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&wire)?["result"]["content"]["revision"],
+            exact
+        );
+    }
     assert!(offer(&mut tab, &params));
     assert!(forward_daemon(
         r#"{"method":"serverRequest/resolved","params":{"threadId":"one","requestId":82}}"#,

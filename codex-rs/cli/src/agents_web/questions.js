@@ -454,19 +454,12 @@ function numberFieldError(raw, field) {
   const whole = /^[+-]?\d+$/.test(raw) ? BigInt(raw) : null;
   if (integer && (whole < -(1n << 63n) || whole >= 1n << 64n))
     return "Enter a whole number within the 64-bit range.";
-  if (
-    field.minimum != null &&
-    (whole != null
-      ? whole < BigInt(Math.ceil(field.minimum))
-      : Number(raw) < field.minimum)
-  )
+  const value = whole ?? Number(raw);
+  // The gateway sends JSON integers outside the safe Number range as decimal text.
+  const bound = (limit) => typeof limit === "string" ? BigInt(limit) : limit;
+  if (field.minimum != null && value < bound(field.minimum))
     return `Enter a value of at least ${field.minimum}.`;
-  if (
-    field.maximum != null &&
-    (whole != null
-      ? whole > BigInt(Math.floor(field.maximum))
-      : Number(raw) > field.maximum)
-  )
+  if (field.maximum != null && value > bound(field.maximum))
     return `Enter a value of at most ${field.maximum}.`;
   return "";
 }
@@ -520,7 +513,7 @@ function formField(key, field, required) {
       input.placeholder = "2026-01-31T14:30:00Z";
     if (field.default != null)
       input.value =
-        field.type === "integer" && Number.isInteger(field.default)
+        (field.type === "integer" || field.type === "number") && Number.isInteger(field.default)
           ? BigInt(field.default).toString()
           : String(field.default);
   }

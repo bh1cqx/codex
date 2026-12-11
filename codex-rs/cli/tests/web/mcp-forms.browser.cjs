@@ -130,6 +130,29 @@ async function run(browser, mobile) {
         },
       },
     ]);
+    const exact = "9007199254740993";
+    // The gateway encodes wide schema integers as decimal text on the browser connection.
+    for (const [id, type] of [[83, "integer"], [84, "number"]]) {
+      host.request(owner, id, method, {
+        ...params,
+        requestedSchema: {
+          type: "object", required: ["revision"],
+          properties: { revision: { type, title: "Revision", default: exact, minimum: exact, maximum: exact } },
+        },
+      });
+      const input = a.getByLabel("Revision");
+      await input.waitFor();
+      assert.equal(await input.inputValue(), exact);
+      for (const [text, boundary] of [["9007199254740992", "least"], ["9007199254740994", "most"]]) {
+        await input.fill(text);
+        await a.getByRole("button", { name: "Submit", exact: true }).click();
+        assert.equal(await input.evaluate((field) => field.validationMessage), `Enter a value of at ${boundary} ${exact}.`);
+      }
+      await input.fill(exact);
+      await a.getByRole("button", { name: "Submit", exact: true }).click();
+      await a.waitFor({ state: "hidden" });
+      assert.deepEqual(host.responses.at(-1).response.content, { revision: exact });
+    }
     for (const [i, button, action] of [
       [91, "Decline", "decline"],
       [92, "Cancel", "cancel"],
