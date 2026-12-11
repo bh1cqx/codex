@@ -35,7 +35,7 @@ async function verify(browser, phone) {
     await page.clock.setFixedTime(new Date("2026-03-02T18:00:00Z"));
     const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
     const reads = [],
-      actions = [];
+      actions = [], detailReads = [];
     const unsent = "A draft line\n\n" + "تقرير طويل ".repeat(30) + " آخر سطر";
     const filenames = ["مراجعة.png", "比較 🪵.jpg"];
     await page.addInitScript(({ id, unsent, filenames }) => {
@@ -80,7 +80,7 @@ async function verify(browser, phone) {
       desktopFontSizes: { prompt: 24, reply: 16 },
       mobileFontSizes: { prompt: 16, reply: 24 },
     });
-    let deliverFirst, peer;
+    let deliverFirst, peer, readDetail = false, holdDetail, deliverDetail;
     await fixture(ids, (request) => {
       if (preferences.handle(request)) return true;
       const { method, params, id } = request;
@@ -107,12 +107,14 @@ async function verify(browser, phone) {
           nextCursor: null,
         });
       } else if (method === "thread/items/list") {
-        reads.push([method, i]);
+        (readDetail ? detailReads : reads).push([method, i]);
+        const body = replies[i];
         const deliver = () =>
           send({
             data: [
-              { item: { type: "agentMessage", id: "reply", text: replies[i] } },
+              { turnId: ids[i], item: { type: "agentMessage", id: "reply", text: body } },
               {
+                turnId: ids[i],
                 item: {
                   type: "userMessage",
                   id: "prompt",
@@ -122,7 +124,8 @@ async function verify(browser, phone) {
             ],
             nextCursor: null,
           });
-        if (i === 0) deliverFirst = deliver;
+        if (holdDetail && readDetail) { deliverDetail = deliver; holdDetail = false; }
+        else if (i === 0) deliverFirst = deliver;
         else deliver();
       } else {
         if (method === "thread/resume" || method.endsWith("readState/update"))
@@ -297,6 +300,73 @@ async function verify(browser, phone) {
       assert(accessible.includes(label), label);
     assert(await next.isDisabled());
     assert(await next.evaluate((button) => button === document.activeElement), "Focus stays on Next at the last session");
+    const activate = (button) => phone ? button.tap() : button.press("Enter");
+    readDetail = true;
+    const readPrompt = preview.getByRole("button", { name: "Read full prompt", exact: true });
+    const readReply = preview.getByRole("button", { name: "Read full reply", exact: true });
+    await activate(readPrompt);
+    await preview.getByRole("button", { name: "Show prompt excerpt" }).waitFor();
+    assert.equal(await preview.locator("#catalog-preview-prompt").textContent(), prompts[2]);
+    await activate(readReply);
+    const fold = preview.getByRole("button", { name: "Show reply excerpt" });
+    await fold.waitFor();
+    assert.equal(await preview.locator("#catalog-preview-reply").textContent(), replies[2]);
+    const replyText = preview.locator("#catalog-preview-reply");
+    const previousReply = replies[2];
+    replies[2] = previousReply + "The corrected date is Tuesday.";
+    const earlierReads = detailReads.length;
+    const catalogReads = reads.length;
+    peer.send(JSON.stringify({
+      method: "item/completed",
+      params: { threadId: ids[2], turnId: ids[2], item: { type: "agentMessage", id: "reply", text: replies[2] } },
+    }));
+    await readReply.waitFor();
+    await activate(readReply);
+    await fold.waitFor();
+    assert.equal(await replyText.textContent(), replies[2]);
+    assert(detailReads.slice(earlierReads).some(([method]) => method === "thread/items/list"));
+    assert.deepEqual(reads.slice(catalogReads), [["thread/turns/list", 2]]);
+    reads.splice(catalogReads);
+    detailReads.splice(earlierReads);
+    assert(await replyEnd.isHidden());
+    await activate(fold);
+    assert(await replyEnd.isVisible());
+    const keepReads = detailReads.length, keepCatalog = reads.length;
+    holdDetail = true;
+    await activate(readReply);
+    await preview.getByRole("button", { name: "Loading reply…" }).waitFor();
+    const oldResponse = deliverDetail;
+    replies[2] = replies[2].replace("Tuesday", "January");
+    peer.send(JSON.stringify({
+      method: "thread/status/changed",
+      params: { threadId: ids[2], status: threads[2].status },
+    }));
+    // The catalog can learn a new ending without receiving an item-completion notification.
+    await page.locator("#refresh").evaluate((control) => control.click());
+    await page.waitForFunction((expected) => {
+      const field = document.querySelector("#catalog-preview-reply");
+      const button = document.querySelector("#catalog-preview-reply-read");
+      return field.textContent === expected || (!button.hidden && button.textContent === "Read full reply");
+    }, replies[2]);
+    oldResponse();
+    if (await readReply.isVisible()) await activate(readReply);
+    await fold.waitFor();
+    assert.equal(await replyText.textContent(), replies[2]);
+    await activate(fold);
+    reads.splice(keepCatalog);
+    detailReads.splice(keepReads);
+    holdDetail = true;
+    await activate(readReply);
+    await preview.getByRole("button", { name: "Loading reply…" }).waitFor();
+    await activate(previous);
+    await preview.getByText(replies[1], { exact: true }).waitFor();
+    deliverDetail();
+    await activate(next);
+    await readReply.waitFor();
+    assert(await replyEnd.isVisible());
+    assert(await promptEnd.isVisible());
+    assert.deepEqual(detailReads, Array(3).fill(["thread/items/list", 2]));
+    readDetail = holdDetail = false;
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     assert(await preview.isVisible());
