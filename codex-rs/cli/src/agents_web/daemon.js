@@ -3086,6 +3086,7 @@ export function createAgentClient({
       pendingQuestionTitles: undefined,
       pendingQuestionStartedAtMs: undefined,
       currentOperation: null,
+      lastConfirmedFailure: null,
     }));
   }
 
@@ -3107,25 +3108,28 @@ export function createAgentClient({
     let fields;
     if (turnEvent) {
       const turn = p.turn;
+      const latest = row.latestTurn ?? row.lastConfirmedFailure;
       if (
         method === "turn/started" &&
-        row.latestTurn &&
-        ((row.latestTurn.id === turn?.id &&
-          row.latestTurn.status &&
-          row.latestTurn.status !== "inProgress") ||
-          (row.latestTurn.id !== turn?.id &&
+        latest &&
+        ((latest.id === turn?.id && latest.status && latest.status !== "inProgress") ||
+          (latest.id !== turn?.id &&
             Number.isFinite(turn?.startedAt) &&
-            Number.isFinite(row.latestTurn.startedAt) &&
-            turn.startedAt < row.latestTurn.startedAt))
+            Number.isFinite(latest.startedAt) &&
+            turn.startedAt < latest.startedAt))
       )
         return;
-      if (
-        !turn?.id ||
-        (method === "turn/completed" &&
-          row.latestTurn?.id &&
-          row.latestTurn.id !== turn.id)
-      )
-        return;
+      if (!turn?.id) return;
+      if (method === "turn/completed" && latest?.id && latest.id !== turn.id) {
+        // A later terminal event can arrive without a start; history resolves ambiguous ordering.
+        if (
+          row.latestTurn ||
+          !Number.isFinite(turn.startedAt) ||
+          !Number.isFinite(latest.completedAt) ||
+          turn.startedAt <= latest.completedAt
+        )
+          return;
+      }
       fields = {
         currentOperation: null,
         latestTurn: catalogTurn(turn),
@@ -3173,12 +3177,20 @@ export function createAgentClient({
         fields = { currentOperation: null };
     } else if (statusEvent && p.status?.type === "active") {
       // Other clients can start a retry without sending this connection turn/started.
-      if (row.status?.type !== "active" && row.latestTurn?.status === "failed")
+      if (
+        row.lastConfirmedFailure ||
+        (row.status?.type !== "active" && row.latestTurn?.status === "failed")
+      )
         fields = { latestTurn: null, currentOperation: null };
+    } else if (method === "thread/reverted") {
+      fields = { latestTurn: null, currentOperation: null };
+    } else if (statusEvent && p.status?.type !== "systemError" && row.lastConfirmedFailure) {
+      fields = { lastConfirmedFailure: null };
     } else if (row.currentOperation) fields = { currentOperation: null };
     if (!fields) return;
     const saved = details.get(row.id);
     if (saved) Object.assign(saved.snippet, fields);
+    if (Object.hasOwn(fields, "latestTurn")) fields.lastConfirmedFailure = null;
     const pending = previewJobs.get(row.id);
     if (pending)
       pending.operationFields = { ...pending.operationFields, ...fields };
@@ -3318,7 +3330,7 @@ export function createAgentClient({
           retryAfter,
           ...exchange,
         });
-        updateRow(row.id, exchange.snippet);
+        updateRow(row.id, { ...exchange.snippet, lastConfirmedFailure: null });
         changed();
       })
       .catch(() => {
@@ -3341,7 +3353,10 @@ export function createAgentClient({
             version: version(row),
             retryAfter: Date.now() + 60000,
           });
-          updateRow(row.id, snippet);
+          updateRow(
+            row.id,
+            job.latestTurn ? { ...snippet, lastConfirmedFailure: null } : snippet,
+          );
           changed();
         }
       })
@@ -5801,6 +5816,14 @@ export function createAgentClient({
               ...batch.patches.get(row.id),
             };
             entry.status = carryStatusOrder(entry.status, previous?.status);
+            const turnPatched = Object.hasOwn(batch.patches.get(row.id) ?? {}, "latestTurn");
+            const mayShowPriorFailure =
+              previous &&
+              entry.status.type === "systemError" &&
+              canAcceptCatalogInput(previous) === canAcceptCatalogInput(entry) &&
+              !turnPatched;
+            entry.lastConfirmedFailure =
+              mayShowPriorFailure && !entry.latestTurn ? previous.lastConfirmedFailure : null;
             if (
               cached?.version !== version(entry) ||
               cached?.retryAfter === 0
@@ -5822,13 +5845,20 @@ export function createAgentClient({
                   batch.patches.get(row.id)?.status?.type === "systemError") &&
                 cached?.snippet.latestTurn?.status === "failed" &&
                 priorFailure.id === cached.snippet.latestTurn.id;
-              if (!Object.hasOwn(batch.patches.get(row.id) ?? {}, "latestTurn")) {
+              if (!turnPatched) {
                 if (
                   observedFailure &&
                   (!entry.latestTurn || entry.latestTurn === priorFailure)
                 )
                   entry.latestTurn = priorFailure;
-                else if (!sameFailedTurn) delete entry.latestTurn;
+                else if (!sameFailedTurn) {
+                  const lastFailure = priorFailure?.liveFailure
+                    ? priorFailure
+                    : previous?.lastConfirmedFailure;
+                  if (mayShowPriorFailure && lastFailure?.errorMessage)
+                    entry.lastConfirmedFailure = lastFailure;
+                  delete entry.latestTurn;
+                }
               }
               if (
                 !Object.hasOwn(
@@ -6154,7 +6184,8 @@ export function createAgentClient({
     if (!current() || check.removed.has(id)) return;
     check.checked.add(id);
     const existing = state.threads.find((entry) => entry.id === id);
-    const found = { ...row, ...existing, ...(exchange?.snippet ?? {}) };
+    const verifiedSnippet = exchange && { ...exchange.snippet, lastConfirmedFailure: null };
+    const found = { ...row, ...existing, ...verifiedSnippet };
     if (exchange && (existing || exchange.snippet.hasPendingAsyncQuestion))
       details.set(id, {
         ...exchange,
@@ -6164,7 +6195,7 @@ export function createAgentClient({
           Date.now() +
           (found.status.type === "active" ? 12000 : CATALOG_PAGE_TTL_MS),
       });
-    if (existing && exchange) updateRow(id, exchange.snippet);
+    if (existing && verifiedSnippet) updateRow(id, verifiedSnippet);
     if (waiting || exchange?.snippet.hasPendingAsyncQuestion) {
       decisionRows.set(id, found);
       if (!existing) replaceCatalogRows(orderRows([...state.threads, found]));
