@@ -2407,10 +2407,18 @@
     </dialog>
     <dialog id="recorded-image" aria-labelledby="recorded-image-title">
       <header>
-        <h2 id="recorded-image-title" aria-label="Attached image">
+        <h2 id="recorded-image-title" aria-label="Attached image" aria-live="polite" aria-atomic="true">
           <span>Attached image</span><span class="recorded-image-compact" aria-hidden="true">Image</span>
         </h2>
-        <button id="recorded-image-size" class="secondary" type="button" hidden>Actual size</button>
+        <button id="recorded-image-prev" class="secondary image-step" type="button" aria-label="Previous image" title="Previous image" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+        </button>
+        <button id="recorded-image-next" class="secondary image-step" type="button" aria-label="Next image" title="Next image" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+        </button>
+        <button id="recorded-image-size" class="secondary" type="button" aria-label="Actual size" hidden>
+          <span>Actual size</span><span class="recorded-image-compact compact-zoom" aria-hidden="true">1:1</span>
+        </button>
         <button id="recorded-image-close" class="secondary" type="button" aria-label="Close" title="Close" autofocus>
           <span>Close</span><span class="recorded-image-compact" aria-hidden="true">×</span>
         </button>
