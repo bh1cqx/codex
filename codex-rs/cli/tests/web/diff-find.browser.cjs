@@ -111,7 +111,26 @@ async function check(browser, phone) {
       } else await page.keyboard.press("Control+f");
       await query.waitFor();
     }
+    await choose(paths[1]);
+    const removedLine = group(paths[1]).locator(".diff-code.removed .diff-line-text").last();
+    await removedLine.evaluate((line, text) => {
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      const start = line.textContent.indexOf(text), end = start + text.length;
+      if (start < 0) throw new Error("Expected the literal query in the removed line");
+      const range = new Range();
+      let offset = 0, node;
+      while ((node = walker.nextNode())) {
+        const next = offset + node.length;
+        if (offset <= start && start < next) range.setStart(node, start - offset);
+        if (offset < end && end <= next) { range.setEnd(node, end - offset); break; }
+        offset = next;
+      }
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }, needle);
     await show();
+    assert.equal(await query.inputValue(), needle);
+    await panel.getByText("1 of 2", { exact: true }).waitFor();
     await query.fill(needle.toLowerCase());
     async function hit(file, text, side, line, ordinal) {
       await page.waitForFunction(
