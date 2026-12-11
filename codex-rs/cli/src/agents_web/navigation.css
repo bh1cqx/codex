@@ -803,10 +803,42 @@
 .queued .queue-move[aria-disabled="true"] {
   opacity: 0.45;
 }
+#queued-list :is(.queue-edit, .queue-remove) .icon {
+  display: none;
+}
+#queued-list :is(.queue-edit, .queue-remove) > * {
+  pointer-events: none;
+}
+@container conversation (max-width: 540px) {
+  #queued[open] {
+    padding-inline: 0;
+  }
+  #queued-list li {
+    gap: 1px;
+  }
+  #queued-list :is(.queue-edit, .queue-remove) {
+    display: inline-grid;
+    place-items: center;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 2px;
+  }
+  #queued-list :is(.queue-edit, .queue-remove) .icon {
+    display: block;
+  }
+  #queued-list :is(.queue-edit, .queue-remove) span {
+    display: none;
+  }
+}
 @media (pointer: coarse) {
   .queued .queue-move {
     min-height: 44px;
     min-width: 32px;
+  }
+  @container conversation (max-width: 540px) {
+    #queued-list :is(.queue-edit, .queue-remove) {
+      min-height: 44px;
+    }
   }
 }
 .session-index:has(.session-row .scheduled) {

@@ -18502,16 +18502,19 @@ function renderQueue() {
             move.append(icon(symbol));
             row.append(move);
           }
-          const edit = button("Edit", "secondary queue-edit");
+          const edit = button("", "secondary queue-edit");
+          edit.append(icon("edit-name"), el("span", "", "Edit"));
+          edit.title = "Edit queued message";
           edit.setAttribute("aria-label", `Edit queued message ${preview.slice(0, 80)}`);
           row.append(edit);
-          const remove = button("Remove", "secondary queue-remove", (event) =>
+          const remove = button("", "secondary queue-remove", (event) =>
             busy(event.currentTarget, () => {
               if (account === state.catalogAccount && threadId === state.selectedId &&
                   !draftScope.pending && !accountResetting)
                 return moveQueuedToDraft(threadId, item.id);
             }),
           );
+          remove.append(icon("return-to-draft"), el("span", "", "Remove"));
           remove.title = "Move this queued message back to the composer";
           remove.setAttribute(
             "aria-label",

@@ -111,6 +111,35 @@ async function verify(browser, touch) {
         labels,
       );
     await order(p, ["First", "Second image", "Third"]);
+    const longPrompts = ["Alder", "Birch", "Cedar"].map(
+      (word) => `Check ${word} cabinet labels against the inventory before the next count.`,
+    );
+    if (touch) await p.addStyleTag({ content: "#queued { --prompt-font-size: 24px; --other-font-size: 24px; }" });
+    for (const [index, record] of [rows[0], rows[2], rows[3]].entries()) record.input[0].text = longPrompts[index];
+    notify();
+    await order(p, [longPrompts[0], longPrompts[1] + " image", longPrompts[2]]);
+    const entries = p.locator("#queued-list li");
+    for (const row of await entries.all()) {
+      const prompt = row.locator(":scope > span");
+      assert(await prompt.evaluate((label) => {
+        const range = new Range();
+        range.setStart(label.firstChild, 0);
+        range.setEnd(label.firstChild, label.textContent.indexOf(" cabinet"));
+        const style = getComputedStyle(label);
+        const canvas = document.createElement("canvas").getContext("2d");
+        canvas.font = style.font;
+        const ellipsis = label.scrollWidth > label.clientWidth ? canvas.measureText("…").width : 0;
+        return range.getBoundingClientRect().width + ellipsis <= label.clientWidth;
+      }), "the word distinguishing the queued prompt fits before the ellipsis");
+      for (const name of ["edit", "remove"]) {
+        const action = row.locator(`.queue-${name}`);
+        assert.equal(await action.locator(".icon").isVisible(), touch);
+        assert.equal(await action.locator("span").isVisible(), !touch);
+      }
+    }
+    for (const [index, record] of [rows[0], rows[2], rows[3]].entries()) record.input[0].text = ["First", "Second", "Third"][index];
+    notify();
+    await order(p, ["First", "Second image", "Third"]);
     assert.equal(await p.locator("#queued-count").innerText(), "Queued (3)");
     const edit = p.getByRole("button", { name: /^Edit queued message Second/ });
     const remove = p.getByRole("button", { name: /^Remove queued message Second/ });
