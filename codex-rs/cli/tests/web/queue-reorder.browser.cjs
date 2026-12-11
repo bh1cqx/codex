@@ -104,7 +104,7 @@ async function verify(browser, touch) {
       page.waitForFunction(
         (expected) =>
           JSON.stringify(
-            [...document.querySelectorAll("#queued-list li > span")].map(
+            [...document.querySelectorAll("#queued-list .queue-preview")].map(
               (el) => el.textContent,
             ),
           ) === JSON.stringify(expected),
@@ -120,7 +120,7 @@ async function verify(browser, touch) {
     await order(p, [longPrompts[0], longPrompts[1] + " image", longPrompts[2]]);
     const entries = p.locator("#queued-list li");
     for (const row of await entries.all()) {
-      const prompt = row.locator(":scope > span");
+      const prompt = row.locator(".queue-preview");
       assert(await prompt.evaluate((label) => {
         const range = new Range();
         range.setStart(label.firstChild, 0);
