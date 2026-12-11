@@ -434,7 +434,10 @@ async fn run_remote_compaction_request_v2(
                     client_session,
                     sess,
                     step_context,
-                    ResponsesStreamRequest::RemoteCompactionV2 { phase, retry_early_close },
+                    ResponsesStreamRequest::RemoteCompactionV2 {
+                        phase,
+                        retry_early_close,
+                    },
                 )
                 .or_cancel(cancellation)
                 .await??;

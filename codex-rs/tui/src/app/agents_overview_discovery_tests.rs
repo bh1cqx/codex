@@ -2644,7 +2644,9 @@ async fn cannot_rank_a_legacy_pin_without_a_confirmed_cursor() {
         }
     };
     let (result, ()) = tokio::join!(
-        crate::app::agents_overview_discovery::list_pinned_threads(&handle, /*archived*/ false),
+        crate::app::agents_overview_discovery::list_pinned_threads(
+            &handle, /*archived*/ false
+        ),
         serve
     );
     assert!(result.unwrap_err().contains("section order is unavailable"));

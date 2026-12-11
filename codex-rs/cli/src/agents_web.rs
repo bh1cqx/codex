@@ -617,7 +617,7 @@ async fn relay(
     let mut tab = BrowserTab::default();
     let mut directory_checks = tokio::task::JoinSet::new();
     let mut directory_results = tokio::task::JoinSet::new();
-    let mut directory_reads=HashMap::new();
+    let mut directory_reads = HashMap::new();
     let mut file_preview: Option<local_files::watch::Subscription> = None;
     let mut preferences = state.preferences.subscribe();
     let mut auto_answer_runs = state.auto_answers.subscribe();
@@ -1981,8 +1981,9 @@ fn client_message(
                 .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
             return Ok(Some(BrowserRequest::Goal(req.id.clone(), change)));
         }
-        JSONRPCMessage::Request(req) if matches!(&req.id, RequestId::String(id) if id.starts_with(session_directory::INTERNAL_ID_PREFIX))=>{
-            return Err(rpc_error(Some(&req.id),-32602,"Reserved request ID."));
+        JSONRPCMessage::Request(req) if matches!(&req.id, RequestId::String(id) if id.starts_with(session_directory::INTERNAL_ID_PREFIX)) =>
+        {
+            return Err(rpc_error(Some(&req.id), -32602, "Reserved request ID."));
         }
         JSONRPCMessage::Request(req) if req.method.starts_with("web/sessionDirectory/") => {
             let op = session_directory::Operation::parse(&req.method, req.params.as_ref())

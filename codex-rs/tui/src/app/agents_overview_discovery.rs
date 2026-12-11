@@ -96,7 +96,9 @@ async fn all_pins(
             Ok(page) => page,
             Err(TypedRequestError::Server { source, .. })
                 if matches!(source.code, -32602..=-32600)
-                    || (query.archived == Some(true) && source.code == -32603 && source.message.ends_with(NO_STATE_DB)) =>
+                    || (query.archived == Some(true)
+                        && source.code == -32603
+                        && source.message.ends_with(NO_STATE_DB)) =>
             {
                 return Ok(None);
             }
