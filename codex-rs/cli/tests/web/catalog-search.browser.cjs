@@ -23,7 +23,7 @@ threads[2].cwd = "/workspace/Cedar [v2]";
 threads[58].name = "Orchid compactor";
 const ids = threads.map(({ id }) => id);
 
-function catalog(searches, resumes, appearance = {}, onPeer) {
+function catalog(searches, resumes, appearance = {}, onPeer, onSearch) {
   return fixture(ids, ({ peer, id, method, params }) => {
     onPeer?.(peer);
     if (method === "thread/resume") resumes.push(params.threadId);
@@ -79,6 +79,7 @@ function catalog(searches, resumes, appearance = {}, onPeer) {
       });
     if (method === "thread/search") {
       searches.push(params.searchTerm);
+      onSearch?.(params.searchTerm);
       if (params.searchTerm === "offline") {
         peer.send(
           JSON.stringify({ id, error: { code: -32000, message: "Offline" } }),
@@ -506,10 +507,10 @@ async function verify(browser, width) {
     search = page.locator("#navigator-search");
   const dialog = page.locator("#navigator[open]");
   try {
-    let announce;
+    let announce, onSearch;
     await catalog(searches, resumes, {}, (peer) => {
       announce = (method, params) => peer.send(JSON.stringify({ method, params }));
-    })(page);
+    }, (term) => onSearch?.(term))(page);
     await page.goto(origin + "/#token=test");
     await row(1).locator(".snippet-line.agent").waitFor();
     const preview = await row(1)
@@ -639,7 +640,6 @@ async function verify(browser, width) {
       announce("thread/name/updated", { threadId: ids[8], threadName: threads[8].name });
       await query.fill(previousQuery);
       await options.waitFor();
-      const before = searches.length;
       await options.focus();
       await page.setViewportSize({ width: 700, height: 750 });
       const titleAction = page.getByRole("button", { name: "Search titles", exact: true });
@@ -647,12 +647,24 @@ async function verify(browser, width) {
       await page.setViewportSize({ width, height: 750 });
       await options.and(page.locator(":focus")).waitFor();
       await page.setViewportSize({ width: 700, height: 750 });
-      await global.press("Enter");
-      await dialog.waitFor();
+      const intentional = searches.length;
+      let timer;
+      const requested = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("The explicit Finder search did not reach the daemon")), 4000);
+        onSearch = (term) => { if (term === previousQuery) resolve(); };
+      });
+      try {
+        await Promise.all([requested, global.press("Enter"), dialog.waitFor()]);
+      } finally {
+        clearTimeout(timer);
+        onSearch = null;
+      }
+      assert.deepEqual(searches.slice(intentional), [previousQuery]);
       await page.setViewportSize({ width, height: 750 });
       await options.waitFor();
       await page.keyboard.press("Escape");
       await options.and(page.locator(":focus")).waitFor();
+      const before = searches.length;
       await options.tap();
       assert.equal(await options.getAttribute("aria-expanded"), "true");
       assert(await page.getByRole("button", { name: "Search titles", exact: true }).isVisible());
