@@ -3235,11 +3235,9 @@ impl ReplyRule {
         }
     }
 
-    fn for_elicitation(text: &str, tab: &BrowserTab) -> Option<Self> {
-        // Decode decimal bounds as JSON numbers before the protocol's untagged schema variants.
-        let value: WithParams<serde_json::Value> = serde_json::from_str(text).ok()?;
+    fn for_elicitation(wire: &serde_json::Value, tab: &BrowserTab) -> Option<Self> {
         let params: McpServerElicitationRequestParams =
-            serde_json::from_value(value.params).ok()?;
+            serde_json::from_value(wire.get("params")?.clone()).ok()?;
         if params.server_name.trim().is_empty() {
             return None;
         }
@@ -3251,7 +3249,10 @@ impl ReplyRule {
         Some(Self::Elicitation {
             owner: params.thread_id,
             generation: tab.selection_generation,
-            kind: elicitation::Kind::from_request(params.request)?,
+            kind: elicitation::Kind::from_request(
+                params.request,
+                &wire["params"]["requestedSchema"],
+            )?,
         })
     }
 
@@ -3337,10 +3338,14 @@ fn browser_daemon_message<'a>(
             }
         }
         (Some("mcpServer/elicitation/request"), Some(id)) => {
-            let Some(rule) = ReplyRule::for_elicitation(text, tab) else {
-                return None;
-            };
+            let mut wire: serde_json::Value = serde_json::from_str(text).ok()?;
+            let rule = ReplyRule::for_elicitation(&wire, tab)?;
             tab.pending.insert(id, rule);
+            if let Some(schema) = wire["params"].get_mut("requestedSchema")
+                && elicitation::encode_browser_numbers(schema)
+            {
+                return Some(Cow::Owned(wire.to_string()));
+            }
         }
         (Some("item/commandExecution/requestApproval"), Some(id)) => {
             let Some(rule) = ReplyRule::for_command(text) else {
@@ -3399,7 +3404,7 @@ fn browser_daemon_message<'a>(
     Some(Cow::Borrowed(text))
 }
 
-// Temporary side conversations forward their allowed frames unchanged.
+// Observe frames whose browser representation is unchanged.
 fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
     browser_daemon_message(text, tab, false).is_some()
 }
