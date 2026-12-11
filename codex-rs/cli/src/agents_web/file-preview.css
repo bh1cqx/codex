@@ -401,6 +401,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#recorded-image .image-step {
+  flex: none;
+  width: 32px;
+  padding-inline: 0;
+}
+#recorded-image .image-step[aria-disabled="true"] {
+  opacity: 0.5;
+}
+#recorded-image-prev svg {
+  transform: rotate(180deg);
+}
 .recorded-image-compact {
   display: none;
 }
@@ -409,6 +420,15 @@
     display: none;
   }
   .recorded-image-compact {
+    display: inline;
+  }
+  #recorded-image .compact-zoom {
+    display: none;
+  }
+  #recorded-image:has(.image-step:not([hidden])) #recorded-image-size > span:first-child {
+    display: none;
+  }
+  #recorded-image:has(.image-step:not([hidden])) .compact-zoom {
     display: inline;
   }
   #recorded-image-close {
