@@ -1,10 +1,74 @@
 const assert = require("node:assert/strict");
-const { chromium, webkit } = require("playwright");
+const { chromium, webkit, expect } = require("playwright/test");
 const {
   fixture,
   origin,
   scrollDuringNextRename,
 } = require("./row-actions.browser.cjs");
+
+async function checkLatePreviews(browser, touch) {
+  const page = await browser.newPage({
+    viewport: { width: touch ? 390 : 1360, height: 830 },
+    isMobile: touch, hasTouch: touch, reducedMotion: "reduce",
+  });
+  const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
+  const reader = "00000000-0000-4000-8000-000000000004";
+  const held = new Map();
+  try {
+    page.setDefaultTimeout(5000);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (text) => { window.copied = text; } },
+      });
+    });
+    await fixture([...ids, reader], ({ peer, method, params, id }) => {
+      if (!ids.includes(params?.threadId)) return false;
+      const send = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "thread/turns/list") {
+        send({ data: [{ id: "recent", status: "completed", items: [] }], nextCursor: null });
+      } else if (method === "thread/items/list") {
+        held.set(params.threadId, () => send({
+          data: [
+            { item: { id: "reply", type: "agentMessage", text: "The revised notes are ready." } },
+            { item: { id: "prompt", type: "userMessage", content: [{ type: "text", text: "Review the notebook." }] } },
+          ],
+          nextCursor: null,
+        }));
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + (touch ? "/" : "/?thread=" + reader) + "#token=test");
+    if (!touch) await page.locator("#message:enabled").waitFor();
+    await expect.poll(() => held.size).toBe(ids.length);
+    const entry = page.locator(`#session-entry-${ids[2]}`);
+    const more = entry.locator(".row-more");
+    const menu = page.locator("#row-menu");
+    if (touch) await more.tap();
+    else await more.click();
+    const copy = menu.getByRole("menuitem", { name: "Copy session link", exact: true });
+    await copy.focus();
+    await copy.scrollIntoViewIfNeeded();
+    const before = await copy.boundingBox();
+    const openerY = (await more.boundingBox()).y;
+    if (!touch) {
+      await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+      await page.mouse.down();
+    }
+    for (const deliver of held.values()) deliver();
+    await expect(page.locator("#session-list .snippet-line.agent")).toHaveCount(ids.length);
+    assert(await copy.isVisible(), "A late excerpt closed the menu of the same visible session");
+    const after = await copy.boundingBox();
+    assert(Math.abs((await more.boundingBox()).y - openerY) > 1, "The loaded excerpts must actually move the opener");
+    assert(Math.abs(after.x - before.x) <= 1 && Math.abs(after.y - before.y) <= 1,
+      "Loading excerpts must keep the visible action under the pointer");
+    if (touch) await copy.tap();
+    else await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.copied), `${origin}/?thread=${ids[2]}`);
+    assert.equal(new URL(page.url()).searchParams.get("thread"), touch ? null : reader);
+  } finally {
+    await page.close();
+  }
+}
 
 async function check(browser, touch) {
   const page = await browser.newPage({
@@ -261,7 +325,10 @@ async function check(browser, touch) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
-    for (const touch of [false, true]) await check(browser, touch);
+    for (const touch of [false, true]) {
+      await checkLatePreviews(browser, touch);
+      await check(browser, touch);
+    }
   } finally {
     await browser.close();
   }
