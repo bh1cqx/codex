@@ -4803,6 +4803,11 @@ $("reset-catalog-filters").onclick = () => {
 };
 const groupingSelect = $("grouping");
 let catalogGrouping = groupingSelect.value;
+function creationOrder(grouping) {
+  if (grouping === "created") return "desc";
+  if (grouping === "oldest") return "asc";
+  return null;
+}
 let catalogGroupChoices = [];
 function openCatalogGroups(event) {
   if (frame) renderCatalog();
@@ -6008,9 +6013,9 @@ function catalogEntries(
     if (thread.isPinned) {
       key = "pinned";
       label = "Pinned";
-    } else if (grouping === "recent" || grouping === "created") {
+    } else if (grouping === "recent" || creationOrder(grouping)) {
       key = grouping;
-      label = grouping === "created" ? "Newest created" : "Recent";
+      label = grouping === "recent" ? "Recent" : groupingSelect.selectedOptions[0].textContent;
     } else if (grouping === "day") {
       lastActive = recency(thread);
       const date = lastActive == null ? null : new Date(lastActive * 1000);
@@ -6061,7 +6066,7 @@ function catalogEntries(
   if (grouping === "project") qualifyProjectGroups(groups);
   if (grouping === "branch") labelBranchGroups(groups);
   else branchTails = undefined;
-  const showHeadings = (grouping !== "recent" && grouping !== "created") || groups.has("pinned");
+  const showHeadings = (grouping !== "recent" && !creationOrder(grouping)) || groups.has("pinned");
   const order = Object.keys(groupNames);
   const entries = [...groups]
     .sort(([a, left], [b, right]) => {
@@ -6997,7 +7002,7 @@ function renderCatalog(calendarChanged = false) {
     catalogColor,
     filter === "drafts" ? catalogDraftIds() : null,
     catalogDirectory,
-    catalogGrouping === "created",
+    creationOrder(catalogGrouping),
   );
   syncDecisionChecks();
   syncUnreadSearch();
@@ -7021,7 +7026,8 @@ function renderCatalog(calendarChanged = false) {
     catalogMatch = link ? null : sessionSearchPattern(query);
   }
   const grouping = catalogGrouping;
-  const timeLabel = grouping === "created" ? "Created" : "Last active";
+  const byCreation = creationOrder(grouping) !== null;
+  const timeLabel = byCreation ? "Created" : "Last active";
   const timeHeading = $("session-time-heading");
   if (timeHeading.textContent !== timeLabel) timeHeading.textContent = timeLabel;
   const draftAtDate =
@@ -7240,7 +7246,7 @@ function renderCatalog(calendarChanged = false) {
       continue;
     const timing = filter === "attention" && (key === "input" || key === "approval")
       && pendingDecisionTime(thread, state);
-    const catalogTime = grouping === "created" ? sessionTime(thread.createdAt) : recency(thread);
+    const catalogTime = byCreation ? sessionTime(thread.createdAt) : recency(thread);
     const color = colors?.[thread.id];
     const branch = recordedGitBranch(thread.gitInfo);
     const rowBranch =
