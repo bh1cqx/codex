@@ -163,12 +163,23 @@ async function verify(browser, mobile, detached) {
         val,
       );
     await find.waitFor();
+    const selectedTerm = await pane.locator("p").filter({ hasText: "Second COBALT-MARKER." }).evaluate((paragraph) => {
+      const text = paragraph.firstChild;
+      const word = "COBALT-MARKER", start = text.data.indexOf(word);
+      getSelection().setBaseAndExtent(text, start, text, start + word.length);
+      return word;
+    });
     if (mobile) await hit(find);
     else {
       await panel.getByRole("button", { name: "Close", exact: true }).focus();
       await page.keyboard.press("Control+f");
     }
     assert(await query.evaluate((e) => e === document.activeElement));
+    assert.equal(await query.inputValue(), selectedTerm);
+    await count("2 of 3 in preview");
+    await query.press("Enter");
+    await count("3 of 3 in preview");
+    await query.fill("");
     assert(await next.isDisabled());
     const before = readCount;
     for (const [q, expected] of [
