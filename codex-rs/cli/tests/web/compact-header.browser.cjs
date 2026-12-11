@@ -51,7 +51,7 @@ const items = [
     text: "The source and coverage checks are in. I’m waiting on the fixture comparison.",
   },
 ];
-function serve(page) {
+function serve(page, otherFont) {
   return fixture([id], ({ peer, method, id: seq, params }) => {
     let result;
     if (method === "web/preferences/get")
@@ -60,6 +60,7 @@ function serve(page) {
         palette: "codex",
         desktopActivityGroups: "collapsed",
         mobileActivityGroups: "collapsed",
+        ...(otherFont && { mobileFontSizes: { other: otherFont } }),
       };
     else if (method === "thread/list")
       result = {
@@ -94,7 +95,7 @@ function serve(page) {
     return true;
   })(page);
 }
-async function openHeader(browser, width, fixed = false) {
+async function openHeader(browser, width, fixed = false, otherFont) {
   const phone = width < 700;
   const ctx = await browser.newContext({
     viewport: { width, height: 844 },
@@ -108,7 +109,7 @@ async function openHeader(browser, width, fixed = false) {
   });
   const page = await ctx.newPage();
   await page.clock.setFixedTime(new Date("2026-05-29T03:01:00Z"));
-  await serve(page);
+  await serve(page, otherFont);
   await page.goto(
     `${origin}/?thread=${id}${fixed ? "&view=session" : ""}#token=test`,
   );
@@ -143,6 +144,46 @@ async function layout(page) {
     };
   });
 }
+async function verifyWorkingFont(browser, width, px) {
+  const {ctx, page} = await openHeader(browser, width, false, px);
+  try {
+    for (const dir of ["ltr", "rtl"]) {
+      const layout = await page.evaluate((direction) => {
+        document.documentElement.dir = direction;
+        const bounds = (node) => node.getBoundingClientRect().toJSON();
+        const ids = ["back", "find-prompt", "show-diff", "side-conversations", "session-details-toggle", "thread-actions"];
+        const buttons = ids.map((id) => {
+          const node = document.getElementById(id), box = bounds(node);
+          const target = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return {id, box, hit: target?.closest("button") === node};
+        });
+        const badge = document.querySelector('#thread-status .pill[data-status="working"]');
+        const text = new Range();
+        text.selectNodeContents(badge);
+        return {
+          width: document.documentElement.scrollWidth, buttons, badge: bounds(badge),
+          text: text.getBoundingClientRect().toJSON(), label: badge.textContent,
+          font: getComputedStyle(badge).fontSize,
+        };
+      }, dir);
+      assert.equal(layout.width, width, `Horizontal overflow at ${width}px, ${px}px, ${dir}`);
+      assert.equal(layout.label, "Working");
+      assert.equal(layout.font, `${px}px`);
+      assert(layout.text.left >= layout.badge.left - 1 && layout.text.right <= layout.badge.right + 1);
+      assert(layout.badge.left >= -1 && layout.badge.right <= width + 1);
+      for (const {id, box, hit} of layout.buttons) {
+        assert(box.width >= 44 && box.height >= 44 && hit, id);
+        assert(box.left >= -1 && box.right <= width + 1, id);
+        assert(box.right <= layout.badge.left + 1 || box.left >= layout.badge.right - 1 ||
+          box.bottom <= layout.badge.top + 1 || box.top >= layout.badge.bottom - 1,
+          `Working overlaps ${id} at ${width}px, ${px}px, ${dir}`);
+      }
+    }
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function verify(browser, width, fixed = false) {
   const { ctx, page } = await openHeader(browser, width, fixed),
     phone = width !== 1280;
@@ -183,9 +224,11 @@ async function verify(browser, width, fixed = false) {
         await badge.evaluate((n) => {
           const text = new Range();
           text.selectNodeContents(n);
+          const bounds = n.getBoundingClientRect();
+          const actions = document.getElementById("thread-actions").getBoundingClientRect();
           return (
-            text.getBoundingClientRect().right <=
-            n.parentElement.getBoundingClientRect().right + 1
+            text.getBoundingClientRect().right <= n.parentElement.getBoundingClientRect().right + 1 &&
+            bounds.top >= actions.top - 1 && bounds.bottom <= actions.bottom + 1
           );
         }),
         "The full working status fits beside the toolbar buttons",
@@ -574,7 +617,9 @@ if (require.main === module)
     try {
       await catalogHeader(b);
       await desktopCatalogHeader(b);
-      for (const w of [320, 390, 430, 1280]) await verify(b, w);
+      for (const w of [320, 371, 375, 390, 430, 1280]) await verify(b, w);
+      for (const width of [320, 371, 375, 390])
+        for (const px of [16, 18, 20, 24]) await verifyWorkingFont(b, width, px);
       await verify(b, 320, true);
       await scheduledHeader(b, 390, 14, false);
       await scheduledHeader(b, 320, 24, true);
