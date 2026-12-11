@@ -72,8 +72,18 @@ async function journey(browser, width) {
       id: "turn-" + key,
       status: "completed",
       items: [{ type: "userMessage", id: "prompt-" + key, content }],
-      startedAt: 100 + i,
+      startedAt: key === "dollar" ? null : 100 + i,
     }));
+    const repeated = "Review the @notes catalog";
+    const recalledDates = ["2025-03-04T18:06:00Z", "2025-04-19T21:44:00Z"];
+    for (const [i, date] of recalledDates.entries()) {
+      recorded.push({
+        id: "dated-turn-" + i, status: "completed", startedAt: Date.parse(date) / 1000,
+        items: [{ id: "dated-prompt-" + i, type: "userMessage", content: [
+          textPart(repeated, [at(repeated, "@notes", 0)]), mention(i ? b : a),
+        ] }],
+      });
+    }
     const thread = {
       id: threadId,
       name: "Local plugin fixture",
@@ -151,6 +161,21 @@ async function journey(browser, width) {
     await p.goto(uri);
     const editor = p.locator("#message:enabled");
     await p.locator('#messages [data-item-id="prompt-tagged"]').waitFor();
+    await editor.press("Control+r");
+    const recallQuery = p.locator("#navigator-search");
+    await recallQuery.fill("catalog");
+    const dated = p.locator('#navigator-list [role="option"]');
+    await dated.first().waitFor();
+    assert.equal(await dated.count(), 2);
+    for (const stamp of recalledDates) {
+      const time = dated.locator(`time[datetime="${new Date(stamp).toISOString()}"]`);
+      await time.waitFor();
+      assert.match(await time.innerText(), /2025.*\d:\d{2}/);
+      assert.match(await time.getAttribute("aria-label"), /^Turn started/);
+    }
+    const olderChoice = dated.filter({ has: p.locator(`time[datetime="${new Date(recalledDates[0]).toISOString()}"]`) });
+    if (touch) await olderChoice.tap(); else await olderChoice.press("Enter");
+    check((await submit()).input, repeated, [a], [["@notes", 0]]);
     async function recall(kind) {
       await editor.press("Control+r");
       const s = p.locator("#navigator-search");
@@ -164,6 +189,7 @@ async function journey(browser, width) {
       await s.fill(term);
       const option = p.locator('#navigator-list [role="option"]').first();
       await option.waitFor();
+      if (kind === "dollar") assert.equal(await option.locator("time").count(), 0);
       if (touch) await option.tap();
       else await s.press("Enter");
       await p.locator("#navigator[open]").waitFor({ state: "hidden" });
