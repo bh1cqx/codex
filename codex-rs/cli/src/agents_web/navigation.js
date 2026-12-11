@@ -2587,6 +2587,7 @@ export function installNavigator({
   const input = byId("navigator-search");
   const list = byId("navigator-list");
   const sortButton = byId("navigator-sort");
+  const groupNeedsYou = byId("group-needs-you");
   const more = byId("navigator-more");
   const retry = byId("navigator-retry");
   const empty = byId("navigator-empty");
@@ -2739,6 +2740,11 @@ export function installNavigator({
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
+        if (mode === "groups" && dialog.open) {
+          // Require a fresh choice before Enter can activate the group under a stale touch.
+          groupChoiceRemoved = true;
+          input.focus({ preventScroll: true });
+        }
       }
     },
     true,
@@ -2756,7 +2762,7 @@ export function installNavigator({
     if (
       (event.button !== 0 && event.button !== 1) ||
       !event.isPrimary ||
-      (!sessionSearch?.saved && !recentlyOpenedFirst) ||
+      (mode !== "groups" && !sessionSearch?.saved && !recentlyOpenedFirst) ||
       !key
     )
       return;
@@ -5040,6 +5046,8 @@ export function installNavigator({
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
+    groupNeedsYou.hidden = true;
+    groupNeedsYou.setAttribute("aria-pressed", "false");
     compositionStartValue = undefined;
     openedFromSearchAction = document.activeElement === byId("search-all-sessions");
     recentlyOpenedFirst = false;
@@ -5124,9 +5132,16 @@ export function installNavigator({
   }
 
   function drawGroups(previous = matches[selected]?.id, live = true) {
-    const pattern = sessionSearchPattern(input.value.trim());
+    const pattern = sessionSearchPattern((compositionStartValue ?? input.value).trim());
+    const groups = catalogGroupChoices();
+    const onlyWaiting = groupNeedsYou.getAttribute("aria-pressed") === "true";
+    const anyWaiting = groups.some((group) => group.waiting > 0);
+    if (!anyWaiting && !onlyWaiting && document.activeElement === groupNeedsYou)
+      input.focus({ preventScroll: true });
+    groupNeedsYou.hidden = !onlyWaiting && !anyWaiting;
     const rows = [];
-    for (const group of catalogGroupChoices()) {
+    for (const group of groups) {
+      if (onlyWaiting && !group.waiting) continue;
       const titleMatch = pattern?.exec(group.title);
       const detailMatch =
         !titleMatch && catalogMatch(group.detail, pattern, true);
@@ -5149,11 +5164,19 @@ export function installNavigator({
     if (live && previous && !rows.some((row) => row.id === previous))
       groupChoiceRemoved = true;
     let message = "";
-    if (!rows.length) message = "No matching groups.";
+    if (!rows.length)
+      message = onlyWaiting && !anyWaiting ? "No groups need a response." : "No matching groups.";
     else if (groupChoiceRemoved)
       message = "The selected group is no longer here. Choose another group.";
     draw(rows, message, previous);
   }
+  groupNeedsYou.onclick = () => {
+    if (mode !== "groups" || !current(generation)) return;
+    const enabled = groupNeedsYou.getAttribute("aria-pressed") === "true";
+    groupNeedsYou.setAttribute("aria-pressed", String(!enabled));
+    groupChoiceRemoved = false;
+    drawGroups(matches[selected]?.id, false);
+  };
   if (/Mac|iPhone|iPad/.test(navigator.platform))
     byId("switch-shortcut").textContent = "⌘ K";
   for (const trigger of byId("session-activity").querySelectorAll("button")) {
