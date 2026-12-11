@@ -195,7 +195,7 @@
   flex: 1 1 12ch;
   min-width: 0;
 }
-#navigator-sort {
+:is(#navigator-sort, #group-needs-you) {
   margin-inline-start: auto;
   padding-inline: 8px;
   font-size: var(--other-font-size, 12px);
@@ -205,7 +205,7 @@
   color: var(--muted);
   white-space: nowrap;
 }
-#navigator-sort[aria-pressed="true"] {
+:is(#navigator-sort, #group-needs-you)[aria-pressed="true"] {
   background: var(--selected);
   color: var(--accent);
 }
