@@ -492,8 +492,21 @@ async function verify(browser, touch, indexed) {
     assert.equal(await page.locator("#grouping").inputValue(), "color");
     assert(await filter("all").evaluate((el) => el === document.activeElement));
     assert(!(await clear.isVisible()));
+    const undo = page.getByRole("button", { name: "Restore cleared filters and search", exact: true });
+    await undo.waitFor();
+    await hit(page.locator("#refresh"));
+    await undo.waitFor();
+    if (touch) await undo.tap();
+    else await undo.press("Enter");
+    await expectIds([0]);
+    assert.equal(await query.inputValue(), "tests");
+    assert.equal(await filter("attention").getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator("#grouping").inputValue(), "color");
+    assert(await clear.isVisible());
+    await hit(clear);
     await query.fill("no such session");
     await expectIds([]);
+    assert(await undo.isHidden());
     await hit(clear);
     await expectIds(rows.map((_, i) => i));
   } finally {

@@ -394,6 +394,14 @@ async function check(browser, phone) {
     await row(sessions[55]).locator(".row-title mark").waitFor();
     await row(sessions[0]).waitFor();
 
+    const previousQueries = queries.length;
+    await action(button("Clear filters and search"));
+    await action(button("Restore cleared filters and search"));
+    await row(sessions[55]).locator(".row-title mark").waitFor();
+    assert.equal(await query.inputValue(), term);
+    assert(queries.slice(previousQueries).some((request) =>
+      request.cwd === directory && request.searchTerm === term && request.cursor));
+
     await query.fill(distant.name);
     await count(0);
     assert(!queries.some((p) => p.searchTerm === distant.name));

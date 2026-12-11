@@ -352,6 +352,7 @@ const client = createAgentClient({
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   beforeDisconnect(current) {
+    clearedCatalogFilters = null;
     reconnectFilter =
       !sessionWindow && !accountResetting && !draftScope.pending &&
       catalogOwner === current.catalogAccount && selectionOwner &&
@@ -4892,14 +4893,59 @@ $("filter-draft-attachments").onclick = () => {
   rememberFilterChoice();
   renderCatalog();
 };
-$("reset-catalog-filters").onclick = () => {
+const resetCatalog = $("reset-catalog-filters");
+let clearedCatalogFilters, displayedCatalogReset, pressedCatalogReset;
+function catalogResetAction() {
+  if (accountResetting || draftScope.pending || catalogOwner !== state.catalogAccount) return null;
+  if (filter !== "all" || catalogDirectory || catalogColor || catalogQueryText().trim())
+    return [state.catalogAccount, filter, catalogDirectory, catalogColor, draftsWithAttachments, catalogQueryText()];
+  if (clearedCatalogFilters?.account === state.catalogAccount && clearedCatalogFilters.grouping === catalogGrouping)
+    return clearedCatalogFilters;
+  return null;
+}
+resetCatalog.onpointerdown = () => { pressedCatalogReset = displayedCatalogReset; };
+resetCatalog.onpointercancel = () => { pressedCatalogReset = null; };
+resetCatalog.onblur = () => { if (pressedCatalogReset !== undefined) pressedCatalogReset = null; };
+resetCatalog.onkeydown = (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  if (event.repeat || isCompositionKey(event)) event.preventDefault();
+  else pressedCatalogReset = displayedCatalogReset;
+};
+resetCatalog.onclick = (event) => {
+  const action = pressedCatalogReset === undefined && !event.detail ? displayedCatalogReset : pressedCatalogReset;
+  pressedCatalogReset = undefined;
+  if (!action || !sameRowVersion(displayedCatalogReset, action) ||
+      !sameRowVersion(catalogResetAction(), action)) return;
   reconnectFilter = null;
-  filter = "all";
-  catalogDirectory = "";
-  catalogColor = "";
-  setCatalogQuery("");
+  if (action === clearedCatalogFilters) {
+    const saved = clearedCatalogFilters;
+    clearedCatalogFilters = null;
+    filter = saved.filter;
+    pendingDirectoryFilter = catalogDirectory = saved.directory;
+    catalogColor = saved.color;
+    draftsWithAttachments = saved.attachments;
+    setCatalogQuery(saved.query);
+    client.setCatalogFilter(catalogColor, filter === "drafts" ? catalogDraftIds() : null,
+      catalogDirectory, creationOrder(catalogGrouping), saved.pageLimit);
+  } else {
+    const lookup = catalogLookupBookmark();
+    clearedCatalogFilters = {
+      account: state.catalogAccount, grouping: catalogGrouping, filter,
+      directory: catalogDirectory, color: catalogColor, attachments: draftsWithAttachments, query: catalogQueryText(),
+      pageLimit: client.catalogPageLimit,
+      lookup,
+    };
+    filter = "all";
+    pendingDirectoryFilter = catalogDirectory = catalogColor = "";
+    setCatalogQuery("");
+  }
+  checkClearedDrafts = false;
   renderCatalog();
   activeCatalogFilter()?.focus({ preventScroll: true });
+  if (action.lookup) {
+    pendingCatalogReturn = { account: action.account, scope: catalogReturnScope(), lookup: action.lookup, currentTab: true };
+    resumeCatalogReturn();
+  }
 };
 const groupingSelect = $("grouping");
 let catalogGrouping = groupingSelect.value;
@@ -6568,7 +6614,7 @@ async function restoreCatalogLookup(saved) {
   const { kind, limit, owner } = saved.lookup;
   saved.loading = true;
   try {
-    if ((await checkFilterOwner(true)) !== owner) {
+    if (!saved.currentTab && (await checkFilterOwner(true)) !== owner) {
       if (pendingCatalogReturn === saved) pendingCatalogReturn = null;
       return;
     }
@@ -7045,6 +7091,7 @@ function syncFilterOwner(owner, principal) {
     reloadCatalogPosition = false;
   }
   if (changed || unknown) {
+    clearedCatalogFilters = null;
     catalogColor = catalogDirectory = pendingDirectoryFilter = "";
     filter = "all";
     setCatalogQuery("");
@@ -7817,10 +7864,23 @@ function renderCatalog(calendarChanged = false) {
   }
   const empty = $("list-empty");
   empty.hidden = visible.length > 0;
-  const reset = $("reset-catalog-filters");
-  if (!filtered && document.activeElement === reset)
+  if (filtered || clearedCatalogFilters?.grouping !== grouping ||
+      clearedCatalogFilters?.account !== state.catalogAccount) clearedCatalogFilters = null;
+  displayedCatalogReset = catalogResetAction();
+  if (!displayedCatalogReset && document.activeElement === resetCatalog)
     activeCatalogFilter()?.focus({ preventScroll: true });
-  reset.hidden = !filtered;
+  resetCatalog.hidden = !displayedCatalogReset;
+  const undo = Boolean(clearedCatalogFilters);
+  const label = undo ? "Restore cleared filters and search" : "Clear filters and search";
+  if (resetCatalog.title !== label) {
+    resetCatalog.toggleAttribute("data-undo", undo);
+    resetCatalog.title = label;
+    resetCatalog.setAttribute("aria-label", label);
+    resetCatalog.querySelector("span").firstChild.data = undo ? "Undo" : "Clear";
+    resetCatalog.querySelector("span span").textContent = undo ? " clear" : " filters";
+    resetCatalog.querySelector("path").setAttribute("display", undo ? "none" : "inline");
+    resetCatalog.querySelector("use").setAttribute("display", undo ? "inline" : "none");
+  }
   syncCatalogPaging(link);
   if (!empty.hidden) {
     if (state.connection !== "connected")
