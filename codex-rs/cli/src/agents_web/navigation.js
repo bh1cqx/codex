@@ -5,6 +5,7 @@ import { parseQuestionReply } from "./questions.js";
 import {
   canAcceptCatalogInput,
   exactSessionId,
+  recalledPluginPrompt,
   excerptDisplayEnd,
   isStreamRetry,
   itemLifecycle,
@@ -2942,7 +2943,7 @@ export function installNavigator({
     if (mode === "sessions" || mode === "project") openThread(item.id);
     else if (mode === "recall") {
       if (ownerVisit())
-        restorePrompt(sourceThreadId, item.text, recallSelection);
+        restorePrompt(sourceThreadId, item.text, recallSelection, item.bindings);
     } else {
       const target = byId("messages").querySelector(
         `[data-item-id="${CSS.escape(item.id)}"]`,
@@ -4510,10 +4511,7 @@ export function installNavigator({
             parseQuestionReply(item)
           )
             continue;
-          const text = (item.content ?? [])
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("");
+          const { text, bindings } = recalledPluginPrompt(item.content);
           if (!text.trim()) continue;
           const hit = loadedMessageMatch(text, filter);
           if (filter && !hit) continue;
@@ -4521,6 +4519,7 @@ export function installNavigator({
             id: JSON.stringify([turn.id, item.id]),
             title: text,
             text,
+            bindings,
             titleMatch: hit && matchAt(text, hit.start, hit.end, true),
           });
         }

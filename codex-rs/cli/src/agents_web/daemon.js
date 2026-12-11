@@ -305,6 +305,249 @@ export function skillInputs(text, catalog) {
   return catalogSkills(unboundSkills(text, []), catalog);
 }
 
+// Bindings use browser string offsets while editing. App-server text elements use UTF-8 byte offsets.
+function pluginTokenRanges(text, labels) {
+  const matches = [];
+  for (const label of labels) {
+    if (!label) continue;
+    for (const sigil of ["@", "$"]) {
+      const token = sigil + label;
+      let pos = 0;
+      while ((pos = text.indexOf(token, pos)) !== -1) {
+        const start = pos;
+        pos += token.length;
+        if (
+          /[\p{L}\p{N}_-]/u.test(text[start - 1] || "") ||
+          /[\p{L}\p{N}_-]/u.test(text[pos] || "")
+        )
+          continue;
+        matches.push({ start, end: pos });
+      }
+    }
+  }
+  return matches.sort((a, b) => a.start - b.start || b.end - a.end);
+}
+
+export function recalledPluginPrompt(content, separator = "") {
+  const inputs = Array.isArray(content) ? content : [];
+  const textParts = inputs.filter(
+    (part) => part?.type === "text" && typeof part.text === "string",
+  );
+  const text = textParts.map((part) => part.text).join(separator);
+  const mentions = inputs.filter(
+    (part) =>
+      part?.type === "mention" &&
+      typeof part.name === "string" &&
+      typeof part.path === "string" &&
+      /^plugin:\/\/[^?\s]+(?:\?[^\s]*)?$/.test(part.path),
+  );
+  if (!mentions.length && !text.includes("plugin://"))
+    return { text, bindings: [] };
+  const annotations = [];
+  let offset = 0;
+  for (const part of textParts) {
+    if (!Array.isArray(part.text_elements) || !part.text_elements.length) {
+      offset += part.text.length + separator.length;
+      continue;
+    }
+    const points = new Map([[0, 0]]);
+    let index = 0,
+      byte = 0;
+    for (const ch of part.text) {
+      const cp = ch.codePointAt(0);
+      byte += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+      index += ch.length;
+      points.set(byte, index);
+    }
+    for (const el of part.text_elements || []) {
+      const range = el?.byteRange || el?.byte_range;
+      const start = points.get(range?.start),
+        end = points.get(range?.end);
+      if (start !== undefined && end > start)
+        annotations.push({
+          start: offset + start,
+          end: offset + end,
+          placeholder: el.placeholder,
+        });
+    }
+    offset += part.text.length + separator.length;
+  }
+
+  const edits = [];
+  const shown = [];
+  let cursor = 0,
+    size = 0;
+  const candidates = [];
+  for (const m of text.matchAll(
+    /\[(@[^\]\r\n]+)\]\((plugin:\/\/[^\s()]+)\)/g,
+  )) {
+    const [original, token, path] = m;
+    if (!path.slice(9).split("?")[0]) continue;
+    const attr = annotations.find(
+      (a) => a.start === m.index && a.end === m.index + original.length,
+    );
+    if (
+      attr &&
+      typeof attr.placeholder === "string" &&
+      attr.placeholder !== token
+    )
+      continue;
+    const before = text.slice(cursor, m.index);
+    shown.push(before, token);
+    size += before.length;
+    candidates.push({
+      start: size,
+      end: size + token.length,
+      name: token.slice(1),
+      path,
+    });
+    size += token.length;
+    cursor = m.index + original.length;
+    edits.push({ end: cursor, removed: original.length - token.length });
+  }
+  shown.push(text.slice(cursor));
+  const display = shown.join("");
+  const mapped = (position) =>
+    position -
+    edits.reduce((n, e) => n + (e.end <= position ? e.removed : 0), 0);
+  const covered = (a, b) => a.start < b.end && b.start < a.end;
+  const attributed = annotations.map((a) => ({
+    start: mapped(a.start),
+    end: mapped(a.end),
+    placeholder: a.placeholder,
+  }));
+  const bindings = candidates.slice();
+  const matchedLinks = new Set();
+  for (const part of mentions) {
+    const link = candidates.find(
+      (c) => c.path === part.path && !matchedLinks.has(c),
+    );
+    if (link) {
+      link.name = part.name;
+      matchedLinks.add(link);
+      continue;
+    }
+    const slug = part.path.slice(9).split(/[?@]/, 1)[0];
+    const labels = new Set([part.name, slug]);
+    if (slug.toLowerCase() === part.name.toLowerCase().replace(/\s+/g, "-"))
+      labels.add(part.name.replace(/\s+/g, "-"));
+    const ranges = pluginTokenRanges(display, labels).filter(
+      (r) => !bindings.some((b) => b.start !== null && covered(r, b)),
+    );
+    const selected = ranges.find((r) =>
+      attributed.some(
+        (a) =>
+          a.start === r.start &&
+          a.end === r.end &&
+          (a.placeholder == null ||
+            a.placeholder === display.slice(r.start, r.end)),
+      ),
+    );
+    const plain = ranges.filter((r) => !attributed.some((a) => covered(r, a)));
+    const range = selected || (plain.length === 1 ? plain[0] : null);
+    if (range) bindings.push({ ...range, name: part.name, path: part.path });
+    else if (plain.length > 1) {
+      bindings.push({
+        start: null,
+        name: part.name,
+        path: part.path,
+        candidates: plain,
+      });
+    }
+  }
+  return { text: display, bindings };
+}
+
+export function editPluginBindings(before, after, bindings, selection) {
+  if (!bindings.length || before === after) return bindings;
+  const change = (start, end) =>
+    before.slice(0, start) === after.slice(0, start) &&
+    after.length >= start + before.length - end &&
+    after.endsWith(before.slice(end));
+  let start, end;
+  if (selection && change(selection.start, selection.end)) {
+    ({ start, end } = selection);
+    let right = end + after.length - before.length;
+    // A paste or accessibility edit can replace the whole field and retain its original prefix.
+    while (start < end && start < right && before[start] === after[start])
+      start++;
+    while (
+      end > start &&
+      right > start &&
+      before[end - 1] === after[right - 1]
+    ) {
+      end--;
+      right--;
+    }
+  } else {
+    start = 0;
+    while (
+      start < before.length &&
+      start < after.length &&
+      before[start] === after[start]
+    )
+      start++;
+    end = before.length;
+    let right = after.length;
+    while (
+      end > start &&
+      right > start &&
+      before[end - 1] === after[right - 1]
+    ) {
+      end--;
+      right--;
+    }
+  }
+  const delta = after.length - before.length;
+  function move(range) {
+    const shift = range.end <= start ? 0 : range.start >= end ? delta : null;
+    if (shift === null) return null;
+    const next = { start: range.start + shift, end: range.end + shift };
+    if (
+      before.slice(range.start, range.end) !==
+        after.slice(next.start, next.end) ||
+      /[\p{L}\p{N}_-]/u.test(after[next.start - 1] || "") ||
+      /[\p{L}\p{N}_-]/u.test(after[next.end] || "")
+    )
+      return null;
+    return next;
+  }
+  const result = [];
+  for (const binding of bindings) {
+    if (binding.start === null) {
+      const candidates = binding.candidates.map(move);
+      if (candidates.every(Boolean)) result.push({ ...binding, candidates });
+    } else {
+      const range = move(binding);
+      if (range) result.push({ ...binding, ...range });
+    }
+  }
+  return result;
+}
+
+function pluginInput(text, bindings) {
+  const encode = new TextEncoder();
+  let position = 0,
+    bytes = 0;
+  const placed = bindings.filter(b => b.start !== null).sort((a, b) => a.start - b.start);
+  const elements = placed.map(b => {
+      bytes += encode.encode(text.slice(position, b.start)).length;
+      const start = bytes,
+        token = text.slice(b.start, b.end);
+      bytes += encode.encode(token).length;
+      position = b.end;
+      return { byteRange: { start, end: bytes }, placeholder: token };
+    });
+  return {
+    elements,
+    mentions: [...placed, ...bindings.filter(b => b.start === null)].map(({ name, path }) => ({
+      type: "mention",
+      name,
+      path,
+    })),
+  };
+}
+
 const permissionLabels = {
   ":workspace": "Ask for approval",
   ":approve-for-me": "Approve for me",
@@ -9006,6 +9249,7 @@ export function createAgentClient({
     attachments = [],
     clientUserMessageId = crypto.randomUUID(),
     bindMentions = true,
+    plugins = [],
   ) {
     const threadId = writableThread();
     const peer = socket,
@@ -9017,7 +9261,11 @@ export function createAgentClient({
     const parts = attachments.map((item) =>
       typeof item === "string" ? { type: "image", url: item } : item,
     );
-    const refs = bindMentions ? unboundSkills(text, parts) : [];
+    const { elements, mentions } = pluginInput(text, plugins);
+    const skillText = plugins.length ? plugins.flatMap(b => b.start === null ? b.candidates : [b])
+      .sort((a, b) => b.start-a.start).reduce((value, r) =>
+        value.slice(0, r.start) + " ".repeat(r.end-r.start) + value.slice(r.end), text) : text;
+    const refs = bindMentions ? unboundSkills(skillText, parts) : [];
     const skills = refs.length ? catalogSkills(refs, await listSkills()) : [];
     if (
       peer !== socket ||
@@ -9032,7 +9280,8 @@ export function createAgentClient({
     const params = {
       threadId,
       input: [
-        ...(text ? [{ type: "text", text, text_elements: [] }] : []),
+        ...(text ? [{ type: "text", text, text_elements: elements }] : []),
+        ...mentions,
         ...skills,
         ...parts,
       ],
@@ -9049,6 +9298,7 @@ export function createAgentClient({
         id: key,
         text,
         images: [...attachments],
+        plugins,
       };
       if (temporary) {
         temporaryDrafts.set(key, draft);
@@ -9570,8 +9820,8 @@ export function createAgentClient({
         );
       return request("thread/compact/start", { threadId });
     },
-    send: (text, attachments, id) => deliver(text, false, attachments, id),
-    queue: (text, attachments, id) => deliver(text, true, attachments, id),
+    send: (text, attachments, id, plugins) => deliver(text, false, attachments, id, true, plugins),
+    queue: (text, attachments, id, plugins) => deliver(text, true, attachments, id, true, plugins),
     async requestSlackShare(recipient, message, deliveryId) {
       const [destination] = slackRecipientList([recipient]);
       if (!destination) throw new Error("Choose a Slack recipient.");

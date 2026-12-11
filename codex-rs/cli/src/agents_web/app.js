@@ -3,6 +3,8 @@ import {
   itemLifecycle,
   canAcceptCatalogInput,
   editableQueueText,
+  editPluginBindings,
+  recalledPluginPrompt,
   catalogOperationLabel,
   checkpointPrompt,
   commandSummary,
@@ -789,6 +791,60 @@ function rememberReconnectOwner(id) {
 }
 
 const draftPrefix = draftScope.prefix + "codex-draft:";
+const pluginDrafts = new Map();
+const pluginDraftKey = (id) => draftScope.prefix + "codex-plugin-draft:" + id;
+function draftPlugins(id, text) {
+  if (!id || !text) return [];
+  let saved = pluginDrafts.get(id);
+  if (saved === undefined) {
+    try {
+      saved = JSON.parse(sessionStorage.getItem(pluginDraftKey(id)));
+    } catch {}
+    pluginDrafts.set(id, saved || null);
+  }
+  if (saved?.text !== text || !Array.isArray(saved.bindings)) return [];
+  const validRange = (r) =>
+    Number.isSafeInteger(r?.start) &&
+    Number.isSafeInteger(r.end) &&
+    r.start >= 0 &&
+    r.end > r.start &&
+    r.end <= text.length &&
+    /^[@$]/.test(text.slice(r.start, r.end));
+  return saved.bindings.filter(
+    (b) =>
+      typeof b?.name === "string" &&
+      typeof b.path === "string" &&
+      /^plugin:\/\/[^?\s]+(?:\?[^\s]*)?$/.test(b.path) &&
+      (b.start === null
+        ? Array.isArray(b.candidates) &&
+          b.candidates.length > 1 &&
+          b.candidates.every(validRange)
+        : validRange(b)),
+  );
+}
+function saveDraftPlugins(id, text, bindings) {
+  const saved = bindings?.length ? { text, bindings } : null;
+  if (!saved && !pluginDrafts.get(id)) return;
+  pluginDrafts.set(id, saved);
+  try {
+    if (saved)
+      sessionStorage.setItem(pluginDraftKey(id), JSON.stringify(saved));
+    else sessionStorage.removeItem(pluginDraftKey(id));
+  } catch {}
+}
+function offsetPlugins(bindings, offset) {
+  return (bindings || []).map((b) =>
+    b.start === null
+      ? {
+          ...b,
+          candidates: b.candidates.map((r) => ({
+            start: r.start + offset,
+            end: r.end + offset,
+          })),
+        }
+      : { ...b, start: b.start + offset, end: b.end + offset },
+  );
+}
 const draftOrderKey = draftScope.prefix + "codex-draft-edit-order";
 const draftEdits = new Map();
 let editSequence = 0;
@@ -1881,7 +1937,7 @@ async function useRecoveredDraft(draft) {
       state.thread.canAcceptDirectInput === false
     )
       return;
-    appendToDraft(draft.sideId, draft.text, draft.images, MAX_WEB_FRAME_BYTES);
+    appendToDraft(draft.sideId, draft.text, draft.images, MAX_WEB_FRAME_BYTES, draft.plugins);
     recordDraftDelivery({ id: draft.id, status: "settled" });
     return;
   }
@@ -1912,7 +1968,7 @@ async function useRecoveredDraft(draft) {
             typeof part === "string" ? { type: "image", url: part } : part,
           ),
         );
-  appendToDraft(target, draft.text, attachments, MAX_WEB_FRAME_BYTES);
+  appendToDraft(target, draft.text, attachments, MAX_WEB_FRAME_BYTES, draft.plugins);
   recordDraftDelivery({ id: draft.id, status: "settled" });
 }
 function renderUnconfirmedDrafts() {
@@ -12349,7 +12405,7 @@ function recordDraftEdit(id, present) {
   }
   return moved;
 }
-function writeDraft(id, text) {
+function writeDraft(id, text, bindings, selection) {
   if (!id) return;
   if (text) {
     draftScope.claim();
@@ -12359,6 +12415,8 @@ function writeDraft(id, text) {
   const hadDraft = hasDraft(id);
   const showExcerpt = filter === "drafts" || catalogMatch;
   const previous = readDraft(id);
+  const plugins = draftPlugins(id, previous);
+  saveDraftPlugins(id, text, bindings ?? editPluginBindings(previous, text, plugins, selection));
   const before = showExcerpt && draftExcerpt(previous);
   if (text) drafts.set(id, text);
   else drafts.delete(id);
@@ -12463,6 +12521,7 @@ const sideCommands = new Set([
 const messageBox = $("message");
 const undoRecall = $("undo-recall");
 let recallEdit;
+let pluginEditSelection;
 
 function readComposerSelection() {
   return {
@@ -12470,20 +12529,28 @@ function readComposerSelection() {
     start: messageBox.selectionStart,
     end: messageBox.selectionEnd,
     direction: messageBox.selectionDirection,
+    plugins: draftPlugins(selected, messageBox.value),
   };
 }
-function restorePrompt(id, text, opening) {
+function restorePrompt(id, text, opening, plugins = []) {
   if (!recallWritable(id)) return;
-  text = text.replace(/\r\n?/g, "\n");
+  const normalized = text.replace(/\r\n?/g, "\n");
+  if (normalized !== text) {
+    const pos = i => text.slice(0,i).replace(/\r\n?/g, "\n").length;
+    plugins = plugins.map(b => b.start === null
+      ? { ...b, candidates:b.candidates.map(r=>({start:pos(r.start),end:pos(r.end)})) }
+      : { ...b,start:pos(b.start),end:pos(b.end) });
+    text = normalized;
+  }
   const before =
     opening.text === messageBox.value ? opening : readComposerSelection();
-  if (text === before.text) {
+  if (text === before.text && JSON.stringify(plugins) === JSON.stringify(before.plugins)) {
     messageBox.focus({ preventScroll: true });
     messageBox.setSelectionRange(text.length, text.length);
     return;
   }
   const visit = client.sessionVisit(id, { allowOffline: true });
-  applyRecallEdit({ visit, before, text }, false);
+  applyRecallEdit({ visit, before, text, plugins }, false);
 }
 function recallWritable(id) {
   const available = client.historyAvailability(id);
@@ -12506,6 +12573,7 @@ function applyRecallEdit(edit, undo) {
   if (undo)
     messageBox.setSelectionRange(before.start, before.end, before.direction);
   else messageBox.setSelectionRange(text.length, text.length);
+  writeDraft(selected, messageBox.value, undo ? before.plugins : edit.plugins);
   messageBox.dispatchEvent(new Event("input"));
   edit.undone = undo;
   recallEdit = edit;
@@ -12527,6 +12595,10 @@ function stepRecallEdit(undo) {
 }
 undoRecall.onclick = () => stepRecallEdit(!recallEdit?.undone);
 messageBox.addEventListener("beforeinput", (event) => {
+  pluginEditSelection = draftPlugins(selected, messageBox.value).length ? {
+    id: selected, text: messageBox.value, start: messageBox.selectionStart, end: messageBox.selectionEnd,
+  } : null;
+
   // Replacing text can briefly shrink the composer before its final size is measured.
   if (
     followingLatest &&
@@ -14131,7 +14203,7 @@ function restoredAttachment(part) {
     size: part.url?.length ?? 0,
   };
 }
-function appendToDraft(id, text, attachments, maxBytes = Infinity) {
+function appendToDraft(id, text, attachments, maxBytes = Infinity, plugins = []) {
   const active = selected === id;
   const retained = sending.get(id) === "retained";
   const current = retained ? "" : active ? messageBox.value : readDraft(id);
@@ -14149,7 +14221,8 @@ function appendToDraft(id, text, attachments, maxBytes = Infinity) {
     );
   if (retained && text) sending.set(id, "delivery");
   if (!retained || text) {
-    writeDraft(id, next);
+    const shifted = offsetPlugins(plugins, current && text ? current.length+2 : current.length);
+    writeDraft(id, next, [...draftPlugins(id,current),...shifted]);
     if (active) messageBox.value = next;
   }
   setAttachments(id, merged);
@@ -14527,7 +14600,9 @@ $("message").oninput = () => {
   if (canUndoAttachment()) removedAttachment.keyboard = false;
   manualCommands = false;
   dismissedPicker = "";
-  writeDraft(selected, $("message").value);
+  const sel = pluginEditSelection;
+  pluginEditSelection = null;
+  writeDraft(selected, messageBox.value, undefined, sel && sel.id === selected && sel.text === readDraft(selected) ? sel : undefined);
   if (state) renderDraftActions();
 };
 $("message").onkeydown = (event) => {
@@ -14589,6 +14664,7 @@ async function deliverDraft(id, text, images, dispatch) {
   if (removedAttachment?.threadId === id) removedAttachment = null;
   const temporary = sideSelected() && state.sideStorage === "temporary";
   const key = crypto.randomUUID();
+  const plugins = draftPlugins(id, text);
   const stored = recordDraftDelivery({
     id: key,
     target: temporary ? "temporary" : "composer",
@@ -14596,6 +14672,7 @@ async function deliverDraft(id, text, images, dispatch) {
     sideId: id,
     text,
     images,
+    plugins,
     attachmentNames: images.map((image) => image.name),
     status: "sending",
   });
@@ -14609,7 +14686,7 @@ async function deliverDraft(id, text, images, dispatch) {
     composerState();
   }
   try {
-    await dispatch(images.map(attachmentInput), key);
+    await dispatch(images.map(attachmentInput), key, plugins);
   } catch (error) {
     if (
       error.deliveryUnconfirmed ||
@@ -14625,7 +14702,9 @@ async function deliverDraft(id, text, images, dispatch) {
       if (stored || sending.get(id) !== "retained") {
         const restored = [text, readDraft(id)].filter(Boolean).join("\n\n");
         if (stored) setAttachments(id, [...images, ...attachmentsFor(id)]);
-        writeDraft(id, restored);
+        const current = readDraft(id);
+        const retained = offsetPlugins(draftPlugins(id,current), text && current ? text.length+2 : text.length);
+        writeDraft(id, restored, [...plugins,...retained]);
         if (state.selectedId === id) messageBox.value = restored;
       }
       recordDraftDelivery({ id: key, status: "settled" });
@@ -14668,8 +14747,8 @@ $("composer").onsubmit = async (event) => {
   sending.set(id, command && !submitsPrompt ? "command" : "delivery");
   try {
     if (!command) {
-      await deliverDraft(id, text, images, (parts, key) =>
-        queue ? client.queue(text, parts, key) : client.send(text, parts, key),
+      await deliverDraft(id, text, images, (parts, key, plugins) =>
+        queue ? client.queue(text, parts, key, plugins) : client.send(text, parts, key, plugins),
       );
       return;
     }
@@ -18130,14 +18209,11 @@ async function moveQueuedToDraft(threadId, queuedSubmissionId) {
       queuedSubmissionId,
       threadId,
       (input, hasTemporaryBackup) => {
-        const text = input
-          .filter((part) => part.type === "text" && part.text)
-          .map((part) => part.text)
-          .join("\n\n");
+        const { text, bindings: plugins } = recalledPluginPrompt(input.filter(part => part.type !== "text" || part.text), "\n\n");
         const images = input
-          .filter((part) => part.type !== "text")
+          .filter((part) => part.type !== "text" && !plugins.some(b => part.type === "mention" && b.name === part.name && b.path === part.path))
           .map(restoredAttachment);
-        snapshot = { text, images };
+        snapshot = { text, images, plugins };
         // The temporary side queue already holds a recoverable copy until deletion is confirmed.
         if (hasTemporaryBackup) return;
         snapshot = {
@@ -18150,6 +18226,7 @@ async function moveQueuedToDraft(threadId, queuedSubmissionId) {
               : "composer",
           queuedSubmissionId,
           text,
+          plugins,
           images,
           attachmentNames: [],
           status: "removing",
@@ -18157,7 +18234,7 @@ async function moveQueuedToDraft(threadId, queuedSubmissionId) {
         recordDraftDelivery(snapshot);
       },
     );
-    if (removed) appendToDraft(threadId, snapshot.text, snapshot.images);
+    if (removed) appendToDraft(threadId, snapshot.text, snapshot.images, Infinity, snapshot.plugins);
     if (snapshot?.id)
       recordDraftDelivery({ id: snapshot.id, status: "settled" });
   } catch (error) {
