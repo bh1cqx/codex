@@ -301,11 +301,86 @@ async function reattach(browser, variant) {
   }
 }
 
+async function recoverOnSignal(browser) {
+  const page = await browser.newPage();
+  const errors = [], calls = [];
+  const peers = new Set();
+  let last;
+  page.on("pageerror", error => errors.push(error.message));
+  await page.clock.install({ time: new Date("2027-04-15T12:00:00Z") });
+  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: true }));
+  await fixture([id], ({ peer, method }) => {
+    last = peer;
+    peers.add(peer);
+    calls.push(method);
+    return false;
+  })(page);
+  const online = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+  const visible = (value) => page.evaluate(show => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: !show });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: show ? "visible" : "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, value);
+  async function shown(state) {
+    for (let frame = 0; frame < 12; frame++) {
+      if (await page.locator("#connection").getAttribute("data-state") === state) return;
+      await page.clock.runFor(16);
+    }
+    assert.fail("Connection did not reach " + state);
+  }
+  async function disconnected() {
+    last.close({ code: 1001, reason: "Connection interrupted" });
+    await shown("disconnected");
+  }
+  try {
+    await page.goto(origin + "/?anonymous");
+    await online();
+    assert.equal(peers.size, 0);
+    await page.goto(origin + "/#token=test");
+    await page.locator(".session-row").first().waitFor();
+    const draftKey = "codex-draft:" + id;
+    await page.evaluate(key => sessionStorage.setItem(key, "Keep my note"), draftKey);
+    await page.clock.pauseAt(new Date("2027-04-15T12:00:05Z"));
+    await disconnected();
+    await visible(false);
+    await online();
+    await online();
+    await page.clock.runFor(100);
+    assert.equal(peers.size, 1);
+    await visible(true);
+    await online();
+    await page.clock.runFor(100);
+    await shown("connected");
+    assert.equal(peers.size, 2);
+    await disconnected();
+    await visible(false);
+    await page.evaluate(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: false }));
+    await visible(true);
+    await online();
+    await page.clock.runFor(100);
+    assert.equal(peers.size, 2);
+    await page.evaluate(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: true }));
+    await online();
+    await online();
+    await page.clock.runFor(100);
+    await shown("connected");
+    assert.equal(peers.size, 3);
+    await page.clock.runFor(2_100);
+    assert.equal(peers.size, 3);
+    assert.equal(await page.evaluate(key => sessionStorage.getItem(key), draftKey), "Keep my note");
+    assert(!calls.some(method => ["turn/start", "turn/steer", "thread/start", "web/preferences/update"].includes(method)));
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const engine = process.argv.includes("--webkit") ? webkit : chromium,
       b = await engine.launch();
     try {
+      await recoverOnSignal(b);
       for (const mode of ["main", "fixed"]) await verify(b, mode);
       for (const variant of [
         "same",
