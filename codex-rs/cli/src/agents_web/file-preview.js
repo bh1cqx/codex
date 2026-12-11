@@ -426,6 +426,19 @@ export function wrapReadingPlace(pane, match, scrolledBlock) {
   };
 }
 
+// Locate a saved offset after edits using unchanged text or a unique surrounding passage.
+function updatedTextOffset(text, next, index) {
+  if (next.startsWith(text)) return index;
+  if (next.endsWith(text) || (index < text.length && next.endsWith(text.slice(index))))
+    return index + next.length - text.length;
+  if (index && next.startsWith(text.slice(0, index))) return index;
+  const from = Math.max(0, index - 32);
+  const quote = text.slice(from, index + 32);
+  const match = next.indexOf(quote);
+  if (quote && match >= 0 && next.indexOf(quote, match + 1) < 0)
+    return match + index - from;
+}
+
 // The same text can move to a different node when Markdown or syntax colors change.
 function readingPlace(pane, keepInteraction = true, scrolledBlock) {
   const left = pane.scrollLeft,
@@ -483,22 +496,8 @@ function readingPlace(pane, keepInteraction = true, scrolledBlock) {
     const next = pane.textContent;
     function locate(point) {
       if (!point) return;
-      let i = point.index;
-      if (!next.startsWith(text)) {
-        if (
-          next.endsWith(text) ||
-          (i < text.length && next.endsWith(text.slice(i)))
-        )
-          i += next.length - text.length;
-        else if (!next.startsWith(text.slice(0, i)) || !i) {
-          const from = Math.max(0, i - 32),
-            quote = text.slice(from, i + 32);
-          const match = next.indexOf(quote);
-          if (!quote || match < 0 || next.indexOf(quote, match + 1) >= 0)
-            return;
-          i = match + i - from;
-        }
-      }
+      let i = updatedTextOffset(text, next, point.index);
+      if (i === undefined) return;
       const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
       let last;
       while (walker.nextNode()) {
@@ -754,13 +753,17 @@ export function installFilePreview({
     if (reveal) revealViewerRange(range, pane);
   }
 
-  function searchPreview(reveal) {
+  function searchPreview(reveal, previousText, previousOffset) {
     offsets = [];
     if (query.value) {
       searchBody ??= previewSearchText(pane);
       const pattern = sessionSearchPattern(query.value, { global: true });
       for (const match of searchBody.text.matchAll(pattern))
         offsets.push(match.index);
+      if (previousOffset !== undefined) {
+        const index = offsets.indexOf(updatedTextOffset(previousText, searchBody.text, previousOffset));
+        if (index >= 0) matchIndex = index;
+      }
     }
     matchIndex = Math.max(0, Math.min(matchIndex, offsets.length - 1));
     paintFind(reveal);
@@ -1239,8 +1242,10 @@ export function installFilePreview({
     }
     keepPreviewFocus();
     const refreshFind = () => {
+      const previousText = searchBody?.text;
+      const previousOffset = !revealMatch ? offsets[matchIndex] : undefined;
       searchBody = null;
-      if (!findForm.hidden) searchPreview(revealMatch);
+      if (!findForm.hidden) searchPreview(revealMatch, previousText, previousOffset);
     };
     if (position.lineHash !== undefined) {
       const shown = pane.firstElementChild;

@@ -281,6 +281,22 @@ async function verify(browser, mobile, detached) {
       await page.evaluate(() => getSelection().toString()),
       selection,
     );
+    doc = doc.replace("Review the markings", "A new cobalt-marker.\n\nReview the markings");
+    peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
+    await count("3 of 5 in preview");
+    const passage = () => pane.evaluate(() => {
+      const [range] = CSS.highlights.get("file-preview-find");
+      return range.startContainer.parentElement.closest("p")?.textContent;
+    });
+    assert.match(await passage(), /^Second /);
+    assert.equal(await page.evaluate(() => getSelection().toString()), selection);
+    await hit(next);
+    assert.match(await passage(), /^Third /);
+    await hit(previous);
+    doc = doc.replace("A new cobalt-marker.\n\nReview the markings", "Review the markings");
+    peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
+    await count("2 of 4 in preview");
+    assert.match(await passage(), /^Second /);
     if (mobile) {
       const tappable = await panel
         .locator("#file-preview-find-form button")
@@ -440,13 +456,22 @@ async function verify(browser, mobile, detached) {
       await panel.getByText("1 of 2 in preview", { exact: true }).waitFor();
       await filenames.press("Enter");
       await panel.getByText("2 of 2 in preview", { exact: true }).waitFor();
-      const active = await pane.evaluate(() =>
+      const matchedName = () => pane.evaluate(() =>
         [...CSS.highlights.get("file-preview-find")][0].startContainer.parentElement.closest("li").textContent,
       );
-      assert(active.includes("weekly-Q+決算.md"));
+      assert((await matchedName()).includes("weekly-Q+決算.md"));
+      assert.equal(readCount, initialReads);
+      entries.unshift({ name: "daily-Q+決算.md", kind: "file" });
+      peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
+      await panel.getByText("3 of 3 in preview", { exact: true }).waitFor();
+      assert((await matchedName()).includes("weekly-Q+決算.md"));
+      entries = entries.filter((e) => !e.name.startsWith("weekly"));
+      peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
+      await panel.getByText("2 of 2 in preview", { exact: true }).waitFor();
+      assert((await matchedName()).includes("monthly-Q+決算.md"));
       await filenames.fill("Folder");
       await panel.getByText("No matches in preview", { exact: true }).waitFor();
-      assert.equal(readCount, initialReads);
+      assert.equal(readCount, initialReads + 2);
       entries = [];
       peer.send(JSON.stringify({ method: "web/filePreview/changed", params: { watchId } }));
       await pane.getByText("This folder is empty.").waitFor();
