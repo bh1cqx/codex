@@ -323,6 +323,12 @@ const client = createAgentClient({
       newHistoryMessages.add(`${turn}/${item}`);
   },
   observeCatalogMessage,
+  observeCatalogFailure(owner, turn, message) {
+    if (catalogPreview?.id !== owner) return;
+    const target = $("catalog-preview-reason-read").messageTarget;
+    if (target?.owner === owner && target.turn === turn && (target.loading || target.text !== undefined))
+      target.text = message;
+  },
   onQueueSnapshot(threadId, rows) {
     for (const draft of draftDeliveries.values()) {
       if (
@@ -3795,8 +3801,8 @@ for (const control of previewPanel.querySelectorAll(".preview-message-heading bu
     const page = row && client.catalogMessagePage(row, role);
     if (!target || control.hidden || !page || target !== control.messageTarget ||
         target.view !== view || target.owner !== row.id ||
-        target.turn !== row.latestTurn?.id || target.item !== page.id ||
-        target.revision !== client.catalogMessageRevision(row.id)) return;
+        target.turn !== page.turn || target.item !== page.id ||
+        target.revision !== page.revision || (role === "reason" && target.excerpt !== page.excerpt)) return;
     if (target.loading) return;
     target.error = "";
     if (target.text !== undefined) {
@@ -3987,8 +3993,6 @@ function syncCatalogPreview(calendarChanged = false) {
   const heading = !reason && previousReason ? "Last confirmed failure" : "Failure reason";
   const failureHeading = $("catalog-preview-failure-heading");
   if (failureHeading.textContent !== heading) failureHeading.textContent = heading;
-  previewText(failure.querySelector("p"), reason || previousReason || "");
-  failure.hidden = !reason && !previousReason;
   const receipt = state.connection === "connected" && client.canVerifyCatalogIds && thread.readState;
   previewMark.hidden = !receipt;
   for (const control of [previewMark, previewUnread])
@@ -4008,20 +4012,20 @@ function syncCatalogPreview(calendarChanged = false) {
   const reply = thread.lastMessage;
   const available = prompt !== undefined || reply !== undefined;
   const errors = [];
-  const messageRevision = client.catalogMessageRevision(id);
   for (const [role, text, end] of [
+    ["reason", reason || previousReason],
     ["prompt", prompt, thread.promptExcerptEnd],
     ["reply", reply, thread.replyExcerptEnd],
   ]) {
     const field = $(`catalog-preview-${role}`);
     const control = $(`catalog-preview-${role}-read`);
-    const page = end !== undefined && client.catalogMessagePage(thread, role);
+    const page = (role === "reason" ? text : end !== undefined) && client.catalogMessagePage(thread, role);
     let target = control.messageTarget;
     if (!page || target?.view !== view || target.owner !== id ||
-        target.turn !== thread.latestTurn.id || target.item !== page.id ||
-        target.excerpt !== text || target.revision !== messageRevision)
+        target.turn !== page.turn || target.item !== page.id ||
+        target.excerpt !== text || target.revision !== page.revision)
       target = control.messageTarget = page && {
-        view, owner: id, turn: thread.latestTurn.id, item: page.id, excerpt: text, revision: messageRevision,
+        view, owner: id, turn: page.turn, item: page.id, excerpt: text, revision: page.revision,
       };
     const expanded = target?.text !== undefined;
     if (!target && document.activeElement === control)
@@ -4034,9 +4038,13 @@ function syncCatalogPreview(calendarChanged = false) {
     if (target?.error) errors.push(target.error);
     if (expanded) previewText(field, target.text, catalogMatch);
     else if (text) previewText(field, text, catalogMatch, end);
+    else if (role === "reason") previewText(field, "", null);
     else previewText(field, `No ${role} text in the latest turn.`, null);
-    field.closest("section").hidden = !available;
-    $(`catalog-preview-${role}-ending`).hidden = expanded || end === undefined;
+    if (role === "reason") failure.hidden = !text;
+    else {
+      field.closest("section").hidden = !available;
+      $(`catalog-preview-${role}-ending`).hidden = expanded || end === undefined;
+    }
   }
   syncPreviewDirectory(id, thread.cwd || "");
   previewText($("catalog-preview-title"), threadTitle(thread));
