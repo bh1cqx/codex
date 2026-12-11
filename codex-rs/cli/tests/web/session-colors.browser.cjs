@@ -17,6 +17,7 @@ async function verify(browser, phone) {
     hold = false,
     finish;
   const writes = [],
+    resumes = [],
     peers = new Set();
   const prefs = () => ({
     palette: "aurora",
@@ -32,6 +33,7 @@ async function verify(browser, phone) {
   try {
     const page = await context.newPage();
     await fixture(ids, ({ id, method, peer, params }) => {
+      if (method === "thread/resume") resumes.push(params.threadId);
       if (!peers.has(peer)) {
         peers.add(peer);
         peer.onClose(() => peers.delete(peer));
@@ -84,6 +86,42 @@ async function verify(browser, phone) {
     const pressed = (name) => choice(name).getAttribute("aria-checked");
     const hasFocus = (locator) =>
       locator.evaluate((n) => n === document.activeElement);
+    const target = row(2);
+    for (const [part, nextColor] of [
+      [".row-title bdi", "rose"],
+      [".session-color-swatch", null],
+      ["keyboard", "teal"],
+    ]) {
+      await page.goto(origin + "/#token=test");
+      await target.waitFor();
+      resumes.length = 0;
+      if (part === "keyboard") {
+        await target.focus();
+        await page.keyboard.down("Space");
+      } else {
+        const label = target.locator(part);
+        await label.scrollIntoViewIfNeeded();
+        const box = await label.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+      }
+      if (nextColor) colors[ids[2]] = nextColor;
+      else delete colors[ids[2]];
+      push();
+      if (nextColor)
+        await target
+          .getByRole("img", { name: "Session color: " + nextColor })
+          .waitFor();
+      else
+        await target.locator(".session-color-swatch").waitFor({ state: "detached" });
+      if (part === "keyboard") await page.keyboard.up("Space");
+      else await page.mouse.up();
+      await page.waitForURL((url) => url.searchParams.get("thread") === ids[2], {
+        timeout: 5000,
+      });
+      await page.locator("#message:enabled").waitFor();
+      assert.deepEqual(resumes, [ids[2]]);
+    }
     await page.goto(origin + "/#token=test");
     await open(0);
     assert.equal(await pressed("None"), "true");

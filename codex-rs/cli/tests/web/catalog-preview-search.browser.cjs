@@ -92,7 +92,8 @@ async function verify(browser, phone) {
     await preview.getByRole("button", { name: "Next session" }).click();
     assert.equal(await text.locator("mark").innerText(), "[a+]");
     await text.locator("mark").evaluate(node => getSelection().selectAllChildren(node));
-    peer.send(JSON.stringify({ method: "thread/name/updated", params: { threadId: ids[1], threadName: "New sign review" } }));
+    data[1].name = "New sign review";
+    peer.send(JSON.stringify({ method: "thread/name/updated", params: { threadId: ids[1], threadName: data[1].name } }));
     await preview.getByRole("heading", { name: "New sign review" }).waitFor();
     assert.equal(await page.evaluate(() => getSelection().toString()), "[a+]");
     await preview.getByRole("button", { name: "Close" }).click();
