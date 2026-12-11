@@ -4673,6 +4673,12 @@ approval-command[data-wrap] code {
   pointer-events: auto;
   box-shadow: var(--soft-shadow);
 }
+#jump[data-new-messages] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-variant-numeric: tabular-nums;
+}
 .notice {
   position: fixed;
   z-index: 5;

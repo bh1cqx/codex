@@ -1289,6 +1289,7 @@ export function createAgentClient({
   observeCatalogMessage,
   onSideArchived = () => {},
   onCommandCompleted,
+  onAgentMessage,
   scheduleHistory = (read) => setTimeout(read, 0),
 }) {
   if (
@@ -8852,11 +8853,8 @@ export function createAgentClient({
         status: "inProgress",
         items: [],
       };
-      let item = updateItem(
-        method,
-        p,
-        turn.items.find((old) => old.id === (p.itemId ?? p.item?.id)),
-      );
+      const previous = turn.items.find((old) => old.id === (p.itemId ?? p.item?.id));
+      let item = updateItem(method, p, previous);
       if (!item) return;
       if (
         state.waitingForResponse &&
@@ -8883,6 +8881,8 @@ export function createAgentClient({
         ...turn,
         items: replaceById(turn.items, item),
       });
+      if (item.type === "agentMessage" && !previous?.text && item.text)
+        onAgentMessage?.(id, turn.id, item.id);
     } else if (method === "error" && !p.willRetry) {
       if (
         isStreamRetryError(
