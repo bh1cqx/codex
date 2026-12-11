@@ -34,31 +34,6 @@ const WORKSPACE_ID_ALLOWED: &str = "123e4567-e89b-42d3-a456-426614174000";
 const WORKSPACE_ID_SECOND_ALLOWED: &str = "123e4567-e89b-42d3-a456-426614174001";
 const WORKSPACE_ID_DISALLOWED: &str = "123e4567-e89b-42d3-a456-426614174002";
 
-#[tokio::test]
-#[serial(codex_auth_env)]
-async fn bedrock_only_uses_saved_bedrock_credentials_with_openai_env_present() -> anyhow::Result<()>
-{
-    let home = tempdir()?;
-    let config = build_config(home.path(), None, None).await;
-    let _api_key = EnvVarGuard::set(CODEX_API_KEY_ENV_VAR, "unrelated-api-key");
-    crate::login_with_bedrock_api_key(
-        home.path(),
-        "test-bedrock-key",
-        "us-east-1",
-        AuthCredentialsStoreMode::File,
-        AuthKeyringBackendKind::Direct,
-    )?;
-
-    let auth = config.load_auth(true).await?.context("saved credentials")?;
-    let expected = if codex_http_client::BEDROCK_ONLY {
-        AuthMode::BedrockApiKey
-    } else {
-        AuthMode::ApiKey
-    };
-    assert_eq!(auth.auth_mode(), expected);
-    Ok(())
-}
-
 #[test]
 fn header_auth_exposes_a_valid_chatgpt_account_id() {
     for (account_id_header, expected_account_id) in [

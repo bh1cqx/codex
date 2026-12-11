@@ -1746,11 +1746,6 @@ async fn prepare_realtime_start(
     sess: &Arc<Session>,
     params: ConversationStartParams,
 ) -> CodexResult<PreparedRealtimeConversationStart> {
-    if codex_http_client::BEDROCK_ONLY {
-        return Err(CodexErr::InvalidRequest(
-            "Realtime conversations are unavailable on the Bedrock model providers".into(),
-        ));
-    }
     sess.services
         .model_client
         .validate_required_cyber_access_program(/*programs*/ None)?;

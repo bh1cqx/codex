@@ -90,30 +90,6 @@ pub const AMAZON_BEDROCK_PROVIDER_NAME: &str = "Amazon Bedrock";
 pub const AMAZON_BEDROCK_PROVIDER_ID: &str = "amazon-bedrock";
 pub const AMAZON_BEDROCK_RUNTIME_PROVIDER_NAME: &str = "Amazon Bedrock Runtime";
 pub const AMAZON_BEDROCK_RUNTIME_PROVIDER_ID: &str = "amazon-bedrock-runtime";
-pub const DEFAULT_MODEL_PROVIDER_ID: &str = if codex_http_client::BEDROCK_ONLY {
-    AMAZON_BEDROCK_RUNTIME_PROVIDER_ID
-} else {
-    OPENAI_PROVIDER_ID
-};
-
-pub fn model_provider_allowed(id: &str) -> bool {
-    !codex_http_client::BEDROCK_ONLY
-        || matches!(
-            id,
-            AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID
-        )
-}
-
-fn validate_bedrock_base_url(base_url: &str) -> Result<(), String> {
-    if codex_http_client::validate_https_endpoint_url(base_url, "Bedrock base_url")
-        .is_ok_and(|url| codex_http_client::is_bedrock_endpoint(&url))
-    {
-        Ok(())
-    } else {
-        Err("Bedrock base_url must use a regional AWS Bedrock HTTPS endpoint".to_string())
-    }
-}
-
 pub const GCP_PROVIDER_NAME: &str = "Google Cloud Vertex AI";
 pub const GCP_PROVIDER_ID: &str = "gcp";
 pub const AMAZON_BEDROCK_GPT_5_5_MODEL_ID: &str = "openai.gpt-5.5";
@@ -358,11 +334,6 @@ impl ModelProviderInfo {
     /// Checks that a configured Bedrock entry only customizes supported fields.
     /// Call this on the override before merging it with the built-in provider.
     pub fn validate_bedrock_override(&self) -> Result<(), String> {
-        if codex_http_client::BEDROCK_ONLY
-            && let Some(url) = &self.base_url
-        {
-            validate_bedrock_base_url(url)?;
-        }
         let unsupported_fields = Self {
             base_url: None,
             auth: None,
@@ -519,22 +490,6 @@ other non-default provider fields are not supported"
 
     /// Builds an API provider with managed residency taking precedence over configured headers.
     pub fn to_api_provider(&self, auth_mode: Option<AuthMode>) -> CodexResult<ApiProvider> {
-        if codex_http_client::BEDROCK_ONLY {
-            self.ensure_inference_allowed()?;
-            let url = self.base_url.as_deref().ok_or_else(|| {
-                CodexErr::InvalidRequest("An AWS Bedrock inference endpoint is required".into())
-            })?;
-            validate_bedrock_base_url(url).map_err(CodexErr::InvalidRequest)?;
-            if self
-                .http_headers
-                .as_ref()
-                .is_some_and(|headers| headers.keys().any(|name| name.eq_ignore_ascii_case("host")))
-            {
-                return Err(CodexErr::InvalidRequest(
-                    "Overriding the Bedrock Host header is disabled".into(),
-                ));
-            }
-        }
         let default_base_url = if matches!(
             auth_mode,
             Some(
@@ -806,15 +761,6 @@ other non-default provider fields are not supported"
         self.name == AMAZON_BEDROCK_RUNTIME_PROVIDER_NAME
     }
 
-    pub fn ensure_inference_allowed(&self) -> CodexResult<()> {
-        if codex_http_client::BEDROCK_ONLY && !self.is_amazon_bedrock() {
-            return Err(CodexErr::InvalidRequest(
-                "This build requires an Amazon Bedrock model provider".into(),
-            ));
-        }
-        Ok(())
-    }
-
     pub fn is_gcp(&self) -> bool {
         self.name == GCP_PROVIDER_NAME
     }
@@ -872,7 +818,6 @@ pub fn built_in_model_providers(
         ),
     ]
     .into_iter()
-    .filter(|(id, _)| model_provider_allowed(id))
     .map(|(k, v)| (k.to_string(), v))
     .collect()
 }
@@ -888,9 +833,6 @@ pub fn merge_configured_model_providers(
     configured_model_providers: HashMap<String, ModelProviderInfo>,
 ) -> Result<HashMap<String, ModelProviderInfo>, String> {
     for (key, mut provider) in configured_model_providers {
-        if !model_provider_allowed(&key) {
-            continue;
-        }
         if key == "openai" {
             // Keep the built-in identity, inference routing, and authentication.
             // Only catalog routing is configurable through this provider entry.

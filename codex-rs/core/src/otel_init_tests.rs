@@ -5,49 +5,10 @@
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigServer;
 use codex_config::ConfigServerResolution;
-use codex_config::types::OtelExporterKind;
 use codex_http_client::OutboundProxyPolicy;
 use codex_model_provider_info::GatewayOAuthDelivery;
 use codex_otel::OtelExporter;
 use pretty_assertions::assert_eq;
-
-#[tokio::test]
-async fn bedrock_only_ignores_configured_and_in_memory_gateway_exporters() -> anyhow::Result<()> {
-    if !codex_http_client::BEDROCK_ONLY {
-        return Ok(());
-    }
-    let home = tempfile::tempdir()?;
-    std::fs::write(
-        home.path().join("config.toml"),
-        r#"
-[otel]
-exporter = "gateway"
-trace_exporter = "gateway"
-metrics_exporter = "gateway"
-"#,
-    )?;
-    let mut config = crate::config::ConfigBuilder::default()
-        .codex_home(home.path().to_path_buf())
-        .loader_overrides(
-            codex_config::LoaderOverrides::with_managed_config_path_for_tests(
-                home.path().join("managed_config.toml"),
-            ),
-        )
-        .build()
-        .await?;
-    assert!(!config.config_layer_stack.requirements().gateway_enrolled);
-    assert_eq!(config.otel.exporter, OtelExporterKind::None);
-    assert_eq!(config.otel.trace_exporter, OtelExporterKind::None);
-    assert_eq!(config.otel.metrics_exporter, OtelExporterKind::None);
-
-    config.otel.exporter = OtelExporterKind::Gateway;
-    config.otel.trace_exporter = OtelExporterKind::Gateway;
-    config.otel.metrics_exporter = OtelExporterKind::Gateway;
-    let provider = super::build_provider(&config, env!("CARGO_PKG_VERSION"), None, true)
-        .expect("gateway export is disabled before enrollment or credentials are resolved");
-    assert!(provider.is_none());
-    Ok(())
-}
 
 #[tokio::test]
 async fn gateway_export_uses_resolved_enrollment_after_provider_switch() -> std::io::Result<()> {

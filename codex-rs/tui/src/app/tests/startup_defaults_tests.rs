@@ -864,11 +864,7 @@ async fn fresh_startup_reads_destination_and_cleared_model_uses_catalog() -> Res
             config.model_reasoning_summary,
             Some(codex_protocol::config_types::ReasoningSummary::Concise)
         );
-        if codex_http_client::BEDROCK_ONLY {
-            assert!(!config.model_providers.contains_key("server-only"));
-        } else {
-            assert!(config.model_providers["server-only"].is_openai());
-        }
+        assert!(config.model_providers["server-only"].is_openai());
         assert_eq!(config.model, None);
         let selected_model =
             startup_model(&config, &bootstrap, /*server_defaults_read*/ true)?;
@@ -910,21 +906,12 @@ async fn fresh_startup_reads_destination_and_cleared_model_uses_catalog() -> Res
         if !remote {
             let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 120)
                 .replace(&destination.path().display().to_string(), "<PROJECT>");
-            if codex_http_client::BEDROCK_ONLY {
-                insta::assert_snapshot!(rendered, @"
-                › Ask Codex to do anything
+            insta::assert_snapshot!(rendered, @"
+            › Ask Codex to do anything
 
-                  global.openai.gpt-6.3-astra high · <PROJECT>
-                  ? for shortcuts
-                ");
-            } else {
-                insta::assert_snapshot!(rendered, @"
-                › Ask Codex to do anything
-
-                  GPT-6.3-Astra high · <PROJECT>
-                  ? for shortcuts
-                ");
-            }
+              GPT-6.3-Astra high · <PROJECT>
+              ? for shortcuts
+            ");
         }
         let expected_cwd = if override_cwd {
             launch_cwd.path().display().to_string()

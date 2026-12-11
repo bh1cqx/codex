@@ -107,9 +107,6 @@ pub fn build_provider(
     service_name_override: Option<&str>,
     default_analytics_enabled: bool,
 ) -> Result<Option<OtelProvider>, Box<dyn Error>> {
-    if codex_http_client::BEDROCK_ONLY {
-        return Ok(None);
-    }
     let gateway = OnceCell::new();
     let to_otel_exporter = |kind: &Kind, signal: &str| -> io::Result<OtelExporter> {
         Ok(match kind {

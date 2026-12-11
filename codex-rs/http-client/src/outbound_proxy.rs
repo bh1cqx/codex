@@ -45,10 +45,6 @@ mod windows;
 /// endpoint details.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientRouteClass {
-    /// HTTP delegated to a configured tool or execution environment.
-    Tool,
-    /// Credentials requested by the AWS SDK for Bedrock.
-    AwsCredentials,
     /// Login, token refresh/revoke, PAT, and agent identity auth traffic.
     Auth,
     /// First-party API traffic that is not part of the auth flow.
@@ -62,8 +58,6 @@ pub enum ClientRouteClass {
 impl fmt::Display for ClientRouteClass {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Tool => "tool",
-            Self::AwsCredentials => "aws-credentials",
             Self::Auth => "auth",
             Self::Api => "api",
             Self::WebSocket => "wss",

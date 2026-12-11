@@ -182,12 +182,7 @@ impl RequestBuilder {
         match self.backend {
             HttpClientBackend::Routed(pool) => pool.send(self.request?).await,
             HttpClientBackend::Direct(client) => {
-                let request = self.request?;
-                crate::check_service_destination(
-                    request.request.url(),
-                    crate::ClientRouteClass::Other,
-                )?;
-                Ok(client.execute(request.build(&client)?).await?.into())
+                Ok(client.execute(self.request?.build(&client)?).await?.into())
             }
         }
     }

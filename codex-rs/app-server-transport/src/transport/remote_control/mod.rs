@@ -255,11 +255,7 @@ pub struct RemoteControlDisabledByRequirements;
 
 impl fmt::Display for RemoteControlDisabledByRequirements {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if codex_http_client::BEDROCK_ONLY {
-            f.write_str("hosted remote control is unavailable in this Bedrock-only build")
-        } else {
-            f.write_str("remote control is disabled by managed requirements")
-        }
+        write!(f, "remote control is disabled by managed requirements")
     }
 }
 
@@ -287,8 +283,8 @@ impl Error for RemoteControlEnableError {}
 impl RemoteControlSession {
     pub fn ensure_remote_control_allowed(&self) -> Result<(), RemoteControlDisabledByRequirements> {
         match self.policy {
-            RemoteControlPolicy::Allowed if !codex_http_client::BEDROCK_ONLY => Ok(()),
-            _ => Err(RemoteControlDisabledByRequirements),
+            RemoteControlPolicy::Allowed => Ok(()),
+            RemoteControlPolicy::DisabledByRequirements => Err(RemoteControlDisabledByRequirements),
         }
     }
 

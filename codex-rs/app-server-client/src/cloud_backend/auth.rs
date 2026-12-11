@@ -196,9 +196,6 @@ async fn connect_with_policy(
     config: &Config,
     check_policy: impl AsyncFnOnce(&AuthConfig, &CodexAuth) -> Result<()>,
 ) -> Result<AppServerClient> {
-    if codex_http_client::BEDROCK_ONLY {
-        bail!("Codex Cloud is unavailable in this Bedrock-only build.");
-    }
     // The preview borrows Local's policy without owning credential updates.
     let factory = config.http_client_factory();
     let policy = factory.network_policy().clone().for_current_account();

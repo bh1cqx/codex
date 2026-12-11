@@ -549,33 +549,6 @@ async fn gateway_credentials_use_a_dedicated_encrypted_file_and_reload_large_tok
 }
 
 #[tokio::test]
-async fn browser_authorization_respects_the_builds_auth_destinations() {
-    let (manager, _home) = client(
-        OAuthSessionConfig {
-            authorization_url: "https://issuer.example.test/authorize".to_string(),
-            ..loopback_config()
-        },
-        Arc::new(MockKeyringStore::default()),
-    );
-    let mut opened = false;
-    let cancel = tokio::sync::Notify::new();
-    let error = manager
-        .login_with_browser(cancel.notified(), |_| {
-            opened = true;
-            cancel.notify_one();
-        })
-        .await
-        .expect_err("blocked or canceled browser authorization");
-    assert_eq!(opened, !codex_http_client::BEDROCK_ONLY);
-    let expected = if codex_http_client::BEDROCK_ONLY {
-        std::io::ErrorKind::PermissionDenied
-    } else {
-        std::io::ErrorKind::Interrupted
-    };
-    assert_eq!(error.kind(), expected);
-}
-
-#[tokio::test]
 async fn browser_authorization_exchanges_and_persists_under_the_store_lock() {
     let server = MockServer::start().await;
     let mut oauth = config(&server);

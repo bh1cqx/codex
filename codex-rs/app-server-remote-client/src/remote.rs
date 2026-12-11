@@ -750,12 +750,6 @@ async fn connect_websocket_endpoint(
             format!("invalid websocket URL `{websocket_url}`: {err}"),
         )
     })?;
-    if codex_http_client::BEDROCK_ONLY && !codex_http_client::is_loopback_endpoint(&url) {
-        return Err(IoError::new(
-            ErrorKind::PermissionDenied,
-            "This build connects to Codex daemons over a local socket or loopback.",
-        ));
-    }
     if auth_token.is_some() && !websocket_url_supports_auth_token(&url) {
         return Err(IoError::new(
             ErrorKind::InvalidInput,
@@ -784,28 +778,14 @@ async fn connect_websocket_endpoint(
 
     ensure_rustls_crypto_provider();
     let websocket_config = remote_websocket_config();
-    let stream = timeout(CONNECT_TIMEOUT, async {
-        if codex_http_client::BEDROCK_ONLY {
-            // The loopback app server must stay local even when ALL_PROXY is set.
-            let mut addresses = url.socket_addrs(|| None)?;
-            addresses.retain(|addr| addr.ip().is_loopback());
-            let socket = TcpStream::connect(addresses.as_slice()).await?;
-            tokio_tungstenite::client_async_tls_with_config(
-                request,
-                socket,
-                Some(websocket_config),
-                None,
-            )
-            .await
-        } else {
-            connect_async_with_config(
-                request,
-                Some(websocket_config),
-                /*disable_nagle*/ false,
-            )
-            .await
-        }
-    })
+    let stream = timeout(
+        CONNECT_TIMEOUT,
+        connect_async_with_config(
+            request,
+            Some(websocket_config),
+            /*disable_nagle*/ false,
+        ),
+    )
     .await
     .map_err(|_| {
         IoError::new(

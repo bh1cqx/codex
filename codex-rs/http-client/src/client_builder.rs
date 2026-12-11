@@ -195,8 +195,7 @@ impl HttpClientBuilder {
         request_url: &str,
         route_class: ClientRouteClass,
     ) -> Result<HttpClient, BuildRouteAwareHttpClientError> {
-        if crate::BEDROCK_ONLY
-            || http_client_factory.network_policy().is_managed()
+        if http_client_factory.network_policy().is_managed()
             || http_client_factory.protects_sensitive_headers()
         {
             return Ok(crate::RouteAwareClientPool::with_builder(
@@ -292,9 +291,6 @@ impl HttpClientBuilder {
         note = "legacy custom-CA fallback only; use HttpClientFactory::build_client or build_respecting_outbound_proxy_policy"
     )]
     pub fn build_with_transport_default_proxy_and_custom_ca_fallback(self) -> HttpClient {
-        if crate::BEDROCK_ONLY {
-            return self.bedrock_client_pool();
-        }
         HttpClient {
             backend: HttpClientBackend::Direct(
                 self.build_with_custom_ca_fallback(ProxyRouting::TransportDefault),
@@ -312,23 +308,11 @@ impl HttpClientBuilder {
         note = "legacy custom-CA fallback only; use build_direct and propagate construction errors"
     )]
     pub fn build_direct_with_custom_ca_fallback(self) -> HttpClient {
-        if crate::BEDROCK_ONLY {
-            return self.bedrock_client_pool();
-        }
         HttpClient {
             backend: HttpClientBackend::Direct(
                 self.build_with_custom_ca_fallback(ProxyRouting::Direct),
             ),
         }
-    }
-
-    fn bedrock_client_pool(self) -> HttpClient {
-        crate::RouteAwareClientPool::with_builder(
-            HttpClientFactory::new(crate::OutboundProxyPolicy::ReqwestDefault),
-            ClientRouteClass::Other,
-            self,
-        )
-        .into_client()
     }
 
     pub(crate) fn build_with_custom_ca_fallback(
@@ -423,7 +407,7 @@ impl HttpClientBuilder {
         if let Some(identity) = self.tls.client_identity {
             builder = builder.identity(identity.reqwest).https_only(true);
         }
-        if !self.follow_redirects || crate::BEDROCK_ONLY {
+        if !self.follow_redirects {
             builder = builder.redirect(reqwest::redirect::Policy::none());
         } else if let Some(redirect_observed) = self.redirect_observed {
             builder = builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {

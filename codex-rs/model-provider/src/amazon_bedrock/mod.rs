@@ -798,45 +798,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn bedrock_only_request_uses_regional_runtime_and_rejects_redirects() {
-        if !codex_http_client::BEDROCK_ONLY {
-            return;
-        }
-        for (region, allowed) in [
-            ("us-east-1", true),
-            ("untrusted.example.invalid/path", false),
-        ] {
-            let auth = BedrockApiKeyAuth {
-                api_key: "fixture-token".to_owned(),
-                region: region.to_owned(),
-            };
-            let provider = AmazonBedrockModelProvider::new(
-                ModelProviderInfo::create_amazon_bedrock_runtime_provider(None),
-                Some(AuthManager::from_auth_for_testing(
-                    CodexAuth::BedrockApiKey(auth),
-                )),
-            );
-            let factory = codex_http_client::HttpClientFactory::new(
-                codex_http_client::OutboundProxyPolicy::ReqwestDefault,
-            );
-            let setup = crate::resolve_request(&provider, None, None, factory).await;
-            if allowed {
-                let setup = setup.expect("valid Bedrock endpoint");
-                assert_eq!(
-                    setup.api_provider.base_url,
-                    "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
-                );
-                assert_eq!(
-                    setup.redirect_policy,
-                    codex_login::default_client::ClientRedirectPolicy::Reject
-                );
-            } else {
-                assert!(setup.is_err());
-            }
-        }
-    }
-
     #[test]
     fn preferred_background_models_match_bedrock_endpoint() {
         let mantle_provider = AmazonBedrockModelProvider::new(

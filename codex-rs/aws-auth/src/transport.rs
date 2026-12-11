@@ -45,7 +45,7 @@ pub(crate) fn http_client(factory: HttpClientFactory) -> SharedHttpClient {
                 SharedHttpConnector::new(CredentialConnector {
                     client: RouteAwareClientPool::with_builder(
                         factory.clone(),
-                        ClientRouteClass::AwsCredentials,
+                        ClientRouteClass::Auth,
                         builder,
                     )
                     .into_client(),

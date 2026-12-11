@@ -50,14 +50,6 @@ impl std::fmt::Debug for TransportClient {
 
 impl HttpClient {
     pub fn new(inner: reqwest::Client) -> Self {
-        if crate::BEDROCK_ONLY {
-            // A prebuilt reqwest client can follow redirects or proxy requests internally.
-            return RouteAwareClientPool::new(
-                crate::HttpClientFactory::new(crate::OutboundProxyPolicy::ReqwestDefault),
-                crate::ClientRouteClass::Other,
-            )
-            .into_client();
-        }
         Self {
             backend: HttpClientBackend::Direct(TransportClient {
                 inner,

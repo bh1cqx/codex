@@ -7,56 +7,6 @@ use std::num::NonZeroU64;
 use tempfile::tempdir;
 
 #[test]
-fn bedrock_only_catalog_excludes_other_providers_and_revalidates_inference_endpoints() {
-    if !codex_http_client::BEDROCK_ONLY {
-        return;
-    }
-    let third_party = ModelProviderInfo {
-        name: AMAZON_BEDROCK_RUNTIME_PROVIDER_NAME.to_owned(),
-        base_url: Some("https://example.invalid".to_owned()),
-        ..Default::default()
-    };
-    let configured = HashMap::from([("custom".to_owned(), third_party)]);
-    let providers = merge_configured_model_providers(
-        built_in_model_providers(Some("https://example.invalid".to_owned())),
-        configured,
-    )
-    .unwrap();
-    assert_eq!(
-        DEFAULT_MODEL_PROVIDER_ID,
-        AMAZON_BEDROCK_RUNTIME_PROVIDER_ID
-    );
-    assert_eq!(providers.len(), 2);
-    assert!(providers.contains_key(AMAZON_BEDROCK_PROVIDER_ID));
-    let mut runtime = providers[AMAZON_BEDROCK_RUNTIME_PROVIDER_ID].clone();
-    assert!(runtime.to_api_provider(None).is_err());
-    for base_url in [
-        "http://127.0.0.1:8123/v1",
-        "https://api.openai.com/v1",
-        "https://bedrock-runtime.us-east-1.amazonaws.com.example.invalid/openai/v1",
-        "https://bedrock-runtime.test.invalid/x.amazonaws.com/openai/v1",
-    ] {
-        runtime.base_url = Some(base_url.to_owned());
-        assert!(runtime.to_api_provider(None).is_err());
-        let configured = ModelProviderInfo {
-            base_url: runtime.base_url.clone(),
-            ..Default::default()
-        };
-        assert!(configured.validate_bedrock_override().is_err());
-    }
-    let base_url = "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1";
-    runtime.base_url = Some(base_url.to_owned());
-    assert_eq!(runtime.to_api_provider(None).unwrap().base_url, base_url);
-    runtime.http_headers = Some(HashMap::from([("hOsT".into(), "example.invalid".into())]));
-    assert!(runtime.to_api_provider(None).is_err());
-    assert!(
-        ModelProviderInfo::create_openai_provider(Some(base_url.to_owned()))
-            .to_api_provider(None)
-            .is_err()
-    );
-}
-
-#[test]
 fn runtime_internal_metadata_opt_in_is_not_serialized_or_configurable() {
     let trusted = ModelProviderInfo {
         include_internal_metadata: true,

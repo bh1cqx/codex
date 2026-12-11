@@ -45,7 +45,7 @@ impl Config {
     }
 
     fn statsig_key(&self) -> Option<String> {
-        if codex_http_client::BEDROCK_ONLY || !self.features.enabled(Feature::StatsigGates) {
+        if !self.features.enabled(Feature::StatsigGates) {
             return None;
         }
         option_env!("CODEX_BUNDLED_STATSIG_CLIENT_KEY")

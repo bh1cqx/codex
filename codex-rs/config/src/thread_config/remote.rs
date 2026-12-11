@@ -42,17 +42,6 @@ impl RemoteThreadConfigLoader {
     async fn client(
         &self,
     ) -> Result<ThreadConfigLoaderClient<tonic::transport::Channel>, ThreadConfigLoadError> {
-        if codex_http_client::BEDROCK_ONLY
-            && !codex_http_client::validate_endpoint_url(&self.endpoint, "thread configuration")
-                .is_ok_and(|url| codex_http_client::is_loopback_endpoint(&url))
-        {
-            return Err(ThreadConfigLoadError::new(
-                ThreadConfigLoadErrorCode::RequestFailed,
-                None,
-                "Remote thread configuration requires a loopback endpoint in this build."
-                    .to_string(),
-            ));
-        }
         ThreadConfigLoaderClient::connect(self.endpoint.clone())
             .await
             .map_err(|err| {

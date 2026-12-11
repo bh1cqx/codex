@@ -39,11 +39,6 @@ struct Cli {
 
 #[tokio::main(flavor = "current_thread")]
 async fn run(cli: Cli) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !(codex_http_client::BEDROCK_ONLY
-            && (cli.otel_trace_listen.is_some() || cli.otel_trace_exporter.is_some())),
-        "trace export is disabled in the Bedrock-only build"
-    );
     let mut trace_transport = if let Some(trace_listen) = cli.otel_trace_listen.as_deref() {
         Some(TraceWebSocket::start(trace_listen).await?)
     } else {

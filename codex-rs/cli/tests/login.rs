@@ -112,17 +112,6 @@ fn login_with_api_key_reads_stdin_and_writes_auth_json() -> Result<()> {
     let codex_home = TempDir::new()?;
     write_file_auth_config(codex_home.path())?;
 
-    if codex_http_client::BEDROCK_ONLY {
-        codex_command(codex_home.path())?
-            .args(["login", "--with-api-key"])
-            .write_stdin("sk-test\n")
-            .assert()
-            .failure()
-            .stderr(contains("Amazon Bedrock"));
-        assert!(!codex_home.path().join("auth.json").exists());
-        return Ok(());
-    }
-
     let mut cmd = codex_command(codex_home.path())?;
     let login = cmd
         .args([
@@ -179,28 +168,6 @@ fn api_key_auth_commands_work_when_log_dir_is_unavailable() -> Result<()> {
         format!("cli_auth_credentials_store = \"file\"\nlog_dir = {log_dir:?}\n"),
     )?;
 
-    if codex_http_client::BEDROCK_ONLY {
-        login_with_bedrock_access_keys(
-            codex_home.path(),
-            "test",
-            "test",
-            None,
-            AuthCredentialsStoreMode::File,
-            AuthKeyringBackendKind::Direct,
-        )?;
-        codex_command(codex_home.path())?
-            .args(["login", "status"])
-            .assert()
-            .success()
-            .stderr(contains("Amazon Bedrock AWS access keys"));
-        codex_command(codex_home.path())?
-            .arg("logout")
-            .assert()
-            .success();
-        assert!(!codex_home.path().join("auth.json").exists());
-        return Ok(());
-    }
-
     codex_command(codex_home.path())?
         .args(["login", "--with-api-key"])
         .write_stdin("sk-test\n")
@@ -225,34 +192,6 @@ fn api_key_auth_commands_work_when_log_dir_is_unavailable() -> Result<()> {
         .stderr(contains("Successfully logged out"));
     assert!(!codex_home.path().join("auth.json").exists());
 
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bedrock_login_status_ignores_saved_chatgpt_auth_without_contacting_the_issuer()
--> Result<()> {
-    if !codex_http_client::BEDROCK_ONLY {
-        return Ok(());
-    }
-    let home = TempDir::new()?;
-    write_file_auth_config(home.path())?;
-    write_chatgpt_auth(
-        home.path(),
-        ChatGptAuthFixture::new("stored-token").account_id("workspace"),
-        AuthCredentialsStoreMode::File,
-    )?;
-    let server = MockServer::start().await;
-    codex_command(home.path())?
-        .env_remove(CODEX_ACCESS_TOKEN_ENV_VAR)
-        .env_remove(OPENAI_FEDERATION_RULE_ID_ENV_VAR)
-        .env_remove(OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR)
-        .env_remove("OPENAI_API_KEY")
-        .env("CODEX_AUTHAPI_BASE_URL", server.uri())
-        .args(["login", "status"])
-        .assert()
-        .failure()
-        .stderr(contains("Not logged in"));
-    assert!(server.received_requests().await.unwrap().is_empty());
     Ok(())
 }
 
@@ -287,10 +226,6 @@ fn login_status_validates_configured_workload_identity() -> Result<()> {
             ])
             .assert()
             .failure();
-        if codex_http_client::BEDROCK_ONLY {
-            status.stderr(contains("OpenAI workload identity is unavailable"));
-            continue;
-        }
         let stderr = String::from_utf8_lossy(&status.get_output().stderr)
             .replace(missing_assertion.to_string_lossy().as_ref(), "[token file]");
         insta::allow_duplicates! {
@@ -315,11 +250,6 @@ fn login_status_explains_unsupported_workload_identity_routing() -> Result<()> {
         ])
         .assert()
         .failure();
-
-    if codex_http_client::BEDROCK_ONLY {
-        status.stderr(contains("OpenAI workload identity is unavailable"));
-        return Ok(());
-    }
 
     insta::assert_snapshot!(String::from_utf8_lossy(&status.get_output().stderr), @r"
     Error checking login status: Workload identity requires a supported production or staging ChatGPT URL. Check `chatgpt_base_url` in your Codex configuration.
@@ -348,13 +278,13 @@ fn logout_clears_only_the_selected_bedrock_provider() -> Result<()> {
                  model = \"{model}\"\n\
                  model_reasoning_effort = \"high\"\n\
                  [model_providers.amazon-bedrock]\n\
-                 base_url = \"https://bedrock-mantle.us-west-2.api.aws/openai/v1\"\n\
+                 base_url = \"https://mantle.example.com/v1\"\n\
                  [model_providers.amazon-bedrock.aws]\n\
                  profile = \"mantle-profile\"\n\
                  region = \"us-west-2\"\n\
                  auth_refresh = {{ command = \"aws\", args = [\"sso\", \"login\"] }}\n\
                  [model_providers.amazon-bedrock-runtime]\n\
-                 base_url = \"https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1\"\n\
+                 base_url = \"https://runtime.example.com/v1\"\n\
                  [model_providers.amazon-bedrock-runtime.aws]\n\
                  profile = \"runtime-profile\"\n\
                  region = \"us-east-1\"\n\
@@ -370,14 +300,6 @@ fn logout_clears_only_the_selected_bedrock_provider() -> Result<()> {
                 AuthCredentialsStoreMode::File,
                 AuthKeyringBackendKind::default(),
             )?;
-        }
-        if codex_http_client::BEDROCK_ONLY && model_provider_id == "openai" {
-            codex_command(codex_home.path())?
-                .arg("logout")
-                .assert()
-                .failure()
-                .stderr(contains("disabled"));
-            continue;
         }
         let mut expected_config: toml::Value =
             toml::from_str(&std::fs::read_to_string(&config_path)?)?;
@@ -418,27 +340,6 @@ fn logout_clears_only_the_selected_bedrock_provider() -> Result<()> {
 #[tokio::test]
 async fn logout_survives_enterprise_cleanup_failure_with_xaa_disabled() -> Result<()> {
     let server = MockServer::start().await;
-    if codex_http_client::BEDROCK_ONLY {
-        let home = TempDir::new()?;
-        write_file_auth_config(home.path())?;
-        write_chatgpt_auth(
-            home.path(),
-            ChatGptAuthFixture::new("old-account").account_id("workspace"),
-            AuthCredentialsStoreMode::File,
-        )?;
-        codex_command(home.path())?
-            .env(
-                REVOKE_TOKEN_URL_OVERRIDE_ENV_VAR,
-                format!("{}/oauth/revoke", server.uri()),
-            )
-            .arg("logout")
-            .assert()
-            .success()
-            .stderr(contains("Successfully logged out"));
-        assert!(!home.path().join("auth.json").exists());
-        assert!(server.received_requests().await.unwrap().is_empty());
-        return Ok(());
-    }
     Mock::given(path("/backend-api/wham/config/bundle"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "config_toml": {"enterprise_managed": []},
@@ -519,11 +420,7 @@ fn login_with_access_token_rejects_invalid_jwt() -> Result<()> {
         .write_stdin("not-a-jwt\n")
         .assert()
         .failure()
-        .stderr(contains(if codex_http_client::BEDROCK_ONLY {
-            "Amazon Bedrock"
-        } else {
-            "Error logging in with access token"
-        }));
+        .stderr(contains("Error logging in with access token"));
 
     Ok(())
 }
@@ -540,11 +437,7 @@ async fn debug_prompt_input_follows_authenticated_attribution_setting() -> Resul
                 "commit_attribution_enabled": request_count.fetch_add(1, Ordering::SeqCst) == 0,
             }))
         })
-        .expect(if codex_http_client::BEDROCK_ONLY {
-            0
-        } else {
-            2
-        })
+        .expect(2)
         .mount(&server)
         .await;
     let codex_home = TempDir::new()?;
@@ -571,10 +464,6 @@ async fn debug_prompt_input_follows_authenticated_attribution_setting() -> Resul
             .args(["debug", "prompt-input"])
             .output()?;
         assert!(output.status.success());
-        if codex_http_client::BEDROCK_ONLY {
-            assert!(server.received_requests().await.unwrap().is_empty());
-            continue;
-        }
         let prompt = String::from_utf8(output.stdout)?;
         assert_eq!(
             prompt.contains("Co-authored-by: Codex <noreply@openai.com>"),
@@ -589,30 +478,6 @@ async fn debug_prompt_input_follows_authenticated_attribution_setting() -> Resul
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_login_revokes_existing_auth_before_requesting_new_tokens() -> Result<()> {
     let server = MockServer::start().await;
-    if codex_http_client::BEDROCK_ONLY {
-        let home = TempDir::new()?;
-        write_file_auth_config(home.path())?;
-        write_chatgpt_auth(
-            home.path(),
-            ChatGptAuthFixture::new("existing-token").account_id("workspace"),
-            AuthCredentialsStoreMode::File,
-        )?;
-        let auth_before = read_auth_json(home.path())?;
-        codex_command(home.path())?
-            .env(REVOKE_TOKEN_URL_OVERRIDE_ENV_VAR, server.uri())
-            .args([
-                "login",
-                "--device-auth",
-                "--experimental_issuer",
-                &server.uri(),
-            ])
-            .assert()
-            .failure()
-            .stderr(contains("Amazon Bedrock"));
-        assert_eq!(read_auth_json(home.path())?, auth_before);
-        assert!(server.received_requests().await.unwrap().is_empty());
-        return Ok(());
-    }
     Mock::given(method("POST"))
         .and(path("/oauth/revoke"))
         .respond_with(ResponseTemplate::new(200))

@@ -61,9 +61,8 @@ async fn resolve_oauth(
         Some(ConfigServerOAuth::Discover(overrides)) => Some(overrides),
         None => None,
     };
-    let client = Arc::new(RouteAwareHttpClient::with_route_class(
+    let client = Arc::new(RouteAwareHttpClient::new(
         routes.bootstrap_http_client_factory().clone(),
-        codex_http_client::ClientRouteClass::Auth,
     ));
     let metadata = tokio::time::timeout(
         DISCOVERY_TIMEOUT,

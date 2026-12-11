@@ -481,8 +481,6 @@ async fn safety_buffering_retry_does_not_enable_daybreak() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     set_chatgpt_auth(&mut chat);
     chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
-    let provider_eligible = !codex_http_client::BEDROCK_ONLY;
-    assert_eq!(chat.daybreak_account_eligible(), provider_eligible);
     let mut faster = get_available_model(&chat, "gpt-5.5");
     faster.model = "red-only".into();
     faster.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
@@ -500,10 +498,7 @@ async fn safety_buffering_retry_does_not_enable_daybreak() {
         );
         let popup = render_bottom_popup(&chat, /*width*/ 80);
         assert!(popup.contains(SAFETY_BUFFERING_HEADER_TEXT));
-        assert_eq!(
-            popup.contains("Retry with a faster model"),
-            enabled && provider_eligible
-        );
+        assert_eq!(popup.contains("Retry with a faster model"), enabled);
     }
 
     // A confirmation queued while On must not survive the switch back to Off.

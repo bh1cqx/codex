@@ -91,22 +91,17 @@ impl RouteAwareHttpClient {
     }
 
     pub fn new(http_client_factory: HttpClientFactory) -> Self {
-        Self::with_route_class(http_client_factory, ClientRouteClass::Tool)
-    }
-
-    pub fn with_route_class(
-        http_client_factory: HttpClientFactory,
-        class: ClientRouteClass,
-    ) -> Self {
         Self {
             follow_redirects: RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_request_logging(
                 http_client_factory.clone(),
-                class,
+                // Delegated HTTP targets arbitrary endpoints; route class only labels diagnostics.
+                ClientRouteClass::Other,
             ),
             stop_redirects:
                 RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_redirects_or_request_logging(
                     http_client_factory,
-                    class,
+                    // Proxy routing comes from the factory, not this diagnostic-only route class.
+                    ClientRouteClass::Other,
                 ),
         }
     }

@@ -5,7 +5,6 @@ use super::AppServerSession;
 use super::ThreadParamsMode;
 use crate::legacy_core::config::Config;
 use codex_config::ConfigLayerSource;
-use codex_model_provider_info::DEFAULT_MODEL_PROVIDER_ID;
 
 pub(crate) fn explicit_provider(config: &Config) -> Option<String> {
     config
@@ -81,7 +80,7 @@ impl AppServerSession {
             config
                 .config
                 .model_provider
-                .unwrap_or_else(|| DEFAULT_MODEL_PROVIDER_ID.to_string())
+                .unwrap_or_else(|| "openai".to_string())
         }))
     }
 }

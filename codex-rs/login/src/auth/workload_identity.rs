@@ -143,11 +143,6 @@ fn resolve_config(
     if !environment.has_marker() {
         return Ok(None);
     }
-    if codex_http_client::BEDROCK_ONLY {
-        return Err(invalid_config(
-            "OpenAI workload identity is unavailable in this Bedrock-only build",
-        ));
-    }
 
     let federation_rule_id = required_unicode(
         environment.federation_rule_id,
