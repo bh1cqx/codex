@@ -774,14 +774,40 @@
   align-items: center;
   gap: 8px;
 }
-.queued li > span {
+.queued li > span,
+.queued .queue-preview {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
   flex: 1;
 }
-#queued-list li > span {
+#queued-list .queue-preview {
   font-size: var(--prompt-font-size, 12px);
+  min-width: 0;
+  align-self: stretch;
+  padding: 0;
+  text-align: start;
+  color: var(--link);
+  border-radius: 3px;
+}
+#queued-list .queue-preview:is(:hover, :focus-visible) {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+#dialog:has(.queue-detail) {
+  width: min(42rem, calc(100% - 20px));
+  padding: clamp(12px, 3vw, 24px);
+}
+.queue-detail {
+  max-height: 52dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  border-inline-start: 3px solid var(--user);
+  padding-inline-start: 10px;
+}
+.queue-detail > p {
+  margin-block: 0 8px;
 }
 .queued li button {
   font-size: var(--other-font-size, 12px);

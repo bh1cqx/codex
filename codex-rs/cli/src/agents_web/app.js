@@ -18394,6 +18394,65 @@ async function moveQueuedToDraft(threadId, queuedSubmissionId) {
   }
 }
 
+function showQueuedMessage(opener, account, threadId, queueId) {
+  const modal = $("dialog");
+  const sameSession = () =>
+    account === state.catalogAccount && threadId === state.selectedId &&
+    state.thread?.id === threadId && !state.sessionUnavailable &&
+    !draftScope.pending && !accountResetting;
+  if (modal.open || !opener.isConnected || !sameSession()) return;
+  const body = el("div", "rich user-content queue-detail");
+  body.tabIndex = 0;
+  let lastInput, rendered;
+  const refresh = () => {
+    const item = sameSession() && state.queued.find((entry) => entry.id === queueId);
+    const input = item && (item.input ?? item.content);
+    if (!Array.isArray(input)) return false;
+    if (lastInput === input) return true;
+    lastInput = input;
+    const version = input.flatMap((part) =>
+      [part.type, part.text, part.name, part.path, part.fileId, part.url],
+    );
+    if (sameRowVersion(version, rendered)) return true;
+    rendered = version;
+    body.replaceChildren(...input.map((part) => {
+      if (part.type === "text") {
+        const text = el("p", "plain", part.text);
+        text.dir = "auto";
+        return text;
+      }
+      const attachment = userAttachment(part, []);
+      const label = part.name || attachment.label;
+      const path = part.path || attachment.target;
+      const entry = el("p", "file-path", path && path !== label ? label + " · " + path : label);
+      if (attachment.image) {
+        const image = el("img", "attachment");
+        image.alt = label;
+        image.src = attachment.image;
+        entry.append(image);
+      }
+      return entry;
+    }));
+    return true;
+  };
+  if (!refresh()) return;
+  opener.focus({ preventScroll: true });
+  $("dialog-form").onsubmit = (event) => event.preventDefault();
+  dialog("Queued message", body, [button("Close", "secondary", () => modal.close())], account);
+  refreshDialog = () => { if (!refresh()) modal.close(); };
+  body.focus({ preventScroll: true });
+  modal.addEventListener("close", () => {
+    if (!sameSession() || body.parentElement !== $("dialog-body") ||
+        $("workspace").inert || document.querySelector("dialog[open]")) return;
+    const focus = document.activeElement;
+    if (focus !== document.body && focus !== opener && !modal.contains(focus)) return;
+    const row = renderedLists.get($("queued-list"))?.get([account, threadId, queueId].join("/"))?.node;
+    const target = row?.querySelector(".queue-preview") ||
+      ($("queued").hidden ? $("conversation-title") : $("queued-count"));
+    if (target.getClientRects().length) target.focus({ preventScroll: true });
+  }, { once: true });
+}
+
 function editQueuedMessage(threadId, item) {
   const edit = client.editQueued(threadId, item);
   if (!edit?.present()) return;
@@ -18566,8 +18625,12 @@ function renderQueue() {
           const row = el("li");
           row.dataset.owner = owner;
           row.dataset.queueId = item.id;
-          const label = el("span", "", preview);
+          const label = button(preview, "queue-preview", (event) =>
+            showQueuedMessage(event.currentTarget, account, threadId, item.id),
+          );
           label.title = preview;
+          label.setAttribute("aria-haspopup", "dialog");
+          label.setAttribute("aria-label", "Read queued message: " + preview);
           row.append(label);
           for (const [direction, symbol] of [
             ["earlier", "arrow-up"],
@@ -18664,6 +18727,7 @@ function renderQueue() {
     const row = renderedLists.get(list).get(`${owner}/${focusedRow.dataset.queueId}`)?.node;
     const control = row?.querySelector(focus.dataset.direction
       ? `[data-direction="${focus.dataset.direction}"]`
+      : focus.matches(".queue-preview") ? ".queue-preview"
       : focus.matches(".queue-edit") ? ".queue-edit" : ".queue-remove");
     const target = control && !control.hidden && !control.disabled
       ? control : queued.length ? $("queued-count") : $("conversation-title");
