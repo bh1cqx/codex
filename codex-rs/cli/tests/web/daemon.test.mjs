@@ -9586,6 +9586,88 @@ function sideResponses({
   };
 }
 
+test("response waiting belongs to the live selected turn and only responds to assistant output", async (t) => {
+  const { client, peer } = await fixture(t, sideResponses());
+  await client.openThread(sideParent);
+  const state = client.state;
+  const scope = { threadId: sideParent, turnId: "main work" };
+  const notice = (showBufferingUi, extra = {}) =>
+    peer.notify("model/safetyBuffering/updated", { ...scope, showBufferingUi, ...extra });
+  const snapshot = state.turns;
+  const outgoing = peer.messages.length;
+  assert.equal(state.waitingForResponse, false);
+  notice(true, { threadId: otherMain });
+  notice(true, { turnId: "old turn" });
+  notice("true");
+  assert.equal(state.waitingForResponse, false);
+  notice(true, { reasons: ["unseen-reason"], model: "unseen-model" });
+  notice(true);
+  assert.equal(state.waitingForResponse, true);
+  assert.equal(state.turns, snapshot);
+  assert.doesNotMatch(JSON.stringify(state), /unseen-(reason|model)/);
+  assert.equal(peer.messages.length, outgoing);
+  notice(false, { threadId: otherMain });
+  notice(false, { turnId: "old turn" });
+  peer.notify("turn/completed", { threadId: sideParent, turn: turn("old turn") });
+  peer.notify("item/agentMessage/delta", { ...scope, itemId: "answer", delta: "" });
+  peer.notify("item/plan/delta", { ...scope, itemId: "plan", delta: "Plan" });
+  peer.notify("item/started", { ...scope, turnId: "old turn", item: assistant("foreign", "") });
+  assert.equal(state.waitingForResponse, true);
+  notice(false);
+  assert.equal(state.waitingForResponse, false);
+  notice(true);
+  peer.notify("item/started", { ...scope, item: assistant("answer", "") });
+  assert.equal(state.waitingForResponse, false);
+  notice(true);
+  assert.equal(state.waitingForResponse, false);
+  for (const method of ["item/agentMessage/delta", "item/completed", "turn/completed"]) {
+    scope.turnId = method;
+    peer.notify("turn/started", { threadId: sideParent, turn: turn(method, [], "inProgress") });
+    notice(true);
+    assert.equal(state.waitingForResponse, true);
+    if (method === "turn/completed")
+      peer.notify(method, { threadId: sideParent, turn: turn(method) });
+    else if (method === "item/completed")
+      peer.notify(method, { ...scope, item: assistant("answer", "Visible text") });
+    else peer.notify(method, { ...scope, itemId: "answer", delta: "Visible text" });
+    notice(true);
+    assert.equal(state.waitingForResponse, false);
+  }
+});
+
+for (const storage of ["attached", "temporary"]) {
+  test(`response waiting follows the visible ${storage} side, selection and account`, async (t) => {
+    const { client, peer } = await fixture(t, sideResponses({ storage, busySide: true }));
+    const show = (threadId, turnId) => peer.notify("model/safetyBuffering/updated", {
+      threadId, turnId, showBufferingUi: true,
+    });
+    await client.openThread(sideParent);
+    show(sideParent, "main work");
+    assert.equal(client.state.waitingForResponse, true);
+    await client.openThread(sideParent, sideChild);
+    show(sideParent, "main work");
+    assert.equal(client.state.waitingForResponse, false);
+    show(sideChild, "side work");
+    assert.equal(client.state.waitingForResponse, true);
+    await client.openThread(sideParent);
+    show(sideChild, "side work");
+    assert.equal(client.state.waitingForResponse, false);
+    await client.openThread(sideParent, sideChild);
+    assert.equal(client.state.waitingForResponse, false);
+    show(sideChild, "side work");
+    assert.equal(client.state.waitingForResponse, true);
+    peer.notify("thread/closed", { threadId: sideChild });
+    show(sideChild, "side work");
+    assert.equal(client.state.waitingForResponse, false);
+    await client.openThread(sideParent, sideChild);
+    show(sideChild, "side work");
+    assert.equal(client.state.waitingForResponse, true);
+    peer.notify("account/updated", { reason: "login" });
+    show(sideChild, "side work");
+    assert.equal(client.state.waitingForResponse, false);
+  });
+}
+
 test("side quotas use the confirmed attached or temporary child, never the parent", async (t) => {
   for (const storage of ["attached", "temporary"]) {
     const reads = [];

@@ -14485,7 +14485,7 @@ function renderTurnStatus() {
     {
       approval: "Waiting for approval",
       input: "Waiting for your input",
-      working: "Working",
+      working: state?.waitingForResponse ? "Waiting for a response" : "Working",
     }[kind] ?? "";
   const bar = $("turn-status");
   bar.hidden = !label;

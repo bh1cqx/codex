@@ -950,7 +950,7 @@ fn background_commands_drop_stale_side_replies_even_after_reselection() -> anyho
 
 #[cfg(unix)]
 #[tokio::test]
-async fn background_commands_use_the_temporary_sides_own_socket() -> anyhow::Result<()> {
+async fn temporary_side_routes_commands_and_only_forwards_visible_buffering() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let socket = dir.path().join("side.sock");
     let daemon = tokio::net::UnixListener::bind(&socket)?;
@@ -1005,8 +1005,22 @@ async fn background_commands_use_the_temporary_sides_own_socket() -> anyhow::Res
                     assert_eq!(q["params"]["threadId"], child.to_string());
                     assert_eq!(q["params"]["limit"], 1);
                     match q["params"]["cursor"].as_str() {
-                        Some("11") => (),
-                        Some("12") => gate.take().context("repeat read")?.await?,
+                        Some("11") => {
+                            for owner in [parent, child] {
+                                let show = json!({"method":"model/safetyBuffering/updated",
+                                    "params":{"threadId":owner,"turnId":"live","showBufferingUi":true}});
+                                side.send(DaemonMessage::text(show.to_string())).await?;
+                            }
+                        }
+                        Some("12") => {
+                            gate.take().context("repeat read")?.await?;
+                            let hide = json!({"method":"model/safetyBuffering/updated",
+                                "params":{"threadId":child,"turnId":"live","showBufferingUi":false}});
+                            side.send(DaemonMessage::text(hide.to_string())).await?;
+                            let status = json!({"method":"thread/status/changed",
+                                "params":{"threadId":child,"status":{"type":"idle"}}});
+                            side.send(DaemonMessage::text(status.to_string())).await?;
+                        }
                         _ => bail!("unexpected native cursor"),
                     }
                     json!({"data":[{"itemId":"command","processId":"12","command":"fixture command","cwd":"/fixture"}],"nextCursor":"12"})
@@ -1046,6 +1060,12 @@ async fn background_commands_use_the_temporary_sides_own_socket() -> anyhow::Res
         if id == 6 {
             continue;
         }
+        if id == 5 {
+            let live = next(&mut browser).await?;
+            assert_eq!(live["method"], "model/safetyBuffering/updated");
+            assert_eq!(live["params"]["threadId"], child.to_string());
+            assert_eq!(live["params"]["showBufferingUi"], true);
+        }
         let reply = next(&mut browser).await?;
         assert_eq!(reply["id"], id);
         assert!(reply.get("error").is_none(), "{reply}");
@@ -1062,6 +1082,19 @@ async fn background_commands_use_the_temporary_sides_own_socket() -> anyhow::Res
     assert_eq!(stale["id"], 6);
     assert_eq!(stale["error"]["code"], -32602);
     assert!(stale.get("result").is_none());
+    for (id, method) in [(8, "thread/resume"), (9, "thread/queue/list")] {
+        browser
+            .send(DaemonMessage::text(
+                json!({"id":id,"method":method,"params":{"threadId":child}}).to_string(),
+            ))
+            .await?;
+        assert_eq!(next(&mut browser).await?["id"], id);
+        if id == 8 {
+            let replay = next(&mut browser).await?;
+            assert_eq!(replay["method"], "thread/status/changed");
+            assert_eq!(replay["params"]["threadId"], child.to_string());
+        }
+    }
     finish.send(()).expect("open native connections");
     server.await??;
     Ok(())

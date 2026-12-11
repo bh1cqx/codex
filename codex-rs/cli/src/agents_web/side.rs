@@ -364,6 +364,11 @@ impl Temporary {
                     browser.send(BrowserMessage::text(frame)).await?
                 }
             }
+        } else if method == "model/safetyBuffering/updated" {
+            // Only live side views receive this status. Reopening replays turn and item history.
+            if self.visible && forward_daemon(text, tab) {
+                browser.send(BrowserMessage::text(text.to_owned())).await?;
+            }
         } else if method.starts_with("turn/")
             || method.starts_with("item/")
             || matches!(
