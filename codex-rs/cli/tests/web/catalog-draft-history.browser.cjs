@@ -341,8 +341,9 @@ async function recentEdits(browser, touch) {
     async function status(key) {
       const button = page.locator(`#filters [data-filter="${key}"]`);
       if ((await button.getAttribute("aria-pressed")) === "true") return;
-      if (await button.isVisible()) await hit(button);
-      else await page.locator("#more-filters").selectOption(key);
+      if (touch && key === "drafts")
+        await page.locator("#more-filters").selectOption(key);
+      else await hit(button);
     }
     await page.evaluate(
       (ids) =>
