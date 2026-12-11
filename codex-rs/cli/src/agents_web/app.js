@@ -9534,6 +9534,8 @@ const decisionInbox = installDecisionInbox({
   directoryLabel: compactSessionDirectory,
   sessionQuestion,
   sessionSearchPattern,
+  renderQuestionMatch: (node, text, match) =>
+    appendSavedExcerpt(node, text, catalogTextMatch(text, match, "words")),
   decisionTimeLabel,
   approvalTitle,
   renderRequest,
