@@ -580,15 +580,32 @@ export function installSessionDivider({ getState, save, onError }) {
 
 function menuViewport() {
   const viewport = window.visualViewport;
-  const left = (viewport?.offsetLeft ?? 0) + 4;
-  const top = (viewport?.offsetTop ?? 0) + 4;
+  const left = viewport?.offsetLeft ?? 0;
+  const top = viewport?.offsetTop ?? 0;
+  const width = viewport?.width ?? document.documentElement.clientWidth;
+  const height = viewport?.height ?? document.documentElement.clientHeight;
   return {
-    left,
-    top,
-    right: left + (viewport?.width ?? document.documentElement.clientWidth) - 8,
-    bottom:
-      top + (viewport?.height ?? document.documentElement.clientHeight) - 8,
+    left: left + 4,
+    top: top + 4,
+    right: left + Math.min(width, window.innerWidth > 0 ? window.innerWidth : width) - 4,
+    bottom: top + Math.min(height, window.innerHeight > 0 ? window.innerHeight : height) - 4,
   };
+}
+
+// A mobile window can shrink before its layout or visual viewport emits a resize event.
+function watchOpenMenuSize(menu, resize) {
+  let width = window.innerWidth, height = window.innerHeight;
+  let frame = requestAnimationFrame(check);
+  function check() {
+    if (menu.hidden) return;
+    if (window.innerWidth !== width || window.innerHeight !== height) {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      resize();
+    }
+    if (!menu.hidden) frame = requestAnimationFrame(check);
+  }
+  return () => cancelAnimationFrame(frame);
 }
 
 export function placeContextMenu(menu, { x, y, endAligned = false }) {
@@ -1396,11 +1413,12 @@ export function installHeaderActions({
   const menu = byId("thread-actions-menu");
   const items = [...menu.querySelectorAll("[data-action]")];
   const pin = menu.querySelector('[data-action="pin"]');
-  let openedFor, colors, pressedPointer, press, releaseTimer;
+  let openedFor, colors, pressedPointer, press, releaseTimer, stopSizeWatch;
   function dismiss(restoreFocus = false) {
     if (menu.hidden) return;
     clearTimeout(releaseTimer);
     pressedPointer = null;
+    stopSizeWatch?.();
     menu.hidden = true;
     colors?.group.remove();
     colors = null;
@@ -1521,6 +1539,8 @@ export function installHeaderActions({
     colors?.group.remove();
     openedFor = getThread().id;
     menu.hidden = false;
+    stopSizeWatch?.();
+    stopSizeWatch = watchOpenMenuSize(menu, fitMenu);
     if (!linkOnly()) {
       colors = sessionColorsMenu(
         colorOptions,
@@ -1645,7 +1665,7 @@ export function installRowMenu(
   },
 ) {
   let id, opener, choices, pointerOffset, triggerBox, placementBox, tmuxGroup, colors;
-  let selectionAtOpen, toolbarIds, keyboardAnchor, rowAnchor;
+  let selectionAtOpen, toolbarIds, keyboardAnchor, rowAnchor, stopSizeWatch;
   let checking, openedWhileChecking = false;
   const titleCaption = document.createElement("span");
   const commands = document.createElement("div");
@@ -1757,6 +1777,7 @@ export function installRowMenu(
   }
   function dismiss(restore = false) {
     if (!id) return;
+    stopSizeWatch?.();
     const row = currentRow();
     let trigger = triggerFor(row);
     const lostToolbar =
@@ -1974,6 +1995,7 @@ export function installRowMenu(
     opener = anchor?.closest(moreSelector) ? "more" : "row";
     choices = null;
     menu.hidden = false;
+    stopSizeWatch = watchOpenMenuSize(menu, onResize);
     if (owner) {
       const status = document.createElement("div");
       status.className = "menu-check-status";

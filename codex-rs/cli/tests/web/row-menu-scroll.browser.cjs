@@ -320,12 +320,59 @@ async function check(browser, touch) {
     await page.close();
   }
 }
+async function checkWindowBounds(browser, touch) {
+  const page = await browser.newPage({
+    viewport: {width: touch ? 390 : 1360, height: 800}, isMobile: touch, hasTouch: touch,
+  });
+  const id = "00000000-0000-4000-8000-000000000043";
+  try {
+    await fixture([id])(page);
+    await page.goto(origin + "/#token=test");
+    const entry = page.locator("#session-entry-" + id);
+    const hit = node => touch ? node.tap() : node.click();
+    await entry.locator(".session-row").waitFor();
+    for (const kind of ["row", "header"]) {
+      if (kind === "header") await hit(entry.locator(".session-row"));
+      const trigger = kind === "row" ? entry.locator(".row-more") : page.locator("#thread-actions");
+      const menu = page.locator(kind === "row" ? "#row-menu" : "#thread-actions-menu");
+      await hit(trigger);
+      await menu.waitFor();
+      // WebKit can commit the window surface before publishing its visual viewport or resize events.
+      const bounds = await page.evaluate(() => {
+        window.beforeWindowBounds = ["innerWidth","innerHeight"].map(key => Object.getOwnPropertyDescriptor(window,key));
+        const width = window.innerWidth - 85, height = 480;
+        Object.defineProperties(window, {
+          innerWidth: {configurable: true, value: width},
+          innerHeight: {configurable: true, value: height},
+        });
+        return {width,height};
+      });
+      await page.waitForFunction(({id,width,height}) => {
+        const menu = document.getElementById(id), box = menu.getBoundingClientRect();
+        return !menu.hidden && box.width > 0 && box.height > 0 &&
+          box.left >= 0 && box.top >= 0 && box.right <= width && box.bottom <= height;
+      }, {id: await menu.getAttribute("id"), ...bounds}, {timeout:4500});
+      assert.equal(await trigger.getAttribute("aria-expanded"),"true");
+      await page.keyboard.press("Escape");
+      await menu.waitFor({state:"hidden"});
+      await page.evaluate(() => {
+        for(const [i,key] of ["innerWidth","innerHeight"].entries()) {
+          const original=window.beforeWindowBounds[i];
+          if (original) Object.defineProperty(window,key,original);
+          else delete window[key];
+        }
+      });
+    }
+  } finally {await page.close();}
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
     for (const touch of [false, true]) {
+      await checkWindowBounds(browser, touch);
       await checkLatePreviews(browser, touch);
       await check(browser, touch);
     }
