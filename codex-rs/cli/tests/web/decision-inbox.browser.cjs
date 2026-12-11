@@ -98,6 +98,7 @@ async function filterInbox(browser, width) {
     await entry(recordedOwner)
       .getByText("Which period should it cover?")
       .waitFor();
+    assert.equal(await entry(recordedOwner).locator(".inbox-question mark").innerText(), "Which period");
     assert.equal(await inbox.locator(".inbox-entry").count(), 1);
     await input.fill("approval");
     await entry(approval).waitFor();
@@ -112,23 +113,27 @@ async function filterInbox(browser, width) {
     await inbox
       .getByText("Waiting for a confirmed request from this session.")
       .waitFor();
+    const longQuestion = "Before sending the report, ".repeat(60) + "which Delivery Channel should we use?";
     host.request(requestOwner, 819, "item/tool/requestUserInput", {
       questions: [
         {
           id: "format",
-          question: "Which delivery channel?",
+          question: longQuestion,
           options: [],
           isOther: true,
         },
       ],
     });
     const draft = forms.getByRole("textbox", {
-      name: "Which delivery channel?",
+      name: longQuestion,
     });
     await draft.fill("Local unsent choice");
     if (width < 600) await page.locator("#inbox-back").click();
     await input.fill("delivery channel");
-    await entry(requestOwner).getByText("Which delivery channel?").waitFor();
+    const excerpt = entry(requestOwner).locator(".inbox-question");
+    await excerpt.locator("mark").getByText("Delivery Channel", { exact: true }).waitFor();
+    assert.equal(await excerpt.getAttribute("title"), longQuestion);
+    assert(!(await excerpt.innerText()).includes("Before sending"));
     host.status(approval, null);
     await input.fill("no eligible owner");
     await inbox
