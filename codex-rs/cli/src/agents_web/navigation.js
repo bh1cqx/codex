@@ -1240,6 +1240,20 @@ export function installStatusFilters() {
   };
 }
 
+export function showSessionColor(marker, color) {
+  marker.hidden = !color;
+  if (marker.dataset.color === color) return;
+  if (color) {
+    marker.dataset.color = color;
+    marker.title = `Session color: ${color}`;
+    marker.setAttribute("aria-label", marker.title);
+  } else {
+    delete marker.dataset.color;
+    marker.removeAttribute("title");
+    marker.removeAttribute("aria-label");
+  }
+}
+
 export function catalogColorLabel(value) {
   if (value === "none") return "No color";
   if (value === "any") return "Any color";
@@ -3074,7 +3088,8 @@ export function installNavigator({
     visit?.controller.abort();
     if (previewPanel.open) previewPanel.close();
     previewHistory.replaceChildren();
-    byId("archive-preview-title").textContent = "";
+    byId("archive-preview-name").textContent = "";
+    showSessionColor(byId("archive-preview-color"));
     const path = byId("archive-preview-directory");
     path.textContent = path.title = "";
     previewStatus.textContent = "";
@@ -3276,7 +3291,8 @@ export function installNavigator({
       turns: new Set(),
       cursors: new Set(),
     };
-    byId("archive-preview-title").textContent = row.title;
+    byId("archive-preview-name").textContent = row.title;
+    showSessionColor(byId("archive-preview-color"), client.state.preferences?.sessionColors?.[row.id]);
     const path = byId("archive-preview-directory");
     path.textContent = path.title = row.detail ?? "";
     previewHistory.replaceChildren();
@@ -3315,6 +3331,38 @@ export function installNavigator({
   previewPanel.addEventListener("close", () => {
     if (!previewPanel.open && archivePreview) closeArchivePreview();
   });
+
+  function syncResultColor(option) {
+    const surface = option.parentElement?.matches('[role="row"]') ? option.parentElement : option;
+    const color = client.state.preferences?.sessionColors?.[option.dataset.colorSession];
+    if (surface.dataset.color === color) return;
+    let marker = option.querySelector(".session-color-swatch");
+    if (color) {
+      if (!marker) {
+        marker = document.createElement("span");
+        marker.className = "session-color-swatch";
+        marker.setAttribute("aria-hidden", "true");
+        option.querySelector(".option-name > strong").prepend(marker);
+      }
+      showSessionColor(marker, color);
+      surface.dataset.color = color;
+    } else {
+      marker?.remove();
+      delete surface.dataset.color;
+    }
+    const description = [option.searchDescription, color && marker.title].filter(Boolean).join(" · ");
+    if (description) option.setAttribute("aria-description", description);
+    else option.removeAttribute("aria-description");
+  }
+
+  let displayedColors;
+  function syncFinderColors() {
+    const colors = client.state.preferences?.sessionColors;
+    if (sourceAccount !== client.state.catalogAccount || displayedColors === colors) return;
+    displayedColors = colors;
+    for (const option of list.querySelectorAll("[data-color-session]")) syncResultColor(option);
+    if (archivePreview) showSessionColor(byId("archive-preview-color"), colors?.[archivePreview.id]);
+  }
 
   function draw(rows, message, previous = matches?.[selected]?.id) {
     const local = Boolean(refreshLocalSessions);
@@ -3579,10 +3627,17 @@ export function installNavigator({
               !event.altKey && !event.shiftKey && !isCompositionKey(event)) openSeparate(event);
         };
       }
+      const wrapper = hasActions ? document.createElement("div") : option;
+      if (hasActions) {
+        wrapper.setAttribute("role", "row");
+        wrapper.append(option);
+      }
+      if (row.thread && !row.link?.side && (mode === "sessions" || mode === "project" || archived)) {
+        option.dataset.colorSession = row.thread.id;
+        option.searchDescription = option.getAttribute("aria-description");
+        syncResultColor(option);
+      }
       if (!hasActions) return option;
-      const wrapper = document.createElement("div");
-      wrapper.setAttribute("role", "row");
-      wrapper.append(option);
       if (archived ? !client.hasArchivedSession(row.id) : !row.findInSession)
         return wrapper;
       wrapper.className = archived ? "archive-result" : "navigator-result";
@@ -3669,6 +3724,8 @@ export function installNavigator({
       list.replaceChildren(...rows.map(buildOption));
     }
     renderedKeyedMode = keyedMode;
+    // A cached result can reopen after its color changed in another tab.
+    syncFinderColors();
     highlight(next, keepInView);
     if (focusedOption && !list.contains(document.activeElement))
       (focused.isConnected ? focused : keyboardTarget).focus({
@@ -5616,6 +5673,7 @@ export function installNavigator({
     refreshScopedSessions(selectedStatus, calendarChanged) {
       rememberVisit();
       if (!dialog.open) return;
+      syncFinderColors();
       if (refreshLocalSessions) return refreshLocalSessions();
       const search = sessionSearch;
       if (search?.saved && activeSessionSearch(search)) {

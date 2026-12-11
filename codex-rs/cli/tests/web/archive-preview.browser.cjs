@@ -70,6 +70,12 @@ async function verify(browser, phone) {
     hold,
     delayed,
     fail = true;
+  const preferences = {
+    palette: "aurora",
+    colorScheme: "dark",
+    mobileFontSizes: { other: 24 },
+    sessionColors: { [target.id]: "amber" },
+  };
   const requests = [];
   try {
     await fixture([current.id], ({ peer, method, id, params }) => {
@@ -77,12 +83,7 @@ async function verify(browser, phone) {
       requests.push({ method, params });
       const send = (result) => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") send({ userAgent: "codex/0.174.0" });
-      else if (method === "web/preferences/get")
-        send({
-          palette: "aurora",
-          colorScheme: "dark",
-          mobileFontSizes: { other: 24 },
-        });
+      else if (method === "web/preferences/get") send(preferences);
       else if (method === "thread/list" && params.archived) {
         assert(params.currentAccountOnly && params.useStateDbOnly);
         const data = [...archived, legacy].filter(
@@ -159,6 +160,13 @@ async function verify(browser, phone) {
       name: "Archived session preview",
       exact: true,
     });
+    const archivedTitle = preview.getByRole("heading", { level: 2 });
+    await archivedTitle.getByRole("img", { name: "Session color: amber" }).waitFor();
+    assert.match(await selected.getAttribute("aria-description"), /Session color: amber/);
+    delete preferences.sessionColors[target.id];
+    socket.send(JSON.stringify({ method: "web/preferences/changed", params: preferences }));
+    await archivedTitle.getByRole("img").waitFor({ state: "hidden" });
+    assert.equal(await selected.locator(".session-color-swatch").count(), 0);
     await preview.getByText(response, { exact: true }).waitFor();
     await preview.getByText(prompt, { exact: true }).waitFor();
     if (browser.browserType() === chromium) {

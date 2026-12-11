@@ -321,6 +321,7 @@
   gap: 8px;
   text-align: left;
 }
+.navigator-option .session-color-swatch { pointer-events: none; }
 .navigator-option .option-name {
   flex: 1;
   min-width: 0;
@@ -577,6 +578,25 @@
 @media (hover: hover) {
   .navigator-option[aria-selected="false"]:hover {
     background: var(--subtle);
+  }
+}
+@media (forced-colors: none) {
+  :root[data-session-color-style="background"] #navigator-list > [data-color] {
+    --row-tint: 20%;
+    --muted: var(--ink);
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--session-color) var(--row-tint), var(--surface));
+  }
+  :root[data-session-color-style="background"] #navigator-list > [data-color]:is([aria-selected="true"], :has(> [aria-selected="true"])) {
+    --row-tint: 32%;
+  }
+  :root[data-session-color-style="background"] #navigator-list > [data-color] > .navigator-option {
+    background: transparent;
+  }
+  @media (hover: hover) {
+    :root[data-session-color-style="background"] #navigator-list > [data-color]:hover {
+      --row-tint: 28%;
+    }
   }
 }
 @media (forced-colors: active) {
