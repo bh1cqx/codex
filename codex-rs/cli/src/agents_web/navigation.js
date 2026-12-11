@@ -2524,6 +2524,7 @@ export function appendSavedExcerpt(detail, snippet, { start, parts }) {
 
 export function installNavigator({
   canShowOutline,
+  catalogQueryText,
   headerHasOutline,
   openDecisionInbox,
   newProjectSession,
@@ -5081,7 +5082,7 @@ export function installNavigator({
   }
   byId("switch-session").onclick = () => show("sessions");
   byId("search-all-sessions").onclick = () =>
-    show("sessions", "", byId("query").value.trim());
+    show("sessions", "", catalogQueryText().trim());
   byId("find-prompt").onclick = () => show("messages");
   byId("open-turn-outline").onclick = () => show("outline");
   outlineButton.onclick = () => {
