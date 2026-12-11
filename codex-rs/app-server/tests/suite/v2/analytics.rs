@@ -678,7 +678,10 @@ async fn metrics_exporters_respect_analytics_preferences() -> Result<()> {
             // The gateway exporter only accepts an administrator-enrolled provider.
             std::fs::write(
                 codex_home.path().join("requirements.toml"),
-                r#"[gateway]
+                r#"allowed_model_providers = ["amazon-bedrock"]
+model_provider = "amazon-bedrock"
+
+[gateway]
 base_url = "https://gateway.example/team"
 [gateway.auth]
 authorization_url = "https://login.example/authorize"
