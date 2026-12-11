@@ -3665,6 +3665,7 @@ async function runBatch(ids, action, names, options = {}) {
 }
 const previewPanel = $("catalog-preview");
 const previewMark = $("catalog-preview-mark");
+const previewUnread = $("catalog-preview-unread");
 const previewOpen = $("catalog-preview-open");
 const previewTab = $("catalog-preview-tab");
 const previewLastActive = $("catalog-preview-last-active");
@@ -3895,7 +3896,8 @@ function syncCatalogPreview(calendarChanged = false) {
   failure.hidden = !reason;
   const receipt = state.connection === "connected" && client.canVerifyCatalogIds && thread.readState;
   previewMark.hidden = !receipt;
-  previewMark.setAttribute("aria-disabled", String(view.pendingMark?.id === id && !view.pendingMark.confirmed));
+  for (const control of [previewMark, previewUnread])
+    control.setAttribute("aria-disabled", String(view.pendingMark?.id === id && !view.pendingMark.confirmed));
   if (!receipt) previewMark.receipt = null;
   else if (previewMark.receipt?.id !== id || previewMark.receipt.revision !== receipt.revision) {
     previewMark.receipt = {
@@ -3903,6 +3905,10 @@ function syncCatalogPreview(calendarChanged = false) {
     };
     previewMark.textContent = catalogReadAction(receipt).label;
   }
+  const showUnread = Boolean(receipt?.firstUnread);
+  if (!showUnread && document.activeElement === previewUnread)
+    (previewMark.hidden ? previewOpen : previewMark).focus({ preventScroll: true });
+  previewUnread.hidden = !showUnread;
   const prompt = thread.latestPrompt;
   const reply = thread.lastMessage;
   const available = prompt !== undefined || reply !== undefined;
@@ -3945,9 +3951,8 @@ function closeCatalogPreview(restore = true) {
   $("catalog-preview-failure").querySelector("p").textContent = "";
   previewLastActive.hidden = true;
   setTime(previewLastActive.querySelector("time"), null);
-  previewMark.hidden = true;
+  previewMark.hidden = previewUnread.hidden = true;
   previewMark.receipt = null;
-  pressedPreviewReceipt = null;
   if (previewPanel.open) previewPanel.close();
   for (const key of ["title", "directory", "path-label", "path-full", "branch", "prompt", "reply", "position", "status"])
     $(`catalog-preview-${key}`).textContent = "";
@@ -3993,16 +3998,21 @@ function stepCatalogPreview(step) {
   if (!previewPanel.contains(document.activeElement))
     $("catalog-preview-close").focus();
 }
-previewMark.onpointerdown = () => { pressedPreviewReceipt = previewMark.receipt; };
-previewMark.onkeydown = (event) => {
-  if (event.key !== " " && event.key !== "Enter") return;
-  if (event.repeat) event.preventDefault();
-  else pressedPreviewReceipt = previewMark.receipt;
-};
-previewMark.onpointercancel = () => { pressedPreviewReceipt = null; };
-previewMark.onclick = async (event) => {
-  const receipt = pressedPreviewReceipt ?? previewMark.receipt;
-  pressedPreviewReceipt = null;
+for (const control of [previewMark, previewUnread]) {
+  const capture = () => { pressedPreviewReceipt = { control, receipt: previewMark.receipt }; };
+  control.onpointerdown = capture;
+  control.onpointercancel = () => { pressedPreviewReceipt = null; };
+  control.onkeydown = (event) => {
+    if (event.key !== " " && event.key !== "Enter") return;
+    if (event.repeat) event.preventDefault();
+    else capture();
+  };
+}
+previewMark.onclick = previewUnread.onclick = async (event) => {
+  const press = pressedPreviewReceipt;
+  pressedPreviewReceipt = undefined;
+  if (press === null || (press && press.control !== event.currentTarget) || (!press && event.detail)) return;
+  const receipt = press ? press.receipt : previewMark.receipt;
   // Consecutive touch taps can carry the browser's double-click count.
   if (event.detail > 1 && event.pointerType !== "touch") return;
   if (frame && catalogPreview) {
@@ -4010,9 +4020,14 @@ previewMark.onclick = async (event) => {
     syncCatalogPreview();
   }
   const view = catalogPreview;
-  if (!receipt || !view || view.id !== receipt.id || view.pendingMark ||
-      view.account !== state.catalogAccount || !previewMember(receipt.id) ||
-      receipt !== previewMark.receipt) return;
+  const thread = receipt && previewMember(receipt.id);
+  if (!thread || !view || view.id !== receipt.id || view.pendingMark ||
+      view.account !== state.catalogAccount || receipt !== previewMark.receipt) return;
+  if (event.currentTarget === previewUnread) {
+    if (!thread.readState?.firstUnread || thread.readState.revision !== receipt.revision) return;
+    closeCatalogPreview(false);
+    return openFirstUnread(receipt.id, thread.readState);
+  }
   const mark = { ...receipt };
   view.pendingMark = mark;
   view.receiptError = "";
@@ -10254,8 +10269,8 @@ async function openFirstUnread(id, receipt) {
     if (state.selectedId !== id) await openThread(id);
     if (openingUnread !== pending || state.selectedId !== id || !state.thread)
       return;
-    // The resume response can arrive before the conversation becomes visible.
-    if (frame && renderedThread !== id) {
+    // Resume can finish before the next paint makes the conversation interactive.
+    if (frame && (renderedThread !== id || $("messages").inert)) {
       cancelAnimationFrame(frame);
       render();
     }
