@@ -886,6 +886,28 @@
   min-height: 32px;
   font-size: var(--other-font-size, 12px);
 }
+#navigator-archive .icon {
+  display: none;
+}
+@media (max-width: 480px) {
+  .navigator-header {
+    container: finder-header / inline-size;
+    font-size: var(--other-font-size, 13px);
+  }
+  @container finder-header (max-width: 12em) {
+    #navigator-archive {
+      display: inline-grid;
+      place-items: center;
+      inline-size: 44px;
+    }
+    #navigator-archive .icon {
+      display: block;
+    }
+    #navigator-archive span {
+      display: none;
+    }
+  }
+}
 #navigator-archive[aria-pressed="true"] {
   background: var(--selected);
   color: var(--accent);
