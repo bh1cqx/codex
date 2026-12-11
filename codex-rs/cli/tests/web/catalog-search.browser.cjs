@@ -518,6 +518,30 @@ async function verify(browser, width) {
       .getAttribute("title");
     assert(preview.includes("Read receipt") && preview.includes("Cedar [v2]"));
     assert(!preview.includes("prompt="));
+    {
+      await query.fill("Cedar");
+      const expected = ids.slice(0, 3);
+      const shown = () => page.locator(".session-row:visible").evaluateAll(rows => rows.map(r => r.dataset.threadId));
+      assert.deepEqual(await shown(), expected);
+      await query.evaluate(el => {
+        el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        el.value = "ちず";
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", isComposing: true }));
+      });
+      announce("thread/name/updated", { threadId: ids[0], threadName: "Cedar revised during composition" });
+      await row(0).getByText("Cedar revised during composition", { exact: true }).first().waitFor();
+      assert.deepEqual(await shown(), expected);
+      assert.equal(await query.inputValue(), "ちず");
+      await query.evaluate(el => {
+        el.value = "Cedar revised";
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+        el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: el.value }));
+      });
+      assert.deepEqual(await shown(), [ids[0]]);
+      announce("thread/name/updated", { threadId: ids[0], threadName: threads[0].name });
+      await query.fill("");
+      await row(1).waitFor();
+    }
     await query.fill("bury these details");
     await row(1).waitFor({ state: "hidden" });
     await query.fill("");
