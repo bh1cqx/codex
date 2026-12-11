@@ -316,6 +316,11 @@ fn login_status_explains_unsupported_workload_identity_routing() -> Result<()> {
         .assert()
         .failure();
 
+    if codex_http_client::BEDROCK_ONLY {
+        status.stderr(contains("OpenAI workload identity is unavailable"));
+        return Ok(());
+    }
+
     insta::assert_snapshot!(String::from_utf8_lossy(&status.get_output().stderr), @r"
     Error checking login status: Workload identity requires a supported production or staging ChatGPT URL. Check `chatgpt_base_url` in your Codex configuration.
     ");
