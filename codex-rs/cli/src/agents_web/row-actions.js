@@ -3,7 +3,7 @@ import { focusCatalogBoundary, isCompositionKey } from "./navigation.js";
 const pinDragThreshold = 6;
 const horizontalSwipe = (dx, dy) => Math.abs(dx) >= 1.5 * Math.abs(dy);
 
-export function installSessionSelection(list, { onChange = () => {} } = {}) {
+export function installSessionSelection(list, { onChange = () => {}, refreshGroup } = {}) {
   let selected = new Set(),
     anchor = null,
     mode = false,
@@ -42,11 +42,42 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
     checkbox.indeterminate = count > 0 && !checkbox.checked;
   }
 
+  let groupPress;
+  function captureGroup(event) {
+    const label = event.target.closest?.(".group-select");
+    const group = label && groups.get(label);
+    if (!mode || label?.hidden || !group) { groupPress = undefined; return; }
+    groupPress = {
+      label,
+      selected: new Map(group.members.map((id) => [id, selected.has(id)])),
+    };
+  }
+  list.addEventListener("pointerdown", captureGroup);
+  list.addEventListener("pointercancel", () => { groupPress = null; });
+  list.addEventListener("focusout", (event) => {
+    if (groupPress?.label.contains(event.target)) groupPress = null;
+  });
+  list.addEventListener("keydown", (event) => {
+    if (event.key !== " " || !event.target.closest?.(".group-select")) return;
+    if (event.repeat || isCompositionKey(event)) event.preventDefault();
+    else captureGroup(event);
+  });
   list.addEventListener("change", (event) => {
     const label = event.target.closest(".group-select");
-    if (!mode || !label || label.hidden) return;
-    const members = groups.get(label)?.members.filter(visibleRow);
-    if (!members?.length) return;
+    if (!label) return;
+    const press = groupPress;
+    groupPress = undefined;
+    refreshGroup?.();
+    const group = groups.get(label);
+    if (!mode || label.hidden || !group) return;
+    const members = group.members.filter(visibleRow);
+    if (!members.length || press === null || (press && (
+      press.label !== label || press.selected.size !== members.length ||
+      members.some((id) => press.selected.get(id) !== selected.has(id))
+    ))) {
+      paintGroup(group);
+      return;
+    }
     const remove = members.every((id) => selected.has(id));
     const next = new Set(selected);
     for (const id of members) {
@@ -140,6 +171,7 @@ export function installSessionSelection(list, { onChange = () => {} } = {}) {
     announce();
   }
   function clear() {
+    if (groupPress) groupPress = null;
     mode = false;
     anchor = null;
     setSelection([]);

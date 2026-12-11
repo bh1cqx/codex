@@ -4274,6 +4274,7 @@ function syncRowShortcuts(row = document.activeElement) {
   else row.removeAttribute("aria-keyshortcuts");
 }
 const sessionSelection = installSessionSelection($("session-list"), {
+  refreshGroup() { if (frame) renderCatalog(); },
   onChange(ids, mode) {
     rowMenu.dismissPending();
     reloadedSelection = null;
