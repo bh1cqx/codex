@@ -96,12 +96,13 @@ export function focusCatalogBoundary(list, target) {
   function scrolledAway() {
     const scroll = scroller.scrollTop;
     if (lastScroll === undefined || scroll === lastScroll) return false;
-    // A scroll larger than the row's layout shift belongs to the reader.
-    return (
-      scroll === 0 ||
-      Math.abs(scroll - lastScroll) >
-        Math.abs(catalogRowTop(target, scroller) - lastPosition) + 1
-    );
+    const shift = catalogRowTop(target, scroller) - lastPosition;
+    if (scroll !== 0 && Math.abs(scroll - lastScroll) <= Math.abs(shift) + 1)
+      return false;
+    // Scroll anchoring can adjust a fully visible endpoint before later rows resize.
+    const row = target.getBoundingClientRect();
+    const pane = scroller.getBoundingClientRect();
+    return scroll === 0 || row.top < pane.top - 1 || row.bottom > pane.bottom + 1;
   }
   function reveal() {
     if (

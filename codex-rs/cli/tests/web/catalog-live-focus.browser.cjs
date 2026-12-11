@@ -944,23 +944,57 @@ async function verifyPreviewReadingRow(browser) {
           requestAnimationFrame(settle);
         }),
     );
-    assert(
-      await last.evaluate((node) => {
-        const row = node.getBoundingClientRect();
-        const viewport = node.closest("#catalog").getBoundingClientRect();
-        return (
-          row.top >= viewport.top - 1 &&
-          row.bottom <= viewport.bottom + 1 &&
-          node.contains(
-            document.elementFromPoint(
-              row.x + row.width / 2,
-              row.y + row.height / 2,
-            ),
-          )
-        );
-      }),
-      "Shift+End must leave the selected endpoint visible and clickable",
-    );
+    const inView = () => last.evaluate((node) => {
+      const row = node.getBoundingClientRect();
+      const pane = node.closest("#catalog").getBoundingClientRect();
+      return row.top >= pane.top - 1 && row.bottom <= pane.bottom + 1 &&
+        node.contains(document.elementFromPoint(row.x + row.width / 2, row.y + row.height / 2));
+    });
+    assert(await inView(), "Shift+End must leave the selected endpoint visible and clickable");
+
+    const layout = await page.addStyleTag({ content: "#session-list {}" });
+    const paint = () => page.evaluate(() =>
+      new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const grow = async () => {
+      await layout.evaluate((style) => {
+        style.textContent = "#catalog { overflow-anchor: none; } #session-list > .session-entry:nth-child(-n+30) { padding-bottom: 22px; }";
+      });
+      await paint();
+    };
+    const reset = async () => {
+      await layout.evaluate((style) => { style.textContent = ""; });
+      await row(0).press("Shift+End");
+      await last.and(page.locator(":focus")).waitFor();
+      await paint();
+    };
+
+    await reset();
+    await page.locator("#catalog").evaluate((pane) => { pane.scrollTop -= 16; });
+    await paint();
+    assert(await inView(), "The endpoint must still fit after the small scroll adjustment");
+    await grow();
+    assert(await inView(), "Measuring earlier rows must keep the selected endpoint visible after a scroll adjustment");
+
+    for (const type of ["wheel", "touchstart", "keydown"]) {
+      await reset();
+      if (type === "wheel") {
+        await page.locator("#catalog").hover();
+        await page.mouse.wheel(0, -360);
+      } else if (type === "touchstart") {
+        await last.dispatchEvent("touchstart", { bubbles: true });
+        await page.locator("#catalog").evaluate((pane) => { pane.scrollTop -= 360; });
+      } else {
+        await last.press("PageUp");
+      }
+      await paint();
+      await grow();
+      assert(!(await inView()), type + " must leave the reader at their new catalog position");
+    }
+    await reset();
+    assert(await inView());
+    const hit = await last.boundingBox();
+    await page.mouse.click(hit.x + hit.width / 2, hit.y + hit.height / 2);
+    await page.waitForFunction((id) => new URL(location.href).searchParams.get("thread") === id, threads.at(-1).id);
   } finally {
     await page.close();
   }
