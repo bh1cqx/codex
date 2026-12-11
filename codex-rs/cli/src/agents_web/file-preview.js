@@ -1,5 +1,5 @@
 import { highlightToolText } from "./tool-syntax.js";
-import { installViewerDisplay, revealViewerRange } from "./viewer-display.js";
+import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 import {
   isCompositionKey,
   placeContextMenu,
@@ -726,6 +726,7 @@ export function installFilePreview({
   const find = $("find"),
     findForm = $("find-form"),
     query = $("query");
+  const readFindSelection = installFindSelection(pane, find);
   let searchBody,
     offsets = [],
     matchIndex = 0;
@@ -769,12 +770,23 @@ export function installFilePreview({
     paintFind(reveal);
   }
 
-  function setFind(open, restoreFocus = false) {
+  function setFind(open, restoreFocus = false, selection) {
     if (!open && findForm.hidden) return;
     findForm.hidden = !open;
     find.setAttribute("aria-expanded", String(open));
     if (open) {
       setLineForm(false);
+      if (selection) {
+        const { text, range } = selection;
+        searchBody ??= previewSearchText(pane);
+        const part = searchBody.parts.find(({ node }) => node === range.startContainer);
+        const at = part && part.start + range.startOffset;
+        if (at !== undefined && searchBody.text.startsWith(text, at)) {
+          query.value = text;
+          matchIndex = 0;
+          searchPreview(false, searchBody.text, at);
+        }
+      }
       query.focus();
       query.select();
       $("prev").disabled = $("next").disabled = !offsets.length;
@@ -803,7 +815,8 @@ export function installFilePreview({
     matchIndex = (matchIndex + delta + offsets.length) % offsets.length;
     paintFind(true);
   }
-  find.onclick = () => setFind(findForm.hidden);
+  find.onclick = (event) => setFind(findForm.hidden, false,
+    findForm.hidden ? readFindSelection(event.detail > 0) : undefined);
   $("find-close").onclick = () => setFind(false, true);
   query.oninput = () => {
     matchIndex = 0;
@@ -931,7 +944,7 @@ export function installFilePreview({
       !isCompositionKey(event)
     ) {
       event.preventDefault();
-      setFind(true);
+      setFind(true, false, findForm.hidden ? readFindSelection(false) : undefined);
     }
   });
   panel.addEventListener("keydown", (event) => {

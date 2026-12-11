@@ -8,7 +8,7 @@ import {
 import { resolveLocalLink, worktreeComparisons, worktreeDiff } from "./diff.js";
 import { previewLineHash } from "./file-preview.js";
 import { isCompositionKey, sessionSearchPattern } from "./navigation.js";
-import { installViewerDisplay, revealViewerRange } from "./viewer-display.js";
+import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
 
 const $ = (id) => document.getElementById(id);
 const RENDERED_PATCH_LINES = 4000;
@@ -1276,6 +1276,7 @@ export function installDiffPanel({
     findCount = $("diff-find-count"),
     findPrev = $("diff-find-prev"),
     findNext = $("diff-find-next");
+  const readFindSelection = installFindSelection(content, find, $("diff-options-toggle"));
   let findHits = [],
     findIndex = -1,
     findDiff,
@@ -1293,8 +1294,27 @@ export function installDiffPanel({
     findDiff = painted = undefined;
     CSS.highlights?.delete("diff-find");
   }
-  function openFind() {
+  function openFind(fromToolbar = false) {
+    const selection = findForm.hidden ? readFindSelection(fromToolbar) : null;
     panel.dispatchEvent(new Event("diffcontextchange"));
+    if (selection) {
+      const { text, range } = selection;
+      const block = elementAt(range.startContainer)?.closest("pre.diff-patch");
+      const info = blocks.get(block);
+      const line = elementAt(range.startContainer)?.closest(".diff-line-text") ??
+        (block?.dataset.layout === "raw" ? block : null);
+      if (info && line?.contains(range.endContainer)) {
+        const prefix = range.cloneRange();
+        prefix.selectNodeContents(line);
+        prefix.setEnd(range.startContainer, range.startOffset);
+        const offset = prefix.toString().length;
+        const lineIndex = Number(line.closest("[data-patch-line]")?.dataset.patchLine ?? 0);
+        findQuery.value = text;
+        collectFind();
+        findIndex = Math.max(0, findHits.findIndex(hit =>
+          hit.model === info.model && hit.lineIndex === lineIndex && hit.offset === offset));
+      }
+    }
     findForm.hidden = false;
     find.setAttribute("aria-expanded", "true");
     findQuery.focus();
@@ -1438,7 +1458,7 @@ export function installDiffPanel({
     findIndex = (findIndex + delta + findHits.length) % findHits.length;
     paintFind(true);
   }
-  find.onclick = () => (findForm.hidden ? openFind() : closeFind());
+  find.onclick = (event) => (findForm.hidden ? openFind(event.detail > 0) : closeFind());
   $("diff-find-close").onclick = closeFind;
   findQuery.oninput = () => {
     findIndex = -1;
