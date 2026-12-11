@@ -11,7 +11,7 @@ async function verify(browser, touch, indexed) {
   try {
     const rows = Array.from({ length: 26 }, (_, i) => ({
       id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
-      name: `Review ${i}${i === 0 || i === 3 ? " tests" : ""}`,
+      name: [8, 10].includes(i) ? "Shared notes" : `Review ${i}${i === 0 || i === 3 ? " tests" : ""}`,
       cwd: i === 2 ? "/other" : "/project",
       updatedAt: 100 - i,
       status: [0, 2, 3, 4].includes(i)
@@ -27,7 +27,9 @@ async function verify(browser, touch, indexed) {
       [ids[3]]: "rose",
       [ids[25]]: "amber",
     };
+    let colorStyle = "marker";
     const preferences = () => ({
+      sessionColorStyle: colorStyle,
       palette: "github",
       colorScheme: "system",
       sessionColors: colors,
@@ -58,6 +60,11 @@ async function verify(browser, touch, indexed) {
       else if (method === "web/preferences/update") {
         assign(params.sessionColors);
         result = preferences();
+      } else if (method === "thread/search" && params.searchTerm.toLowerCase() === "shared notes") {
+        result = {
+          data: [8, 10].map((i) => ({ thread: rows[i], snippet: "Passage from shared notes" })),
+          nextCursor: null,
+        };
       } else if (method === "thread/list") {
         if (lookupUnavailable && params.includedThreadIds?.includes(ids[25])) {
           peer.send(
@@ -128,6 +135,77 @@ async function verify(browser, touch, indexed) {
     await page.goto(origin + "/#token=test");
     await page.locator(".session-entry[data-pinned]").first().waitFor();
     assert.equal(await count("all"), "25");
+    if (indexed) {
+      const [left, right] = [ids[8], ids[10]];
+      assign({ [left]: "blue", [right]: "rose" });
+      const entry = page.locator(`#session-entry-${left}`);
+      await entry.getByRole("img", { name: "Session color: blue" }).waitFor();
+      await hit(entry.locator(".row-more"));
+      await hit(page.getByRole("menuitem", { name: "Preview session", exact: true }));
+      const preview = page.getByRole("dialog", { name: "Session preview" });
+      const previewTitle = preview.getByRole("heading", { level: 3 });
+      await previewTitle.getByRole("img", { name: "Session color: blue" }).waitFor();
+      assign({ [left]: "green", [right]: "violet" });
+      await previewTitle.getByRole("img", { name: "Session color: green" }).waitFor();
+      assert.equal(await previewTitle.innerText(), "Shared notes");
+      assign({ [left]: null });
+      await previewTitle.getByRole("img").waitFor({ state: "hidden" });
+      await hit(preview.getByRole("button", { name: "Close", exact: true }));
+
+      assign({ [left]: "blue", [right]: "rose" });
+      await hit(page.locator("#switch-session"));
+      const finder = page.locator("#navigator[open]");
+      const option = (id) => finder.locator(`#navigator-session-${id}`);
+      const swatch = (id, color) => option(id).locator(`.session-color-swatch[data-color="${color}"]`);
+      await swatch(left, "blue").waitFor();
+      await swatch(right, "rose").waitFor();
+      const cached = await option(left).elementHandle();
+      assign({ [left]: null });
+      await swatch(left, "blue").waitFor({ state: "hidden" });
+      await page.keyboard.press("Escape");
+      await finder.waitFor({ state: "hidden" });
+      assign({ [left]: "blue" });
+      await entry.getByRole("img", { name: "Session color: blue" }).waitFor();
+      await hit(page.locator("#switch-session"));
+      assert(await option(left).evaluate((node, original) => node === original, cached));
+      await cached.dispose();
+      await swatch(left, "blue").waitFor();
+      assert.match(await option(left).getAttribute("aria-description"), /Session color: blue/);
+      await finder.getByRole("combobox").fill("shared notes");
+      await finder.getByRole("button", { name: "Find matches in Shared notes" }).first().waitFor();
+      await swatch(left, "blue").waitFor();
+      assert.match(await option(left).getAttribute("aria-description"), /Passage from shared notes.*blue/);
+      const action = finder.locator(`.navigator-result-action[data-session="${right}"]`);
+      await action.focus();
+      colorStyle = "background";
+      assign({ [left]: "teal" });
+      await swatch(left, "teal").waitFor();
+      const tint = (id) => option(id).evaluate((node) => getComputedStyle(node.closest('[role="row"]')).backgroundColor);
+      assert.notEqual(await tint(left), await tint(right));
+      assert(await action.evaluate((node) => node === document.activeElement));
+      await page.emulateMedia({ forcedColors: "active" });
+      if (await page.evaluate(() => matchMedia("(forced-colors: active)").matches))
+        assert.match(await swatch(right, "rose").evaluate((node) => getComputedStyle(node, "::before").content), /rose/);
+      await page.emulateMedia({ forcedColors: "none" });
+      assign({ [left]: null });
+      await swatch(left, "teal").waitFor({ state: "hidden" });
+      assert.equal(await option(left).getAttribute("aria-description"), "Passage from shared notes");
+      assert(await swatch(right, "rose").isVisible());
+      assert(await action.evaluate((node) => node === document.activeElement));
+      if (touch) await page.keyboard.press("Escape");
+      else {
+        const box = await swatch(right, "rose").boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        assign({ [right]: null });
+        await swatch(right, "rose").waitFor({ state: "hidden" });
+        await page.mouse.up();
+        await page.waitForURL((url) => url.searchParams.get("thread") === right);
+        await hit(page.locator("#back"));
+      }
+      colorStyle = "marker";
+      assign({ [right]: null });
+    }
     await trigger.focus();
     await page.keyboard.press("Enter");
     assert.equal(
