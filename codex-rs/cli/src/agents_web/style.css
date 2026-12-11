@@ -1462,25 +1462,25 @@ kbd {
   border: 1px solid color-mix(in srgb, var(--session-color) 65%, var(--ink));
   background-color: var(--session-color);
 }
-:is(.session-color-swatch, .session-face)[data-color="blue"] {
+[data-color="blue"] {
   --session-color: light-dark(#246adb, #75aaff);
 }
-:is(.session-color-swatch, .session-face)[data-color="teal"] {
+[data-color="teal"] {
   --session-color: light-dark(#00847e, #56d6c6);
 }
-:is(.session-color-swatch, .session-face)[data-color="green"] {
+[data-color="green"] {
   --session-color: light-dark(#51852e, #9bda74);
 }
-:is(.session-color-swatch, .session-face)[data-color="amber"] {
+[data-color="amber"] {
   --session-color: light-dark(#a87b08, #f2cb63);
 }
-:is(.session-color-swatch, .session-face)[data-color="orange"] {
+[data-color="orange"] {
   --session-color: light-dark(#c15c1b, #ffa46c);
 }
-:is(.session-color-swatch, .session-face)[data-color="rose"] {
+[data-color="rose"] {
   --session-color: light-dark(#c64473, #ff90ac);
 }
-:is(.session-color-swatch, .session-face)[data-color="violet"] {
+[data-color="violet"] {
   --session-color: light-dark(#8551c5, #c19bff);
 }
 .session-color-swatch[data-color="none"] {
@@ -1861,7 +1861,7 @@ kbd {
 .session-row :is(.snippet > *, .row-title > bdi) {
   pointer-events: none;
 }
-.row-title > .session-color-swatch {
+:is(.row-title, .catalog-preview-body h3, #archive-preview-title, .navigator-option strong) > .session-color-swatch {
   margin-inline-end: 0.4em;
   vertical-align: baseline;
 }
@@ -1904,7 +1904,7 @@ kbd {
   margin-inline-end: 0.2em;
 }
 @media (forced-colors: active) {
-  :is(.row-title, .conversation-title-row) > .session-color-swatch {
+  :is(.row-title, .conversation-title-row, .catalog-preview-body h3, #archive-preview-title, .navigator-option strong) > .session-color-swatch {
     inline-size: auto;
     block-size: auto;
     padding-inline: 0.3em;
@@ -1915,7 +1915,7 @@ kbd {
     letter-spacing: normal;
     text-transform: capitalize;
   }
-  :is(.row-title, .conversation-title-row) > .session-color-swatch::before {
+  :is(.row-title, .conversation-title-row, .catalog-preview-body h3, #archive-preview-title, .navigator-option strong) > .session-color-swatch::before {
     content: attr(data-color);
   }
 }

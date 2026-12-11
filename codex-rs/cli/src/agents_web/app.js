@@ -84,6 +84,7 @@ import {
   catalogMatch as catalogTextMatch,
   catalogMatchParts,
   catalogColorLabel,
+  showSessionColor,
   catalogRowTop,
   installCatalogColorFilter,
   installStatusFilters,
@@ -3869,6 +3870,7 @@ function syncCatalogPreview(calendarChanged = false) {
     setTime(previewLastActive.querySelector("time"), lastActive);
     previewLastActive.hidden = lastActive === null;
   }
+  showSessionColor($("catalog-preview-color"), state.preferences?.sessionColors?.[id]);
   syncPreviewQuestions(thread);
   syncPreviewDraft(filter === "drafts" || catalogMatch ? id : null);
   const edit = filter === "drafts" && canEditDraft(id);
@@ -3945,6 +3947,7 @@ function closeCatalogPreview(restore = true) {
   syncPreviewQuestions(null);
   syncPreviewDraft(null);
   catalogPreview = null;
+  showSessionColor($("catalog-preview-color"));
   $("catalog-preview-badge").replaceChildren();
   $("catalog-preview-failed").hidden = true;
   $("catalog-preview-failure").hidden = true;
@@ -5105,19 +5108,6 @@ function draftExcerpt(text) {
   if (filter !== "drafts" || !text) return "";
   const [line] = text.trimStart().match(/^[^\r\n]{0,160}/u);
   return line.trimEnd();
-}
-function showSessionColor(marker, color) {
-  marker.hidden = !color;
-  if (marker.dataset.color === color) return;
-  if (color) {
-    marker.dataset.color = color;
-    marker.title = `Session color: ${color}`;
-    marker.setAttribute("aria-label", marker.title);
-  } else {
-    delete marker.dataset.color;
-    marker.removeAttribute("title");
-    marker.removeAttribute("aria-label");
-  }
 }
 function draftMarker() {
   const marker = el("span", "draft-marker", "Draft");
