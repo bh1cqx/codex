@@ -1685,7 +1685,10 @@
             <span id="catalog-preview-failed" class="row-last-failure" hidden>Last turn failed</span>
           </span>
           <span id="catalog-preview-last-active" hidden>Last active <time></time></span>
-          <button id="catalog-preview-mark" type="button" class="secondary" hidden></button>
+          <div class="catalog-preview-read-actions">
+            <button id="catalog-preview-unread" type="button" class="secondary" aria-label="Open at first unread" hidden>First unread</button>
+            <button id="catalog-preview-mark" type="button" class="secondary" hidden></button>
+          </div>
         </div>
         <section id="catalog-preview-failure" aria-labelledby="catalog-preview-failure-heading" hidden>
           <h4 id="catalog-preview-failure-heading">Failure reason</h4>
