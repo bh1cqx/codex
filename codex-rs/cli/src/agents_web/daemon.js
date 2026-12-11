@@ -814,14 +814,14 @@ export function excerptDisplayEnd(prefix, following) {
   return end;
 }
 
-function userPreview(item) {
-  const text = isStreamRetry(item)
+export function fullCatalogMessageText(item, streaming) {
+  if (item.type === "agentMessage") return assistantPreviewSource(item.text, streaming, Infinity);
+  return isStreamRetry(item)
     ? "Retrying response"
     : item.content
         .filter((part) => part.type === "text")
         .map((part) => part.text)
         .join(" ");
-  return catalogExcerpt(text);
 }
 
 // A turn item can be revised under its original ID.
@@ -1286,6 +1286,7 @@ export function createAgentClient({
   onHostProcesses = () => {},
   onSideDraft = () => {},
   onQueueSnapshot = () => {},
+  observeCatalogMessage,
   onSideArchived = () => {},
   onCommandCompleted,
   scheduleHistory = (read) => setTimeout(read, 0),
@@ -2989,6 +2990,9 @@ export function createAgentClient({
             }
           }
           for (const { item, completedAtMs } of page.data) {
+            const streaming = turn.status === "inProgress" && (completedAtMs ?? item.completedAtMs) == null;
+            if (item.type === "agentMessage" || item.type === "userMessage")
+              observeCatalogMessage?.(row.id, turn.id, item, streaming);
             const revised = changedItems.delete(
               JSON.stringify([turn.id, item.id]),
             );
@@ -3003,9 +3007,9 @@ export function createAgentClient({
               item.type === "userMessage" &&
               !parseQuestionReply(item)
             )
-              latestPrompt = userPreview(item);
-            if (latest && item.type === "agentMessage")
-              lastMessage ??= catalogExcerpt(
+              latestPrompt = { ...catalogExcerpt(fullCatalogMessageText(item)), id: item.id, cursor };
+            if (latest && lastMessage === undefined && item.type === "agentMessage") {
+              const excerpt = catalogExcerpt(
                 assistantPreviewSource(
                   item.text,
                   turn.status === "inProgress" &&
@@ -3014,6 +3018,8 @@ export function createAgentClient({
                   CATALOG_EXCERPT_LENGTH,
                 ),
               );
+              lastMessage = { ...excerpt, id: item.id, cursor };
+            }
             if (
               saved?.head?.turnId === turn.id &&
               saved.head.id === item.id &&
@@ -3026,12 +3032,14 @@ export function createAgentClient({
                   latestPrompt = {
                     text: saved.snippet.latestPrompt,
                     end: saved.snippet.promptExcerptEnd,
+                    ...saved.promptPage,
                   };
                 }
                 if (!lastMessage && saved.snippet.lastMessage !== undefined) {
                   lastMessage = {
                     text: saved.snippet.lastMessage,
                     end: saved.snippet.replyExcerptEnd,
+                    ...saved.replyPage,
                   };
                 }
               }
@@ -3058,6 +3066,10 @@ export function createAgentClient({
     } while (turnCursor && !complete());
     return {
       head,
+      messageTurn: job.latestTurn?.id,
+      messageRevision: saved?.messageRevision ?? 0,
+      promptPage: latestPrompt?.end !== undefined && { id: latestPrompt.id, cursor: latestPrompt.cursor },
+      replyPage: lastMessage?.end !== undefined && { id: lastMessage.id, cursor: lastMessage.cursor },
       questionSources: canAnswer ? scan.sources : undefined,
       snippet: {
         latestTurn: job.latestTurn ?? null,
@@ -3069,6 +3081,65 @@ export function createAgentClient({
         ...pendingQuestionFields(row, scan.sources, job.latestTurn),
       },
     };
+  }
+
+  function catalogMessagePage(row, role) {
+    const saved = details.get(row?.id);
+    if (!saved?.messageTurn || saved.messageTurn !== row.latestTurn?.id) return;
+    const page = role === "prompt" ? saved.promptPage : saved.replyPage;
+    if (page?.id) return page;
+  }
+
+  async function readCatalogMessage(id, role, target, stillOpen) {
+    const row = catalogSessionById(id);
+    const turn = row?.latestTurn;
+    const peer = socket;
+    const revision = details.get(id)?.messageRevision;
+    const current = () => {
+      const live = catalogSessionById(id);
+      const page = catalogMessagePage(live, role);
+      return Boolean(stillOpen() && page && page.id === target.id && peer === socket &&
+        details.get(id)?.messageRevision === revision &&
+        turn?.id === live.latestTurn?.id);
+    };
+    const stale = "This message changed. Read it again from the current preview.";
+    if (!current()) throw new Error(stale);
+    let entry;
+    const legacy = row.historyMode === "legacy";
+    if (legacy) {
+      const result = await request("thread/turns/list", {
+        threadId: id, sortDirection: "desc", limit: 1, itemsView: "full",
+      });
+      const latest = result.data[0];
+      if (latest?.id === turn.id) {
+        const item = latest.items.find((part) => part.id === target.id);
+        if (item) entry = { item };
+      }
+    } else {
+      // New activity can shift an item off the page that supplied its excerpt.
+      const seen = new Set();
+      let cursor = target.cursor;
+      let retryFromHead = Boolean(cursor);
+      while (current()) {
+        const result = await request("thread/items/list", {
+          threadId: id, turnId: turn.id, limit: 16, sortDirection: "desc", cursor,
+          deferOutput: { commandExecution: true, mcpToolCall: true },
+        });
+        entry = result.data.find((part) => part.turnId === turn.id && part.item.id === target.id);
+        if (entry) break;
+        cursor = retryFromHead ? undefined : result.nextCursor;
+        if (!retryFromHead && (!cursor || seen.has(cursor))) break;
+        retryFromHead = false;
+        seen.add(cursor);
+      }
+    }
+    if (!current() || !entry) throw new Error(stale);
+    const item = entry.item;
+    if ((role === "prompt" && item.type === "userMessage" && !parseQuestionReply(item)) ||
+        (role === "reply" && item.type === "agentMessage"))
+      return fullCatalogMessageText(item, turn.status === "inProgress" &&
+        (entry.completedAtMs ?? item.completedAtMs) == null);
+    throw new Error(stale);
   }
 
   function forgetPreviews() {
@@ -3212,6 +3283,10 @@ export function createAgentClient({
       stopDecisionCheck(true);
     const saved = details.get(id);
     if (saved) saved.retryAfter = 0;
+    if (history && saved) {
+      saved.messageTurn = null;
+      saved.messageRevision = (saved.messageRevision ?? 0) + 1;
+    }
     const job = previewJobs.get(id);
     if (job) job.stale = true;
     if (history) {
@@ -9650,6 +9725,9 @@ export function createAgentClient({
     setCatalogFilter,
     narrowCatalogSearch,
     catalogSessionById,
+    catalogMessagePage,
+    catalogMessageRevision(id) { return details.get(id)?.messageRevision; },
+    readCatalogMessage,
     catalogPendingQuestionKeys(row) {
       const saved = details.get(row.id);
       const sources = saved?.pendingSources ?? saved?.questionSources;
