@@ -1,4 +1,5 @@
 import { selectionMarkdown } from "./copy-markdown.js";
+import { installFindSelection } from "./viewer-display.js";
 import { readPickLink } from "./diff-patch.js";
 import { assistantPreviewText } from "./file-citations.js";
 import { parseQuestionReply } from "./questions.js";
@@ -2524,6 +2525,7 @@ export function appendSavedExcerpt(detail, snippet, { start, parts }) {
 }
 
 export function installNavigator({
+  isRenderedSession,
   canShowOutline,
   catalogQueryText,
   headerHasOutline,
@@ -5084,7 +5086,36 @@ export function installNavigator({
   byId("switch-session").onclick = () => show("sessions");
   byId("search-all-sessions").onclick = () =>
     show("sessions", "", catalogQueryText().trim());
-  byId("find-prompt").onclick = () => show("messages");
+  const findPrompt = byId("find-prompt");
+  const readMessageSelection = installFindSelection(byId("messages"), findPrompt);
+  let pressedMessageVisit;
+  findPrompt.addEventListener("pointerdown", () => {
+    pressedMessageVisit = client.sessionVisit(client.state.selectedId, { allowOffline: true });
+  });
+  findPrompt.onclick = (event) => {
+    const fromPointer = event.detail > 0;
+    const pressed = fromPointer ? pressedMessageVisit : undefined;
+    if (fromPointer) pressedMessageVisit = undefined;
+    const selection = readMessageSelection(fromPointer);
+    if (pressed && !pressed()) return;
+    const id = client.state.selectedId;
+    const visit = pressed ?? client.sessionVisit(id, { allowOffline: true });
+    const availability = client.historyAvailability(id);
+    if (selection && visit() && isRenderedSession(id) &&
+        (availability === "online" || availability === "offline")) {
+      const { startContainer, endContainer } = selection.range;
+      const element = (node) => node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      const start = element(startContainer), end = element(endContainer);
+      const block = start?.closest("p, li, blockquote, pre, td, th, h1, h2, h3, h4, h5, h6");
+      const body = block?.closest(".message[data-item-type=agentMessage] > .rich, .message[data-item-type=userMessage] > .rich.user-content");
+      if (body && block.contains(end) && !start.closest("button, summary") && !end.closest("button, summary") &&
+          (!body.classList.contains("user-content") || block.matches("p.plain"))) {
+        show("messages", "", selection.text.trim(), undefined, visit);
+        return;
+      }
+    }
+    show("messages");
+  };
   byId("open-turn-outline").onclick = () => show("outline");
   outlineButton.onclick = () => {
     if (!current(generation) || !canSwitchToOutline()) return;
