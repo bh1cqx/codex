@@ -8217,6 +8217,16 @@ dialog h2 {
   #conversation .conversation-toolbar {
     gap: 0;
   }
+  #conversation .conversation-nav:has(#thread-status .pill[data-status="working"]) {
+    & #side-conversations {
+      margin-inline: 0;
+      flex: 1 0 44px;
+      max-inline-size: 56px;
+    }
+    & #thread-status {
+      flex: 0 0 max-content;
+    }
+  }
   #conversation .conversation-nav > button,
   #conversation .thread-action-control {
     flex: none;
