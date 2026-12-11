@@ -464,6 +464,8 @@ impl OAuthSessionManager {
         })
         .map_err(|_| io::Error::other("invalid provider OAuth authorization endpoint"))?;
 
+        codex_http_client::check_service_destination(&authorization_url, ClientRouteClass::Auth)
+            .map_err(|denial| io::Error::new(io::ErrorKind::PermissionDenied, denial))?;
         open_browser(&authorization_url);
 
         let code = listener.wait().await?;
