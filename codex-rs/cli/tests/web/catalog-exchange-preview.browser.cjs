@@ -199,10 +199,10 @@ async function verify(browser, phone) {
     else await summary.press("Enter");
     assert.equal(await preview.locator("#catalog-preview-path-full").innerText(), directories[0]);
     await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
-      configurable: true, value: { writeText: async (path) => { window.copiedPreviewDirectory = path; } },
+      configurable: true, value: { writeText: async (path) => { window.copiedPreviewValue = path; } },
     }));
     await directory.getByRole("button", { name: "Copy path" }).click();
-    assert.equal(await page.evaluate(() => window.copiedPreviewDirectory), directories[0]);
+    assert.equal(await page.evaluate(() => window.copiedPreviewValue), directories[0]);
     assert(await next.evaluate((button, p) => button.contains(document.elementFromPoint(p.x, p.y)), fixedNext),
       "The paging target stays under the pointer after content expands");
     await pressNext();
@@ -211,6 +211,40 @@ async function verify(browser, phone) {
     assert.equal(await activityTime.getAttribute("datetime"), "2025-11-14T20:15:00.000Z");
     assert.equal(await position.innerText(), "2 of 3");
     assert.equal(await directory.evaluate((node) => node.open), false);
+    const copyLink = preview.getByRole("button", { name: "Copy session link", exact: true });
+    const expectedLink = new URL(origin);
+    expectedLink.searchParams.set("thread", ids[1]);
+    if (phone) await copyLink.tap();
+    else await copyLink.press("Enter");
+    assert.equal(await page.evaluate(() => window.copiedPreviewValue), expectedLink.href);
+    assert.equal(await position.innerText(), "2 of 3");
+    assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+    const fits = await copyLink.evaluate((button) => {
+      const bounds = button.closest("dialog").getBoundingClientRect();
+      const rect = button.getBoundingClientRect();
+      const close = document.querySelector("#catalog-preview-close").getBoundingClientRect();
+      return rect.left >= bounds.left && close.right <= bounds.right &&
+        rect.height >= 44 && rect.width >= 44;
+    });
+    assert(fits);
+    await page.evaluate(() => { window.copiedPreviewValue = null; });
+    await copyLink.focus();
+    await page.keyboard.down("Space");
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await position.innerText(), "1 of 3");
+    await page.keyboard.up("Space");
+    assert.equal(await page.evaluate(() => window.copiedPreviewValue), null);
+    await preview.press("ArrowRight");
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async () => { throw new Error("Clipboard unavailable"); };
+    });
+    await copyLink.press("Enter");
+    const manual = page.getByRole("dialog", { name: "Clipboard unavailable" });
+    const manualLink = manual.getByRole("textbox");
+    assert.equal(await manualLink.inputValue(), expectedLink.href);
+    assert.equal(await manualLink.evaluate((field) => field.value.slice(field.selectionStart, field.selectionEnd)), expectedLink.href);
+    await manual.getByRole("button", { name: "Close" }).click();
+    assert.equal(await position.innerText(), "2 of 3");
     await summary.getByText("south/studio", { exact: true }).waitFor();
     await assertReadableInRtl(position, "The current position precedes the total in a right-to-left layout");
     assert.equal(await branch.innerText(), branches[1]);

@@ -1181,11 +1181,13 @@ function threadAnchor(id) {
   };
   return anchor;
 }
-function copySessionLink(thread, side) {
+function copySessionLink(thread, side, stillVisible) {
   return copyText(
     sessionUrl(thread, side).href,
     "Session link copied",
     "Copy this session link",
+    false,
+    stillVisible,
   );
 }
 function canLinkTurn() {
@@ -3669,6 +3671,7 @@ const previewMark = $("catalog-preview-mark");
 const previewUnread = $("catalog-preview-unread");
 const previewOpen = $("catalog-preview-open");
 const previewTab = $("catalog-preview-tab");
+const previewCopy = $("catalog-preview-copy-link");
 const previewLastActive = $("catalog-preview-last-active");
 const previewDirectory = $("catalog-preview-directory");
 const previewPathDetails = $("catalog-preview-path-details");
@@ -3876,9 +3879,13 @@ function syncCatalogPreview(calendarChanged = false) {
   const edit = filter === "drafts" && canEditDraft(id);
   if (view.primary?.id !== id || view.primary.edit !== edit) {
     view.primary = { id, edit };
-    if (edit && document.activeElement === previewTab) previewOpen.focus({ preventScroll: true });
+    const canLink = sessionIdPattern.test(id);
+    if (((edit || !canLink) && document.activeElement === previewTab) ||
+        (!canLink && document.activeElement === previewCopy))
+      previewOpen.focus({ preventScroll: true });
     previewOpen.textContent = edit ? "Edit draft" : "Open session";
-    previewTab.hidden = edit || !sessionIdPattern.test(id);
+    previewCopy.hidden = !canLink;
+    previewTab.hidden = edit || !canLink;
   }
   const index = ids.indexOf(id);
   const runtime = catalogStatus(thread);
@@ -4068,6 +4075,11 @@ function activatePreviewSession(event) {
       catalogPreview.account !== state.catalogAccount || !previewMember(action.id) ||
       (catalogPreview.selected && !sessionSelection.selectedIds.includes(action.id)) ||
       action.edit !== (filter === "drafts" && canEditDraft(action.id))) return;
+  if (event.currentTarget === previewCopy) {
+    if (!previewCopy.hidden)
+      void copySessionLink(action.id, null, () => currentCatalogPreview()?.primary === action);
+    return;
+  }
   const separate = event.currentTarget === previewTab || event.button === 1 ||
     (!action.edit && (event.ctrlKey || event.metaKey));
   if (separate) {
@@ -4078,7 +4090,7 @@ function activatePreviewSession(event) {
   if (action.edit) editDraft(action.id);
   else openThread(action.id);
 }
-for (const control of [previewOpen, previewTab]) {
+for (const control of [previewOpen, previewTab, previewCopy]) {
   control.onpointerdown = () => { pressedPreviewAction = catalogPreview?.primary; };
   control.onpointercancel = () => { pressedPreviewAction = null; };
   control.onkeydown = (event) => {
@@ -4093,6 +4105,7 @@ for (const control of [previewOpen, previewTab]) {
     }
   };
   control.onclick = activatePreviewSession;
+  if (control === previewCopy) continue;
   control.onauxclick = (event) => {
     if (event.button === 1) {
       event.preventDefault();
