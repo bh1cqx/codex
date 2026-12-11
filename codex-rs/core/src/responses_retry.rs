@@ -42,7 +42,10 @@ pub(crate) fn is_early_stream_close(error: &CodexErr) -> bool {
 pub(crate) enum ResponsesStreamRequest {
     Sampling,
     LocalCompaction(CompactionPhase),
-    RemoteCompactionV2 { phase: CompactionPhase, retry_early_close: bool },
+    RemoteCompactionV2 {
+        phase: CompactionPhase,
+        retry_early_close: bool,
+    },
 }
 
 pub(crate) fn terminal_error_event(err: &CodexErr, message_prefix: Option<String>) -> ErrorEvent {
@@ -185,11 +188,13 @@ pub(crate) async fn handle_response_stream_error(
     let retry_after = err.retry_after();
 
     let post_turn = matches!(phase, Some(CompactionPhase::PostTurn));
-    if !post_turn && is_early_stream_close(&err)
+    if !post_turn
+        && is_early_stream_close(&err)
         && !matches!(
             request,
             ResponsesStreamRequest::RemoteCompactionV2 {
-                retry_early_close: false, ..
+                retry_early_close: false,
+                ..
             }
         )
     {
