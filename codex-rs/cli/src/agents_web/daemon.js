@@ -1287,6 +1287,7 @@ export function createAgentClient({
   onSideDraft = () => {},
   onQueueSnapshot = () => {},
   observeCatalogMessage,
+  observeCatalogFailure,
   onSideArchived = () => {},
   onCommandCompleted,
   onAgentMessage,
@@ -2886,31 +2887,42 @@ export function createAgentClient({
     if (typeof error?.message !== "string") return;
     let message = error.message.trim();
     // Some providers put their whole JSON error response in the message field.
-    if (message.startsWith("{") || message.startsWith("[")) {
-      if (message.length > 16_384) return;
+    const envelope = /^(?:stream disconnected before completion:\s*)?(?=\{|\[)/;
+    const prefix = envelope.exec(message);
+    if (prefix) {
+      const payload = message.slice(prefix[0].length);
+      if (payload.length > 16_384) return;
       try {
-        const body = JSON.parse(message);
+        const body = JSON.parse(payload);
         const reason = body?.error?.message ?? body?.message;
         if (typeof reason !== "string") return;
         message = reason.trim();
       } catch {
         return;
       }
-      if (message.startsWith("{") || message.startsWith("[")) return;
+      if (envelope.test(message)) return;
     }
-    if (!message) return;
-    const { text, end } = catalogExcerpt(message);
-    return end === undefined ? text : text.slice(0, end) + "…";
+    return message || undefined;
   }
 
-  function catalogTurn(turn) {
+  function catalogFailureExcerpt(message) {
+    const { text, end } = catalogExcerpt(message);
+    return end === undefined ? { errorMessage: text } :
+      { errorMessage: text.slice(0, end) + "…", errorMessageContinues: true };
+  }
+
+  function catalogTurn(owner, turn) {
     const summary = {
       id: turn.id,
       status: turn.status,
       startedAt: turn.startedAt,
       completedAt: turn.completedAt,
     };
-    if (turn.status === "failed") summary.errorMessage = catalogFailureMessage(turn.error);
+    if (turn.status === "failed") {
+      const message = catalogFailureMessage(turn.error);
+      if (message) Object.assign(summary, catalogFailureExcerpt(message));
+      observeCatalogFailure?.(owner, turn.id, message);
+    }
     return summary;
   }
 
@@ -2941,7 +2953,7 @@ export function createAgentClient({
       for (const turn of turns.data) {
         if (!current()) return null;
         const latest = !job.latestTurn;
-        if (latest) job.latestTurn = catalogTurn(turn);
+        if (latest) job.latestTurn = catalogTurn(row.id, turn);
         const itemCursors = new Set();
         let cursor;
         do {
@@ -3085,33 +3097,44 @@ export function createAgentClient({
   }
 
   function catalogMessagePage(row, role) {
+    if (role === "reason") {
+      const turn = row?.latestTurn ?? row?.lastConfirmedFailure;
+      if (turn?.status === "failed" && turn.errorMessageContinues)
+        return { turn: turn.id, excerpt: turn.errorMessage };
+      return;
+    }
     const saved = details.get(row?.id);
     if (!saved?.messageTurn || saved.messageTurn !== row.latestTurn?.id) return;
     const page = role === "prompt" ? saved.promptPage : saved.replyPage;
-    if (page?.id) return page;
+    if (page?.id) return { ...page, turn: saved.messageTurn, revision: saved.messageRevision };
   }
 
   async function readCatalogMessage(id, role, target, stillOpen) {
     const row = catalogSessionById(id);
     const turn = row?.latestTurn;
     const peer = socket;
-    const revision = details.get(id)?.messageRevision;
     const current = () => {
-      const live = catalogSessionById(id);
-      const page = catalogMessagePage(live, role);
-      return Boolean(stillOpen() && page && page.id === target.id && peer === socket &&
-        details.get(id)?.messageRevision === revision &&
-        turn?.id === live.latestTurn?.id);
+      const page = catalogMessagePage(catalogSessionById(id), role);
+      return Boolean(stillOpen() && peer === socket && page && page.turn === target.turn &&
+        page.id === target.id && page.revision === target.revision && page.excerpt === target.excerpt);
     };
-    const stale = "This message changed. Read it again from the current preview.";
+    const stale = role === "reason" ? "The latest turn no longer has this failure reason." :
+      "This message changed. Read it again from the current preview.";
     if (!current()) throw new Error(stale);
     let entry;
     const legacy = row.historyMode === "legacy";
-    if (legacy) {
+    if (legacy || role === "reason") {
       const result = await request("thread/turns/list", {
-        threadId: id, sortDirection: "desc", limit: 1, itemsView: "full",
+        threadId: id, sortDirection: "desc", limit: 1, itemsView: role === "reason" ? "notLoaded" : "full",
       });
       const latest = result.data[0];
+      if (role === "reason") {
+        const message = latest?.status === "failed" && catalogFailureMessage(latest.error);
+        const excerpt = message && catalogFailureExcerpt(message);
+        if (current() && latest?.id === target.turn && excerpt?.errorMessageContinues &&
+            excerpt.errorMessage === target.excerpt) return message;
+        throw new Error(stale);
+      }
       if (latest?.id === turn.id) {
         const item = latest.items.find((part) => part.id === target.id);
         if (item) entry = { item };
@@ -3204,7 +3227,7 @@ export function createAgentClient({
       }
       fields = {
         currentOperation: null,
-        latestTurn: catalogTurn(turn),
+        latestTurn: catalogTurn(row.id, turn),
       };
       if (method === "turn/completed" && turn.status === "failed")
         fields.latestTurn.liveFailure = true;
@@ -9728,7 +9751,6 @@ export function createAgentClient({
     narrowCatalogSearch,
     catalogSessionById,
     catalogMessagePage,
-    catalogMessageRevision(id) { return details.get(id)?.messageRevision; },
     readCatalogMessage,
     catalogPendingQuestionKeys(row) {
       const saved = details.get(row.id);

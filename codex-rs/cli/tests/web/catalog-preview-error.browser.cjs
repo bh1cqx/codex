@@ -267,6 +267,7 @@ async function check(browser, phone) {
     await badge.waitFor();
     await reason.getByText(savedError, { exact: true }).waitFor();
     assert.equal(await reason.locator("h4").textContent(), "Failure reason");
+    assert(await reason.getByRole("button", { name: "Read full reason" }).isHidden());
     assert.equal(await reason.locator("this").count(), 0);
     assert(!(await row(0).innerText()).includes(savedError));
     assert(!(await preview.innerText()).includes(debugDetails));
@@ -451,9 +452,13 @@ async function check(browser, phone) {
     sessions[1].status = { type: "idle" };
     emit("thread/status/changed", { status: sessions[1].status });
     assert(await reason.isHidden());
+    const disconnect = "stream disconnected before completion: ";
     for (const [index, unknown] of [
       JSON.stringify({ output: commandOutput, details: debugDetails }),
       JSON.stringify({ error: { message: '{"debug":"private"}' } }),
+      disconnect + JSON.stringify({ debug: debugDetails, toolOutput: commandOutput }),
+      disconnect + '[{"debug":"' + debugDetails + '"}]',
+      disconnect + '{"message":"' + debugDetails,
       JSON.stringify({
         error: { message: liveError },
         detail: "x".repeat(20_000),
@@ -473,7 +478,7 @@ async function check(browser, phone) {
       assert(await reason.isHidden());
       assert(!(await preview.textContent()).includes(debugDetails));
     }
-    const later = { id: "last", status: "inProgress", startedAt: 14 };
+    const later = { id: "last", status: "inProgress", startedAt: 20 };
     turns[1] = later;
     emit("turn/started", { turn: later });
     // The 240-code-unit boundary falls inside the emoji.
@@ -482,8 +487,8 @@ async function check(browser, phone) {
     turns[1] = {
       ...later,
       status: "failed",
-      completedAt: 15,
-      error: error(long),
+      completedAt: 21,
+      error: error(disconnect + JSON.stringify({ error: { message: long }, debug: debugDetails })),
     };
     emit("turn/completed", { turn: turns[1] });
     await reason.getByText(prefix + "…", { exact: true }).waitFor();
@@ -500,16 +505,35 @@ async function check(browser, phone) {
     for (const finish of deferred.splice(0)) finish();
     await nextPaint();
     assert(await reason.getByText(prefix + "…", { exact: true }).isVisible());
+    const show = preview.getByRole("button", { name: "Read full reason", exact: true });
+    const hide = preview.getByRole("button", { name: "Show reason excerpt", exact: true });
+    await use(show);
+    await reason.getByText(long, { exact: true }).waitFor();
+    assert.equal(await hide.getAttribute("aria-expanded"), "true");
+    assert(!(await preview.textContent()).includes(debugDetails));
+    await use(hide);
+    await reason.getByText(bounded, { exact: true }).waitFor();
+    hold = 1;
+    await use(show);
+    await preview.getByRole("button", { name: "Loading reason…" }).waitFor();
     await use(
       preview.getByRole("button", { name: "Next session", exact: true }),
     );
     await preview.getByText("Delivery summary", { exact: true }).waitFor();
+    hold = undefined;
+    for (const finish of deferred.splice(0)) finish();
+    await nextPaint();
     assert(await reason.isHidden());
     assert(!(await preview.textContent()).includes(prefix));
     await use(
       preview.getByRole("button", { name: "Previous session", exact: true }),
     );
     await reason.getByText(prefix + "…", { exact: true }).waitFor();
+    const literal = disconnect + "The worker closed the stream…";
+    turns[1] = { ...turns[1], error: error(literal) };
+    emit("turn/completed", { turn: turns[1] });
+    await reason.getByText(literal, { exact: true }).waitFor();
+    assert(await show.isHidden(), "A literal ellipsis on a complete reason is not truncation");
     foreign = true;
     socket.send(JSON.stringify({ method: "account/updated", params: {} }));
     await preview.waitFor({ state: "hidden" });
