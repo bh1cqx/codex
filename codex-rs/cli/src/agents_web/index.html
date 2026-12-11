@@ -1255,9 +1255,10 @@
             >
               Continue to saved position
             </button>
-            <button type="button" id="jump" class="jump" hidden>
-              <svg class="icon"><use href="#arrow-down" /></svg>Latest
+            <button type="button" id="jump" class="jump" aria-controls="history" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#arrow-down" /></svg><span>Latest</span>
             </button>
+            <span class="sr-only" id="new-message-status" role="status"></span>
           </div>
           <div class="composer-meta reading-width">
             <div id="turn-status" hidden>

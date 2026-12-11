@@ -370,7 +370,7 @@ async function verify(browser, width) {
     const history = page.locator("#history"),
       call = page.locator('[data-item-id="call"]'),
       old = page.locator('[data-item-id="earlier-call"]');
-    const latest = page.getByRole("button", { name: "Latest", exact: true }),
+    const latest = page.locator("#jump"),
       queued = page.locator("#queued");
     const scroll = () => history.evaluate((n) => n.scrollTop);
     const stream = async (mark) => {
@@ -475,10 +475,25 @@ async function verify(browser, width) {
           Math.abs(after - before) <= 1,
           `Prepending an older page moved the anchor from ${before}px to ${after}px`,
         );
+        assert.equal(await latest.innerText(), "Latest");
+        for (const delta of ["One", " ordinary", " update"]) {
+          notify("item/agentMessage/delta", { itemId: "live-reply", delta });
+          await latest.getByText("1 new message", { exact: true }).waitFor();
+        }
+        notify("item/completed", {
+          item: { id: "live-reply", type: "agentMessage", phase: "commentary", text: "One ordinary update" },
+        });
+        notify("item/completed", {
+          item: { id: "final-reply", type: "agentMessage", phase: "final_answer", text: "The review is ready." },
+        });
+        await latest.getByText("2 new messages", { exact: true }).waitFor();
+        assert.equal(await latest.getAttribute("aria-label"), "Jump to latest, 2 new messages from Codex below");
+        assert(Math.abs((await anchor.boundingBox()).y - after) <= 1);
       }
       await toggle(latest);
       await expectBottom(page, "Latest resumes following");
       assert(!(await latest.isVisible()));
+      assert.equal(await latest.textContent().then(text => text.trim()), "Latest");
     }
     await checkDraftReplacement(page, stream);
     notify("item/started", {
