@@ -44,7 +44,7 @@ async function check(browser, phone) {
     )
       await act(menu);
   };
-  let deliverEarlier, historyRequested;
+  let deliverEarlier, historyRequested, connection;
   const historyRequest = new Promise((resolve) => {
     historyRequested = resolve;
   });
@@ -58,6 +58,7 @@ async function check(browser, phone) {
   };
   try {
     await fixture([id], ({ method, params, id: seq, peer }) => {
+      connection = peer;
       const send = (result) => peer.send(JSON.stringify({ id: seq, result }));
       if (method === "thread/resume" || method === "thread/read")
         send({
@@ -133,6 +134,20 @@ async function check(browser, phone) {
     await hit(paths[1], needle, "oldLine", 12, "1 of 2");
     assert.equal(await group(paths[1]).getByRole("checkbox").isChecked(), true);
     await query.press("Enter");
+    await hit(paths[2], needle.toUpperCase(), "newLine", 30, "2 of 2");
+    const edit = (diff) => connection.send(JSON.stringify({
+      method: "turn/diff/updated",
+      params: { threadId: id, turnId: latest.id, diff },
+    }));
+    const shippingPatch = patch(paths[2], "old()", `check${needle.toUpperCase()}()`);
+    const earlierHunk = `@@ -2 +3 @@\n-oldRule()\n+before${needle}()\n`;
+    const extended = latest.diff.replace(shippingPatch, shippingPatch.replace("@@ -12", earlierHunk + "@@ -12"));
+    edit(extended);
+    await hit(paths[2], needle.toUpperCase(), "newLine", 30, "3 of 3");
+    await query.press("Shift+Enter");
+    await hit(paths[2], needle, "newLine", 3, "2 of 3");
+    await query.press("Enter");
+    edit(latest.diff);
     await hit(paths[2], needle.toUpperCase(), "newLine", 30, "2 of 2");
     await query.press("Shift+Enter");
     await hit(paths[1], needle, "oldLine", 12, "1 of 2");

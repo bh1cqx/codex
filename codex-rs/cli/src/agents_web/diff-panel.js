@@ -1353,16 +1353,17 @@ export function installDiffPanel({
         }
       }
     }
-    findIndex = Math.max(
-      0,
-      findHits.findIndex(
-        (item) =>
-          old &&
-          item.model === old.model &&
-          item.lineIndex === old.lineIndex &&
-          item.offset === old.offset,
-      ),
-    );
+    const previousLine = old?.model.patch.lines?.[old.lineIndex];
+    findIndex = Math.max(0, findHits.findIndex((item) => {
+      if (!old || item.offset !== old.offset) return false;
+      if (item.model === old.model) return item.lineIndex === old.lineIndex;
+      if (!previousLine || item.path !== old.path || item.model.key !== old.model.key ||
+          item.model.itemId !== old.model.itemId) return false;
+      const line = item.model.patch.lines?.[item.lineIndex];
+      return (previousLine.oldLine != null || previousLine.newLine != null) &&
+        line?.text === previousLine.text && line.type === previousLine.type &&
+        line.oldLine === previousLine.oldLine && line.newLine === previousLine.newLine;
+    }));
   }
   function paintFind(reveal) {
     if (findForm.hidden) return;
