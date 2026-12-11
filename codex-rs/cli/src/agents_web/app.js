@@ -3918,8 +3918,12 @@ function syncCatalogPreview(calendarChanged = false) {
   $("catalog-preview-failed").hidden = !failed || runtime[0] === "error";
   const reason = catalogFailureReason(thread, runtime[0]);
   const failure = $("catalog-preview-failure");
-  previewText(failure.querySelector("p"), reason);
-  failure.hidden = !reason;
+  const previousReason = runtime[0] === "error" && thread.lastConfirmedFailure?.errorMessage;
+  const heading = !reason && previousReason ? "Last confirmed failure" : "Failure reason";
+  const failureHeading = $("catalog-preview-failure-heading");
+  if (failureHeading.textContent !== heading) failureHeading.textContent = heading;
+  previewText(failure.querySelector("p"), reason || previousReason || "");
+  failure.hidden = !reason && !previousReason;
   const receipt = state.connection === "connected" && client.canVerifyCatalogIds && thread.readState;
   previewMark.hidden = !receipt;
   for (const control of [previewMark, previewUnread])

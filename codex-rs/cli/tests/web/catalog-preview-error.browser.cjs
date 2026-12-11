@@ -108,7 +108,8 @@ async function check(browser, phone) {
     hold,
     foreign = false,
     markStatusRefresh = false,
-    pendingList;
+    pendingList,
+    rejectHistory = false;
   const deferred = [];
   const nextPaint = () =>
     page.evaluate(
@@ -147,7 +148,11 @@ async function check(browser, phone) {
         } else send(result);
       } else if (method === "thread/turns/list" && index >= 0) {
         const turn = { ...turns[index], items: items.toReversed() };
-        const reply = () => send({ data: [turn], nextCursor: null });
+        const reply = () => {
+          if (rejectHistory && index === 1)
+            peer.send(JSON.stringify({ id, error: { code: -32603, message: "History temporarily unavailable" } }));
+          else send({ data: [turn], nextCursor: null });
+        };
         if (hold === index) deferred.push(reply);
         else reply();
       } else if (method === "thread/items/list") {
@@ -339,15 +344,95 @@ async function check(browser, phone) {
     assert(await reason.getByText(liveError, { exact: true }).isVisible());
     assert(await badge.isHidden());
     assert.equal(await row(1).locator(".row-last-failure").count(), 0);
-    sessions[1].recencyAt = sessions[1].updatedAt + 1;
+    // Materializing the just-failed turn can advance both list clocks before history arrives.
+    sessions[1].updatedAt += 9;
+    sessions[1].recencyAt = sessions[1].updatedAt;
     sessions[1].name = "Changed retry history";
     markStatusRefresh = false;
     await page.locator("#refresh").dispatchEvent("click");
     await preview.getByText("Changed retry history", { exact: true }).waitFor();
+    const lastFailure = preview.getByRole("region", {
+      name: "Last confirmed failure", exact: true,
+    });
+    assert(deferred.length > 0);
     assert(await reason.isHidden());
+    assert(await lastFailure.getByText(liveError, { exact: true }).isVisible());
+    assert(!(await row(1).innerText()).includes(liveError));
+    emit("turn/completed", { turn: {
+      id: "superseded", status: "failed", startedAt: 1,
+      error: error("Superseded failure"),
+    } });
+    await nextPaint();
+    assert(await lastFailure.getByText(liveError, { exact: true }).isVisible());
+    assert(!(await preview.textContent()).includes("Superseded failure"));
+    // Another list at the same newer version still has no answer about the latest turn.
+    sessions[1].name = "Still checking retry history";
+    await page.locator("#refresh").dispatchEvent("click");
+    await preview.getByText("Still checking retry history", { exact: true }).waitFor();
+    assert(await lastFailure.getByText(liveError, { exact: true }).isVisible());
+    await use(preview.getByRole("button", { name: "Next session", exact: true }));
+    await preview.getByText("Delivery summary", { exact: true }).waitFor();
+    assert(await lastFailure.isHidden());
+    assert(!(await preview.textContent()).includes(liveError));
+    await use(preview.getByRole("button", { name: "Previous session", exact: true }));
+    await lastFailure.getByText(liveError, { exact: true }).waitFor();
     hold = undefined;
     for (const finish of deferred.splice(0)) finish();
     await reason.getByText(liveError, { exact: true }).waitFor();
+    assert(await lastFailure.isHidden());
+
+    // The current terminal can be newer even when this observer missed its start event.
+    hold = 1;
+    const unseen = { id: "unseen", status: "inProgress", startedAt: 6 };
+    emit("turn/started", { turn: unseen });
+    turns[1] = { ...unseen, completedAt: 8, status: "failed", error: error(liveError) };
+    emit("turn/completed", { turn: turns[1] });
+    await reason.getByText(liveError, { exact: true }).waitFor();
+    sessions[1].updatedAt += 1;
+    sessions[1].recencyAt = sessions[1].updatedAt;
+    sessions[1].name = "Another native history change";
+    await page.locator("#refresh").dispatchEvent("click");
+    await preview.getByText("Another native history change", { exact: true }).waitFor();
+    await lastFailure.getByText(liveError, { exact: true }).waitFor();
+    const missedStart = {
+      id: "missed-start", status: "failed", startedAt: 9, completedAt: 10,
+      error: error("The newer turn failed."),
+    };
+    turns[1] = missedStart;
+    emit("turn/completed", { turn: missedStart });
+    await reason.getByText("The newer turn failed.", { exact: true }).waitFor();
+    assert(await lastFailure.isHidden());
+
+    // A rejected read cannot carry the old warning across a capability change.
+    sessions[1].name = "Checking a second time";
+    sessions[1].updatedAt += 1;
+    sessions[1].recencyAt = sessions[1].updatedAt;
+    await page.locator("#refresh").dispatchEvent("click");
+    await preview.getByText("Checking a second time", { exact: true }).waitFor();
+    await lastFailure.getByText("The newer turn failed.", { exact: true }).waitFor();
+    rejectHistory = true;
+    hold = undefined;
+    for (const finish of deferred.splice(0)) finish();
+    await nextPaint();
+    assert(await lastFailure.getByText("The newer turn failed.", { exact: true }).isVisible());
+    hold = 1;
+    rejectHistory = false;
+    sessions[1].canAcceptDirectInput = false;
+    sessions[1].name = "Read-only history";
+    await page.locator("#refresh").dispatchEvent("click");
+    await preview.getByText("Read-only history", { exact: true }).waitFor();
+    assert(await lastFailure.isHidden());
+    assert(await reason.isHidden());
+    sessions[1].canAcceptDirectInput = true;
+    sessions[1].updatedAt += 1;
+    sessions[1].recencyAt = sessions[1].updatedAt;
+    sessions[1].name = "Writable history";
+    await page.locator("#refresh").dispatchEvent("click");
+    await preview.getByText("Writable history", { exact: true }).waitFor();
+    assert(await lastFailure.isHidden());
+    hold = undefined;
+    for (const finish of deferred.splice(0)) finish();
+    await reason.getByText("The newer turn failed.", { exact: true }).waitFor();
     hold = 1;
     const old = {
       id: "no-message",
@@ -357,7 +442,7 @@ async function check(browser, phone) {
     };
     emit("turn/completed", { turn: old });
     await nextPaint();
-    assert.equal(await reason.locator("p").innerText(), liveError);
+    assert.equal(await reason.locator("p").innerText(), "The newer turn failed.");
     sessions[1].status = { type: "active", activeFlags: [] };
     emit("thread/status/changed", { status: sessions[1].status });
     await reason.waitFor({ state: "hidden" });
@@ -377,7 +462,7 @@ async function check(browser, phone) {
       const turn = {
         id: "attempt-" + index,
         status: "inProgress",
-        startedAt: 7 + index,
+        startedAt: 11 + index,
       };
       turns[1] = turn;
       emit("turn/started", { turn });
@@ -388,7 +473,7 @@ async function check(browser, phone) {
       assert(await reason.isHidden());
       assert(!(await preview.textContent()).includes(debugDetails));
     }
-    const later = { id: "last", status: "inProgress", startedAt: 12 };
+    const later = { id: "last", status: "inProgress", startedAt: 14 };
     turns[1] = later;
     emit("turn/started", { turn: later });
     // The 240-code-unit boundary falls inside the emoji.
