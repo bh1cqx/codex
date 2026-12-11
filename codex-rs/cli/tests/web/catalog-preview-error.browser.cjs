@@ -309,6 +309,18 @@ async function check(browser, phone) {
       "The matching failure must be visible before the outstanding history returns",
     );
     assert(!(await row(1).innerText()).includes(liveError));
+    // An idle list for the same history can arrive before its error status notice.
+    pendingList = Promise.withResolvers();
+    const idleList = pendingList.promise;
+    sessions[1].name = "Unchanged retry history";
+    await page.locator("#refresh").dispatchEvent("click");
+    const releaseIdleList = await idleList;
+    releaseIdleList();
+    await preview.getByText("Unchanged retry history", { exact: true }).waitFor();
+    assert(deferred.length > 0);
+    assert(await reason.getByText(liveError, { exact: true }).isVisible());
+    assert(await badge.isVisible());
+
     // The list starts with an idle row and returns after its live status changes.
     pendingList = Promise.withResolvers();
     const listReply = pendingList.promise;
