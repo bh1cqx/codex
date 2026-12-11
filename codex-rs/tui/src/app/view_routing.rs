@@ -373,12 +373,10 @@ impl ThreadView {
             | AppEvent::DisableUnavailableDaybreak { .. }
             | AppEvent::UpdateReasoningEffort(_)
             | AppEvent::UpdatePlanModeReasoningEffort(_)
-            | AppEvent::PersistPlanModeReasoningEffort(_)
             | AppEvent::ApplyModelSelection { .. }
             | AppEvent::PersistModelSelection { .. }
             | AppEvent::SelectSessionModel { .. }
             | AppEvent::AstraSelectedFromModelPicker { .. }
-            | AppEvent::ApplyAdvancedReasoning { .. }
             | AppEvent::UpdateLunaReserveReasoning { .. }
             | AppEvent::PersistServiceTierSelection { .. }
             | AppEvent::ExportTranscript { .. }
