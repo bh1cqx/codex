@@ -3587,21 +3587,23 @@ export function installNavigator({
       if (row.timestamp != null) {
         const date = new Date(row.timestamp * 1000);
         const time = document.createElement("time");
-        const sortLabel = searchSort === "created" ? "Created" : "Last active";
+        const recalled = mode === "recall";
+        const timeLabel = recalled ? "Turn started" : searchSort === "created" ? "Created" : "Last active";
         time.className = "item-time";
         time.dateTime = date.toISOString();
         time.refreshClock = () => {
-          time.title = `${sortLabel}: ${date.toLocaleString()}`;
+          time.title = `${timeLabel}: ${date.toLocaleString()}`;
           const today = new Date(Date.now());
           time.textContent = archived ? archiveDateTime.format(date)
-            : date.toDateString() === today.toDateString()
+            : recalled || date.toDateString() === today.toDateString()
               ? localTimeLabel(date, today)
               : localDateLabel(date, today);
-          if (archived) setArchiveLabel(`${sortLabel} ${time.textContent}`);
+          if (archived) setArchiveLabel(`${timeLabel} ${time.textContent}`);
           else time.setAttribute("aria-label", time.title);
         };
         time.refreshClock();
-        facts.append(time);
+        if (recalled) name.append(time);
+        else facts.append(time);
       } else if (archived) setArchiveLabel();
       if (
         (mode === "sessions" || mode === "project") &&
@@ -4659,6 +4661,7 @@ export function installNavigator({
             title: text,
             text,
             bindings,
+            timestamp: sessionTime(turn.startedAt),
             titleMatch: hit && matchAt(text, hit.start, hit.end, true),
           });
         }
