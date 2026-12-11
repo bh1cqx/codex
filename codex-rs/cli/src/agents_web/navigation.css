@@ -346,6 +346,10 @@
   font-size: var(--other-font-size, 13px);
   font-weight: 590;
 }
+.group-option > .group-waiting {
+  pointer-events: none;
+  font-size: var(--other-font-size, 12px);
+}
 .group-option strong {
   white-space: normal;
   overflow-wrap: anywhere;

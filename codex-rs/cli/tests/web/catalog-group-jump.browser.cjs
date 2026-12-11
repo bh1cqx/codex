@@ -32,6 +32,10 @@ function host() {
   return {
     threads,
     calls,
+    waiting(row, flag) {
+      row.status = flag ? { type: "active", activeFlags: [flag] } : { type: "idle" };
+      notify("thread/status/changed", { threadId: row.id, status: row.status });
+    },
     rename(id, name) {
       projectNames.set(id, name);
       notify("project/changed", { projectId: id, changeType: "updated" });
@@ -278,6 +282,30 @@ async function verify(browser, phone, split = false) {
         "Expanded group should leave reading room below its heading",
       );
     });
+    await groupAction();
+    const waiting = options.filter({ hasText: "west" });
+    const rows = api.threads.filter((thread) => thread.cwd === directory("west"));
+    const original = await waiting.elementHandle();
+    api.waiting(rows[0], "waitingOnUserInput");
+    api.waiting(rows[1], "waitingOnApproval");
+    const badge = waiting.getByText("2 waiting", { exact: true });
+    await badge.waitFor();
+    assert(await waiting.evaluate((option) => {
+      const label = option.querySelector(".group-waiting");
+      const bounds = option.getBoundingClientRect();
+      const rect = label.getBoundingClientRect();
+      return label.scrollWidth <= label.clientWidth + 1 && rect.left >= bounds.left - 1 &&
+        rect.right <= bounds.right + 1 && getComputedStyle(label).pointerEvents === "none";
+    }), "The waiting count fits inside its group without stealing its press");
+    assert(await waiting.evaluate((option, first) => option === first, original));
+    assert(await search.evaluate((input) => input === document.activeElement));
+    api.waiting(rows[1], null);
+    await waiting.getByText("1 waiting", { exact: true }).waitFor();
+    api.waiting(rows[0], null);
+    await waiting.getByText("1 waiting", { exact: true }).waitFor({ state: "hidden" });
+    assert(await waiting.evaluate((option, first) => option === first, original));
+    await search.press("Escape");
+    await picker.waitFor({ state: "hidden" });
     await position(row(api.threads[22].id));
     await page.keyboard.press("Alt+g");
     await picker.waitFor();
