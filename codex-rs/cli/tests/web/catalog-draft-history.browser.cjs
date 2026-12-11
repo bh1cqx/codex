@@ -405,8 +405,33 @@ async function recentEdits(browser, touch) {
     await page
       .getByRole("button", { name: `Remove ${fileName}`, exact: true })
       .waitFor();
+    const firstFilters = await page.evaluateHandle(() => {
+      const workspace = document.getElementById("workspace");
+      const result = Promise.withResolvers();
+      const observer = new MutationObserver(() => {
+        if (workspace.classList.contains("reading")) return;
+        observer.disconnect();
+        const hit = (node) => {
+          const bounds = node.getBoundingClientRect();
+          return bounds.width > 0 && node.contains(document.elementFromPoint(
+            bounds.left + bounds.width / 2, bounds.top + bounds.height / 2,
+          ));
+        };
+        const direct = document.querySelector('#filters [data-filter="drafts"]');
+        const more = document.getElementById("more-filters");
+        result.resolve({
+          direct: hit(direct), overflow: hit(more),
+          offered: !more.querySelector('[value="drafts"]').disabled,
+        });
+      });
+      observer.observe(workspace, { attributes: true, attributeFilter: ["class"] });
+      return { readingEnded: result.promise };
+    });
     await hit(back);
     await page.locator("#workspace.reading").waitFor({ state: "hidden" });
+    const first = await firstFilters.evaluate((capture) => capture.readingEnded);
+    await firstFilters.dispose();
+    assert.deepEqual(first, { direct: !touch, overflow: touch, offered: touch });
     await status("drafts");
     await order(pinned, attached, typed, legacy);
     await hit(row(typed));

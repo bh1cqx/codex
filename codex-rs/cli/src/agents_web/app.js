@@ -18735,6 +18735,7 @@ function render() {
     $("session-window-empty").hidden = detail;
   } else {
     renderCatalog(calendarChanged);
+    if (returningToCatalog) statusFilters.fit();
     syncCatalogPreview(calendarChanged);
     rowMenu.sync(returningToCatalog);
     resumeCatalogReturn();
