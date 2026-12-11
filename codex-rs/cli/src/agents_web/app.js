@@ -1640,7 +1640,10 @@ $("pop-out-session").onclick = () => popOut("session");
 
 let sideChooserFor = null;
 const sideFilter = $("side-chat-filter");
-let sideFilterOwner;
+let sideFilterOwner, sideCompositionStart;
+function sideFilterText() {
+  return sideCompositionStart ?? sideFilter.value;
+}
 let sideChoiceLost = false;
 let diffRouteWaiting = false;
 function sideTitle(chat) {
@@ -1665,6 +1668,7 @@ function closeSideChooser(focus = false) {
   sideChooserFor = null;
   sideFilterOwner = null;
   sideChoiceLost = false;
+  sideCompositionStart = undefined;
   sideFilter.value = "";
   sideFilter.hidden = true;
   sideRowMenu.dismiss();
@@ -1760,7 +1764,7 @@ function currentSideChoice(id) {
   if (sideChooserFor !== state.mainId || sideFilterOwner !== state.catalogAccount ||
       state.connection !== "connected") return;
   const chat = state.sideChats.find((item) => item.id === id);
-  const term = sideFilter.hidden ? "" : sideFilter.value.trim().toLocaleLowerCase();
+  const term = sideFilter.hidden ? "" : sideFilterText().trim().toLocaleLowerCase();
   if (chat && sideMatches(chat, term)) return chat;
 }
 function renderSideNavigation(checkAvailability = true) {
@@ -1812,7 +1816,7 @@ function renderSideNavigation(checkAvailability = true) {
   const list = $("side-chat-list");
   const focusFromList = list.contains(focused);
   const filterable = state.sideStorage === "attached" &&
-    (chats.length > 1 || Boolean(sideFilter.value) || focused === sideFilter);
+    (chats.length > 1 || Boolean(sideFilterText()) || focused === sideFilter);
   const showFilter = sideFilter.hidden && filterable;
   sideFilter.hidden = !filterable;
   const titleCounts = new Map(), tailCounts = new Map();
@@ -1822,7 +1826,7 @@ function renderSideNavigation(checkAvailability = true) {
     titleCounts.set(label, (titleCounts.get(label) ?? 0) + 1);
     tailCounts.set(tail, (tailCounts.get(tail) ?? 0) + 1);
   }
-  const term = filterable ? sideFilter.value.trim().toLocaleLowerCase() : "";
+  const term = filterable ? sideFilterText().trim().toLocaleLowerCase() : "";
   const matches = term ? chats.filter((chat) => sideMatches(chat, term)) : chats;
   const error = state.sideError;
   const busy = state.creatingSide || state.sideLoading;
@@ -2087,7 +2091,20 @@ sideList.addEventListener("click", (event) => {
     event.stopImmediatePropagation();
   }
 }, true);
-sideFilter.oninput = () => {
+sideFilter.addEventListener("compositionstart", () => {
+  if (sideChooserFor === state.mainId && sideFilterOwner === state.catalogAccount)
+    sideCompositionStart = sideFilter.value;
+});
+sideFilter.addEventListener("compositionend", () => {
+  const previous = sideCompositionStart;
+  sideCompositionStart = undefined;
+  if (previous !== undefined && previous !== sideFilter.value) {
+    sideChoiceLost = false;
+    renderSideNavigation(false);
+  }
+});
+sideFilter.oninput = (event) => {
+  if (sideCompositionStart !== undefined || event.isComposing) return;
   sideChoiceLost = false;
   renderSideNavigation(false);
 };

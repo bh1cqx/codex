@@ -561,6 +561,59 @@ async function filterSideChats(browser, phone) {
     assert.equal(await search.count(), 1);
     await search.waitFor();
     const before = api.rpc.length;
+    if (browser.browserType().name() === "chromium") {
+      const ime = await context.newCDPSession(page);
+      await search.fill("Review notes");
+      const expected = [roster[0].id, roster[1].id];
+      await search.evaluate(input => {
+        input.select();
+        window.sideImeEvents = [];
+        for (const type of ["compositionstart", "compositionupdate", "compositionend", "input"])
+          input.addEventListener(type, event => window.sideImeEvents.push({ type, trusted: event.isTrusted }));
+      });
+      await ime.send("Input.imeSetComposition", {text: "けん", selectionStart: 2, selectionEnd: 2});
+      assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), expected,
+        "An actual IME composition must preserve the committed filter");
+      await ime.send("Input.imeSetComposition", {text: "研", selectionStart: 1, selectionEnd: 1});
+      assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), expected);
+      await ime.send("Input.insertText", {text: "deductions"});
+      await list.getByRole("button", {name:"Check outstanding deductions.", exact:true}).waitFor();
+      const events = await page.evaluate(() => window.sideImeEvents);
+      assert(events.some(e => e.type === "compositionstart" && e.trusted));
+      assert(events.some(e => e.type === "compositionupdate" && e.trusted));
+      assert(events.some(e => e.type === "input" && e.trusted));
+      assert(events.some(e => e.type === "compositionend"));
+      assert.equal(api.opened.length, 0);
+      await ime.detach();
+    }
+    await search.fill("Review notes");
+    const originalMatches = await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId));
+    assert.equal(originalMatches.length, 2);
+    await search.focus();
+    const compose = () => search.evaluate(input => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.value = "み";
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", isComposing: true }));
+    });
+    await compose();
+    assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), originalMatches,
+      "Unconfirmed composition must preserve the committed side-chat results");
+    await search.evaluate(input => {
+      input.value = "Review notes";
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    });
+    assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), originalMatches);
+    await compose();
+    api.renameChat(roster[0].id, "Another report");
+    await list.locator(`[data-side-id="${roster[0].id}"]`).waitFor({ state: "detached" });
+    assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), [roster[1].id]);
+    await search.evaluate(input => {
+      input.value = "deductions";
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: input.value }));
+    });
+    await list.getByRole("button", { name: "Check outstanding deductions.", exact: true }).waitFor();
+    assert.equal(api.opened.length, 0);
+    api.renameChat(roster[0].id, "Review notes");
     await search.fill("other parent only");
     await page.getByText("No matching side chats.", { exact: true }).waitFor();
     assert(await page.locator("#new-side").isEnabled());
