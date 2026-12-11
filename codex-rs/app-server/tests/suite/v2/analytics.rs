@@ -674,14 +674,11 @@ async fn metrics_exporters_respect_analytics_preferences() -> Result<()> {
     ] {
         let codex_home = TempDir::new()?;
         let mut builder = ConfigBuilder::default().codex_home(codex_home.path().to_path_buf());
-        if exporter == OtelExporterKind::Gateway {
-            // The gateway exporter only accepts an administrator-enrolled provider.
+        if exporter == OtelExporterKind::Gateway && !codex_http_client::BEDROCK_ONLY {
+            // A live gateway exporter requires an administrator-enrolled provider.
             std::fs::write(
                 codex_home.path().join("requirements.toml"),
-                r#"allowed_model_providers = ["amazon-bedrock"]
-model_provider = "amazon-bedrock"
-
-[gateway]
+                r#"[gateway]
 base_url = "https://gateway.example/team"
 [gateway.auth]
 authorization_url = "https://login.example/authorize"
