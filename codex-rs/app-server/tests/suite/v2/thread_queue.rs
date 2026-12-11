@@ -173,6 +173,7 @@ async fn queue_crud_preserves_identity_order_and_notifications() -> Result<()> {
         .request(|request_id| ClientRequest::ThreadQueueUpdate {
             request_id,
             params: ThreadQueueUpdateParams {
+                expected_input: Some(first.input.clone()),
                 responsesapi_client_metadata: Some(HashMap::from([(
                     "client_type".to_string(),
                     "ios_app".to_string(),
@@ -196,6 +197,26 @@ async fn queue_crud_preserves_identity_order_and_notifications() -> Result<()> {
             .as_ref()
             .unwrap()["client_type"],
         "ios_app"
+    );
+    let stale_id = app
+        .send_raw_request(
+            "thread/queue/update",
+            Some(json!({
+                "threadId": thread_id,
+                "queuedSubmissionId": first.id,
+                "input": [text("must not replace the current value")],
+                "expectedInput": first.input,
+            })),
+        )
+        .await?;
+    let stale = timeout(
+        READ_TIMEOUT,
+        app.read_stream_until_error_message(RequestId::Integer(stale_id)),
+    )
+    .await??;
+    assert_eq!(
+        stale.error.message,
+        "queued input changed or has already started"
     );
     let update_change: ThreadQueueChangedNotification =
         timeout(READ_TIMEOUT, app.read_notification("thread/queue/changed")).await??;
@@ -318,6 +339,7 @@ async fn queue_attachments_resolve_relative_paths_against_thread_cwd() -> Result
         .request(|request_id| ClientRequest::ThreadQueueUpdate {
             request_id,
             params: ThreadQueueUpdateParams {
+                expected_input: None,
                 thread_id,
                 queued_submission_id: queued.id,
                 input,
@@ -1123,6 +1145,7 @@ async fn list_queue(app: &mut TestAppServer, thread_id: &str) -> Result<ThreadQu
         cursor = page.next_cursor;
         if cursor.is_none() {
             return Ok(ThreadQueueListResponse {
+                supports_expected_input: page.supports_expected_input,
                 data,
                 next_cursor: None,
             });

@@ -94,6 +94,8 @@ pub enum QueueServiceError {
     CoreSubmissionError(#[from] CodexErr),
     #[error("only user input can be added to the user-message queue")]
     InvalidInput,
+    #[error("queued input changed or has already started")]
+    InputChanged,
     #[error(
         "queued user input exceeds the maximum length of {MAX_USER_INPUT_TEXT_CHARS} characters ({actual_chars} provided)"
     )]
@@ -389,15 +391,52 @@ impl QueuedItemService {
         &self,
         thread_id: ThreadId,
         queued_item_id: String,
+        input: TurnInput,
+        responsesapi_client_metadata: Option<HashMap<String, String>>,
+    ) -> Result<Option<QueuedItem>, QueueServiceError> {
+        self.update_if_input_matches(
+            thread_id,
+            queued_item_id,
+            input,
+            responsesapi_client_metadata,
+            None,
+        )
+        .await
+    }
+
+    pub fn supports_expected_input(&self) -> bool {
+        self.queue.supports_expected_input()
+    }
+
+    pub async fn update_if_input_matches(
+        &self,
+        thread_id: ThreadId,
+        queued_item_id: String,
         mut input: TurnInput,
         responsesapi_client_metadata: Option<HashMap<String, String>>,
+        expected_input: Option<Vec<UserInput>>,
     ) -> Result<Option<QueuedItem>, QueueServiceError> {
         let _dispatch_guard = self.dispatch_guard(thread_id).await;
         let previous = self
-            .list(thread_id)
+            .queue
+            .list_page(thread_id, 0, MAX_QUEUE_ITEMS)
             .await?
             .into_iter()
-            .find(|item| item.id == queued_item_id);
+            .find(|row| row.id == queued_item_id);
+        let (previous, expected_payload) = match (previous, expected_input) {
+            (Some(row), Some(expected)) => {
+                // The store compares the original encoding, including attribution and metadata.
+                let payload = row.payload.clone();
+                let item = QueuedItem::try_from(row)?;
+                if !matches!(&item.input, TurnInput::UserInput { content, .. } if content == &expected)
+                {
+                    return Err(QueueServiceError::InputChanged);
+                }
+                (Some(item), Some(payload))
+            }
+            (None, Some(_)) => return Err(QueueServiceError::InputChanged),
+            (item, None) => (item.map(QueuedItem::try_from).transpose()?, None),
+        };
         let (previous_client_id, previous_metadata, client_turn_id) = previous
             .map(|item| {
                 let client_id = if let TurnInput::UserInput { client_id, .. } = item.input {
@@ -420,12 +459,19 @@ impl QueuedItemService {
             .or(previous_metadata);
         let input = prepare_queued_user_input(input).await?;
         let payload = queued_input_payload(&input, metadata.as_ref(), client_turn_id.as_deref())?;
-        let item = self
-            .queue
-            .update(thread_id, queued_item_id, payload)
-            .await?
-            .map(QueuedItem::try_from)
-            .transpose()?;
+        let stored = if let Some(expected) = expected_payload {
+            Some(
+                self.queue
+                    .update_if_matches(thread_id, queued_item_id, payload, expected)
+                    .await?
+                    .ok_or(QueueServiceError::InputChanged)?,
+            )
+        } else {
+            self.queue
+                .update(thread_id, queued_item_id, payload)
+                .await?
+        };
+        let item = stored.map(QueuedItem::try_from).transpose()?;
         if item.is_some() {
             self.emit_changed(thread_id);
         }

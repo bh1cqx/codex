@@ -146,6 +146,7 @@ impl ThreadQueueRequestProcessor {
             None
         };
         Ok(ThreadQueueListResponse {
+            supports_expected_input: self.service()?.supports_expected_input(),
             data: items
                 .into_iter()
                 .map(api_queued_submission)
@@ -164,7 +165,7 @@ impl ThreadQueueRequestProcessor {
         ensure_direct_input_allowed(loaded_thread.as_deref(), &source)?;
         let queued_item = self
             .service()?
-            .update_with_metadata(
+            .update_if_input_matches(
                 thread_id,
                 params.queued_submission_id.clone(),
                 submission_into_turn_input(
@@ -173,6 +174,9 @@ impl ThreadQueueRequestProcessor {
                     &cwd,
                 )?,
                 params.responsesapi_client_metadata,
+                params
+                    .expected_input
+                    .map(|parts| parts.into_iter().map(UserInput::into_core).collect()),
             )
             .await
             .map_err(queue_error)?
@@ -373,9 +377,9 @@ pub(super) fn queue_error(error: QueueServiceError) -> JSONRPCErrorError {
         QueueServiceError::InputTooLarge { actual_chars } => {
             TurnRequestProcessor::input_too_large_error(actual_chars)
         }
-        error @ (QueueServiceError::InvalidInput | QueueServiceError::InvalidAttachment(_)) => {
-            invalid_request(error.to_string())
-        }
+        error @ (QueueServiceError::InvalidInput
+        | QueueServiceError::InputChanged
+        | QueueServiceError::InvalidAttachment(_)) => invalid_request(error.to_string()),
         QueueServiceError::Storage(ThreadStoreError::InvalidRequest { message }) => {
             invalid_request(message)
         }

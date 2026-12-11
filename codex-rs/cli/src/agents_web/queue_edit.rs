@@ -125,7 +125,7 @@ impl Edit {
         )
     }
 
-    pub async fn prepare(&self, socket: &Path) -> anyhow::Result<(DaemonRpc, Value)> {
+    pub async fn prepare(&self, socket: &Path) -> anyhow::Result<(DaemonRpc, Value, bool)> {
         tokio::time::timeout(Duration::from_secs(15), async {
             let mut peer =
                 DaemonRpc::new_with_human_approval(socket, "codex_agents_web_queue_edit", false)
@@ -165,8 +165,13 @@ impl Edit {
                     .find(|item| item["id"] == self.queued_submission_id)
                 {
                     ensure!(page["webStartingId"] != self.queued_submission_id, CHANGED);
-                    let params = self.replacement(entry)?;
-                    return Ok((peer, params));
+                    let mut params = self.replacement(entry)?;
+                    // Older daemons can ignore unknown request fields.
+                    let guarded = page["supportsExpectedInput"].as_bool() == Some(true);
+                    if guarded {
+                        params["expectedInput"] = entry["input"].clone();
+                    }
+                    return Ok((peer, params, guarded));
                 }
                 let next = page["nextCursor"]
                     .as_str()
@@ -197,7 +202,10 @@ pub(super) async fn save(mut peer: DaemonRpc, params: Value, id: &RequestId) -> 
         Ok(_) => super::auto_answer_control::error(id, UNCONFIRMED),
         Err(error) => {
             let message = match error.downcast_ref::<DaemonError>() {
-                Some(native) if native.message.starts_with("queued submission not found: ") => {
+                Some(native)
+                    if native.message.starts_with("queued submission not found: ")
+                        || native.message == "queued input changed or has already started" =>
+                {
                     CHANGED.to_owned()
                 }
                 Some(native) if matches!(native.code, -32602..=-32600) => native.message.clone(),
@@ -262,6 +270,37 @@ mod tests {
         assert!(edit.replacement(&row).is_err());
         edit.texts.extend(["last".into(), "surplus".into()]);
         assert!(edit.replacement(&row).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pending_edit_remains_bound_to_its_writable_side_and_parent() -> anyhow::Result<()> {
+        let child = ThreadId::new().to_string();
+        let parent = ThreadId::new().to_string();
+        let input = json!([{"type":"text","text":"saved"}]);
+        let mut tab = BrowserTab {
+            interactive_attachment: true,
+            account_attached: true,
+            thread: Some(serde_json::from_value(json!({
+                "id":child,"cwd":"/example","threadSource": super::super::side::SOURCE,
+                "attachedToThreadId":parent,"canAcceptDirectInput":true
+            }))?),
+            ..Default::default()
+        };
+        let request = serde_json::from_value(json!({
+            "id":7,"method":"web/queue/edit",
+            "params":{"threadId":child,"queuedSubmissionId":"q","expectedInput":input,"texts":["after"]}
+        }))?;
+        let edit = Edit::parse(&request, &tab).expect("writable saved side");
+        assert!(edit.selected(&tab));
+        tab.thread.as_mut().expect("selected side").attached_to = Some(ThreadId::new().to_string());
+        assert!(!edit.selected(&tab));
+        tab.thread.as_mut().expect("selected side").attached_to = Some(parent);
+        tab.account_attached = false;
+        assert!(!edit.selected(&tab));
+        tab.account_attached = true;
+        tab.thread.as_mut().expect("selected side").direct_input = Some(false);
+        assert!(!edit.selected(&tab));
         Ok(())
     }
 
