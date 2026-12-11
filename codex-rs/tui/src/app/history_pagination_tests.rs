@@ -69,7 +69,8 @@ fn user_cell(message: &str) -> Arc<dyn HistoryCell> {
 #[tokio::test]
 async fn answers_only_paging_preserves_interleaved_turn_items() {
     let mut app = make_test_app().await;
-    app.transcript_cells = vec![
+    let thread_view = app.thread_views.current_mut();
+    thread_view.transcript_cells = vec![
         user_cell("recent prompt"),
         Arc::new(crate::history_cell::PlainHistoryCell::new(
             (0..40)
@@ -77,23 +78,23 @@ async fn answers_only_paging_preserves_interleaved_turn_items() {
                 .collect(),
         )),
     ];
-    app.transcript_view.history = TranscriptHistoryState::Partial;
+    thread_view.transcript_view.history = TranscriptHistoryState::Partial;
     let area = ratatui::layout::Rect::new(0, 0, 80, 8);
-    app.transcript_view.render(
+    thread_view.transcript_view.render(
         area,
         &mut ratatui::buffer::Buffer::empty(area),
-        &app.transcript_cells,
+        &thread_view.transcript_cells,
     );
-    assert!(!app.transcript_view.needs_history(&app.transcript_cells));
-    app.transcript_view.handle_key(
+    assert!(!thread_view.transcript_needs_history());
+    thread_view.transcript_view.handle_key(
         crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Char('a'),
             crossterm::event::KeyModifiers::ALT,
         ),
-        &app.transcript_cells,
+        &thread_view.transcript_cells,
     );
-    assert!(app.transcript_view.is_answers_only());
-    assert!(app.transcript_view.needs_history(&app.transcript_cells));
+    assert!(thread_view.transcript_view.is_answers_only());
+    assert!(thread_view.transcript_needs_history());
 
     let items = (0..69)
         .map(|index| ThreadItemPayload::UserMessage {

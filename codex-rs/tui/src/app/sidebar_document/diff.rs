@@ -218,7 +218,8 @@ impl App {
             return;
         };
         let parent = self.sidebar_parent();
-        let thread = self.chat_widget.thread_id();
+        let chat_widget = &self.thread_views.current().chat_widget;
+        let thread = chat_widget.thread_id();
         let backend = self.conversation_backend_id(thread);
         let Some(doc) = self
             .threads
@@ -232,7 +233,7 @@ impl App {
             return;
         };
         if source.thread.or(parent) != thread
-            || &doc.path != self.chat_widget.session_cwd()
+            || &doc.path != chat_widget.session_cwd()
             || backend.is_some_and(|backend| backend != doc.backend)
             || source.pending.is_some()
         {
@@ -245,7 +246,7 @@ impl App {
         source.request(
             self.workspace_command_runner.clone(),
             doc.path.clone(),
-            self.chat_widget.diff_permission_profile(),
+            chat_widget.diff_permission_profile(),
             self.app_event_tx.clone(),
             /*automatic*/ true,
         );

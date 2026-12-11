@@ -1657,9 +1657,9 @@ impl App {
         let was_select_mode = thread_view.transcript_view.is_select_mode();
         let select_exit_key = Self::transcript_select_exit_key(event);
         if let TuiEvent::Key(key) = event
-            && self
+            && thread_view
                 .transcript_view
-                .handle_conversation_key(*key, &self.transcript_cells)
+                .handle_conversation_key(*key, &thread_view.transcript_cells)
                 .is_some()
         {
             if was_select_mode {
