@@ -3366,7 +3366,7 @@ async function runRowAction(id, key, revision) {
     return openPrivateTab(url);
   }
   if (key === "filter-directory") {
-    client.narrowCatalogSearch(thread.cwd, $("query").value.trim());
+    client.narrowCatalogSearch(thread.cwd, catalogQueryText().trim());
     return selectDirectory(thread.cwd);
   }
   if (key === "browse-project") return showProjectSessions(thread.projectId);
@@ -4349,6 +4349,7 @@ const {
   showTurnOutline,
 } = installNavigator({
   canShowOutline,
+  catalogQueryText,
   headerHasOutline: () =>
     state.connection === "connected" &&
     (!sideSelected() || state.sideStorage === "attached"),
@@ -4449,14 +4450,14 @@ function footerTitleSearch() {
   const search = client.catalogSearch;
   if (
     search?.kind !== "title" ||
-    search.query !== $("query").value.trim() ||
+    search.query !== catalogQueryText().trim() ||
     search.status === "unsupported" ||
     (search.status === "done" && !search.ids.size)
   )
     return null;
   return search;
 }
-function catalogPageAction(link = pastedSessionLink($("query").value.trim())) {
+function catalogPageAction(link = pastedSessionLink(catalogQueryText().trim())) {
   if (state.connection !== "connected") return null;
   const title = footerTitleSearch();
   if (title) {
@@ -4586,7 +4587,29 @@ searchSummary.addEventListener("focusout", (event) => {
   else if (event.target.matches(".catalog-search-action") && searchOptions.offsetWidth)
     searchOptions.focus({ preventScroll: true });
 });
-$("query").oninput = () => {
+let catalogCompositionStart;
+function catalogQueryText() {
+  return catalogCompositionStart ?? $("query").value;
+}
+function setCatalogQuery(value) {
+  catalogCompositionStart = undefined;
+  $("query").value = value;
+}
+const catalogQueryInput = $("query");
+catalogQueryInput.addEventListener("compositionstart", () => {
+  catalogCompositionStart = catalogQueryInput.value;
+});
+catalogQueryInput.addEventListener("compositionend", () => {
+  const previous = catalogCompositionStart;
+  catalogCompositionStart = undefined;
+  if (previous !== undefined && previous !== catalogQueryInput.value) {
+    reconnectFilter = null;
+    renderCatalog();
+  }
+});
+catalogQueryInput.oninput = (event) => {
+  if (event.isComposing) return;
+  catalogCompositionStart = undefined;
   reconnectFilter = null;
   renderCatalog();
 };
@@ -4643,7 +4666,7 @@ catalogLookup.onclick = async () => {
     catalogLookup.getAttribute("aria-disabled") === "true"
   )
     return;
-  const query = $("query").value.trim();
+  const query = catalogQueryText().trim();
   const link = pastedSessionLink(query);
   if (link?.error) return;
   if (link?.links)
@@ -4742,7 +4765,7 @@ $("reset-catalog-filters").onclick = () => {
   filter = "all";
   catalogDirectory = "";
   catalogColor = "";
-  $("query").value = "";
+  setCatalogQuery("");
   renderCatalog();
   activeCatalogFilter()?.focus({ preventScroll: true });
 };
@@ -5168,7 +5191,7 @@ function linkedSessionRow(query, link, title, detail, requested) {
       if (
         result?.thread?.id !== link.main ||
         attempt !== linkActivation ||
-        $("query").value.trim() !== query
+        catalogQueryText().trim() !== query
       )
         return;
       renderCatalog();
@@ -5617,7 +5640,7 @@ function catalogFoldScope(query) {
         query,
       ]);
 }
-function catalogGroupFolds(query = $("query").value.trim()) {
+function catalogGroupFolds(query = catalogQueryText().trim()) {
   const scope = catalogFoldScope(query);
   if (scope !== previousFoldScope) {
     collapsedFilteredGroups.clear();
@@ -5642,7 +5665,7 @@ window.addEventListener("codex:before-reconnect-reload", (event) => {
 function rememberCatalogView(bookmark = lastCatalogPosition) {
   if (sessionWindow || accountResetting) return;
   try {
-    const query = $("query").value;
+    const query = catalogQueryText();
     const validQuery = !pastedSessionLink(query.trim())?.error;
     const selection = bookmarkSelection();
     const position =
@@ -5785,9 +5808,9 @@ function restoreCatalogView() {
         view.query = "";
         sessionStorage.setItem(catalogViewKey, JSON.stringify(view));
       }
-      $("query").value = view.query;
+      setCatalogQuery(view.query);
     }
-    const query = $("query").value.trim();
+    const query = catalogQueryText().trim();
     previousFoldScope = catalogFoldScope(query);
     for (const [keys, set] of [
       [view.collapsed, collapsedCatalogGroups],
@@ -6183,7 +6206,7 @@ function catalogFocusTarget(list, order, id, control = ".session-row") {
 }
 
 function catalogReturnScope() {
-  const query = $("query").value;
+  const query = catalogQueryText();
   if (pastedSessionLink(query.trim())?.error) return null;
   return JSON.stringify([
     filter,
@@ -6201,7 +6224,7 @@ function visibleSession(entry, direction) {
 }
 function catalogLookupBookmark() {
   const search = client.catalogSearch;
-  if (!search?.ids.size || search.query !== $("query").value.trim()) return;
+  if (!search?.ids.size || search.query !== catalogQueryText().trim()) return;
   return {
     kind: search.kind,
     limit: search.kind === "title" ? Math.max(THREAD_PAGE, search.limit) : 1,
@@ -6349,7 +6372,7 @@ function restoreCatalogRow(id) {
       after: saved.after,
       scope: saved.scope,
       account: state.catalogAccount,
-      lookup: validCatalogLookup(saved.lookup, $("query").value),
+      lookup: validCatalogLookup(saved.lookup, catalogQueryText()),
     };
     $("catalog-title").focus({ preventScroll: true });
     resumeCatalogReturn();
@@ -6382,7 +6405,7 @@ async function restoreCatalogLookup(saved) {
       if (pendingCatalogReturn === saved) pendingCatalogReturn = null;
       return;
     }
-    const query = $("query").value.trim();
+    const query = catalogQueryText().trim();
     const link = pastedSessionLink(query);
     while (
       pendingCatalogReturn === saved &&
@@ -6609,7 +6632,7 @@ function focusCatalogRow(id, saved) {
   if (
     !target &&
     !catalogLookup.hidden &&
-    pastedSessionLink($("query").value)?.links
+    pastedSessionLink(catalogQueryText())?.links
   )
     target = catalogLookup;
   if (!target)
@@ -6855,7 +6878,7 @@ function syncFilterOwner(owner, principal) {
   if (changed || unknown) {
     catalogColor = catalogDirectory = pendingDirectoryFilter = "";
     filter = "all";
-    $("query").value = "";
+    setCatalogQuery("");
     if (changed) {
       lastCatalogPosition = null;
       $("catalog").scrollTop = 0;
@@ -6949,7 +6972,7 @@ function renderCatalog(calendarChanged = false) {
     catalogDirectory = "";
     catalogColor = "";
     filter = "all";
-    $("query").value = "";
+    setCatalogQuery("");
     collapsedCatalogGroups.clear();
     collapsedFilteredGroups.clear();
     sessionSelection.clear();
@@ -6960,7 +6983,7 @@ function renderCatalog(calendarChanged = false) {
     draftsWithAttachments = false;
     checkClearedDrafts = false;
   }
-  const query = $("query").value.trim();
+  const query = catalogQueryText().trim();
   if (client.catalogSearch && client.catalogSearch.query !== query)
     client.clearCatalogSearch();
   client.setCatalogFilter(
@@ -9552,7 +9575,7 @@ function syncDecisionChecks() {
     if (
       checking &&
       panel === decisionCheckOrigin &&
-      (!shown || $("query").value !== decisionQuery)
+      (!shown || catalogQueryText() !== decisionQuery)
     )
       return client.stopDecisionCheck();
     if (!shown) {
@@ -9601,13 +9624,13 @@ for (const panel of [catalogDecisionCheck, inboxDecisionCheck]) {
       client.stopDecisionCheck();
     else {
       decisionCheckOrigin = panel;
-      decisionQuery = $("query").value;
+      decisionQuery = catalogQueryText();
       void client.checkOlderDecisions(global);
     }
   };
 }
 $("open-decision-inbox").onclick = () =>
-  openDecisionInbox(false, $("query").value);
+  openDecisionInbox(false, catalogQueryText());
 const scroller = $("history");
 const pinnedPrompt = $("pinned-turn-prompt");
 const promptMarkerSelector = "[data-turn-start], .message.user, .history-gap";
@@ -16940,7 +16963,7 @@ $("saved-views").onclick = () => {
     scope.textContent = describe(current, directories);
     saveHint.hidden = current.color !== "none" || supportsNoColor;
     list.replaceChildren();
-    const hasQuery = Boolean($("query").value.trim());
+    const hasQuery = Boolean(catalogQueryText().trim());
     const match = sessionSearchPattern(search.value.trim());
     search.hidden = !views.length;
     let currentChoice;
@@ -17087,7 +17110,7 @@ $("saved-views").onclick = () => {
         pendingDirectoryFilter = catalogDirectory = view.directory;
         draftsWithAttachments = view.draftsWithAttachments;
         checkClearedDrafts = false;
-        $("query").value = "";
+        setCatalogQuery("");
         lastAppliedViewName = latest.name;
         modal.close();
         renderCatalog();
