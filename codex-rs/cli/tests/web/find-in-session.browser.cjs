@@ -514,12 +514,159 @@ async function check(browser, phone) {
     await p.close();
   }
 }
+async function selectionFromHeader(browser, phone) {
+  const page = await browser.newPage({
+    viewport: { width: phone ? 390 : 1360, height: 820 },
+    isMobile: phone,
+    hasTouch: phone,
+  });
+  const owner = sessions[0], second = sessions[1];
+  const prompt = "File the silver birch sample.";
+  const term = "Cedar sample stays";
+  const answer = "Cedar **sample** stays cool. Cedar **sample** stays dry.";
+  const visibleAnswer = "Cedar sample stays cool. Cedar sample stays dry.";
+  const completed = {
+    id: "selected-turn",
+    status: "completed",
+    items: [
+      { id: "selected-prompt", type: "userMessage", content: [{ type: "text", text: prompt }] },
+      { id: "selected-reply", type: "agentMessage", phase: "final_answer", text: answer },
+    ],
+  };
+  const other = {
+    ...completed,
+    id: "other-turn",
+    items: [{ id: "other-reply", type: "agentMessage", phase: "final_answer", text: "Blue atlas entry." }],
+  };
+  const deferredResume = Promise.withResolvers();
+  const calls = [];
+  const dialog = page.locator("#navigator[open]");
+  const field = dialog.locator("#navigator-search");
+  const open = page.getByRole("button", { name: "Search this conversation", exact: true });
+  const activate = (node) => phone ? node.tap() : node.click();
+  try {
+    await fixture([], ({ id, method, params, peer }) => {
+      const send = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") send({ userAgent: "codex/0.177.0" });
+      else if (method === "thread/list")
+        send({ data: params.archived || params.sectionId || params.sourceKinds?.length ? [] : [owner, second], nextCursor: null });
+      else if (method === "thread/resume" || method === "thread/read") {
+        const changed = params.threadId === second.id;
+        const finish = () => send({
+          thread: changed ? second : owner,
+          initialTurnsPage: { data: [changed ? other : completed], nextCursor: null },
+        });
+        if (changed && method === "thread/resume") deferredResume.resolve(finish);
+        else finish();
+      } else if (method === "thread/searchOccurrences") {
+        calls.push(params);
+        if (params.threadId === second.id) {
+          assert.equal(params.searchTerm, "Blue atlas");
+          send({ data: [{
+            turnId: other.id, itemId: other.items[0].id, snippet: other.items[0].text,
+            turnCursor: "current-other", snippetMatchRange: { start: 0, end: 10 },
+          }], nextCursor: null });
+          return true;
+        }
+        assert.equal(params.threadId, owner.id);
+        const text = params.searchTerm === term ? visibleAnswer : prompt;
+        const itemId = params.searchTerm === term ? "selected-reply" : "selected-prompt";
+        const positions = [];
+        for (let i = text.indexOf(params.searchTerm); i >= 0; i = text.indexOf(params.searchTerm, i + params.searchTerm.length)) {
+          positions.push({ turnId: completed.id, itemId, snippet: text, turnCursor: "current", snippetMatchRange: { start: i, end: i + params.searchTerm.length } });
+        }
+        send({ data: positions, nextCursor: null });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + owner.id + "#token=test");
+    const reply = page.locator('[data-item-id="selected-reply"] .rich p');
+    await reply.waitFor();
+    await reply.evaluate((p) => {
+      // Include the second strong span and the adjacent plain text on both sides.
+      const strong = p.querySelectorAll("strong")[1];
+      const before = strong.previousSibling;
+      const after = strong.nextSibling;
+      const r = new Range();
+      r.setStart(before, before.textContent.lastIndexOf("Cedar"));
+      r.setEnd(after, " stays".length);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(r);
+    });
+    assert.equal(await page.evaluate(() => getSelection().toString()), term);
+    await activate(open);
+    await field.waitFor();
+    assert.equal(await field.inputValue(), term);
+    await page.waitForFunction(() => document.querySelectorAll("#navigator .navigator-option").length === 2);
+    assert.equal(calls.at(-1).searchTerm, term);
+    await activate(dialog.locator(".navigator-option").first());
+    await dialog.waitFor({ state: "hidden" });
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await activate(open);
+    assert.equal(await field.inputValue(), term);
+    await field.press("Escape");
+    const body = page.locator('[data-item-id="selected-prompt"] .rich p');
+    await body.evaluate((p) => {
+      const r = new Range(), node = p.firstChild, i = node.textContent.indexOf("silver");
+      r.setStart(node, i);
+      r.setEnd(node, i + "silver birch".length);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(r);
+    });
+    await activate(open);
+    await dialog.locator(".navigator-option").first().waitFor();
+    assert.equal(await field.inputValue(), "silver birch");
+    assert.equal(calls.at(-1).searchTerm, "silver birch");
+    await field.press("Escape");
+    await page.locator("#message").fill("A private draft");
+    await page.locator("#message").evaluate(input => input.setSelectionRange(2, 9));
+    await activate(open);
+    await field.waitFor();
+    assert.equal(await field.inputValue(), "");
+    await field.press("Escape");
+
+    if (!phone) {
+      // A pointer pressed on the first conversation must not open search in the second.
+      await open.scrollIntoViewIfNeeded();
+      const box = await open.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.evaluate((id) => {
+        const url = new URL(location.href);
+        url.searchParams.set("thread", id);
+        history.pushState({}, "", url);
+        dispatchEvent(new PopStateEvent("popstate"));
+      }, second.id);
+      (await deferredResume.promise)();
+      await page.locator('[data-item-id="other-reply"] .rich').waitFor();
+      await open.press("Enter");
+      await field.fill("Blue atlas");
+      await dialog.locator(".navigator-option").first().waitFor();
+      await field.press("Enter");
+      await dialog.waitFor({ state: "hidden" });
+      const searches = calls.length;
+      await page.mouse.up();
+      assert(await dialog.isHidden());
+      await activate(open);
+      assert.equal(await field.inputValue(), "Blue atlas");
+      assert.equal(calls.length, searches);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
-    for (const phone of [false, true]) await check(browser, phone);
+    for (const phone of [false, true]) {
+      await check(browser, phone);
+      await selectionFromHeader(browser, phone);
+    }
   } finally {
     await browser.close();
   }

@@ -4365,6 +4365,7 @@ const {
 } = installNavigator({
   canShowOutline,
   catalogQueryText,
+  isRenderedSession: (id) => renderedThread === id,
   headerHasOutline: () =>
     state.connection === "connected" &&
     (!sideSelected() || state.sideStorage === "attached"),
