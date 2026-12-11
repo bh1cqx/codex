@@ -103,13 +103,48 @@ async function filterInbox(browser, width) {
     await input.fill("approval");
     await entry(approval).waitFor();
     assert.equal(await inbox.locator(".inbox-entry").count(), 1);
+    await input.focus();
+    await input.evaluate((field) => {
+      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      field.value = "no pending session matches this preedit";
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    });
+    host.status(requestOwner, "waitingOnApproval");
+    await entry(requestOwner).waitFor();
+    assert.equal(await inbox.locator(".inbox-entry").count(), 2);
+    await input.press("Enter");
+    assert(!host.historyCalls.includes("thread/resume"));
+    await input.evaluate((field) => field.dispatchEvent(
+      new CompositionEvent("compositionend", { bubbles: true, data: field.value }),
+    ));
+    await inbox.getByText("No matching decisions in the sessions shown.").waitFor();
+    host.status(requestOwner, "waitingOnUserInput");
+    await input.fill("approval");
+    await entry(requestOwner).waitFor({ state: "detached" });
+    await entry(approval).waitFor();
+    await input.press("ArrowDown");
+    assert(await entry(approval).evaluate((option) => option === document.activeElement));
+    assert(!host.historyCalls.includes("thread/resume"));
+    await input.focus();
+    await page.keyboard.down("Enter");
+    host.status(approval, null);
+    host.status(requestOwner, "waitingOnApproval");
+    await entry(requestOwner).waitFor();
+    await entry(approval).waitFor({ state: "detached" });
+    await page.keyboard.up("Enter");
+    assert(await input.evaluate((field) => field === document.activeElement));
+    assert(!host.historyCalls.includes("thread/resume"));
+    host.status(requestOwner, "waitingOnUserInput");
+    host.status(approval, "waitingOnApproval");
     await input.fill("Unknown report queue");
     await inbox
       .getByText("No matching decisions in the sessions shown.")
       .waitFor();
     assert(!host.historyCalls.includes("thread/resume"));
     await input.fill("Choose a report");
-    await entry(requestOwner).click();
+    await entry(requestOwner).waitFor();
+    await input.press("Enter");
+    assert(await inbox.locator("#inbox-owner").evaluate((el) => el === document.activeElement));
     await inbox
       .getByText("Waiting for a confirmed request from this session.")
       .waitFor();

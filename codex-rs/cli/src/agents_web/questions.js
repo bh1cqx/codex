@@ -920,6 +920,7 @@ export function watchDirectoryFit(plain, details) {
 // The inbox attaches only the session the reader chooses. Decisions stay bound to their original owner.
 export function installDecisionInbox({
   getState,
+  isCompositionKey,
   catalogStatus,
   threadTitle,
   directoryLabel,
@@ -947,6 +948,7 @@ export function installDecisionInbox({
     filter = $("query");
   const location = $("location"), pathDetails = $("location-details");
   const fitDirectory = watchDirectoryFit(location, pathDetails);
+  let committedFilter, enterChoice;
   let directoryOwner;
   let selected,
     original,
@@ -1172,7 +1174,7 @@ export function installDecisionInbox({
     if (picker.value !== key) picker.value = key;
   }
   function updateList(s) {
-    const query = filter.value.trim();
+    const query = (committedFilter ?? filter.value).trim();
     const match = sessionSearchPattern(query);
     const candidates = [];
     for (const row of s.threads) {
@@ -1569,6 +1571,7 @@ export function installDecisionInbox({
     body.replaceChildren();
     list.replaceChildren();
     filter.value = "";
+    committedFilter = enterChoice = undefined;
     pressed = null;
     clearTimeout(releaseTimer);
     panel.close();
@@ -1589,7 +1592,48 @@ export function installDecisionInbox({
       });
     opener = null;
   }
-  filter.oninput = sync;
+  function plainFilterKey(event) {
+    return !event.defaultPrevented && committedFilter === undefined && !isCompositionKey(event) &&
+      !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  }
+  filter.addEventListener("compositionstart", () => {
+    committedFilter = filter.value;
+    enterChoice = undefined;
+  });
+  filter.addEventListener("compositionend", () => {
+    committedFilter = undefined;
+    sync();
+  });
+  filter.oninput = (event) => {
+    enterChoice = undefined;
+    if (committedFilter === undefined && !event.isComposing) sync();
+  };
+  filter.onblur = () => { enterChoice = undefined; };
+  filter.onkeydown = (event) => {
+    if (!plainFilterKey(event)) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      sync();
+      list.querySelector(".inbox-entry")?.focus();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.repeat) return;
+      const options = list.querySelectorAll(".inbox-entry");
+      enterChoice = undefined;
+      if (filter.value.trim() && options.length === 1)
+        enterChoice = { id: options[0].dataset.inboxThread, account: draftOwner, query: filter.value };
+    }
+  };
+  filter.onkeyup = (event) => {
+    if (event.key !== "Enter") return;
+    const choice = enterChoice;
+    enterChoice = undefined;
+    if (!choice || !plainFilterKey(event) ||
+        choice.account !== getState().catalogAccount || choice.query !== filter.value) return;
+    event.preventDefault();
+    sync();
+    if (rows.length === 1 && rows[0].row.id === choice.id) selectRow(rows[0].row);
+  };
   function releaseEntry() {
     if (!pressed) return;
     pressed = null;

@@ -9544,6 +9544,7 @@ function requestCard(request, allowed, draft) {
 }
 const decisionInbox = installDecisionInbox({
   getState: () => state,
+  isCompositionKey,
   catalogStatus,
   threadTitle,
   directoryLabel: compactSessionDirectory,
