@@ -1097,6 +1097,12 @@
 .inbox-kind {
   color: var(--input);
 }
+bdi.inbox-cwd {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .inbox-entry[data-status="approval"] .inbox-kind {
   color: var(--attention);
 }
@@ -1205,6 +1211,7 @@
   gap: 0.6rem;
   color: var(--muted);
 }
+.inbox-cwd mark,
 .navigator-option mark,
 .archive-turn mark {
   background: var(--selected);

@@ -1194,7 +1194,8 @@ export function installDecisionInbox({
       )
         continue;
       const timing = isDecision(kind) && pendingDecisionTime(row, s);
-      candidates.push({ row, kind, label, title, question, timing });
+      const directory = row.cwd ? directoryLabel(row.cwd) : "";
+      candidates.push({ row, kind, label, title, question, timing, directory });
     }
     rows = candidates;
     const decisions = candidates.filter(({ kind }) => isDecision(kind));
@@ -1203,11 +1204,12 @@ export function installDecisionInbox({
     const version = JSON.stringify([
       selected?.id,
       query,
-      candidates.map(({ row, kind, title, question, timing }) => [
+      candidates.map(({ row, kind, title, question, timing, directory }) => [
         row.id,
         kind,
         title,
         row.cwd,
+        directory,
         question,
         timing?.at,
         timing && decisionTimeLabel(timing, earliest),
@@ -1246,7 +1248,7 @@ export function installDecisionInbox({
         );
         continue;
       }
-      for (const { row, kind, label, title, question, timing } of group) {
+      for (const { row, kind, label, title, question, timing, directory } of group) {
         const button = element("button", "inbox-entry");
         button.type = "button";
         button.dataset.inboxThread = row.id;
@@ -1259,8 +1261,18 @@ export function installDecisionInbox({
           element("span", "inbox-kind", label),
         );
         if (row.cwd) {
-          const cwd = element("bdi", "inbox-cwd", row.cwd);
+          const cwd = element("bdi", "inbox-cwd", directory);
           cwd.title = row.cwd;
+          if (directory !== row.cwd) {
+            const hiddenMatch = match && !match.test(directory) && match.exec(row.cwd);
+            if (hiddenMatch) {
+              const excerpt = element("bdi");
+              excerpt.append(element("mark", "", hiddenMatch[0]));
+              cwd.prepend(excerpt, " · ");
+            }
+            cwd.setAttribute("aria-hidden", "true");
+            button.append(element("bdi", "sr-only", row.cwd));
+          }
           button.append(cwd);
         }
         if (question)

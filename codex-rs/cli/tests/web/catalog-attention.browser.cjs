@@ -200,7 +200,11 @@ function sample(theme = "aurora", scheme = "dark", asyncQuestion = false, direct
     } else return false;
     return true;
   });
-  return { setup, status, request, responses, historyCalls, searches, initialPreviews };
+  function archive(id) {
+    records.splice(records.findIndex(row => row.id === id), 1);
+    notify("thread/archived", { threadId: id });
+  }
+  return { setup, status, request, archive, responses, historyCalls, searches, initialPreviews };
 }
 const row = (p, id) => p.locator(`.session-row[data-thread-id="${id}"]`);
 async function state(p, id, kind) {
