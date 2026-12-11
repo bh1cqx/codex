@@ -264,8 +264,10 @@ impl Temporary {
                     .iter()
                     .chain(self.approvals.values().map(|(_, frame)| frame))
                 {
-                    if forward_daemon(event, tab) {
-                        browser.send(BrowserMessage::text(event.clone())).await?
+                    if let Some(message) = browser_daemon_message(event, tab, false) {
+                        browser
+                            .send(BrowserMessage::text(message.into_owned()))
+                            .await?
                     }
                 }
             }
@@ -343,8 +345,12 @@ impl Temporary {
             msg["id"] = json!(key);
             let frame = msg.to_string();
             self.approvals.insert(key, (native, frame.clone()));
-            if self.visible && forward_daemon(&frame, tab) {
-                browser.send(BrowserMessage::text(frame)).await?
+            if self.visible
+                && let Some(message) = browser_daemon_message(&frame, tab, false)
+            {
+                browser
+                    .send(BrowserMessage::text(message.into_owned()))
+                    .await?
             }
         } else if method == "serverRequest/resolved" {
             if let Ok(native) =
