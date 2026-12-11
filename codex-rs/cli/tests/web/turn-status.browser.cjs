@@ -176,6 +176,50 @@ async function run(browser, mobile) {
     await p.emulateMedia({ reducedMotion: "no-preference" });
     assert.deepEqual(await indicator(header, true), catalogColors);
     assert.deepEqual(await indicator(label, true), catalogColors);
+    const waiting = "Waiting for a response";
+    const buffering = (threadId, turnId, showBufferingUi) =>
+      send("model/safetyBuffering/updated", {
+        threadId, turnId, showBufferingUi,
+        reasons: ["private-fixture-reason"], fasterModel: "private-fixture-model",
+      });
+    const messages = p.locator("#messages");
+    const originalText = await messages.innerText();
+    const composer = p.locator("#message");
+    await composer.fill("Unsent status fixture");
+    buffering(first, turn.id, true);
+    await expectLabel(waiting);
+    assert.equal(await label.getAttribute("role"), "status");
+    assert.equal(await elapsed.textContent(), "Turn elapsed 2m 10s");
+    assert.equal(await messages.innerText(), originalText);
+    assert.doesNotMatch(await p.locator("body").innerText(), /private-fixture|faster model/i);
+    assert(await label.evaluate((el) => {
+      const range = new Range();
+      range.selectNodeContents(el);
+      const rect = range.getBoundingClientRect();
+      return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
+    }));
+    await p.evaluate(() => {
+      window.responseLabelChanges = [];
+      new MutationObserver(() => {
+        window.responseLabelChanges.push(document.getElementById("turn-state-label").textContent);
+      }).observe(document.getElementById("turn-state-label"), { subtree: true, childList: true, characterData: true });
+    });
+    buffering(first, turn.id, true);
+    buffering(second, turn.id, false);
+    buffering(first, "older-turn", false);
+    status(first, active(["waitingOnApproval"]));
+    await expectLabel("Waiting for approval");
+    status(first, active(["waitingOnUserInput"]));
+    await expectLabel("Waiting for your input");
+    status(first, active());
+    await expectLabel(waiting);
+    assert.deepEqual(await p.evaluate(() => window.responseLabelChanges), [
+      "Waiting for approval", "Waiting for your input", waiting,
+    ]);
+    buffering(first, turn.id, false);
+    await expectLabel("Working");
+    buffering(first, turn.id, true);
+    await expectLabel(waiting);
     const originalHeader = await header.elementHandle();
     send("item/agentMessage/delta", {
       threadId: first,
@@ -187,6 +231,9 @@ async function run(browser, mobile) {
       .locator('[data-item-id="message"]')
       .getByText(/while working/)
       .waitFor();
+    await expectLabel("Working");
+    assert.equal(await composer.inputValue(), "Unsent status fixture");
+    buffering(first, turn.id, true);
     assert(
       await header.evaluate((el, previous) => el === previous, originalHeader),
       "Streaming preserves the header's running animation",
@@ -271,6 +318,8 @@ async function run(browser, mobile) {
     send("turn/started", { threadId: second, turn: noTime });
     await expectLabel("Working");
     assert.equal(await elapsed.textContent(), "");
+    buffering(second, noTime.id, true);
+    await expectLabel(waiting);
     socket.close();
     await p.waitForFunction(
       () => document.getElementById("connection").dataset.state !== "connected",

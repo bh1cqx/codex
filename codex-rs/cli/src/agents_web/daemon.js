@@ -1342,6 +1342,7 @@ export function createAgentClient({
     hasOlderTurns: false,
     historyTurn: null,
     activeTurnId: null,
+    waitingForResponse: false,
     requests: [],
     observedQuestions: [],
     activeQuestionTitles: null,
@@ -1450,6 +1451,7 @@ export function createAgentClient({
   let storedPages = new Map();
   let historyChanged = false;
   let selection = 0;
+  let respondingTurnId = null;
   let loadedHistoryAccount;
   let linkLookup = 0;
   let originLookup;
@@ -6645,6 +6647,7 @@ export function createAgentClient({
     previousAttachedId = unavailableParent = null;
     cancelOriginLookup();
     loadedHistoryAccount = null;
+    respondingTurnId = null;
     clearGoal();
     state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
     state.autoAnswer = null;
@@ -6665,6 +6668,7 @@ export function createAgentClient({
       turns: [],
       hasOlderTurns: false,
       activeTurnId: null,
+      waitingForResponse: false,
       tokenUsage: null,
       requests: [],
       observedQuestions: [],
@@ -8133,6 +8137,8 @@ export function createAgentClient({
       previousAttachedId = unavailableParent = null;
       cancelOriginLookup();
       catalogAccount++;
+      state.waitingForResponse = false;
+      respondingTurnId = null;
       syncHostProcessPolling();
       openingSettings = null;
       state.temporarySideId = null;
@@ -8364,6 +8370,8 @@ export function createAgentClient({
     }
     if (method === "thread/closed" && state.selectedId === id) {
       if (subscription === id) subscription = null;
+      state.waitingForResponse = false;
+      respondingTurnId = null;
       state.autoAnswer = null;
       updateReceipt(id, undefined);
       return;
@@ -8635,6 +8643,19 @@ export function createAgentClient({
       return;
     } else if (!state.thread || state.loadingThread) {
       return;
+    } else if (method === "model/safetyBuffering/updated") {
+      if (
+        frozenReceipt ||
+        subscription !== id ||
+        !hasLoadedHistory(id) ||
+        !state.activeTurnId ||
+        p.turnId !== state.activeTurnId ||
+        typeof p.showBufferingUi !== "boolean" ||
+        respondingTurnId === p.turnId ||
+        state.waitingForResponse === p.showBufferingUi
+      )
+        return;
+      state.waitingForResponse = p.showBufferingUi;
     } else if (method === "turn/started" || method === "turn/completed") {
       const turn = safeTurn(p.turn);
       state.turns = replaceById(
@@ -8644,8 +8665,15 @@ export function createAgentClient({
           turn,
         ),
       );
-      if (method === "turn/started") state.activeTurnId = turn.id;
-      else if (state.activeTurnId === turn.id) state.activeTurnId = null;
+      if (method === "turn/started" && state.activeTurnId !== turn.id) {
+        state.activeTurnId = turn.id;
+        state.waitingForResponse = false;
+        respondingTurnId = null;
+      } else if (method === "turn/completed" && state.activeTurnId === turn.id) {
+        state.activeTurnId = null;
+        state.waitingForResponse = false;
+        respondingTurnId = null;
+      }
     } else if (
       (method === "turn/plan/updated" || method === "turn/diff/updated") &&
       p.turnId
@@ -8676,6 +8704,19 @@ export function createAgentClient({
         turn.items.find((old) => old.id === (p.itemId ?? p.item?.id)),
       );
       if (!item) return;
+      if (
+        state.waitingForResponse &&
+        p.turnId === state.activeTurnId &&
+        item.type === "agentMessage" &&
+        (method === "item/started" ||
+          (method === "item/agentMessage/delta" &&
+            typeof p.delta === "string" &&
+            p.delta.length > 0) ||
+          (method === "item/completed" && item.text))
+      ) {
+        state.waitingForResponse = false;
+        respondingTurnId = p.turnId;
+      }
       if (isQuestionOutput(item)) {
         item =
           method === "item/completed"
@@ -8855,6 +8896,8 @@ export function createAgentClient({
     state.requests = [];
     state.observedQuestions = [];
     state.activeTurnId = null;
+    state.waitingForResponse = false;
+    respondingTurnId = null;
     state.loadingThread = Boolean(state.selectedId) && running && !removed;
     changed();
     if (running) retry = setTimeout(dial, 2000);
