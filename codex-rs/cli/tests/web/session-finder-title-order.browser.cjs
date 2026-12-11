@@ -171,13 +171,14 @@ async function check(browser, phone) {
     rename(contains, longTitle);
     await expect(title(contains)).toHaveText(longTitle);
     await expect(title(contains)).toHaveAttribute("title", longTitle);
-    assert(await title(contains).evaluate((node, text) => {
+    await expect.poll(() => title(contains).evaluate((node, text) => {
       const range = document.createRange();
       range.selectNodeContents(node);
       const box = node.getBoundingClientRect(), mark = node.querySelector("mark").getBoundingClientRect();
-      return range.toString() === text && node.innerText === text && mark.width > 0 && mark.left >= box.left - 1 &&
-        mark.right <= box.right + 1 && mark.bottom <= box.bottom + 1;
-    }, longTitle));
+      return node.isConnected && range.toString() === text && node.innerText === text &&
+        mark.width > 0 && mark.left >= box.left - 1 && mark.right <= box.right + 1 &&
+        mark.bottom <= box.bottom + 1;
+    }, longTitle)).toBe(true);
     rename(contains, "Invoice detail revised");
     await order(exact, contains, prefix, older, other);
     await finder.locator("#close-navigator").click();

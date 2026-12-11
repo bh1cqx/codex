@@ -1644,7 +1644,7 @@ export function installRowMenu(
     scrollRoot = byId("catalog"),
   },
 ) {
-  let id, opener, choices, pointerOffset, triggerBox, tmuxGroup, colors;
+  let id, opener, choices, pointerOffset, triggerBox, placementBox, tmuxGroup, colors;
   let selectionAtOpen, toolbarIds, keyboardAnchor, rowAnchor;
   let checking, openedWhileChecking = false;
   const titleCaption = document.createElement("span");
@@ -1672,8 +1672,8 @@ export function installRowMenu(
       trigger?.setAttribute("aria-expanded", String(expanded));
   }
   function place() {
-    if (!triggerBox) return;
-    const { left, top, width, height } = triggerBox;
+    if (!placementBox) return;
+    const { left, top, width, height } = placementBox;
     placeContextMenu(menu, {
       x: left + (pointerOffset ? Math.min(pointerOffset.x, width) : 0),
       y: top + (pointerOffset ? Math.min(pointerOffset.y, height) : height),
@@ -1766,7 +1766,7 @@ export function installRowMenu(
     id = null;
     checking = null;
     openedWhileChecking = false;
-    triggerBox = null;
+    triggerBox = placementBox = null;
     selectionAtOpen = null;
     toolbarIds = null;
     keyboardAnchor = null;
@@ -1791,19 +1791,15 @@ export function installRowMenu(
       return { anchor: rowAnchor, top: scrollRoot.scrollTop };
   }
   function finishRowLayout(before) {
-    if (
-      before &&
-      rowAnchor === before.anchor &&
-      scrollRoot.scrollTop !== before.top
-    )
-      dismissIfMoved(currentRow(), true, false, false, true);
+    if (before && rowAnchor === before.anchor)
+      dismissIfMoved(currentRow(), true, false, false, before);
   }
   function dismissIfMoved(
     row,
     restoreFocus,
     resized = false,
     followLayout = false,
-    layoutScroll = false,
+    beforeLayout,
   ) {
     if (!triggerBox) return false;
     const box = triggerFor(row)?.getBoundingClientRect();
@@ -1832,7 +1828,7 @@ export function installRowMenu(
       rowAnchor.pinned === entry?.hasAttribute("data-pinned") &&
       rowAnchor.before === entry.previousElementSibling?.id &&
       rowAnchor.after === entry.nextElementSibling?.id &&
-      (layoutScroll ||
+      (beforeLayout ||
         (followLayout && openedWhileChecking &&
           rowAnchor.top === scrollRoot.scrollTop && rowAnchor.left === scrollRoot.scrollLeft) ||
         (rowAnchor.pinned && Math.abs(contentTop - rowAnchor.contentTop) >= 1));
@@ -1843,6 +1839,8 @@ export function installRowMenu(
       if (rowAnchor) rowAnchor.contentTop = contentTop;
       if (resized || moved) {
         triggerBox = box;
+        // Keep the open action under the pointer while catalog rows change height.
+        if (!beforeLayout) placementBox = box;
         place();
       }
       if (keyboardAnchor) {
@@ -1851,8 +1849,8 @@ export function installRowMenu(
       }
       return false;
     }
-    // After regrouping, renderCatalog returns focus to the opener in its new group.
-    if (layoutScroll && !rowAnchor?.pinned) return false;
+    // Let the catalog finish restoring focus before dismissing a regrouped session.
+    if (beforeLayout && (!rowAnchor?.pinned || scrollRoot.scrollTop === beforeLayout.top)) return false;
     dismiss(restoreFocus && visible && menu.contains(document.activeElement));
     return true;
   }
@@ -1994,7 +1992,7 @@ export function installRowMenu(
       if (menu.hidden) return false;
       focusAction(event.key === "ArrowUp");
     }
-    triggerBox = triggerFor(row).getBoundingClientRect();
+    triggerBox = placementBox = triggerFor(row).getBoundingClientRect();
     if (!fromToolbar && (selection?.count ?? 1) === 1) {
       rowAnchor = {
         pinned: entry.hasAttribute("data-pinned"),
