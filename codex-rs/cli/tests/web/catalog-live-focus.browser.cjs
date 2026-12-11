@@ -213,8 +213,27 @@ async function verifyLiveMoves({ page, phone, ids, threads, socket, row, more, f
   else await page.keyboard.press("Shift+F10");
   const menu = page.locator("#row-menu");
   await menu.waitFor();
+  await page.evaluate(({ id, selector }) => {
+    const pane = document.getElementById("catalog");
+    window.regroupedFocus = new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        const entry = document.getElementById("session-entry-" + id);
+        if (!entry?.querySelector('.pill[data-status="working"]') ||
+            !document.getElementById("row-menu").hidden) return;
+        observer.disconnect();
+        const action = entry.querySelector(selector);
+        const rect = action.getBoundingClientRect();
+        const bounds = pane.getBoundingClientRect();
+        resolve(action === document.activeElement &&
+          rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1);
+      });
+      observer.observe(pane, { subtree: true, attributes: true, childList: true });
+    });
+  }, { id: ids[target], selector: phone ? ".row-more" : ".session-row" });
   await change(true);
   await menu.waitFor({ state: "hidden" });
+  assert(await page.evaluate(() => window.regroupedFocus),
+    "The first render after regrouping must keep the original control in view");
   await visibleFocus(phone ? ".row-more" : ".session-row");
 
   await query.focus();

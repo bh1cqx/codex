@@ -1857,8 +1857,8 @@ kbd {
   font: 600 var(--other-font-size, 11px) / 1.35 var(--mono);
   letter-spacing: normal;
 }
-/* Keep a press on the label when a live update replaces its text or search marks. */
-.session-row :is(.snippet > *, .row-title > bdi) {
+/* Keep a press on the label when its text, search marks, or color change. */
+.session-row :is(.snippet > *, .row-title > bdi, .row-title > .session-color-swatch) {
   pointer-events: none;
 }
 :is(.row-title, .catalog-preview-body h3, #archive-preview-title, .navigator-option strong) > .session-color-swatch {
