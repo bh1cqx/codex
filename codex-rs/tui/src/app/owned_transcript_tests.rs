@@ -103,7 +103,7 @@ async fn status_header_stays_pinned_in_chat_and_hides_in_agents_view() -> Result
     tui.set_owned_screen(/*owned*/ true)?;
     let size = Size::new(/*width*/ 80, /*height*/ 24);
     for scroll in [0, -12, 12] {
-        app.transcript_view.scroll(&app.transcript_cells, scroll);
+        app.scroll_transcript(scroll);
         app.render_owned_transcript(&mut tui, size)?;
         let rendered = buffer_text(crate::custom_terminal::test_support::last_rendered_buffer(
             &tui.terminal,

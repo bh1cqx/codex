@@ -75,7 +75,10 @@ async fn answer_shortcuts_preserve_draft_and_route_remapped_chords() -> Result<(
     )?;
     app.keymap = RuntimeKeymap::from_config(&config).expect("valid answer shortcut");
     app.local_settings.tui.keymap = config.clone();
-    app.chat_widget.apply_keymap_update(config, &app.keymap);
+    app.thread_views
+        .current_mut()
+        .chat_widget
+        .apply_keymap_update(config, &app.keymap);
     app.transcript_view.begin_search();
     for (key, modifier) in [('x', KeyModifiers::CONTROL), ('a', KeyModifiers::NONE)] {
         app.handle_tui_event(
