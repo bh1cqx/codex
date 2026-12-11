@@ -317,6 +317,11 @@ const client = createAgentClient({
   initialSideId: launchSide,
   onSideDraft: recordDraftDelivery,
   onCommandCompleted: (id, item) => backgroundCommandView?.complete(id, item),
+  onAgentMessage(id, turn, item) {
+    if (id === state?.selectedId && id === renderedThread && !followingLatest &&
+        state.connection === "connected" && !state.loadingThread)
+      newHistoryMessages.add(`${turn}/${item}`);
+  },
   observeCatalogMessage,
   onQueueSnapshot(threadId, rows) {
     for (const draft of draftDeliveries.values()) {
@@ -353,6 +358,11 @@ const client = createAgentClient({
     .content,
   beforeDisconnect(current) {
     clearedCatalogFilters = null;
+    if (!followingLatest && !pendingReading && !pendingTurnLink && !openingUnread &&
+        readingOwner?.saved && !readingOwner.temporary && readingOwner.id === current.selectedId) {
+      const saved = captureReadingPosition();
+      if (saved) pendingReading = { saved, owner: readingOwner, reconnecting: true };
+    }
     reconnectFilter =
       !sessionWindow && !accountResetting && !draftScope.pending &&
       catalogOwner === current.catalogAccount && selectionOwner &&
@@ -10007,6 +10017,33 @@ pinnedPrompt.onclick = () => {
 };
 
 let followingLatest = true;
+const newHistoryMessages = new Set();
+const latestJump = $("jump");
+function updateNewMessageNotice() {
+  if (!newHistoryMessages.size && !latestJump.hasAttribute("data-new-messages")) return;
+  if (pendingReading?.reconnecting) return;
+  const history = $("messages");
+  if (followingLatest) newHistoryMessages.clear();
+  else if (!state.loadingThread && state.thread?.id === renderedThread && scroller.clientHeight) {
+    const bottom = scroller.getBoundingClientRect().bottom;
+    for (const key of newHistoryMessages) {
+      const row = renderedLists.get(history)?.get(key)?.node;
+      if (!row || row.getBoundingClientRect().bottom <= bottom + 1) newHistoryMessages.delete(key);
+    }
+  }
+  const count = newHistoryMessages.size;
+  if (count === Number(latestJump.dataset.newMessages ?? 0)) return;
+  const label = count ? `${count} new message${count === 1 ? "" : "s"}` : "Latest";
+  latestJump.querySelector("span").textContent = label;
+  if (count) {
+    latestJump.dataset.newMessages = String(count);
+    latestJump.setAttribute("aria-label", `Jump to latest, ${label} from Codex below`);
+  } else {
+    delete latestJump.dataset.newMessages;
+    latestJump.removeAttribute("aria-label");
+  }
+  $("new-message-status").textContent = count ? `${label} from Codex below.` : "";
+}
 let touchingHistory = false;
 let historyInputFrame = 0;
 const MOBILE_TAIL_SLACK_PX = 16;
@@ -10091,6 +10128,7 @@ function alignHistoryBottom() {
     $("jump").hidden = true;
   }
   if (!followingLatest || touchingHistory || !scroller.clientHeight) return;
+  updateNewMessageNotice();
   scroller.scrollTop = scroller.scrollHeight;
   lastFollowedTop = scroller.scrollTop;
   lastFollowedHeight = scroller.scrollHeight;
@@ -10660,6 +10698,7 @@ scroller.onscroll = () => {
   }
   $("jump").hidden = followingLatest;
   rememberDuoReading();
+  updateNewMessageNotice();
   checkViewedResult();
 };
 $("conversation").addEventListener("focusin", checkViewedResult);
@@ -11894,6 +11933,8 @@ function switchReadingPosition(next) {
     readingOwner.main !== main ||
     readingOwner.id !== id
   ) {
+    newHistoryMessages.clear();
+    updateNewMessageNotice();
     if (readingOwner?.account !== account) readingPositions.clear();
     else saveReadingPosition(readingOwner);
     $("continue-reading").hidden = true;
@@ -11993,6 +12034,7 @@ async function restoreReadingPosition() {
     pending.started ||
     pending.paused ||
     !readingOwner.saved ||
+    (pending.reconnecting && state.connection !== "connected") ||
     state.loadingThread
   )
     return;
@@ -12634,6 +12676,7 @@ function renderHistory(changedThread) {
   if (followingLatest) alignHistoryBottom();
   else if (!restoreHistoryReadingAnchor(anchor) && prepended)
     scroller.scrollTop += scroller.scrollHeight - oldHeight;
+  updateNewMessageNotice();
 }
 function hasDraft(id) {
   return (

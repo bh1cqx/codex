@@ -206,6 +206,27 @@ async function verify(browser, phone, mode) {
       );
     }
     const before = mode === "tail" ? 0 : await inset();
+    if (mode === "reconnect") {
+      const newReply = { id: "new-reconnect-reply", type: "agentMessage", text: "A reply below the reading position." };
+      turns[0].items.push(newReply);
+      peer.send(JSON.stringify({ method: "item/completed", params: { threadId: main, turnId: turns[0].id, item: newReply } }));
+      await p.getByRole("button", { name: "Jump to latest, 1 new message from Codex below" }).waitFor();
+      const oldPeer = peer;
+      visited = true;
+      oldPeer.close({ code: 1012, reason: "Restart fixture" });
+      for (let i = 0; peer === oldPeer && i < 100; i++) await p.waitForTimeout(50);
+      assert.notEqual(peer, oldPeer);
+      await recent.waitFor({ state: "attached" });
+      await settle(p);
+      await p.waitForFunction(({ key, expected }) => {
+        const h = document.getElementById("history"), row = h.querySelector(`[data-item-id="${key}"]`);
+        return row && !h.querySelector("#messages").inert && !document.getElementById("jump").hidden &&
+          Math.abs(row.getBoundingClientRect().top - h.getBoundingClientRect().top - expected) <= 2;
+      }, { key: `answer-${tid}`, expected: before });
+      assert.equal(await p.locator("#jump span").innerText(), "1 new message");
+      assert.deepEqual(writes, []);
+      return;
+    }
     await p.locator("#switch-session").click();
     await p.locator("#navigator-search").fill("Other session");
     await p
@@ -530,6 +551,7 @@ async function verify(browser, phone, mode) {
         "back",
         "previous",
         "list",
+        "reconnect",
         "old",
         "deep",
         "deep-latest",
