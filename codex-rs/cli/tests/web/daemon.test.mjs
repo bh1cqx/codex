@@ -7,6 +7,8 @@ import {
   createAgentClient,
   earlyStreamClose,
   exactSessionId,
+  editPluginBindings,
+  recalledPluginPrompt,
   isStreamRetry,
   DEFAULT_HEADER,
   DEFAULT_VIEWER,
@@ -11992,4 +11994,53 @@ test("a newer read notification wins over a delayed receipt snapshot for a verif
       ].includes(q.method),
     ),
   );
+});
+
+const plugin = (name, path) => ({ type: "mention", name, path });
+const field = (text, marks = []) => ({ type: "text", text, text_elements: marks });
+const notePath = "plugin://notes@local?site=sites-project://team%2Fmain#view";
+const secondPath = "plugin://notes@other?site=archive";
+const span = (text, token, occurrence = 0) => {
+  const start = text.split(token).slice(0, occurrence + 1).join(token).length;
+  return { byteRange: { start: Buffer.byteLength(text.slice(0, start)), end: Buffer.byteLength(text.slice(0, start + token.length)) }, placeholder: token };
+};
+
+test("recalled plugin bindings follow the native UTF-8 element across split text parts", () => {
+  const prompt = recalledPluginPrompt([field("🌲: @notes is literal. "), field("Select @notes.", [span("Select @notes.", "@notes")]), plugin("notes", notePath)]);
+  const at = prompt.text.lastIndexOf("@notes");
+  assert.deepEqual(prompt.bindings, [{ start: at, end: at + 6, name: "notes", path: notePath }]);
+  assert.deepEqual(editPluginBindings(prompt.text, "✓ " + prompt.text, prompt.bindings, { start: 0, end: 0 }), [{ ...prompt.bindings[0], start: at + 2, end: at + 8 }]);
+  assert.deepEqual(editPluginBindings(prompt.text, prompt.text.replace("Select @notes", "Select holiday"), prompt.bindings), []);
+});
+
+test("explicit linked targets keep parameters and same-name literal text stays unbound", () => {
+  const raw = "Literal @notes, [@notes](" + notePath + "), [@notes](" + secondPath + ")";
+  const view = recalledPluginPrompt([field(raw)]);
+  assert.equal(view.text, "Literal @notes, @notes, @notes");
+  assert.deepEqual(view.bindings.map(b => b.path), [notePath, secondPath]);
+  assert.deepEqual(view.bindings.map(b => view.text.slice(b.start, b.end)), ["@notes", "@notes"]);
+  const from = view.text.lastIndexOf("@notes");
+  const removed = editPluginBindings(view.text, view.text.slice(0, from), view.bindings, { start: from, end: from + 6 });
+  assert.deepEqual(removed.map(b => b.path), [notePath]);
+  assert.deepEqual(recalledPluginPrompt([field("@notes [@notes](https://example.org/)")]).bindings, []);
+});
+
+test("an ambiguous legacy binding retains its native target without assigning a duplicate occurrence", () => {
+  const prompt = recalledPluginPrompt([field("Compare @notes with @notes"), plugin("notes", notePath)]);
+  const [b] = prompt.bindings;
+  assert.equal(b.start, null);
+  assert.equal(b.path, notePath);
+  assert.equal(b.candidates.length, 2);
+  assert.equal(editPluginBindings(prompt.text, prompt.text + " again", [b]).length, 1);
+  assert.deepEqual(editPluginBindings(prompt.text, "Compare @notes with ", [b]), []);
+  assert.deepEqual(recalledPluginPrompt([field("a@notes.example")]).bindings, []);
+});
+
+test("explicit elements take priority over another equal label and ignore unrelated formatting", () => {
+  const raw = "🌲 @notes then $notes"; const selected = span(raw, "$notes");
+  const saved = recalledPluginPrompt([field(raw, [selected]), plugin("notes", notePath)]);
+  assert.equal(saved.bindings.length, 1);
+  assert.equal(saved.text.slice(saved.bindings[0].start, saved.bindings[0].end), "$notes");
+  const formatted = field("From @notes", [{ byteRange: { start: 4, end: 11 }, placeholder: "example" }]);
+  assert.deepEqual(recalledPluginPrompt([formatted, plugin("notes", notePath)]).bindings, []);
 });
