@@ -48,6 +48,11 @@ function host(catalogIds = ids, loaded = []) {
     requests,
     pins,
     archived,
+    setPinned(id, value) {
+      if (value) pins.add(id);
+      else pins.delete(id);
+      notify("thread/section/changed", { threadId: id, sectionId: value ? "__CODEX_PINNED_SECTION_ID__" : null });
+    },
     delayTmuxList() {
       let release;
       listTmuxAfter = new Promise((r) => (release = r));
@@ -800,6 +805,19 @@ async function copyLinks(browser, mobile) {
     assert(
       await pins.evaluate((el) => el.type === "checkbox" && el.indeterminate),
     );
+    if (!mobile) {
+      await pins.focus();
+      await p.keyboard.down("Space");
+      api.setPinned(d, true);
+      await p.waitForFunction((id) => document.querySelector('.group-toggle[data-group="pinned"]')
+        .getAttribute("aria-controls").split(" ").includes("session-entry-" + id), d);
+      await p.keyboard.up("Space");
+      await expectSelection(p, [b, c]);
+      assert(await pins.evaluate((el) => el.indeterminate && !el.checked));
+      api.setPinned(d, false);
+      await p.waitForFunction((id) => !document.querySelector('.group-toggle[data-group="pinned"]')
+        .getAttribute("aria-controls").split(" ").includes("session-entry-" + id), d);
+    }
     await check(pins);
     await expectSelection(p, [a, b, c]);
     assert(await pins.isChecked());
