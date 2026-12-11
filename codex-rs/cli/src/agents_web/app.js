@@ -9907,7 +9907,15 @@ $("open-decision-inbox").onclick = () =>
 const scroller = $("history");
 const pinnedPrompt = $("pinned-turn-prompt");
 const promptMarkerSelector = "[data-turn-start], .message.user, .history-gap";
-let promptMarkers = [], promptOwner, pinnedOriginal, promptFrame;
+let promptMarkers = [], promptOwner, pinnedOriginal, promptFrame, currentOutlineButton;
+function markOutlineTurn(id) {
+  const row = id && contextWide && $("context-outline").open
+    ? renderedLists.get($("context-outline-list"))?.get(id)?.node : null;
+  if (currentOutlineButton === row) return;
+  currentOutlineButton?.removeAttribute("aria-current");
+  row?.setAttribute("aria-current", "location");
+  currentOutlineButton = row;
+}
 const promptObserver = new MutationObserver((records) => {
   for (const record of records) {
     for (const nodes of [record.addedNodes, record.removedNodes]) {
@@ -9941,6 +9949,7 @@ function stopPinnedPrompt() {
   promptObserver.disconnect();
   promptMarkers = [];
   promptOwner = undefined;
+  markOutlineTurn(null);
   clearPinnedPrompt();
 }
 
@@ -9948,6 +9957,7 @@ function updatePinnedPrompt() {
   promptFrame = 0;
   if (promptOwner !== state.selectedId || !promptMarkers.length ||
       !scroller.clientHeight) {
+    markOutlineTurn(null);
     clearPinnedPrompt();
     return;
   }
@@ -9964,7 +9974,8 @@ function updatePinnedPrompt() {
   if (row?.hasAttribute("data-turn-start") && !row.offsetHeight &&
       row.nextElementSibling?.getBoundingClientRect().top >= bottom)
     row = promptMarkers[lo - 2];
-  if (!row?.matches(".message.user")) {
+  markOutlineTurn(row?.dataset.turnStart || row?.dataset.turnId);
+  if (!previousPinPrompt || !row?.matches(".message.user")) {
     clearPinnedPrompt();
     return;
   }
@@ -9998,6 +10009,17 @@ function updatePinnedPrompt() {
 function schedulePinnedPrompt() {
   if (promptMarkers.length && !promptFrame)
     promptFrame = requestAnimationFrame(updatePinnedPrompt);
+}
+
+function syncReadingMarkers(pinPrompt) {
+  if (!pinPrompt && !(contextWide && $("context-outline").open)) {
+    stopPinnedPrompt();
+  } else if (promptOwner !== state.selectedId) {
+    clearPinnedPrompt();
+    promptOwner = state.selectedId;
+    promptObserver.observe($("messages"), { childList: true });
+    readPromptMarkers();
+  } else schedulePinnedPrompt();
 }
 
 pinnedPrompt.onclick = () => {
@@ -12136,6 +12158,8 @@ const contextSize = new ResizeObserver(([entry]) => {
   const wide = entry.contentRect.width >= 900;
   if (wide !== contextWide) {
     contextWide = wide;
+    if (!wide) markOutlineTurn(null);
+    if (state?.selectedId) syncReadingMarkers(previousPinPrompt);
     schedule();
   }
 });
@@ -12166,6 +12190,8 @@ function renderOutline() {
 }
 $("context-outline").ontoggle = () => {
   if ($("context-outline").open) renderOutline();
+  else markOutlineTurn(null);
+  if (state?.selectedId) syncReadingMarkers(previousPinPrompt);
 };
 function renderSessionContext() {
   const panel = $("session-work-context");
@@ -12173,6 +12199,7 @@ function renderSessionContext() {
   const availability = client.historyAvailability(state.selectedId);
   const empty = $("context-empty");
   if (availability !== "online" && availability !== "offline") {
+    markOutlineTurn(null);
     const message = availability === "loading"
       ? "Loading session context…"
       : "Session context unavailable.";
@@ -12652,13 +12679,7 @@ function renderHistory(changedThread) {
   }
   const restoreSelection = selectedCommandOutput();
   reconcile($("messages"), entries);
-  if (!pinPrompt) stopPinnedPrompt();
-  else if (promptOwner !== state.selectedId) {
-    clearPinnedPrompt();
-    promptOwner = state.selectedId;
-    promptObserver.observe($("messages"), { childList: true });
-    readPromptMarkers();
-  } else schedulePinnedPrompt();
+  syncReadingMarkers(pinPrompt);
   restoreSelection?.();
   renderedResult =
     entries.length > newestTurnOffset

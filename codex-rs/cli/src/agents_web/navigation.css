@@ -1412,6 +1412,17 @@ bdi.inbox-cwd {
 .outline-turn small {
   color: var(--muted);
 }
+.outline-turn[aria-current="location"] {
+  background: var(--selected);
+  color: var(--ink);
+  box-shadow: inset 3px 0 var(--accent);
+  border-radius: 4px;
+}
+@media (forced-colors: active) {
+  .outline-turn[aria-current="location"] {
+    border-inline-start: 3px solid Highlight;
+  }
+}
 .outline-option .option-name small,
 .outline-option .outline-clock,
 .outline-turn .outline-clock {
