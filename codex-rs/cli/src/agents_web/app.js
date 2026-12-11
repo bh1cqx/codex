@@ -4830,6 +4830,52 @@ function creationOrder(grouping) {
   return null;
 }
 let catalogGroupChoices = [];
+const earliestDecisionButton = $("earliest-decision");
+let earliestDecision, pressedDecision, revealedDecision;
+function sameDecision(a, b) {
+  return a && b && a.id === b.id && a.at === b.at && a.account === b.account && a.scope === b.scope;
+}
+earliestDecisionButton.onpointerdown = () => { pressedDecision = earliestDecision; };
+earliestDecisionButton.onpointercancel = () => { pressedDecision = null; };
+earliestDecisionButton.onblur = () => {
+  if (pressedDecision) pressedDecision = null;
+};
+earliestDecisionButton.onkeydown = (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  if (event.repeat) event.preventDefault();
+  else pressedDecision = earliestDecision;
+};
+earliestDecisionButton.onclick = (event) => {
+  const target = pressedDecision === undefined && !event.detail ? earliestDecision : pressedDecision;
+  pressedDecision = undefined;
+  if (frame) renderCatalog();
+  if (!sameDecision(target, earliestDecision)) {
+    if (target && !earliestDecisionButton.hidden) earliestDecisionButton.focus({ preventScroll: true });
+    return;
+  }
+  const entry = $("session-entry-" + target.id);
+  if (!entry) return;
+  if (entry.hidden) {
+    revealedDecision = target;
+    catalogOptions = null;
+    renderCatalog();
+  }
+  const row = document.getElementById(entry.id)?.querySelector(".session-row");
+  if (!row || row.closest("[hidden], [inert]")) return;
+  row.classList.add("decision-jump-target");
+  row.addEventListener("blur", () => row.classList.remove("decision-jump-target"), { once: true });
+  row.focus({ preventScroll: true });
+  revealCatalogFocus(() => row, { center: true });
+};
+$("session-list").addEventListener("focusout", () => {
+  if (!revealedDecision) return;
+  requestAnimationFrame(() => {
+    if (!revealedDecision || document.activeElement?.closest(".session-entry")?.id === "session-entry-" + revealedDecision.id) return;
+    revealedDecision = undefined;
+    catalogOptions = null;
+    schedule();
+  });
+});
 function openCatalogGroups(event) {
   if (frame) renderCatalog();
   if (catalogGroupChoices.length < 2) return;
@@ -4857,6 +4903,7 @@ groupingSelect.onchange = (event) => {
     groupingSelect.value = catalogGrouping;
     if (frame) renderCatalog();
     if (action.disabled) return;
+    revealedDecision = undefined;
     const folds = catalogGroupFolds();
     for (const { id } of catalogGroupChoices) {
       if (action.value === "collapse") folds.add(id);
@@ -6111,7 +6158,8 @@ function catalogEntries(
     .flatMap(([key, section]) => {
       const { label: base, suffix, visibleId, branchTail, rows, swatch, waiting, projectId } =
         section;
-      const expanded = !showHeadings || !collapsed.has(key);
+      const expanded = !showHeadings || !collapsed.has(key) ||
+        Boolean(revealedDecision && rows.some((row) => row.key === revealedDecision.id));
       const entries = rows.map((row) => {
         if (expanded) preferredPreviews?.add(row.key);
         return { ...row, update: (node) => row.update(node, expanded) };
@@ -6864,8 +6912,9 @@ $("session-list").addEventListener("click", (event) => {
   if (!toggle) return;
   const collapsed = catalogGroupFolds();
   const key = toggle.dataset.group;
-  if (collapsed.has(key)) collapsed.delete(key);
-  else collapsed.add(key);
+  if (toggle.getAttribute("aria-expanded") === "true") collapsed.add(key);
+  else collapsed.delete(key);
+  revealedDecision = undefined;
   catalogOptions = null;
   renderCatalog();
 });
@@ -7025,6 +7074,11 @@ function renderCatalog(calendarChanged = false) {
     checkClearedDrafts = false;
   }
   const query = catalogQueryText().trim();
+  const revealedOwner = revealedDecision && client.catalogSessionById(revealedDecision.id);
+  if (revealedDecision &&
+      (revealedDecision.account !== state.catalogAccount || revealedDecision.scope !== catalogReturnScope() ||
+       pendingDecisionTime(revealedOwner, state)?.at !== revealedDecision.at))
+    revealedDecision = undefined;
   if (client.catalogSearch && client.catalogSearch.query !== query)
     client.clearCatalogSearch();
   client.setCatalogFilter(
@@ -7378,6 +7432,7 @@ function renderCatalog(calendarChanged = false) {
           }
           if (timing) {
             const time = node.decisionTime ??= el("time", "decision-time");
+            time.toggleAttribute("data-earliest", timing.at === earliest);
             const label = decisionTimeLabel(timing, earliest);
             if (time.textContent !== label || time.at !== timing.at) {
               const date = new Date(timing.at);
@@ -7505,6 +7560,16 @@ function renderCatalog(calendarChanged = false) {
   const preferred = !document.hidden && (filtered || folds.size) ? new Set() : null;
   const menuBeforeLayout = rowMenu.captureRowPosition();
   const structureChanged = reconcile(list, catalogEntries(visible, grouping, folds, exactId, preferred));
+  const earliestTime = earliest === undefined ? null : list.querySelector(".decision-time[data-earliest]");
+  earliestDecision = earliestTime && {
+    id: earliestTime.closest(".session-row").dataset.threadId,
+    at: earliest,
+    account: state.catalogAccount,
+    scope: catalogReturnScope(),
+  };
+  if (!earliestDecision && document.activeElement === earliestDecisionButton)
+    (filter === "attention" ? $("open-decision-inbox") : activeCatalogFilter())?.focus({ preventScroll: true });
+  earliestDecisionButton.hidden = !earliestDecision;
   visibleCatalogEntries = undefined;
   if (catalogPreview) catalogPreview.visibleIds = undefined;
   if (previewAnchor) settlePreviewReadingRow(previewAnchor);

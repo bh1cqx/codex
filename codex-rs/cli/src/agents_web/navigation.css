@@ -1058,13 +1058,18 @@
   flex-wrap: wrap;
 }
 
-#open-decision-inbox {
+#open-decision-inbox,
+#earliest-decision {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 36px;
   margin-block: 0 8px;
   color: var(--accent);
+}
+.session-row.decision-jump-target:focus {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
 }
 .decision-check {
   display: flex;
@@ -1294,6 +1299,7 @@ bdi.inbox-cwd {
     gap: 6px;
   }
   #open-decision-inbox,
+  #earliest-decision,
   .inbox-entry,
   #inbox-choice,
   #decision-inbox button {
