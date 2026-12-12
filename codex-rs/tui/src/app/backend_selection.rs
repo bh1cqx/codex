@@ -731,7 +731,11 @@ impl App {
             bootstrap.required_statusline_enabled == Some(false);
         self.model_catalog = Arc::new(
             ModelCatalog::new(bootstrap.available_models, bootstrap.catalog_provider)
-                .for_backend(host.backend_id(), &mut self.provider_writes)
+                .for_backend(
+                    host.backend_id(),
+                    host.thread_params_mode(),
+                    &mut self.provider_writes,
+                )
                 .with_collaboration_modes(bootstrap.collaboration_modes),
         );
         self.feedback_audience = bootstrap.feedback_audience;
