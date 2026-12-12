@@ -1453,7 +1453,11 @@
         title="Drag or use the arrow keys to resize. Double-click to reset."></div>
       <div class="terminal-toolbar">
         <h2 id="workspace-terminal-title">Terminal</h2>
-        <select id="terminal-tabs" aria-label="Active terminal"></select>
+        <select id="terminal-tabs" aria-label="Active terminal" aria-keyshortcuts="F2"></select>
+        <button id="terminal-rename" type="button" aria-label="Rename terminal" title="Rename terminal (F2 in the switcher)"
+          aria-haspopup="dialog" aria-controls="terminal-name-dialog">
+          <svg class="icon" aria-hidden="true"><use href="#edit-name"/></svg>
+        </button>
         <bdi id="terminal-directory" title="Starting directory"></bdi>
         <button id="terminal-find-toggle" type="button" aria-label="Find in terminal"
           title="Find in terminal (Ctrl+Shift+F or ⌘F)" aria-keyshortcuts="Control+Shift+F Meta+F"
@@ -1495,6 +1499,19 @@
         <button type="button" data-key="right" aria-label="Right arrow">→</button>
       </div>
     </section>
+    <dialog id="terminal-name-dialog" aria-labelledby="terminal-name-title">
+      <form>
+        <h2 id="terminal-name-title">Rename terminal</h2>
+        <label for="terminal-name">Name</label>
+        <input id="terminal-name" class="answer-field" type="text" dir="auto" maxlength="80" autocomplete="off"
+          aria-describedby="terminal-name-hint" autofocus />
+        <p id="terminal-name-hint">Leave empty to use the shell title.</p>
+        <div class="actions">
+          <button id="terminal-name-cancel" type="button" class="secondary">Cancel</button>
+          <button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
     <div
       id="side-row-menu"
       class="context-menu"

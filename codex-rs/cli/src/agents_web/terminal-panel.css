@@ -57,6 +57,17 @@
   font-family: inherit;
   font-size: 13px;
 }
+#terminal-name-dialog form {
+  display: grid;
+  gap: 8px;
+}
+#terminal-name-hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+#terminal-name-dialog .actions {
+  justify-content: end;
+}
 #terminal-directory {
   flex: 1;
   min-width: 0;
@@ -178,7 +189,8 @@ xterm-stylesheet,
     padding-inline: 6px;
     gap: 3px;
   }
-  .terminal-toolbar :is(button, select),
+  .terminal-toolbar button,
+  #terminal-tabs,
   #terminal-find button {
     min-height: 44px;
     min-width: 44px;
@@ -203,6 +215,10 @@ xterm-stylesheet,
   }
 }
 @media (max-width: 420px) {
+  .terminal-toolbar {
+    gap: 0;
+    padding-inline: 4px;
+  }
   .terminal-toolbar h2 {
     position: absolute;
     width: 1px;

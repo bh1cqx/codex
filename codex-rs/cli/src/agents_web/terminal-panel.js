@@ -32,6 +32,11 @@ const searchDecorations = {
   activeMatchColorOverviewRuler: "#5489ce",
 };
 
+function terminalName(value) {
+  const line = value.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim();
+  return line.match(/^.{0,80}/u)[0].trimEnd();
+}
+
 export function installWorkspaceTerminal({ enabled, connect }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
@@ -41,6 +46,8 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     divider = byId("terminal-divider");
   const directory = byId("terminal-directory"),
     status = byId("terminal-status");
+  const nameDialog = byId("terminal-name-dialog"),
+    nameInput = byId("terminal-name");
   const findBar = byId("terminal-find"),
     findButton = byId("terminal-find-toggle"),
     findQuery = byId("terminal-find-query"),
@@ -49,6 +56,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     findNext = byId("terminal-find-next");
   const sessions = new Map();
   let active,
+    renaming,
     previousFocus,
     sequence = 0,
     modules,
@@ -60,6 +68,44 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     drag;
   launch.disabled = !enabled;
   if (!enabled) return { show() {}, reset() {} };
+
+  function labelSession(session) {
+    const name = session.customName || session.reportedTitle;
+    const title = name
+      ? `${name} · ${session.number}`
+      : `${session.number} · ${session.shell || "Terminal"}`;
+    const label = session.finished ? `${title} (closed)` : title;
+    if (session.option.textContent !== label) session.option.textContent = label;
+    if (session === active) tabs.title = label;
+  }
+  function rename() {
+    if (!active || nameDialog.open) return;
+    renaming = active;
+    nameInput.value = active.customName || "";
+    nameInput.placeholder = active.reportedTitle || active.shell || "Terminal";
+    nameDialog.showModal();
+    nameInput.select();
+  }
+  byId("terminal-rename").onclick = rename;
+  tabs.addEventListener("keydown", (event) => {
+    if (event.key !== "F2" || event.isComposing || event.ctrlKey ||
+        event.altKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    rename();
+  });
+  nameDialog.querySelector("form").onsubmit = (event) => {
+    event.preventDefault();
+    if (renaming && sessions.get(renaming.number) === renaming) {
+      renaming.customName = terminalName(nameInput.value);
+      labelSession(renaming);
+    }
+    nameDialog.close();
+  };
+  byId("terminal-name-cancel").onclick = () => nameDialog.close();
+  nameDialog.onclose = () => {
+    if (!nameDialog.open) renaming = null;
+  };
 
   function updateHeader() {
     directory.textContent = active?.cwd ?? "";
@@ -295,6 +341,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     active = session;
     for (const entry of sessions.values()) entry.host.hidden = entry !== active;
     tabs.value = String(session.number);
+    tabs.title = session.option.textContent;
     updateHeader();
     fit();
     scheduleFit();
@@ -307,7 +354,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     session.writes.clear();
     session.status = message;
     if (session.term) session.term.options.disableStdin = true;
-    session.option.textContent = `${session.number} · ${session.shell ?? "Terminal"} (closed)`;
+    labelSession(session);
     if (active === session) updateHeader();
   }
   function flush(session) {
@@ -333,6 +380,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
+    if (renaming === session && nameDialog.open) nameDialog.close();
     if (active === session) closeFind();
     session.socket?.close();
     session.term?.dispose();
@@ -353,9 +401,9 @@ export function installWorkspaceTerminal({ enabled, connect }) {
       end(session, frame.error.message || "The terminal request failed.");
       session.socket.close();
     } else if (frame.id === 1) {
-      session.shell = frame.result.shell;
+      session.shell = terminalName(frame.result.shell ?? "");
       session.cwd = frame.result.cwd;
-      session.option.textContent = `${session.number} · ${session.shell}`;
+      labelSession(session);
       session.ready = true;
       session.status = "";
       flush(session);
@@ -427,6 +475,10 @@ export function installWorkspaceTerminal({ enabled, connect }) {
       }));
       session.fit = new FitAddon();
       term.loadAddon(session.fit);
+      term.onTitleChange((title) => {
+        session.reportedTitle = terminalName(title);
+        if (!session.customName) labelSession(session);
+      });
       term.open(host);
       if (session === active && !panel.hidden) {
         updateHeader();
@@ -484,6 +536,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
 
   function hide() {
     if (panel.hidden) return;
+    if (nameDialog.open) nameDialog.close();
     closeFind();
     panel.hidden = true;
     launch.setAttribute("aria-expanded", "false");
