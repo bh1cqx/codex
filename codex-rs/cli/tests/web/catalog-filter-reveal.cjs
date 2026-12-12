@@ -19,9 +19,15 @@ async function deferFilterReveal(page) {
       constructor(notify, options) {
         super((entries, observer) => {
           const entry = entries.at(-1);
-          if (held && options?.root?.id === "catalog" &&
-              entry.target.id === "catalog-controls" && !entry.isIntersecting &&
-              entry.rootBounds && entry.boundingClientRect.bottom < entry.rootBounds.top) {
+          const { top, height } = entry.boundingClientRect;
+          if (
+            held &&
+            options?.root?.id === "catalog" &&
+            entry.target.id === "filters" &&
+            entry.rootBounds &&
+            height > 0 &&
+            top + height / 2 < entry.rootBounds.top
+          ) {
             delivery = () => notify(entries, observer);
           } else notify(entries, observer);
         }, options);
