@@ -24,6 +24,9 @@ async function check(browser, touch) {
   );
   const activate = (button) => (touch ? button.tap() : button.click());
   const panel = page.getByRole("region", { name: "Terminal", exact: true });
+  const tabs = panel.getByRole("combobox", { name: "Active terminal" });
+  const renameButton = panel.getByRole("button", { name: "Rename terminal" });
+  const nameDialog = page.getByRole("dialog", { name: "Rename terminal" });
   const active = page.locator(".terminal-screen:not([hidden])");
   const input = () => active.locator(".xterm-helper-textarea");
   const output = (terminal, text) =>
@@ -33,6 +36,17 @@ async function check(browser, touch) {
         params: { data: Buffer.from(text).toString("base64") },
       }),
     );
+  async function editName(value, save = true) {
+    if (touch) await activate(renameButton);
+    else await tabs.press("F2");
+    const field = nameDialog.getByRole("textbox", { name: "Name", exact: true });
+    await expect(field).toBeFocused();
+    await field.fill(value);
+    if (touch) await activate(nameDialog.getByRole("button", { name: save ? "Save" : "Cancel" }));
+    else await field.press(save ? "Enter" : "Escape");
+    await expect(nameDialog).toBeHidden();
+    if (!touch) await expect(tabs).toBeFocused();
+  }
   try {
     const threadId = "00000000-0000-4000-8000-000000000001";
     await fixture([threadId], ({ peer, id, method, params }) => {
@@ -92,6 +106,9 @@ async function check(browser, touch) {
       .poll(() => Buffer.concat(first.writes).toString())
       .toBe("echo λ\r\x03\x0b");
     await expect(page.locator("#navigator")).not.toBeVisible();
+    await input().press("F2");
+    await expect.poll(() => Buffer.concat(first.writes).toString().endsWith("\x1bOQ")).toBe(true);
+    await expect(nameDialog).toBeHidden();
     if (touch) {
       await activate(panel.getByRole("button", { name: "Control modifier" }));
       await page.keyboard.insertText("d");
@@ -143,9 +160,38 @@ async function check(browser, touch) {
     await expect(active.locator(".xterm-rows")).not.toContainText(
       "While hidden",
     );
-    await panel
-      .getByRole("combobox", { name: "Active terminal" })
-      .selectOption("1");
+    const firstOption = tabs.locator('option[value="1"]');
+    const secondOption = tabs.locator('option[value="2"]');
+    output(first, "\x1b]2;<b>Build</b>\u202ereport\x07");
+    output(second, "\x1b]0;Test output\x07");
+    await expect(firstOption).toHaveText("<b>Build</b> report · 1");
+    await expect(firstOption.locator("b")).toHaveCount(0);
+    await expect(secondOption).toHaveText("Test output · 2");
+    await expect(tabs).toHaveValue("2");
+    const writesBeforeRename = second.writes.length;
+    await editName("  Release   checks  ");
+    await expect(secondOption).toHaveText("Release checks · 2");
+    output(second, "\x1b]2;Next task\x07new title arrived\r\n");
+    await expect(active.locator(".xterm-rows")).toContainText("new title arrived");
+    await editName("Discard me", false);
+    await expect(secondOption).toHaveText("Release checks · 2");
+    await editName("");
+    await expect(secondOption).toHaveText("Next task · 2");
+    output(second, "\x1b]2;\x07");
+    await expect(secondOption).toHaveText("2 · sh");
+    output(second, "\x1b]2;" + "🧪".repeat(100) + "\x07");
+    await expect(secondOption).toHaveText("🧪".repeat(80) + " · 2");
+    const toolbar = panel.locator(".terminal-toolbar");
+    assert(await toolbar.evaluate(bar => bar.scrollWidth <= bar.clientWidth + 1));
+    if (touch) {
+      const targets = await toolbar.locator("button, select").evaluateAll(controls =>
+        controls.map(control => control.getBoundingClientRect().toJSON()),
+      );
+      assert(targets.every(target => target.width >= 44 && target.height >= 44));
+    }
+    await editName("Release checks");
+    assert.equal(second.writes.length, writesBeforeRename);
+    await tabs.selectOption("1");
     await expect(active.locator(".xterm-rows")).toContainText("While hidden");
     await activate(
       panel.getByRole("button", { name: "Close terminal", exact: true }),
@@ -158,6 +204,9 @@ async function check(browser, touch) {
     await expect(panel.getByRole("status")).toHaveText(
       "Shell exited with code 0.",
     );
+    await expect(secondOption).toHaveText("Release checks · 2 (closed)");
+    await editName("Completed run");
+    await expect(secondOption).toHaveText("Completed run · 2 (closed)");
     await activate(
       panel.getByRole("button", { name: "Close terminal", exact: true }),
     );
@@ -217,9 +266,13 @@ async function check(browser, touch) {
         .poll(async () => (await panel.boundingBox()).height)
         .toBeGreaterThan(previousHeight + 30);
     }
+    // An immediately preceding touch drag can suppress a synthetic tap.
+    await renameButton.press("Enter");
+    await expect(nameDialog).toBeVisible();
     peers[3].peer.send(
       JSON.stringify({ method: "web/terminal/accountChanged" }),
     );
+    await expect(nameDialog).toBeHidden();
     await expect(panel).toBeHidden();
     await expect(page.locator(".terminal-screen")).toHaveCount(0);
     assert.equal(
