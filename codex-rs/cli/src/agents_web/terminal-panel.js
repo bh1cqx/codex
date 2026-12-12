@@ -66,6 +66,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     matchCount = 0,
     resizeFrame,
     revealFrame,
+    scrollGesture,
     drag;
   launch.disabled = !enabled;
   if (!enabled) return { show() {}, reset() {} };
@@ -232,6 +233,80 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     });
   }
   new ResizeObserver(scheduleFit).observe(screens);
+  function canScrollHistory(session) {
+    const term = session?.term;
+    if (
+      !term ||
+      term.buffer.active.type !== "normal" ||
+      !term.buffer.active.baseY ||
+      term.modes.mouseTrackingMode !== "none"
+    ) return false;
+    if (
+      term.hasSelection() &&
+      (!search || term.getSelection().toLowerCase() !== findQuery.value.toLowerCase())
+    ) return false;
+    const selected = document.getSelection();
+    return !selected || selected.isCollapsed ||
+      (!session.host.contains(selected.anchorNode) && !session.host.contains(selected.focusNode));
+  }
+  screens.addEventListener("touchstart", (event) => {
+    scrollGesture = undefined;
+    if (
+      event.defaultPrevented || event.touches.length !== 1 ||
+      event.target.closest?.(".scrollbar") || !canScrollHistory(active)
+    ) return;
+    const point = event.touches[0];
+    // Touch hit testing can retarget a swipe to the container while Find is focused.
+    const bounds = active.host.querySelector(".xterm-screen").getBoundingClientRect();
+    if (
+      point.clientX < bounds.left || point.clientX >= bounds.right ||
+      point.clientY < bounds.top || point.clientY >= bounds.bottom
+    ) return;
+    scrollGesture = {
+      id: point.identifier,
+      startX: point.clientX,
+      lastY: point.clientY,
+      rowHeight: bounds.height / active.term.rows,
+      scrolling: false,
+    };
+  }, { passive: true });
+  screens.addEventListener("touchmove", (event) => {
+    const gesture = scrollGesture;
+    if (!gesture) return;
+    const point = event.touches[0];
+    if (
+      event.touches.length !== 1 || point.identifier !== gesture.id ||
+      !event.cancelable || event.defaultPrevented || !canScrollHistory(active)
+    ) {
+      scrollGesture = undefined;
+      return;
+    }
+    const dy = point.clientY - gesture.lastY;
+    if (!gesture.scrolling) {
+      const dx = Math.abs(point.clientX - gesture.startX);
+      if (Math.max(dx, Math.abs(dy)) < 8) return;
+      if (dx >= Math.abs(dy)) {
+        scrollGesture = undefined;
+        return;
+      }
+      gesture.scrolling = true;
+    }
+    const buffer = active.term.buffer.active;
+    if ((dy > 0 && buffer.viewportY === 0) || (dy < 0 && buffer.viewportY === buffer.baseY)) {
+      gesture.lastY = point.clientY;
+      return;
+    }
+    event.preventDefault();
+    const lines = Math.trunc(-dy / gesture.rowHeight);
+    if (lines) {
+      // Carry the unused fraction of a row into the next move.
+      gesture.lastY -= lines * gesture.rowHeight;
+      active.term.scrollLines(lines);
+    }
+  }, { passive: false });
+  const endScrollGesture = () => { scrollGesture = undefined; };
+  screens.addEventListener("touchend", endScrollGesture, { passive: true });
+  screens.addEventListener("touchcancel", endScrollGesture, { passive: true });
   // Shell shortcuts belong to the terminal while its input has focus.
   screens.addEventListener("keydown", (event) => event.stopPropagation());
   function searchOutput(direction = 0) {
@@ -371,6 +446,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
   );
 
   function select(session, focus = true) {
+    scrollGesture = undefined;
     if (active !== session) closeFind();
     active = session;
     for (const entry of sessions.values()) entry.host.hidden = entry !== active;
@@ -569,6 +645,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
 
   function hide() {
     if (panel.hidden) return;
+    scrollGesture = undefined;
     if (nameDialog.open) nameDialog.close();
     closeFind();
     panel.hidden = true;
