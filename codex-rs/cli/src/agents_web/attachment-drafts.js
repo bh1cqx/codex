@@ -1,0 +1,379 @@
+export const inlineImage = /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i;
+
+const prefix = "codex-attachments:";
+const bodyKey = (thread, id) => `codex-attachment-body:${thread}:${id}`;
+const empty = [];
+
+function bodyOf(file) {
+  const url = file.part?.url ?? file.url;
+  return typeof url === "string" && url.startsWith("data:") ? url : null;
+}
+
+function reference(file) {
+  const part = file.part ?? file.missingInput ?? { type: "image" };
+  if (!file.part || bodyOf(file)) {
+    const { url, ...metadata } = part;
+    return { id: file.id, name: file.name, part: metadata, body: true };
+  }
+  return { id: file.id, name: file.name, part };
+}
+
+function fits(key, value) {
+  try {
+    sessionStorage.setItem(key, value);
+    return true;
+  } catch (error) {
+    if (error?.name === "QuotaExceededError") return false;
+    throw error;
+  }
+}
+
+// Only the small ordered references are read when the catalog opens.
+export class TabAttachmentDrafts {
+  #threads = new Map();
+  #saved = new Set();
+  #evicted = new Map();
+  constructor(onEvict, scope = "") {
+    this.onEvict = onEvict;
+    this.scope = scope;
+    try {
+      for (const key of Object.keys(sessionStorage)) {
+        if (!key.startsWith(scope + prefix)) continue;
+        try {
+          const refs = JSON.parse(sessionStorage.getItem(key));
+          if (
+            Array.isArray(refs) &&
+            refs.length &&
+            refs.every(
+              (ref) =>
+                typeof ref?.id === "string" &&
+                typeof ref.name === "string" &&
+                typeof ref.part?.type === "string" &&
+                ref.part.type !== "text",
+            )
+          )
+            this.#threads.set(key.slice(scope.length + prefix.length), { refs });
+        } catch {
+          // A damaged draft must not hide the others.
+        }
+      }
+    } catch {
+      // Some browsers disable storage but still allow composing in memory.
+    }
+  }
+  has(thread) {
+    return this.#threads.has(thread);
+  }
+  keys() {
+    return this.#threads.keys();
+  }
+  names(thread) {
+    const draft = this.#threads.get(thread);
+    return (draft?.refs ?? draft ?? empty).map((file) => file.name);
+  }
+  isVolatile(file) {
+    return !this.#saved.has(file.id);
+  }
+  *volatileFiles() {
+    for (const [thread, files] of this.#threads) {
+      if (!Array.isArray(files)) continue;
+      for (const file of files) {
+        if (!file.missingInput && this.isVolatile(file)) yield { thread, file };
+      }
+    }
+  }
+  hasVolatileFiles() {
+    return !this.volatileFiles().next().done;
+  }
+  get(thread) {
+    const draft = this.#threads.get(thread);
+    if (!draft?.refs) return draft ?? empty;
+    const files = draft.refs.map(({ id, name, part, body }) => {
+      if (body) {
+        let url;
+        try {
+          url = sessionStorage.getItem(this.scope + bodyKey(thread, id));
+        } catch {
+          // The filename remains usable if storage access changes.
+        }
+        if (!url?.startsWith("data:"))
+          return { id, name, missingInput: part, size: 0 };
+        part = { ...part, url };
+      }
+      this.#saved.add(id);
+      return {
+        id,
+        name,
+        part,
+        url:
+          part.type === "image" && inlineImage.test(part.url)
+            ? part.url
+            : undefined,
+        size: part.url?.length ?? 0,
+      };
+    });
+    this.#threads.set(thread, files);
+    return files;
+  }
+  // Text and attachment names take precedence over cached image bytes.
+  saveValue(key, value) {
+    try {
+      if (fits(key, value)) return true;
+      for (const thread of this.#threads.keys()) {
+        for (const file of this.get(thread)) {
+          if (!bodyOf(file) || !this.#saved.has(file.id)) continue;
+          sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
+          this.#saved.delete(file.id);
+          this.#evicted.set(file, thread);
+          this.onEvict();
+          if (fits(key, value)) return true;
+        }
+      }
+    } catch {
+      // Access can be revoked while the page is open.
+    }
+    return false;
+  }
+  // Retry displaced bodies when leaving the page, outside the typing path.
+  flushEvicted() {
+    for (const [file, thread] of this.#evicted) {
+      try {
+        sessionStorage.setItem(this.scope + bodyKey(thread, file.id), bodyOf(file));
+        this.#saved.add(file.id);
+        this.#evicted.delete(file);
+        this.onEvict();
+      } catch {
+        // The saved name will let the user reattach the file.
+      }
+    }
+  }
+  set(thread, files) {
+    const old = this.get(thread);
+    if (files.length === old.length && files.every((f, i) => f === old[i]))
+      return;
+    if (files.length) this.#threads.set(thread, files);
+    else this.#threads.delete(thread);
+    const key = this.scope + prefix + thread;
+    const keep = new Set(files.map((file) => file.id));
+    try {
+      for (const file of old) {
+        if (keep.has(file.id)) continue;
+        this.#evicted.delete(file);
+        this.#saved.delete(file.id);
+        sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
+      }
+      if (!files.length) {
+        sessionStorage.removeItem(key);
+        return;
+      }
+      if (!this.saveValue(key, JSON.stringify(files.map(reference)))) {
+        sessionStorage.removeItem(key);
+        for (const file of files) {
+          sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
+          this.#saved.delete(file.id);
+          this.#evicted.delete(file);
+        }
+        return;
+      }
+      const previous = new Map(old.map((file) => [file.id, file]));
+      for (const file of files) {
+        const body = bodyOf(file);
+        if (!body) {
+          if (file.part) this.#saved.add(file.id);
+          continue;
+        }
+        if (previous.get(file.id) === file) continue;
+        try {
+          sessionStorage.setItem(this.scope + bodyKey(thread, file.id), body);
+          this.#saved.add(file.id);
+        } catch {
+          this.#saved.delete(file.id);
+          sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
+        }
+      }
+    } catch {
+      for (const file of files) this.#saved.delete(file.id);
+    }
+  }
+}
+
+// The original scope retains the legacy keys. Other owners use independent
+// keys so switching accounts never needs to copy large image bodies.
+export function installDraftScope(readOwner, saveOwner, reset, redraw) {
+  const storageKey = "codex-draft-accounts";
+  const valid = (id) =>
+    id === "local" || /^(?:provider-)?[a-f0-9]{64}$/.test(id);
+  let original, active, inUse = false, committed = false;
+  let recovery = history.state?.draftAccounts;
+  let saved;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(storageKey));
+    inUse = Object.keys(sessionStorage).some((key) =>
+      /^(?:codex-owner:[^:]+:)?(?:codex-draft:|codex-attachments:|codex-pending-side-drafts$)/.test(key),
+    );
+  } catch {}
+  committed = valid(saved?.original) && valid(saved?.active);
+  const binding = committed ? saved : recovery;
+  if (valid(binding?.original) && valid(binding?.active)) {
+    original = binding.original;
+    active = binding.active;
+    inUse = true;
+  }
+  const prefix = active && active !== original ? `codex-owner:${active}:` : "";
+
+  const editor = document.getElementById("message");
+  const wait = document.getElementById("account-transition");
+  const label = document.getElementById("account-transition-label");
+  const retry = document.getElementById("account-transition-retry");
+  let pending = false, generation = 0, boundary = false, reloading = false;
+  let available = false, identifying = false, firstIdentity, verification, focus;
+  const lockedFields = new Set();
+  const inerted = new Set();
+  function cover(covered) {
+    if (covered && !pending) {
+      focus = document.activeElement;
+      // WebKit can still edit the previously focused field behind an inert ancestor.
+      for (const field of [editor, focus]) {
+        if (field?.matches("input,textarea") && !field.readOnly) {
+          field.readOnly = true;
+          lockedFields.add(field);
+        }
+      }
+    } else if (!covered && pending) {
+      for (const field of lockedFields) field.readOnly = false;
+      lockedFields.clear();
+    }
+    const entering = covered && !pending;
+    pending = covered;
+    document.documentElement.toggleAttribute("data-checking-draft-owner", covered);
+    wait.hidden = !covered;
+    if (covered) {
+      for (const node of document.querySelectorAll(
+        "#workspace-bar, #workspace, dialog[open]",
+      )) {
+        if (!node.inert) {
+          node.inert = true;
+          inerted.add(node);
+        }
+      }
+      if (entering) wait.focus({ preventScroll: true });
+      document.title = "Agents";
+    } else {
+      for (const node of inerted) node.inert = false;
+      inerted.clear();
+      if (focus?.isConnected && (document.activeElement === document.body || wait.contains(document.activeElement)) &&
+          focus !== document.body && focus.getClientRects().length)
+        focus.focus({ preventScroll: true });
+      focus = null;
+    }
+  }
+  function failed(message) {
+    label.textContent = message;
+    retry.hidden = false;
+    cover(true);
+  }
+  function store(owner) {
+    const record = { original, active: owner };
+    if (saveOwner(storageKey, JSON.stringify(record))) {
+      if (recovery) {
+        const { draftAccounts, ...rest } = history.state ?? {};
+        history.replaceState(rest, "");
+        recovery = null;
+      }
+      return true;
+    }
+    // The current history entry survives a reload even when session storage is full.
+    recovery = record;
+    history.replaceState({ ...history.state, draftAccounts: record }, "");
+    return false;
+  }
+  function check(changed = false) {
+    if (changed && inUse) boundary = true;
+    if (reloading || !inUse || !available) return;
+    identifying = true;
+    if (boundary || active || pending) cover(true);
+    const request = ++generation;
+    retry.hidden = true;
+    label.textContent = "Checking session access…";
+    const identity = readOwner().then((reply) => {
+      if (!/^[a-f0-9]{64}$/.test(reply?.owner)) return null;
+      return (reply.accountPrincipal === true ? "" : "provider-") + reply.owner;
+    }).catch(() => null);
+    if (!original && !boundary) firstIdentity ??= identity;
+    // Older daemons also announce same-owner routing readiness without a reason.
+    const corroborate = !original && boundary && firstIdentity;
+    verification = Promise.all([identity, corroborate || null]).then(([current, first]) => {
+      if (request !== generation) return;
+      identifying = false;
+      if (!current && active && /^[a-f0-9]{64}$/.test(active)) {
+        failed("The account for the saved drafts could not be verified.");
+        return;
+      }
+      const owner = current ?? "local";
+      if (!original) {
+        const samePrincipal = current === first && /^[a-f0-9]{64}$/.test(first);
+        original = !boundary || samePrincipal ? owner : "local";
+        firstIdentity = null;
+      }
+      if (owner !== (active ?? original)) {
+        // Keep the existing binding until a new one can be committed.
+        if (!saveOwner(storageKey, JSON.stringify({ original, active: owner }))) {
+          failed("The browser could not save the draft account change.");
+          return;
+        }
+        reloading = true;
+        cover(true);
+        reset();
+        return;
+      }
+      active = owner;
+      // An unchanged, committed binding survives a reconnect even if storage is now unavailable.
+      try {
+        committed ||= store(owner);
+        if (!committed) {
+          failed("The browser could not save the draft account. Free space and retry.");
+          return;
+        }
+      } catch {
+        failed("The browser could not save the draft account.");
+        return;
+      }
+      boundary = false;
+      cover(false);
+      redraw();
+    });
+  }
+  retry.onclick = () => check();
+  if (inUse) cover(true);
+  return {
+    prefix,
+    get pending() {
+      return pending;
+    },
+    check,
+    connected() {
+      available = true;
+      check();
+    },
+    claim() {
+      inUse = true;
+      if (!active && !identifying) check();
+    },
+    async ready() {
+      if (pending || reloading || !available) return false;
+      inUse = true;
+      if (!active && !identifying) check();
+      const request = generation;
+      if (verification) await verification;
+      return request === generation && !pending && !reloading && Boolean(active);
+    },
+    interrupted() {
+      generation++;
+      available = identifying = false;
+    },
+    suspend() {
+      generation++;
+      if (inUse) cover(true);
+    },
+  };
+}
