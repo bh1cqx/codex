@@ -1,0 +1,1383 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const [main, other, saved, created, temp, foreign] = [1, 2, 3, 4, 5, 6].map(
+  (i) => `00000000-0000-4000-8000-00000000000${i}`,
+);
+const user = (id, text) => ({
+  type: "userMessage",
+  id,
+  content: [{ type: "text", text }],
+});
+const reply = (id, text) => ({ type: "agentMessage", id, text });
+const completed = (id, q, a) => ({
+  id,
+  status: "completed",
+  items: [user(id + "-q", q), reply(id + "-a", a)],
+});
+const row = (p, id) => p.locator(`.session-row[data-thread-id="${id}"]`);
+const input = (p) => p.locator("#message");
+const chooser = (p) => p.locator("#side-conversations");
+const goMain = (p) =>
+  p.getByRole("button", { name: "Back to main", exact: true });
+
+function backend(acceptsSideInput = true, roster = []) {
+  const rows = [main, other, saved, created, temp].map((id, i) => ({
+    id,
+    name: [
+      "Parent example",
+      "Other example",
+      "Existing side",
+      "New side",
+      "Temporary side",
+    ][i],
+    cwd: "/workspace/sample",
+    updatedAt: 10 - i,
+    canAcceptDirectInput: id !== saved || acceptsSideInput,
+    status: { type: "idle" },
+    historyMode: id === other || id === temp ? "legacy" : "paginated",
+    ...(id === saved || id === created
+      ? {
+          attachedToThreadId: main,
+          forkedFromId: main,
+          threadSource: "tui_side_chat",
+        }
+      : {}),
+    ...(id === temp ? { ephemeral: true, forkedFromId: other } : {}),
+  }));
+  const turns = new Map([
+    [main, [completed("parent", "Parent question", "Parent reference only")]],
+    [
+      other,
+      [completed("other-parent", "Other parent prompt", "Other parent answer")],
+    ],
+    [
+      saved,
+      [completed("saved-side", "Saved side prompt", "Saved side response")],
+    ],
+    [created, []],
+    [temp, []],
+  ]);
+  for (const chat of roster) {
+    rows.push({ ...rows[2], ...chat });
+    turns.set(chat.id, []);
+  }
+  const savedIds = [saved, ...roster.map((chat) => chat.id)],
+    opened = [],
+    sends = [],
+    rpc = [],
+    temps = new Set(),
+    peers = new Set();
+  const self = {
+    savedIds,
+    opened,
+    sends,
+    rpc,
+    fail: false,
+    archiveError: null,
+    announceSaved(child) {
+      savedIds.push(child);
+      for (const peer of peers)
+        peer.send(
+          JSON.stringify({
+            method: "web/sideConversation/changed",
+            params: { threadId: main },
+          }),
+        );
+    },
+    renameChat(child, name) {
+      rows.find((row) => row.id === child).name = name;
+      for (const peer of peers)
+        peer.send(JSON.stringify({
+          method: "thread/name/updated",
+          params: { threadId: child, threadName: name },
+        }));
+    },
+    announceArchive(child) {
+      if (savedIds.includes(child)) savedIds.splice(savedIds.indexOf(child), 1);
+      for (const peer of peers)
+        peer.send(
+          JSON.stringify({
+            method: "thread/archived",
+            params: { threadId: child },
+          }),
+        );
+    },
+    startTemporaryTurn() {
+      const turn = { id: "in-flight", status: "inProgress", items: [] };
+      turns.get(temp).push(turn);
+      for (const peer of peers)
+        peer.send(
+          JSON.stringify({
+            method: "turn/started",
+            params: { threadId: temp, turn },
+          }),
+        );
+    },
+    status(threadId, status) {
+      rows.find((r) => r.id === threadId).status = status;
+      for (const peer of peers)
+        peer.send(
+          JSON.stringify({
+            method: "thread/status/changed",
+            params: { threadId, status },
+          }),
+        );
+    },
+    handle({ id, peer, method, params }) {
+      if (!peers.has(peer)) {
+        peers.add(peer);
+        peer.onClose(() => {
+          peers.delete(peer);
+          temps.delete(peer);
+        });
+      }
+      rpc.push({ method, params, peer });
+      const tid = params?.threadId,
+        record = rows.find((r) => r.id === tid);
+      let result, error;
+      if (method === "thread/list")
+        result = {
+          data:
+            params.sectionId || params.sourceKinds?.length
+              ? []
+              : rows.slice(0, 2),
+          nextCursor: null,
+        };
+      else if (method === "thread/read") result = { thread: record };
+      else if (method === "thread/name/set") {
+        record.name = params.name;
+        for (const socket of peers)
+          socket.send(
+            JSON.stringify({
+              method: "thread/name/updated",
+              params: { threadId: tid, threadName: params.name },
+            }),
+          );
+        result = {};
+      } else if (method === "thread/resume") {
+        result = {
+          thread: record,
+          initialTurnsPage: {
+            data: turns.get(tid).toReversed(),
+            nextCursor: null,
+          },
+        };
+      } else if (method === "web/sideConversation/availability") {
+        result = {
+          sideThreadId:
+            tid === main
+              ? (savedIds[0] ?? null)
+              : temps.has(peer)
+                ? temp
+                : null,
+        };
+      } else if (method === "web/sideConversation/list") {
+        result = {
+          storage: tid === main ? "attached" : "temporary",
+          chats: (tid === main ? savedIds : temps.has(peer) ? [temp] : []).map(
+            (id) => ({
+              id,
+              name: rows.find((r) => r.id === id).name,
+              preview: roster.find((chat) => chat.id === id)?.preview ?? "Earlier note",
+            }),
+          ),
+        };
+      } else if (method === "web/sideConversation/archive") {
+        assert.deepEqual(Object.keys(params).sort(), [
+          "sideThreadId",
+          "threadId",
+        ]);
+        assert.equal(tid, main);
+        if (!savedIds.includes(params.sideThreadId))
+          error = "Unknown test side";
+        else if (self.archiveError) error = self.archiveError;
+        else {
+          self.announceArchive(params.sideThreadId);
+          result = {};
+        }
+      } else if (method === "web/sideConversation/open") {
+        opened.push(params);
+        const requested = params.sideThreadId;
+        if (self.fail)
+          error = "Side fixture could not prepare the new conversation";
+        else if (
+          requested &&
+          (tid === main
+            ? !savedIds.includes(requested)
+            : requested !== temp || !temps.has(peer))
+        )
+          error = "Side conversation unavailable for this parent";
+        else {
+          const child =
+            requested ||
+            (tid === main
+              ? params.mode === "new"
+                ? created
+                : savedIds.at(-1)
+              : temp);
+          if (tid === main && !savedIds.includes(child)) savedIds.push(child);
+          if (tid === other && !temps.has(peer)) {
+            temps.add(peer);
+            turns.set(temp, []);
+          }
+          result = {
+            threadId: child,
+            storage: tid === main ? "attached" : "temporary",
+          };
+        }
+      } else if (method === "turn/start") {
+        const text = params.input.find((i) => i.type === "text").text;
+        const next = completed(
+          "sent-" + sends.length,
+          text,
+          "Reply to " + text,
+        );
+        sends.push({ tid, text });
+        turns.get(tid).push(next);
+        result = { turn: { ...next, status: "inProgress", items: [] } };
+        peer.send(JSON.stringify({ id, result }));
+        peer.send(
+          JSON.stringify({
+            method: "turn/started",
+            params: {
+              threadId: tid,
+              turn: { ...next, status: "inProgress", items: [] },
+            },
+          }),
+        );
+        peer.send(
+          JSON.stringify({
+            method: "turn/completed",
+            params: { threadId: tid, turn: next },
+          }),
+        );
+        return true;
+      } else if (method === "thread/queue/add") {
+        result = {
+          queuedSubmission: {
+            id: params.clientUserMessageId,
+            input: params.input,
+          },
+        };
+      } else return false;
+      peer.send(
+        JSON.stringify(
+          error
+            ? { id, error: { code: -32000, message: error } }
+            : { id, result },
+        ),
+      );
+      return true;
+    },
+  };
+  return self;
+}
+async function route(p, parent, side) {
+  await p.waitForFunction(
+    ([id, side]) => {
+      const q = new URL(location.href).searchParams;
+      return q.get("thread") === id && q.get("side") === side;
+    },
+    [parent, side],
+  );
+}
+async function send(p, text) {
+  const box = input(p);
+  await box.fill(text);
+  await box.press("Control+Enter");
+}
+async function body(p, text) {
+  await p.locator("#messages").getByText(text, { exact: true }).waitFor();
+}
+async function side(p, id, text) {
+  await route(p, main, id);
+  await p.locator("#side-context").waitFor();
+  assert(
+    (await input(p).getAttribute("placeholder")).includes("side conversation"),
+  );
+  if (text) await body(p, text);
+  assert.equal(
+    await p
+      .locator("#messages")
+      .getByText("Parent reference only", { exact: true })
+      .count(),
+    0,
+  );
+}
+async function check(browser, mobile) {
+  const ctx = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1360, height: mobile ? 710 : 840 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const api = backend(),
+      p = await ctx.newPage();
+    await fixture([main, other], api.handle)(ctx);
+    const click = (n) => (mobile ? n.tap() : n.click());
+    await p.goto(`${origin}/?thread=${main}#token=test`);
+    await body(p, "Parent reference only");
+    await p.locator("#side-conversations[data-has-chats]").waitFor();
+    assert.equal(
+      await chooser(p).getAttribute("aria-description"),
+      "Side chats available",
+    );
+    assert.equal(await chooser(p).getAttribute("aria-expanded"), "false");
+    assert.equal(
+      api.rpc.filter((r) => r.method === "web/sideConversation/list").length,
+      0,
+    );
+    await input(p).fill("Unsent parent draft");
+    await click(chooser(p));
+    await p.locator("#side-chooser").waitFor();
+    const bounds = await p.locator("#side-chooser").boundingBox();
+    assert(
+      bounds.x >= 0 &&
+        bounds.y >= 0 &&
+        bounds.x + bounds.width <= p.viewportSize().width + 1 &&
+        bounds.y + bounds.height <= p.viewportSize().height + 1,
+    );
+    assert.equal(await p.locator("dialog[open]").count(), 0);
+    await p.locator("#new-side").waitFor();
+    await click(p.locator(`#side-chat-list [data-side-id="${saved}"]`));
+    await side(p, saved, "Saved side response");
+    const pencil = p.locator("#rename-title");
+    await click(pencil);
+    const rename = p.getByRole("dialog", {
+      name: "Rename session",
+      exact: true,
+    });
+    assert.equal(
+      await rename.getByRole("textbox").inputValue(),
+      "Existing side",
+    );
+    await rename.getByRole("textbox").fill("Clarifications");
+    await click(rename.getByRole("button", { name: "Save name", exact: true }));
+    await p
+      .locator("#conversation-title")
+      .getByText("Clarifications", { exact: true })
+      .waitFor();
+    assert.deepEqual(
+      api.rpc
+        .filter((r) => r.method === "thread/name/set")
+        .map((r) => r.params),
+      [{ threadId: saved, name: "Clarifications" }],
+    );
+    await input(p).fill("Unsent side draft");
+    await click(goMain(p));
+    await route(p, main, null);
+    await body(p, "Parent reference only");
+    assert.equal(await input(p).inputValue(), "Unsent parent draft");
+    await click(chooser(p));
+    await p.locator(`[data-side-id="${saved}"] .draft-marker`).waitFor();
+    await click(chooser(p));
+    await p.goBack();
+    await side(p, saved, "Saved side response");
+    assert.equal(await input(p).inputValue(), "Unsent side draft");
+    await p.goForward();
+    await route(p, main, null);
+    await body(p, "Parent reference only");
+    await input(p).press("Control+/");
+    await side(p, saved, "Saved side response");
+    await input(p).press("Control+/");
+    await route(p, main, null);
+    await body(p, "Parent reference only");
+    await send(p, "/side");
+    await side(p, saved, "Saved side response");
+    assert.equal(await input(p).inputValue(), "Unsent side draft");
+    await send(p, "Only saved side gets this");
+    await body(p, "Reply to Only saved side gets this");
+    await p.reload();
+    await side(p, saved, "Reply to Only saved side gets this");
+    await click(goMain(p));
+    await body(p, "Parent reference only");
+    api.status(main, { type: "active", activeFlags: [] });
+    await p
+      .locator("#turn-state-label")
+      .getByText("Working", { exact: true })
+      .waitFor();
+    await send(p, "/btw Independent offshoot");
+    await side(p, created, "Reply to Independent offshoot");
+    assert.equal(
+      api.sends.find((s) => s.text === "Independent offshoot").tid,
+      created,
+    );
+    await send(p, "Second offshoot turn");
+    await body(p, "Reply to Second offshoot turn");
+    await send(p, "/btw Nested question");
+    await p
+      .getByText("Return to the main session to use /btw.", { exact: true })
+      .first()
+      .waitFor();
+    assert(
+      !api.opened.some((q) => q.threadId === created || q.threadId === saved),
+    );
+    await click(p.getByRole("button", { name: "Dismiss notice" }));
+    assert.deepEqual(
+      api.sends.map((s) => s.tid),
+      [saved, created, created],
+    );
+    assert.equal(
+      api.rpc.filter(
+        (r) => r.method === "turn/interrupt" || r.method === "turn/steer",
+      ).length,
+      0,
+    );
+    assert(
+      await p.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+    );
+    if (!mobile) {
+      const [popup] = await Promise.all([
+        ctx.waitForEvent("page"),
+        p.locator("#pop-out-session").click(),
+      ]);
+      await side(popup, created, "Reply to Second offshoot turn");
+      assert.equal(new URL(popup.url()).searchParams.get("view"), "session");
+      assert.equal(await popup.evaluate(() => opener), null);
+      assert(!(await popup.locator("#catalog").isVisible()));
+      await click(goMain(popup));
+      await route(popup, main, null);
+      await body(popup, "Parent reference only");
+      await side(p, created, "Reply to Second offshoot turn");
+      await popup.close();
+    }
+    await click(goMain(p));
+    await body(p, "Parent reference only");
+    api.status(main, { type: "idle" });
+    api.fail = true;
+    await send(p, "/side Keep failed request");
+    await p
+      .getByText("Side fixture could not prepare the new conversation", {
+        exact: false,
+      })
+      .first()
+      .waitFor();
+    assert.equal(api.sends.length, 3);
+    assert((await input(p).inputValue()).includes("Keep failed request"));
+    api.fail = false;
+    await p.goto(`${origin}/?thread=${main}&side=${foreign}#token=test`);
+    await p
+      .getByText("Side conversation unavailable for this parent", {
+        exact: false,
+      })
+      .first()
+      .waitFor();
+    assert.equal(new URL(p.url()).searchParams.get("side"), foreign);
+    assert(await p.locator("#send").isDisabled());
+    assert.equal(api.sends.length, 3);
+  } finally {
+    await ctx.close();
+  }
+}
+async function externalSideAvailability(browser) {
+  const p = await browser.newPage();
+  try {
+    const api = backend();
+    await p.clock.install();
+    await fixture([main, other], api.handle)(p);
+    await p.goto(`${origin}/?thread=${main}#token=test`);
+    await p.locator("#side-conversations[data-has-chats]").waitFor();
+    await chooser(p).click();
+    const options = p.locator("#side-chat-list button[data-side-id]");
+    await p.locator(`[data-side-id="${saved}"]`).first().waitFor();
+    api.announceSaved(created);
+    await p.locator(`#side-chat-list [data-side-id="${created}"]`).waitFor();
+    api.announceArchive(saved);
+    await p
+      .locator(`#side-chat-list [data-side-id="${saved}"]`)
+      .waitFor({ state: "detached" });
+    assert(
+      await chooser(p).evaluate((button) =>
+        button.hasAttribute("data-has-chats"),
+      ),
+    );
+    api.announceArchive(created);
+    await p.locator("#side-conversations:not([data-has-chats])").waitFor();
+    assert.equal(await options.count(), 0);
+    assert.equal(await chooser(p).getAttribute("aria-expanded"), "true");
+    await chooser(p).click();
+    // A native client can create a side without sending a browser notification.
+    const fresh = "00000000-0000-4000-8000-000000000009";
+    api.savedIds.push(fresh);
+    await p.clock.fastForward(61_000);
+    await p.locator("#side-conversations[data-has-chats]").waitFor();
+    assert.equal(await chooser(p).getAttribute("aria-expanded"), "false");
+  } finally {
+    await p.close();
+  }
+}
+async function newFromChooser(browser) {
+  const ctx = await browser.newContext();
+  try {
+    const api = backend(),
+      p = await ctx.newPage();
+    await fixture([main, other], api.handle)(p);
+    await p.goto(`${origin}/?thread=${main}#token=test`);
+    await body(p, "Parent reference only");
+    await input(p).fill("Draft stays here");
+    await chooser(p).click();
+    await p.locator("#new-side").click();
+    await side(p, created);
+    assert.deepEqual(api.sends, []);
+    assert.equal(await input(p).inputValue(), "");
+    await goMain(p).click();
+    await body(p, "Parent reference only");
+    assert.equal(await input(p).inputValue(), "Draft stays here");
+    await chooser(p).click();
+    const options = p.locator("#side-chat-list button[data-side-id]");
+    assert.equal(await options.count(), 2);
+    await p.keyboard.press("Escape");
+    await p.locator("#side-chooser").waitFor({ state: "hidden" });
+    assert(await chooser(p).evaluate((n) => n === document.activeElement));
+  } finally {
+    await ctx.close();
+  }
+}
+async function filterSideChats(browser, phone) {
+  const context = await browser.newContext({
+    viewport: { width: phone ? 320 : 1320, height: 770 }, hasTouch: phone, isMobile: phone,
+  });
+  const page = await context.newPage();
+  const roster = Array.from({ length: 9 }, (_, i) => ({
+    id: `00000000-0000-4000-9000-${String(i + 10).padStart(12, "0")}`,
+    name: i === 6 ? null : i < 2 ? "Review notes" : `Report ${i}`,
+    preview: i === 6 ? "Check outstanding deductions." : "",
+  }));
+  const api = backend(true, roster);
+  try {
+    await fixture([main, other], api.handle)(page);
+    await page.goto(`${origin}/?thread=${main}#token=test`);
+    await body(page, "Parent reference only");
+    await input(page).fill("Untouched main draft");
+    if (phone) await chooser(page).tap();
+    else await chooser(page).press("Enter");
+    const search = page.getByRole("searchbox", { name: "Filter side chats", exact: true });
+    const list = page.locator("#side-chat-list");
+    await page.locator(`#side-chat-list [data-side-id="${roster[0].id}"]`).waitFor();
+    assert.equal(await search.count(), 1);
+    await search.waitFor();
+    const before = api.rpc.length;
+    if (browser.browserType().name() === "chromium") {
+      const ime = await context.newCDPSession(page);
+      await search.fill("Review notes");
+      const expected = [roster[0].id, roster[1].id];
+      await search.evaluate(input => {
+        input.select();
+        window.sideImeEvents = [];
+        for (const type of ["compositionstart", "compositionupdate", "compositionend", "input"])
+          input.addEventListener(type, event => window.sideImeEvents.push({ type, trusted: event.isTrusted }));
+      });
+      await ime.send("Input.imeSetComposition", {text: "けん", selectionStart: 2, selectionEnd: 2});
+      assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), expected,
+        "An actual IME composition must preserve the committed filter");
+      await ime.send("Input.imeSetComposition", {text: "研", selectionStart: 1, selectionEnd: 1});
+      assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), expected);
+      await ime.send("Input.insertText", {text: "deductions"});
+      await list.getByRole("button", {name:"Check outstanding deductions.", exact:true}).waitFor();
+      const events = await page.evaluate(() => window.sideImeEvents);
+      assert(events.some(e => e.type === "compositionstart" && e.trusted));
+      assert(events.some(e => e.type === "compositionupdate" && e.trusted));
+      assert(events.some(e => e.type === "input" && e.trusted));
+      assert(events.some(e => e.type === "compositionend"));
+      assert.equal(api.opened.length, 0);
+      await ime.detach();
+    }
+    await search.fill("Review notes");
+    const originalMatches = await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId));
+    assert.equal(originalMatches.length, 2);
+    await search.focus();
+    const compose = () => search.evaluate(input => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.value = "み";
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", isComposing: true }));
+    });
+    await compose();
+    assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), originalMatches,
+      "Unconfirmed composition must preserve the committed side-chat results");
+    await search.evaluate(input => {
+      input.value = "Review notes";
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    });
+    assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), originalMatches);
+    await compose();
+    api.renameChat(roster[0].id, "Another report");
+    await list.locator(`[data-side-id="${roster[0].id}"]`).waitFor({ state: "detached" });
+    assert.deepEqual(await list.locator("[data-side-id]").evaluateAll(nodes => nodes.map(n => n.dataset.sideId)), [roster[1].id]);
+    await search.evaluate(input => {
+      input.value = "deductions";
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: input.value }));
+    });
+    await list.getByRole("button", { name: "Check outstanding deductions.", exact: true }).waitFor();
+    assert.equal(api.opened.length, 0);
+    api.renameChat(roster[0].id, "Review notes");
+    await search.fill("other parent only");
+    await page.getByText("No matching side chats.", { exact: true }).waitFor();
+    assert(await page.locator("#new-side").isEnabled());
+    await search.fill("deductions");
+    assert.equal(await list.locator("[data-side-id]").count(), 1);
+    await list.getByRole("button", { name: "Check outstanding deductions.", exact: true }).waitFor();
+    await search.fill("Review notes");
+    const labels = await list.ariaSnapshot();
+    for (const chat of roster.slice(0, 2)) assert(labels.includes(chat.id.slice(-8)));
+    if (!phone) {
+      await search.press("ArrowDown");
+      const focusedSide = () => page.evaluate(() => document.activeElement.dataset.sideId);
+      assert.equal(await focusedSide(), roster[0].id);
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await focusedSide(), roster[1].id);
+      await page.keyboard.press("Home");
+      assert.equal(await focusedSide(), roster[0].id);
+      await page.keyboard.press("End");
+      assert.equal(await focusedSide(), roster[1].id);
+      await page.keyboard.press("Tab");
+      assert(await list.locator(".side-more").nth(1).evaluate((n) => n === document.activeElement));
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("ArrowUp");
+      assert.equal(await focusedSide(), roster[0].id);
+      await page.keyboard.press("ArrowUp");
+      assert(await search.evaluate((n) => n === document.activeElement));
+      assert.equal(api.opened.length, 0);
+      await search.press("ArrowDown");
+      await page.keyboard.press("End");
+      api.renameChat(roster[1].id, "Different title");
+      await page.waitForFunction(() => document.activeElement === document.getElementById("side-chat-filter"));
+      await page.keyboard.press("Enter");
+      assert.equal(await focusedSide(), roster[0].id);
+      assert.equal(api.opened.length, 0, "Losing the focused match must not open its neighbor");
+      api.renameChat(roster[1].id, "Review notes");
+      await list.locator(`[data-side-id="${roster[1].id}"]`).waitFor();
+      await page.keyboard.press("ArrowUp");
+    }
+    if (phone && browser.browserType().name() === "chromium") {
+      const device = await context.newCDPSession(page);
+      const resize = (height) => device.send("Emulation.setDeviceMetricsOverride", {
+        width: 700, height, deviceScaleFactor: 1, mobile: true,
+        displayFeature: { orientation: "horizontal", offset: 381, maskLength: 18 },
+      });
+      await resize(780);
+      await page.locator('html[data-duo-segments="rows"]').waitFor();
+      await search.tap();
+      await resize(595);
+      await page.waitForFunction(() => visualViewport.height === 595);
+      const panel = page.locator("#side-chooser");
+      const area = await panel.boundingBox();
+      const x = area.x + area.width / 2;
+      const start = Math.min(area.y + area.height, 595) - 4;
+      const end = area.y + 8;
+      await device.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
+      for (let step = 1; step <= 8; step++) {
+        await device.send("Input.dispatchTouchEvent", {
+          type: "touchMove", touchPoints: [{ x, y: start + (end - start) * step / 8 }],
+        });
+      }
+      await device.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      const second = list.locator(`[data-side-id="${roster[1].id}"]`);
+      await page.waitForFunction((id) => {
+        const n = document.querySelector(`#side-chat-list [data-side-id="${id}"]`);
+        const box = n.getBoundingClientRect();
+        return n.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }, roster[1].id, { timeout: 3000 });
+      const box = await second.boundingBox();
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await route(page, main, roster[1].id);
+      assert.deepEqual(api.opened.map((r) => r.sideThreadId), [roster[1].id]);
+      await device.send("Emulation.clearDeviceMetricsOverride");
+      await page.setViewportSize({ width: 320, height: 770 });
+      await device.detach();
+    } else {
+      await search.press("Enter");
+      assert.equal(api.opened.length, 0);
+      await search.fill(roster[1].id);
+      assert(!api.rpc.slice(before).some(({ method }) =>
+        method.startsWith("web/sideConversation/") ||
+        ["thread/read", "thread/resume", "thread/turns/list", "thread/items/list"].includes(method),
+      ));
+      if (phone) await list.locator(`[data-side-id="${roster[1].id}"]`).tap();
+      else await search.press("Enter");
+    }
+    await route(page, main, roster[1].id);
+    assert.deepEqual(api.opened.map((r) => [r.threadId, r.sideThreadId]), [[main, roster[1].id]]);
+    await goMain(page).click();
+    await route(page, main, null);
+    assert.equal(await input(page).inputValue(), "Untouched main draft");
+    await chooser(page).click();
+    await search.waitFor();
+    assert.equal(await search.inputValue(), "");
+    await search.fill(roster[1].id);
+    await search.press("Enter");
+    await route(page, main, roster[1].id);
+    await chooser(page).click();
+    await search.fill("Review notes");
+    const current = list.locator('[aria-current="true"]');
+    assert.equal(await current.getAttribute("data-side-id"), roster[1].id);
+    await list.getByRole("button", { name: `Actions for Review notes, ID ${roster[1].id.slice(-8)}`, exact: true }).click();
+    await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "Archive side conversation?" });
+    assert((await confirm.innerText()).includes(roster[1].id));
+    await confirm.getByRole("button", { name: "Archive", exact: true }).click();
+    await route(page, main, null);
+    await body(page, "Parent reference only");
+    await page.waitForFunction(() => document.activeElement === document.getElementById("side-chat-filter"));
+    assert.equal(await current.count(), 0);
+    assert.equal(await input(page).inputValue(), "Untouched main draft");
+    assert.equal(await search.inputValue(), "Review notes");
+    assert.equal(await list.locator("[data-side-id]").count(), 1);
+    assert.equal(await list.locator("[data-side-id]").getAttribute("data-side-id"), roster[0].id);
+    assert.deepEqual(api.rpc.filter(({ method }) => method === "web/sideConversation/archive").map(({ params }) => params), [
+      { threadId: main, sideThreadId: roster[1].id },
+    ]);
+  } finally {
+    await context.close();
+  }
+}
+
+async function sideChoiceBeforePaint(browser) {
+  const target = { id: "00000000-0000-4000-9000-000000000010", name: "Ledger review" };
+  const neighbor = { id: "00000000-0000-4000-9000-000000000011", name: "Other review" };
+  for (const [input, update, expected] of [
+    ["filter", "gone", false],
+    ["filter", "ambiguous", false],
+    ["filter", "retained", true],
+    ["row", "gone", false],
+    ["row", "retained", true],
+    ["archive", "gone", false],
+    ["archive", "retained", true],
+  ]) {
+    const page = await browser.newPage();
+    try {
+      const api = backend(true, [target, neighbor]);
+      await page.addInitScript(() => {
+        const paint = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (callback) => {
+          if (window.holdSideRender && callback.name === "render") {
+            window.pendingSideRender = callback;
+            return 1;
+          }
+          return paint(callback);
+        };
+      });
+      await fixture([main, other], api.handle)(page);
+      await page.goto(`${origin}/?thread=${main}#token=test`);
+      await body(page, "Parent reference only");
+      await chooser(page).press("Enter");
+      const filter = page.getByRole("searchbox", { name: "Filter side chats" });
+      const row = page.locator(`#side-chat-list [data-side-id="${target.id}"]`);
+      await filter.fill("Ledger");
+      await row.waitFor();
+      if (input === "row") await row.focus();
+      if (input === "archive") {
+        await row.locator("..").locator(".side-more").click();
+        await page.locator("#side-row-menu").getByRole("menuitem", { name: "Archive", exact: true }).focus();
+      }
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await page.evaluate(() => { window.holdSideRender = true; });
+      if (input !== "filter") await page.keyboard.down("Space");
+      const changed = update === "ambiguous" ? neighbor : target;
+      api.renameChat(changed.id, update === "gone" ? "Different title" : "Ledger revised");
+      await page.waitForFunction(() => Boolean(window.pendingSideRender));
+      if (input === "filter") await filter.press("Enter");
+      else await page.keyboard.up("Space");
+      await page.evaluate(() => {
+        window.holdSideRender = false;
+        const render = window.pendingSideRender;
+        window.pendingSideRender = null;
+        render(performance.now());
+      });
+      if (input === "archive") {
+        const dialog = page.getByRole("dialog", { name: "Archive side conversation?" });
+        assert.equal(await dialog.isVisible(), expected);
+        if (expected) await dialog.getByRole("button", { name: "Cancel" }).click();
+      } else if (expected) await route(page, main, target.id);
+      else await route(page, main, null);
+      assert.deepEqual(api.rpc.filter(({ method }) => method === "web/sideConversation/open").map(({ params }) => params.sideThreadId), input !== "archive" && expected ? [target.id] : []);
+      assert(!api.rpc.some(({ method }) => method === "web/sideConversation/archive"));
+      if (input === "filter" && update === "ambiguous") {
+        assert(await row.evaluate((el) => el === document.activeElement));
+        assert.equal(await page.locator("#side-chat-list [data-side-id]").count(), 2);
+      }
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function readOnlySideTitle(browser) {
+  const ctx = await browser.newContext();
+  try {
+    const p = await ctx.newPage(),
+      api = backend(false);
+    await fixture([main, other], api.handle)(p);
+    await p.goto(`${origin}/?thread=${main}&side=${saved}#token=test`);
+    await side(p, saved, "Saved side response");
+    assert(await input(p).isDisabled());
+    assert(await p.locator("#rename-title").isDisabled());
+    assert(!api.rpc.some((r) => r.method === "thread/name/set"));
+  } finally {
+    await ctx.close();
+  }
+}
+async function temporary(browser) {
+  const ctx = await browser.newContext();
+  try {
+    const p = await ctx.newPage(),
+      api = backend();
+    await fixture([main, other], api.handle)(p);
+    await p.goto(`${origin}/?thread=${other}#token=test`);
+    await body(p, "Other parent answer");
+    await send(p, "/btw Temporary note");
+    await route(p, other, temp);
+    await body(p, "Reply to Temporary note");
+    await p.locator("#find-prompt").click();
+    await p.locator("#navigator-search").fill("Temporary note");
+    const reader = p.locator("#navigator");
+    await reader.getByRole("button", { name: "Turn outline" }).click();
+    await reader.getByRole("option", { name: /Temporary note/ }).click();
+    await reader.waitFor({ state: "hidden" });
+    await route(p, other, temp);
+    assert(!(await p.locator("#messages").textContent()).includes("Other parent answer"));
+    await chooser(p).click();
+    await p.locator("#side-storage").waitFor();
+    assert.equal(await p.locator("#side-chat-list .side-more").count(), 0);
+    await p
+      .locator(`#side-chat-list button[data-side-id="${temp}"]`)
+      .press("Shift+F10");
+    assert(!(await p.locator("#side-row-menu").isVisible()));
+    await p.keyboard.press("Escape");
+    assert(!(await p.locator("#rename-title").isVisible()));
+    await goMain(p).click();
+    await body(p, "Other parent answer");
+    await send(p, "/btw Temporary continuation");
+    await route(p, other, temp);
+    await body(p, "Reply to Temporary continuation");
+    await body(p, "Temporary note");
+    assert.deepEqual(
+      api.sends.map((s) => s.tid),
+      [temp, temp],
+    );
+    await p.reload();
+    await p
+      .getByText("Side conversation unavailable for this parent", {
+        exact: false,
+      })
+      .first()
+      .waitFor();
+    assert.equal(api.sends.length, 2);
+    assert.equal(new URL(p.url()).searchParams.get("side"), temp);
+  } finally {
+    await ctx.close();
+  }
+}
+async function temporaryReadingPosition(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 390 : 1280, height: 800 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  page.setDefaultTimeout(6500);
+  try {
+    const api = backend();
+    const turns = Array.from({ length: 12 }, (_, i) =>
+      completed(`side-${i}`, `Read section ${i}`, `Answer ${i}. `.repeat(90)),
+    );
+    let replay, heldQueue, sidePeer;
+    const reply = (peer, id, result) =>
+      peer.send(JSON.stringify({ id, result }));
+    const sendTurns = (peer, items) => {
+      for (const turn of items)
+        peer.send(
+          JSON.stringify({
+            method: "turn/completed",
+            params: { threadId: temp, turn },
+          }),
+        );
+    };
+    const historyReads = [];
+    await fixture([other], (request) => {
+      const { peer, id, method, params } = request;
+      if (params?.threadId === temp) {
+        if (["thread/turns/list", "thread/items/list"].includes(method))
+          historyReads.push(method);
+        if (method === "thread/resume") {
+          sidePeer = peer;
+          reply(peer, id, {
+            thread: {
+              id: temp,
+              cwd: "/workspace/sample",
+              ephemeral: true,
+              forkedFromId: other,
+            },
+            initialTurnsPage: { data: [], nextCursor: null },
+          });
+          if (replay) {
+            sendTurns(peer, turns.slice(0, 4));
+            replay.resolve(() => sendTurns(peer, turns.slice(4)));
+          } else sendTurns(peer, turns);
+          return true;
+        }
+        if (method === "thread/queue/list" && heldQueue) {
+          heldQueue.resolve(() =>
+            reply(peer, id, { data: [], nextCursor: null }),
+          );
+          return true;
+        }
+      }
+      return api.handle(request);
+    })(page);
+    await page.goto(`${origin}/?thread=${other}#token=test`);
+    await chooser(page).click();
+    await page.locator("#new-side").click();
+    await route(page, other, temp);
+    const answer = page.locator('[data-item-id="side-6-a"]');
+    const history = page.locator("#history");
+    const last = page.locator('[data-item-id="side-11-a"]');
+    const inset = () =>
+      answer.evaluate(
+        (el) =>
+          el.getBoundingClientRect().top -
+          el.closest("#history").getBoundingClientRect().top,
+      );
+    const paint = () =>
+      page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+    const reopen = async () => {
+      replay = Promise.withResolvers();
+      heldQueue = Promise.withResolvers();
+      await chooser(page).click();
+      await page.locator(`[data-side-id="${temp}"]`).click();
+      await route(page, other, temp);
+      return Promise.all([replay.promise, heldQueue.promise]);
+    };
+    const cases = [
+      "return",
+      "leave-before-anchor",
+      "leave-after-anchor",
+      "dialog",
+      "latest",
+    ];
+    if (!mobile) cases.push("scroll");
+    for (const action of cases) {
+      await last.waitFor({ state: "attached" });
+      await answer.evaluate((el) => {
+        const scroller = el.closest("#history");
+        scroller.dispatchEvent(
+          new WheelEvent("wheel", { bubbles: true, deltaY: -100 }),
+        );
+        scroller.scrollTop +=
+          el.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top -
+          60;
+      });
+      await page.locator("#jump").waitFor();
+      const before = await inset();
+      await goMain(page).click();
+      await route(page, other, null);
+      let [releaseTurns, releaseQueue] = await reopen();
+      await page
+        .locator('[data-item-id="side-3-a"]')
+        .waitFor({ state: "attached" });
+      assert.equal(await answer.count(), 0);
+      let scrolledTop;
+      if (action.startsWith("leave-")) {
+        if (action === "leave-after-anchor") {
+          releaseTurns();
+          await last.waitFor({ state: "attached" });
+          await paint();
+          assert(
+            Math.abs((await inset()) - before) <= 2,
+            "A replayed anchor should restore before its queue replies",
+          );
+        }
+        // The previous queue reply may arrive after a new visit to the same child.
+        if (mobile) await goMain(page).tap();
+        else await goMain(page).click();
+        await route(page, other, null);
+        const staleQueue = releaseQueue;
+        [releaseTurns, releaseQueue] = await reopen();
+        staleQueue();
+        await page
+          .locator('[data-item-id="side-3-a"]')
+          .waitFor({ state: "attached" });
+        assert.equal(await answer.count(), 0);
+      } else if (action === "dialog") {
+        await page.locator("#find-prompt").click();
+        await page.locator("#navigator[open]").waitFor();
+      } else if (action === "scroll" || action === "latest") {
+        const scrollEnd = history.evaluate(
+          (el) =>
+            new Promise((done) => {
+              el.addEventListener("scrollend", () => done(el.scrollTop), {
+                once: true,
+              });
+            }),
+        );
+        if (mobile) {
+          await history.press("ArrowDown");
+        } else {
+          await history.hover();
+          await page.mouse.wheel(0, 150);
+        }
+        scrolledTop = await scrollEnd;
+        assert(
+          scrolledTop > 0,
+          "The navigation input must scroll the transcript",
+        );
+        if (action === "latest") {
+          if (mobile) await page.locator("#jump").tap();
+          else await page.locator("#jump").click();
+        }
+      }
+      releaseTurns();
+      releaseQueue();
+      replay = heldQueue = null;
+      await last.waitFor({ state: "attached" });
+      await paint();
+      if (action === "dialog") {
+        await page.locator("#close-navigator").click();
+        await page.locator("#navigator").waitFor({ state: "hidden" });
+        await paint();
+      }
+      if (action === "scroll") {
+        const top = await history.evaluate((el) => el.scrollTop);
+        assert(
+          Math.abs(top - scrolledTop) <= 2,
+          "Replay overrode the newer wheel scroll",
+        );
+      } else if (action === "latest") {
+        const gap = await history.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        );
+        assert(gap <= 1, "Latest must take precedence over the pending replay");
+      } else {
+        assert(
+          Math.abs((await inset()) - before) <= 2,
+          "Reopening the same temporary side moved the earlier reply",
+        );
+      }
+    }
+    const latest = page.locator("#jump");
+    if (await latest.isVisible()) await latest.click();
+    await goMain(page).click();
+    await route(page, other, null);
+    const [finishReplay, finishQueue] = await reopen();
+    finishReplay();
+    finishQueue();
+    await last.waitFor({ state: "attached" });
+    await paint();
+    const title = page.locator("#conversation-title");
+    const originalText = await title.evaluateHandle((h) => h.firstChild);
+    await input(page).press("x");
+    sendTurns(sidePeer, [completed("later", "Next section", "New reply")]);
+    await page
+      .locator('[data-item-id="later-a"]')
+      .waitFor({ state: "attached" });
+    await paint();
+    assert(
+      await title.evaluate(
+        (heading, original) => heading.firstChild === original,
+        originalText,
+      ),
+      "An unchanged heading was replaced while following the temporary side",
+    );
+    await originalText.dispose();
+    const gap = await history.evaluate(
+      (h) => h.scrollHeight - h.clientHeight - h.scrollTop,
+    );
+    assert(gap <= 1, "A new reply moved below the viewport");
+    assert(await latest.isHidden());
+    assert.equal(await input(page).inputValue(), "x");
+    sidePeer.send(
+      JSON.stringify({
+        method: "thread/name/updated",
+        params: { threadId: temp, threadName: "Revised side title" },
+      }),
+    );
+    await page
+      .getByRole("heading", { name: "Revised side title", exact: true })
+      .waitFor();
+    assert.deepEqual(historyReads, []);
+  } finally {
+    await page.close();
+  }
+}
+
+async function recoverQueued(browser) {
+  const ctx = await browser.newContext();
+  try {
+    const api = backend(),
+      p = await ctx.newPage();
+    await fixture([main, other], api.handle)(p);
+    await p.goto(`${origin}/?thread=${other}#token=test`);
+    await body(p, "Other parent answer");
+    await input(p).fill("Unsent draft for main");
+    await chooser(p).click();
+    await p.locator("#new-side").click();
+    await route(p, other, temp);
+    api.startTemporaryTurn();
+    await input(p).fill("Queued temporary-side draft");
+    await p.locator("#queue-message").click();
+    await p.waitForFunction(
+      () => document.getElementById("message").value === "",
+    );
+    assert.equal(
+      api.rpc.filter(
+        (r) => r.method === "thread/queue/add" && r.params.threadId === temp,
+      ).length,
+      1,
+    );
+    const storage = await p.evaluate(() =>
+      sessionStorage.getItem("codex-pending-side-drafts"),
+    );
+    assert(storage?.includes("Queued temporary-side draft"));
+    await p.goto(`${origin}/?thread=${main}#token=test`);
+    await body(p, "Parent reference only");
+    const recovery = p.locator("#side-draft-recovery");
+    assert(!(await recovery.isVisible()), "Recovery is scoped to its main");
+    await p.goto(`${origin}/?thread=${other}#token=test`);
+    await body(p, "Other parent answer");
+    await recovery.waitFor();
+    if (!(await recovery.evaluate((n) => n.open)))
+      await recovery.locator("summary").click();
+    const draft = p
+      .locator(`#side-draft-list li[data-side-id="${temp}"]`)
+      .filter({ hasText: "Queued temporary-side draft" });
+    await draft.waitFor();
+    assert.equal(await input(p).inputValue(), "Unsent draft for main");
+    assert.deepEqual(api.sends, [], "Showing a recovered draft must not send");
+    // Restore before the next paint, so the first keystroke can submit the draft immediately.
+    await draft
+      .getByRole("button", { name: "Use in side chat", exact: true })
+      .evaluate((button) => {
+        const schedule = window.requestAnimationFrame.bind(window);
+        const frames = [];
+        window.requestAnimationFrame = (callback) =>
+          schedule((time) => {
+            if (window.restorePaint) frames.push(callback);
+            else callback(time);
+          });
+        window.restorePaint = () => {
+          window.restorePaint = null;
+          window.requestAnimationFrame = schedule;
+          frames.splice(0).forEach(schedule);
+        };
+        button.click();
+      });
+    await p.waitForFunction(
+      () =>
+        document.getElementById("message").value ===
+        "Queued temporary-side draft",
+      undefined,
+      { polling: 10 },
+    );
+    assert.equal(new URL(p.url()).searchParams.get("side"), temp);
+    assert(await input(p).isEnabled());
+    assert(await p.locator("#send").isEnabled());
+    assert.deepEqual(
+      api.sends,
+      [],
+      "Restoring a draft leaves delivery to the user",
+    );
+    await input(p).press("Control+Enter");
+    await p.evaluate(() => window.restorePaint());
+    await body(p, "Reply to Queued temporary-side draft");
+    assert.deepEqual(api.sends, [
+      { tid: temp, text: "Queued temporary-side draft" },
+    ]);
+    await goMain(p).click();
+    await body(p, "Other parent answer");
+    assert.equal(await input(p).inputValue(), "Unsent draft for main");
+  } finally {
+    await ctx.close();
+  }
+}
+async function checkArchive(browser, mobile, capture = async () => {}) {
+  const ctx = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1280, height: mobile ? 760 : 820 },
+    hasTouch: mobile,
+    isMobile: mobile,
+  });
+  try {
+    const api = backend();
+    api.savedIds.push(created);
+    await fixture([main, other], api.handle)(ctx);
+    const tabs = await Promise.all(
+      Array.from({ length: 3 }, () => ctx.newPage()),
+    );
+    const [source, observer, sibling] = tabs;
+    const selected = mobile ? created : saved;
+    const who = (p, id) =>
+      p.locator(`#side-chat-list button[data-side-id="${id}"]`);
+    const picks = (p) => p.locator("#side-chat-list button[data-side-id]");
+    const more = (p) =>
+      p.getByRole("button", { name: "Actions for Existing side", exact: true });
+    const showList = async (p) => {
+      if (!(await p.locator("#side-chooser").isVisible()))
+        await chooser(p).click();
+      await p.locator("#side-chooser").waitFor();
+    };
+    const dialog = source.getByRole("dialog", {
+      name: "Archive side conversation?",
+      exact: true,
+    });
+    const menu = source.locator("#side-row-menu");
+    const go = (p, child) =>
+      p.goto(
+        `${origin}/?thread=${main}${child ? `&side=${child}` : ""}#token=test`,
+      );
+    await Promise.all([
+      go(source, selected),
+      go(observer, saved),
+      go(sibling, created),
+    ]);
+    await Promise.all([
+      side(source, selected),
+      side(observer, saved),
+      side(sibling, created),
+    ]);
+    await input(sibling).fill("Unsent work in the sibling");
+    await showList(source);
+    await who(source, saved).waitFor();
+    await who(source, created).waitFor();
+    assert.equal(await picks(source).count(), 2);
+    if (!mobile) {
+      await who(source, saved).click({ button: "right" });
+      await menu
+        .getByRole("menuitem", { name: "Archive", exact: true })
+        .waitFor();
+      await capture(source, "menu");
+      await source.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      await who(source, saved).focus();
+      await source.keyboard.press("Shift+F10");
+    } else {
+      const btn = more(source);
+      const rect = await btn.boundingBox();
+      assert(rect.width >= 44 && rect.height >= 44);
+      await btn.tap();
+      await capture(source, "menu");
+    }
+    const archive = menu.getByRole("menuitem", {
+      name: "Archive",
+      exact: true,
+    });
+    const confirm = dialog.getByRole("button", {
+      name: "Archive",
+      exact: true,
+    });
+    const requests = () =>
+      api.rpc
+        .filter((r) => r.method === "web/sideConversation/archive")
+        .map((r) => r.params);
+    await archive.click();
+    await dialog.waitFor();
+    assert((await dialog.innerText()).includes("Existing side"));
+    assert(
+      await dialog
+        .getByRole("button", { name: "Cancel", exact: true })
+        .evaluate((el) => document.activeElement === el),
+    );
+    await capture(source, "confirm");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    if (await source.locator("#side-chooser").isVisible()) {
+      assert(
+        (await who(source, saved).evaluate(
+          (el) => el === document.activeElement,
+        )) ||
+          (await more(source).evaluate((el) => el === document.activeElement)),
+        "Cancel restores focus to the targeted side chat",
+      );
+    }
+    assert.deepEqual(requests(), []);
+    await route(source, main, selected);
+    await showList(source);
+    await more(source).click();
+    await archive.click();
+    api.archiveError = "Sample storage busy. Try again.";
+    await confirm.click();
+    await dialog
+      .getByText(api.archiveError, { exact: false })
+      .first()
+      .waitFor();
+    assert.deepEqual(api.savedIds, [saved, created]);
+    await route(observer, main, saved);
+    api.archiveError = null;
+    await confirm.click();
+    await dialog.waitFor({ state: "hidden" });
+    await route(source, main, mobile ? created : null);
+    await route(observer, main, null);
+    await body(observer, "Parent reference only");
+    await side(sibling, created);
+    assert.equal(
+      await input(sibling).inputValue(),
+      "Unsent work in the sibling",
+    );
+    await showList(source);
+    await who(source, saved).waitFor({ state: "hidden" });
+    await who(source, created).waitFor();
+    await source.reload();
+    await route(source, main, mobile ? created : null);
+    if (mobile) await side(source, created);
+    else await body(source, "Parent reference only");
+    await showList(source);
+    await who(source, created).waitFor();
+    assert.equal(await picks(source).count(), 1);
+    await source
+      .getByRole("button", { name: "Actions for New side", exact: true })
+      .click();
+    await archive.click();
+    await dialog.waitFor();
+    api.announceArchive(created);
+    await dialog.waitFor({ state: "hidden" });
+    await route(sibling, main, null);
+    await route(source, main, null);
+    assert.deepEqual(
+      requests(),
+      Array(2).fill({ threadId: main, sideThreadId: saved }),
+    );
+    assert(
+      !api.rpc.some((r) => r.method === "thread/archive"),
+      "Only the verified side operation can archive a child",
+    );
+  } finally {
+    await ctx.close();
+  }
+}
+if (require.main === module)
+  (async () => {
+    const engine = process.argv.includes("--webkit") ? webkit : chromium;
+    const b = await engine.launch(
+      engine === chromium
+        ? {
+            executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+          }
+        : {},
+    );
+    try {
+      for (const mobile of [false, true]) {
+        await check(b, mobile);
+        await checkArchive(b, mobile);
+        await filterSideChats(b, mobile);
+        await temporaryReadingPosition(b, mobile);
+      }
+      await sideChoiceBeforePaint(b);
+      await externalSideAvailability(b);
+      await newFromChooser(b);
+      await readOnlySideTitle(b);
+      await temporary(b);
+      await recoverQueued(b);
+    } finally {
+      await b.close();
+    }
+  })().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+module.exports = { backend, checkArchive };

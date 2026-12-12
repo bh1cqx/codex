@@ -306,8 +306,8 @@ impl App {
         }
         let save = self.persist_model_defaults(server.request_handle(), edits, "model defaults");
         match save.await {
-            Ok(DefaultSave::Saved) => {}
-            Ok(DefaultSave::SessionOnly) => return,
+            Ok(DefaultSave::Saved(codex_app_server_protocol::WriteStatus::Ok)) => {}
+            Ok(DefaultSave::Saved(_) | DefaultSave::SessionOnly) => return,
             Err(err) => {
                 let error = crate::config_update::format_config_error(&err);
                 let message = format!("Changed this thread. Failed to save default model: {error}");
