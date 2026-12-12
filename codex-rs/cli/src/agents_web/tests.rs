@@ -43,6 +43,10 @@ async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> 
         ("/xterm.js", include_bytes!("xterm.js").as_slice()),
         ("/xterm-fit.js", include_bytes!("xterm-fit.js").as_slice()),
         (
+            "/xterm-search.js",
+            include_bytes!("xterm-search.js").as_slice(),
+        ),
+        (
             "/tool-syntax.js",
             include_bytes!("tool-syntax.js").as_slice(),
         ),

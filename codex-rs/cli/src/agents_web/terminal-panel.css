@@ -67,6 +67,7 @@
   font: 12px/1.4 var(--mono);
 }
 .terminal-toolbar button,
+#terminal-find button,
 #terminal-touch-keys button {
   flex: none;
   display: grid;
@@ -78,10 +79,12 @@
   background: var(--surface);
 }
 .terminal-toolbar button:is(:hover, :focus-visible),
+#terminal-find button:is(:hover, :focus-visible),
 #terminal-touch-keys button:active {
   background: var(--selected);
 }
-#terminal-control-key[aria-pressed="true"] {
+#terminal-control-key[aria-pressed="true"],
+#terminal-find-toggle[aria-expanded="true"] {
   background: var(--selected);
   color: var(--accent);
 }
@@ -101,6 +104,43 @@
 }
 #terminal-status:empty {
   display: none;
+}
+#terminal-find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+#terminal-find-query {
+  flex: 1;
+  min-width: 0;
+  max-width: 30em;
+  min-height: 30px;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--canvas);
+  color: var(--ink);
+  font: inherit;
+}
+#terminal-find-close {
+  font-size: 20px;
+  line-height: 1;
+}
+#terminal-find-count {
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#terminal-find button:disabled {
+  opacity: 0.5;
+}
+#terminal-screens .xterm-find-result-decoration {
+  outline-offset: -1px;
 }
 #terminal-screens {
   position: relative;
@@ -138,9 +178,14 @@ xterm-stylesheet,
     padding-inline: 6px;
     gap: 3px;
   }
-  .terminal-toolbar :is(button, select) {
+  .terminal-toolbar :is(button, select),
+  #terminal-find button {
     min-height: 44px;
     min-width: 44px;
+  }
+  #terminal-find-query {
+    min-height: 44px;
+    font-size: 16px;
   }
   #terminal-touch-keys {
     display: flex;
@@ -148,9 +193,21 @@ xterm-stylesheet,
     overflow-x: auto;
     padding-inline: 4px;
   }
+  #terminal-find:not([hidden]) ~ #terminal-touch-keys {
+    display: none;
+  }
   #terminal-touch-keys button {
     min-width: 44px;
     min-height: 44px;
     font: 13px/1 var(--mono);
+  }
+}
+@media (max-width: 420px) {
+  .terminal-toolbar h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }

@@ -362,6 +362,10 @@ const JS_MODULES: &[(&str, &str)] = &[
     ),
     ("/xterm.js", include_str!("agents_web/xterm.js")),
     ("/xterm-fit.js", include_str!("agents_web/xterm-fit.js")),
+    (
+        "/xterm-search.js",
+        include_str!("agents_web/xterm-search.js"),
+    ),
     ("/app.js", include_str!("agents_web/app.js")),
     ("/daemon.js", include_str!("agents_web/daemon.js")),
 ];

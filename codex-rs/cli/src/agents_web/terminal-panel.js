@@ -24,6 +24,13 @@ customElements.define("xterm-stylesheet", TerminalStylesheet);
 const encoder = new TextEncoder();
 const controlKeys = { escape: "\x1b", tab: "\t", interrupt: "\x03" };
 const arrows = { up: "A", down: "B", left: "D", right: "C" };
+const highlightLimit = 1000;
+const searchDecorations = {
+  matchBorder: "var(--muted)",
+  activeMatchBorder: "var(--accent)",
+  matchOverviewRuler: "#8a8a8a",
+  activeMatchColorOverviewRuler: "#5489ce",
+};
 
 export function installWorkspaceTerminal({ enabled, connect }) {
   const byId = (id) => document.getElementById(id);
@@ -34,11 +41,21 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     divider = byId("terminal-divider");
   const directory = byId("terminal-directory"),
     status = byId("terminal-status");
+  const findBar = byId("terminal-find"),
+    findButton = byId("terminal-find-toggle"),
+    findQuery = byId("terminal-find-query"),
+    findCount = byId("terminal-find-count"),
+    findPrev = byId("terminal-find-prev"),
+    findNext = byId("terminal-find-next");
   const sessions = new Map();
   let active,
     previousFocus,
     sequence = 0,
     modules,
+    searchModule,
+    search,
+    matchIndex = -1,
+    matchCount = 0,
     resizeFrame,
     drag;
   launch.disabled = !enabled;
@@ -48,6 +65,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     directory.textContent = active?.cwd ?? "";
     directory.title = active?.cwd ? `Starting directory: ${active.cwd}` : "";
     status.textContent = active?.status ?? "";
+    findButton.disabled = !active?.term;
     byId("terminal-touch-keys").inert = !active?.ready;
     byId("terminal-control-key").setAttribute(
       "aria-pressed",
@@ -59,10 +77,66 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     session.socket.send(JSON.stringify(message));
     return true;
   }
+  function fitAroundMatch(session, { start, end }) {
+    const term = session.term,
+      buffer = term.buffer.active;
+    const priorCols = term.cols,
+      priorRows = term.rows;
+    const wasVisible =
+      end.y >= buffer.viewportY && start.y < buffer.viewportY + priorRows;
+    const marker = term.registerMarker(start.y - buffer.baseY - buffer.cursorY);
+    session.fit.fit();
+    const startRow = marker?.line ?? start.y;
+    marker?.dispose();
+    const { cols, rows } = term;
+    if (cols === priorCols && rows === priorRows) return;
+    const resizedViewport = buffer.viewportY;
+    if (
+      cols === priorCols &&
+      startRow >= 0 &&
+      startRow + end.y - start.y < buffer.length
+    ) {
+      // xterm clears its selection on a vertical resize, even when the cells stay put.
+      term.select(
+        start.x,
+        startRow,
+        (end.y - start.y) * cols + end.x - start.x,
+      );
+    } else {
+      // Wrapped lines can move when columns change. Restore the match in search order.
+      const priorIndex = matchIndex;
+      if (startRow >= 0 && startRow < buffer.length)
+        term.select(Math.min(start.x, cols - 1), startRow, 1);
+      else term.clearSelection();
+      search.clearDecorations();
+      searchOutput();
+      if (priorIndex >= 0 && priorIndex < matchCount && matchIndex >= 0) {
+        let steps = priorIndex - matchIndex;
+        if (matchCount < highlightLimit && Math.abs(steps) > matchCount / 2)
+          steps -= Math.sign(steps) * matchCount;
+        for (let i = 0; i < Math.abs(steps); i++)
+          searchOutput(Math.sign(steps));
+      }
+    }
+    const row = term.getSelectionPosition()?.start.y;
+    if (!wasVisible) term.scrollToLine(resizedViewport);
+    else if (
+      row !== undefined &&
+      (row < buffer.viewportY || row >= buffer.viewportY + rows)
+    )
+      term.scrollToLine(Math.max(0, row - Math.floor(rows / 2)));
+  }
   function fit() {
     if (panel.hidden || !active?.fit) return;
-    active.fit.fit();
-    const { cols, rows } = active.term;
+    const term = active.term;
+    const selection = search && term.getSelectionPosition();
+    if (
+      selection &&
+      term.getSelection().toLowerCase() === findQuery.value.toLowerCase()
+    )
+      fitAroundMatch(active, selection);
+    else active.fit.fit();
+    const { cols, rows } = term;
     if (active.ready && (cols !== active.cols || rows !== active.rows)) {
       active.cols = cols;
       active.rows = rows;
@@ -80,6 +154,118 @@ export function installWorkspaceTerminal({ enabled, connect }) {
   new ResizeObserver(scheduleFit).observe(screens);
   // Shell shortcuts belong to the terminal while its input has focus.
   screens.addEventListener("keydown", (event) => event.stopPropagation());
+  function searchOutput(direction = 0) {
+    if (!search) return;
+    const options = {
+      decorations: searchDecorations,
+      incremental: direction === 0,
+    };
+    if (direction < 0) search.findPrevious(findQuery.value, options);
+    else search.findNext(findQuery.value, options);
+  }
+  function closeFind(focus = false) {
+    if (findBar.hidden) return;
+    findBar.hidden = true;
+    findButton.setAttribute("aria-expanded", "false");
+    search?.dispose();
+    search = null;
+    matchIndex = -1;
+    matchCount = 0;
+    if (findQuery.value) active?.term?.clearSelection();
+    findQuery.value = findCount.textContent = "";
+    if (focus) active?.term?.focus();
+  }
+  async function openFind() {
+    const session = active;
+    if (!session?.term) return;
+    if (!findBar.hidden) {
+      findQuery.focus();
+      findQuery.select();
+      return;
+    }
+    const selected = session.term.getSelection();
+    findQuery.value = /[\r\n]/.test(selected) ? "" : selected;
+    findBar.hidden = false;
+    findButton.setAttribute("aria-expanded", "true");
+    findPrev.disabled = findNext.disabled = true;
+    // Fit the reduced viewport before scrolling to the first result.
+    fit();
+    findQuery.focus();
+    findQuery.select();
+    try {
+      searchModule ??= import("./xterm-search.js").catch((error) => {
+        searchModule = null;
+        throw error;
+      });
+      const { SearchAddon } = await searchModule;
+      if (active !== session || findBar.hidden || search) return;
+      const addon = new SearchAddon({ highlightLimit });
+      session.term.loadAddon(addon);
+      search = addon;
+      search.onDidChangeResults(({ resultIndex, resultCount }) => {
+        matchIndex = resultIndex;
+        matchCount = resultCount;
+        findPrev.disabled = findNext.disabled = !resultCount;
+        const total =
+          resultCount === highlightLimit
+            ? resultCount + "+"
+            : String(resultCount);
+        if (!findQuery.value) findCount.textContent = "";
+        else if (!resultCount) findCount.textContent = "No matches";
+        else if (resultIndex >= 0)
+          findCount.textContent = `${resultIndex + 1} of ${total}`;
+        else
+          findCount.textContent =
+            total + (resultCount === 1 ? " match" : " matches");
+      });
+      searchOutput();
+    } catch {
+      if (active === session && !findBar.hidden) {
+        search?.dispose();
+        search = null;
+        findPrev.disabled = findNext.disabled = true;
+        findCount.textContent = "Search unavailable";
+      }
+    }
+  }
+  findButton.onclick = () => {
+    if (findBar.hidden) void openFind();
+    else closeFind(true);
+  };
+  findQuery.oninput = () => searchOutput();
+  findPrev.onclick = () => searchOutput(-1);
+  findBar.onsubmit = (event) => {
+    event.preventDefault();
+    searchOutput(1);
+  };
+  byId("terminal-find-close").onclick = () => closeFind(true);
+  findBar.onkeydown = (event) => {
+    event.stopPropagation();
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeFind(true);
+    } else if (event.target === findQuery && event.key === "Enter") {
+      event.preventDefault();
+      searchOutput(event.shiftKey ? -1 : 1);
+    }
+  };
+  panel.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
+        return;
+      const shortcut =
+        (event.ctrlKey && event.shiftKey && !event.metaKey) ||
+        (event.metaKey && !event.ctrlKey && !event.shiftKey);
+      if (shortcut && !event.altKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        event.stopPropagation();
+        void openFind();
+      }
+    },
+    true,
+  );
   function theme() {
     const colors = getComputedStyle(screens);
     return {
@@ -105,6 +291,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
   );
 
   function select(session, focus = true) {
+    if (active !== session) closeFind();
     active = session;
     for (const entry of sessions.values()) entry.host.hidden = entry !== active;
     tabs.value = String(session.number);
@@ -146,6 +333,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
+    if (active === session) closeFind();
     session.socket?.close();
     session.term?.dispose();
     session.queue.length = 0;
@@ -228,6 +416,8 @@ export function installWorkspaceTerminal({ enabled, connect }) {
       const [{ Terminal }, { FitAddon }] = await modules;
       if (!sessions.has(number)) return;
       const term = (session.term = new Terminal({
+        // The pinned search addon uses xterm's decoration API to highlight scrollback matches.
+        allowProposedApi: true,
         cursorBlink: true,
         scrollback: 5000,
         fontFamily: getComputedStyle(screens).fontFamily,
@@ -239,6 +429,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
       term.loadAddon(session.fit);
       term.open(host);
       if (session === active && !panel.hidden) {
+        updateHeader();
         fit();
         term.focus();
       }
@@ -293,6 +484,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
 
   function hide() {
     if (panel.hidden) return;
+    closeFind();
     panel.hidden = true;
     launch.setAttribute("aria-expanded", "false");
     const target =
