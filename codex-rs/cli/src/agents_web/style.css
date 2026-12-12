@@ -5493,6 +5493,19 @@ approval-command[data-wrap] code {
     display: none;
   }
 }
+@container (max-width: 420px) {
+  .catalog-heading:has(#reset-catalog-filters:not([hidden])) {
+    margin-inline: -4px;
+    column-gap: 0;
+  }
+  .reading .catalog-heading:has(#reset-catalog-filters:not([hidden])) {
+    /* Keep the trailing edge of Refresh clear of the resize handle. */
+    margin-inline: -6px -2px;
+  }
+  .catalog-heading:has(#reset-catalog-filters:not([hidden])) :is(.catalog-name, .catalog-actions) {
+    gap: 0;
+  }
+}
 @container (max-width: 340px) {
   .catalog .catalog-heading h1 {
     font-size: 20px;

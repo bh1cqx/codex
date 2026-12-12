@@ -17506,8 +17506,11 @@ $("saved-views").onclick = () => {
         if ([trigger, modal, document.body].includes(document.activeElement)) {
           focusAfter?.focus({ preventScroll: true });
           if (list.contains(focusAfter)) {
+            const availableHeight = Math.min(list.clientHeight, $("dialog-body").clientHeight);
+            // When a wrapped description fills the list, keep the view name visible.
             const title = focusAfter.querySelector("bdi");
-            (title || focusAfter).scrollIntoView({ block: "nearest" });
+            const target = title && focusAfter.offsetHeight > availableHeight ? title : focusAfter;
+            target.scrollIntoView({ block: "nearest", inline: "nearest" });
           }
         }
       }
