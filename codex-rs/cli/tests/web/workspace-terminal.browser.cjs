@@ -184,7 +184,7 @@ async function check(browser, touch) {
     const toolbar = panel.locator(".terminal-toolbar");
     assert(await toolbar.evaluate(bar => bar.scrollWidth <= bar.clientWidth + 1));
     if (touch) {
-      const targets = await toolbar.locator("button, select").evaluateAll(controls =>
+      const targets = await toolbar.locator("button:not([hidden]), select").evaluateAll(controls =>
         controls.map(control => control.getBoundingClientRect().toJSON()),
       );
       assert(targets.every(target => target.width >= 44 && target.height >= 44));

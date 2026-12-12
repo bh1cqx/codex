@@ -269,6 +269,7 @@ xterm-stylesheet,
   .terminal-toolbar {
     gap: 0;
     padding-inline: 4px;
+    overflow-x: auto;
   }
   .terminal-toolbar h2 {
     position: absolute;
