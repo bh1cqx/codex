@@ -256,6 +256,7 @@ impl OverviewThreads {
 #[derive(Default)]
 pub(super) struct AgentsOverviewState {
     pub(super) cloud_rows: super::cloud_rows::CloudRows,
+    pub(super) tabs: super::session_tabs::SessionTabs,
     pub(super) workspace: super::conversation_workspace::Workspace,
     pub(super) cloud_previews: super::agents_overview_preload::CloudPreviews,
     pub(super) cloud_open: Option<Box<super::cloud_open::CloudOpen>>,
@@ -705,7 +706,9 @@ impl App {
         if self.agents_overview.active_refresh.is_some() {
             return;
         }
-        let visible = self.overview_selected_index().is_some();
+        let refresh_visible = self.overview_selected_index().is_some()
+            || self.has_session_tabs()
+            || self.agents_overview.pin_refresh_requested;
         if let Some((backend_id, handle)) = self
             .agents_overview
             .pending_refresh_backends
@@ -714,7 +717,7 @@ impl App {
             .filter(|&backend_id| {
                 (!self.reconnect.offline || self.selected_backend_id() != backend_id)
                     && !self.agents_overview.cloud_rows.sign_in_required(backend_id)
-                    && (visible || !self.agents_overview.initialized.contains(&backend_id))
+                    && (refresh_visible || !self.agents_overview.initialized.contains(&backend_id))
             })
             .find_map(|backend_id| {
                 self.backend_registry
@@ -834,6 +837,9 @@ impl App {
                     }
                 }
             }
+        }
+        if self.session_tabs_available() {
+            self.chat_widget.request_redraw();
         }
         let Some(selected) = self.overview_selected_index() else {
             return;
@@ -1005,9 +1011,17 @@ impl App {
             .iter()
             .find(|thread| Some(&thread.id) == voice_owner.as_ref())
             .map(|thread| &thread.session_id);
+        let mut pinned_thread_ranks = HashMap::new();
+        for (rank, id) in self.overview_pin_ids().enumerate() {
+            pinned_thread_ranks.entry(id).or_insert(rank);
+        }
         let mut roots = threads
             .iter()
-            .filter(|thread| thread.parent_thread_id.is_none())
+            .filter(|thread| {
+                thread.parent_thread_id.is_none()
+                    || ThreadId::from_string(&thread.id)
+                        .is_ok_and(|id| pinned_thread_ranks.contains_key(&id))
+            })
             .map(|root| (root, agents_overview_group(root, &children)))
             .collect::<Vec<_>>();
         roots.sort_by(|(left, left_group), (right, right_group)| {
@@ -1106,13 +1120,7 @@ impl App {
             }
             view.set_dot_rows(dots, self.overview_selected_index());
         }
-        for (rank, &id) in pins
-            .iter()
-            .flat_map(|(&owner, pins)| pins.ids(self, owner))
-            .enumerate()
-        {
-            view.pinned_thread_ranks.entry(id).or_insert(rank);
-        }
+        view.pinned_thread_ranks = pinned_thread_ranks;
         for (rank, id) in self.threads.overview.archived_pins.iter().enumerate() {
             if self.threads.overview.archived_threads.contains(id) {
                 view.pinned_thread_ranks.insert(*id, rank);
