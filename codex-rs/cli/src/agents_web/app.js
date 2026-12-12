@@ -221,6 +221,7 @@ const connectConsole = () => new WebSocket(socketUrl, ["codex-web", `codex-token
 const workspaceTerminal = installWorkspaceTerminal({
   enabled: Boolean(token) && !diffWindow && !fileWindow,
   connect: connectConsole,
+  beforeOpen: keepCatalogSessionVisible,
 });
 function previewWithoutHistory(params) {
   return (
@@ -6891,14 +6892,16 @@ function focusCatalogRow(id, saved) {
 }
 function positionCatalogRow(target, y) {
   const catalog = $("catalog");
-  const offset =
-    target.getBoundingClientRect().top - catalog.getBoundingClientRect().top;
-  const top = Math.min(
-    Math.max(0, y ?? offset),
-    Math.max(0, catalog.clientHeight - target.offsetHeight),
-  );
-  const delta = offset - top;
-  if (Math.abs(delta) > 0.5) catalog.scrollTop += delta;
+  const box = target.getBoundingClientRect();
+  const offset = box.top - catalog.getBoundingClientRect().top;
+  const lastTop = Math.max(0, catalog.clientHeight - box.height);
+  const top = Math.min(Math.max(0, y ?? offset), lastTop);
+  let next = catalog.scrollTop + offset - top;
+  // At either edge, round the scroll offset so the row's fractional pixels still fit.
+  if (top === 0) next = Math.floor(next);
+  else if (top === lastTop) next = Math.ceil(next);
+  const delta = next - catalog.scrollTop;
+  if (Math.abs(delta) > 0.5) catalog.scrollTop = next;
   return delta;
 }
 
@@ -7039,6 +7042,56 @@ function catalogScrollAnchor() {
   if (!row) return;
   const top = row.getBoundingClientRect().top;
   if (top < bounds.bottom) return { row, y: top - bounds.top };
+}
+
+function keepCatalogSessionVisible() {
+  const catalog = $("catalog");
+  const focused = document.activeElement;
+  if (
+    !catalog.clientHeight || !catalogIsShown() ||
+    (catalog.contains(focused) && !focused.closest(".session-entry"))
+  ) return;
+  const originalScroll = catalog.scrollTop;
+  const entry = originalScroll
+    ? catalogScrollAnchor()?.row
+    : $("session-list").firstElementChild;
+  const row = visibleSession(entry, "nextElementSibling");
+  if (!row) return;
+  const pane = catalog.getBoundingClientRect();
+  const first = row.getBoundingClientRect();
+  if (!first.height || first.top < pane.top - 1 || first.bottom > pane.bottom + 1) return;
+  const originalY = first.top - pane.top;
+  const contentTop = originalScroll + originalY;
+  const visit = state?.selectedId, account = state?.catalogAccount;
+  const scope = catalogReturnScope();
+  const interaction = new AbortController();
+  let lastScroll = originalScroll;
+  const resize = new ResizeObserver(reveal);
+  function stop() {
+    interaction.abort();
+    resize.disconnect();
+  }
+  function ownsPosition() {
+    return !interaction.signal.aborted && catalog.contains(row) && catalogIsShown() &&
+      state?.selectedId === visit && state?.catalogAccount === account && catalogReturnScope() === scope &&
+      catalog.clientHeight > 0 && row.offsetHeight > 0 && Math.abs(catalog.scrollTop - lastScroll) <= 1 &&
+      Math.abs(catalogRowTop(row, catalog) - contentTop) <= 1;
+  }
+  function reveal() {
+    if (!ownsPosition()) return stop();
+    // The row's original position is clamped to the space left above the terminal.
+    positionCatalogRow(row, originalY);
+    lastScroll = catalog.scrollTop;
+  }
+  const events = { capture: true, passive: true, signal: interaction.signal };
+  for (const type of ["pointerdown", "touchstart", "wheel", "keydown", "input", "focusin"])
+    catalog.addEventListener(type, stop, events);
+  resize.observe(catalog);
+  return () => {
+    const restore = lastScroll !== originalScroll && ownsPosition();
+    stop();
+    if (restore) catalog.scrollTop = originalScroll;
+  };
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner;
