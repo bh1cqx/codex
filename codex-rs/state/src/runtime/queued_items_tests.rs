@@ -195,6 +195,72 @@ async fn fifo_dispatch_preserves_edits_reordering_and_pagination() {
 }
 
 #[tokio::test]
+async fn conditional_queue_updates_preserve_reorders_and_reject_competing_writes() {
+    let (runtime, thread) = runtime_with_thread().await;
+    let other = StateRuntime::init(runtime.sqlite().clone(), "test-provider".to_string())
+        .await
+        .unwrap();
+    let queue = runtime.thread_queue();
+    let peer = other.thread_queue();
+    let original = queue
+        .enqueue(thread, r#"{ "text": "before" }"#)
+        .await
+        .unwrap();
+    let next = queue
+        .enqueue(thread, r#"{"text":"neighbor"}"#)
+        .await
+        .unwrap();
+    peer.reorder(thread, &[next.id.clone(), original.id.clone()])
+        .await
+        .unwrap();
+    let (left, right) = tokio::join!(
+        queue.update_if_matches(
+            thread,
+            &original.id,
+            r#"{"text":"left"}"#,
+            Some(&original.payload)
+        ),
+        peer.update_if_matches(
+            thread,
+            &original.id,
+            r#"{"text":"right"}"#,
+            Some(&original.payload)
+        ),
+    );
+    let winners: Vec<_> = [left.unwrap(), right.unwrap()]
+        .into_iter()
+        .flatten()
+        .collect();
+    assert_eq!(winners.len(), 1);
+    assert_eq!(winners[0].id, original.id);
+    assert_eq!(
+        peer.list_page(thread, 0, 2).await.unwrap(),
+        vec![next.clone(), winners[0].clone()]
+    );
+    assert!(
+        queue
+            .update_if_matches(
+                ThreadId::new(),
+                &original.id,
+                "{}",
+                Some(&winners[0].payload)
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    peer.delete(thread, &original.id).await.unwrap();
+    assert!(
+        queue
+            .update_if_matches(thread, &original.id, "{}", Some(&winners[0].payload))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(queue.list_page(thread, 0, 2).await.unwrap(), vec![next]);
+}
+
+#[tokio::test]
 async fn queue_operations_cannot_mutate_another_threads_messages() {
     let (runtime, thread_id) = runtime_with_thread().await;
     let queue = runtime.thread_queue();

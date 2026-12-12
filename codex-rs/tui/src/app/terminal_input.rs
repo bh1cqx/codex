@@ -130,10 +130,15 @@ impl App {
             let Some(key) = self.route_conversation_key(tui, key_event, &input) else {
                 return Ok(AppRunControl::Continue);
             };
-            if self.handle_side_focus_key(tui, app_server, key).await {
-                return Ok(AppRunControl::Continue);
-            }
             input.event = TuiEvent::Key(key);
+        }
+        if Box::pin(self.handle_session_tabs_event(tui, app_server, &input.event)).await {
+            return Ok(AppRunControl::Continue);
+        }
+        if let TuiEvent::Key(key) = input.event
+            && self.handle_side_focus_key(tui, app_server, key).await
+        {
+            return Ok(AppRunControl::Continue);
         }
         if !input.composer_paste
             && Box::pin(self.handle_sidebar_input(tui, app_server, &input.event)).await
