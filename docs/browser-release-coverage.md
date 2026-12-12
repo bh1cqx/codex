@@ -1,6 +1,6 @@
 # Browser coverage of stable releases
 
-The browser worktree is based on upstream `rust-v0.177.3` at `58a34cdec079`. The console connects to a local app server. A terminal or hosted-client feature needs a corresponding local protocol operation before the browser can offer it. [Upstream releases](https://github.com/openai/codex/releases) · [App-server protocol](../codex-rs/app-server-protocol/schema/typescript/v2)
+The browser worktree is based on upstream `rust-v0.177.4` at `50c90d2e9294`. The console connects to a local app server. A terminal or hosted-client feature needs a corresponding local protocol operation before the browser can offer it. [Upstream releases](https://github.com/openai/codex/releases) · [App-server protocol](../codex-rs/app-server-protocol/schema/typescript/v2)
 
 | Release | Coverage in the browser | Remaining work |
 | --- | --- | --- |
@@ -12,5 +12,6 @@ The browser worktree is based on upstream `rust-v0.177.3` at `58a34cdec079`. The
 | [0.177.0](https://github.com/openai/codex/releases/tag/rust-v0.177.0) | Plugin mentions survive prompt recall. Main and side conversations have separate input state. | Check the local wire representation of hosted automation review cards before exposing review actions. |
 | [0.177.1](https://github.com/openai/codex/releases/tag/rust-v0.177.1) | The browser consumes buffering notifications and daemon-reported context usage. The patch also changes binary compatibility and audio token estimates. | Recheck the buffering indication against a server that releases and resumes a stream. |
 | [0.177.3](https://github.com/openai/codex/releases/tag/rust-v0.177.3) | The model picker uses the selected provider's models, reasoning efforts and advertised service tiers. The loaded session's effective feature flags constrain the tier choices. Model and tier changes apply together to subsequent turns. | Keep independent and shared speed settings, provider changes and older catalogs covered. [Service-tier fixture](../codex-rs/cli/tests/web/model-service-tiers.browser.cjs) · [Provider-switch fixture](../codex-rs/cli/tests/web/model-providers.browser.cjs) |
+| [0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) | The app server selects access settings for composer predictions independently of the source turn. The browser’s **Suggested follow-up** dialog lets the user review a prompt from a reply and add it to the active draft. | The desktop and touch fixture checks that reviewing and accepting a suggestion issue zero sampling or turn requests. [Follow-up fixture](../codex-rs/cli/tests/web/followup-suggestions.browser.cjs) |
 
 For the next stable release, check the published release and its tag, compare the implemented request and notification schemas, and add a row with the browser entry point or the remaining user-visible gap. Preview tags are separate from published stable releases.

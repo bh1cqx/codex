@@ -33,6 +33,8 @@ async function verify(browser, touch) {
         [
           "turn/start",
           "turn/steer",
+          "thread/sample",
+          "thread/sample/cancel",
           "thread/queue/add",
           "thread/queue/set",
           "thread/compact/start",
