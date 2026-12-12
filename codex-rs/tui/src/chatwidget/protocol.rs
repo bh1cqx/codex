@@ -182,6 +182,11 @@ impl ChatWidget {
                 if replay_kind.is_none() {
                     self.set_awaiting_cloud_turn(/*awaiting*/ false);
                 }
+                if let Some(carrier) =
+                    crate::stream_retry::latest_input_is_carrier(&notification.turn)
+                {
+                    self.observe_stream_retry_input(&notification.turn.id, carrier);
+                }
                 self.turn_lifecycle.has_turn_history = true;
                 if self
                     .bottom_pane
@@ -385,7 +390,9 @@ impl ChatWidget {
                             Some(notification.turn_id),
                             notification.error.misalignment,
                         );
-                    } else {
+                    } else if !self
+                        .quiet_stream_retry_error(&notification.turn_id, &notification.error)
+                    {
                         self.handle_non_retry_error(
                             notification.error.message,
                             notification.error.codex_error_info,
@@ -606,6 +613,9 @@ impl ChatWidget {
         // this TUI already rendered locally. Once that turn ends, another
         // client can submit the same text and it still needs its own user cell.
         self.last_rendered_user_message_display = None;
+        if let Some(carrier) = crate::stream_retry::latest_input_is_carrier(&notification.turn) {
+            self.observe_stream_retry_input(&notification.turn.id, carrier);
+        }
         let finish_questions = replay_kind.is_none() && self.owns_questions(&notification.turn.id);
         if matches!(
             notification.turn.status,
@@ -695,7 +705,8 @@ impl ChatWidget {
                 let error = notification
                     .turn
                     .error
-                    .or_else(|| recourse.as_mut()?.deferred_error.take());
+                    .or_else(|| recourse.as_mut()?.deferred_error.take())
+                    .filter(|error| !self.quiet_stream_retry_error(&notification.turn.id, error));
                 if let Some(error) = error {
                     if replay_kind.is_none()
                         && error.codex_error_info
@@ -748,7 +759,11 @@ impl ChatWidget {
                 content, client_id, ..
             } if replay_kind.is_none() => {
                 self.hold_cloud_steer_retry(&notification.turn_id, client_id.as_deref());
-                self.note_realtime_user_item_started(&notification.turn_id, &content);
+                let carrier = crate::stream_retry::is_carrier_input(client_id.as_deref(), &content);
+                self.observe_stream_retry_input(&notification.turn_id, carrier);
+                if !carrier {
+                    self.note_realtime_user_item_started(&notification.turn_id, &content);
+                }
             }
             ThreadItemPayload::UserMessage { content, .. }
                 if realtime::realtime_delegation_input(&content).is_some() =>
@@ -758,6 +773,7 @@ impl ChatWidget {
             ThreadItemPayload::AgentMessage {
                 id,
                 text,
+                phase,
                 questions,
                 ..
             } => {
@@ -771,13 +787,14 @@ impl ChatWidget {
                         .transcript
                         .has_replayed_cloud_text(&notification.turn_id, &id)
                     || questions.is_some()
-                    || text.is_empty()
                 {
                     return;
                 }
                 let key = (notification.turn_id, id);
+                self.transcript.agent_message_phase = phase.map(|phase| (key.clone(), phase));
                 // A tool can interrupt this item and cause a second start before completion.
-                if self.transcript.active_streamed_agent_message.as_ref() != Some(&key)
+                if !text.is_empty()
+                    && self.transcript.active_streamed_agent_message.as_ref() != Some(&key)
                     && self.transcript.last_flushed_agent_message.as_ref() != Some(&key)
                 {
                     // ItemStarted carries initial text, even when history already restored it.
