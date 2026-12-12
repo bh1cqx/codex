@@ -129,6 +129,12 @@
   }
 }
 #navigator {
+  /* Keep the search field in place as filtered and live results change height. */
+  --navigator-top: max(7.5dvh, env(safe-area-inset-top));
+  margin-block-start: var(--navigator-top);
+  max-height: calc(
+    100dvh - var(--navigator-top) - max(7.5dvh, env(safe-area-inset-bottom))
+  );
   padding: 14px;
   width: min(520px, calc(100% - 24px));
 }
