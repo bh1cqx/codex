@@ -75,6 +75,305 @@ fn contains_text(buffer: &Buffer, text: &str) -> bool {
         })
 }
 
+fn status_header_text(widget: &ChatWidget) -> Option<String> {
+    widget
+        .status_header
+        .as_ref()
+        .and_then(crate::bottom_pane::StatusLine::as_native)
+        .map(|line| line.line.to_string())
+}
+
+#[tokio::test]
+async fn status_header_tracks_current_thread_and_branch_without_changing_footer() {
+    let (mut widget, _sender, _events, _operations) = make_chatwidget_manual_with_sender().await;
+    let thread_id = ThreadId::new();
+    widget.thread_id = Some(thread_id);
+    widget.local_settings.tui.terminal_title = Some(vec![]);
+    widget.local_settings.tui.status_line = Some(vec!["model-name".into()]);
+    widget.local_settings.tui.status_header = Some(vec!["thread-name".into(), "git-branch".into()]);
+    widget.on_thread_name_updated(thread_id, Some("First task".into()));
+    let footer = widget.bottom_pane.status_line_content().cloned();
+    assert_eq!(status_header_text(&widget).as_deref(), Some("First task"));
+
+    let first_cwd = widget.config.cwd.to_path_buf();
+    assert_eq!(widget.status_line_branch_cwd.as_ref(), Some(&first_cwd));
+    widget.set_status_line_branch(first_cwd.clone(), Some("feature/first".into()));
+    assert_eq!(
+        status_header_text(&widget).as_deref(),
+        Some("First task · feature/first")
+    );
+    widget.on_thread_name_updated(ThreadId::new(), Some("Unrelated task".into()));
+    widget.on_thread_name_updated(thread_id, Some("Renamed task".into()));
+    assert_eq!(
+        status_header_text(&widget).as_deref(),
+        Some("Renamed task · feature/first")
+    );
+
+    let second_cwd = crate::test_support::test_path_buf("/tmp/second-project");
+    widget.current_cwd = PathUri::from_host_native_path(&second_cwd).expect("valid test path");
+    widget.refresh_status_surfaces();
+    widget.set_status_line_branch(first_cwd, Some("stale-branch".into()));
+    assert_eq!(status_header_text(&widget).as_deref(), Some("Renamed task"));
+    widget.set_status_line_branch(second_cwd, Some("feature/second".into()));
+    assert_eq!(
+        status_header_text(&widget).as_deref(),
+        Some("Renamed task · feature/second")
+    );
+    assert_eq!(widget.bottom_pane.status_line_content(), footer.as_ref());
+
+    widget.local_settings.tui.status_header = Some(vec![]);
+    widget.refresh_status_surfaces();
+    assert_eq!(status_header_text(&widget), None);
+    assert_eq!(widget.bottom_pane.status_line_content(), footer.as_ref());
+}
+
+#[tokio::test]
+async fn status_header_reserves_one_row_and_yields_to_the_composer() {
+    let (mut widget, _sender, _events, _operations) = make_chatwidget_manual_with_sender().await;
+    widget.local_settings.tui.terminal_title = Some(vec![]);
+    widget.local_settings.tui.status_line = Some(vec![]);
+    widget.thread_name = Some("Header for this session".into());
+    widget.handle_paste("draft stays editable".into());
+    widget.refresh_status_surfaces();
+    let width = 80;
+    let height = widget.as_renderable().desired_height(width);
+    let render = |widget: &ChatWidget, height| {
+        let area = Rect::new(/*x*/ 3, /*y*/ 7, width, height);
+        let content = widget.as_renderable();
+        let mut buffer = Buffer::empty(area);
+        content.render(area, &mut buffer);
+        (buffer, content.cursor_pos(area), content.cursor_style(area))
+    };
+    let before = render(&widget, height);
+    let (cursor_x, cursor_y) = before.1.expect("editable composer");
+
+    widget.local_settings.tui.status_header = Some(vec!["thread-name".into()]);
+    widget.refresh_status_surfaces();
+    assert_eq!(widget.as_renderable().desired_height(width), height + 1);
+    let after = render(&widget, height + 1);
+    assert!(contains_text(&after.0, "Header for this session"));
+    assert!(contains_text(&after.0, "draft stays editable"));
+    assert_eq!(after.1, Some((cursor_x, cursor_y + 1)));
+    assert_eq!(after.2, before.2);
+
+    let crowded = render(&widget, height);
+    assert_eq!(crowded, before);
+
+    for (fg, bg) in [
+        ((230, 230, 230), (20, 20, 20)),
+        ((20, 20, 20), (250, 250, 250)),
+    ] {
+        let painted = crate::terminal_palette::with_test_default_colors(
+            crate::terminal_probe::DefaultColors { fg, bg },
+            || render(&widget, height + 1).0,
+        );
+        let header = painted.area.rows().next().expect("header row");
+        let background = painted[(header.x, header.y)].bg;
+        assert_ne!(background, ratatui::style::Color::Reset);
+        assert_ne!(background, ratatui::style::Color::Rgb(bg.0, bg.1, bg.2));
+        assert!(
+            header
+                .positions()
+                .all(|position| painted[position].bg == background)
+        );
+        assert_eq!(
+            painted[(header.x, header.bottom())].bg,
+            ratatui::style::Color::Reset
+        );
+    }
+}
+
+#[tokio::test]
+async fn status_header_does_not_cover_agent_or_selection_views() {
+    let (mut widget, _sender, _events, _operations) = make_chatwidget_manual_with_sender().await;
+    widget.local_settings.tui.terminal_title = Some(vec![]);
+    widget.local_settings.tui.status_header = Some(vec!["thread-name".into()]);
+    widget.thread_name = Some("Header must stay hidden".into());
+    widget.refresh_status_surfaces();
+    widget.show_selection_view(crate::bottom_pane::SelectionViewParams {
+        view_id: Some(crate::app::AGENTS_OVERVIEW_VIEW_ID),
+        title: Some("Agent command center".into()),
+        items: vec![crate::bottom_pane::SelectionItem {
+            name: "Another session".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let frame = render_frame(&widget, /*width*/ 80);
+    assert!(contains_text(&frame, "Another session"));
+    assert!(!contains_text(&frame, "Header must stay hidden"));
+}
+
+#[test]
+fn status_header_preserves_distinct_readable_colors() {
+    let bright = [(125, 173, 237), (110, 196, 153), (222, 155, 228)];
+    for (fg, bg, colors) in [
+        ((230, 230, 230), (20, 20, 20), bright),
+        ((230, 230, 230), (48, 48, 48), bright),
+        (
+            (20, 20, 20),
+            (250, 250, 250),
+            [(28, 65, 112), (25, 84, 52), (101, 33, 92)],
+        ),
+    ] {
+        let content: crate::bottom_pane::StatusLine = Line::from(
+            ["M", "C", "B"]
+                .into_iter()
+                .zip(colors)
+                .map(|(label, color)| {
+                    Span::styled(
+                        label,
+                        Style::default().fg(crate::terminal_palette::rgb_color(color)),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into();
+        crate::terminal_palette::with_test_default_colors(
+            crate::terminal_probe::DefaultColors { fg, bg },
+            || {
+                let area = Rect::new(0, 0, 12, 1);
+                let mut buffer = Buffer::empty(area);
+                StatusHeader {
+                    content: &content,
+                    unfocused: false,
+                }
+                .render(area, &mut buffer);
+                for (index, color) in colors.into_iter().enumerate() {
+                    let x = crate::ui_consts::LIVE_PREFIX_COLS + index as u16;
+                    assert_eq!(
+                        buffer[(x, 0)].fg,
+                        crate::terminal_palette::rgb_color(color),
+                        "label {index} on background {bg:?}"
+                    );
+                }
+            },
+        );
+    }
+}
+
+#[tokio::test]
+async fn status_header_context_meter_warns_near_capacity_without_changing_footer() {
+    let (mut widget, _sender, _events, _operations) = make_chatwidget_manual_with_sender().await;
+    widget.local_settings.tui.status_header = Some(vec!["context-used".into()]);
+    widget.local_settings.tui.status_line = Some(vec!["context-used".into()]);
+    widget.token_usage_pending = false;
+    for use_colors in [true, false] {
+        widget.local_settings.tui.status_line_use_colors = use_colors;
+        for (total_tokens, header, footer, warning) in [
+            (0, "ctx 0% ▱▱▱▱▱", "Context 0% used", None),
+            (12_700, "ctx 70% ▰▰▰▱▱", "Context 70% used", None),
+            (12_790, "ctx 79% ▰▰▰▱▱", "Context 79% used", None),
+            (
+                12_800,
+                "ctx 80% ▰▰▰▰▱",
+                "Context 80% used",
+                Some(Style::default().yellow()),
+            ),
+            (
+                12_940,
+                "ctx 94% ▰▰▰▰▱",
+                "Context 94% used",
+                Some(Style::default().yellow()),
+            ),
+            (
+                12_950,
+                "ctx 95% ▰▰▰▰▱",
+                "Context 95% used",
+                Some(Style::default().red().bold()),
+            ),
+            (
+                16_000,
+                "ctx 100% ▰▰▰▰▰",
+                "Context 100% used",
+                Some(Style::default().red().bold()),
+            ),
+        ] {
+            let usage = TokenUsage {
+                total_tokens,
+                ..Default::default()
+            };
+            widget.token_info = Some(TokenUsageInfo {
+                total_token_usage: usage.clone(),
+                last_token_usage: usage,
+                model_context_window: Some(13_000),
+            });
+            widget.refresh_status_surfaces();
+            assert_eq!(status_header_text(&widget).as_deref(), Some(header));
+            assert_eq!(widget.status_line_text().as_deref(), Some(footer));
+            let header_style = widget
+                .status_header
+                .as_ref()
+                .and_then(crate::bottom_pane::StatusLine::as_native)
+                .expect("header")
+                .line
+                .spans[0]
+                .style;
+            if let Some(warning) = warning.filter(|_| use_colors) {
+                assert_eq!(
+                    header_style.fg,
+                    Some(crate::style::readable_color_on(
+                        warning.fg.expect("warning color"),
+                        None,
+                    ))
+                );
+                assert_eq!(header_style.add_modifier, warning.add_modifier);
+            } else {
+                let footer_style = widget
+                    .status_line_content()
+                    .and_then(crate::bottom_pane::StatusLine::as_native)
+                    .expect("footer")
+                    .line
+                    .spans[0]
+                    .style;
+                assert_eq!(header_style, footer_style);
+            }
+        }
+    }
+    widget.token_usage_pending = true;
+    widget.refresh_status_surfaces();
+    assert_eq!(status_header_text(&widget), None);
+}
+
+#[tokio::test]
+async fn status_header_omits_unavailable_items_and_warns_once_for_invalid_items() {
+    let (mut widget, _sender, mut events, _operations) = make_chatwidget_manual_with_sender().await;
+    widget.local_settings.tui.terminal_title = Some(vec![]);
+    widget.thread_id = Some(ThreadId::new());
+    widget.local_settings.tui.status_header = Some(vec![
+        "unknown-header-item".into(),
+        "thread-name".into(),
+        "five-hour-limit".into(),
+    ]);
+    widget.thread_name = Some("Visible title".into());
+    widget.rate_limit_snapshots_by_limit_id.clear();
+    widget.refresh_status_surfaces();
+    widget.refresh_status_surfaces();
+    assert_eq!(
+        status_header_text(&widget).as_deref(),
+        Some("Visible title")
+    );
+
+    let warnings = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            AppEvent::InsertHistoryCell(cell) => Some(
+                cell.transcript_lines(/*width*/ 160)
+                    .iter()
+                    .map(Line::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            _ => None,
+        })
+        .filter(|text| text.contains("Ignored invalid status header items"))
+        .count();
+    assert_eq!(warnings, 1);
+
+    widget.local_settings.tui.status_header = Some(vec!["five-hour-limit".into()]);
+    widget.refresh_status_surfaces();
+    assert_eq!(status_header_text(&widget), None);
+}
+
 #[tokio::test]
 async fn owned_bottom_pane_preserves_draft_cursor_and_read_only_notice() {
     let (mut widget, _sender, _events, _operations) = make_chatwidget_manual_with_sender().await;

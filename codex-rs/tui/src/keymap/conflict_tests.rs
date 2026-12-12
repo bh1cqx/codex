@@ -268,18 +268,42 @@ fn view_navigation_yields_to_existing_keys_and_chord_prefixes() {
         ("agents", "search"),
         ("list", "move_down"),
     ] {
-        let config =
-            serde_json::from_value(json!({context: {action: ["alt-shift-left", "alt-l x"]}}))
-                .unwrap();
+        let config = serde_json::from_value(json!({
+            context: {action: ["alt-shift-left", "alt-l x"]},
+            "chat": {"session_tab_previous": [], "session_tab_next": []}
+        }))
+        .unwrap();
         let runtime = RuntimeKeymap::from_config(&config).unwrap();
         assert_eq!(runtime.app.back, vec![key_hint::alt(KeyCode::Char('h'))]);
         assert_eq!(runtime.app.forward, [right]);
     }
 
-    let config = toml::from_str("[global]\nhide_all_sidebars = 'alt-l x'").unwrap();
+    let config =
+        toml::from_str("[global]\nhide_all_sidebars = 'alt-l x'\n[chat]\nsession_tab_next = []")
+            .unwrap();
     let classic = RuntimeKeymap::from_config(&config).unwrap();
     let workspace = RuntimeKeymap::for_session(&config, /*workspace*/ true).unwrap();
-    assert_eq!(classic.app.forward, RuntimeKeymap::defaults().app.forward);
+    assert_eq!(
+        classic.app.forward,
+        [right, key_hint::alt(KeyCode::Char('l'))]
+    );
     assert_eq!(workspace.app.forward, [right]);
     assert_eq!(workspace.app.back, classic.app.back);
+}
+
+#[test]
+fn view_navigation_preserves_pinned_tab_shortcuts_and_honors_remaps() {
+    let defaults = RuntimeKeymap::defaults();
+    let h = crate::key_hint::alt(crossterm::event::KeyCode::Char('h'));
+    let l = crate::key_hint::alt(crossterm::event::KeyCode::Char('l'));
+    assert!(defaults.chat.session_tab_previous.contains(&h));
+    assert!(defaults.chat.session_tab_next.contains(&l));
+    assert!(!defaults.app.back.contains(&h));
+    assert!(!defaults.app.forward.contains(&l));
+
+    let config = toml::from_str("[global]\nback = 'alt-h'\n[chat]\nsession_tab_next = []").unwrap();
+    let runtime = RuntimeKeymap::from_config(&config).unwrap();
+    assert_eq!(runtime.app.back, [h]);
+    assert!(!runtime.chat.session_tab_previous.contains(&h));
+    assert!(runtime.app.forward.contains(&l));
 }
