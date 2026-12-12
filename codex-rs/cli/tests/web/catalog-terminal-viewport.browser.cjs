@@ -87,11 +87,16 @@ async function check(browser, width, height, touch) {
     await frames();
     await expect.poll(async () => (await visible()).includes(initial[0])).toBe(true);
 
-    const box = await rows.first().boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    const beforeWheel = await scroll();
-    await page.mouse.wheel(0, 480);
-    await expect.poll(scroll).toBeGreaterThan(beforeWheel + 80);
+    const beforeMove = await scroll();
+    if (touch && browser.browserType().name() === "webkit") {
+      // Mobile WebKit's automation driver supports catalog keyboard navigation here.
+      await rows.first().press("End");
+    } else {
+      const box = await rows.first().boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, 480);
+    }
+    await expect.poll(scroll).toBeGreaterThan(beforeMove + 80);
     await frames();
     const chosen = await visible();
     assert(chosen.length && !chosen.includes(initial[0]));

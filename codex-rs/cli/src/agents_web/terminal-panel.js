@@ -68,6 +68,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
     resizeFrame,
     revealFrame,
     scrollGesture,
+    selectionContact,
+    previousTap,
     drag;
   launch.disabled = !enabled;
   if (!enabled) return { show() {}, reset() {} };
@@ -310,6 +312,63 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
   const endScrollGesture = () => { scrollGesture = undefined; };
   screens.addEventListener("touchend", endScrollGesture, { passive: true });
   screens.addEventListener("touchcancel", endScrollGesture, { passive: true });
+  function resetTouchSelection() {
+    selectionContact = undefined;
+    previousTap = undefined;
+  }
+  function withinTapDistance(tap, x, y) {
+    return Math.hypot(x - tap.x, y - tap.y) <= 8;
+  }
+  const selectionEvents = { capture: true, passive: true };
+  screens.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "touch" || !event.isPrimary) return resetTouchSelection();
+    selectionContact = {
+      id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp, session: active,
+    };
+  }, selectionEvents);
+  screens.addEventListener("pointermove", (event) => {
+    const contact = selectionContact;
+    if (contact && contact.id === event.pointerId && !withinTapDistance(contact, event.clientX, event.clientY))
+      resetTouchSelection();
+  }, selectionEvents);
+  screens.addEventListener("pointercancel", resetTouchSelection, selectionEvents);
+  screens.addEventListener("pointerup", (event) => {
+    const contact = selectionContact;
+    if (!contact || contact.id !== event.pointerId || event.timeStamp - contact.time > 500 ||
+        !withinTapDistance(contact, event.clientX, event.clientY)) return resetTouchSelection();
+    selectionContact = { x: event.clientX, y: event.clientY, time: event.timeStamp, session: contact.session, released: true };
+  }, selectionEvents);
+  screens.addEventListener("click", (event) => {
+    const tap = selectionContact, prior = previousTap;
+    resetTouchSelection();
+    const term = active?.term;
+    if (
+      !tap?.released || tap.session !== active || !term || !event.isTrusted || event.defaultPrevented ||
+      event.button !== 0 || event.detail < 1 || event.detail > 2 || event.timeStamp - tap.time > 600 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || term.modes.mouseTrackingMode !== "none" ||
+      event.target.closest?.(".scrollbar") || active.host.querySelector(".composition-view.active")
+    ) return;
+    const input = term.textarea.getBoundingClientRect();
+    if (tap.x >= input.left && tap.x < input.right && tap.y >= input.top && tap.y < input.bottom) return;
+    const screen = document.elementFromPoint(tap.x, tap.y)?.closest(".xterm-screen");
+    if (!screen || !active.host.contains(screen)) return;
+    const nativeDouble = event.detail === 2;
+    if (nativeDouble && event.target !== term.textarea && screen.contains(event.target)) return;
+    if (!prior || prior.session !== active || !withinTapDistance(prior, tap.x, tap.y) ||
+        (!nativeDouble && tap.time - prior.time > 450)) {
+      previousTap = tap;
+      return;
+    }
+    // Some touch browsers send two single clicks or move both mouse clicks to
+    // the input. Use xterm's word boundaries at the original cell.
+    event.preventDefault();
+    const click = {
+      bubbles: true, cancelable: true, composed: true, view: window, detail: 2, button: 0,
+      clientX: tap.x, clientY: tap.y,
+    };
+    screen.dispatchEvent(new MouseEvent("mousedown", { ...click, buttons: 1 }));
+    screen.dispatchEvent(new MouseEvent("mouseup", { ...click, buttons: 0 }));
+  }, true);
   // Shell shortcuts belong to the terminal while its input has focus.
   screens.addEventListener("keydown", (event) => event.stopPropagation());
   function searchOutput(direction = 0) {
@@ -450,6 +509,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
 
   function select(session, focus = true) {
     scrollGesture = undefined;
+    resetTouchSelection();
     if (active !== session) closeFind();
     active = session;
     for (const entry of sessions.values()) entry.host.hidden = entry !== active;
@@ -649,6 +709,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
   function hide() {
     if (panel.hidden) return;
     scrollGesture = undefined;
+    resetTouchSelection();
     if (nameDialog.open) nameDialog.close();
     closeFind();
     panel.hidden = true;
