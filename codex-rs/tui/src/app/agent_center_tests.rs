@@ -1730,8 +1730,10 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     app.scroll_transcript(/*rows*/ -10);
     app.render_chat_widget_frame(&mut tui, wide)?;
     let before = buffer_text(tui.terminal.previous_buffer());
-    let first = before.lines().next().unwrap().trim();
-    assert!(first.starts_with("Response row"));
+    let (tab, transcript) = before.split_once('\n').expect("pinned session tab");
+    assert!(tab.contains(title));
+    let first = transcript.lines().next().unwrap();
+    assert!(first.starts_with("Response row "));
     assert_eq!(
         app.chat_widget.composer_text_with_pending(),
         "Keep this draft"
@@ -1792,13 +1794,19 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
         let screen = buffer_text(buffer);
         assert_eq!(app.workspace_center_owns_input(), center_focused, "{label}");
         if size == wide && wide_styles.len() < 2 {
+            let center_width = usize::from(app.conversation_frame.command_center.unwrap().width);
             wide_styles.push([title, "All 1", "Keep this draft"].map(|text| {
-                let (row, prefix) = screen
+                let in_center = text != "Keep this draft";
+                let (column, row) = screen
                     .lines()
                     .enumerate()
-                    .find_map(|(row, line)| Some((row, line.split_once(text)?.0)))
+                    .find_map(|(row, line)| {
+                        let column = line.split_once(text)?.0.chars().count();
+                        ((column < center_width) == in_center)
+                            .then_some((column as u16, row as u16))
+                    })
                     .expect("visible task, filter and draft");
-                buffer[(prefix.chars().count() as u16, row as u16)].style()
+                buffer[(column, row)].style()
             }));
         }
         if label == "Wide conversation" {
@@ -1862,7 +1870,7 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     let bottom = app.render_chat_widget_frame(&mut tui, wide)?;
     let screen = buffer_text(tui.terminal.previous_buffer());
     assert!(screen.contains(title));
-    assert!(screen.lines().next().unwrap().ends_with(first));
+    assert!(screen.lines().nth(1).unwrap().ends_with(first));
     assert!(bottom.contains(tui.terminal.last_known_cursor_pos));
     assert_eq!(
         app.chat_widget.composer_text_with_pending(),
@@ -2029,12 +2037,14 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     let (header, body) = returned.split_once('\n').expect("restore header");
     assert_eq!(header.trim(), "‹");
     // The restore header replaces the last visible transcript row, without moving its start.
-    let mut original = before.lines().collect::<Vec<_>>();
+    let mut original = transcript.lines().collect::<Vec<_>>();
     let transcript_rows = original
         .iter()
         .take_while(|row| row.starts_with("Response row "))
         .count();
     original.remove(transcript_rows - 1);
+    let (tab, body) = body.split_once('\n').expect("pinned session tab");
+    assert!(tab.contains("Investigate retry"));
     assert_eq!(body, original.join("\n"));
 
     app.local_settings.tui.keymap = serde_json::from_value(serde_json::json!({

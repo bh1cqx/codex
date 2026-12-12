@@ -286,6 +286,7 @@ mod safety_recourse;
 mod server_version_notice;
 mod session_lifecycle;
 mod session_picker;
+mod session_tabs;
 mod side;
 mod side_focus;
 mod side_pane;
@@ -1105,7 +1106,7 @@ impl App {
         }
         if self.reconnect.offline
             && !transcript_owns_input
-            && self.chooser_focus() != Some(sidebar::PaneFocus::Sidebar)
+            && self.panel_focus() != Some(sidebar::PaneFocus::Sidebar)
             && !self.chat_widget.keymap_contexts().is_warnings()
             && !self
                 .chat_widget
@@ -1244,6 +1245,9 @@ impl App {
             event
         };
 
+        if Box::pin(self.handle_session_tabs_event(tui, app_server, &event)).await {
+            return Ok(AppRunControl::Continue);
+        }
         if let TuiEvent::Key(key) = &event
             && self.handle_side_focus_key(tui, app_server, *key).await
         {

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::compact::build_compaction_replacement_history;
+use crate::compact_model_fallback::current_model_fallback_available;
 use crate::context::world_state::split_prefix_updates;
 use crate::context_manager::updates::merge_world_state_updates;
 use crate::session::CompactedHistoryInstallation;
@@ -134,6 +135,9 @@ async fn build_and_install_compaction(
         let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
             codex_hooks::SamplingKind::ForegroundCompaction,
         );
+        let foreground = !matches!(compaction_metadata.phase(), CompactionPhase::PostTurn);
+        let fallback_available =
+            current_model_fallback_available(turn_context, &replacement_step_context.turn);
         let attempt = run_remote_compact_v2_attempt(
             &mut request,
             sess,
@@ -141,7 +145,10 @@ async fn build_and_install_compaction(
             &compaction_trace,
             compaction_metadata,
             analytics_details,
-            RemoteCompactV2AttemptInput::Foreground(client_session.as_deref_mut()),
+            RemoteCompactV2AttemptInput::Foreground {
+                client: client_session.as_deref_mut(),
+                retry_early_close: foreground && !fallback_available,
+            },
         )
         .await;
         let (attempt, compaction_turn_context) = match attempt {
@@ -167,7 +174,10 @@ async fn build_and_install_compaction(
                     &fallback_compaction_trace,
                     compaction_metadata,
                     analytics_details,
-                    RemoteCompactV2AttemptInput::Foreground(client_session),
+                    RemoteCompactV2AttemptInput::Foreground {
+                        client: client_session,
+                        retry_early_close: foreground,
+                    },
                 )
                 .await;
                 record_model_fallback(

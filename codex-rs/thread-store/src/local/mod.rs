@@ -333,6 +333,33 @@ impl LocalThreadStore {
             .store(enabled, Ordering::Relaxed);
     }
 
+    /// Persist and index an explicitly retained empty session before another client paginates it.
+    pub async fn retain_empty_session(&self, thread_id: ThreadId) -> ThreadStoreResult<()> {
+        self.persist_thread(thread_id, PersistContext::Standard)
+            .await?;
+        let path = live_writer::rollout_path(self, thread_id).await?;
+        let state = self.state_db().await.ok_or(ThreadStoreError::Unsupported {
+            operation: "retain_empty_session",
+        })?;
+        live_writer::index_rollout_header(self, &state, &path).await?;
+        let page = self
+            .list_turns(ListTurnsParams {
+                thread_id,
+                include_archived: false,
+                cursor: None,
+                page_size: 1,
+                sort_direction: crate::SortDirection::Desc,
+                items_view: crate::StoredTurnItemsView::NotLoaded,
+            })
+            .await?;
+        if !page.turns.is_empty() {
+            return Err(ThreadStoreError::InvalidRequest {
+                message: "The new empty session already has conversation history.".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// Return the state DB handle used by local rollout writers.
     pub async fn state_db(&self) -> Option<StateDbHandle> {
         self.state_db.clone()
@@ -1548,6 +1575,54 @@ mod tests {
 
         assert!(completed.updated_at > after_turn_start.updated_at);
         assert_eq!(completed.recency_at, after_turn_start.recency_at);
+    }
+
+    #[tokio::test]
+    async fn directory_continuation_materializes_an_empty_initial_page_after_disconnection() {
+        let home = TempDir::new().unwrap();
+        let config = test_config(home.path());
+        let db = codex_state::StateRuntime::init(
+            config.sqlite.clone(),
+            config.default_model_provider_id.clone(),
+        )
+        .await
+        .unwrap();
+        let store = Arc::new(LocalThreadStore::new(config.clone(), Some(db.clone())));
+        let id = ThreadId::new();
+        let mut create = create_thread_params(id);
+        create.history_mode = codex_protocol::protocol::ThreadHistoryMode::Paginated;
+        let writer = LiveThread::create(store.clone(), create).await.unwrap();
+        store.retain_empty_session(id).await.unwrap();
+        writer.shutdown().await.unwrap();
+        drop(store);
+        let reopened = LocalThreadStore::new(config, Some(db));
+        let first = reopened
+            .list_turns(ListTurnsParams {
+                thread_id: id,
+                include_archived: false,
+                cursor: None,
+                page_size: 12,
+                sort_direction: crate::SortDirection::Desc,
+                items_view: crate::StoredTurnItemsView::Summary,
+            })
+            .await
+            .unwrap();
+        assert!(first.turns.is_empty());
+        assert!(first.next_cursor.is_none());
+        let saved = reopened
+            .read_thread(ReadThreadParams {
+                thread_id: id,
+                include_history: false,
+                include_archived: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(saved.thread_id, id);
+        assert_eq!(
+            saved.history_mode,
+            codex_protocol::protocol::ThreadHistoryMode::Paginated
+        );
+        assert!(saved.forked_from_id.is_none());
     }
 
     #[tokio::test]

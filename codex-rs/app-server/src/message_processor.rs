@@ -1073,6 +1073,7 @@ impl MessageProcessor {
         let (turn_admission, recheck_turn_admission) = match &codex_request {
             ClientRequest::ThreadStart { .. }
             | ClientRequest::ThreadFork { .. }
+            | ClientRequest::ThreadDirectoryContinue { .. }
             | ClientRequest::ThreadResume { .. }
             | ClientRequest::ThreadRevert { .. }
             | ClientRequest::ThreadSettingsUpdate { .. }
@@ -1480,6 +1481,18 @@ impl MessageProcessor {
                         client_mcp_extensions.clone(),
                     )
                     .await
+            }
+            ClientRequest::ThreadDirectoryContinue { params, .. } => {
+                Box::pin(self.thread_processor.session_directory(
+                    request_id.clone(),
+                    params,
+                    app_server_client_name.clone(),
+                    client_version.clone(),
+                    client_mcp_extensions.clone(),
+                    request_context,
+                    &self.thread_queue_processor,
+                ))
+                .await
             }
             ClientRequest::ThreadFork { params, .. } => {
                 self.thread_processor

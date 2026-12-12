@@ -134,16 +134,29 @@ impl SqliteQueueStore {
         item_id: &str,
         payload_json: &str,
     ) -> anyhow::Result<Option<QueuedUserSubmissionRecord>> {
+        self.update_if_matches(thread_id, item_id, payload_json, None)
+            .await
+    }
+
+    pub async fn update_if_matches(
+        &self,
+        thread_id: ThreadId,
+        item_id: &str,
+        payload_json: &str,
+        expected_payload: Option<&str>,
+    ) -> anyhow::Result<Option<QueuedUserSubmissionRecord>> {
         let row = sqlx::query(
             "UPDATE queued_items
              SET payload_json = ?, updated_at_ms = ?
-             WHERE thread_id = ? AND id = ?
+             WHERE thread_id = ? AND id = ? AND (? IS NULL OR payload_json = ?)
              RETURNING id, thread_id, payload_json",
         )
         .bind(payload_json)
         .bind(datetime_to_epoch_millis(Utc::now()))
         .bind(thread_id.to_string())
         .bind(item_id)
+        .bind(expected_payload)
+        .bind(expected_payload)
         .fetch_optional_write(self.pool.as_ref())
         .await?;
         row.as_ref()

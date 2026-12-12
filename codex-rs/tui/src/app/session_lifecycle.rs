@@ -934,9 +934,15 @@ impl App {
             session.read_only_history = true;
         }
         self.save_dot_bookmark();
-        let rendered = self
-            .render_thread_snapshot(tui, app_server, thread_id, snapshot, !is_replay_only)
-            .await;
+        // Keep the widget rebuild out of the enclosing thread-selection future.
+        let rendered = Box::pin(self.render_thread_snapshot(
+            tui,
+            app_server,
+            thread_id,
+            snapshot,
+            !is_replay_only,
+        ))
+        .await;
         // Rendering can fail to clear the terminal after installing the destination.
         self.recap = recap;
         rendered?;
