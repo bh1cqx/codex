@@ -38,7 +38,7 @@ pub(super) enum ModelSelectionScope {
 }
 
 pub(super) enum DefaultSave {
-    Saved,
+    Saved(WriteStatus),
     SessionOnly,
 }
 
@@ -148,46 +148,12 @@ fn picker_matches_saved_provider(
 }
 
 impl App {
-    pub(super) async fn apply_default_model_selection(
-        &mut self,
-        app_server: &mut AppServerSession,
-        model: String,
-        effort: Option<ReasoningEffort>,
-    ) {
-        if self
-            .active_thread_model_setting_update_params(model.clone())
-            .is_some_and(|params| params.permissions.is_some())
-            && self.reject_pending_permission_change()
-        {
-            return;
-        }
-        let model_changed = self.chat_widget.current_model() != model
-            || self.chat_widget.current_collaboration_mode().model() != model;
-        if model_changed {
-            self.chat_widget.set_model(&model);
-            self.sync_active_thread_model_setting(app_server, model.clone(), /*effort*/ None)
-                .await;
-            self.sync_active_thread_service_tier_to_cached_session()
-                .await;
-        }
-        let saved_effort = self.config.model_reasoning_effort.clone();
-        self.on_update_reasoning_effort(effort.clone());
-        self.sync_active_thread_reasoning_setting(app_server, effort.clone())
-            .await;
-        if let DefaultSave::SessionOnly = self
-            .persist_default_model_selection(app_server.request_handle(), model, effort)
-            .await
-        {
-            self.config.model_reasoning_effort = saved_effort;
-        }
-    }
-
     pub(super) async fn persist_default_model_selection(
         &mut self,
         request_handle: AppServerRequestHandle,
         model: String,
         effort: Option<ReasoningEffort>,
-    ) -> DefaultSave {
+    ) {
         self.request_follow_transcript();
         match self
             .persist_model_defaults(
@@ -202,9 +168,12 @@ impl App {
                     session_model_confirmation(&model, effort.as_ref(), /*service_tier*/ None),
                     /*hint*/ None,
                 );
-                DefaultSave::SessionOnly
             }
-            Ok(DefaultSave::Saved) => {
+            Ok(DefaultSave::Saved(status)) => {
+                if status == WriteStatus::Ok {
+                    self.config.model = Some(model.clone());
+                    self.config.model_reasoning_effort = effort.clone();
+                }
                 let effort_label = effort
                     .as_ref()
                     .map(std::string::ToString::to_string)
@@ -215,16 +184,49 @@ impl App {
                     message.push(' ');
                     message.push_str(&label);
                 }
+                message.push_str(" (saved as default)");
                 self.chat_widget.add_info_message(message, /*hint*/ None);
-                DefaultSave::Saved
             }
             Err(err) => {
                 let error = crate::config_update::format_config_error(&err);
                 tracing::error!(error = %error, "failed to persist model selection");
                 self.chat_widget
                     .add_error_message(format!("Failed to save default model: {error}"));
-                DefaultSave::SessionOnly
             }
+        }
+    }
+
+    pub(super) async fn apply_model_selection(
+        &mut self,
+        app_server: &mut AppServerSession,
+        model: String,
+        effort: Option<ReasoningEffort>,
+        service_tier: Option<String>,
+        save_default: bool,
+    ) {
+        if !save_default || app_server.thread_params_mode() == ThreadParamsMode::Cloud {
+            let scope = if save_default {
+                ModelSelectionScope::CloudDefault
+            } else {
+                ModelSelectionScope::Session
+            };
+            self.select_session_model(app_server, model, effort, service_tier, scope)
+                .await;
+            return;
+        }
+        if self
+            .apply_local_session_model(
+                app_server,
+                model.clone(),
+                effort.clone(),
+                service_tier,
+                false,
+            )
+            .await
+            .is_some()
+        {
+            self.persist_default_model_selection(app_server.request_handle(), model, effort)
+                .await;
         }
     }
 
@@ -575,7 +577,7 @@ impl App {
                 "Saved {setting}, but a higher-priority configuration layer overrides the saved value."
             ));
         }
-        Ok(DefaultSave::Saved)
+        Ok(DefaultSave::Saved(response.status))
     }
 }
 

@@ -3967,6 +3967,69 @@ async fn repeated_generic_warning_is_not_hidden() {
 }
 
 #[tokio::test]
+async fn status_line_rows_override_the_fallback_and_omit_unavailable_rows() {
+    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.local_settings.tui.status_line = Some(vec!["model".to_string()]);
+    chat.local_settings.tui.status_line_rows = Some(vec![
+        vec!["thread-name".to_string()],
+        vec![],
+        vec!["bad-item".to_string()],
+        vec!["codex-version".to_string(), "codex-version".to_string()],
+        vec!["bad-item".to_string()],
+    ]);
+    let version = crate::version::CODEX_CLI_VERSION;
+    for (name, expected) in [
+        (
+            Some("test-thread"),
+            vec!["test-thread".to_string(), format!("{version} · {version}")],
+        ),
+        (None, vec![format!("{version} · {version}")]),
+    ] {
+        chat.thread_name = name.map(str::to_string);
+        chat.refresh_status_line();
+        let status = chat.status_line_content().unwrap();
+        let area = Rect::new(
+            /*x*/ 0,
+            /*y*/ 0,
+            /*width*/ 80,
+            expected.len() as u16,
+        );
+        let mut buffer = Buffer::empty(area);
+        assert_eq!(status.explicit_row_count(), Some(area.height));
+        status.render(
+            area,
+            &mut buffer,
+            crate::bottom_pane::StatusLineFocus::Focused,
+        );
+        let rows = (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows, expected);
+    }
+    let warnings = drain_insert_history_transcript(&mut rx);
+    assert_eq!(warnings.len(), 1);
+    let warning = lines_to_single_string(&warnings[0]);
+    assert!(
+        warning.contains(r#"Ignored invalid status line item: "bad-item"."#),
+        "{warning}"
+    );
+
+    chat.local_settings.tui.status_line_rows = Some(vec![]);
+    chat.refresh_status_line();
+    assert!(chat.status_line_content().is_none());
+    chat.local_settings.tui.status_line_rows = None;
+    chat.refresh_status_line();
+    assert!(chat.status_line_text().is_some());
+}
+
+#[tokio::test]
 async fn status_line_invalid_items_warn_once() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.local_settings.tui.status_line = Some(vec![
@@ -5861,7 +5924,7 @@ async fn unterminated_prose_is_visible_before_completion() {
             if mode == ModeKind::Plan {
                 chat.on_plan_delta(delta.to_string());
             } else {
-                chat.handle_streaming_delta(delta.to_string());
+                chat.handle_streaming_delta(delta.to_string(), None);
             }
         }
 
@@ -5889,7 +5952,7 @@ async fn unterminated_prose_is_visible_before_completion() {
         if mode == ModeKind::Plan {
             chat.on_plan_delta(" | partial row".to_string());
         } else {
-            chat.handle_streaming_delta(" | partial row".to_string());
+            chat.handle_streaming_delta(" | partial row".to_string(), None);
         }
         assert_eq!(
             chat.transcript
@@ -5905,13 +5968,13 @@ async fn unterminated_prose_is_visible_before_completion() {
 #[tokio::test]
 async fn unterminated_agent_delta_does_not_redraw_unchanged_stream_tail() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.handle_streaming_delta("| Step | Owner |\n".to_string());
+    chat.handle_streaming_delta("| Step | Owner |\n".to_string(), None);
     assert!(chat.active_cell_is_stream_tail());
     let revision = chat.transcript.active_cell_revision;
 
     let (frame_requester, mut draw_rx) = FrameRequester::test_channel();
     chat.frame_requester = frame_requester;
-    chat.handle_streaming_delta("| partial".to_string());
+    chat.handle_streaming_delta("| partial".to_string(), None);
 
     assert_eq!(chat.transcript.active_cell_revision, revision);
     assert!(matches!(
@@ -5931,12 +5994,12 @@ async fn newline_agent_delta_redraws_stream_tail_after_noop_catch_up() {
     )
     .await;
     chat.on_task_started();
-    chat.handle_streaming_delta("Earlier line\n".to_string());
+    chat.handle_streaming_delta("Earlier line\n".to_string(), None);
     chat.on_commit_tick();
     assert!(chat.bottom_pane.status_indicator_visible());
     while draw_rx.try_recv().is_ok() {}
 
-    chat.handle_streaming_delta("Intro line\n| Step | Owner |\n".to_string());
+    chat.handle_streaming_delta("Intro line\n| Step | Owner |\n".to_string(), None);
 
     assert!(chat.active_cell_is_stream_tail());
     assert!(

@@ -1965,7 +1965,7 @@ fn late_command_completion_keeps_tool_groups_independent() {
         ▾ Running check
     $ check
 
-    • Checking the result.
+    · Checking the result.
         ▸ Ran check
     ");
 
@@ -2077,9 +2077,9 @@ fn tool_groups_expand_independently_inside_a_completed_turn() {
 
     ▸ 3 previous messages
 
-    • The path is valid.
+    ▌ The path is valid.
 
-    • The fixture is missing.
+    ▌ The fixture is missing.
     ");
 
     // The wrapped prompt is taller than this viewport. Keyboard expansion keeps its control visible.

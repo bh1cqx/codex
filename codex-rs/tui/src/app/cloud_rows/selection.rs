@@ -211,7 +211,11 @@ impl App {
                 init.has_chatgpt_account = false;
                 init.has_codex_backend_auth = false;
                 let models = ModelCatalog::new(Vec::new(), /*provider*/ None);
-                init.model_catalog = Arc::new(models.for_backend(owner, &mut self.provider_writes));
+                init.model_catalog = Arc::new(models.for_backend(
+                    owner,
+                    server.thread_params_mode(),
+                    &mut self.provider_writes,
+                ));
                 let runner = AppServerWorkspaceCommandRunner::new(server.request_handle());
                 init.workspace_command_runner = Some(Arc::new(runner));
                 init.model = None;
