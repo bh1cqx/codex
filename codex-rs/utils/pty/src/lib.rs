@@ -65,6 +65,10 @@ mod spawn_helper;
 mod spawn_helper_main;
 #[cfg(target_os = "linux")]
 pub use spawn_helper::init_spawn_helper;
+#[cfg(target_os = "linux")]
+mod terminal_size_relay;
+#[cfg(target_os = "linux")]
+pub use terminal_size_relay::run_terminal_size_relay;
 
 #[cfg(all(test, target_os = "linux"))]
 use tests::spawn_helper_tests;

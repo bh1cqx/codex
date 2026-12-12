@@ -60,6 +60,14 @@ fn interactive_command(shell: &Path) -> Vec<String> {
     // terminal inside it so foreground jobs receive signals and window changes.
     #[cfg(target_os = "linux")]
     if let Ok(script) = which::which("script") {
+        if let Ok(exe) = std::env::current_exe()
+            && exe.is_file()
+        {
+            return vec![
+                exe.to_string_lossy().into_owned(),
+                codex_arg0::TERMINAL_SIZE_RELAY_ARG1.into(),
+            ];
+        }
         return vec![
             script.to_string_lossy().into_owned(),
             "-q".into(),
