@@ -1596,7 +1596,7 @@ async fn shared_overview_seeds_once_and_retains_locally_resumed_history() -> Res
     Ok(())
 }
 
-async fn finish_overview_refresh(
+pub(in crate::app) async fn finish_overview_refresh(
     app: &mut App,
     app_server: &AppServerSession,
     events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
@@ -5158,8 +5158,10 @@ async fn view_navigation_retraces_visits_and_branches_in_both_center_hosts() -> 
                 ..Default::default()
             });
         app.record_main_view();
-        let h = KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT);
-        assert!(!app.request_view_navigation(&tui, h));
+        let arrows = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        let left = KeyEvent::new(KeyCode::Left, arrows);
+        let right = KeyEvent::new(KeyCode::Right, arrows);
+        assert!(!app.request_view_navigation(&tui, left));
         assert!(app.chat_widget.take_active_view("picker").is_some());
         app.record_main_view();
         app.open_agents_overview(backends.session_at(slot));
@@ -5172,23 +5174,19 @@ async fn view_navigation_retraces_visits_and_branches_in_both_center_hosts() -> 
             assert_eq!(app.key_chord_contexts(&tui).allows_view_navigation(), !help);
             app.record_main_view();
         }
-        let arrows = KeyModifiers::ALT | KeyModifiers::SHIFT;
-        let left = KeyEvent::new(KeyCode::Left, arrows);
-        let right = KeyEvent::new(KeyCode::Right, arrows);
-        let l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT);
         for (key, expected, screen) in [
             (None, second, None),
             (Some(right), second, None),
             (Some(left), second, Some(AGENTS_OVERVIEW_VIEW_ID)),
-            (Some(h), second, Some("bookmarks")),
+            (Some(left), second, Some("bookmarks")),
             (Some(left), first, None),
             (Some(left), first, None),
-            (Some(l), first, Some("bookmarks")),
+            (Some(right), first, Some("bookmarks")),
             (Some(right), first, Some(AGENTS_OVERVIEW_VIEW_ID)),
             (Some(right), second, None),
-            (Some(h), second, Some(AGENTS_OVERVIEW_VIEW_ID)),
+            (Some(left), second, Some(AGENTS_OVERVIEW_VIEW_ID)),
             (None, first, None),
-            (Some(l), first, None),
+            (Some(right), first, None),
         ] {
             if let Some(key) = key {
                 let event = TuiEvent::Key(key);

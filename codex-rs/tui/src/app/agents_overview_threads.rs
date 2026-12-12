@@ -94,6 +94,7 @@ impl App {
     }
 
     pub(super) fn remove_agents_overview_thread(&mut self, thread_id: ThreadId) {
+        self.agents_overview.tabs.forget(thread_id);
         self.prepare_agents_overview_removal(&std::collections::HashSet::from([thread_id]));
         self.threads.overview.search_matches.remove(&thread_id);
         self.threads.overview.archived_threads.remove(&thread_id);
@@ -430,7 +431,10 @@ impl App {
         &mut self,
         app_server: &AppServerSession,
     ) {
-        if self.overview_selected_index().is_none() {
+        if !self.has_session_tabs()
+            && !self.agents_overview.pin_refresh_requested
+            && self.overview_selected_index().is_none()
+        {
             return;
         }
         self.agents_overview.pin_refresh_requested = true;
@@ -471,15 +475,16 @@ impl App {
             return;
         }
         let visible = self.overview_selected_index().is_some();
-        let overview = &mut self.agents_overview;
-        let initialized = overview.initialized.contains(&backend_id);
-        let source_has_more = overview
-            .discovery
-            .get(&backend_id)
-            .is_none_or(AgentsOverviewDiscovery::has_more);
-        if overview.cloud_rows.sign_in_required(backend_id) || (!visible && initialized) {
+        let initialized = self.agents_overview.initialized.contains(&backend_id);
+        if self.agents_overview.cloud_rows.sign_in_required(backend_id)
+            || (!visible
+                && initialized
+                && !self.agents_overview.pin_refresh_requested
+                && !self.has_session_tabs())
+        {
             return;
         }
+        let overview = &mut self.agents_overview;
         if overview.active_refresh.is_some() {
             if !overview.pending_refresh_backends.contains(&backend_id) {
                 overview.pending_refresh_backends.push_back(backend_id);
@@ -488,6 +493,10 @@ impl App {
         }
         let cloud = matches!(&request_handle, AppServerRequestHandle::Cloud(_));
         let refill = overview.refill_count(backend_id);
+        let source_has_more = overview
+            .discovery
+            .get(&backend_id)
+            .is_none_or(AgentsOverviewDiscovery::has_more);
         let page_requested = initialized
             && source_has_more
             && !overview.refresh_failed_backends.contains(&backend_id)
