@@ -1410,6 +1410,7 @@ async fn thread_list_db_only_errors_distinguish_unavailable_database_from_empty_
                         page,
                         ThreadListResponse {
                             data: vec![],
+                            creation_times_ms: None,
                             read_states: Some(HashMap::new()),
                             next_cursor: None,
                             backwards_cursor: None
@@ -3053,7 +3054,7 @@ async fn thread_list_created_at_tie_breaks_by_uuid() -> Result<()> {
     let id_a = create_fake_rollout(
         codex_home.path(),
         "2025-02-01T10-00-00",
-        "2025-02-01T10:00:00Z",
+        "2025-02-01T10:00:00.321Z",
         "Hello",
         Some("mock_provider"),
         /*git_info*/ None,
@@ -3061,7 +3062,7 @@ async fn thread_list_created_at_tie_breaks_by_uuid() -> Result<()> {
     let id_b = create_fake_rollout(
         codex_home.path(),
         "2025-02-01T10-00-00",
-        "2025-02-01T10:00:00Z",
+        "2025-02-01T10:00:00.321Z",
         "Hello",
         Some("mock_provider"),
         /*git_info*/ None,
@@ -3069,7 +3070,11 @@ async fn thread_list_created_at_tie_breaks_by_uuid() -> Result<()> {
 
     let mut mcp = init_mcp(codex_home.path()).await?;
 
-    let ThreadListResponse { data, .. } = list_threads(
+    let ThreadListResponse {
+        data,
+        creation_times_ms,
+        ..
+    } = list_threads(
         &mut mcp,
         /*cursor*/ None,
         Some(10),
@@ -3079,6 +3084,11 @@ async fn thread_list_created_at_tie_breaks_by_uuid() -> Result<()> {
     )
     .await?;
 
+    let times = creation_times_ms.expect("creation-ordered page includes exact timestamps");
+    assert_eq!(times.len(), 2);
+    for row in &data {
+        assert_eq!(times[&row.id], row.created_at * 1000 + 321);
+    }
     let ids: Vec<_> = data.iter().map(|thread| thread.id.as_str()).collect();
     let mut expected = [id_a, id_b];
     expected.sort_by_key(|id| Reverse(Uuid::parse_str(id).expect("uuid should parse")));
