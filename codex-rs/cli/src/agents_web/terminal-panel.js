@@ -37,7 +37,7 @@ function terminalName(value) {
   return line.match(/^.{0,80}/u)[0].trimEnd();
 }
 
-export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
+export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyText }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
     launch = byId("toggle-workspace-terminal");
@@ -46,6 +46,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
     divider = byId("terminal-divider");
   const directory = byId("terminal-directory"),
     status = byId("terminal-status");
+  const copyButton = byId("terminal-copy");
   const nameDialog = byId("terminal-name-dialog"),
     nameInput = byId("terminal-name");
   const findBar = byId("terminal-find"),
@@ -112,11 +113,29 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
     if (!nameDialog.open) renaming = null;
   };
 
+  function updateCopyButton() {
+    copyButton.hidden = !active?.term?.hasSelection();
+  }
+  function copySelection() {
+    const session = active;
+    const text = session?.term?.getSelection();
+    if (!text) return false;
+    void copyText(
+      text,
+      "Terminal selection copied",
+      "Copy the selected terminal output",
+      /[\r\n]/.test(text),
+      () => active === session && !panel.hidden,
+    );
+    return true;
+  }
+  copyButton.onclick = copySelection;
   function updateHeader() {
     directory.textContent = active?.cwd ?? "";
     directory.title = active?.cwd ? `Starting directory: ${active.cwd}` : "";
     status.textContent = active?.status ?? "";
     findButton.disabled = !active?.term;
+    updateCopyButton();
     const touchKeys = byId("terminal-touch-keys");
     touchKeys.inert = !active?.ready;
     touchKeys.hidden = Boolean(active?.finished);
@@ -130,15 +149,20 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
     session.socket.send(JSON.stringify(message));
     return true;
   }
-  function fitAroundMatch(session, { start, end }) {
+  function fitAroundSelection(session, { start, end }) {
     const term = session.term,
       buffer = term.buffer.active;
+    const proposed = session.fit.proposeDimensions();
+    if (proposed?.cols === term.cols && proposed.rows === term.rows) return;
+    const text = term.getSelection();
+    const isSearchMatch = search && text.toLowerCase() === findQuery.value.toLowerCase();
     const priorCols = term.cols,
       priorRows = term.rows;
     const wasVisible =
       end.y >= buffer.viewportY && start.y < buffer.viewportY + priorRows;
     const marker = term.registerMarker(start.y - buffer.baseY - buffer.cursorY);
-    session.fit.fit();
+    if (isSearchMatch) session.fit.fit();
+    else fitKeepingViewport(session);
     const startRow = marker?.line ?? start.y;
     marker?.dispose();
     const { cols, rows } = term;
@@ -155,7 +179,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
         startRow,
         (end.y - start.y) * cols + end.x - start.x,
       );
-    } else {
+      // A rectangular selection can cover different cells when restored as a range.
+      if (!isSearchMatch && term.getSelection() !== text) term.clearSelection();
+    } else if (isSearchMatch) {
       // Wrapped lines can move when columns change. Restore the match in search order.
       const priorIndex = matchIndex;
       if (startRow >= 0 && startRow < buffer.length)
@@ -172,7 +198,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
       }
     }
     const row = term.getSelectionPosition()?.start.y;
-    if (!wasVisible) term.scrollToLine(resizedViewport);
+    updateCopyButton();
+    if (!isSearchMatch || !wasVisible) term.scrollToLine(resizedViewport);
     else if (
       row !== undefined &&
       (row < buffer.viewportY || row >= buffer.viewportY + rows)
@@ -200,12 +227,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
   function fit() {
     if (panel.hidden || !active?.fit || revealFrame !== undefined) return;
     const term = active.term;
-    const selection = search && term.getSelectionPosition();
-    if (
-      selection &&
-      term.getSelection().toLowerCase() === findQuery.value.toLowerCase()
-    )
-      fitAroundMatch(active, selection);
+    const selection = term.getSelectionPosition();
+    if (selection) fitAroundSelection(active, selection);
     else fitKeepingViewport(active);
     const { cols, rows } = term;
     if (active.ready && (cols !== active.cols || rows !== active.rows)) {
@@ -379,6 +402,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
     };
     if (direction < 0) search.findPrevious(findQuery.value, options);
     else search.findNext(findQuery.value, options);
+    updateCopyButton();
   }
   function closeFind(focus = false) {
     if (findBar.hidden) return;
@@ -475,10 +499,15 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
       const shortcut =
         (event.ctrlKey && event.shiftKey && !event.metaKey) ||
         (event.metaKey && !event.ctrlKey && !event.shiftKey);
-      if (shortcut && !event.altKey && event.key.toLowerCase() === "f") {
+      if (!shortcut || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "f") {
         event.preventDefault();
         event.stopPropagation();
         void openFind();
+      } else if (key === "c" && event.ctrlKey && screens.contains(event.target) && copySelection()) {
+        event.preventDefault();
+        event.stopPropagation();
       }
     },
     true,
@@ -647,6 +676,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
       }));
       session.fit = new FitAddon();
       term.loadAddon(session.fit);
+      term.onSelectionChange(updateCopyButton);
       term.onTitleChange((title) => {
         session.reportedTitle = terminalName(title);
         if (!session.customName) labelSession(session);

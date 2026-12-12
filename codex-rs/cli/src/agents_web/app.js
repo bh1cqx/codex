@@ -222,6 +222,7 @@ const workspaceTerminal = installWorkspaceTerminal({
   enabled: Boolean(token) && !diffWindow && !fileWindow,
   connect: connectConsole,
   beforeOpen: keepCatalogSessionVisible,
+  copyText,
 });
 function previewWithoutHistory(params) {
   return (
