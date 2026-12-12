@@ -391,6 +391,7 @@ async function verify(browser, mobile) {
       "Rename",
       "Copy session link",
       "Turn outline",
+      "Terminal",
       "Background commands",
       "Fork",
       "Continue in another directory…",

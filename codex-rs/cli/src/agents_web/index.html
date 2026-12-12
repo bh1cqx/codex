@@ -188,9 +188,11 @@
       </nav>
     <header class="appbar">
       <div class="brand">
-        <span class="brand-mark"
+        <button id="toggle-workspace-terminal" class="brand-mark" type="button"
+          aria-label="Toggle workspace terminal" title="Toggle terminal (Ctrl+`)"
+          aria-controls="workspace-terminal" aria-expanded="false" aria-keyshortcuts="Control+`"
           ><svg class="icon" aria-hidden="true"><use href="#terminal" /></svg
-        ></span>
+        ></button>
         <bdi id="brand-title">Codex</bdi>
       </div>
       <span class="product">Command Center</span>
@@ -887,6 +889,15 @@
                   type="button"
                   role="menuitem"
                   tabindex="-1"
+                  data-action="workspace-terminal"
+                  aria-controls="workspace-terminal"
+                >
+                  Terminal
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
                   data-action="background-commands"
                   aria-haspopup="dialog"
                 >
@@ -1436,6 +1447,35 @@
       </section>
       <section id="duo-diff" aria-label="Diff" hidden></section>
     </main>
+    <section id="workspace-terminal" aria-labelledby="workspace-terminal-title" hidden>
+      <div id="terminal-divider" role="separator" tabindex="0" aria-orientation="horizontal"
+        aria-label="Terminal panel height" aria-controls="workspace-terminal"
+        title="Drag or use the arrow keys to resize. Double-click to reset."></div>
+      <div class="terminal-toolbar">
+        <h2 id="workspace-terminal-title">Terminal</h2>
+        <select id="terminal-tabs" aria-label="Active terminal"></select>
+        <bdi id="terminal-directory" title="Starting directory"></bdi>
+        <button id="terminal-new" type="button" aria-label="New terminal" title="New terminal">+</button>
+        <button id="terminal-kill" type="button" aria-label="Close terminal" title="Close terminal">
+          <svg class="icon" aria-hidden="true"><use href="#remove-view"/></svg>
+        </button>
+        <button id="terminal-hide" type="button" aria-label="Hide terminal panel" title="Hide terminal panel (Ctrl+`)">
+          <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
+        </button>
+      </div>
+      <p id="terminal-status" role="status" aria-live="polite"></p>
+      <div id="terminal-screens"></div>
+      <div id="terminal-touch-keys" role="group" aria-label="Terminal keys">
+        <button type="button" data-key="escape">Esc</button>
+        <button type="button" data-key="tab">Tab</button>
+        <button type="button" id="terminal-control-key" data-key="control" aria-label="Control modifier" aria-pressed="false">Ctrl</button>
+        <button type="button" data-key="interrupt" aria-label="Interrupt command">Ctrl+C</button>
+        <button type="button" data-key="up" aria-label="Up arrow">↑</button>
+        <button type="button" data-key="down" aria-label="Down arrow">↓</button>
+        <button type="button" data-key="left" aria-label="Left arrow">←</button>
+        <button type="button" data-key="right" aria-label="Right arrow">→</button>
+      </div>
+    </section>
     <div
       id="side-row-menu"
       class="context-menu"

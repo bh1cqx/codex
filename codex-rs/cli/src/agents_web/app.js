@@ -1,3 +1,4 @@
+import { installWorkspaceTerminal } from "./terminal-panel.js";
 import {
   activityOrder,
   itemLifecycle,
@@ -216,6 +217,11 @@ document.documentElement.toggleAttribute("data-diff-window", diffWindow);
 document.documentElement.toggleAttribute("data-file-window", fileWindow);
 const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+const connectConsole = () => new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]);
+const workspaceTerminal = installWorkspaceTerminal({
+  enabled: Boolean(token) && !diffWindow && !fileWindow,
+  connect: connectConsole,
+});
 function previewWithoutHistory(params) {
   return (
     fileWindow &&
@@ -289,6 +295,7 @@ const draftScope = installDraftScope(
   (key, value) => attachmentDrafts.saveValue(key, value),
   () => {
     accountResetting = true;
+    workspaceTerminal.reset();
     client.close();
     try {
       for (const key of [
@@ -410,8 +417,7 @@ const client = createAgentClient({
     preferenceEditor?.reconnected();
     void restorePendingPreferences();
   },
-  connect: () =>
-    new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]),
+  connect: connectConsole,
   scheduleHistory(read) {
     const route = new URLSearchParams(location.search);
     if (route.has("diff") && route.has("worktree")) return;
@@ -12816,6 +12822,7 @@ const commands = [
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
+  ["terminal", "Open the workspace terminal"],
   ["new", "Start a session in this working directory"],
   ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
@@ -12872,6 +12879,7 @@ const sideCommands = new Set([
   "history",
   "mention",
   "ps",
+  "terminal",
   "pwd",
   "skills",
   "status",
@@ -14461,6 +14469,8 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       return showFacts("Working directory", [["Directory", thread.cwd]]);
     case "status":
       return showSessionStatus();
+    case "terminal":
+      return workspaceTerminal.show($("message"));
     case "ps":
       return showBackgroundCommands();
     case "copy": {
@@ -18562,6 +18572,8 @@ const syncHeaderActions = installHeaderActions({
       );
     } else if (action === "preferences") {
       openPreferences();
+    } else if (action === "workspace-terminal") {
+      workspaceTerminal.show($("thread-actions"));
     } else if (action === "background-commands") {
       showBackgroundCommands();
     } else if (action === "change-directory") {
