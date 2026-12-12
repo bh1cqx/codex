@@ -59,11 +59,10 @@ export function isCompositionKey(event) {
   return event.isComposing || event.keyCode === 229;
 }
 
-export function scrollByPage(scroller, index, step, rowAt) {
+export function scrollByPage(scroller, index, step, rowAt, height = scroller.clientHeight) {
   const first = rowAt(index);
   if (!first) return index;
   const start = first.getBoundingClientRect().top;
-  const height = scroller.clientHeight;
   let target = index;
   let offset = 0;
   for (let row = rowAt(target + step); row; row = rowAt(target + step)) {
