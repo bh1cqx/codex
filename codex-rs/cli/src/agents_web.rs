@@ -1,0 +1,3577 @@
+//! Serves the local Command Center and attaches each browser tab to the shared daemon.
+
+use anyhow::Context;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::Request;
+use axum::extract::State;
+use axum::extract::ws::Message as BrowserMessage;
+use axum::extract::ws::WebSocket;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::middleware;
+use axum::middleware::Next;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::routing::get;
+use axum::routing::post;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use codex_app_server_protocol::CommandExecutionApprovalKind;
+use codex_app_server_protocol::McpServerElicitationRequestParams;
+use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ServerRequestResolvedNotification;
+use codex_app_server_protocol::ThreadBackgroundTerminalsListParams;
+use codex_app_server_protocol::ThreadBackgroundTerminalsListResponse;
+use codex_app_server_protocol::ThreadGoal;
+use codex_app_server_protocol::ThreadGoalClearedNotification;
+use codex_app_server_protocol::ThreadGoalUpdatedNotification;
+use codex_app_server_protocol::ThreadReadState;
+use codex_app_server_protocol::ThreadReadStateChangedNotification;
+use codex_app_server_protocol::ThreadReadStateOperation;
+use codex_app_server_protocol::ThreadReadStateUpdateParams;
+use codex_app_server_protocol::rpc::JSONRPCMessage;
+use codex_app_server_protocol::rpc::JSONRPCRequest;
+use codex_protocol::ThreadId;
+use codex_state::PINNED_THREAD_SECTION_ID;
+use codex_websocket_auth::WebsocketAuthConfig;
+use codex_websocket_auth::WebsocketAuthPolicy;
+use codex_websocket_auth::WebsocketAuthSettings;
+use codex_websocket_auth::WebsocketCapabilityTokenSource;
+use codex_websocket_auth::authorize_upgrade;
+use codex_websocket_auth::policy_from_settings;
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use futures::SinkExt;
+use futures::StreamExt;
+use http::HeaderMap;
+use http::HeaderValue;
+use http::StatusCode;
+use http::header;
+use serde::Deserialize;
+use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::io::Write;
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::OnceLock;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message as DaemonMessage;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+#[cfg(windows)]
+use codex_uds::UnixStream;
+#[cfg(unix)]
+use tokio::net::UnixStream;
+
+const PROTOCOL: &str = "codex-web";
+const TOKEN_PREFIX: &str = "codex-token.";
+// Match the maximum response accepted by the native remote app-server client.
+const MAX_DAEMON_MESSAGE: usize = 128 << 20;
+
+#[path = "agents_web/workspace_terminal.rs"]
+mod workspace_terminal;
+
+#[path = "agents_web/agent_parent.rs"]
+mod agent_parent;
+
+#[path = "agents_web/answer_choices.rs"]
+mod answer_choices;
+#[path = "agents_web/auto_answer.rs"]
+mod auto_answer;
+#[path = "agents_web/auto_answer_control.rs"]
+mod auto_answer_control;
+
+const AUTO_ANSWER_GUIDANCE: &str = "Auto-answer is enabled for this task. Use the existing requirements and evidence to choose routine preferences yourself and continue until the task is complete. Follow the recommended choice when one is offered. If information is missing, proceed with reasonable assumptions where possible. This setting grants no new permissions. Follow any later user direction, pause, or stop. This guidance ends with this task or when auto-answer is turned off.";
+
+#[path = "agents_web/async_replies.rs"]
+mod async_replies;
+
+#[path = "agents_web/catalog_membership.rs"]
+mod catalog_membership;
+
+#[path = "agents_web/catalog_projects.rs"]
+mod catalog_projects;
+
+#[path = "agents_web/catalog_views.rs"]
+mod catalog_views;
+
+#[path = "agents_web/context.rs"]
+mod context;
+
+#[path = "agents_web/elicitation.rs"]
+mod elicitation;
+
+#[path = "agents_web/goal_actions.rs"]
+mod goal_actions;
+
+#[path = "agents_web/goal_objective.rs"]
+mod goal_objective;
+
+#[path = "agents_web/local_files.rs"]
+mod local_files;
+
+#[path = "agents_web/preferences.rs"]
+mod preferences;
+
+#[cfg(target_os = "linux")]
+#[path = "agents_web/process_network.rs"]
+mod process_network;
+
+#[path = "agents_web/processes.rs"]
+mod processes;
+
+#[path = "agents_web/resources.rs"]
+mod resources;
+
+#[path = "agents_web/queue_edit.rs"]
+mod queue_edit;
+
+#[path = "agents_web/session_directory.rs"]
+mod session_directory;
+
+#[path = "agents_web/session_revert.rs"]
+mod session_revert;
+
+#[path = "agents_web/side.rs"]
+mod side;
+
+#[path = "agents_web/worktree_diff.rs"]
+mod worktree_diff;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "agents_web/tmux.rs"]
+mod tmux;
+
+#[cfg(target_os = "linux")]
+#[path = "agents_web/schedules.rs"]
+mod schedules;
+
+#[derive(Default)]
+struct ThreadLocks(std::sync::Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>);
+
+impl ThreadLocks {
+    fn for_thread(&self, thread: ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut owners = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        owners.retain(|_, owner| owner.strong_count() != 0);
+        if let Some(owner) = owners.get(&thread).and_then(|owner| owner.upgrade()) {
+            return owner;
+        }
+        let owner = Arc::new(tokio::sync::Mutex::new(()));
+        owners.insert(thread, Arc::downgrade(&owner));
+        owner
+    }
+}
+
+struct WebState {
+    socket: PathBuf,
+    cwd: String,
+    authority: String,
+    origin: String,
+    auth: WebsocketAuthPolicy,
+    content_policy: HeaderValue,
+    preferences: preferences::Store,
+    resources: resources::Resources,
+    processes: processes::Processes,
+    downloads: local_files::Downloads,
+    side_locks: ThreadLocks,
+    side_changes: tokio::sync::broadcast::Sender<ThreadId>,
+    revert_locks: ThreadLocks,
+    queue_edit_locks: ThreadLocks,
+    goal_locks: ThreadLocks,
+    answers: async_replies::Claims,
+    auto_answers: answer_choices::Store,
+    worktree_slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    tmux: tmux::TmuxState,
+    #[cfg(target_os = "linux")]
+    wakes: tokio::sync::watch::Receiver<schedules::Schedule>,
+}
+
+impl WebState {
+    fn new(
+        socket: &Path,
+        port: u16,
+        token: &str,
+        cwd: &Path,
+        codex_home: &Path,
+    ) -> anyhow::Result<Self> {
+        let authority = if port == 80 {
+            Ipv4Addr::LOCALHOST.to_string()
+        } else {
+            format!("127.0.0.1:{port}")
+        };
+        let content_policy = format!(
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://{authority}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        ).parse()?;
+        let auth = policy_from_settings(&WebsocketAuthSettings {
+            config: Some(WebsocketAuthConfig::CapabilityToken {
+                source: WebsocketCapabilityTokenSource::TokenSha256 {
+                    token_sha256: Sha256::digest(token.as_bytes()).into(),
+                },
+            }),
+        })?;
+        let preferences = preferences::Store::new(codex_home);
+        let resources = resources::Resources::start(preferences.subscribe());
+        Ok(Self {
+            socket: socket.to_owned(),
+            cwd: cwd
+                .to_str()
+                .context("session directory must be UTF-8")?
+                .to_owned(),
+            origin: format!("http://{authority}"),
+            authority,
+            auth,
+            content_policy,
+            preferences,
+            resources,
+            processes: processes::Processes::default(),
+            downloads: local_files::Downloads::default(),
+            side_locks: ThreadLocks::default(),
+            side_changes: tokio::sync::broadcast::channel(32).0,
+            revert_locks: ThreadLocks::default(),
+            queue_edit_locks: ThreadLocks::default(),
+            goal_locks: ThreadLocks::default(),
+            answers: async_replies::Claims::default(),
+            auto_answers: answer_choices::Store::new(codex_home),
+            worktree_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            tmux: tmux::TmuxState::default(),
+            #[cfg(target_os = "linux")]
+            wakes: schedules::watch_timers(socket),
+        })
+    }
+}
+
+pub(crate) async fn run(socket_path: &Path, port: u16, cwd: &Path) -> anyhow::Result<()> {
+    connect_daemon(socket_path).await.with_context(|| {
+        format!("cannot connect to the shared daemon at {}; start it with `codex app-server daemon start`", socket_path.display())
+    })?.close(None).await?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
+    let codex_home = codex_core::config::find_codex_home()?;
+    let state = WebState::new(
+        socket_path,
+        listener.local_addr()?.port(),
+        &token,
+        cwd,
+        codex_home.as_path(),
+    )?;
+    writeln!(
+        std::io::stdout().lock(),
+        "Open this private URL in your browser\n{}/#token={token}",
+        state.origin
+    )?;
+    drop(token);
+    let state = Arc::new(state);
+    let auto_answers = auto_answer::start(Arc::clone(&state));
+    let server = axum::serve(listener, routes(state)).await;
+    auto_answers.abort();
+    server?;
+    Ok(())
+}
+
+async fn connect_daemon(path: &Path) -> anyhow::Result<WebSocketStream<UnixStream>> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let socket = UnixStream::connect(path).await?;
+        #[cfg(unix)]
+        anyhow::ensure!(
+            // SAFETY: geteuid has no preconditions.
+            socket.peer_cred()?.uid() == unsafe { libc::geteuid() },
+            "the daemon must belong to the current user"
+        );
+        #[cfg(windows)]
+        socket.ensure_non_elevated_peer()?;
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(MAX_DAEMON_MESSAGE))
+            .max_message_size(Some(MAX_DAEMON_MESSAGE));
+        let (daemon, _) =
+            tokio_tungstenite::client_async_with_config("ws://localhost/rpc", socket, Some(config))
+                .await?;
+        anyhow::Ok(daemon)
+    })
+    .await?
+}
+
+fn routes(state: Arc<WebState>) -> Router {
+    Router::new()
+        .route("/rpc", get(upgrade))
+        .route("/local-file/preview", post(local_files::preview))
+        .route("/local-file/download", post(local_files::prepare))
+        .route("/local-file/download/{ticket}", get(local_files::download))
+        .fallback(get(static_asset))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            protect_origin,
+        ))
+        .with_state(state)
+}
+
+const INDEX_HTML: &str = include_str!("agents_web/index.html");
+const STYLESHEET: &str = concat!(
+    include_str!("agents_web/style.css"),
+    "\n",
+    include_str!("agents_web/navigation.css"),
+    "\n",
+    include_str!("agents_web/file-preview.css"),
+    "\n",
+    include_str!("agents_web/xterm.css"),
+    "\n",
+    include_str!("agents_web/terminal-panel.css")
+);
+const UI_REVISION_HEADER: &str = "x-codex-web-revision";
+const JS_MODULES: &[(&str, &str)] = &[
+    (
+        "/file-citations.js",
+        include_str!("agents_web/file-citations.js"),
+    ),
+    (
+        "/file-preview.js",
+        include_str!("agents_web/file-preview.js"),
+    ),
+    (
+        "/attachment-drafts.js",
+        include_str!("agents_web/attachment-drafts.js"),
+    ),
+    (
+        "/viewer-display.js",
+        include_str!("agents_web/viewer-display.js"),
+    ),
+    ("/navigation.js", include_str!("agents_web/navigation.js")),
+    ("/row-actions.js", include_str!("agents_web/row-actions.js")),
+    ("/diff.js", include_str!("agents_web/diff.js")),
+    ("/diff-panel.js", include_str!("agents_web/diff-panel.js")),
+    ("/diff-patch.js", include_str!("agents_web/diff-patch.js")),
+    (
+        "/copy-markdown.js",
+        include_str!("agents_web/copy-markdown.js"),
+    ),
+    ("/tool-syntax.js", include_str!("agents_web/tool-syntax.js")),
+    ("/questions.js", include_str!("agents_web/questions.js")),
+    (
+        "/terminal-panel.js",
+        include_str!("agents_web/terminal-panel.js"),
+    ),
+    ("/xterm.js", include_str!("agents_web/xterm.js")),
+    ("/xterm-fit.js", include_str!("agents_web/xterm-fit.js")),
+    (
+        "/xterm-search.js",
+        include_str!("agents_web/xterm-search.js"),
+    ),
+    ("/app.js", include_str!("agents_web/app.js")),
+    ("/daemon.js", include_str!("agents_web/daemon.js")),
+];
+
+static UI_REVISION: LazyLock<String> = LazyLock::new(|| {
+    let mut modules = JS_MODULES.to_vec();
+    modules.sort_unstable_by_key(|(name, _)| *name);
+    let mut hash = Sha256::new();
+    for (name, body) in [
+        ("/", INDEX_HTML),
+        ("pinned-section", PINNED_THREAD_SECTION_ID),
+        ("/style.css", STYLESHEET),
+    ]
+    .into_iter()
+    .chain(modules)
+    {
+        for value in [name, body] {
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+    }
+    format!("{:x}", hash.finalize())
+});
+
+struct StaticAsset {
+    body: Bytes,
+    gzip: OnceLock<std::io::Result<Bytes>>,
+}
+
+impl StaticAsset {
+    fn new(body: impl Into<Bytes>) -> Self {
+        Self {
+            body: body.into(),
+            gzip: OnceLock::new(),
+        }
+    }
+
+    fn gzipped(&self) -> Result<&Bytes, &std::io::Error> {
+        self.gzip
+            .get_or_init(|| {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::new(5));
+                encoder.write_all(&self.body)?;
+                encoder.finish().map(Bytes::from)
+            })
+            .as_ref()
+    }
+}
+
+static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
+    let html = INDEX_HTML
+        .replace("__CODEX_PINNED_SECTION_ID__", PINNED_THREAD_SECTION_ID)
+        .replace("__CODEX_WEB_REVISION__", &UI_REVISION);
+    [
+        "<html ",
+        "<html data-session-window ",
+        "<html data-session-window data-diff-window ",
+        "<html data-session-window data-file-window ",
+    ]
+    .map(|root| StaticAsset::new(html.replacen("<html ", root, 1)))
+});
+static CSS_ASSET: LazyLock<StaticAsset> = LazyLock::new(|| StaticAsset::new(STYLESHEET));
+static JS_ASSETS: LazyLock<HashMap<&str, StaticAsset>> = LazyLock::new(|| {
+    JS_MODULES
+        .iter()
+        .map(|&(path, body)| (path, StaticAsset::new(body)))
+        .collect()
+});
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AssetEncoding {
+    Gzip,
+    Identity,
+}
+
+// HTTP quality values have at most three decimal digits.
+fn encoding_quality(parameter: &str) -> Option<u16> {
+    let (name, value) = parameter.split_once('=')?;
+    if !name.trim().eq_ignore_ascii_case("q") {
+        return None;
+    }
+    let value = value.trim();
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match whole {
+        "0" => Some(
+            fraction
+                .bytes()
+                .zip([100, 10, 1])
+                .map(|(digit, place)| u16::from(digit - b'0') * place)
+                .sum(),
+        ),
+        "1" if fraction.bytes().all(|digit| digit == b'0') => Some(1000),
+        _ => None,
+    }
+}
+
+fn asset_encoding(headers: &HeaderMap) -> Option<AssetEncoding> {
+    let (mut gzip, mut identity, mut wildcard): (Option<u16>, Option<u16>, Option<u16>) =
+        (None, None, None);
+    for value in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(value) = value.to_str() else { continue };
+        for item in value.split(',') {
+            let (name, quality) = match item.split_once(';') {
+                Some((name, parameter)) => (name, encoding_quality(parameter).unwrap_or(0)),
+                None => (item, 1000),
+            };
+            let preference = match name.trim() {
+                name if name.eq_ignore_ascii_case("gzip")
+                    || name.eq_ignore_ascii_case("x-gzip") =>
+                {
+                    &mut gzip
+                }
+                name if name.eq_ignore_ascii_case("identity") => &mut identity,
+                "*" => &mut wildcard,
+                _ => continue,
+            };
+            // A specific refusal still applies when duplicate fields list the coding again.
+            *preference = match (*preference, quality) {
+                (Some(0), _) | (_, 0) => Some(0),
+                (old, quality) => old.max(Some(quality)),
+            };
+        }
+    }
+    let gzip = gzip.or(wildcard).unwrap_or(0);
+    if gzip > 0 && gzip >= identity.unwrap_or(0) {
+        Some(AssetEncoding::Gzip)
+    } else if identity.map_or(wildcard != Some(0), |quality| quality > 0) {
+        Some(AssetEncoding::Identity)
+    } else {
+        None
+    }
+}
+
+async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
+    let (asset, content_type) = match uri.path() {
+        "/" => {
+            let view = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                .find(|(name, _)| name == "view");
+            let index = match view.as_ref().map(|(_, value)| value.as_ref()) {
+                Some("session") => 1,
+                Some("diff") => 2,
+                Some("file") => 3,
+                _ => 0,
+            };
+            (&HTML_ASSETS[index], "text/html; charset=utf-8")
+        }
+        "/style.css" => (&*CSS_ASSET, "text/css; charset=utf-8"),
+        path => match JS_ASSETS.get(path) {
+            Some(asset) => (asset, "text/javascript; charset=utf-8"),
+            None => return StatusCode::NOT_FOUND.into_response(),
+        },
+    };
+    let vary = [(header::VARY, "Accept-Encoding")];
+    let response = match asset_encoding(&headers) {
+        Some(AssetEncoding::Gzip) => match asset.gzipped() {
+            Ok(body) => ([(header::CONTENT_ENCODING, "gzip")], body.clone()).into_response(),
+            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, vary).into_response(),
+        },
+        Some(AssetEncoding::Identity) => asset.body.clone().into_response(),
+        None => return (StatusCode::NOT_ACCEPTABLE, vary).into_response(),
+    };
+    let response = ([(header::CONTENT_TYPE, content_type)], vary, response);
+    if uri.path() == "/style.css" {
+        ([(UI_REVISION_HEADER, UI_REVISION.as_str())], response).into_response()
+    } else {
+        response.into_response()
+    }
+}
+
+async fn protect_origin(State(state): State<Arc<WebState>>, req: Request, next: Next) -> Response {
+    if !exact_header(req.headers(), header::HOST, &state.authority) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        state.content_policy.clone(),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    response
+}
+
+fn exact_header(headers: &HeaderMap, name: header::HeaderName, expected: &str) -> bool {
+    let mut values = headers.get_all(name).iter();
+    values.next().is_some_and(|value| value == expected) && values.next().is_none()
+}
+
+fn browser_authorized(headers: &HeaderMap, policy: &WebsocketAuthPolicy) -> bool {
+    // The browser WebSocket API exposes the subprotocol list for upgrade credentials.
+    let protocols = || {
+        headers
+            .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .flat_map(|s| s.split(','))
+            .map(str::trim)
+    };
+    if !protocols().any(|p| p == PROTOCOL) {
+        return false;
+    }
+    let mut credentials = protocols().filter_map(|p| p.strip_prefix(TOKEN_PREFIX));
+    let Some(token) = credentials.next() else {
+        return false;
+    };
+    if credentials.next().is_some() {
+        return false;
+    }
+    let Ok(value) = HeaderValue::from_str(&format!("Bearer {token}")) else {
+        return false;
+    };
+    let mut bearer = HeaderMap::new();
+    bearer.insert(header::AUTHORIZATION, value);
+    authorize_upgrade(&bearer, policy).is_ok()
+}
+
+async fn upgrade(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !exact_header(&headers, header::ORIGIN, &state.origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !browser_authorized(&headers, &state.auth) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+        )
+            .into_response();
+    }
+    let Ok(daemon) = connect_daemon(&state.socket).await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The shared Codex daemon is unavailable.",
+        )
+            .into_response();
+    };
+    ws.protocols([PROTOCOL])
+        .on_upgrade(move |browser| async move {
+            if let Err(error) = relay(browser, daemon, state).await {
+                tracing::debug!(%error, "browser connection closed");
+            }
+        })
+}
+
+async fn relay(
+    mut browser: WebSocket,
+    mut daemon: WebSocketStream<UnixStream>,
+    state: Arc<WebState>,
+) -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let mut directory_checks = tokio::task::JoinSet::new();
+    let mut directory_results = tokio::task::JoinSet::new();
+    let mut directory_reads = HashMap::new();
+    let mut file_preview: Option<local_files::watch::Subscription> = None;
+    let mut preferences = state.preferences.subscribe();
+    let mut auto_answer_runs = state.auto_answers.subscribe();
+    let mut auto_answer_view: Option<auto_answer_control::View> = None;
+    let mut auto_answer_jobs = tokio::task::JoinSet::new();
+    let mut auto_answer_pending = None;
+    let mut auto_answer_owner: Option<String> = None;
+    let mut snapshots = tokio::task::JoinSet::new();
+    let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
+    let mut service_tier_reads = tokio::task::JoinSet::new();
+    let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
+    let mut process_reads = tokio::task::JoinSet::new();
+    let mut worktree_jobs = tokio::task::JoinSet::new();
+    let mut catalog_marks = tokio::task::JoinSet::new();
+    let mut revert_checks = tokio::task::JoinSet::new();
+    let mut reverting = None;
+    let mut goal_checks = tokio::task::JoinSet::new();
+    let mut goal_change = None;
+    let mut catalog_lookups = tokio::task::JoinSet::new();
+    let mut project_lookup: Option<catalog_projects::Lookup> = None;
+    let mut project_start: Option<catalog_projects::Start> = None;
+    let mut catalog_views = tokio::task::JoinSet::new();
+    let mut view_request = None;
+    let mut side_lookups = tokio::task::JoinSet::new();
+    let mut parent_lookups = tokio::task::JoinSet::new();
+    let mut answer_jobs = tokio::task::JoinSet::new();
+    let mut durable_answers = tokio::task::JoinSet::<anyhow::Result<async_replies::Claim>>::new();
+    let mut outgoing_answers = HashMap::new();
+    let mut queue_checks = tokio::task::JoinSet::new();
+    let mut queue_write = None;
+    let mut account_generation = 0_u64;
+    let mut side_reads = tokio::task::JoinSet::new();
+    let mut side_read_scope = None;
+    let mut side_read_ids = HashMap::new();
+    let mut side_changes = state.side_changes.subscribe();
+    let mut side_mutation = None;
+    let mut temporary: Option<side::Temporary> = None;
+    let mut next_snapshot: Option<ContextRead> = None;
+    loop {
+        tokio::select! {
+            message = browser.recv() => match message.transpose()? {
+                Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::WorkspaceTerminal(open))) => {
+                        return workspace_terminal::serve(browser, daemon, &state.cwd, open).await;
+                    }
+                    Ok(Some(BrowserRequest::FilePreview(id, request))) => {
+                        let (previous, stopped) = match request {
+                            local_files::watch::Request::Watch { watch_id, path } => {
+                                (file_preview.replace(local_files::watch::Subscription::new(id, watch_id, path, &state)), None)
+                            }
+                            local_files::watch::Request::Unwatch { watch_id } => {
+                                (file_preview.take_if(|active| active.watch_id == watch_id), Some(id))
+                            }
+                        };
+                        if let Some(message) = previous.and_then(local_files::watch::Subscription::cancel) {
+                            browser.send(BrowserMessage::text(message)).await?;
+                        }
+                        if let Some(id) = stopped {
+                            browser.send(BrowserMessage::text(json!({"id":id,"result":{}}).to_string())).await?;
+                        }
+                    }
+                    Ok(Some(BrowserRequest::AutoAnswer(id, op))) => {
+                        let generation = (tab.selection_generation, account_generation);
+                        match auto_answer_pending.take() {
+                            Some((previous, scope)) if scope == generation => {
+                                auto_answer_pending = Some((previous, scope));
+                                browser.send(BrowserMessage::text(auto_answer_control::error(&id, "Another auto-answer request is pending. Try again."))).await?;
+                                continue;
+                            }
+                            Some((previous, _)) => {
+                                auto_answer_jobs.abort_all();
+                                browser.send(BrowserMessage::text(auto_answer_control::error(&previous, "The selected session changed."))).await?;
+                            }
+                            None => (),
+                        }
+                        auto_answer_pending = Some((id.clone(), generation));
+                        let service = Arc::clone(&state);
+                        let owner = auto_answer_owner.clone();
+                        auto_answer_jobs.spawn(async move { (id, generation, op.prepare(&service, owner).await) });
+                    }
+                    Ok(Some(BrowserRequest::Side(id, request @ side::Request::Read(kind, parent), home))) => {
+                        let scope = (tab.selection_generation, account_generation, parent);
+                        if side_read_scope != Some(scope) {
+                            side_reads.abort_all();
+                            for (_, previous) in side_read_ids.drain() {
+                                if previous != id {
+                                    browser.send(BrowserMessage::text(rpc_error(Some(&previous), -32000, "The selected session changed."))).await?;
+                                }
+                            }
+                            side_read_scope = Some(scope);
+                        }
+                        if let Some(previous) = side_read_ids.get(&kind) {
+                            if previous != &id {
+                                browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A matching side conversation read is already pending."))).await?;
+                            }
+                            continue;
+                        }
+                        side_read_ids.insert(kind, id.clone());
+                        let local = temporary.as_ref().filter(|side| side.parent == parent).map(|side| side.chat());
+                        let local_id = local.as_ref().map(|side| side.id);
+                        let service = Arc::clone(&state);
+                        side_reads.spawn(async move { (id, kind, scope, local_id, side::run(service, home, request, local, None).await) });
+                    }
+                    Ok(Some(BrowserRequest::Side(id,request,home)))=>{
+                        if side_mutation.is_some() {
+                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"A side conversation operation is already in progress."}}).to_string())).await?;
+                        }else{
+                            let parent=request.parent();
+                            let selected=tab.thread.as_ref().map(|t|t.id.clone());
+                            let settings=tab.thread.as_ref().filter(|t|t.id==parent.to_string()).map(|t|t.side_settings.clone());
+                            let generation=tab.selection_generation;
+                            let local=temporary.as_ref().filter(|t|t.parent==parent).map(|t|t.chat());
+                            let service=Arc::clone(&state);
+                            let archive=matches!(request,side::Request::Archive{..});
+                            // Dropping a JoinHandle detaches it. A disconnect must not interrupt a fork between creation and its boundary or rollback.
+                            side_mutation=Some(tokio::spawn(async move{(id,selected,generation,account_generation,archive,side::run(service,home,request,local,settings).await)}));
+                        }
+                    }
+                    Ok(Some(BrowserRequest::ServiceTiers(id, thread))) => {
+                        if service_tier_reads.len() >= 4 {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Service tier discovery is busy."))).await?;
+                        } else {
+                            let socket = state.socket.clone();
+                            let generation = tab.selection_generation;
+                            service_tier_reads.spawn(async move {
+                                let modes = tokio::time::timeout(Duration::from_secs(8), service_tier_modes(&socket, &thread)).await;
+                                (id, thread, generation, account_generation, modes)
+                            });
+                        }
+                    }
+                    Ok(Some(BrowserRequest::PermissionModes(id, scope, request))) => {
+                        if permission_jobs.len() >= 4 {
+                            browser.send(BrowserMessage::text(json!({"id": id, "error":{"code":-32000,"message":"Permission discovery is already running."}}).to_string())).await?;
+                        } else {
+                            let service=Arc::clone(&state);
+                            permission_jobs.spawn(async move {
+                                let modes=match tokio::time::timeout(Duration::from_secs(8),discover_permissions(&service.socket,&scope)).await {
+                                    Ok(result)=>result,
+                                    Err(_)=>Err(anyhow::anyhow!("Permission discovery timed out.")),
+                                };
+                                PermissionReply{id,scope,request,modes}
+                            });
+                        }
+                    }
+                    Ok(Some(BrowserRequest::Preferences(id, operation))) => {
+                        let service = Arc::clone(&state);
+                        let result = tokio::task::spawn_blocking(move || service.preferences.execute(operation)).await?;
+                        let reply = match result {
+                            Ok(prefs) => json!({"id": id, "result": prefs}),
+                            Err(error) => json!({"id": id, "error":{"code":-32000,"message":error.to_string()}}),
+                        };
+                        browser.send(BrowserMessage::text(reply.to_string())).await?;
+                    }
+                    Ok(Some(BrowserRequest::CatalogViews(id, operation, home))) => {
+                        if view_request.is_none() {
+                            let socket = state.socket.clone();
+                            let write = Arc::new(catalog_views::WriteState::default());
+                            let pending = Arc::clone(&write);
+                            let request_id = id.clone();
+                            let task = catalog_views.spawn(async move {
+                                let result = operation.run(&socket, home, Arc::clone(&write)).await;
+                                (id, account_generation, write, result)
+                            });
+                            view_request = Some((request_id, task, pending));
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Another saved views request is in progress."))).await?;
+                        }
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    Ok(Some(BrowserRequest::Tmux(id, request))) => {
+                        if tmux_jobs.len() >= 4 {
+                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"tmux already has pending requests from this tab."}}).to_string())).await?;
+                        } else {
+                            let service = Arc::clone(&state);
+                            tmux_jobs.spawn(async move {
+                                match request.run(&service.socket, Path::new(&service.cwd), &service.tmux).await {
+                                    Ok(result) => json!({"id":id,"result":result}).to_string(),
+                                    Err(error) => json!({"id":id,"error":{"code":-32000,"message":error.to_string()}}).to_string(),
+                                }
+                            });
+                        }
+                    }
+                    Ok(Some(BrowserRequest::ThreadContext(read))) => {
+                        if snapshots.is_empty() {
+                            snapshots.spawn_blocking(move || read.response());
+                        } else if let Some(superseded) = next_snapshot.replace(read) {
+                            browser.send(BrowserMessage::text(json!({"id":superseded.id,"result":{"tokenUsage":null}}).to_string())).await?;
+                        }
+                    }
+                    Ok(Some(BrowserRequest::ScheduledWakes(id))) => {
+                        #[cfg(target_os = "linux")]
+                        let wakes = serde_json::to_value(&*state.wakes.borrow())?;
+                        #[cfg(not(target_os = "linux"))]
+                        let wakes = json!({});
+                        browser.send(BrowserMessage::text(json!({"id":id,"result":{"wakes":wakes}}).to_string())).await?;
+                    }
+                    Ok(Some(BrowserRequest::HostResources(id, after))) => {
+                        let snapshot = state.resources.snapshot(after);
+                        browser.send(BrowserMessage::text(json!({"id":id,"result":snapshot}).to_string())).await?;
+                    }
+                    Ok(Some(BrowserRequest::Processes(id, sort, query))) => {
+                        if process_reads.len() >= 4 {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Process readings are busy."))).await?;
+                        } else {
+                            let state = Arc::clone(&state);
+                            process_reads.spawn(async move {
+                                (id, account_generation, state.processes.snapshot(sort, query).await)
+                            });
+                        }
+                    }
+                    Ok(Some(BrowserRequest::Worktree(id, scope, operation))) => {
+                        if let Ok(slot) = Arc::clone(&state.worktree_slots).try_acquire_owned() {
+                            worktree_jobs.spawn(async move {
+                                let _slot = slot;
+                                let result = operation.read(&scope.cwd).await;
+                                (id, scope, account_generation, result)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"Git is reviewing other checkouts. Refresh to try again."}}).to_string())).await?;
+                        }
+                    }
+                    Ok(Some(BrowserRequest::AsyncAnswer(request))) => {
+                        let claim = match state.answers.reserve(&request.keys) {
+                            Ok(claim) => claim,
+                            Err(phase) => {
+                                browser.send(BrowserMessage::text(answer_conflict(&request.id, phase))).await?;
+                                continue;
+                            }
+                        };
+                        let generation = (tab.selection_generation, account_generation);
+                        let legacy = tab.thread.as_ref().is_some_and(|t| t.history_mode.as_deref() == Some("legacy"));
+                        let temporary_status = temporary.as_ref().filter(|t| t.id == request.thread).map(|t| t.check_answer(&request));
+                        let reservation = AnswerPreflight { service: Arc::clone(&state), claim: Some(claim) };
+                        answer_jobs.spawn(async move {
+                            let result = match temporary_status {
+                                Some(status) => Ok(status),
+                                None => tokio::time::timeout(Duration::from_secs(30), async_replies::check(&reservation.service.socket, &request, legacy))
+                                    .await.context("Question verification timed out.").and_then(|result| result),
+                            };
+                            (request, generation, result, reservation)
+                        });
+                    }
+                    Ok(Some(BrowserRequest::AgentParent(id, relation))) => {
+                        if parent_lookups.is_empty() {
+                            let generation = (tab.selection_generation, tab.catalog_projects_generation);
+                            let socket = state.socket.clone();
+                            parent_lookups.spawn(async move {
+                                (id, relation, generation, relation.available(&socket).await)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A parent lookup is in progress."))).await?;
+                        }
+                    }
+                    Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home))) => {
+                        if side_lookups.is_empty() {
+                            let socket = state.socket.clone();
+                            side_lookups.spawn(async move {
+                                (id, account_generation, side::linked_side(&socket, &home, parent, child).await)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A side chat lookup is in progress."))).await?;
+                        }
+                    }
+                    Ok(Some(BrowserRequest::CatalogMembership(id, ids))) => {
+                        if !catalog_lookups.is_empty() {
+                            browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"Session lookup is already running."}}).to_string())).await?;
+                        } else {
+                            let service = Arc::clone(&state);
+                            catalog_lookups.spawn(async move {
+                                (id, account_generation, catalog_membership::outside_catalog(&service.socket, ids).await)
+                            });
+                        }
+                    }
+                    Ok(Some(BrowserRequest::ProjectStart(req))) => {
+                        if tab.account_lookup == catalog_membership::AccountLookup::Unavailable {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&req.id), -32601, "This daemon cannot verify session projects."))).await?;
+                        } else if project_start.is_some() {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&req.id), -32000, "Another project session is being verified."))).await?;
+                        } else {
+                            project_start = Some(catalog_projects::Start::new(req, state.socket.clone(), tab.selection_generation));
+                        }
+                    }
+                    Ok(Some(BrowserRequest::ProjectNames(id, ids))) => {
+                        if tab.account_lookup == catalog_membership::AccountLookup::Unavailable {
+                            browser.send(BrowserMessage::text(json!({"id":id,"result":{"names":{}}}).to_string())).await?;
+                        } else if project_lookup.is_none() {
+                            project_lookup = Some(catalog_projects::Lookup::new(id, state.socket.clone(), ids));
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A project name lookup is in progress."))).await?;
+                        }
+                    }
+                    Ok(Some(BrowserRequest::Goal(id, change))) => {
+                        let guard = state.goal_locks.for_thread(change.thread).try_lock_owned();
+                        if let Ok(guard) = guard && goal_checks.is_empty() && goal_change.is_none() {
+                            let socket = state.socket.clone();
+                            let scope = (tab.selection_generation, account_generation);
+                            let owner = change.thread.to_string();
+                            goal_checks.spawn(async move {
+                                (id, owner, scope, change.prepare(&socket).await, guard)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A goal change is already in progress."))).await?;
+                        }
+                    }
+                    Ok(Some(BrowserRequest::QueueEdit(id, edit))) => {
+                        if let Some(side) = temporary.as_mut().filter(|side| side.id == edit.thread) {
+                            side.edit_queued(edit, &id, &mut browser).await?;
+                            continue;
+                        }
+                        let guard = state.queue_edit_locks.for_thread(edit.thread).try_lock_owned();
+                        if let Ok(guard) = guard && queue_checks.is_empty() && queue_write.is_none() {
+                            let socket = state.socket.clone();
+                            let scope = (tab.selection_generation, account_generation, tab.checkpoint_activity, tab.queue_turn_activity);
+                            queue_checks.spawn(async move {
+                                let prepared = edit.prepare(&socket).await;
+                                (id, edit, scope, prepared, guard)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(auto_answer_control::error(&id, "A queued message is already being edited."))).await?;
+                        }
+                    }
+                    Ok(Some(BrowserRequest::Directory(id,op,home))) => {
+                        if directory_checks.len() + directory_results.len() >= 4 {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id),-32000,"Directory operations are busy. Check the current request again."))).await?;
+                        } else {
+                            let scope=(tab.selection_generation,account_generation,tab.checkpoint_activity);
+                            directory_reads.retain(|_,sender: &mut tokio::sync::oneshot::Sender<anyhow::Result<codex_app_server_protocol::ThreadDirectoryPreview>>| !sender.is_closed());
+                            let original=if let Some(path)=op.directory(){
+                                let internal=format!("{}{}",session_directory::INTERNAL_ID_PREFIX,uuid::Uuid::new_v4());
+                                let (tx,rx)=tokio::sync::oneshot::channel();
+                                directory_reads.insert(internal.clone(),tx);
+                                daemon.send(DaemonMessage::text(json!({"id":internal,"method":"thread/directory/continue","params":{"threadId":op.thread(),"directory":path,"action":"preview"}}).to_string())).await?;
+                                Some(rx)
+                            }else{None};
+                            let socket=state.socket.clone();
+                            directory_checks.spawn(async move {
+                                let prepare=async {
+                                    let view=match original {
+                                        Some(rx)=>Some(rx.await.context("The selected session disconnected.")??),
+                                        None=>None,
+                                    };
+                                    session_directory::check(socket,home,op,view).await
+                                };
+                                let result=tokio::time::timeout(std::time::Duration::from_secs(30),prepare).await.map_err(anyhow::Error::from).and_then(|r|r);
+                                (id,scope,result)
+                            });
+                        }
+                    }
+                    Ok(Some(BrowserRequest::Revert(id, request))) => {
+                        let guard = state.revert_locks.for_thread(request.thread).try_lock_owned();
+                        if let Ok(guard) = guard && revert_checks.is_empty() && reverting.is_none() {
+                            let socket = state.socket.clone();
+                            let scope = (tab.selection_generation, account_generation);
+                            let activity = tab.checkpoint_activity;
+                            revert_checks.spawn(async move {
+                                let peer = request.check(&socket).await;
+                                (id, request, scope, activity, peer, guard)
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(session_revert::error(&id, "A checkpoint restore is already in progress."))).await?;
+                        }
+                    }
+                    Ok(Some(BrowserRequest::CatalogMark(mark))) => {
+                        if catalog_marks.len() >= 4 {
+                            browser.send(BrowserMessage::text(json!({"id":mark.id,"error":{"code":-32000,"message":"Read-state updates are busy. Try again."}}).to_string())).await?;
+                        } else {
+                            let service = Arc::clone(&state);
+                            catalog_marks.spawn(async move {
+                                let receipt = mark.current(&service.socket).await;
+                                (mark, account_generation, receipt)
+                            });
+                        }
+                    }
+                    Ok(Some(BrowserRequest::Forward(message))) => {
+                        if let Some(temp)=temporary.as_mut() && temp.outgoing(&message,&mut tab,&mut browser).await? {continue}
+                        daemon.send(DaemonMessage::text(message)).await?;
+                    }
+                    Ok(None) => (),
+                    Err(error) => browser.send(BrowserMessage::text(error)).await?,
+                },
+                Some(BrowserMessage::Ping(_) | BrowserMessage::Pong(_)) => (),
+                _ => break,
+            },
+            update = async { file_preview.as_mut().expect("active file preview").next().await }, if file_preview.is_some() => {
+                if let Some(message) = update {
+                    browser.send(BrowserMessage::text(message)).await?;
+                } else {
+                    file_preview = None;
+                }
+            }
+            Some(done) = auto_answer_jobs.join_next(), if !auto_answer_jobs.is_empty() => {
+                let (id, generation, prepared) = match done {
+                    Ok(value) => value,
+                    Err(error) if error.is_cancelled() => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                if !auto_answer_pending.as_ref().is_some_and(|(request, scope)| *request == id && *scope == generation) { continue; }
+                auto_answer_pending = None;
+                let result = match prepared {
+                    Ok(change) if generation == (tab.selection_generation, account_generation) && auto_answer_control::writable(&tab, change.thread) => {
+                        change.apply(Arc::clone(&state)).await
+                    }
+                    Ok(_) => Err(anyhow::anyhow!("The selected session changed. Reopen the session and try again.")),
+                    Err(error) => Err(error),
+                };
+                let reply = match result {
+                    Ok(mut view) => {
+                        auto_answer_owner = Some(view.owner.clone());
+                        view.sync(&auto_answer_runs.borrow());
+                        let result = view.value();
+                        auto_answer_view = Some(view);
+                        json!({"id":id,"result":result}).to_string()
+                    }
+                    Err(err) => auto_answer_control::error(&id, &err.to_string()),
+                };
+                browser.send(BrowserMessage::text(reply)).await?;
+            }
+            Ok(()) = auto_answer_runs.changed() => {
+                let note = {
+                    let runs = auto_answer_runs.borrow_and_update();
+                    auto_answer_view.as_mut().and_then(|view| {
+                        (auto_answer_control::writable(&tab, view.thread) && view.sync(&runs)).then(|| view.value())
+                    })
+                };
+                if let Some(params) = note {
+                    browser.send(BrowserMessage::text(json!({"method":"web/autoAnswer/changed","params":params}).to_string())).await?;
+                }
+            }
+            Ok(()) = preferences.changed() => {
+                let latest = preferences.borrow_and_update().clone();
+                if let Some(prefs) = latest {
+                    browser.send(BrowserMessage::text(json!({"method":"web/preferences/changed","params":prefs}).to_string())).await?;
+                }
+            }
+            Some(done) = answer_jobs.join_next(), if !answer_jobs.is_empty() => {
+                let (request, generation, result, mut reservation) = done?;
+                let error = if generation != (tab.selection_generation, account_generation) || !request.selected(&tab) {
+                    Some("The selected session changed before sending the answer.")
+                } else {
+                    match result {
+                        Ok(async_replies::Check::Open) => None,
+                        Ok(async_replies::Check::Answered) => {
+                            browser.send(BrowserMessage::text(answer_conflict(&request.id, async_replies::Phase::Accepted))).await?;
+                            continue;
+                        }
+                        Ok(async_replies::Check::Missing) => Some("The question is no longer available in this session."),
+                        Err(_) => Some("Could not verify the question in saved history. Reopen the session and try again."),
+                    }
+                };
+                if let Some(message) = error {
+                    browser.send(BrowserMessage::text(json!({"id":request.id,"error":{"code":-32602,"message":message}}).to_string())).await?;
+                    continue;
+                }
+                // Once a send starts, losing the connection cannot prove that delivery failed.
+                let claim = reservation.claim.take().expect("reserved answer");
+                state.answers.phase(&claim, async_replies::Phase::Sent);
+                outgoing_answers.insert(request.id, claim);
+                if let Some(temp) = temporary.as_mut() && temp.outgoing(&request.message, &mut tab, &mut browser).await? {
+                    continue;
+                }
+                daemon.send(DaemonMessage::text(request.message)).await?;
+            }
+            Some(done) = durable_answers.join_next(), if !durable_answers.is_empty() => {
+                if let Ok(Ok(confirmed)) = done { state.answers.release(&confirmed); }
+            }
+            Some(done) = service_tier_reads.join_next(), if !service_tier_reads.is_empty() => {
+                let (id, thread, generation, account, modes) = done?;
+                let message = if generation != tab.selection_generation || account != account_generation || tab.service_tier_thread(&thread).is_none() {
+                    rpc_error(Some(&id), -32602, "The selected session changed.")
+                } else if let Ok(Ok(modes)) = modes {
+                    json!({"id":id,"result":modes}).to_string()
+                } else {
+                    rpc_error(Some(&id), -32000, "Could not read service tiers for this session.")
+                };
+                browser.send(BrowserMessage::text(message)).await?;
+            }
+            Some(reply) = permission_jobs.join_next(), if !permission_jobs.is_empty() => {
+                match reply?.route(&tab) {
+                    PermissionRoute::Browser(message)=>browser.send(BrowserMessage::text(message.to_string())).await?,
+                    PermissionRoute::Daemon(request)=>daemon.send(DaemonMessage::text(request)).await?,
+                }
+            }
+            Some(done) = parent_lookups.join_next(), if !parent_lookups.is_empty() => {
+                let (id, relation, generation, result) = done?;
+                let message = match result {
+                    Ok(available) if generation == (tab.selection_generation, tab.catalog_projects_generation) && relation.matches(&tab) => {
+                        tab.confirmed_agent_parent = available.then_some(relation);
+                        json!({"id":id,"result":{"available":available}}).to_string()
+                    }
+                    _ => rpc_error(Some(&id), -32000, "Could not verify the parent session. Try again."),
+                };
+                browser.send(BrowserMessage::text(message)).await?;
+            }
+            Some(done) = side_lookups.join_next(), if !side_lookups.is_empty() => {
+                let (id, account, result) = done?;
+                let message = match result {
+                    Ok(side) if account == account_generation => json!({"id":id,"result":{"side":side}}).to_string(),
+                    _ => rpc_error(Some(&id), -32000, "Could not verify the side chat. Try again."),
+                };
+                browser.send(BrowserMessage::text(message)).await?;
+            }
+            Some(done) = catalog_lookups.join_next(), if !catalog_lookups.is_empty() => {
+                let (id, account, result) = done?;
+                let excluded = if account == account_generation { result.unwrap_or_default() } else { Vec::new() };
+                browser.send(BrowserMessage::text(json!({"id":id,"result":{"excludedThreadIds":excluded}}).to_string())).await?;
+            }
+            allowed = async { project_start.as_mut().expect("guarded project start").allowed.as_mut().await }, if project_start.is_some() => {
+                let start = project_start.take().expect("completed project start");
+                let mut req = start.request;
+                let error = if tab.selection_generation != start.selection {
+                    Some("The selected session changed. Retry creating the session.")
+                } else if !allowed {
+                    Some("Could not verify access to this session project. Retry when it is available.")
+                } else {
+                    tab.prepare_request(&mut req).err()
+                };
+                if let Some(error) = error {
+                    browser.send(BrowserMessage::text(rpc_error(Some(&req.id), -32000, error))).await?;
+                } else {
+                    daemon.send(DaemonMessage::text(serde_json::to_string(&req)?)).await?;
+                }
+            }
+            result = async { project_lookup.as_mut().expect("guarded project lookup").result.as_mut().await }, if project_lookup.is_some() => {
+                let lookup = project_lookup.take().expect("completed project lookup");
+                browser.send(BrowserMessage::text(json!({"id":lookup.id,"result":result}).to_string())).await?;
+            }
+            Some(done) = catalog_views.join_next(), if !catalog_views.is_empty() => {
+                let (id, account, write, result) = match done {
+                    Ok(value) => value,
+                    Err(error) if error.is_cancelled() => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                if write.cancelled() { continue; }
+                let reply = if account != account_generation {
+                    // A reserved write must acknowledge its outcome without exposing the old views.
+                    match result {
+                        Ok(_) => json!({"id":id,"result":{}}).to_string(),
+                        Err(_) => rpc_error(Some(&id), -32000, "Could not save the previous account's views."),
+                    }
+                } else {
+                    view_request = None;
+                    match result {
+                        Ok(value) => json!({"id":id,"result":value}).to_string(),
+                        Err(error) => rpc_error(Some(&id), -32000, &error.to_string()),
+                    }
+                };
+                browser.send(BrowserMessage::text(reply)).await?;
+            }
+            Some(done) = goal_checks.join_next(), if !goal_checks.is_empty() => {
+                let (id, owner, scope, prepared, guard) = done?;
+                match prepared {
+                    Ok(operation) if scope == (tab.selection_generation, account_generation) && goal_actions::writable(&tab, &owner) => {
+                        goal_change = Some(tokio::spawn(async move {
+                            let _guard = guard;
+                            (id, owner, scope, operation.apply().await)
+                        }));
+                    }
+                    Ok(_) => browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, goal_actions::SELECT))).await?,
+                    Err(error) => browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, &error.to_string()))).await?,
+                }
+            }
+            done = async { goal_change.as_mut().expect("pending goal change").await }, if goal_change.is_some() => {
+                goal_change = None;
+                let (id, owner, scope, result) = done?;
+                let message = if scope == (tab.selection_generation, account_generation) && goal_actions::writable(&tab, &owner) {
+                    match result {
+                        Ok(value) => json!({"id":id,"result":value}).to_string(),
+                        Err(error) => rpc_error(Some(&id), -32000, &error.to_string()),
+                    }
+                } else {
+                    rpc_error(Some(&id), -32000, goal_actions::SELECT)
+                };
+                browser.send(BrowserMessage::text(message)).await?;
+            }
+            Some(done) = queue_checks.join_next(), if !queue_checks.is_empty() => {
+                let (id, edit, scope, prepared, guard) = done?;
+                match prepared {
+                    Ok((peer, params, guarded)) if scope.0 == tab.selection_generation && scope.1 == account_generation
+                        && scope.3 == tab.queue_turn_activity && edit.selected(&tab)
+                        && (scope.2 == tab.checkpoint_activity || guarded) => {
+                        queue_write = Some(tokio::spawn(async move {
+                            let _guard = guard;
+                            queue_edit::save(peer, params, &id).await
+                        }));
+                    }
+                    Ok(_) => browser.send(BrowserMessage::text(auto_answer_control::error(&id, queue_edit::CHANGED))).await?,
+                    Err(error) => browser.send(BrowserMessage::text(auto_answer_control::error(&id, &error.to_string()))).await?,
+                }
+            }
+            done = async { queue_write.as_mut().expect("pending queue edit").await }, if queue_write.is_some() => {
+                queue_write = None;
+                browser.send(BrowserMessage::text(done?)).await?;
+            }
+            Some(done)=directory_checks.join_next(), if !directory_checks.is_empty() => {
+                let (id,scope,review)=done?;
+                match review {
+                    Ok(checked) if scope==(tab.selection_generation,account_generation,tab.checkpoint_activity) && checked.selected(&tab)=>{
+                        let source=checked.source();let task=tokio::spawn(checked.run());
+                        directory_results.spawn(async move{(id,source,scope,task.await)});
+                    }
+                    Ok(_)=>browser.send(BrowserMessage::text(rpc_error(Some(&id),-32602,"The selected session changed. Review its directory again."))).await?,
+                    Err(e)=>browser.send(BrowserMessage::text(session_directory::error(&id,e))).await?,
+                }
+            }
+            Some(done)=directory_results.join_next(), if !directory_results.is_empty() => {
+                let (id,source,scope,result)=done?;
+                let response=if scope.0!=tab.selection_generation || scope.1!=account_generation || tab.permission_thread(&source.to_string()).is_none() {
+                    rpc_error(Some(&id),-32602,"The selected session changed. Check the original session for the result.")
+                }else{match result?{Ok(v)=>json!({"id":id,"result":v}).to_string(),Err(e)=>session_directory::error(&id,e)}};
+                browser.send(BrowserMessage::text(response)).await?;
+            }
+            Some(done) = revert_checks.join_next(), if !revert_checks.is_empty() => {
+                let (id, request, scope, activity, peer, guard) = done?;
+                match peer {
+                    Ok(_) if tab.checkpoint_activity != activity => browser.send(BrowserMessage::text(session_revert::error(&id, session_revert::CHANGED))).await?,
+                    Ok(peer) if scope == (tab.selection_generation, account_generation) && request.selected(&tab) => {
+                        // A browser disconnect cannot cancel a native history change already dispatched.
+                        reverting = Some(tokio::spawn(async move {
+                            let _guard = guard;
+                            request.apply(peer, &id).await
+                        }));
+                    }
+                    Ok(_) => browser.send(BrowserMessage::text(session_revert::error(&id, "The selected session changed. Reopen checkpoints to continue."))).await?,
+                    Err(e) => browser.send(BrowserMessage::text(session_revert::error(&id, &e.to_string()))).await?,
+                }
+            }
+            done = async { reverting.as_mut().expect("pending revert").await }, if reverting.is_some() => {
+                reverting = None;
+                browser.send(BrowserMessage::text(done?)).await?;
+            }
+            Some(done) = catalog_marks.join_next(), if !catalog_marks.is_empty() => {
+                let (mark, account, receipt) = done?;
+                let receipt = receipt.and_then(|receipt| {
+                    anyhow::ensure!(account == account_generation, "The account changed. Reopen the session menu.");
+                    Ok(receipt)
+                });
+                match mark.update(receipt) {
+                    Ok(message) => daemon.send(DaemonMessage::text(message)).await?,
+                    Err(reply) => browser.send(BrowserMessage::text(reply)).await?,
+                }
+            }
+            Some(reply) = tmux_jobs.join_next(), if !tmux_jobs.is_empty() => {
+                browser.send(BrowserMessage::text(reply?)).await?;
+            }
+            Some(done) = process_reads.join_next(), if !process_reads.is_empty() => {
+                let (id, account, result) = done?;
+                let message = if account != account_generation {
+                    rpc_error(Some(&id), -32000, "The account changed during the process read.")
+                } else if let Ok(snapshot) = result {
+                    json!({"id":id,"result":snapshot}).to_string()
+                } else {
+                    rpc_error(Some(&id), -32000, "Process readings unavailable.")
+                };
+                browser.send(BrowserMessage::text(message)).await?;
+            }
+            Some(reply) = worktree_jobs.join_next(), if !worktree_jobs.is_empty() => {
+                let (id, scope, account, result) = reply?;
+                let reply = if account != account_generation || !scope.matches_readable(&tab) {
+                    json!({"id":id,"error":{"code":-32602,"message":"The selected session changed during Git review."}})
+                } else {
+                    match result {
+                        Ok(value) => json!({"id":id,"result":value}),
+                        Err(error) => json!({"id":id,"error":{"code":-32000,"message":error.to_string()}}),
+                    }
+                };
+                browser.send(BrowserMessage::text(reply.to_string())).await?;
+            }
+            change = side_changes.recv() => {
+                let Some(owner) = tab.side_parent() else { continue };
+                match change {
+                    Ok(parent) if parent.to_string() != owner => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        browser.send(BrowserMessage::text(json!({"method":"web/sideConversation/changed","params":{"threadId":owner}}).to_string())).await?;
+                    }
+                }
+            }
+            Some(done) = side_reads.join_next(), if !side_reads.is_empty() => {
+                let (id, kind, scope, local_id, result) = match done {
+                    Ok(value) => value,
+                    Err(error) if error.is_cancelled() => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                if side_read_scope != Some(scope) || side_read_ids.get(&kind) != Some(&id) { continue; }
+                side_read_ids.remove(&kind);
+                let (selection, account, parent) = scope;
+                let message = if selection != tab.selection_generation || account != account_generation || tab.side_parent() != Some(parent.to_string().as_str()) {
+                    rpc_error(Some(&id), -32000, "The selected session changed.")
+                } else if local_id != temporary.as_ref().filter(|side| side.parent == parent).map(|side| side.id) {
+                    rpc_error(Some(&id), -32000, "The temporary side conversation changed.")
+                } else {
+                    match result {
+                        Ok(side::ResultView::Reply(value)) => json!({"id":id,"result":value}).to_string(),
+                        Err(error) => rpc_error(Some(&id), -32000, &format!("{error:#}")),
+                        Ok(side::ResultView::Temporary(_)) => rpc_error(Some(&id), -32603, "Unexpected side conversation response."),
+                    }
+                };
+                browser.send(BrowserMessage::text(message)).await?;
+            }
+            reply=async { side_mutation.as_mut().expect("guarded side mutation").await }, if side_mutation.is_some()=>{
+                side_mutation=None;
+                let (id,selected,generation,account,archive,result)=reply?;
+                // A selected child's archive/close notification can precede its acknowledgement.
+                let result = if account != account_generation || (!archive && (tab.selection_generation!=generation || tab.thread.as_ref().map(|t|&t.id)!=selected.as_ref())){
+                    Err(anyhow::anyhow!("The selected session changed before opening the side conversation."))
+                }else{result};
+                let reply=match result {
+                    Ok(side::ResultView::Reply(value))=>json!({"id":id,"result":value}),
+                    Ok(side::ResultView::Temporary(temp))=>{
+                        let value=side::opened(temp.id,true);
+                        if let Some(previous)=temporary.replace(temp){
+                            tab.temporary_owner = None;
+                            state.answers.forget_thread(previous.id);
+                            previous.forget_queue(&mut browser).await?;
+                            for wire_id in &previous.requests {
+                                if let Some(id) = terminal_browser_id(wire_id) {
+                                    tab.terminal_reads.remove(&id);
+                                    browser.send(BrowserMessage::text(rpc_error(Some(&id),-32602,"The selected session changed."))).await?;
+                                }
+                            }
+                        }
+                        json!({"id":id,"result":value})
+                    }
+                    Err(error)=>json!({"id":id,"error":{"code":-32000,"message":format!("{error:#}")}}),
+                };
+                browser.send(BrowserMessage::text(reply.to_string())).await?;
+            }
+            frame=async{temporary.as_mut().expect("guarded temporary side").socket.next().await},if temporary.is_some()=>{
+                match frame {
+                    Some(Ok(DaemonMessage::Text(text))) => {
+                        if !outgoing_answers.is_empty() { state.answers.settled(&mut outgoing_answers, &text); }
+                        temporary.as_mut().expect("active temporary side").incoming(&text, &mut tab, &mut browser).await?;
+                    }
+                    Some(Ok(DaemonMessage::Pong(_) | DaemonMessage::Ping(_)))=>(),
+                    _=>{
+                        let temp=temporary.take().expect("active temporary side");
+                        temp.disconnected(&state, &mut tab, &mut browser).await?;
+                    }
+                }
+            }
+            Some(snapshot) = snapshots.join_next(), if !snapshots.is_empty() => {
+                browser.send(BrowserMessage::text(snapshot?)).await?;
+                if let Some(next) = next_snapshot.take() {
+                    snapshots.spawn_blocking(move || next.response());
+                }
+            }
+            message = daemon.next() => match message.transpose()? {
+                Some(DaemonMessage::Text(text)) => {
+                    if text.contains(session_directory::INTERNAL_ID_PREFIX)
+                        && let Ok(reply)=serde_json::from_str::<serde_json::Value>(&text)
+                        && session_directory::accept_internal(&reply,&mut directory_reads) {continue;}
+                    let mut cancelled_view = None;
+                    if !outgoing_answers.is_empty() { state.answers.settled(&mut outgoing_answers, &text); }
+                    if state.answers.has_claims()
+                        && let Some((thread, turn, item, keys)) = async_replies::recorded_item(&text)
+                        && let Some(claim) = state.answers.recorded_claim(&keys) {
+                        let service = Arc::clone(&state);
+                        durable_answers.spawn(async move { async_replies::verify_recorded(&service.socket, thread, &turn, &item, claim).await });
+                    }
+                    if text.contains("thread/reverted") || text.contains("thread/deleted") || text.contains("account/updated") {
+                        if let Ok(note) = serde_json::from_str::<serde_json::Value>(&text) {
+                            match note["method"].as_str() {
+                                Some("account/updated") if !workspace_routing_ready(&note["params"]) => {
+                                    account_generation = account_generation.wrapping_add(1);
+                                    if let Some((id, task, write)) = view_request.take()
+                                        && write.cancel() {
+                                        task.abort();
+                                        cancelled_view = Some(id);
+                                    }
+                                    auto_answer_view = None;
+                                    auto_answer_owner = None;
+                                    tab.account_attached = false;
+                                    if let Some(temp) = temporary.take() {
+                                        temp.disconnected(&state, &mut tab, &mut browser).await?;
+                                    }
+                                }
+                                Some("thread/reverted" | "thread/deleted") => {
+                                    if let Some(id) = note["params"]["threadId"].as_str().and_then(|s| ThreadId::from_string(s).ok()) {
+                                        state.answers.forget_thread(id);
+                                    }
+                                }
+                                _ => (),
+                            }
+                        }
+                    }
+                    let projects_before = tab.catalog_projects_generation;
+                    if let Some(response) = tab.terminal_response(&text).or_else(|| tab.goal_response(&text)) {
+                        browser.send(BrowserMessage::text(response)).await?;
+                    } else if let Some(message) = browser_daemon_message(&text, &mut tab, true) {
+                        let bytes = match message {
+                            Cow::Borrowed(_) => axum::body::Bytes::from(text),
+                            Cow::Owned(projected) => axum::body::Bytes::from(projected),
+                        };
+                        browser.send(BrowserMessage::Text(bytes.try_into()?)).await?;
+                    }
+                    if projects_before != tab.catalog_projects_generation && let Some(lookup) = project_lookup.take() {
+                        browser.send(BrowserMessage::text(rpc_error(Some(&lookup.id), -32000, "The session catalog changed. Retry the project name lookup."))).await?;
+                    }
+                    if projects_before != tab.catalog_projects_generation && let Some(start) = project_start.take() {
+                        browser.send(BrowserMessage::text(rpc_error(Some(&start.request.id), -32000, "The session catalog changed. Retry creating the session."))).await?;
+                    }
+                    // Invalidate the browser's queued views before rejecting their pending request.
+                    if let Some(id) = cancelled_view {
+                        browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, catalog_views::ACCOUNT_CHANGED))).await?;
+                    }
+                }
+                Some(DaemonMessage::Ping(_) | DaemonMessage::Pong(_)) => (),
+                _ => break,
+            },
+        }
+    }
+    if let Some(temp) = temporary {
+        state.answers.forget_thread(temp.id);
+    }
+    Ok(())
+}
+
+struct AnswerPreflight {
+    service: Arc<WebState>,
+    claim: Option<async_replies::Claim>,
+}
+impl Drop for AnswerPreflight {
+    fn drop(&mut self) {
+        if let Some(claim) = &self.claim {
+            self.service.answers.release(claim);
+        }
+    }
+}
+fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
+    let (reason, message) = match phase {
+        async_replies::Phase::Checking | async_replies::Phase::Sent => (
+            "asyncQuestionPending",
+            "Another answer is awaiting confirmation. Check the conversation before trying again.",
+        ),
+        async_replies::Phase::Accepted => (
+            "asyncQuestionClaimed",
+            "An answer to this question was already accepted. Check the conversation for the recorded choice.",
+        ),
+    };
+    json!({"id":id,"error":{"code":-32600,"message":message,"data":{"reason":reason}}}).to_string()
+}
+
+enum BrowserRequest {
+    WorkspaceTerminal(workspace_terminal::Open),
+    QueueEdit(RequestId, queue_edit::Edit),
+    Goal(RequestId, goal_actions::Change),
+    Directory(RequestId, session_directory::Operation, PathBuf),
+    Revert(RequestId, session_revert::Request),
+    FilePreview(RequestId, local_files::watch::Request),
+    AsyncAnswer(async_replies::Submission),
+    AutoAnswer(RequestId, auto_answer_control::Operation),
+    Side(RequestId, side::Request, PathBuf),
+    PermissionModes(RequestId, ThreadScope, PermissionRequest),
+    ServiceTiers(RequestId, String),
+    Preferences(RequestId, preferences::Operation),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Tmux(RequestId, tmux::Request),
+    Forward(String),
+    ScheduledWakes(RequestId),
+    HostResources(RequestId, Option<u64>),
+    Processes(RequestId, processes::Sort, String),
+    Worktree(RequestId, ThreadScope, WorktreeRead),
+    ThreadContext(ContextRead),
+    CatalogMark(CatalogMark),
+    CatalogMembership(RequestId, Vec<ThreadId>),
+    ProjectNames(RequestId, Vec<String>),
+    ProjectStart(JSONRPCRequest),
+    CatalogViews(RequestId, catalog_views::Operation, PathBuf),
+    LinkedSide(RequestId, ThreadId, ThreadId, PathBuf),
+    AgentParent(RequestId, agent_parent::Relation),
+}
+
+struct CatalogMark {
+    id: RequestId,
+    params: ThreadReadStateUpdateParams,
+}
+
+impl CatalogMark {
+    fn parse(req: &JSONRPCRequest) -> Option<Self> {
+        let value = req.params.as_ref()?;
+        if value.as_object()?.len() != 3 || value.get("operation")?.as_object()?.len() != 1 {
+            return None;
+        }
+        let params: ThreadReadStateUpdateParams = serde_json::from_value(value.clone()).ok()?;
+        if params.expected_revision.is_empty()
+            || ThreadId::from_string(&params.thread_id).ok()?.to_string() != params.thread_id
+        {
+            return None;
+        }
+        Some(Self {
+            id: req.id.clone(),
+            params,
+        })
+    }
+
+    async fn current(&self, socket: &Path) -> anyhow::Result<ThreadReadState> {
+        let mut peer = DaemonRpc::new(socket, "codex_agents_web_read_state").await?;
+        let id = &self.params.thread_id;
+        let page = peer.call("thread/list", json!({"includedThreadIds":[id],"currentAccountOnly":true,
+            "archived":false,"useStateDbOnly":true,"modelProviders":[],"sourceKinds":["cli","vscode","exec","appServer"],"limit":1})).await?;
+        self.receipt_from_page(&page)
+            .context("Read state is unavailable for this session. Refresh the list.")
+    }
+
+    fn receipt_from_page(&self, page: &serde_json::Value) -> Option<ThreadReadState> {
+        let id = &self.params.thread_id;
+        let [row] = page.get("data")?.as_array()?.as_slice() else {
+            return None;
+        };
+        if row["id"].as_str()? != id
+            || row["ephemeral"] != false
+            || !row["attachedToThreadId"].is_null()
+        {
+            return None;
+        }
+        let receipt: ThreadReadState =
+            serde_json::from_value(page.get("readStates")?.get(id)?.clone()).ok()?;
+        (!receipt.revision.is_empty()).then_some(receipt)
+    }
+
+    fn update(&self, receipt: anyhow::Result<ThreadReadState>) -> Result<String, String> {
+        let receipt = receipt.map_err(|e| {
+            json!({"id":self.id,"error":{"code":-32000,"message":e.to_string()}}).to_string()
+        })?;
+        if self.params.expected_revision != receipt.revision
+            || receipt.first_unread.is_some()
+                != matches!(self.params.operation, ThreadReadStateOperation::Read)
+        {
+            return Err(json!({"id":self.id,"error":{"code":-32600,"message":"Read state changed. Reopen the session menu.","data":{"reason":"readStateConflict","readState":receipt}}}).to_string());
+        }
+        Ok(
+            json!({"id":self.id,"method":"thread/readState/update","params":self.params})
+                .to_string(),
+        )
+    }
+}
+
+enum WorktreeRead {
+    List,
+    Diff(PathBuf, worktree_diff::Mode),
+}
+
+impl WorktreeRead {
+    async fn read(self, cwd: &Path) -> anyhow::Result<serde_json::Value> {
+        match self {
+            Self::List => Ok(json!({"worktrees":worktree_diff::list(cwd).await?})),
+            Self::Diff(path, mode) => Ok(serde_json::to_value(
+                worktree_diff::read(cwd, &path, mode).await?,
+            )?),
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionMode {
+    id: String,
+    label: String,
+    description: String,
+    disabled_reason: Option<&'static str>,
+    requires_confirmation: bool,
+}
+
+struct ThreadScope {
+    generation: u64,
+    thread_id: String,
+    cwd: PathBuf,
+}
+
+impl ThreadScope {
+    fn matches_readable(&self, tab: &BrowserTab) -> bool {
+        self.generation == tab.selection_generation
+            && tab
+                .readable_thread(&self.thread_id)
+                .is_some_and(|t| t.cwd == self.cwd)
+    }
+}
+
+enum PermissionRequest {
+    List,
+    Set(String),
+}
+
+struct PermissionReply {
+    id: RequestId,
+    scope: ThreadScope,
+    request: PermissionRequest,
+    modes: anyhow::Result<Vec<PermissionMode>>,
+}
+
+enum PermissionRoute {
+    Browser(serde_json::Value),
+    Daemon(String),
+}
+
+impl PermissionReply {
+    fn route(self, tab: &BrowserTab) -> PermissionRoute {
+        let scope = &self.scope;
+        let current = self.modes.and_then(|modes| {
+            anyhow::ensure!(
+                tab.selection_generation == scope.generation
+                    && tab
+                        .permission_thread(&scope.thread_id)
+                        .is_some_and(|selected| selected.cwd == scope.cwd),
+                "The selected session changed."
+            );
+            match self.request {
+                PermissionRequest::List => Ok(PermissionRoute::Browser(
+                    json!({"id":self.id,"result":{"modes":modes}}),
+                )),
+                PermissionRequest::Set(id) => {
+                    let choice = modes
+                        .iter()
+                        .find(|mode| mode.id == id)
+                        .context("This permission mode is unavailable for the session.")?;
+                    anyhow::ensure!(
+                        choice.disabled_reason.is_none(),
+                        "This permission mode is disabled by requirements."
+                    );
+                    let (profile, policy, reviewer) = mode_settings(&id);
+                    let mut params = json!({"threadId":scope.thread_id,"permissions":profile});
+                    if let Some(policy) = policy {
+                        params["approvalPolicy"] = json!(policy);
+                    }
+                    if let Some(reviewer) = reviewer {
+                        params["approvalsReviewer"] = json!(reviewer);
+                    }
+                    Ok(PermissionRoute::Daemon(
+                        json!({"id":self.id,"method":"thread/settings/update","params":params})
+                            .to_string(),
+                    ))
+                }
+            }
+        });
+        current.unwrap_or_else(|error| {
+            PermissionRoute::Browser(
+                json!({"id":self.id,"error":{"code":-32000,"message":error.to_string()}}),
+            )
+        })
+    }
+}
+
+fn mode_settings(id: &str) -> (&str, Option<&str>, Option<&str>) {
+    match id {
+        ":approve-for-me" => (":workspace", Some("on-request"), Some("auto_review")),
+        ":workspace" | ":read-only" => (id, Some("on-request"), Some("user")),
+        ":danger-full-access" => (id, Some("never"), Some("user")),
+        _ => (id, None, None),
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionLimits {
+    allowed_permission_profiles: Option<HashMap<String, bool>>,
+    allowed_approval_policies: Option<Vec<serde_json::Value>>,
+    allowed_approvals_reviewers: Option<Vec<String>>,
+    allowed_sandbox_modes: Option<Vec<String>>,
+}
+
+fn permission_modes(
+    profiles: Vec<codex_app_server_protocol::PermissionProfileSummary>,
+    limits: &PermissionLimits,
+    guardian: bool,
+) -> Vec<PermissionMode> {
+    let mut out = Vec::new();
+    let mut add =
+        |id: &str,
+         label: &str,
+         description: &str,
+         profile: &codex_app_server_protocol::PermissionProfileSummary| {
+            let (key, policy, reviewer) = mode_settings(id);
+            let sandbox = match key {
+                ":workspace" => Some("workspace-write"),
+                ":read-only" => Some("read-only"),
+                ":danger-full-access" => Some("danger-full-access"),
+                _ => None,
+            };
+            let permitted = profile.allowed
+                && limits
+                    .allowed_permission_profiles
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.get(key) == Some(&true))
+                && limits
+                    .allowed_approval_policies
+                    .as_ref()
+                    .is_none_or(|allowed| {
+                        policy
+                            .is_none_or(|policy| allowed.iter().any(|p| p.as_str() == Some(policy)))
+                    })
+                && limits
+                    .allowed_approvals_reviewers
+                    .as_ref()
+                    .is_none_or(|allowed| {
+                        reviewer.is_none_or(|reviewer| {
+                            allowed.iter().any(|r| {
+                                r == reviewer
+                                    || (reviewer == "auto_review" && r == "guardian_subagent")
+                            })
+                        })
+                    })
+                && limits.allowed_sandbox_modes.as_ref().is_none_or(|allowed| {
+                    sandbox.is_none_or(|sandbox| allowed.iter().any(|mode| mode == sandbox))
+                });
+            out.push(PermissionMode {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                description: description.to_owned(),
+                disabled_reason: (!permitted).then_some("Disabled by requirements"),
+                requires_confirmation: key == ":danger-full-access",
+            });
+        };
+    for (id, label, description) in [
+        (
+            ":workspace",
+            "Ask for approval",
+            "Read and edit workspace files. Ask before accessing the internet or editing outside the workspace.",
+        ),
+        (
+            ":approve-for-me",
+            "Approve for me",
+            "Let an agent review approval requests for workspace commands.",
+        ),
+        (
+            ":danger-full-access",
+            "Full Access",
+            "Access files outside the workspace and the internet without approval.",
+        ),
+        (
+            ":read-only",
+            "Read Only",
+            "Read workspace files. Ask before editing files or accessing the internet.",
+        ),
+    ] {
+        if id == ":approve-for-me" && !guardian {
+            continue;
+        }
+        if let Some(profile) = profiles
+            .iter()
+            .find(|profile| profile.id == mode_settings(id).0)
+        {
+            add(id, label, description, profile);
+        }
+    }
+    for profile in &profiles {
+        if !profile.id.is_empty() && !profile.id.starts_with(':') {
+            add(
+                &profile.id,
+                &profile.id,
+                profile
+                    .description
+                    .as_deref()
+                    .unwrap_or("Configured permission profile"),
+                profile,
+            );
+        }
+    }
+    out
+}
+
+#[derive(Debug)]
+struct DaemonError {
+    code: i64,
+    message: String,
+}
+
+impl std::fmt::Display for DaemonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for DaemonError {}
+
+struct DaemonRpc {
+    socket: WebSocketStream<UnixStream>,
+    id: u32,
+    account_lookup: catalog_membership::AccountLookup,
+}
+impl DaemonRpc {
+    async fn new(path: &Path, client_name: &str) -> anyhow::Result<Self> {
+        Self::new_with_human_approval(path, client_name, true).await
+    }
+    async fn new_with_human_approval(
+        path: &Path,
+        client_name: &str,
+        required_human_approval: bool,
+    ) -> anyhow::Result<Self> {
+        let (peer, _) = Self::initialized(path, client_name, required_human_approval).await?;
+        Ok(peer)
+    }
+    async fn initialized(
+        path: &Path,
+        client_name: &str,
+        required_human_approval: bool,
+    ) -> anyhow::Result<(Self, serde_json::Value)> {
+        let mut peer = Self {
+            socket: connect_daemon(path).await?,
+            id: 0,
+            account_lookup: Default::default(),
+        };
+        let initialized = peer.call("initialize",json!({"clientInfo":{"name":client_name,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":required_human_approval}})).await?;
+        peer.account_lookup = catalog_membership::account_lookup(&initialized);
+        peer.socket
+            .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
+            .await?;
+        Ok((peer, initialized))
+    }
+    async fn call(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        self.id += 1;
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            daemon_rpc(&mut self.socket, self.id, method, Some(params)),
+        )
+        .await
+        .context("The daemon request timed out")?
+    }
+}
+
+async fn daemon_rpc(
+    daemon: &mut WebSocketStream<UnixStream>,
+    id: u32,
+    method: &str,
+    params: Option<serde_json::Value>,
+) -> anyhow::Result<serde_json::Value> {
+    let mut req = json!({"id":id,"method":method});
+    if let Some(params) = params {
+        req["params"] = params;
+    }
+    daemon.send(DaemonMessage::text(req.to_string())).await?;
+    while let Some(frame) = daemon.next().await {
+        if let DaemonMessage::Text(text) = frame? {
+            let mut message: serde_json::Value = serde_json::from_str(&text)?;
+            if message["id"].as_u64() != Some(u64::from(id)) || message.get("method").is_some() {
+                continue;
+            }
+            if let Some(reason) = message["error"]["message"].as_str() {
+                return Err(anyhow::Error::new(DaemonError {
+                    code: message["error"]["code"].as_i64().unwrap_or(-32603),
+                    message: reason.to_owned(),
+                })
+                .context(method.to_owned()));
+            }
+            return message
+                .get_mut("result")
+                .map(serde_json::Value::take)
+                .context("Invalid reply from the daemon.");
+        }
+    }
+    anyhow::bail!("The daemon disconnected during {method}.")
+}
+
+async fn permission_pages(
+    daemon: &mut WebSocketStream<UnixStream>,
+    method: &str,
+    mut params: serde_json::Value,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let mut cursors = std::collections::HashSet::new();
+    let mut values = Vec::new();
+    params["limit"] = json!(100);
+    for id in 3..13 {
+        let mut result = daemon_rpc(daemon, id, method, Some(params.clone())).await?;
+        let data = result["data"]
+            .as_array_mut()
+            .context("Invalid permission catalog from the daemon.")?;
+        anyhow::ensure!(data.len() <= 100, "Invalid permission catalog page size.");
+        values.append(data);
+        if result["nextCursor"].is_null() {
+            return Ok(values);
+        }
+        let cursor = result["nextCursor"]
+            .as_str()
+            .context("Invalid permission catalog cursor.")?;
+        if !cursors.insert(cursor.to_owned()) {
+            break;
+        }
+        params["cursor"] = json!(cursor);
+    }
+    anyhow::bail!("Permission discovery exceeded its pagination limit.")
+}
+
+async fn service_tier_modes(socket: &Path, thread: &str) -> anyhow::Result<serde_json::Value> {
+    let mut peer = DaemonRpc::new(socket, "codex_agents_web_service_tiers").await?;
+    // The thread-scoped feature list incorporates managed requirements and project-local settings.
+    let features = permission_pages(
+        &mut peer.socket,
+        "experimentalFeature/list",
+        json!({"threadId":thread}),
+    )
+    .await?;
+    service_tier_flags(&features)
+}
+
+fn service_tier_flags(features: &[serde_json::Value]) -> anyhow::Result<serde_json::Value> {
+    let enabled = |name: &str| {
+        features
+            .iter()
+            .find(|feature| feature["name"] == name)
+            .map(|feature| {
+                feature["enabled"]
+                    .as_bool()
+                    .context("Invalid feature state.")
+            })
+            .transpose()
+    };
+    let fast = enabled("fast_mode")?.unwrap_or(false);
+    // Servers predating the independent Ultra Fast switch use the Fast switch for both.
+    let ultrafast = enabled("ultrafast_mode")?.unwrap_or(fast);
+    Ok(json!({"fast":fast,"ultrafast":ultrafast}))
+}
+
+async fn discover_permissions(
+    socket: &Path,
+    scope: &ThreadScope,
+) -> anyhow::Result<Vec<PermissionMode>> {
+    let mut daemon = connect_daemon(socket).await?;
+    daemon_rpc(&mut daemon,1,"initialize",Some(json!({"clientInfo":{"name":"codex_agents_web_permissions","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))).await?;
+    daemon
+        .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
+        .await?;
+    let mut policy = daemon_rpc(&mut daemon, 2, "configRequirements/read", None).await?;
+    let limits = serde_json::from_value::<Option<PermissionLimits>>(
+        policy
+            .get_mut("requirements")
+            .map(serde_json::Value::take)
+            .context("Daemon did not return permission requirements.")?,
+    )?
+    .unwrap_or_default();
+    let data = permission_pages(
+        &mut daemon,
+        "permissionProfile/list",
+        json!({"cwd":scope.cwd}),
+    )
+    .await?;
+    let profiles = data
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<Vec<codex_app_server_protocol::PermissionProfileSummary>, _>>()?;
+    let mut ids = std::collections::HashSet::new();
+    anyhow::ensure!(
+        profiles.iter().all(|p| ids.insert(&p.id)),
+        "The server returned duplicate permission profiles."
+    );
+    let features = permission_pages(
+        &mut daemon,
+        "experimentalFeature/list",
+        json!({"threadId":scope.thread_id}),
+    )
+    .await?;
+    let guardian = features
+        .iter()
+        .any(|f| f["name"] == "guardian_approval" && f["enabled"] == true);
+    Ok(permission_modes(profiles, &limits, guardian))
+}
+
+struct ContextRead {
+    cancel: tokio::sync::oneshot::Sender<()>,
+    model: Option<String>,
+    id: RequestId,
+    thread: ThreadId,
+    rollout: Option<(PathBuf, PathBuf)>,
+}
+
+impl ContextRead {
+    fn response(self) -> String {
+        let usage = self.rollout.and_then(|(home, path)| {
+            context::saved_usage(&home, &path, self.thread, self.model.as_deref(), || {
+                self.cancel.is_closed()
+            })
+        });
+        json!({"id":self.id,"result":{"tokenUsage":usage,"model":self.model}}).to_string()
+    }
+}
+
+fn rpc_error(id: Option<&RequestId>, code: i64, message: &str) -> String {
+    json!({"id":id,"error":{"code":code,"message":message}}).to_string()
+}
+
+fn client_message(
+    text: &str,
+    tab: &mut BrowserTab,
+    cwd: &str,
+) -> Result<Option<BrowserRequest>, String> {
+    let first = !std::mem::replace(&mut tab.received_message, true);
+    let mut msg: JSONRPCMessage = serde_json::from_str(text)
+        .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
+    match &mut msg {
+        JSONRPCMessage::Request(req) if first && req.method == "web/terminal/open" => {
+            return workspace_terminal::Open::parse(req)
+                .map(|open| Some(BrowserRequest::WorkspaceTerminal(open)))
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Expected positive terminal rows and columns.",
+                    )
+                });
+        }
+        JSONRPCMessage::Request(req)
+            if tab.saved_searches.contains(&req.id)
+                || tab.terminal_reads.contains_key(&req.id)
+                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX)) =>
+        {
+            return Err(rpc_error(
+                Some(&req.id),
+                -32600,
+                "Request ID is unavailable.",
+            ));
+        }
+        JSONRPCMessage::Request(req) if req.method == "thread/search/cancel" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Cancel {
+                request_id: RequestId,
+            }
+            let target = req
+                .params
+                .as_ref()
+                .and_then(|p| Cancel::deserialize(p).ok());
+            if !target.is_some_and(|target| tab.saved_searches.contains(&target.request_id)) {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "No matching pending session search.",
+                ));
+            }
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/goal/change" => {
+            let change = goal_actions::Change::parse(req, tab)
+                .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
+            return Ok(Some(BrowserRequest::Goal(req.id.clone(), change)));
+        }
+        JSONRPCMessage::Request(req) if matches!(&req.id, RequestId::String(id) if id.starts_with(session_directory::INTERNAL_ID_PREFIX)) =>
+        {
+            return Err(rpc_error(Some(&req.id), -32602, "Reserved request ID."));
+        }
+        JSONRPCMessage::Request(req) if req.method.starts_with("web/sessionDirectory/") => {
+            let op = session_directory::Operation::parse(&req.method, req.params.as_ref())
+                .ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32602, "Invalid session directory request.")
+                })?;
+            if !op.selected(tab) {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Select the saved primary session before changing its directory.",
+                ));
+            }
+            let home = tab.home.clone().ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "The daemon's session home is unavailable.",
+                )
+            })?;
+            return Ok(Some(BrowserRequest::Directory(req.id.clone(), op, home)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/thread/revert" => {
+            let request = session_revert::Request::parse(req, tab)
+                .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
+            return Ok(Some(BrowserRequest::Revert(req.id.clone(), request)));
+        }
+        JSONRPCMessage::Request(req) if req.method.starts_with("web/catalogViews/") => {
+            let operation = catalog_views::Operation::parse(&req.method, req.params.as_ref())
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Invalid saved view request."))?;
+            let home = tab.home.clone().ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32000,
+                    "The daemon did not provide its Codex home.",
+                )
+            })?;
+            return Ok(Some(BrowserRequest::CatalogViews(
+                req.id.clone(),
+                operation,
+                home,
+            )));
+        }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/filePreview/watch" | "web/filePreview/unwatch"
+            ) =>
+        {
+            let request = req
+                .params
+                .as_ref()
+                .and_then(|params| local_files::watch::Request::parse(&req.method, params))
+                .ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32602, "Invalid file preview watch request.")
+                })?;
+            return Ok(Some(BrowserRequest::FilePreview(req.id.clone(), request)));
+        }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/autoAnswer/get" | "web/autoAnswer/set"
+            ) =>
+        {
+            let mut op = auto_answer_control::Operation::parse(req)
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Invalid auto-answer request."))?;
+            if !auto_answer_control::writable(tab, op.thread) {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Open the writable saved session before changing auto-answer.",
+                ));
+            }
+            op.parent = tab.thread.as_ref().and_then(|t| t.attached_to.clone());
+            op.just_created = tab.started_here;
+            return Ok(Some(BrowserRequest::AutoAnswer(req.id.clone(), op)));
+        }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/sideConversation/open"
+                    | "web/sideConversation/list"
+                    | "web/sideConversation/availability"
+                    | "web/sideConversation/archive"
+            ) =>
+        {
+            let side = side::Request::parse(&req.method, req.params.as_ref()).ok_or_else(|| {
+                rpc_error(Some(&req.id), -32602, "Invalid side conversation request.")
+            })?;
+            let id = side.parent().to_string();
+            if tab.side_parent() != Some(id.as_str()) {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Open the main conversation first.",
+                ));
+            }
+            let home = tab.home.clone().ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "The daemon did not provide its Codex home.",
+                )
+            })?;
+            return Ok(Some(BrowserRequest::Side(req.id.clone(), side, home)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/serviceTiers/read" => {
+            let thread = req
+                .params
+                .as_ref()
+                .and_then(|p| p.as_object())
+                .filter(|p| p.len() == 1)
+                .and_then(|p| p.get("threadId")?.as_str())
+                .and_then(|id| tab.service_tier_thread(id))
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Service tiers require a writable session on Codex 0.133.0 or later.",
+                    )
+                })?;
+            return Ok(Some(BrowserRequest::ServiceTiers(
+                req.id.clone(),
+                thread.id.clone(),
+            )));
+        }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/permissionModes/list" | "web/permissionModes/set"
+            ) =>
+        {
+            let params = req.params.as_ref().and_then(|v| v.as_object());
+            let thread = params
+                .and_then(|p| p.get("threadId"))
+                .and_then(|id| id.as_str())
+                .and_then(|id| tab.permission_thread(id))
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Open a writable session to change its permissions.",
+                    )
+                })?;
+            let request = if req.method.ends_with("/list") && params.is_some_and(|p| p.len() == 1) {
+                Some(PermissionRequest::List)
+            } else if req.method.ends_with("/set") && params.is_some_and(|p| p.len() == 2) {
+                params
+                    .and_then(|p| p.get("id"))
+                    .and_then(|v| v.as_str())
+                    .filter(|id| !id.is_empty())
+                    .map(|id| PermissionRequest::Set(id.to_owned()))
+            } else {
+                None
+            };
+            let request = request.ok_or_else(|| {
+                rpc_error(Some(&req.id), -32602, "Invalid permission mode request.")
+            })?;
+            return Ok(Some(BrowserRequest::PermissionModes(
+                req.id.clone(),
+                ThreadScope {
+                    generation: tab.selection_generation,
+                    thread_id: thread.id.clone(),
+                    cwd: thread.cwd.clone(),
+                },
+                request,
+            )));
+        }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/preferences/get" | "web/preferences/update"
+            ) =>
+        {
+            let op = preferences::Operation::parse(&req.method, req.params.as_ref()).ok_or_else(
+                || {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        preferences::Operation::invalid_message(req.params.as_ref()),
+                    )
+                },
+            )?;
+            return Ok(Some(BrowserRequest::Preferences(req.id.clone(), op)));
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        JSONRPCMessage::Request(req)
+            if matches!(req.method.as_str(), "web/tmux/list" | "web/tmux/open") =>
+        {
+            let op = tmux::Request::parse(&req.method, req.params.as_ref()).ok_or_else(|| {
+                rpc_error(Some(&req.id), -32602, "Invalid tmux session or thread ID.")
+            })?;
+            return Ok(Some(BrowserRequest::Tmux(req.id.clone(), op)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/resources/read" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields, rename_all = "camelCase")]
+            struct Params {
+                after_ms: Option<u64>,
+            }
+            let params: Params = serde_json::from_value(req.params.clone().unwrap_or_default())
+                .map_err(|_| rpc_error(Some(&req.id), -32602, "Invalid host resource cursor."))?;
+            return Ok(Some(BrowserRequest::HostResources(
+                req.id.clone(),
+                params.after_ms,
+            )));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/resources/processes" => {
+            #[derive(Default, Deserialize)]
+            #[serde(default, deny_unknown_fields)]
+            struct Params {
+                sort: processes::Sort,
+                query: String,
+            }
+            let invalid = || rpc_error(Some(&req.id), -32602, "Invalid process ranking request.");
+            let params: Params =
+                serde_json::from_value(req.params.clone().unwrap_or_else(|| json!({})))
+                    .map_err(|_| invalid())?;
+            if params.query.chars().count() > 128 {
+                return Err(invalid());
+            }
+            return Ok(Some(BrowserRequest::Processes(
+                req.id.clone(),
+                params.sort,
+                params.query,
+            )));
+        }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "web/worktree/list" | "web/worktree/diff"
+            ) =>
+        {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct DiffParams {
+                thread_id: String,
+                path: String,
+                mode: worktree_diff::Mode,
+            }
+            let params = req.params.take().unwrap_or_default();
+            let invalid = || rpc_error(Some(&req.id), -32602, "Invalid Git worktree request.");
+            let (id, operation) = if req.method == "web/worktree/list" {
+                let id = params
+                    .as_object()
+                    .filter(|p| p.len() == 1)
+                    .and_then(|p| p.get("threadId")?.as_str())
+                    .ok_or_else(invalid)?;
+                (id.to_owned(), WorktreeRead::List)
+            } else {
+                let p: DiffParams = serde_json::from_value(params).map_err(|_| invalid())?;
+                if p.path.len() > 4096 || p.path.contains('\0') || !Path::new(&p.path).is_absolute()
+                {
+                    return Err(invalid());
+                }
+                (p.thread_id, WorktreeRead::Diff(p.path.into(), p.mode))
+            };
+            let thread = tab.readable_thread(&id).ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Open this session before reviewing its Git worktrees.",
+                )
+            })?;
+            let scope = ThreadScope {
+                generation: tab.selection_generation,
+                thread_id: id,
+                cwd: thread.cwd.clone(),
+            };
+            return Ok(Some(BrowserRequest::Worktree(
+                req.id.clone(),
+                scope,
+                operation,
+            )));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/scheduledWakes" => {
+            return Ok(Some(BrowserRequest::ScheduledWakes(req.id.clone())));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/threadContext" => {
+            let params = req.params.as_ref().and_then(|p| p.as_object());
+            let id = params
+                .filter(|p| p.len() == 1)
+                .and_then(|p| p.get("threadId"))
+                .and_then(|v| v.as_str());
+            let thread = id
+                .and_then(|id| ThreadId::from_string(id).ok())
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Invalid session ID"))?;
+            let selected = tab
+                .thread
+                .as_ref()
+                .filter(|t| Some(t.id.as_str()) == id)
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Open the session before reading its context.",
+                    )
+                })?;
+            let (cancel, lifetime) = tokio::sync::oneshot::channel();
+            tab.context_lifetime = Some(lifetime);
+            return Ok(Some(BrowserRequest::ThreadContext(ContextRead {
+                cancel,
+                model: selected.model.clone(),
+                id: req.id.clone(),
+                thread,
+                rollout: tab.home.clone().zip(selected.path.clone()),
+            })));
+        }
+        JSONRPCMessage::Request(req) if req.method == "initialize" => {
+            tab.initializing = Some(req.id.clone());
+            tab.daemon_release = None;
+            req.params = Some(json!({
+                "clientInfo": {"name": "codex_agents_web", "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"experimentalApi": true, "requiredHumanApproval": true}
+            }));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/agentParent/available" => {
+            let relation = req
+                .params
+                .as_ref()
+                .and_then(agent_parent::Relation::parse)
+                .filter(|relation| relation.matches(tab))
+                .ok_or_else(|| {
+                    rpc_error(Some(&req.id), -32602, "Open the agent to check its parent.")
+                })?;
+            return Ok(Some(BrowserRequest::AgentParent(req.id.clone(), relation)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/catalog/linkedSide" => {
+            let parse = || {
+                let params = req.params.as_ref()?.as_object()?;
+                let id = |field: &str| {
+                    let text = params.get(field)?.as_str()?;
+                    let id = ThreadId::from_string(text).ok()?;
+                    (id.to_string() == text).then_some(id)
+                };
+                let parent = id("threadId")?;
+                let child = id("sideThreadId")?;
+                (params.len() == 2 && parent != child).then_some((parent, child))
+            };
+            let (parent, child) = parse().ok_or_else(|| {
+                rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Expected a main session and a distinct side chat ID.",
+                )
+            })?;
+            let home = tab
+                .home
+                .clone()
+                .filter(|_| tab.account_lookup == catalog_membership::AccountLookup::Indexed)
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Saved side chat lookup is unavailable.",
+                    )
+                })?;
+            return Ok(Some(BrowserRequest::LinkedSide(
+                req.id.clone(),
+                parent,
+                child,
+                home,
+            )));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/catalog/loadedMembership" => {
+            let ids = tab
+                .catalog_membership
+                .request(req.params.as_ref())
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Expected up to 100 observed loaded session IDs.",
+                    )
+                })?;
+            return Ok(Some(BrowserRequest::CatalogMembership(req.id.clone(), ids)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/catalog/projectNames" => {
+            let ids = catalog_projects::project_ids(req.params.as_ref())
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Expected 1 to 25 project IDs."))?;
+            return Ok(Some(BrowserRequest::ProjectNames(req.id.clone(), ids)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/catalog/readState/update" => {
+            let mark = CatalogMark::parse(req).ok_or_else(|| {
+                rpc_error(Some(&req.id), -32602, "Invalid catalog read-state update.")
+            })?;
+            return Ok(Some(BrowserRequest::CatalogMark(mark)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "thread/readState/update" => {
+            let params = req.params.as_ref().and_then(|value| value.as_object());
+            let (Some(params), Some(thread), Some(receipt)) =
+                (params, tab.thread.as_ref(), tab.read_state.as_ref())
+            else {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "No observed read receipt.",
+                ));
+            };
+            if params.len() != 3
+                || params.get("threadId").and_then(|v| v.as_str()) != Some(thread.id.as_str())
+                || params.get("operation") != Some(&json!({"type":"read"}))
+                || !params
+                    .get("expectedRevision")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| !v.is_empty())
+            {
+                return Err(rpc_error(Some(&req.id), -32602, "Invalid read receipt."));
+            }
+            if params["expectedRevision"] != receipt.revision {
+                return Err(json!({"id":req.id,"error":{"code":-32600,"message":"Read state changed.","data":{"reason":"readStateConflict","readState":receipt}}}).to_string());
+            }
+            if receipt.first_unread.is_none() {
+                return Err(rpc_error(Some(&req.id), -32602, "Session is already read."));
+            }
+        }
+        JSONRPCMessage::Request(req)
+            if matches!(
+                req.method.as_str(),
+                "thread/searchOccurrences" | "thread/items/read"
+            ) && (tab.opening.is_some()
+                || tab.thread.as_ref().is_none_or(|thread| {
+                    req.params
+                        .as_ref()
+                        .and_then(|p| p.get("threadId"))
+                        .and_then(|v| v.as_str())
+                        != Some(thread.id.as_str())
+                })) =>
+        {
+            return Err(rpc_error(
+                Some(&req.id),
+                -32602,
+                "Open the session before searching its messages.",
+            ));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/queue/edit" => {
+            let edit = queue_edit::Edit::parse(req, tab)
+                .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
+            return Ok(Some(BrowserRequest::QueueEdit(req.id.clone(), edit)));
+        }
+        JSONRPCMessage::Request(req) if !allow_client_request(req) => {
+            return Err(rpc_error(
+                Some(&req.id),
+                -32601,
+                "Unsupported browser request",
+            ));
+        }
+        JSONRPCMessage::Request(req) => {
+            if let Some(answer) = async_replies::Submission::from_request(req) {
+                if !answer.selected(tab) {
+                    return Err(rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Open the session that asked this question.",
+                    ));
+                }
+                return Ok(Some(BrowserRequest::AsyncAnswer(answer)));
+            }
+            if req
+                .params
+                .as_ref()
+                .is_some_and(|p| p.get("webQuestionTurnId").is_some())
+            {
+                return Err(rpc_error(
+                    Some(&req.id),
+                    -32602,
+                    "Invalid question submission.",
+                ));
+            }
+            if req.method == "thread/start" {
+                let params = req.params.get_or_insert_with(|| json!({}));
+                if params["cwd"].is_null() {
+                    params["cwd"] = json!(cwd);
+                }
+                if params.get("projectId").is_some() {
+                    return Ok(Some(BrowserRequest::ProjectStart(req.clone())));
+                }
+            }
+            tab.prepare_request(req)
+                .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
+        }
+        JSONRPCMessage::Notification(note) if note.method == "initialized" => (),
+        JSONRPCMessage::Notification(_) => return Ok(None),
+        JSONRPCMessage::Response(res) => {
+            if !tab
+                .pending
+                .get(&res.id)
+                .is_some_and(|rule| rule.prepare_reply(&mut res.result, tab))
+            {
+                return Ok(None);
+            }
+            tab.pending.remove(&res.id);
+        }
+        JSONRPCMessage::Error(err) => {
+            if !matches!(tab.pending.get(&err.id), Some(ReplyRule::Ordinary)) {
+                return Ok(None);
+            }
+            tab.pending.remove(&err.id);
+        }
+    }
+    serde_json::to_string(&msg)
+        .map(|message| Some(BrowserRequest::Forward(message)))
+        .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))
+}
+
+fn archive_search_sources(params: &serde_json::Value) -> bool {
+    let Some(sources) = params["sourceKinds"].as_array() else {
+        return false;
+    };
+    !sources.is_empty()
+        && sources.iter().all(|source| {
+            matches!(
+                source.as_str(),
+                Some("cli" | "vscode" | "exec" | "appServer" | "subAgent")
+            )
+        })
+}
+
+fn allow_client_request(req: &JSONRPCRequest) -> bool {
+    let fields: &[&str] = match req.method.as_str() {
+        "thread/list" | "thread/loaded/list" | "thread/turns/list" | "thread/items/list"
+        | "thread/unsubscribe" | "thread/read" => return true,
+        "thread/start" if req.params.is_none() => return true,
+        "thread/start" => {
+            if let Some(config) = req.params.as_ref().and_then(|p| p.get("config")) {
+                let Some(settings) = config.as_object() else {
+                    return false;
+                };
+                if settings.len() != 1
+                    || !matches!(
+                        settings
+                            .get("model_reasoning_summary")
+                            .and_then(serde_json::Value::as_str),
+                        Some("auto" | "concise" | "detailed" | "none")
+                    )
+                {
+                    return false;
+                }
+            }
+            if req
+                .params
+                .as_ref()
+                .and_then(|p| p.get("projectId"))
+                .is_some_and(|value| !catalog_projects::valid_id(value))
+            {
+                return false;
+            }
+            &["cwd", "config", "projectId"]
+        }
+        "thread/section/move" => {
+            let Some(section) = req.params.as_ref().and_then(|p| p.get("sectionId")) else {
+                return false;
+            };
+            if !section.is_null() && section.as_str() != Some(PINNED_THREAD_SECTION_ID) {
+                return false;
+            }
+            if let Some(anchor) = req.params.as_ref().and_then(|p| p.get("beforeThreadId")) {
+                let Some(id) = req
+                    .params
+                    .as_ref()
+                    .and_then(|p| p.get("threadId"))
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    return false;
+                };
+                if section.as_str() != Some(PINNED_THREAD_SECTION_ID)
+                    || id.is_empty()
+                    || anchor
+                        .as_str()
+                        .is_none_or(|before| before.is_empty() || before == id)
+                {
+                    return false;
+                }
+            }
+            &["threadId", "sectionId", "beforeThreadId"]
+        }
+        "web/threadFileSearch" => &["threadId", "query"],
+        "skills/list" => &["cwds"],
+        "model/list" => {
+            if let Some(value) = req.params.as_ref().and_then(|p| p.get("modelProvider"))
+                && !value.is_null()
+                && !value
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty() && !id.chars().any(char::is_control))
+            {
+                return false;
+            }
+            &["cursor", "limit", "modelProvider"]
+        }
+        "review/start" => &["threadId", "target"],
+        "account/rateLimits/read" if req.params.is_none() => return true,
+        "account/rateLimits/read" => {
+            if let Some(id) = req.params.as_ref().and_then(|p| p.get("threadId"))
+                && id
+                    .as_str()
+                    .is_none_or(|s| ThreadId::from_string(s).is_err())
+            {
+                return false;
+            }
+            &["threadId"]
+        }
+        "collaborationMode/list" => &[],
+        "thread/settings/update" => {
+            if let Some(mode) = req.params.as_ref().and_then(|p| p.get("collaborationMode")) {
+                let Some(settings) = mode.get("settings").and_then(serde_json::Value::as_object)
+                else {
+                    return false;
+                };
+                if !matches!(mode["mode"].as_str(), Some("plan" | "default"))
+                    || mode.as_object().is_none_or(|m| {
+                        m.keys().any(|k| !matches!(k.as_str(), "mode" | "settings"))
+                    })
+                    || settings.keys().any(|k| {
+                        !matches!(
+                            k.as_str(),
+                            "model" | "reasoning_effort" | "developer_instructions"
+                        )
+                    })
+                    || !mode["settings"]["developer_instructions"].is_null()
+                {
+                    return false;
+                }
+                &["threadId", "collaborationMode"]
+            } else {
+                if let Some(tier) = req.params.as_ref().and_then(|p| p.get("serviceTier"))
+                    && !tier.is_null()
+                    && !tier.as_str().is_some_and(|id| {
+                        !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
+                    })
+                {
+                    return false;
+                }
+                &["threadId", "model", "effort", "serviceTier"]
+            }
+        }
+        "thread/compact/start" => &["threadId"],
+        "thread/name/set" => &["threadId", "name"],
+        "thread/searchOccurrences" => &["threadId", "searchTerm", "cursor", "limit"],
+        "thread/items/read" => &["threadId", "turnId", "itemIds"],
+        "thread/search"
+            if req.params.as_ref().is_some_and(|p| {
+                p["currentAccountOnly"] == true
+                    && p["searchTerm"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    && (p["cursor"].is_null()
+                        || p["cursor"].as_str().is_some_and(|s| !s.is_empty()))
+                    && p.get("archived")
+                        .is_none_or(|archived| *archived == true && archive_search_sources(p))
+            }) =>
+        {
+            &[
+                "searchTerm",
+                "currentAccountOnly",
+                "sourceKinds",
+                "archived",
+                "limit",
+                "sortKey",
+                "cursor",
+            ]
+        }
+        "thread/archive" | "thread/unarchive" => &["threadId"],
+        "thread/fork" => &["threadId", "excludeTurns", "lastTurnId"],
+        "thread/queue/add" => &["threadId", "input", "clientUserMessageId"],
+        "thread/queue/list" => &["threadId", "limit", "cursor"],
+        "thread/queue/delete" => &["threadId", "queuedSubmissionId"],
+        "thread/queue/reorder" => &["threadId", "queuedSubmissionIds"],
+        "thread/goal/get" => &["threadId"],
+        "thread/backgroundTerminals/list" => &["threadId", "cursor", "limit"],
+        "thread/resume" => &["threadId", "excludeTurns", "initialTurnsPage"],
+        "turn/start" => &[
+            "threadId",
+            "input",
+            "clientUserMessageId",
+            "webQuestionTurnId",
+        ],
+        "turn/steer" => &[
+            "threadId",
+            "input",
+            "clientUserMessageId",
+            "expectedTurnId",
+            "webQuestionTurnId",
+        ],
+        "turn/interrupt" => &["threadId", "turnId"],
+        _ => return false,
+    };
+    req.params
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|params| params.keys().all(|key| fields.contains(&key.as_str())))
+}
+
+#[derive(Deserialize)]
+struct DaemonEnvelope<'a> {
+    method: Option<&'a str>,
+    id: Option<RequestId>,
+}
+
+#[derive(Deserialize)]
+struct WithParams<T> {
+    params: T,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadReference {
+    thread_id: String,
+}
+
+#[derive(Default)]
+struct BrowserTab {
+    received_message: bool,
+    selection_generation: u64,
+    checkpoint_activity: u64,
+    queue_turn_activity: u64,
+    catalog_membership: catalog_membership::LoadedSessions,
+    catalog_projects_generation: u64,
+    interactive_attachment: bool,
+    account_attached: bool,
+    account_lookup: catalog_membership::AccountLookup,
+    daemon_release: Option<(u32, u32, u32, bool)>,
+    confirmed_agent_parent: Option<agent_parent::Relation>,
+    started_here: bool,
+    pending: HashMap<RequestId, ReplyRule>,
+    saved_searches: HashSet<RequestId>,
+    goal_reads: HashMap<RequestId, (String, u64)>,
+    terminal_reads: HashMap<RequestId, (String, u64)>,
+    readable_selection: bool,
+    goal_owner: Option<String>,
+    opening: Option<RequestId>,
+    initializing: Option<RequestId>,
+    context_lifetime: Option<tokio::sync::oneshot::Receiver<()>>,
+    reading: Option<(RequestId, String)>,
+    read_state: Option<ThreadReadState>,
+    receipt_query: Option<RequestId>,
+    resume_selection: Option<String>,
+    home: Option<PathBuf>,
+    thread: Option<ThreadDirectory>,
+    search_token: Option<String>,
+    temporary_owner: Option<(String, String)>,
+}
+
+#[derive(Deserialize)]
+struct ThreadDirectory {
+    #[serde(skip)]
+    side_settings: side::ParentSettings,
+    #[serde(rename = "historyMode")]
+    history_mode: Option<String>,
+    #[serde(rename = "canAcceptDirectInput")]
+    direct_input: Option<bool>,
+    #[serde(default)]
+    ephemeral: bool,
+    #[serde(rename = "attachedToThreadId")]
+    attached_to: Option<String>,
+    #[serde(rename = "threadSource")]
+    source: Option<String>,
+    #[serde(rename = "source")]
+    agent_source: Option<serde_json::Value>,
+    #[serde(rename = "parentThreadId")]
+    claimed_parent: Option<serde_json::Value>,
+    id: String,
+    path: Option<PathBuf>,
+    model: Option<String>,
+    cwd: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct ThreadViewReply {
+    result: ThreadView,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadView {
+    #[serde(flatten)]
+    side_settings: side::ParentSettings,
+    thread: ThreadDirectory,
+    model: Option<String>,
+    cwd: Option<PathBuf>,
+    read_state: Option<ThreadReadState>,
+}
+
+const TERMINAL_REQUEST_PREFIX: &str = "web-background-list:";
+
+fn terminal_browser_id(wire_id: &RequestId) -> Option<RequestId> {
+    let RequestId::String(wire_id) = wire_id else {
+        return None;
+    };
+    serde_json::from_str(wire_id.strip_prefix(TERMINAL_REQUEST_PREFIX)?).ok()
+}
+
+impl BrowserTab {
+    fn owns_readable_thread(&self, id: &str) -> bool {
+        self.readable_selection
+            && self.readable_thread(id).is_some_and(|thread| {
+                if thread.ephemeral {
+                    self.temporary_owner
+                        .as_ref()
+                        .is_some_and(|(child, _)| child == id)
+                } else {
+                    thread.attached_to.is_some() == (thread.source.as_deref() == Some(side::SOURCE))
+                }
+            })
+    }
+
+    fn terminal_response(&mut self, text: &str) -> Option<String> {
+        if self.terminal_reads.is_empty() {
+            return None;
+        }
+        let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+        if envelope.method.is_some() {
+            return None;
+        }
+        let id = terminal_browser_id(&envelope.id?)?;
+        let (owner, generation) = self.terminal_reads.remove(&id)?;
+        if generation != self.selection_generation || !self.owns_readable_thread(&owner) {
+            return Some(rpc_error(
+                Some(&id),
+                -32602,
+                "The selected session changed.",
+            ));
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            result: ThreadBackgroundTerminalsListResponse,
+        }
+        match serde_json::from_str::<Reply>(text) {
+            Ok(reply) => Some(json!({"id": id, "result": reply.result}).to_string()),
+            Err(_) => {
+                let reply: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+                let error = &reply["error"];
+                let mut code = error["code"].as_i64().unwrap_or(-32603);
+                if code == -32600
+                    && error["message"].as_str().is_some_and(|message| {
+                        message.starts_with(
+                            "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+                        )
+                    })
+                {
+                    code = -32601;
+                }
+                Some(rpc_error(
+                    Some(&id),
+                    code,
+                    "Background commands unavailable.",
+                ))
+            }
+        }
+    }
+
+    fn goal_response(&mut self, text: &str) -> Option<String> {
+        if self.goal_reads.is_empty() {
+            return None;
+        }
+        let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+        if envelope.method.is_some() {
+            return None;
+        }
+        let id = envelope.id?;
+        let (owner, generation) = self.goal_reads.remove(&id)?;
+        let current = generation == self.selection_generation
+            && self.goal_owner.as_ref() == Some(&owner)
+            && self.readable_thread(&owner).is_some();
+        // Resolve obsolete reads without exposing an old objective or leaving a pending browser request.
+        if !current {
+            return Some(json!({"id":id,"result":{"goal":null}}).to_string());
+        }
+        let reply = serde_json::from_str::<serde_json::Value>(text).ok()?;
+        if let Some(code) = reply["error"]["code"].as_i64() {
+            return Some(rpc_error(Some(&id), code, "Session goal unavailable."));
+        }
+        let goal = reply["result"]
+            .get("goal")
+            .and_then(|value| serde_json::from_value::<Option<ThreadGoal>>(value.clone()).ok());
+        match goal {
+            Some(goal) if goal.as_ref().is_none_or(|g| g.thread_id == owner) => {
+                let can_manage = goal_actions::writable(self, &owner);
+                let goal = goal.map(goal_actions::browser_goal);
+                Some(json!({"id":id,"result":{"goal":goal,"canManage":can_manage}}).to_string())
+            }
+            _ => Some(rpc_error(Some(&id), -32603, "Session goal unavailable.")),
+        }
+    }
+    fn readable_thread(&self, id: &str) -> Option<&ThreadDirectory> {
+        self.thread.as_ref().filter(|t| {
+            self.opening.is_none()
+                && self.resume_selection.is_none()
+                && t.id == id
+                && t.cwd.is_absolute()
+        })
+    }
+    fn side_parent(&self) -> Option<&str> {
+        if self.opening.is_some() || !self.interactive_attachment || !self.account_attached {
+            return None;
+        }
+        let thread = self.thread.as_ref()?;
+        if let Some((child, parent)) = &self.temporary_owner
+            && &thread.id == child
+        {
+            return Some(parent);
+        }
+        if let Some(parent) = &thread.attached_to {
+            return (thread.source.as_deref() == Some(side::SOURCE)).then_some(parent.as_str());
+        }
+        Some(&thread.id)
+    }
+    fn permission_thread(&self, id: &str) -> Option<&ThreadDirectory> {
+        self.thread.as_ref().filter(|t| {
+            self.interactive_attachment
+                && self.opening.is_none()
+                && t.direct_input == Some(true)
+                && t.id == id
+                && t.cwd.is_absolute()
+        })
+    }
+
+    fn service_tier_thread(&self, id: &str) -> Option<&ThreadDirectory> {
+        // 0.133.0 supports both thread-scoped feature reads and persisted tier updates.
+        if !self.account_attached || self.daemon_release < Some((0, 133, 0, true)) {
+            return None;
+        }
+        self.permission_thread(id)
+    }
+
+    fn invalidate_selection(&mut self) {
+        self.selection_generation += 1;
+        self.confirmed_agent_parent = None;
+        self.readable_selection = false;
+        self.account_attached = false;
+        self.started_here = false;
+        self.goal_owner = None;
+        self.pending
+            .retain(|_, rule| !matches!(rule, ReplyRule::Elicitation { .. }));
+    }
+
+    fn check_fork_boundary(&self, params: &serde_json::Value) -> Result<(), &'static str> {
+        if self.daemon_release < Some((0, 143, 0, true)) {
+            return Err("This Codex daemon does not support forking through a turn.");
+        }
+        if !params["lastTurnId"].as_str().is_some_and(|id| {
+            !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+        }) || params.get("excludeTurns").is_some_and(|v| !v.is_boolean())
+        {
+            return Err("Invalid fork parameters.");
+        }
+        let owner = params["threadId"].as_str().unwrap_or_default();
+        if !ThreadId::from_string(owner).is_ok_and(|id| id.to_string() == owner) {
+            return Err("Invalid fork session ID.");
+        }
+        const SELECT_MAIN: &str = "Open a writable main session before forking through a turn.";
+        let thread = self.permission_thread(owner).ok_or(SELECT_MAIN)?;
+        if !self.account_attached
+            || thread.ephemeral
+            || thread.attached_to.is_some()
+            || thread.source.as_deref() == Some(side::SOURCE)
+            || self
+                .temporary_owner
+                .as_ref()
+                .is_some_and(|(child, _)| child == owner)
+        {
+            return Err(SELECT_MAIN);
+        }
+        match thread.history_mode.as_deref() {
+            None | Some("legacy") => Ok(()),
+            Some("paginated") if self.daemon_release >= Some((0, 146, 0, true)) => Ok(()),
+            _ => Err("This Codex daemon does not support forking this session through a turn."),
+        }
+    }
+
+    fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
+        let params = req.params.as_ref();
+        let thread_id = params.and_then(|p| p["threadId"].as_str());
+        match req.method.as_str() {
+            "thread/settings/update" if params.is_some_and(|p| p.get("serviceTier").is_some()) => {
+                if thread_id
+                    .and_then(|id| self.service_tier_thread(id))
+                    .is_none()
+                {
+                    return Err("Select a writable session to change its service tier.");
+                }
+            }
+            "account/rateLimits/read" => {
+                if let Some(id) = thread_id {
+                    if self.daemon_release < Some((0, 175, 0, true)) {
+                        return Err("This daemon does not support thread-specific usage reads.");
+                    }
+                    if !self.account_attached || !self.owns_readable_thread(id) {
+                        return Err("Open a loaded session before reading its usage limits.");
+                    }
+                }
+            }
+            "thread/search" if self.daemon_release >= Some((0, 171, 0, true)) => {
+                self.saved_searches.insert(req.id.clone());
+            }
+            "thread/loaded/list" => self.catalog_membership.listing(req),
+            "thread/backgroundTerminals/list" => {
+                let params: ThreadBackgroundTerminalsListParams =
+                    serde_json::from_value(req.params.clone().ok_or("Missing list parameters.")?)
+                        .map_err(|_| "Invalid background command list parameters.")?;
+                if !self.owns_readable_thread(&params.thread_id) {
+                    return Err("Open the selected session to list its background commands.");
+                }
+                if params.cursor.as_deref().is_some_and(str::is_empty)
+                    || params
+                        .limit
+                        .is_some_and(|limit| !(1..=100).contains(&limit))
+                {
+                    return Err("Invalid background command page.");
+                }
+                if self.terminal_reads.len() >= 16 {
+                    return Err("Too many pending background command reads.");
+                }
+                // An omitted native limit returns every terminal in this session.
+                req.params.as_mut().expect("validated parameters")["limit"] =
+                    json!(params.limit.unwrap_or(100));
+                self.terminal_reads.insert(
+                    req.id.clone(),
+                    (params.thread_id, self.selection_generation),
+                );
+                req.id = RequestId::String(format!("{TERMINAL_REQUEST_PREFIX}{}", json!(req.id)));
+            }
+            "thread/goal/get" => {
+                let owner = thread_id
+                    .and_then(|id| self.readable_thread(id))
+                    .ok_or("Open this session to read its goal.")?
+                    .id
+                    .clone();
+                if self
+                    .temporary_owner
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &owner)
+                {
+                    return Err("Session goals are unavailable for temporary side conversations.");
+                }
+                if self
+                    .goal_reads
+                    .values()
+                    .any(|(_, generation)| *generation == self.selection_generation)
+                    || self.goal_reads.contains_key(&req.id)
+                {
+                    return Err("A session goal read is already pending.");
+                }
+                self.goal_owner = Some(owner.clone());
+                self.goal_reads
+                    .insert(req.id.clone(), (owner, self.selection_generation));
+            }
+            "thread/resume" | "thread/start" | "thread/fork" => {
+                if req.method == "thread/fork"
+                    && let Some(params) = params.filter(|p| p.get("lastTurnId").is_some())
+                {
+                    self.check_fork_boundary(params)?;
+                }
+                self.read_state = None;
+                self.receipt_query = None;
+                let parent_visit = self.confirmed_agent_parent.filter(|r| {
+                    req.method == "thread/resume"
+                        && thread_id.is_some_and(|id| id == r.parent_thread_id.to_string())
+                        && self.readable_thread(&r.thread_id.to_string()).is_some()
+                });
+                self.invalidate_selection();
+                self.confirmed_agent_parent = parent_visit;
+                // An account change while this request is in flight invalidates its attachment.
+                self.account_attached = true;
+                self.readable_selection = true;
+                self.interactive_attachment = false;
+                self.context_lifetime = None;
+                self.opening = Some(req.id.clone());
+                self.reading = None;
+                self.started_here = req.method == "thread/start";
+                self.resume_selection = (req.method == "thread/resume")
+                    .then(|| thread_id.map(str::to_owned))
+                    .flatten();
+            }
+            "thread/read"
+                if self.opening.is_none()
+                    && thread_id.is_some()
+                    && self.resume_selection.as_deref() == thread_id =>
+            {
+                self.reading = self.resume_selection.clone().map(|id| (req.id.clone(), id));
+            }
+            "thread/read"
+                if self.interactive_attachment
+                    && self
+                        .thread
+                        .as_ref()
+                        .is_some_and(|t| Some(t.id.as_str()) == thread_id) =>
+            {
+                self.receipt_query = Some(req.id.clone());
+            }
+            "thread/unsubscribe" => {
+                if self
+                    .thread
+                    .as_ref()
+                    .is_some_and(|t| Some(t.id.as_str()) == thread_id)
+                {
+                    self.invalidate_selection();
+                    self.interactive_attachment = false;
+                    self.thread = None;
+                    self.context_lifetime = None;
+                    self.read_state = None;
+                    self.receipt_query = None;
+                }
+                if self.resume_selection.as_deref() == thread_id {
+                    self.readable_selection = false;
+                    self.opening = None;
+                    self.resume_selection = None;
+                    self.reading = None;
+                }
+            }
+            "thread/queue/reorder" => {
+                if !self.interactive_attachment
+                    || self.opening.is_some()
+                    || self.thread.as_ref().is_none_or(|thread| {
+                        Some(thread.id.as_str()) != thread_id || thread.direct_input == Some(false)
+                    })
+                {
+                    return Err("Open a writable session before reordering its queue.");
+                }
+            }
+            "web/threadFileSearch" => {
+                let directory = self
+                    .thread
+                    .as_ref()
+                    .filter(|t| Some(t.id.as_str()) == thread_id && t.cwd.is_absolute())
+                    .ok_or("Open a local session before reading its workspace.")?;
+                let query = params
+                    .and_then(|p| p["query"].as_str())
+                    .filter(|q| !q.trim().is_empty() && q.chars().count() <= 256)
+                    .ok_or("Enter a file name of up to 256 characters.")?;
+                let token = self
+                    .search_token
+                    .get_or_insert_with(|| format!("codex-web-{:032x}", rand::random::<u128>()));
+                req.method = "fuzzyFileSearch".to_owned();
+                req.params =
+                    Some(json!({"roots":[directory.cwd],"query":query,"cancellationToken":token}));
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn observe_directory(&mut self, envelope: &DaemonEnvelope<'_>, text: &str) {
+        if matches!(
+            envelope.method,
+            Some("turn/started" | "thread/queue/changed" | "thread/reverted")
+        ) && let Some(thread) = &self.thread
+            && serde_json::from_str::<WithParams<ThreadReference>>(text)
+                .is_ok_and(|note| note.params.thread_id == thread.id)
+        {
+            self.checkpoint_activity = self.checkpoint_activity.wrapping_add(1);
+            if envelope.method != Some("thread/queue/changed") {
+                self.queue_turn_activity = self.queue_turn_activity.wrapping_add(1);
+            }
+        }
+        if envelope.method == Some("thread/readState/changed") {
+            if self.interactive_attachment
+                && let Ok(note) =
+                    serde_json::from_str::<WithParams<ThreadReadStateChangedNotification>>(text)
+                && self
+                    .thread
+                    .as_ref()
+                    .is_some_and(|t| t.id == note.params.thread_id)
+            {
+                self.read_state = Some(note.params.read_state);
+                self.receipt_query = None;
+            }
+        } else if envelope.method.is_none()
+            && envelope.id.is_some()
+            && self.receipt_query == envelope.id
+        {
+            self.receipt_query = None;
+            if let Ok(reply) = serde_json::from_str::<ThreadViewReply>(text)
+                && self
+                    .thread
+                    .as_ref()
+                    .is_some_and(|t| t.id == reply.result.thread.id)
+            {
+                self.read_state = reply.result.read_state;
+            }
+        } else if envelope.method.is_none()
+            && envelope.id.is_some()
+            && self.initializing == envelope.id
+        {
+            self.initializing = None;
+            if let Ok(reply) = serde_json::from_str::<serde_json::Value>(text) {
+                self.daemon_release = catalog_membership::daemon_release(&reply["result"]);
+                self.account_lookup = catalog_membership::account_lookup(&reply["result"]);
+                self.home = reply["result"]["codexHome"]
+                    .as_str()
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute());
+            }
+        } else if envelope.method.is_none()
+            && envelope.id.is_some()
+            && (self.opening == envelope.id
+                || self
+                    .reading
+                    .as_ref()
+                    .is_some_and(|(id, _)| Some(id) == envelope.id.as_ref()))
+        {
+            let attached = self.opening == envelope.id;
+            let expected_id = if attached {
+                self.opening = None;
+                self.resume_selection.clone()
+            } else {
+                self.reading.take().map(|(_, id)| id)
+            };
+            // Skip the transcript when reading the daemon's confirmed session and directory.
+            if let Ok(ThreadViewReply { result }) = serde_json::from_str(text)
+                && expected_id.is_none_or(|id| id == result.thread.id)
+            {
+                self.resume_selection = None;
+                self.read_state = result.read_state;
+                let mut thread = result.thread;
+                thread.side_settings = result.side_settings;
+                if result.model.is_some() {
+                    thread.model = result.model;
+                }
+                if let Some(cwd) = result.cwd {
+                    thread.cwd = cwd;
+                }
+                self.account_attached &= attached;
+                self.interactive_attachment = attached;
+                self.thread = Some(thread);
+            } else if self.resume_selection.is_none() {
+                self.readable_selection = false;
+            }
+        } else if matches!(
+            envelope.method,
+            Some("thread/archived" | "thread/deleted" | "thread/closed")
+        ) && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
+        {
+            let id = note.params["threadId"].as_str();
+            if matches!(envelope.method, Some("thread/archived" | "thread/deleted"))
+                && self.confirmed_agent_parent.is_some_and(|r| {
+                    id.is_some_and(|id| {
+                        id == r.thread_id.to_string() || id == r.parent_thread_id.to_string()
+                    })
+                })
+            {
+                self.confirmed_agent_parent = None;
+            }
+            if matches!(envelope.method, Some("thread/archived" | "thread/deleted"))
+                && let (Some(id), Some(thread)) = (id, &self.thread)
+                && (thread.attached_to.as_deref() == Some(id)
+                    || self
+                        .temporary_owner
+                        .as_ref()
+                        .is_some_and(|(child, parent)| child == &thread.id && parent == id))
+            {
+                self.readable_selection = false;
+            }
+            if id.is_some() && self.resume_selection.as_deref() == id {
+                self.readable_selection = false;
+                self.opening = None;
+                self.reading = None;
+                self.resume_selection = None;
+            }
+            if self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| Some(thread.id.as_str()) == id)
+            {
+                self.read_state = None;
+                self.receipt_query = None;
+                self.interactive_attachment = false;
+                self.invalidate_selection();
+            }
+        } else if envelope.method == Some("thread/settings/updated")
+            && let Some(thread) = self.thread.as_mut()
+            && let Ok(note) = serde_json::from_str::<WithParams<serde_json::Value>>(text)
+            && note.params["threadId"].as_str() == Some(thread.id.as_str())
+        {
+            let settings = &note.params["threadSettings"];
+            thread.side_settings.update(settings);
+            if let Some(cwd) = settings["cwd"].as_str() {
+                if thread.cwd != Path::new(cwd) {
+                    self.selection_generation += 1;
+                }
+                thread.cwd = PathBuf::from(cwd);
+            }
+            if let Some(model) = settings["model"].as_str()
+                && thread.model.as_deref() != Some(model)
+            {
+                thread.model = Some(model.to_owned());
+                self.context_lifetime = None;
+            }
+        }
+    }
+}
+
+enum ReplyRule {
+    Ordinary,
+    HumanCommand(Vec<&'static str>),
+    Elicitation {
+        owner: String,
+        generation: u64,
+        kind: elicitation::Kind,
+    },
+}
+
+impl ReplyRule {
+    fn prepare_reply(&self, result: &mut serde_json::Value, tab: &BrowserTab) -> bool {
+        match self {
+            Self::Ordinary => true,
+            Self::Elicitation {
+                owner,
+                generation,
+                kind,
+            } => {
+                *generation == tab.selection_generation
+                    && tab.permission_thread(owner).is_some()
+                    && kind.prepare_reply(result)
+            }
+            Self::HumanCommand(choices) => result.as_object().is_some_and(|object| {
+                object.len() == 1
+                    && object
+                        .get("decision")
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|value| choices.contains(&value))
+            }),
+        }
+    }
+
+    fn for_elicitation(wire: &serde_json::Value, tab: &BrowserTab) -> Option<Self> {
+        let params: McpServerElicitationRequestParams =
+            serde_json::from_value(wire.get("params")?.clone()).ok()?;
+        if params.server_name.trim().is_empty() {
+            return None;
+        }
+        // The built-in connector uses native verification and approval flows.
+        if params.server_name == "codex_apps" && params.environment_id.is_none() {
+            return None;
+        }
+        tab.permission_thread(&params.thread_id)?;
+        Some(Self::Elicitation {
+            owner: params.thread_id,
+            generation: tab.selection_generation,
+            kind: elicitation::Kind::from_request(
+                params.request,
+                &wire["params"]["requestedSchema"],
+            )?,
+        })
+    }
+
+    fn for_command(text: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Approval {
+            #[serde(default)]
+            kind: CommandExecutionApprovalKind,
+            command: Option<String>,
+            available_decisions: Option<Vec<serde_json::Value>>,
+        }
+        let request = serde_json::from_str::<WithParams<Approval>>(text)
+            .ok()?
+            .params;
+        if request.kind != CommandExecutionApprovalKind::HumanCommand {
+            return Some(Self::Ordinary);
+        }
+        let has_command = request
+            .command
+            .as_ref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let choices = ["accept", "decline", "cancel"]
+            .into_iter()
+            .filter(|choice| *choice != "accept" || has_command)
+            .filter(|choice| {
+                request
+                    .available_decisions
+                    .as_ref()
+                    .is_none_or(|offered| offered.iter().any(|v| v.as_str() == Some(*choice)))
+            })
+            .collect();
+        Some(Self::HumanCommand(choices))
+    }
+}
+
+fn workspace_routing_ready(params: &serde_json::Value) -> bool {
+    params["reason"].as_str() == Some("workspaceRoutingReady")
+}
+
+fn browser_daemon_message<'a>(
+    text: &'a str,
+    tab: &mut BrowserTab,
+    main_connection: bool,
+) -> Option<Cow<'a, str>> {
+    let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+    if main_connection && let (None, Some(id)) = (envelope.method, &envelope.id) {
+        tab.saved_searches.remove(id);
+    }
+    tab.catalog_membership.observe(&envelope, text);
+    tab.observe_directory(&envelope, text);
+    match (envelope.method, envelope.id) {
+        (Some("fs/changed" | "web/filePreview/changed" | "web/filePreview/watchEnded"), _) => {
+            return None;
+        }
+        (Some("thread/goal/updated"), None) => {
+            let note = serde_json::from_str::<WithParams<ThreadGoalUpdatedNotification>>(text)
+                .ok()?
+                .params;
+            if note.goal.thread_id != note.thread_id
+                || tab.goal_owner.as_ref() != Some(&note.thread_id)
+                || tab.readable_thread(&note.thread_id).is_none()
+            {
+                return None;
+            }
+            let mut counts = goal_actions::wide_token_counts(&note.goal).peekable();
+            if counts.peek().is_some() {
+                let mut wire: serde_json::Value = serde_json::from_str(text).ok()?;
+                for (field, number) in counts {
+                    wire["params"]["goal"][field] = json!(number);
+                }
+                return Some(Cow::Owned(wire.to_string()));
+            }
+        }
+        (Some("thread/goal/cleared"), None) => {
+            let note = serde_json::from_str::<WithParams<ThreadGoalClearedNotification>>(text)
+                .ok()?
+                .params;
+            if tab.goal_owner.as_ref() != Some(&note.thread_id)
+                || tab.readable_thread(&note.thread_id).is_none()
+            {
+                return None;
+            }
+        }
+        (Some("mcpServer/elicitation/request"), Some(id)) => {
+            let mut wire: serde_json::Value = serde_json::from_str(text).ok()?;
+            let rule = ReplyRule::for_elicitation(&wire, tab)?;
+            tab.pending.insert(id, rule);
+            if let Some(schema) = wire["params"].get_mut("requestedSchema")
+                && elicitation::encode_browser_numbers(schema)
+            {
+                return Some(Cow::Owned(wire.to_string()));
+            }
+        }
+        (Some("item/commandExecution/requestApproval"), Some(id)) => {
+            let Some(rule) = ReplyRule::for_command(text) else {
+                return None;
+            };
+            tab.pending.insert(id, rule);
+        }
+        (
+            Some(
+                "item/fileChange/requestApproval"
+                | "item/permissions/requestApproval"
+                | "item/tool/requestUserInput",
+            ),
+            Some(id),
+        ) => {
+            tab.pending.insert(id, ReplyRule::Ordinary);
+        }
+        (Some(_), Some(_)) => return None,
+        (
+            Some(
+                "project/changed"
+                | "thread/project/updated"
+                | "thread/archived"
+                | "thread/deleted"
+                | "thread/unarchived",
+            ),
+            None,
+        ) => {
+            tab.catalog_projects_generation = tab.catalog_projects_generation.wrapping_add(1);
+        }
+        (Some("account/updated"), None) => {
+            let same_owner = serde_json::from_str::<WithParams<serde_json::Value>>(text)
+                .is_ok_and(|note| workspace_routing_ready(&note.params));
+            if !same_owner {
+                tab.catalog_membership = Default::default();
+                tab.catalog_projects_generation = tab.catalog_projects_generation.wrapping_add(1);
+                // A start or fork still awaiting its thread ID belongs to the previous account.
+                if tab.resume_selection.is_none() {
+                    tab.opening = None;
+                }
+                tab.invalidate_selection();
+            }
+        }
+        (Some("serverRequest/resolved"), None) => {
+            if let Ok(resolved) =
+                serde_json::from_str::<WithParams<ServerRequestResolvedNotification>>(text)
+            {
+                if !matches!(tab.pending.get(&resolved.params.request_id), Some(ReplyRule::Elicitation { owner, .. }) if owner != &resolved.params.thread_id)
+                {
+                    tab.pending.remove(&resolved.params.request_id);
+                }
+            }
+        }
+        _ => (),
+    }
+    Some(Cow::Borrowed(text))
+}
+
+// Observe frames whose browser representation is unchanged.
+fn forward_daemon(text: &str, tab: &mut BrowserTab) -> bool {
+    browser_daemon_message(text, tab, false).is_some()
+}
+
+#[cfg(test)]
+#[path = "agents_web/tests.rs"]
+mod tests;
