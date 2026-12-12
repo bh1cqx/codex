@@ -4,6 +4,9 @@
 #[path = "pid_identity.rs"]
 mod identity;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use identity::process_instance_id;
+
 #[cfg(any(unix, windows))]
 use std::borrow::Cow;
 use std::collections::BTreeMap;
