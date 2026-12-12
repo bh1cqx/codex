@@ -51,6 +51,7 @@ use crate::markdown_render::ListSpacing;
 use crate::style::proposed_plan_style;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::prefix_hyperlink_lines;
+use codex_protocol::models::MessagePhase;
 use ratatui::prelude::Stylize;
 use ratatui::text::Line;
 use std::path::Path;
@@ -599,9 +600,15 @@ pub(crate) struct StreamController {
     core: StreamCore,
     emitted_cells: usize,
     pub(crate) file_environment: Option<crate::terminal_hyperlinks::FileEnvironment>,
+    pub(crate) phase: Option<MessagePhase>,
 }
 
 impl StreamController {
+    pub(crate) fn with_phase(mut self, phase: Option<MessagePhase>) -> Self {
+        self.phase = phase;
+        self
+    }
+
     /// Select spacing before the first delta; final source-backed cells choose their own layout.
     pub(crate) fn with_list_spacing(mut self, list_spacing: ListSpacing) -> Self {
         self.core.render.list_spacing = list_spacing;
@@ -633,6 +640,7 @@ impl StreamController {
             core: StreamCore::new(width, cwd, render_mode, inline_visualization_context),
             emitted_cells: 0,
             file_environment: None,
+            phase: None,
         }
     }
 
@@ -759,7 +767,8 @@ impl StreamController {
         crate::terminal_hyperlinks::bind_file_environment(&mut lines, &self.file_environment);
         self.emitted_cells += 1;
         Some(Box::new(
-            history_cell::AgentMessageCell::new_hyperlink_lines(lines, self.emitted_cells == 1),
+            history_cell::AgentMessageCell::new_hyperlink_lines(lines, self.emitted_cells == 1)
+                .with_phase(self.phase.clone()),
         ))
     }
 }

@@ -197,7 +197,9 @@ impl App {
                 (close
                     && action.context == crate::keymap::KeymapContext::Pager
                     && action.action == "close_transcript")
-                    || ((action.is_side_pane() || action.action == "open_agents")
+                    || ((action.is_side_pane()
+                        || action.action == "open_agents"
+                        || action.is_conversation_navigation())
                         && contexts.contains_action(action))
             };
             let chord = match self.key_chord_matcher.clone().advance(
@@ -441,9 +443,7 @@ impl App {
         }
         if let Some(overlay) = &self.overlay {
             let contexts = match overlay.input_transcript() {
-                Some(view) if view.is_search_editing() => {
-                    KeymapContextSet::new(KeymapContext::Editor)
-                }
+                Some(view) if view.is_search_editing() => KeymapContextSet::transcript_search(),
                 Some(view) if view.is_select_mode() => {
                     KeymapContextSet::transcript().with_transcript_select()
                 }
@@ -466,7 +466,7 @@ impl App {
             .with_voice_toggle(&self.keymap);
         }
         if self.transcript_view.is_search_editing() && self.chat_widget.no_modal_or_popup_active() {
-            return KeymapContextSet::new(KeymapContext::Editor).with_voice_toggle(&self.keymap);
+            return KeymapContextSet::transcript_search().with_voice_toggle(&self.keymap);
         }
         if self.transcript_view.is_select_mode() && self.chat_widget.no_modal_or_popup_active() {
             return KeymapContextSet::transcript()
@@ -507,6 +507,11 @@ impl App {
             }
         } else {
             contexts
+        };
+        let contexts = if self.session_tabs_available() {
+            contexts
+        } else {
+            contexts.without_session_tabs()
         };
         contexts.with_voice_toggle(&self.keymap)
     }
