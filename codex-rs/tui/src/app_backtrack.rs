@@ -445,11 +445,19 @@ impl App {
             }
             let chat_widget = &thread_view.chat_widget;
             let detailed = t.is_detailed();
+            let answers_only = t.is_answers_only();
+            t.set_live_answer(chat_widget.active_activity_cell());
             t.sync_search_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
-                chat_widget.active_cell_transcript_hyperlink_lines(width)
+                if answers_only {
+                    chat_widget.active_conversation_lines(width)
+                } else {
+                    chat_widget.active_cell_transcript_hyperlink_lines(width)
+                }
             });
             t.sync_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
-                if detailed {
+                if answers_only {
+                    chat_widget.active_conversation_lines(width)
+                } else if detailed {
                     chat_widget.active_cell_transcript_hyperlink_lines(width)
                 } else {
                     chat_widget
@@ -692,7 +700,7 @@ pub(crate) fn backtrack_revert_before_turn_id(
             };
             let is_steer = user_messages_in_turn > 0;
             user_messages_in_turn = user_messages_in_turn.saturating_add(/*rhs*/ 1);
-            if review_mode {
+            if review_mode || crate::stream_retry::is_carrier_item(&item.payload) {
                 continue;
             }
 

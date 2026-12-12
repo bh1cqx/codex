@@ -714,6 +714,7 @@ impl TranscriptView {
             return;
         }
         self.clamp_after_layout |= self.aligned_cells.is_some();
+        self.resume_previous_answer(cells, inserted.clone());
         let index = inserted.end - 1;
         let cursor = Cursor {
             anchor: Anchor {

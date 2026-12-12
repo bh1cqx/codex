@@ -236,6 +236,7 @@ mod status;
 mod status_indicator_widget;
 mod statusline_metrics;
 mod statusline_provider;
+mod stream_retry;
 mod streaming;
 mod style;
 mod subscription;
@@ -259,6 +260,8 @@ mod thread_color;
 mod thread_label;
 mod thread_links;
 mod thread_transcript;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod tmux_pane;
 mod token_usage;
 mod tool_output;
 mod tooltips;
