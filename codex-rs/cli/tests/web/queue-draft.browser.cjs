@@ -1,0 +1,575 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const first = "00000000-0000-4000-8000-000000000001";
+const second = "00000000-0000-4000-8000-000000000002";
+const png =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEBoAAAAASUVORK5CYII=";
+const text = (value) => ({ type: "text", text: value, text_elements: [] });
+const item = (id, parts) => ({
+  id,
+  clientUserMessageId: `client-${id}`,
+  input: parts,
+});
+const mention = {
+  type: "mention",
+  name: "sample-catalog",
+  path: "app://sample-catalog",
+};
+const skill = {
+  type: "skill",
+  name: "review-sample",
+  path: "/workspace/skills/review-sample/SKILL.md",
+};
+const firstPart = "  Use $review-sample to review the summary.  ";
+const lastPart =
+  "Include every recorded change, ".repeat(4) + "including the final one.  ";
+const sourceText = firstPart + "\n\n" + lastPart;
+
+function queueHost() {
+  const rows = new Map([
+      [first, []],
+      [second, []],
+    ]),
+    peers = new Set(),
+    unavailableQueues = new Set(),
+    edits = [],
+    deletions = [],
+    added = [],
+    turns = [];
+  const changed = (threadId) => {
+    for (const peer of peers)
+      peer.send(
+        JSON.stringify({
+          method: "thread/queue/changed",
+          params: { threadId },
+        }),
+      );
+  };
+  return {
+    rows,
+    deletions,
+    edits,
+    added,
+    turns,
+    unavailableQueues,
+    changed,
+    handle({ peer, id, method, params }) {
+      if (!peers.has(peer)) {
+        peers.add(peer);
+        peer.onClose(() => peers.delete(peer));
+      }
+      const tid = params?.threadId;
+      const result = (value) =>
+        peer.send(JSON.stringify({ id, result: value }));
+      if (method === "initialize") {
+        result({ userAgent: "codex/0.174.0" });
+      } else if (method === "web/queue/edit") {
+        const entry = rows
+          .get(tid)
+          .find((row) => row.id === params.queuedSubmissionId);
+        assert.deepEqual(entry.input, params.expectedInput);
+        edits.push(() => {
+          let i = 0;
+          for (const part of entry.input)
+            if (part.type === "text" && !part.text_elements?.length)
+              part.text = params.texts[i++];
+          result({ updated: true });
+          changed(tid);
+        });
+      } else if (method === "thread/resume") {
+        result({
+          thread: {
+            id: tid,
+            name: tid === first ? "Parser" : "Other session",
+            cwd: "/workspace/example",
+            status: { type: "active", activeFlags: [] },
+            canAcceptDirectInput: true,
+          },
+          initialTurnsPage: {
+            data: [{ id: `active-${tid}`, status: "inProgress", items: [] }],
+            nextCursor: null,
+          },
+        });
+      } else if (method === "skills/list")
+        result({
+          data: [
+            {
+              cwd: "/workspace/example",
+              skills: [{ ...skill, enabled: true }],
+            },
+          ],
+        });
+      else if (method === "thread/queue/list") {
+        if (unavailableQueues.has(tid)) {
+          peer.send(
+            JSON.stringify({
+              id,
+              error: { code: -32000, message: "Queue unavailable" },
+            }),
+          );
+          return true;
+        }
+        const offset = Number(params.cursor ?? 0);
+        const items = rows.get(tid);
+        result({
+          data: items.slice(offset, offset + params.limit),
+          nextCursor:
+            items.length > offset + params.limit
+              ? String(offset + params.limit)
+              : null,
+        });
+      } else if (method === "thread/queue/delete") {
+        // A second client may change the queue before this request returns.
+        deletions.push({
+          threadId: tid,
+          id: params.queuedSubmissionId,
+          disconnect() {
+            peer.close({ code: 1001 });
+          },
+          respond(outcome) {
+            if (outcome === true) {
+              rows.set(
+                tid,
+                rows
+                  .get(tid)
+                  .filter((row) => row.id !== params.queuedSubmissionId),
+              );
+              changed(tid);
+            }
+            if (outcome === "error")
+              peer.send(
+                JSON.stringify({
+                  id,
+                  error: {
+                    code: -32000,
+                    message: "Could not remove queued message",
+                  },
+                }),
+              );
+            else result({ deleted: outcome });
+          },
+        });
+      } else if (method === "thread/queue/add") {
+        added.push(params);
+        const entry = {
+          id: `added-${added.length}`,
+          clientUserMessageId: params.clientUserMessageId,
+          input: params.input,
+        };
+        rows.get(tid).push(entry);
+        result({ queuedSubmission: entry });
+        changed(tid);
+      } else if (method === "turn/start" || method === "turn/steer") {
+        turns.push(method);
+        result({});
+      } else return false;
+      return true;
+    },
+  };
+}
+const composer = (p) => p.locator("#message");
+const activeQueue = (p) => p.locator("#queued");
+async function showQueue(p) {
+  const queue = activeQueue(p);
+  await queue.waitFor();
+  if (!(await queue.evaluate((n) => n.open)))
+    await queue.locator("summary").click();
+}
+async function value(p, expected) {
+  await p.waitForFunction(
+    (s) => document.getElementById("message").value === s,
+    expected,
+    { timeout: 3500 },
+  );
+}
+async function selectThread(p, tid, mobile) {
+  if (mobile) await p.locator("#back").tap();
+  await p.locator(`.session-row[data-thread-id="${tid}"]`).click();
+  await p
+    .locator("#conversation-title")
+    .getByText(tid === first ? "Parser" : "Other session", { exact: true })
+    .waitFor();
+}
+async function run(browser, mobile) {
+  const ctx = await browser.newContext({
+    viewport: { width: mobile ? 320 : 1280, height: 760 },
+    isMobile: mobile,
+    hasTouch: mobile,
+  });
+  try {
+    const h = queueHost(),
+      p = await ctx.newPage();
+    await fixture([first, second], h.handle)(p);
+    h.rows
+      .get(first)
+      .push(
+        item("a", [
+          text(firstPart),
+          text(""),
+          text(lastPart),
+          { type: "image", url: png },
+          mention,
+          skill,
+        ]),
+      );
+    await p.goto(`${origin}/?thread=${first}#token=test`);
+    await showQueue(p);
+    const click = (n) => (mobile ? n.tap() : n.click());
+    await composer(p).fill("An existing first draft");
+    const source = h.rows.get(first)[0];
+    const untouched = structuredClone(source.input);
+    const locked = {
+      ...text("formatted reference"),
+      text_elements: [{ byteRange: { start: 0, end: 9 } }],
+    };
+    source.input.push(locked);
+    h.changed(first);
+    const activate = (loc) => (mobile ? loc.tap() : loc.press("Enter"));
+    const labels = p.locator("#queued-list .queue-preview");
+    await labels.filter({ hasText: "formatted reference" }).waitFor();
+    const reader = p.getByRole("dialog", { name: "Queued message", exact: true });
+    await activate(labels.first());
+    await reader.waitFor();
+    assert.equal(await reader.locator(".plain").first().textContent(), firstPart);
+    assert.equal(await reader.locator(".plain").nth(2).textContent(), lastPart);
+    assert.equal(await reader.getByRole("img", { name: "Attached image" }).count(), 1);
+    assert((await reader.innerText()).includes(mention.path));
+    assert(!(await reader.innerText()).includes("base64"));
+    const originalPreview = locked.text;
+    source.input.at(-1).text = "Updated formatted reference";
+    h.changed(first);
+    await reader.getByText("Updated formatted reference", { exact: true }).waitFor();
+    await activate(reader.getByRole("button", { name: "Close" }));
+    await reader.waitFor({ state: "hidden" });
+    await p.waitForFunction(() => document.activeElement.matches(".queue-preview"));
+    source.input.at(-1).text = originalPreview;
+    h.changed(first);
+    const formattedOnly = item("read-only", [locked]);
+    h.rows.get(first).push(formattedOnly);
+    h.changed(first);
+    const otherRow = p.locator('#queued-list li[data-queue-id="read-only"]');
+    await activate(otherRow.getByRole("button", { name: /^Read queued message/ }));
+    await reader.getByText(originalPreview, { exact: true }).waitFor();
+    assert(await otherRow.locator(".queue-edit").isHidden());
+    h.rows.get(first).pop();
+    await p.evaluate(() => {
+      const modal = document.querySelector("#dialog");
+      modal.addEventListener("close", () => {
+        document.querySelector("#queued-list .queue-edit:not([hidden])").focus({ preventScroll: true });
+      }, { capture: true, once: true });
+    });
+    h.changed(first);
+    await reader.waitFor({ state: "hidden" });
+    await p.waitForFunction(() => document.activeElement.matches(".queue-edit"), null, {timeout: 4000});
+    assert.deepEqual([h.edits, h.deletions, h.turns], [[], [], []]);
+    await value(p, "An existing first draft");
+    const edit = p.getByRole("button", { name: /^Edit queued message/ });
+    await activate(edit);
+    const editor = p.getByRole("dialog", { name: "Edit queued message" });
+    await editor.waitFor();
+    const fields = editor.getByRole("textbox");
+    assert.equal(await fields.count(), 3);
+    assert.equal(await fields.first().inputValue(), firstPart);
+    await fields.first().fill("Correct the sample summary.");
+    await activate(editor.getByRole("button", { name: "Save changes" }));
+    await fields.first().press("End");
+    await p.keyboard.type(" a later change");
+    assert.equal(await fields.first().inputValue(), "Correct the sample summary.");
+    assert.deepEqual(
+      await fields.evaluateAll((items) => items.map((field) => field.readOnly)),
+      [true, true, true],
+    );
+    assert(await editor.getByRole("button", { name: "Cancel" }).isEnabled());
+    assert.equal(h.edits.length, 1);
+    h.edits[0]();
+    await editor.waitFor({ state: "hidden" });
+    assert.deepEqual(source.input.slice(1), [...untouched.slice(1), locked]);
+    await value(p, "An existing first draft");
+    assert.equal(h.deletions.length, 0);
+    await labels.filter({ hasText: "Correct the sample summary." }).waitFor();
+
+    await activate(edit);
+    await fields.first().fill("My corrections");
+    source.input = [text("Another editor’s correction"), ...source.input.slice(1)];
+    h.changed(first);
+    await editor.getByRole("status").getByText(/already started/).waitFor();
+    assert(await editor.getByRole("button", { name: "Save changes" }).isDisabled());
+    assert.equal(await fields.first().inputValue(), "My corrections");
+    await activate(editor.getByRole("button", { name: "Cancel" }));
+    source.input = untouched;
+    h.changed(first);
+    await composer(p).fill("");
+    await p.getByRole("button", { name: /^Remove queued message/ }).waitFor();
+    const remove = () =>
+      p
+        .locator("#queued-list")
+        .getByRole("button", { name: /Remove/ })
+        .first();
+    async function removeAndHold(index) {
+      await showQueue(p);
+      await click(remove());
+      await p.waitForFunction(
+        () => !!document.querySelector("#queued-list button:disabled"),
+      );
+      assert.equal(h.deletions.length, index + 1);
+      return h.deletions[index];
+    }
+    const firstRemoval = await removeAndHold(0);
+    assert.deepEqual([firstRemoval.threadId, firstRemoval.id], [first, "a"]);
+    await remove().evaluate((n) => n.click());
+    assert.equal(h.deletions.length, 1);
+    await value(p, "");
+    assert.equal(await p.locator("#attachments li").count(), 0);
+    firstRemoval.respond(true);
+    await value(p, sourceText);
+    await p.locator("#attachments li").nth(2).waitFor();
+    await activeQueue(p).waitFor({ state: "hidden" });
+    const edited = sourceText + "\nKeep this edit.";
+    await composer(p).fill(edited);
+    await p.reload();
+    await value(p, edited);
+    await p.locator("#attachments li").nth(2).waitFor();
+    await click(p.locator("#queue-message"));
+    await value(p, "");
+    await showQueue(p);
+    assert.equal(h.added.length, 1);
+    assert.equal(h.added[0].threadId, first);
+    assert.deepEqual(
+      h.added[0].input
+        .filter((part) => part.type === "text")
+        .map((part) => part.text),
+      [edited],
+    );
+    assert.deepEqual(
+      h.added[0].input.filter((part) => part.type !== "text"),
+      [{ type: "image", url: png }, mention, skill],
+    );
+    assert.deepEqual(h.turns, []);
+    assert.equal(await p.locator("#attachments li").count(), 0);
+
+    await composer(p).fill("A first draft");
+    const moving = await removeAndHold(1);
+    await composer(p).fill("A newer draft while removing");
+    await selectThread(p, second, mobile);
+    await composer(p).fill("Belongs to the other session");
+    moving.respond(true);
+    await value(p, "Belongs to the other session");
+    assert.equal(await p.locator("#attachments li").count(), 0);
+    await selectThread(p, first, mobile);
+    const restored = "A newer draft while removing\n\n" + edited;
+    await value(p, restored);
+    await p.locator("#attachments li").nth(2).waitFor();
+    await selectThread(p, second, mobile);
+    await value(p, "Belongs to the other session");
+    h.rows.get(second).push(item("b", [text("Keep queued until confirmed")]));
+    h.changed(second);
+    const failed = await removeAndHold(2);
+    failed.respond("error");
+    await p.locator("#notice").waitFor();
+    await value(p, "Belongs to the other session");
+    await click(p.getByRole("button", { name: "Dismiss notice" }));
+    await remove().waitFor();
+    const taken = await removeAndHold(3);
+    h.rows.set(second, []);
+    h.changed(second);
+    await activeQueue(p).waitFor({ state: "hidden" });
+    taken.respond(false);
+    await value(p, "Belongs to the other session");
+    await selectThread(p, first, mobile);
+    await value(p, restored);
+    assert.equal(await p.locator("#attachments li").count(), 3);
+    await selectThread(p, second, mobile);
+    await composer(p).fill("");
+    const pathText = "/docs/index.md needs an update";
+    h.rows.get(second).push(item("slash", [text(pathText)]));
+    h.changed(second);
+    const pathRemoval = await removeAndHold(4);
+    pathRemoval.respond(true);
+    await value(p, pathText);
+    await click(p.locator("#queue-message"));
+    await value(p, "");
+    await showQueue(p);
+    assert.equal(h.added[1].threadId, second);
+    assert.deepEqual(
+      h.added[1].input.map((v) => v.text),
+      [pathText],
+    );
+    assert.deepEqual(h.turns, []);
+    assert.equal(h.added.length, 2);
+    assert(
+      await p.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+    );
+    const recovery = p.locator("#side-draft-recovery");
+    const contents = [
+      text("Restore after reconnect"),
+      { type: "image", url: png },
+      mention,
+    ];
+    h.rows.set(second, [item("accepted", contents)]);
+    h.changed(second);
+    await composer(p).fill("Keep my newer draft");
+    const lost = await removeAndHold(5);
+    await selectThread(p, first, mobile);
+    h.rows.set(second, []);
+    lost.disconnect();
+    await p.waitForFunction(
+      () =>
+        document.querySelector("#connection").dataset.state === "disconnected",
+    );
+    await p.waitForFunction(
+      () => document.querySelector("#connection").dataset.state === "connected",
+    );
+    await value(p, restored);
+    assert(!(await recovery.isVisible()));
+    await selectThread(p, second, mobile);
+    await recovery.waitFor();
+    await recovery.locator("summary").click();
+    assert.match(await recovery.innerText(), /Restore after reconnect/);
+    await click(recovery.getByRole("button", { name: "Add to draft" }));
+    await value(p, "Keep my newer draft\n\nRestore after reconnect");
+    assert.equal(await p.locator("#attachments li").count(), 2);
+
+    h.rows.set(second, [item("retained", contents)]);
+    h.changed(second);
+    await removeAndHold(6);
+    h.rows.set(second, [
+      ...Array.from({ length: 50 }, (_, i) =>
+        item(`prior-${i}`, [text(`Other ${i}`)]),
+      ),
+      item("retained", contents),
+    ]);
+    await p.reload();
+    await p
+      .locator("#queued-list")
+      .getByText("Restore after reconnect", { exact: false })
+      .waitFor({ state: "attached" });
+    assert(
+      !(await recovery.isVisible()),
+      "A queued message on a later page must stay queued",
+    );
+    h.rows.set(second, [item("reloaded", contents)]);
+    h.changed(second);
+    await removeAndHold(7);
+    h.rows.set(second, []);
+    await p.reload();
+    await recovery.waitFor();
+    await recovery.locator("summary").click();
+    await click(recovery.getByRole("button", { name: "Add to draft" }));
+    await value(
+      p,
+      "Keep my newer draft\n\nRestore after reconnect\n\nRestore after reconnect",
+    );
+    assert.deepEqual(
+      await p.locator("#attachments .attachment-name").allTextContents(),
+      ["Image", mention.name, "Image", mention.name],
+    );
+    h.rows.set(second, [item("large", contents)]);
+    h.changed(second);
+    await p.evaluate(() => {
+      const store = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (
+          key === "codex-pending-side-drafts" &&
+          value.includes("data:image/")
+        )
+          throw new DOMException("Storage full", "QuotaExceededError");
+        return store.call(this, key, value);
+      };
+    });
+    await removeAndHold(8);
+    h.rows.set(second, []);
+    await p.reload();
+    await recovery.waitFor();
+    await recovery.locator("summary").click();
+    assert.match(await recovery.innerText(), /Reattach Image/);
+    await click(recovery.getByRole("button", { name: "Add to draft" }));
+    assert.deepEqual(
+      await p.locator("#attachments .attachment-name").allTextContents(),
+      ["Image", mention.name, "Image", mention.name, mention.name],
+    );
+    h.rows.set(second, [item("still-queued", contents)]);
+    h.changed(second);
+    const unavailable = await removeAndHold(9);
+    h.unavailableQueues.add(second);
+    unavailable.disconnect();
+    await recovery
+      .getByText("Could not check the queue.")
+      .waitFor({ timeout: 5500 });
+    assert(
+      await recovery.getByRole("button", { name: "Copy text" }).isVisible(),
+    );
+    assert.equal(
+      await recovery.getByRole("button", { name: "Add to draft" }).count(),
+      0,
+    );
+    h.unavailableQueues.delete(second);
+    await click(recovery.getByRole("button", { name: "Retry queue check" }));
+    await recovery.waitFor({ state: "hidden" });
+    await showQueue(p);
+    assert.equal(await remove().count(), 1);
+
+    await p.evaluate(() => {
+      for (const method of ["getItem", "setItem", "removeItem"])
+        Storage.prototype[method] = () => {
+          throw new DOMException("Storage disabled", "SecurityError");
+        };
+    });
+    await composer(p).fill("Earlier draft");
+    const confirmed = await removeAndHold(10);
+    confirmed.respond(true);
+    await value(p, "Earlier draft\n\nRestore after reconnect");
+    h.rows.set(second, [item("memory", [text("Recovered in this tab")])]);
+    h.changed(second);
+    const inMemory = await removeAndHold(11);
+    h.rows.set(second, []);
+    inMemory.disconnect();
+    await recovery.waitFor();
+    if (mobile) {
+      const notice = p.locator("#notice");
+      await notice.waitFor();
+      const banner = await notice.boundingBox();
+      const workspace = await p.locator("#workspace").boundingBox();
+      assert(
+        banner.y >= workspace.y + workspace.height - 1,
+        "The disconnect notice must leave the conversation controls reachable",
+      );
+    }
+    if (!(await recovery.evaluate((node) => node.open)))
+      await recovery.locator("summary").click();
+    await click(recovery.getByRole("button", { name: "Add to draft" }));
+    await value(
+      p,
+      "Earlier draft\n\nRestore after reconnect\n\nRecovered in this tab",
+    );
+    await recovery.waitFor({ state: "hidden" });
+    assert.equal(
+      await p
+        .locator("#notice")
+        .evaluate((el) => getComputedStyle(el).position),
+      "fixed",
+    );
+    assert.deepEqual(h.turns, []);
+    assert.equal(h.added.length, 2);
+  } finally {
+    await ctx.close();
+  }
+}
+(async () => {
+  const browser = process.argv.includes("--webkit")
+    ? await webkit.launch()
+    : await chromium.launch({
+        executablePath: process.env.CHROMIUM_EXECUTABLE_PATH,
+      });
+  try {
+    for (const mobile of [false, true]) await run(browser, mobile);
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
