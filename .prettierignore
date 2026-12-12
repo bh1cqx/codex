@@ -10,3 +10,8 @@ prompt.md
 
 # Preserve the upstream font documentation and license.
 /codex-rs/tui/tools/ui_tree/vendor/
+
+# These distributions are regenerated from pinned terminal packages.
+/codex-rs/cli/src/agents_web/xterm.js
+/codex-rs/cli/src/agents_web/xterm-fit.js
+/codex-rs/cli/src/agents_web/xterm.css
