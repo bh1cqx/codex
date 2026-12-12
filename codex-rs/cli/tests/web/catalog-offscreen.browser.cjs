@@ -1,0 +1,347 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit } = require("playwright");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+async function check(browser, touch) {
+  const context = await browser.newContext({
+    viewport: { width: touch ? 320 : 1280, height: 740 },
+    isMobile: touch,
+    hasTouch: touch,
+  });
+  try {
+    const page = await context.newPage();
+    const rows = Array.from({ length: 320 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      name: `Review ${index}`,
+      updatedAt: 1700000000 - index,
+      cwd: index < 280 ? "/project" : "/review",
+      status: { type: "idle" },
+      source: "cli",
+      historyMode: "paginated",
+    }));
+    const ids = rows.map((row) => row.id);
+    let socket;
+    const previewReads = new Set();
+    await fixture(ids, ({ peer, id, method, params }) => {
+      socket = peer;
+      if (method === "thread/turns/list") previewReads.add(params.threadId);
+      if (method === "thread/resume") {
+        const thread = rows.find((entry) => entry.id === params.threadId);
+        peer.send(
+          JSON.stringify({
+            id,
+            result: {
+              thread,
+              initialTurnsPage: { data: [], nextCursor: null },
+            },
+          }),
+        );
+        return true;
+      }
+      if (method === "thread/loaded/list") {
+        peer.send(
+          JSON.stringify({ id, result: { data: ids, nextCursor: null } }),
+        );
+        return true;
+      }
+      if (method !== "thread/list") return false;
+      const offset = Number(params.cursor || 0);
+      const data = params.includedThreadIds
+        ? rows.filter((row) => params.includedThreadIds.includes(row.id))
+        : params.sectionId || params.sourceKinds.length
+          ? []
+          : rows.slice(offset, offset + params.limit);
+      peer.send(
+        JSON.stringify({
+          id,
+          result: {
+            data,
+            nextCursor:
+              data.length > 0 &&
+              !params.includedThreadIds &&
+              offset + data.length < rows.length
+                ? String(offset + data.length)
+                : null,
+            readStates: {},
+          },
+        }),
+      );
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const last = page.locator(`#session-entry-${ids.at(-1)}`);
+    await last.waitFor({ state: "attached" });
+    if (
+      !touch &&
+      (await page.evaluate(() => CSS.supports("content-visibility", "auto")))
+    ) {
+      // The last row stays mounted and contributes height while its contents skip layout.
+      await page.waitForFunction(
+        () => {
+          const row = document.querySelector(
+            "#session-list .session-entry:last-child .session-row",
+          );
+          return (
+            row &&
+            !row.checkVisibility({ contentVisibilityAuto: true }) &&
+            row.closest("li").getBoundingClientRect().height >= 48
+          );
+        },
+        undefined,
+        { timeout: 4000 },
+      );
+    }
+    const sessions = page.locator("#session-list .session-row");
+    const catalog = page.locator("#catalog");
+    const focusId = () =>
+      page.evaluate(() => document.activeElement.dataset.threadId);
+    const scrollTop = () => catalog.evaluate((node) => node.scrollTop);
+    const preview = page.getByRole("dialog", { name: "Session preview" });
+    await sessions.nth(0).press("p");
+    await preview.waitFor();
+    for (let frame = 0; previewReads.size < ids.length && frame < 1500; frame++)
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(previewReads.size, ids.length, "The fixture warmed the complete session list");
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const observed = await page.evaluateHandle(() => {
+      const find = document.getElementById;
+      const rows = new Set();
+      document.getElementById = function (id) {
+        if (id.startsWith("session-entry-")) rows.add(id);
+        return find.call(this, id);
+      };
+      return { rows, restore: () => { document.getElementById = find; } };
+    });
+    for (let index = 0; index < 3; index++) {
+      socket.send(JSON.stringify({
+        method: "web/preferences/changed",
+        params: { colorScheme: "system", palette: "github", resourceMounts: ["/", "/vol-" + index] },
+      }));
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
+    const lookedUp = await observed.evaluate((probe) => { probe.restore(); return probe.rows.size; });
+    await observed.dispose();
+    assert(lookedUp <= 2, `An unrelated repaint looked up ${lookedUp} distinct session rows`);
+    await preview.getByRole("button", { name: "Close" }).click();
+    const centerHit = () => {
+      const row = document.activeElement;
+      const { left, top, width, height } = row.getBoundingClientRect();
+      return row.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+    };
+    const closePreviewAt = async (index) => {
+      await page.keyboard.press("Escape");
+      await preview.waitFor({ state: "hidden" });
+      assert.equal(await focusId(), ids[index]);
+      await page.waitForFunction(centerHit, undefined, { timeout: 4000 });
+    };
+    await sessions.first().press("p");
+    await preview.waitFor();
+    for (let i = 0; i < 20; i++) await page.keyboard.press("ArrowRight");
+    await closePreviewAt(20);
+    for (const edge of ["above", "below", "center"]) {
+      await sessions.nth(20).evaluate((node, edge) => {
+        const pane = document.getElementById("catalog");
+        const view = pane.getBoundingClientRect();
+        const row = node.getBoundingClientRect();
+        const top = edge === "above" ? view.top + 8 - row.height
+          : edge === "below" ? view.bottom - 8 : view.top + (view.height - row.height) / 2;
+        pane.scrollTop += row.top - top;
+      }, edge);
+      await sessions.nth(edge === "above" ? 21 : 19).evaluate((row) => row.focus({ preventScroll: true }));
+      await page.keyboard.press("p");
+      await preview.waitFor();
+      await page.keyboard.press(edge === "above" ? "ArrowLeft" : "ArrowRight");
+      const beforeClose = await scrollTop();
+      await closePreviewAt(20);
+      if (edge === "center") assert(Math.abs(await scrollTop() - beforeClose) <= 1);
+    }
+    if (touch) {
+      await page.locator("#grouping").selectOption("directory");
+      await sessions.nth(20).evaluate((node) => node.scrollIntoView({ block: "end" }));
+      const jump = page.locator("#catalog-group-jump");
+      await jump.waitFor();
+      await sessions.nth(20).evaluate((node) => {
+        const pane = document.getElementById("catalog");
+        const row = node.getBoundingClientRect();
+        const button = document.getElementById("catalog-group-jump").getBoundingClientRect();
+        pane.scrollTop += row.top + row.height / 2 - button.top - button.height / 2;
+      });
+      await page.waitForFunction(() => {
+        const row = document.querySelectorAll("#session-list .session-row")[20];
+        const box = row.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return document.getElementById("catalog-group-jump").contains(hit);
+      }, undefined, { timeout: 4000 });
+      await sessions.nth(19).evaluate((row) => row.focus({ preventScroll: true }));
+      await page.keyboard.press("p");
+      await preview.waitFor();
+      await preview.getByRole("button", { name: "Next session" }).tap();
+      await closePreviewAt(20);
+      await page.locator("#grouping").selectOption("recent");
+    }
+    await sessions.nth(4).focus();
+    const before = await scrollTop();
+    await page.keyboard.press("PageDown");
+    const down = await scrollTop();
+    const next = ids.indexOf(await focusId());
+    assert(next > 5 && next < ids.length - 1);
+    assert(down - before > (await catalog.boundingBox()).height / 2);
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await focusId(), ids[next + 1]);
+    assert(
+      Math.abs((await scrollTop()) - down) <
+        (await sessions.nth(next).boundingBox()).height,
+    );
+    await page.keyboard.press("PageUp");
+    assert(ids.indexOf(await focusId()) < next);
+    assert((await scrollTop()) < down);
+    await page.keyboard.press("End");
+    const row = last.locator(".session-row");
+    const visibleLast = () =>
+      page.waitForFunction((id) => {
+        const button = document.activeElement;
+        const bounds = button.getBoundingClientRect();
+        return (
+          button.dataset.threadId === id &&
+          bounds.top >=
+            document.getElementById("catalog").getBoundingClientRect().top &&
+          bounds.bottom <= innerHeight &&
+          button.contains(
+            document.elementFromPoint(
+              bounds.x + bounds.width / 2,
+              bounds.y + bounds.height / 2,
+            ),
+          )
+        );
+      }, ids.at(-1));
+    await visibleLast();
+    await page.locator("#more-sessions").waitFor();
+    await page.locator("#catalog-filter-jump").waitFor();
+    // Scrolling by hand leaves keyboard focus on the last session.
+    await catalog.evaluate((node) => {
+      node.scrollTop = 0;
+    });
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    assert.equal(await scrollTop(), 0);
+    assert.equal(await focusId(), ids.at(-1));
+    await page.keyboard.press("End");
+    await visibleLast();
+    await page.keyboard.press("Shift+ArrowUp");
+    const selected = await page
+      .locator('#session-list .session-row[aria-pressed="true"]')
+      .evaluateAll((nodes) => nodes.map((n) => n.dataset.threadId));
+    assert.deepEqual(selected, ids.slice(-2));
+    await page.keyboard.press("PageUp");
+    await page.keyboard.press("End");
+    assert.equal(await focusId(), ids.at(-1));
+    assert.equal(
+      await page
+        .locator('#session-list .session-row[aria-pressed="true"]')
+        .count(),
+      2,
+    );
+    assert.equal(new URL(page.url()).searchParams.has("thread"), false);
+    const activate = (control) => (touch ? control.tap() : control.click());
+    await activate(last.locator(".row-more"));
+    await page.locator("#row-menu").waitFor();
+    await page.keyboard.press("Escape");
+    // scrollIntoView queues a scroll event even though the row has already moved.
+    const menuAfterScroll = await last.evaluate(async (entry) => {
+      const catalog = document.getElementById("catalog");
+      const menu = document.getElementById("row-menu");
+      const nextScroll = (action) =>
+        new Promise((resolve, reject) => {
+          const done = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            catalog.removeEventListener("scroll", done);
+            reject(new Error(`Catalog did not scroll ${action}`));
+          }, 4000);
+          catalog.addEventListener("scroll", done, { once: true });
+        });
+      const top = nextScroll("to the top");
+      catalog.scrollTop = 0;
+      await top;
+      const row = document
+        .getElementById(entry.id)
+        .querySelector(".session-row");
+      const arrival = nextScroll("to the last session");
+      row.scrollIntoView({ block: "center" });
+      row.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      );
+      await arrival;
+      const stayed = !menu.hidden;
+      const departure = nextScroll("away from the open menu");
+      catalog.scrollTop -= 80;
+      await departure;
+      return { stayed, dismissed: menu.hidden };
+    });
+    assert.deepEqual(menuAfterScroll, { stayed: true, dismissed: true });
+    await page.locator("#query").fill(rows.at(-1).name);
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll("#session-list .session-row").length === 1,
+    );
+    await activate(row);
+    await page.waitForFunction(
+      (name) =>
+        document.querySelector("#conversation-title").textContent === name &&
+        !document.querySelector("#message").disabled,
+      rows.at(-1).name,
+    );
+    assert.equal(new URL(page.url()).searchParams.get("thread"), ids.at(-1));
+    await activate(page.locator("#back"));
+    await page.locator("#query").fill("");
+    await page.waitForFunction(
+      (n) =>
+        document.querySelectorAll("#session-list .session-row").length === n,
+      rows.length,
+    );
+    await page.locator("#grouping").selectOption("directory");
+    const heading = page.getByRole("button", { name: "/review, 40 sessions" });
+    await activate(heading);
+    await page
+      .locator('#session-list .group-toggle[aria-expanded="false"]')
+      .waitFor();
+    await sessions.first().press("End");
+    assert(await heading.evaluate((node) => node === document.activeElement));
+    const query = page.locator("#query");
+    await query.fill("Review");
+    await query.evaluate((input) => input.setSelectionRange(0, 0));
+    await query.press("End");
+    assert(
+      await query.evaluate(
+        (input) =>
+          input === document.activeElement &&
+          input.selectionStart === input.value.length,
+      ),
+    );
+    console.log(
+      `${touch ? "Touch" : "Desktop"} catalog keeps offscreen sessions reachable`,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+(async () => {
+  const browser = await (
+    process.argv.includes("--webkit") ? webkit : chromium
+  ).launch();
+  try {
+    for (const touch of [false, true]) await check(browser, touch);
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

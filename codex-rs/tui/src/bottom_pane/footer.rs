@@ -103,6 +103,9 @@ pub(crate) struct FooterKeyHints {
     pub(crate) edit_previous: Option<ShortcutHint>,
     pub(crate) show_transcript: Option<ShortcutHint>,
     pub(crate) find_transcript: Option<ShortcutHint>,
+    pub(crate) previous_answer: Option<ShortcutHint>,
+    pub(crate) next_answer: Option<ShortcutHint>,
+    pub(crate) toggle_answers_only: Option<ShortcutHint>,
     pub(crate) focus_activity: Option<ShortcutHint>,
     pub(crate) history_search: Option<ShortcutHint>,
     pub(crate) reasoning_down: Option<ShortcutHint>,
@@ -126,6 +129,9 @@ impl FooterKeyHints {
             edit_previous: Some(key_hint::plain(KeyCode::Esc).into()),
             show_transcript: Some(key_hint::ctrl(KeyCode::Char('t')).into()),
             find_transcript: Some(key_hint::plain(KeyCode::F(3)).into()),
+            previous_answer: Some(key_hint::alt(KeyCode::Char('k')).into()),
+            next_answer: Some(key_hint::alt(KeyCode::Char('j')).into()),
+            toggle_answers_only: Some(key_hint::alt(KeyCode::Char('a')).into()),
             focus_activity: Some(key_hint::plain(KeyCode::F(4)).into()),
             history_search: Some(key_hint::ctrl(KeyCode::Char('r')).into()),
             reasoning_down: Some(key_hint::alt(KeyCode::Char(',')).into()),
@@ -828,24 +834,22 @@ pub(crate) fn passive_footer_status_line(props: &FooterProps) -> Option<StatusLi
         .status_line_value
         .as_ref()
         .filter(|_| props.status_line_enabled);
-    let mut line = if let Some(status) = status {
-        let Some(line) = status.as_native() else {
-            return Some(status.clone());
-        };
-        line.clone()
-    } else {
-        HyperlinkLine::default()
-    };
     let suffix = passive_footer_suffix(props, status.is_some());
     if status.is_none() && suffix.spans.is_empty() {
         return None;
     }
+    let mut status = status
+        .cloned()
+        .unwrap_or_else(|| HyperlinkLine::default().into());
+    let Some(line) = status.first_native_row_mut() else {
+        return Some(status);
+    };
     if line.width() > 0 && suffix.width() > 0 {
         line.line
             .push_span(STATUS_LINE_SEPARATOR.set_style(secondary_text_style()));
     }
     line.line.spans.extend(suffix.spans);
-    Some(line.into())
+    Some(status)
 }
 
 fn passive_footer_suffix(props: &FooterProps, has_status: bool) -> Line<'static> {
