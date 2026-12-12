@@ -69,6 +69,10 @@ Each archive contains a single entry with the platform baked into the name (e.g.
 
 Run `ccx agents --web` and open the private URL printed in the terminal. From a source checkout, run `cargo run -p codex-cli --bin codex -- agents --web` in `codex-rs`. If the shared daemon is stopped, start it with `codex app-server daemon start`.
 
+Press **Ctrl+backtick** to toggle the docked workspace terminal. You can also use the terminal icon beside the installation name, choose **Session actions → Terminal**, or enter `/terminal`. Each shell starts in the directory where you launched the console and uses the daemon’s configured sandbox. Choose **+** for another shell and use the selector to switch between them.
+
+Drag the separator above the terminal to resize it, or focus the separator and use the arrow keys. Hiding the panel keeps its shells and scrollback. Closing a terminal, reloading the page, or losing its connection ends that shell. On Linux, the console uses the system `script` utility when available for foreground job control inside the sandbox. On touch screens, use the key row for Esc, Tab, arrows, or Ctrl+C. Tap **Ctrl** to apply it to the next character.
+
 Select a session to see its history, follow the live reply, or send a message. A TUI attached to the same daemon and thread sees the same submitted conversation. Pin a row to keep it at the top across all groupings. Press Ctrl+K or ⌘K to switch sessions. In the composer, type `/` for commands or `$` for skills. Among matching commands, the picker prioritizes the ones you use most. It remembers the last 50 command names in this tab. While a turn is running, **Steer** sends input to that turn and **Queue** saves a follow-up in the daemon. Choose **Edit** on a queued follow-up to correct its plain text while keeping its order, attachments, and the current composer draft. Text with structured spans stays read-only. **Remove** still appends a queued message and its attachments to that session’s draft.
 
 If another native client edits the same message after the browser checks it, the last save wins. If Codex cannot confirm your edit, check the queue before trying again.
@@ -323,7 +327,7 @@ Use **Permissions** to see or change the session’s permission mode. The shared
 
 On Linux, idle sessions show their next scheduled wake in the browser’s local time. The server reads the next activation from systemd user timers. It recognizes services that run `ccx queue --thread UUID --resume` or `ccx exec resume UUID`, including the `codex` equivalents. A service that wraps the command can identify its target with `Environment=CODEX_WAKE_THREAD_ID=UUID`. Use `Environment=CODEX_CHECK_THREAD_ID=UUID` for a timer that checks a condition before deciding whether to wake the session. Those timers show **Checks at**.
 
-Keep the private URL to yourself. It grants access to your sessions until the web server exits.
+Keep the private URL to yourself. It grants access to your sessions and the workspace terminal until the web server exits.
 
 The server listens on `127.0.0.1:8765`. Use `--port PORT` to choose another port, or `--port 0` to pick a free one. To use a browser on another device, forward the port over SSH and open the printed URL on that device.
 

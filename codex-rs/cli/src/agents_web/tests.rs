@@ -37,6 +37,12 @@ async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> 
         ("/diff-patch.js", include_bytes!("diff-patch.js").as_slice()),
         ("/questions.js", include_bytes!("questions.js").as_slice()),
         (
+            "/terminal-panel.js",
+            include_bytes!("terminal-panel.js").as_slice(),
+        ),
+        ("/xterm.js", include_bytes!("xterm.js").as_slice()),
+        ("/xterm-fit.js", include_bytes!("xterm-fit.js").as_slice()),
+        (
             "/tool-syntax.js",
             include_bytes!("tool-syntax.js").as_slice(),
         ),
@@ -1800,13 +1806,113 @@ async fn tab(
 }
 
 #[cfg(unix)]
-async fn next(
-    peer: &mut WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+async fn next<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    peer: &mut WebSocketStream<S>,
 ) -> anyhow::Result<Value> {
     let response = tokio::time::timeout(Duration::from_secs(3), peer.next())
         .await?
         .context("closed tab")??;
     Ok(serde_json::from_str(&response.into_text()?)?)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_terminal_uses_a_dedicated_daemon_connection_and_closes_on_account_change()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("terminal.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let (mut browser, mut daemon) = tokio::try_join!(tab(addr), async {
+        let (stream, _) = listener.accept().await?;
+        anyhow::Ok(tokio_tungstenite::accept_async(stream).await?)
+    })?;
+    let wire = |msg: Value| DaemonMessage::text(msg.to_string());
+    browser
+        .send(wire(
+            json!({"id":1,"method":"web/terminal/open","params":{"rows":24,"cols":90}}),
+        ))
+        .await?;
+    let init = next(&mut daemon).await?;
+    assert_eq!(init["method"], "initialize");
+    daemon
+        .send(wire(json!({"id":init["id"],"result":{}})))
+        .await?;
+    assert_eq!(next(&mut daemon).await?["method"], "initialized");
+    let launch = next(&mut daemon).await?;
+    assert_eq!(launch["method"], "command/exec");
+    assert_eq!(launch["params"]["cwd"], "/workspace");
+    assert!(!launch["params"]["command"].as_array().unwrap().is_empty());
+    assert!(Path::new(launch["params"]["env"]["SHELL"].as_str().unwrap()).is_absolute());
+    let size = next(&mut daemon).await?;
+    assert_eq!(size["params"]["size"], json!({"rows":24,"cols":90}));
+    daemon
+        .send(wire(
+            json!({"method":"thread/name/updated","params":{"threadName":"Another conversation"}}),
+        ))
+        .await?;
+    daemon.send(wire(json!({"method":"command/exec/outputDelta","params":{"processId":launch["params"]["processId"],"deltaBase64":"YSBi"}}))).await?;
+    assert_eq!(
+        next(&mut browser).await?,
+        json!({"method":"web/terminal/output","params":{"data":"YSBi"}})
+    );
+    daemon
+        .send(wire(json!({"id":size["id"],"result":{}})))
+        .await?;
+    assert_eq!(next(&mut browser).await?["result"]["cwd"], "/workspace");
+    browser
+        .send(wire(
+            json!({"method":"web/terminal/ack","params":{"bytes":4}}),
+        ))
+        .await?;
+    browser
+        .send(wire(
+            json!({"id":2,"method":"web/terminal/write","params":{"data":"YQ=="}}),
+        ))
+        .await?;
+    let input = next(&mut daemon).await?;
+    assert_eq!(
+        input,
+        json!({"id":2,"method":"command/exec/write","params":{"processId":launch["params"]["processId"],"deltaBase64":"YQ=="}})
+    );
+    daemon.send(wire(json!({"id":2,"result":{}}))).await?;
+    assert_eq!(next(&mut browser).await?, json!({"id":2,"result":{}}));
+    daemon
+        .send(wire(json!({"method":"account/updated","params":{}})))
+        .await?;
+    assert_eq!(
+        next(&mut browser).await?["method"],
+        "web/terminal/accountChanged"
+    );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), daemon.next()).await?,
+        Some(Ok(DaemonMessage::Close(_))) | None
+    ));
+    Ok(())
+}
+
+#[test]
+fn terminal_open_is_a_first_message_and_the_browser_cannot_supply_launch_options() {
+    let open =
+        |params: Value| json!({"id":1,"method":"web/terminal/open","params":params}).to_string();
+    let size = json!({"rows":24,"cols":80});
+    let mut browser = BrowserTab::default();
+    assert!(matches!(
+        client_message(&open(size.clone()), &mut browser, "/workspace"),
+        Ok(Some(BrowserRequest::WorkspaceTerminal(_)))
+    ));
+    assert!(client_message(&open(size.clone()), &mut browser, "/workspace").is_err());
+    for extra in [
+        "command",
+        "cwd",
+        "env",
+        "permissionProfile",
+        "sandboxPolicy",
+    ] {
+        let mut params = size.clone();
+        params[extra] = json!("custom");
+        assert!(client_message(&open(params), &mut BrowserTab::default(), "/workspace").is_err());
+    }
 }
 
 #[test]

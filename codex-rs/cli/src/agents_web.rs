@@ -77,6 +77,9 @@ const TOKEN_PREFIX: &str = "codex-token.";
 // Match the maximum response accepted by the native remote app-server client.
 const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 
+#[path = "agents_web/workspace_terminal.rs"]
+mod workspace_terminal;
+
 #[path = "agents_web/agent_parent.rs"]
 mod agent_parent;
 
@@ -318,7 +321,11 @@ const STYLESHEET: &str = concat!(
     "\n",
     include_str!("agents_web/navigation.css"),
     "\n",
-    include_str!("agents_web/file-preview.css")
+    include_str!("agents_web/file-preview.css"),
+    "\n",
+    include_str!("agents_web/xterm.css"),
+    "\n",
+    include_str!("agents_web/terminal-panel.css")
 );
 const UI_REVISION_HEADER: &str = "x-codex-web-revision";
 const JS_MODULES: &[(&str, &str)] = &[
@@ -349,6 +356,12 @@ const JS_MODULES: &[(&str, &str)] = &[
     ),
     ("/tool-syntax.js", include_str!("agents_web/tool-syntax.js")),
     ("/questions.js", include_str!("agents_web/questions.js")),
+    (
+        "/terminal-panel.js",
+        include_str!("agents_web/terminal-panel.js"),
+    ),
+    ("/xterm.js", include_str!("agents_web/xterm.js")),
+    ("/xterm-fit.js", include_str!("agents_web/xterm-fit.js")),
     ("/app.js", include_str!("agents_web/app.js")),
     ("/daemon.js", include_str!("agents_web/daemon.js")),
 ];
@@ -659,6 +672,9 @@ async fn relay(
         tokio::select! {
             message = browser.recv() => match message.transpose()? {
                 Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+                    Ok(Some(BrowserRequest::WorkspaceTerminal(open))) => {
+                        return workspace_terminal::serve(browser, daemon, &state.cwd, open).await;
+                    }
                     Ok(Some(BrowserRequest::FilePreview(id, request))) => {
                         let (previous, stopped) = match request {
                             local_files::watch::Request::Watch { watch_id, path } => {
@@ -1434,6 +1450,7 @@ fn answer_conflict(id: &RequestId, phase: async_replies::Phase) -> String {
 }
 
 enum BrowserRequest {
+    WorkspaceTerminal(workspace_terminal::Open),
     QueueEdit(RequestId, queue_edit::Edit),
     Goal(RequestId, goal_actions::Change),
     Directory(RequestId, session_directory::Operation, PathBuf),
@@ -1946,9 +1963,21 @@ fn client_message(
     tab: &mut BrowserTab,
     cwd: &str,
 ) -> Result<Option<BrowserRequest>, String> {
+    let first = !std::mem::replace(&mut tab.received_message, true);
     let mut msg: JSONRPCMessage = serde_json::from_str(text)
         .map_err(|_| rpc_error(None, -32600, "Invalid browser request"))?;
     match &mut msg {
+        JSONRPCMessage::Request(req) if first && req.method == "web/terminal/open" => {
+            return workspace_terminal::Open::parse(req)
+                .map(|open| Some(BrowserRequest::WorkspaceTerminal(open)))
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Expected positive terminal rows and columns.",
+                    )
+                });
+        }
         JSONRPCMessage::Request(req)
             if tab.saved_searches.contains(&req.id)
                 || tab.terminal_reads.contains_key(&req.id)
@@ -2669,6 +2698,7 @@ struct ThreadReference {
 
 #[derive(Default)]
 struct BrowserTab {
+    received_message: bool,
     selection_generation: u64,
     checkpoint_activity: u64,
     queue_turn_activity: u64,
