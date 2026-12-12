@@ -4376,19 +4376,29 @@ const rowMenu = installRowMenu($("session-list"), {
   captureSelection() {
     if (sessionSelection.count < 2) return null;
     const ids = new Set(sessionSelection.selectedIds);
-    return new Map(
+    const reads = new Map(
       state.threads
         .filter((thread) => ids.has(thread.id))
         .map((thread) => [thread.id, thread.readState]),
     );
+    return {
+      reads,
+      range: sessionSelection.rangeBetweenSelected(),
+      scope: catalogReturnScope(),
+      account: state.catalogAccount,
+    };
   },
-  actionsFor(id, receipts) {
+  actionsFor(id, snapshot) {
     if (batchPending || waitingForSelectionOwner()) return [];
     if (sessionSelection.count < 2) return actionsFor(id);
-    if (state.connection !== "connected") return copyLinksActions;
+    const range = snapshot?.range;
+    const rangeActions = range?.length
+      ? [{ key: "select-range", label: `Select range (${range.length} sessions)`, icon: "plan-list" }]
+      : [];
+    if (state.connection !== "connected") return [...rangeActions, ...copyLinksActions];
     const selected = new Set(sessionSelection.selectedIds);
     const threads = state.threads.filter((thread) => selected.has(thread.id));
-    const observed = threads.map((t) => receipts?.get(t.id)).filter(Boolean);
+    const observed = threads.map((t) => snapshot?.reads.get(t.id)).filter(Boolean);
     const unread = observed.find((r) => r.firstUnread);
     const read = observed.find((r) => !r.firstUnread);
     return [
@@ -4402,20 +4412,32 @@ const rowMenu = installRowMenu($("session-list"), {
       ...(catalogOwner === state.catalogAccount && threads.some((thread) => client.hasCatalogMembership(thread.id))
         ? [{ key: "preview-selected", label: "Preview selected sessions", icon: "thought" }]
         : []),
+      ...rangeActions,
       ...copyLinksActions,
       { key: "archive", label: "Archive", icon: "archive-box" },
     ];
   },
-  run(id, key, revision, receipts) {
+  run(id, key, revision, snapshot) {
     const ids = sessionSelection.selectedIds;
     if (!ids.includes(id) || waitingForSelectionOwner()) return;
+    if (key === "select-range") {
+      if (batchPending) return;
+      if (frame) renderCatalog();
+      if (
+        !snapshot || snapshot.account !== state.catalogAccount ||
+        snapshot.scope !== catalogReturnScope() || !sessionSelection.selectRange(snapshot.range)
+      ) {
+        rowFeedback("The session range changed. Open Actions to review it.");
+      }
+      return;
+    }
     if (key === "preview-selected") {
       if (ids.length < 2 || batchPending) return;
       const available = ids.filter(client.hasCatalogMembership);
       return openCatalogPreview(available.includes(id) ? id : available[0], available);
     }
-    if (receipts && (key === "mark-read" || key === "mark-unread"))
-      return runBatch(ids, key, batchNames(ids), { receipts });
+    if (snapshot && (key === "mark-read" || key === "mark-unread"))
+      return runBatch(ids, key, batchNames(ids), { receipts: snapshot.reads });
     if (ids.length < 2) return runRowAction(id, key, revision);
     if (key === "copy-markdown-links") {
       if (catalogOwner !== state.catalogAccount) return;
