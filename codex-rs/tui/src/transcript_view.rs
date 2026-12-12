@@ -8,6 +8,7 @@
 mod activity;
 mod bookmark;
 mod composer_gap;
+mod conversation;
 mod copy_mode;
 mod disclosure;
 mod document;
@@ -135,6 +136,7 @@ pub(crate) struct TranscriptView {
     live_separated: Option<Arc<TextLayout>>,
     live_key: Option<(u16, ActiveCellTranscriptKey)>,
     live_continuation: bool,
+    live_answer_start: bool,
     area: Rect,
     /// Partial conversations grow upward from the composer. Scrolling still uses the full area.
     rows_area: Rect,
@@ -156,6 +158,8 @@ pub(crate) struct TranscriptView {
     held_reading: Option<ViewSnapshot>,
     search: Search,
     detailed: bool,
+    answers_only: bool,
+    pending_previous_answer: bool,
     mode: HistoryRenderMode,
     pub(crate) history: TranscriptHistoryState,
     highlight: Option<usize>,
@@ -194,6 +198,7 @@ impl Default for TranscriptView {
             live_separated: None,
             live_key: None,
             live_continuation: false,
+            live_answer_start: false,
             area: Rect::default(),
             rows_area: Rect::default(),
             aligned_cells: None,
@@ -214,6 +219,8 @@ impl Default for TranscriptView {
             held_reading: None,
             search: Search::default(),
             detailed: false,
+            answers_only: false,
+            pending_previous_answer: false,
             mode: HistoryRenderMode::Rich,
             history: TranscriptHistoryState::Idle,
             highlight: None,
@@ -1075,6 +1082,7 @@ impl TranscriptView {
 
     pub(crate) fn cancel_beginning(&mut self) {
         self.history_scroll = HistoryScroll::Idle;
+        self.pending_previous_answer = false;
         if self.history == TranscriptHistoryState::LoadingBeginning {
             // Keep the in-flight page, but let the user's new navigation supersede the jump.
             self.history = TranscriptHistoryState::LoadingOlder;
@@ -1109,7 +1117,9 @@ impl TranscriptView {
     }
 
     pub(crate) fn needs_history(&mut self, cells: &[Arc<dyn HistoryCell>]) -> bool {
-        self.search.needs_history(self.history)
+        self.pending_previous_answer &= self.history.has_unloaded_history();
+        self.pending_previous_answer
+            || self.search.needs_history(self.history)
             || (self.search.allows_viewport_paging()
                 && !matches!(self.history_scroll, HistoryScroll::Revealing { .. })
                 && self.near_start(cells))

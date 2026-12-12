@@ -200,6 +200,7 @@ const PROJECT_LOCAL_CONFIG_DENYLIST: &[&str] = &[
 ///   `%ProgramData%\OpenAI\Codex\config.toml` (Windows)
 /// - cloud     enterprise-managed cloud config bundle fragments
 /// - user      `${CODEX_HOME}/config.toml`
+/// - fork-only TUI settings in `${CODEX_HOME}/multiline.config.toml`, when no user config is selected
 /// - profile   `${CODEX_HOME}/<name>.config.toml`, when selected
 /// - cwd       `${PWD}/config.toml` (loaded but disabled when the directory is untrusted)
 /// - tree      parent directories up to root looking for `./.codex/config.toml` (loaded but disabled when untrusted)
@@ -238,6 +239,7 @@ pub async fn load_config_layers_state(
             file,
             /*log_missing_as_info*/ false,
             layer_options,
+            std::convert::identity,
         )
         .await?
         .ok_or_else(|| {
@@ -407,6 +409,19 @@ pub async fn load_config_layers_state(
         }
     }
     layers.push(base_user_layer);
+
+    if let Some(file) = overrides.multiline_config_path(codex_home)
+        && let Some(config) = layer_io::read_config_from_path(
+            fs,
+            &file,
+            /*log_missing_as_info*/ false,
+            layer_options,
+            local::multiline_settings,
+        )
+        .await?
+    {
+        layers.push(ConfigLayerEntry::multiline(file, config));
+    }
 
     if active_user_file != base_user_file {
         layers.push(
