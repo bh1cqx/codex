@@ -202,6 +202,7 @@ fn mark_loaded_notices(turns: &mut [Turn], state: &mut ThreadHistoryPagination) 
         in_window |= !turn.items.is_empty();
         if in_window
             && (turn.status == TurnStatus::Interrupted
+                || crate::stream_retry::turn_has_eof(turn)
                 || (state.preloaded && turn.status == TurnStatus::Failed))
             && turn.items_view == TurnItemsView::NotLoaded
         {
@@ -875,8 +876,18 @@ impl AppServerSession {
                     HistoryRenderMode::Rich
                 };
                 let rows = rendered_rows..row_limit;
+                let admissions = crate::stream_retry::Admissions::from_turns(&thread.turns);
                 let measure = move |cwd: &Path, config: &Config| {
-                    rendered_history_rows(thread_id, cwd, items, config, mode, width, rows)
+                    rendered_history_rows(
+                        thread_id,
+                        cwd,
+                        items,
+                        &admissions,
+                        config,
+                        mode,
+                        width,
+                        rows,
+                    )
                 };
                 rendered_rows = if visible {
                     // Layout must also leave Tokio's workers free to schedule redraws.
@@ -977,6 +988,7 @@ fn rendered_history_rows(
     thread_id: ThreadId,
     cwd: &Path,
     items: Vec<(String, ThreadItemPayload)>,
+    admissions: &crate::stream_retry::Admissions,
     config: &Config,
     mode: HistoryRenderMode,
     width: u16,
@@ -990,7 +1002,10 @@ fn rendered_history_rows(
     thread_items_to_transcript_cells(
         Some(thread_id),
         cwd,
-        items.into_iter().map(|(_, item)| item),
+        items.into_iter().map(|(turn, mut item)| {
+            admissions.remove_from(&turn, &mut item);
+            item
+        }),
         visibility,
         Some(config),
     )
