@@ -1190,11 +1190,12 @@ pub(crate) enum AppEvent {
     /// Result for a specific, possibly backgrounded Diff tab.
     SidebarDiffLoaded {
         request: Uuid,
-        text: String,
+        result: Result<String, String>,
     },
 
     /// Result for the standalone `/diff` pager.
     DiffResult {
+        request: Uuid,
         thread_id: Option<ThreadId>,
         cwd: PathUri,
         text: String,
@@ -1745,6 +1746,12 @@ pub(crate) enum AppEvent {
         effort: Option<ReasoningEffort>,
     },
 
+    /// Apply an advanced reasoning effort to the active conversation without changing defaults.
+    ApplyAdvancedReasoning {
+        model: String,
+        effort: ReasoningEffort,
+    },
+
     /// Apply a model, effort, and optional speed only to the active session, preserving saved defaults.
     SelectSessionModel {
         model: String,
@@ -1869,18 +1876,6 @@ pub(crate) enum AppEvent {
         model: ModelPreset,
     },
 
-    /// Apply an advanced reasoning effort to the active conversation without changing defaults.
-    ApplyAdvancedReasoning {
-        model: String,
-        effort: ReasoningEffort,
-    },
-
-    /// Open the Plan-mode reasoning scope prompt for the selected model/effort.
-    OpenPlanReasoningScopePrompt {
-        model: String,
-        effort: Option<ReasoningEffort>,
-    },
-
     /// Open the full model picker (non-auto models).
     OpenAllModelsPopup,
 
@@ -1994,9 +1989,6 @@ pub(crate) enum AppEvent {
 
     /// Persist the acknowledgement flag for the rate limit switch prompt.
     PersistRateLimitSwitchPromptHidden,
-
-    /// Persist the Plan-mode-specific reasoning effort.
-    PersistPlanModeReasoningEffort(Option<ReasoningEffort>),
 
     /// Persist the acknowledgement flag for the model migration prompt.
     PersistModelMigrationPromptAcknowledged {
@@ -2146,6 +2138,11 @@ pub(crate) enum AppEvent {
     StatusLineSetup {
         items: Vec<StatusLineItem>,
         use_theme_colors: bool,
+        row: Option<usize>,
+    },
+    /// Open the item picker for one configured status row.
+    StatusLineRowSelected {
+        row: usize,
     },
     /// Dismiss the status-line setup UI without changing config.
     StatusLineSetupCancelled,

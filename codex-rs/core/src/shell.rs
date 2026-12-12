@@ -15,6 +15,10 @@ pub struct Shell {
 }
 
 impl Shell {
+    pub fn executable(&self) -> &std::path::Path {
+        &self.shell_path
+    }
+
     pub fn name(&self) -> &'static str {
         self.shell_type.name()
     }
