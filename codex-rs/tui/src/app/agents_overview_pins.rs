@@ -60,6 +60,13 @@ pub(crate) enum PinError {
 }
 
 impl App {
+    pub(super) fn overview_pin_ids(&self) -> impl Iterator<Item = ThreadId> + '_ {
+        self.agents_overview
+            .pins_by_backend
+            .iter()
+            .flat_map(|(&owner, pins)| pins.ids(self, owner).copied())
+    }
+
     // A device file cannot establish ownership. A list or search result can.
     pub(super) fn visible_device_pin(&self, owner: BackendId, id: ThreadId) -> bool {
         let rows = &self.threads.overview;
@@ -72,6 +79,10 @@ impl App {
 }
 
 impl OverviewPins {
+    pub(super) fn available(&self) -> bool {
+        matches!(self.shared, SharedPins::Listed(_)) || self.device.is_some()
+    }
+
     pub(super) fn saved(&self) -> &[ThreadId] {
         self.device.as_ref().map_or(&[], |pins| &pins.ids)
     }

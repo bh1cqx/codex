@@ -83,7 +83,10 @@ impl RuntimeKeymapData {
                 let (code, modifiers) = binding.parts();
                 let event = KeyEvent::new(code, modifiers);
                 !configured.is_pressed(event)
-                    && !(target.is_view_navigation() && self.chords.leader.is_pressed(event))
+                    && !(target.is_view_navigation()
+                        && (self.chords.leader.is_pressed(event)
+                            || self.chat.session_tab_previous.is_pressed(event)
+                            || self.chat.session_tab_next.is_pressed(event)))
             });
         }
         let others: Vec<_> = runtime_action_bindings(self)
