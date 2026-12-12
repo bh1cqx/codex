@@ -12,16 +12,23 @@ pub(crate) fn should_retry_with_current_model(
     previous: &TurnContext,
     current: &TurnContext,
 ) -> bool {
-    if crate::responses_retry::is_terminal_sampling_outcome(error)
-        || matches!(
+    !crate::responses_retry::is_terminal_sampling_outcome(error)
+        && !matches!(
             error.details(),
             CodexErrorDetails::TurnAborted
                 | CodexErrorDetails::Interrupted
                 | CodexErrorDetails::WorkspaceAccessDenied(_)
                 | CodexErrorDetails::ContentPolicyViolation { .. }
         )
-        || (previous.model_info().slug == current.model_info().slug
-            && previous.cyber_access_program == current.cyber_access_program)
+        && current_model_fallback_available(previous, current)
+}
+
+pub(crate) fn current_model_fallback_available(
+    previous: &TurnContext,
+    current: &TurnContext,
+) -> bool {
+    if previous.model_info().slug == current.model_info().slug
+        && previous.cyber_access_program == current.cyber_access_program
     {
         return false;
     }

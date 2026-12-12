@@ -1,0 +1,2879 @@
+<!doctype html>
+<html lang="en" data-color-scheme="system" data-palette="github">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="codex-pinned-section" content="__CODEX_PINNED_SECTION_ID__" />
+    <meta name="codex-web-revision" content="__CODEX_WEB_REVISION__" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Agents · Codex</title>
+    <link id="tab-icon" rel="icon" type="image/svg+xml" sizes="any"
+      href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Crect%20x='.75'%20y='.75'%20width='22.5'%20height='22.5'%20rx='6'%20fill='%2328364d'%20stroke='%238998a9'%20stroke-width='1.5'/%3E%3Cpath%20d='m5%206%206%206-6%206m8%200h6'%20fill='none'%20stroke='%23fff'%20stroke-width='2.7'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E"
+      data-attention="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Crect%20x='.75'%20y='.75'%20width='22.5'%20height='22.5'%20rx='6'%20fill='%2328364d'%20stroke='%238998a9'%20stroke-width='1.5'/%3E%3Cpath%20d='m5%206%206%206-6%206m8%200h6'%20fill='none'%20stroke='%23fff'%20stroke-width='2.7'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Cpath%20d='m18%202%204.5%204.5-4.5%204.5-4.5-4.5z'%20fill='%23ffcf68'%20stroke='%2328364d'%20stroke-width='1.8'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="modulepreload" href="/diff-patch.js">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="terminal" viewBox="0 0 24 24">
+        <path d="m5 6 6 6-6 6m8 0h6" />
+      </symbol>
+      <symbol id="search" viewBox="0 0 24 24">
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="m16 16 4.5 4.5" />
+      </symbol>
+      <symbol id="bookmark" viewBox="0 0 24 24">
+        <path
+          d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V21l-6-4-6 4Z"
+        />
+      </symbol>
+      <symbol id="remove-view" viewBox="0 0 24 24">
+        <path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7" />
+      </symbol>
+      <symbol id="pin" viewBox="0 0 24 24">
+        <path
+          d="m16 3 5 5-3 1-3 4 .5 3.5-3.5-.5-4 4-.5-.5 4-4-3.5-3.5 3.5-.5 4-3 1-4Z"
+        />
+      </symbol>
+      <symbol id="receipt-read" viewBox="0 0 24 24">
+        <path
+          d="m3 10 8-6a1.7 1.7 0 0 1 2 0l8 6v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9Zm0 0 9 5 9-5"
+        />
+      </symbol>
+      <symbol id="receipt-unread" viewBox="0 0 24 24">
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="m4 7 8 6 8-6" />
+      </symbol>
+      <symbol id="folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 7V5.5a1.5 1.5 0 0 1 1.5-1.5h5l2 3h7c.9 0 1.5.6 1.5 1.5v9c0 .9-.6 1.5-1.5 1.5H5c-.9 0-1.5-.6-1.5-1.5V7Zm0 1h17"
+        />
+      </symbol>
+      <symbol id="color-palette" viewBox="0 0 24 24">
+        <path
+          d="M21 12a9 9 0 1 0-9 9h1a2 2 0 0 0 1.4-3.4 1.6 1.6 0 0 1 1.1-2.7H18a3 3 0 0 0 3-2.9Z"
+        />
+        <g fill="currentColor" stroke="none">
+          <circle cx="7.5" cy="11" r="1.3" />
+          <circle cx="11" cy="7.5" r="1.3" />
+          <circle cx="15.7" cy="8.5" r="1.3" />
+        </g>
+      </symbol>
+      <symbol id="arrow-left" viewBox="0 0 24 24">
+        <path d="m11 5-7 7 7 7m-6-7h15" />
+      </symbol>
+      <symbol id="rewind" viewBox="0 0 24 24">
+        <path d="M3 10a9 9 0 1 1 .7 7M3 4v6h6m3-3v5l3 2" />
+      </symbol>
+      <symbol id="fork-icon" viewBox="0 0 24 24">
+        <circle cx="6" cy="5" r="2" />
+        <circle cx="6" cy="19" r="2" />
+        <circle cx="18" cy="5" r="2" />
+        <path d="M6 7v10m0-2c0-5 12-2 12-8" />
+      </symbol>
+      <symbol id="arrow-up" viewBox="0 0 24 24">
+        <path d="M12 19V5m-7 7 7-7 7 7" />
+      </symbol>
+      <symbol id="arrow-down" viewBox="0 0 24 24">
+        <path d="M12 5v14m-7-7 7 7 7-7" />
+      </symbol>
+      <symbol id="chevron" viewBox="0 0 24 24">
+        <path d="m9 6 6 6-6 6" />
+      </symbol>
+      <symbol id="lock-open" viewBox="0 0 24 24">
+        <rect x="3" y="11" width="18" height="11" rx="2" />
+        <path d="M7 11V7a5 5 0 0 1 10 0" />
+      </symbol>
+      <symbol id="thought" viewBox="0 0 24 24">
+        <path d="M7 15a3.5 3.5 0 0 1-.5-7A5 5 0 0 1 16 7a4 4 0 1 1 .5 8H7Z" />
+        <circle cx="6" cy="19" r="1" />
+      </symbol>
+      <symbol id="tool-call" viewBox="0 0 24 24">
+        <path d="m7 6-5 6 5 6m10-12 5 6-5 6m-4-14-2 16" />
+      </symbol>
+      <symbol id="side-chat-icon" viewBox="0 0 24 24">
+        <path
+          d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-6l-5 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm9 0v11"
+        />
+      </symbol>
+      <symbol id="sync" viewBox="0 0 24 24">
+        <path
+          d="M20 9a8 8 0 0 0-14-3L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5"
+        />
+      </symbol>
+      <symbol id="sliders" viewBox="0 0 24 24">
+        <path d="M4 7h7m6 0h3M4 17h3m6 0h7" />
+        <circle cx="14" cy="7" r="3" />
+        <circle cx="10" cy="17" r="3" />
+      </symbol>
+      <symbol id="stop-icon" viewBox="0 0 24 24">
+        <rect x="6" y="6" width="12" height="12" rx="2" />
+      </symbol>
+      <symbol id="queue-icon" viewBox="0 0 24 24">
+        <path d="M3 5h15M3 10h11M3 15h6m8-3v8m-4-4h8" />
+      </symbol>
+      <symbol id="steer-icon" viewBox="0 0 24 24">
+        <path d="M5 20v-4a5 5 0 0 1 5-5h3a3 3 0 0 0 3-3V4m-5 5 5-5 5 5" />
+      </symbol>
+      <symbol id="attach" viewBox="0 0 24 24">
+        <path
+          d="m9 13 7.6-7.6a2.5 2.5 0 0 1 3.5 3.6l-9.5 9.5a4.5 4.5 0 0 1-6.4-6.4l9-9"
+        />
+      </symbol>
+      <symbol id="plus" viewBox="0 0 24 24">
+        <path d="M12 5v14M5 12h14" />
+      </symbol>
+      <symbol id="options" viewBox="0 0 24 24">
+        <circle cx="5" cy="12" r="1" />
+        <circle cx="12" cy="12" r="1" />
+        <circle cx="19" cy="12" r="1" />
+      </symbol>
+      <symbol id="select-rows" viewBox="0 0 24 24">
+        <path d="m3 6 2 2 4-5m3 4h9m-9 9h9" />
+        <rect x="3" y="13" width="6" height="6" rx="1" />
+      </symbol>
+      <symbol id="diff-icon" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="18" height="18" rx="3" />
+        <path d="M7 9h6m-3-3v6m2 4h5" />
+      </symbol>
+      <symbol id="archive-box" viewBox="0 0 24 24">
+        <path d="M3 4h18v4H3zM5 8v12h14V8M9 12h6" />
+      </symbol>
+      <symbol id="edit-name" viewBox="0 0 24 24">
+        <path d="m5 15 11-11 4 4L9 19l-5 1 1-5Zm9-9 4 4" />
+      </symbol>
+      <symbol id="return-to-draft" viewBox="0 0 24 24">
+        <path d="M20 5v6a4 4 0 0 1-4 4H4m5-5-5 5 5 5" />
+      </symbol>
+      <symbol id="copy-id" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="12" height="13" rx="2" />
+        <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
+      </symbol>
+      <symbol id="slack-share-icon" viewBox="0 0 24 24">
+        <path d="m21 3-6 18-4-8-8-4 18-6Zm-10 10L21 3" />
+      </symbol>
+      <symbol id="link-icon" viewBox="0 0 24 24">
+        <path
+          d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"
+        />
+      </symbol>
+      <symbol id="pop-out" viewBox="0 0 24 24">
+        <path d="M13 4h7v7m0-7-10 10" />
+        <path d="M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5" />
+      </symbol>
+      <symbol id="activity" viewBox="0 0 24 24">
+        <path d="M2 12h5l3-7 4 14 3-7h5" />
+      </symbol>
+      <symbol id="wrap-lines" viewBox="0 0 24 24">
+        <path d="M3 5h17M3 10h13a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 15h4" />
+      </symbol>
+      <symbol id="plan-list" viewBox="0 0 24 24">
+        <path d="m3 6 2 2 3-4m3 3h10M3 14l2 2 3-4m3 3h10" />
+      </symbol>
+    </svg>
+    <div id="account-transition" tabindex="-1" aria-labelledby="account-transition-label" hidden>
+      <span id="account-transition-label" role="status">Checking session access…</span>
+      <button id="account-transition-retry" type="button" hidden>Retry account check</button>
+    </div>
+    <div id="workspace-bar">
+      <nav id="duo-layout" aria-label="Conversation layout" hidden>
+        <button type="button" data-mode="sessions-chat" aria-pressed="false" aria-controls="catalog conversation">Sessions + Chat</button>
+        <button type="button" data-mode="chat-diff" aria-pressed="false" aria-controls="conversation duo-diff">Chat + Diff</button>
+        <button type="button" data-mode="chat-only" aria-pressed="false" aria-controls="conversation">Chat only</button>
+      </nav>
+    <header class="appbar">
+      <div class="brand">
+        <button id="toggle-workspace-terminal" class="brand-mark" type="button"
+          aria-label="Toggle workspace terminal" title="Toggle terminal (Ctrl+`)"
+          aria-controls="workspace-terminal" aria-expanded="false" aria-keyshortcuts="Control+`"
+          ><svg class="icon" aria-hidden="true"><use href="#terminal" /></svg
+        ></button>
+        <bdi id="brand-title">Codex</bdi>
+      </div>
+      <span class="product">Command Center</span>
+      <div id="session-activity" role="group" aria-label="Session activity">
+        <button
+          type="button"
+          data-scope="working"
+          aria-haspopup="dialog"
+          aria-controls="navigator"
+        >
+          Working <strong class="count">0</strong>
+        </button>
+        <button
+          type="button"
+          data-scope="attention"
+          aria-haspopup="dialog"
+          aria-controls="navigator"
+        >
+          Needs you <strong class="count">0</strong>
+        </button>
+      </div>
+      <button
+        id="host-resources"
+        type="button"
+        aria-label="Host resources"
+        aria-haspopup="dialog"
+        aria-controls="dialog"
+        title="Host resources"
+        hidden
+      >
+        <svg class="icon resource-icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M2 13h5l3-8 4 14 3-8h5" />
+        </svg>
+        <span class="resource-compact-reading" aria-hidden="true"></span>
+        <span class="resource-miniature" aria-hidden="true"></span>
+      </button>
+      <button
+        id="account-usage"
+        class="account-usage"
+        type="button"
+        aria-haspopup="dialog"
+        aria-controls="dialog"
+        aria-label="Codex usage"
+        hidden
+      >
+        <span id="usage-5h" class="usage-window" hidden
+          ><span>5h</span> <strong></strong
+        ></span>
+        <span id="usage-weekly" class="usage-window" hidden
+          ><span>Weekly</span> <strong></strong
+        ></span>
+        <span class="usage-left">left</span>
+        <span id="usage-spend" hidden>Spend</span>
+      </button>
+      <span id="connection" class="connection" role="status"
+        ><span id="connection-label">Connecting</span></span
+      >
+      <button
+        id="switch-session"
+        class="switch-session"
+        type="button"
+        title="Switch sessions (Ctrl or ⌘ K)"
+        aria-label="Switch sessions"
+        aria-haspopup="dialog"
+      >
+        <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
+        <span class="switch-short">Switch</span
+        ><span class="switch-wide">Find a session</span>
+        <kbd id="switch-shortcut" class="switch-wide" aria-hidden="true"
+          >Ctrl K</kbd
+        >
+      </button>
+      <button
+        id="preferences"
+        class="bar-preferences"
+        type="button"
+        aria-label="Preferences"
+        aria-haspopup="dialog"
+        aria-controls="dialog"
+        title="Preferences"
+      >
+        <svg class="icon" aria-hidden="true"><use href="#sliders" /></svg>
+        <span>Preferences</span>
+      </button>
+      <span id="web-update-status" role="status" class="sr-only"></span>
+    </header>
+    </div>
+    <button
+      id="reconnect-review"
+      class="secondary"
+      type="button"
+      aria-haspopup="dialog"
+      aria-controls="reconnect-inputs"
+      hidden
+    >
+      Review unsaved work
+    </button>
+    <main id="workspace">
+      <section id="catalog" class="catalog" aria-labelledby="catalog-title">
+        <div class="catalog-inner">
+          <div class="catalog-heading">
+            <div class="catalog-name">
+              <h1 id="catalog-title" tabindex="-1">Sessions</h1>
+              <button
+                id="saved-views"
+                type="button"
+                aria-label="Saved views"
+                title="Saved views"
+                aria-haspopup="dialog"
+                aria-controls="dialog"
+                disabled
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#bookmark" />
+                </svg>
+                <span>Saved views</span>
+              </button>
+            </div>
+            <div class="catalog-actions">
+              <button
+                type="button"
+                id="reset-catalog-filters"
+                aria-label="Clear filters and search"
+                aria-controls="catalog-controls session-list"
+                title="Clear filters and search"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M3 4h18l-7 8v4l-4 3v-7L3 4Zm14 13 5 5m0-5-5 5" />
+                  <use href="#return-to-draft" display="none" />
+                </svg>
+                <span>Clear<span> filters</span></span>
+              </button>
+              <button
+                type="button"
+                id="select-sessions"
+                class="icon-button"
+                aria-label="Select sessions"
+                aria-pressed="false"
+                title="Select sessions"
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#select-rows" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                id="new-session"
+                class="primary"
+                aria-label="New session"
+                title="New session"
+                disabled
+              >
+                <svg class="icon"><use href="#plus" /></svg
+                ><span>New<span class="wide-label"> session</span></span>
+              </button>
+              <button
+                type="button"
+                id="refresh"
+                class="icon-button"
+                aria-label="Refresh sessions"
+                title="Refresh sessions"
+              >
+                <svg class="icon"><use href="#sync" /></svg>
+              </button>
+            </div>
+          </div>
+          <div class="catalog-tools" id="catalog-controls">
+            <div class="filter-space">
+              <div
+                id="filters"
+                class="filters"
+                role="group"
+                aria-label="Filter sessions"
+              >
+                <button type="button" data-filter="all" aria-pressed="true">
+                  All <span class="count">0</span>
+                </button>
+                <button
+                  type="button"
+                  data-filter="working"
+                  aria-pressed="false"
+                >
+                  Working <span class="count">0</span>
+                </button>
+                <button
+                  type="button"
+                  data-filter="attention"
+                  aria-pressed="false"
+                >
+                  Needs you <span class="count">0</span>
+                </button>
+                <button type="button" data-filter="unread" aria-pressed="false">
+                  Unread <span class="count">0</span>
+                </button>
+                <button type="button" data-filter="idle" aria-pressed="false">
+                  Ready <span class="count">0</span>
+                </button>
+                <button type="button" data-filter="saved" aria-pressed="false">
+                  Inactive <span class="count">0</span>
+                </button>
+                <button
+                  type="button"
+                  data-filter="failed"
+                  title="Sessions whose last turn failed"
+                  aria-pressed="false"
+                  hidden
+                >
+                  Failed <span class="count">0</span>
+                </button>
+                <button
+                  type="button"
+                  data-filter="drafts"
+                  aria-pressed="false"
+                  hidden
+                >
+                  Drafts <span class="count">0</span>
+                </button>
+                <select
+                  id="more-filters"
+                  aria-label="More session filters"
+                  hidden
+                >
+                  <option value="" disabled selected>More</option>
+                </select>
+              </div>
+            </div>
+            <div class="catalog-search">
+              <label id="grouping-label" for="grouping">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M3 6h18M3 12h12M3 18h6" />
+                </svg>
+                <span class="sr-only">Group sessions</span>
+              </label>
+              <select id="grouping" title="Group sessions">
+                <option value="recent">By recency</option>
+                <option value="created">Newest created</option>
+                <option value="oldest">Oldest created</option>
+                <option value="day">By day</option>
+                <option value="status">By status</option>
+                <option value="color">By color</option>
+                <option value="project">By project</option>
+                <option value="directory">By directory</option>
+                <option value="branch">By Git branch</option>
+                <option value="model">By model</option>
+                <option id="choose-catalog-group" value="jump" disabled hidden>
+                  Jump to group…
+                </option>
+                <option
+                  id="collapse-catalog-groups"
+                  value="collapse"
+                  disabled
+                  hidden
+                >
+                  Collapse all groups
+                </option>
+                <option
+                  id="expand-catalog-groups"
+                  value="expand"
+                  disabled
+                  hidden
+                >
+                  Expand all groups
+                </option>
+              </select>
+              <div class="search">
+                <label class="catalog-query" for="query">
+                  <svg class="icon" aria-hidden="true">
+                    <use href="#search" />
+                  </svg>
+                  <input
+                    id="query"
+                    type="search"
+                    aria-label="Search loaded sessions"
+                    title="Try a title, a directory, or a status such as Approval."
+                    placeholder="Search"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <kbd aria-hidden="true">/</kbd>
+                </label>
+                <button
+                  id="clear-search"
+                  type="button"
+                  aria-label="Clear search"
+                  title="Clear search"
+                  aria-controls="query session-list"
+                >
+                  <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                    <path d="m7 7 10 10M17 7 7 17" />
+                  </svg>
+                </button>
+              </div>
+              <button
+                type="button"
+                id="filter-directory"
+                aria-label="Filter by working directory"
+                title="Filter by working directory"
+                aria-haspopup="dialog"
+                aria-controls="dialog"
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#folder" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                id="filter-color"
+                aria-label="Filter by session color"
+                title="Filter by session color"
+                popovertarget="catalog-color-menu"
+                aria-haspopup="menu"
+                aria-controls="catalog-color-menu"
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#color-palette" />
+                </svg>
+                <span
+                  class="session-color-swatch"
+                  aria-hidden="true"
+                  hidden
+                ></span>
+              </button>
+              <div
+                id="catalog-color-menu"
+                class="context-menu"
+                role="menu"
+                aria-label="Session color filter"
+                popover
+              ></div>
+            </div>
+          </div>
+          <button
+            type="button"
+            id="clear-directory"
+            aria-label="Show all directories"
+            hidden
+          >
+            <svg class="icon" aria-hidden="true"><use href="#folder" /></svg>
+            <span></span><span aria-hidden="true">×</span>
+          </button>
+          <button
+            type="button"
+            id="open-decision-inbox"
+            class="secondary"
+            aria-haspopup="dialog"
+            aria-controls="decision-inbox"
+            hidden
+          >
+            <svg class="icon" aria-hidden="true"><use href="#activity" /></svg>
+            Decision inbox
+          </button>
+          <button type="button" id="earliest-decision" class="secondary"
+            aria-label="Go to earliest known decision" aria-controls="session-list"
+            title="Focus the earliest known question or approval in these results" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#rewind" /></svg>
+            Earliest known
+          </button>
+          <div id="catalog-decision-check" class="decision-check" hidden>
+            <span role="status"></span>
+            <button type="button" class="secondary">Check older sessions</button>
+          </div>
+          <div id="catalog-unread-search" class="decision-check" hidden>
+            <span role="status"></span>
+            <button type="button" class="secondary">Find older unread</button>
+          </div>
+          <div class="session-index">
+            <div id="catalog-search-summary" hidden>
+              <button
+                type="button"
+                id="filter-draft-attachments"
+                aria-pressed="false"
+                aria-controls="session-list"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#attach" />
+                </svg>
+                With attachments
+              </button>
+              <span
+                id="catalog-match-count"
+                role="status"
+                aria-label="Matches in this list"
+              ></span>
+              <button
+                type="button"
+                id="catalog-search-options"
+                aria-label="More search options"
+                title="More search options"
+                aria-expanded="false"
+                aria-controls="catalog-lookup search-all-sessions"
+              >
+                Search <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+              </button>
+              <button
+                type="button"
+                id="catalog-lookup"
+                class="catalog-search-action"
+                aria-controls="session-list"
+                title="Search saved titles and previews using the capitalization you typed"
+                hidden
+              >
+                <span aria-live="polite">Search titles</span>
+                <svg class="icon" aria-hidden="true">
+                  <use href="#search" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                id="search-all-sessions"
+                class="catalog-search-action"
+                aria-haspopup="dialog"
+                aria-controls="navigator"
+              >
+                <span>Search all sessions</span>
+                <svg class="icon" aria-hidden="true">
+                  <use href="#search" />
+                </svg>
+              </button>
+            </div>
+            <div id="session-selection-bar" hidden>
+              <span id="session-selection-count" dir="auto" role="status">0 selected</span>
+              <button
+                type="button"
+                id="select-all-sessions"
+                title="Select the loaded sessions shown by your filters and grouping"
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                id="selection-actions"
+                aria-haspopup="menu"
+                aria-controls="row-menu"
+                aria-expanded="false"
+                disabled
+              >
+                Actions
+                <svg class="icon" aria-hidden="true">
+                  <use href="#chevron" />
+                </svg>
+              </button>
+              <button type="button" id="clear-session-selection">Clear</button>
+            </div>
+            <div class="column-labels" aria-hidden="true">
+              <span>Session</span
+              ><span id="session-preview-heading">Preview</span
+              ><span id="session-time-heading">Last active</span><span>Status</span>
+            </div>
+            <span id="pin-order-help" class="sr-only"
+              >Drag to reorder, or use Alt and the Up or Down arrow. Activate to
+              unpin.</span
+            >
+            <ul id="session-list" aria-label="Agent sessions"></ul>
+            <div class="catalog-jump-slot">
+              <button
+                type="button"
+                id="catalog-group-jump"
+                class="secondary"
+                aria-controls="navigator"
+                aria-haspopup="dialog"
+                aria-label="Jump to group"
+                aria-keyshortcuts="Alt+G"
+                title="Jump to group (Alt+G)"
+                hidden
+              >
+                Groups
+              </button>
+              <button
+                type="button"
+                id="catalog-filter-jump"
+                class="secondary"
+                aria-controls="catalog-controls"
+                aria-label="Back to filters"
+                aria-keyshortcuts="Home"
+                title="Back to filters (Home)"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#arrow-up" />
+                </svg>
+                Filters
+              </button>
+            </div>
+            <p class="empty" id="list-empty" role="status">Loading sessions…</p>
+            <button
+              type="button"
+              id="retry-catalog"
+              class="secondary more-button"
+              hidden
+            >
+              Retry loading sessions
+            </button>
+            <button type="button" id="more-sessions" class="more-button" hidden>
+              Load more sessions
+            </button>
+          </div>
+          <div id="archive-notice" hidden>
+            <span id="archive-notice-text" role="status"></span>
+            <button type="button" id="undo-archive" class="secondary">
+              Undo archive
+            </button>
+            <button
+              type="button"
+              id="dismiss-archive"
+              class="icon-button"
+              aria-label="Dismiss archive notice"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      </section>
+      <section
+        id="session-window-empty"
+        aria-labelledby="session-window-heading"
+        hidden
+      >
+        <h2 id="session-window-heading" tabindex="-1">Opening session…</h2>
+        <p id="session-window-message" role="status"></p>
+      </section>
+      <div
+        id="session-divider"
+        role="separator"
+        aria-orientation="vertical"
+        aria-controls="catalog"
+        aria-label="Session list width"
+        title="Drag or use the arrow keys to resize the session list. Double-click to reset."
+        tabindex="0"
+      ></div>
+      <section id="conversation" aria-labelledby="conversation-title" hidden>
+        <header class="conversation-heading">
+          <div class="conversation-toolbar">
+            <div class="conversation-nav">
+              <button
+                id="back"
+                class="back-button"
+                type="button"
+                aria-label="Sessions"
+                title="Sessions"
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#arrow-left" /></svg
+                ><span>Sessions</span></button
+              ><button
+                id="find-prompt"
+                class="icon-button"
+                type="button"
+                aria-label="Search this conversation"
+                title="Search this conversation"
+                aria-haspopup="dialog"
+              >
+                <svg class="icon"><use href="#search" /></svg></button
+              ><button
+                id="show-diff"
+                class="back-button"
+                type="button"
+                aria-label="Full diff"
+                title="Full diff"
+                aria-haspopup="dialog"
+                aria-controls="diff-panel"
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#diff-icon" /></svg
+                ><span>Full diff</span></button
+              ><button
+                id="pop-out-session"
+                class="back-button"
+                type="button"
+                aria-label="Pop out session"
+                title="Pop out session"
+              >
+                <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg
+                ><span>Pop out</span>
+              </button>
+              <button
+                id="side-conversations"
+                class="back-button"
+                type="button"
+                aria-label="Side conversations"
+                title="Side conversations (/side or /btw)"
+                aria-controls="side-chooser"
+                aria-expanded="false"
+                disabled
+              >
+                <span class="side-chat-symbol" aria-hidden="true">
+                  <svg class="icon"><use href="#side-chat-icon" /></svg>
+                </span>
+                <span class="side-chat-label">Side chats</span>
+              </button>
+              <button
+                id="session-details-toggle"
+                class="back-button"
+                type="button"
+                aria-label="Session details"
+                title="Session details"
+                aria-controls="session-info"
+                aria-expanded="false"
+              >
+                <span>Details</span
+                ><svg class="icon" aria-hidden="true">
+                  <use href="#chevron" />
+                </svg>
+              </button>
+              <span id="thread-status"></span>
+            </div>
+            <div class="thread-action-control">
+              <button
+                id="thread-actions"
+                class="icon-button"
+                type="button"
+                aria-label="Session actions"
+                title="Session actions"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="thread-actions-menu"
+                disabled
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#options" />
+                </svg>
+              </button>
+              <div
+                id="thread-actions-menu"
+                class="context-menu"
+                role="menu"
+                aria-labelledby="thread-actions"
+                hidden
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="pin"
+                >
+                  Pin
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="rename"
+                >
+                  Rename
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="copy-link"
+                >
+                  Copy session link
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="turn-outline"
+                  aria-haspopup="dialog"
+                  aria-controls="navigator"
+                  hidden
+                >
+                  Turn outline
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="child-agents"
+                  hidden
+                >
+                  Find child agents
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="fork-source"
+                  hidden
+                >
+                  Open source session
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="agent-parent"
+                  hidden
+                >
+                  Open parent session
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="workspace-terminal"
+                  aria-controls="workspace-terminal"
+                >
+                  Terminal
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="background-commands"
+                  aria-haspopup="dialog"
+                >
+                  Background commands
+                </button>
+                <button
+                  id="session-preferences"
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="preferences"
+                  aria-haspopup="dialog"
+                  aria-controls="dialog"
+                  hidden
+                >
+                  Preferences…
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="goal"
+                  hidden
+                >
+                  Create goal…
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  tabindex="-1"
+                  data-action="auto-answer"
+                  aria-checked="false"
+                  aria-labelledby="auto-answer-label"
+                  aria-describedby="auto-answer-help"
+                  hidden
+                >
+                  <span id="auto-answer-label">Auto-answer questions</span>
+                  <span id="auto-answer-value" aria-hidden="true">Off</span>
+                  <small id="auto-answer-help"
+                    >For this task (or the next if idle), Codex picks the
+                    recommended or first option and uses its judgment on open
+                    questions. You handle approvals and secrets.</small
+                  >
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="fork"
+                >
+                  Fork
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="change-directory"
+                  aria-haspopup="dialog"
+                  hidden
+                >
+                  Continue in another directory…
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="revert"
+                  aria-haspopup="dialog"
+                  hidden
+                >
+                  Roll back session…
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabindex="-1"
+                  data-action="archive"
+                >
+                  Archive
+                </button>
+              </div>
+            </div>
+          </div>
+          <div id="side-context" hidden>
+            <button id="return-main" type="button">
+              <svg class="icon" aria-hidden="true">
+                <use href="#arrow-left" /></svg
+              >Back to main
+            </button>
+            <span id="side-main-name" dir="auto"></span>
+            <span id="side-main-status"></span>
+          </div>
+          <div class="conversation-title-row">
+            <span
+              id="conversation-color"
+              class="session-color-swatch"
+              role="img"
+              hidden
+            ></span>
+            <div class="title-stack">
+              <bdi
+                id="session-installation-name"
+                class="installation-caption"
+                hidden
+              ></bdi>
+              <h2 id="conversation-title" tabindex="-1" dir="auto">
+                Conversation
+              </h2>
+            </div>
+            <button
+              id="rename-title"
+              class="icon-button"
+              type="button"
+              aria-label="Rename session"
+              title="Rename session"
+              aria-haspopup="dialog"
+              aria-controls="dialog"
+              disabled
+            >
+              <svg class="icon" aria-hidden="true">
+                <use href="#edit-name" />
+              </svg>
+            </button>
+          </div>
+          <div id="session-info" class="session-info">
+            <strong id="session-full-title"></strong>
+            <div id="thread-location" class="thread-location"></div>
+            <button
+              id="session-runtime"
+              type="button"
+              aria-haspopup="dialog"
+              aria-controls="dialog"
+              title="Session status"
+            >
+              <span id="session-model" dir="auto"></span>
+              <span id="session-effort"></span>
+              <span class="context-status">
+                <meter
+                  id="context-meter"
+                  min="0"
+                  max="100"
+                  aria-hidden="true"
+                  hidden
+                ></meter>
+                <span id="session-context"></span>
+                <span id="context-counts" hidden></span>
+              </span>
+            </button>
+            <div id="permission-field" class="permission-field">
+              <label for="session-permissions">Permissions</label>
+              <span class="permission-picker">
+                <select
+                  id="session-permissions"
+                  aria-label="Session permissions"
+                  aria-describedby="permission-status"
+                  disabled
+                >
+                  <option value="">Unknown</option>
+                </select>
+                <svg class="icon" aria-hidden="true">
+                  <use href="#chevron" />
+                </svg>
+              </span>
+              <button type="button" id="retry-permissions" hidden>Retry</button>
+            </div>
+            <p id="permission-status" role="status" hidden></p>
+          </div>
+        </header>
+        <details id="side-draft-recovery" class="queued" hidden>
+          <summary></summary>
+          <p>
+            Delivery was not confirmed. Check the conversation before sending
+            again.
+          </p>
+          <ul id="side-draft-list"></ul>
+        </details>
+        <section id="side-chooser" aria-labelledby="side-heading" hidden>
+          <div class="side-chooser-heading">
+            <h3 id="side-heading">Side conversations</h3>
+            <button id="new-side" class="secondary" type="button">
+              New side chat
+            </button>
+            <button
+              id="close-side-chooser"
+              class="icon-button"
+              type="button"
+              aria-label="Close side conversations"
+            >
+              ×
+            </button>
+          </div>
+          <p id="side-storage" hidden>
+            Temporary side chats stay available while this browser connection is
+            open.
+          </p>
+          <p id="side-list-status" role="status" hidden></p>
+          <button id="retry-side-chats" type="button" class="secondary" hidden>
+            Retry
+          </button>
+          <input
+            id="side-chat-filter"
+            class="answer-field"
+            type="search"
+            aria-label="Filter side chats"
+            aria-controls="side-chat-list"
+            aria-keyshortcuts="/"
+            placeholder="Filter side chats"
+            autocomplete="off"
+            spellcheck="false"
+            hidden
+          />
+          <ul id="side-chat-list" aria-label="Side conversations"></ul>
+        </section>
+        <details id="session-goal" hidden>
+          <summary>
+            <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+            <strong>Goal</strong><span id="goal-status" role="status"></span
+            ><span id="goal-preview" dir="auto"></span>
+          </summary>
+          <div id="goal-body">
+            <p id="goal-objective" dir="auto"></p>
+            <p id="goal-usage" hidden></p>
+          </div>
+          <div id="goal-controls" role="group" aria-label="Goal actions" hidden>
+            <button
+              type="button"
+              class="secondary"
+              id="goal-toggle"
+              hidden
+            ></button>
+            <button
+              type="button"
+              class="secondary"
+              id="goal-edit-objective"
+              aria-haspopup="dialog"
+              hidden
+            >
+              Edit objective…
+            </button>
+            <button
+              type="button"
+              class="secondary"
+              id="goal-edit-budget"
+              aria-haspopup="dialog"
+              hidden
+            >
+              Edit budget…
+            </button>
+            <button
+              type="button"
+              class="secondary"
+              id="goal-delete"
+              aria-haspopup="dialog"
+            >
+              Delete goal…
+            </button>
+          </div>
+        </details>
+        <details id="child-agents" hidden>
+          <summary id="child-agents-summary" aria-controls="child-agent-list">
+            <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+            <strong id="child-progress"></strong>
+            <span id="child-outcomes"></span>
+          </summary>
+          <ul id="child-agent-list" aria-label="Child agents"></ul>
+          <p id="child-agents-status" role="status" hidden></p>
+          <button type="button" id="child-agents-more" class="secondary" hidden>
+            Load more child agents
+          </button>
+        </details>
+        <div class="conversation-body">
+          <div
+            id="history"
+            class="history"
+            tabindex="0"
+            role="region"
+            aria-label="Conversation history"
+          >
+            <div class="pinned-prompt-slot">
+              <button id="pinned-turn-prompt" type="button" title="Go to original prompt" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#pin" /></svg>
+                <span class="sr-only">Go to original prompt</span>
+                <span class="pinned-prompt-text" dir="auto"></span>
+                <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
+              </button>
+            </div>
+            <div class="reading-width">
+              <div id="catchup-tools" hidden>
+                <button
+                  type="button"
+                  id="open-turn-outline"
+                  class="secondary"
+                  aria-haspopup="dialog"
+                >
+                  Turn outline
+                </button>
+                <button
+                  type="button"
+                  id="first-unread"
+                  class="secondary"
+                  hidden
+                >
+                  First unread
+                </button>
+              </div>
+              <button type="button" id="older" class="more-button" hidden>
+                Load earlier turns
+              </button>
+              <p id="conversation-empty" class="empty" role="status" hidden></p>
+              <div id="messages"></div>
+              <div id="requests"></div>
+            </div>
+          </div>
+          <aside id="session-work-context" aria-label="Session context" data-empty>
+            <p id="context-empty">Loading session context…</p>
+            <details id="context-outline" hidden>
+              <summary>Turn outline</summary>
+              <nav id="context-outline-list" aria-label="Turn outline"></nav>
+            </details>
+            <section
+              id="context-plan"
+              aria-labelledby="context-plan-heading"
+              hidden
+            >
+              <div class="context-section-heading">
+                <h3 id="context-plan-heading">
+                  <svg class="icon" aria-hidden="true">
+                    <use href="#plan-list" /></svg
+                  >Plan
+                </h3>
+                <span id="context-plan-count" aria-hidden="true"></span>
+              </div>
+              <progress
+                id="context-plan-progress"
+                aria-labelledby="context-plan-heading"
+              ></progress>
+              <div id="context-plan-steps"></div>
+            </section>
+            <section
+              id="context-files"
+              aria-labelledby="context-files-heading"
+              hidden
+            >
+              <div class="context-section-heading">
+                <h3 id="context-files-heading">
+                  <svg class="icon" aria-hidden="true">
+                    <use href="#folder" /></svg
+                  >Changed files
+                </h3>
+                <span id="context-file-turn"></span>
+              </div>
+              <ul
+                id="context-file-list"
+                aria-describedby="context-file-turn"
+              ></ul>
+            </section>
+          </aside>
+        </div>
+        <div class="composer-area">
+          <div class="history-jumps">
+            <button
+              type="button"
+              id="continue-reading"
+              class="jump"
+              aria-controls="history"
+              hidden
+            >
+              Continue to saved position
+            </button>
+            <button type="button" id="jump" class="jump" aria-controls="history" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#arrow-down" /></svg><span>Latest</span>
+            </button>
+            <span class="sr-only" id="new-message-status" role="status"></span>
+          </div>
+          <div class="composer-meta reading-width">
+            <div id="turn-status" hidden>
+              <span id="turn-state-label" role="status"></span>
+              <span id="turn-elapsed"></span>
+            </div>
+            <button type="button" id="auto-answer-active" hidden>
+              <span>Auto-answer on</span> <span>Turn off</span>
+            </button>
+            <details id="queued" class="queued" hidden>
+              <summary id="queued-count">Queued messages</summary>
+              <ul id="queued-list"></ul>
+            </details>
+          </div>
+          <form id="composer" class="composer reading-width">
+            <div id="composer-picker" class="composer-picker" hidden>
+              <div class="composer-picker-heading">
+                <strong id="picker-title"></strong
+                ><span id="picker-hint" class="picker-hint"></span>
+              </div>
+              <div
+                id="composer-options"
+                role="listbox"
+                aria-labelledby="picker-title"
+              ></div>
+              <p id="picker-empty" role="status" hidden></p>
+            </div>
+            <ul id="attachments" aria-label="Message attachments" hidden></ul>
+            <button
+              id="undo-attachment"
+              class="composer-undo"
+              type="button"
+              hidden
+            >
+              Undo removal
+            </button>
+            <button id="undo-recall" class="composer-undo" type="button" hidden>
+              Undo recall
+            </button>
+            <input
+              type="file"
+              id="image-files"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              hidden
+            />
+            <label class="sr-only" for="message">Message Codex</label>
+            <textarea
+              id="message"
+              dir="auto"
+              rows="2"
+              autocomplete="off"
+              aria-autocomplete="list"
+              aria-controls="composer-options"
+              placeholder="Message Codex…"
+              disabled
+            ></textarea>
+            <div class="composer-tools">
+              <button
+                type="button"
+                id="attach-image"
+                class="composer-trigger"
+                title="Attach or paste an image"
+                aria-label="Attach images"
+                disabled
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#attach" />
+                </svg>
+              </button>
+              <button
+                id="command-trigger"
+                class="composer-trigger"
+                type="button"
+                title="Commands (/)"
+                aria-label="Choose a command"
+                aria-haspopup="listbox"
+                aria-controls="composer-options"
+              >
+                /
+              </button>
+              <button
+                id="skill-trigger"
+                class="composer-trigger"
+                type="button"
+                title="Skills ($)"
+                aria-label="Mention a skill"
+                aria-haspopup="listbox"
+                aria-controls="composer-options"
+              >
+                $
+              </button>
+              <button
+                type="button"
+                id="file-trigger"
+                class="composer-shortcut"
+                title="Mention a workspace file (@)"
+                aria-haspopup="listbox"
+                aria-controls="composer-options"
+                aria-expanded="false"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#folder" />
+                </svg>
+                Files
+              </button>
+              <button
+                type="button"
+                id="model-trigger"
+                class="composer-shortcut"
+                aria-label="Choose model and reasoning effort"
+                aria-haspopup="dialog"
+                aria-controls="dialog"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#sliders" />
+                </svg>
+                <span>Model &amp; effort</span>
+              </button>
+              <span id="composer-status" role="status"></span>
+              <button
+                id="parent-session"
+                type="button"
+                class="secondary"
+                hidden
+              >
+                Open parent
+              </button>
+              <button
+                id="stop"
+                type="button"
+                class="secondary"
+                aria-labelledby="stop-label"
+                title="Stop the current turn"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#stop-icon" />
+                </svg>
+                <span id="stop-label">Stop</span>
+              </button>
+              <button
+                id="queue-message"
+                type="submit"
+                class="secondary"
+                aria-labelledby="queue-label"
+                title="Queue for the next turn"
+                hidden
+                disabled
+              >
+                <svg class="icon queue-icon" aria-hidden="true">
+                  <use href="#queue-icon" />
+                </svg>
+                <span id="queue-label">Queue</span>
+              </button>
+              <button
+                id="send"
+                type="submit"
+                class="primary"
+                aria-labelledby="send-label"
+                title="Send"
+                disabled
+              >
+                <span id="send-label">Send</span>
+                <svg class="icon" aria-hidden="true">
+                  <use href="#arrow-up" />
+                </svg>
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+      <section id="duo-diff" aria-label="Diff" hidden></section>
+    </main>
+    <section id="workspace-terminal" aria-labelledby="workspace-terminal-title" hidden>
+      <div id="terminal-divider" role="separator" tabindex="0" aria-orientation="horizontal"
+        aria-label="Terminal panel height" aria-controls="workspace-terminal"
+        title="Drag or use the arrow keys to resize. Double-click to reset."></div>
+      <div class="terminal-toolbar">
+        <h2 id="workspace-terminal-title">Terminal</h2>
+        <select id="terminal-tabs" aria-label="Active terminal" aria-keyshortcuts="F2"></select>
+        <button id="terminal-rename" type="button" aria-label="Rename terminal" title="Rename terminal (F2 in the switcher)"
+          aria-haspopup="dialog" aria-controls="terminal-name-dialog">
+          <svg class="icon" aria-hidden="true"><use href="#edit-name"/></svg>
+        </button>
+        <bdi id="terminal-directory" title="Starting directory"></bdi>
+        <button id="terminal-copy" type="button" aria-label="Copy terminal selection"
+          title="Copy terminal selection (Ctrl+Shift+C)" aria-keyshortcuts="Control+Shift+C" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#copy-id"/></svg>
+        </button>
+        <button id="terminal-find-toggle" type="button" aria-label="Find in terminal"
+          title="Find in terminal (Ctrl+Shift+F or ⌘F)" aria-keyshortcuts="Control+Shift+F Meta+F"
+          aria-expanded="false" aria-controls="terminal-find" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
+        </button>
+        <button id="terminal-new" type="button" aria-label="New terminal" title="New terminal">+</button>
+        <button id="terminal-kill" type="button" aria-label="Close terminal" title="Close terminal">
+          <svg class="icon" aria-hidden="true"><use href="#remove-view"/></svg>
+        </button>
+        <button id="terminal-hide" type="button" aria-label="Hide terminal panel" title="Hide terminal panel (Ctrl+`)">
+          <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
+        </button>
+      </div>
+      <form id="terminal-find" role="search" aria-label="Find in terminal" hidden>
+        <input id="terminal-find-query" type="search" aria-label="Find terminal output"
+          placeholder="Find in terminal" autocomplete="off" spellcheck="false"/>
+        <output id="terminal-find-count" aria-live="polite"></output>
+        <button id="terminal-find-prev" type="button" aria-label="Previous match" title="Previous match (Shift+Enter)">
+          <svg class="icon" aria-hidden="true"><use href="#arrow-up"/></svg>
+        </button>
+        <button id="terminal-find-next" type="submit" aria-label="Next match" title="Next match (Enter)">
+          <svg class="icon" aria-hidden="true"><use href="#arrow-down"/></svg>
+        </button>
+        <button id="terminal-find-close" type="button" aria-label="Close terminal search" title="Close terminal search (Esc)">
+          ×
+        </button>
+      </form>
+      <p id="terminal-status" role="status" aria-live="polite"></p>
+      <div id="terminal-screens"></div>
+      <div id="terminal-touch-keys" role="group" aria-label="Terminal keys">
+        <button type="button" data-key="escape">Esc</button>
+        <button type="button" data-key="tab">Tab</button>
+        <button type="button" id="terminal-control-key" data-key="control" aria-label="Control modifier" aria-pressed="false">Ctrl</button>
+        <button type="button" data-key="interrupt" aria-label="Interrupt command">Ctrl+C</button>
+        <button type="button" data-key="up" aria-label="Up arrow">↑</button>
+        <button type="button" data-key="down" aria-label="Down arrow">↓</button>
+        <button type="button" data-key="left" aria-label="Left arrow">←</button>
+        <button type="button" data-key="right" aria-label="Right arrow">→</button>
+      </div>
+    </section>
+    <dialog id="terminal-name-dialog" aria-labelledby="terminal-name-title">
+      <form>
+        <h2 id="terminal-name-title">Rename terminal</h2>
+        <label for="terminal-name">Name</label>
+        <input id="terminal-name" class="answer-field" type="text" dir="auto" maxlength="80" autocomplete="off"
+          aria-describedby="terminal-name-hint" autofocus />
+        <p id="terminal-name-hint">Leave empty to use the shell title.</p>
+        <div class="actions">
+          <button id="terminal-name-cancel" type="button" class="secondary">Cancel</button>
+          <button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <div
+      id="side-row-menu"
+      class="context-menu"
+      role="menu"
+      aria-label="Side conversation actions"
+      hidden
+    ></div>
+    <div
+      id="row-menu"
+      class="context-menu"
+      role="menu"
+      aria-label="Session actions"
+      hidden
+    ></div>
+    <div
+      id="selection-menu"
+      class="context-menu"
+      role="menu"
+      aria-label="Copy selection"
+      hidden
+    >
+      <button type="button" role="menuitem" tabindex="-1" data-format="raw">
+        Copy raw text
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+        data-format="markdown"
+      >
+        Copy Markdown
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+        data-file-action="open"
+        hidden
+      >
+        Open preview
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+        data-file-action="download"
+        hidden
+      >
+        Download
+      </button>
+    </div>
+    <div id="row-feedback" role="status" hidden></div>
+    <div id="slack-recipient-picker" popover="auto" role="dialog" aria-labelledby="slack-recipient-title">
+      <h2 id="slack-recipient-title">Send to Slack</h2>
+      <div id="slack-saved-group" role="group" aria-labelledby="slack-saved-label" hidden>
+        <span id="slack-saved-label">Saved recipients</span>
+        <div id="slack-share-saved"></div>
+      </div>
+      <label>Recipient
+        <input id="slack-share-recipient" name="recipient" type="text" placeholder="Name or channel"
+          autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="slack-share-status" />
+      </label>
+      <p id="slack-share-status" role="status" aria-atomic="true"></p>
+      <button type="button" id="slack-share-reviewed" class="secondary" hidden>I checked the turn or queue</button>
+      <div class="slack-picker-actions">
+        <button type="button" id="slack-share-cancel" class="secondary">Cancel</button>
+        <button type="button" id="slack-share-submit" class="primary">Send</button>
+      </div>
+    </div>
+    <dialog id="decision-inbox" aria-labelledby="inbox-title">
+      <header class="inbox-header">
+        <button type="button" id="inbox-back" class="secondary" hidden>
+          Inbox
+        </button>
+        <h2 id="inbox-title">Decision inbox</h2>
+        <span id="inbox-count"></span>
+        <button type="button" id="inbox-close" class="secondary">Close</button>
+      </header>
+      <div id="inbox-decision-check" class="decision-check" hidden>
+        <span role="status"></span>
+        <button type="button" class="secondary">Check older sessions</button>
+      </div>
+      <div class="inbox-panels">
+        <div id="inbox-list-pane">
+          <input
+            id="inbox-query"
+            type="search"
+            enterkeyhint="go"
+            class="answer-field"
+            aria-label="Filter inbox sessions"
+            placeholder="Filter inbox sessions"
+            aria-controls="inbox-list"
+            autocomplete="off"
+          />
+          <section id="inbox-list" aria-label="Sessions needing attention"></section>
+        </div>
+        <section id="inbox-detail" aria-labelledby="inbox-owner">
+          <h3 id="inbox-owner" tabindex="-1">Select a session</h3>
+          <div id="inbox-directory" class="catalog-preview-path" hidden>
+            <details id="inbox-location-details" hidden>
+              <summary><span class="sr-only">Working directory </span><bdi id="inbox-location-label"></bdi></summary>
+              <bdi id="inbox-location-full"></bdi>
+              <button id="inbox-select-location" type="button" class="secondary">Select path</button>
+            </details>
+            <bdi id="inbox-location" tabindex="-1"></bdi>
+          </div>
+          <label id="inbox-picker" hidden>
+            Pending decisions
+            <select id="inbox-choice"></select>
+          </label>
+          <p id="inbox-status" role="status"></p>
+          <div id="inbox-decisions"></div>
+          <div id="inbox-controls">
+            <button type="button" class="secondary" id="inbox-earlier" hidden>
+              Check earlier turns</button
+            ><button type="button" class="secondary" id="inbox-next" hidden>
+              Next decision
+            </button>
+          </div>
+        </section>
+      </div>
+    </dialog>
+    <dialog id="navigator" aria-labelledby="navigator-title">
+      <div class="navigator-header">
+        <h2 id="navigator-title">Switch sessions</h2>
+        <button
+          type="button"
+          id="navigator-turn-outline"
+          class="secondary"
+          hidden
+        >
+          Turn outline
+        </button>
+        <button type="button" id="navigator-previous" class="secondary" hidden>
+          Previous session
+        </button>
+        <button
+          type="button"
+          id="open-inbox-from-switcher"
+          class="secondary"
+          hidden
+        >
+          Decision inbox
+        </button>
+        <button
+          id="navigator-archive"
+          class="secondary"
+          type="button"
+          aria-label="Archived"
+          title="Archived sessions"
+          aria-pressed="false"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#archive-box" /></svg>
+          <span>Archived</span>
+        </button>
+        <button
+          id="navigator-create-project-session"
+          class="secondary"
+          type="button"
+          aria-label="New session in project…"
+          title="New session in project…"
+          aria-haspopup="dialog"
+          hidden
+        >
+          <svg class="icon" aria-hidden="true"><use href="#plus" /></svg>
+          <span>New session</span>
+        </button>
+        <button
+          id="close-navigator"
+          class="icon-button"
+          type="button"
+          aria-label="Close search"
+        >
+          ×
+        </button>
+      </div>
+      <bdi id="navigator-project" hidden></bdi>
+      <div class="navigator-query">
+        <input
+          id="navigator-search"
+          type="search"
+          class="answer-field"
+          autocomplete="off"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-controls="navigator-list"
+          aria-labelledby="navigator-title"
+        />
+        <button
+          id="group-needs-you"
+          type="button"
+          class="secondary"
+          aria-pressed="false"
+          aria-controls="navigator-list"
+          title="Show only groups with sessions that need a response"
+          hidden
+        >Needs you</button>
+        <button
+          id="navigator-sort"
+          type="button"
+          class="secondary"
+          aria-pressed="false"
+          aria-label="Sort by creation time"
+          hidden
+        >
+          Last active
+        </button>
+      </div>
+      <label id="navigator-author" hidden
+        >Author
+        <select>
+          <option value="all">Everyone</option>
+          <option value="userMessage">You</option>
+          <option value="agentMessage">Codex</option>
+        </select></label
+      >
+      <div
+        id="navigator-list"
+        role="listbox"
+        aria-labelledby="navigator-title"
+      ></div>
+      <p id="navigator-empty" role="status" hidden></p>
+      <button type="button" id="navigator-retry" class="more-button" hidden>
+        Retry loading sessions
+      </button>
+      <button
+        type="button"
+        id="navigator-more"
+        class="more-button"
+        hidden
+      ></button>
+      <button
+        type="button"
+        id="navigator-archive-messages"
+        class="secondary"
+        aria-controls="navigator-list"
+        hidden
+      >
+        Search saved messages
+      </button>
+    </dialog>
+    <dialog id="catalog-preview" aria-labelledby="catalog-preview-heading" aria-describedby="catalog-preview-counter">
+      <header>
+        <div>
+          <h2 id="catalog-preview-heading">Session preview</h2>
+          <div id="catalog-preview-counter" class="catalog-preview-position" role="status" aria-atomic="true">
+            <span class="sr-only">Session </span><span id="catalog-preview-position" dir="auto"></span>
+          </div>
+        </div>
+        <button id="catalog-preview-copy-link" class="secondary" type="button" title="Copy session link" aria-label="Copy session link" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#link-icon" /></svg>
+        </button>
+        <button id="catalog-preview-tab" class="secondary" type="button" title="Open in new tab" aria-label="Open in new tab" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg>
+        </button>
+        <button id="catalog-preview-close" class="secondary" type="button">Close</button>
+      </header>
+      <div class="catalog-preview-body" tabindex="0" role="region" aria-label="Session details">
+        <h3><span id="catalog-preview-color" class="session-color-swatch" role="img" hidden></span><bdi id="catalog-preview-title"></bdi></h3>
+        <div class="catalog-preview-path" hidden>
+          <details id="catalog-preview-path-details" hidden>
+            <summary><span class="sr-only">Working directory </span><bdi id="catalog-preview-path-label"></bdi></summary>
+            <bdi id="catalog-preview-path-full"></bdi>
+            <button id="catalog-preview-path-copy" type="button" class="secondary">Copy path</button>
+          </details>
+          <bdi id="catalog-preview-directory" tabindex="-1"></bdi>
+        </div>
+        <div id="catalog-preview-branch" hidden></div>
+        <div class="catalog-preview-state">
+          <span id="catalog-preview-runtime" role="status" aria-label="Session status" aria-atomic="true">
+            <span id="catalog-preview-badge"></span>
+            <span id="catalog-preview-failed" class="row-last-failure" hidden>Last turn failed</span>
+          </span>
+          <span id="catalog-preview-last-active" hidden>Last active <time></time></span>
+          <div class="catalog-preview-read-actions">
+            <button id="catalog-preview-unread" type="button" class="secondary" aria-label="Open at first unread" hidden>First unread</button>
+            <button id="catalog-preview-mark" type="button" class="secondary" hidden></button>
+          </div>
+        </div>
+        <section id="catalog-preview-failure" aria-labelledby="catalog-preview-failure-heading" hidden>
+          <div class="preview-message-heading"><h4 id="catalog-preview-failure-heading">Failure reason</h4>
+            <button id="catalog-preview-reason-read" data-role="reason" type="button" aria-controls="catalog-preview-reason" aria-expanded="false" hidden>Read full reason</button></div>
+          <p id="catalog-preview-reason" dir="auto"></p>
+        </section>
+        <section id="catalog-preview-questions" aria-labelledby="catalog-preview-questions-heading" hidden>
+          <h4 id="catalog-preview-questions-heading">Pending questions</h4>
+          <ul></ul>
+        </section>
+        <button type="button" id="catalog-preview-review" class="secondary" hidden>Review decision</button>
+        <section id="catalog-preview-draft" aria-labelledby="catalog-preview-draft-heading" hidden>
+          <h4 id="catalog-preview-draft-heading">Unsent draft</h4>
+          <p id="catalog-preview-draft-text" dir="auto"></p>
+          <div id="catalog-preview-draft-attachments" hidden>
+            <h5 id="catalog-preview-files-heading">Attachments</h5>
+            <ul id="catalog-preview-draft-files" aria-labelledby="catalog-preview-files-heading"></ul>
+          </div>
+        </section>
+        <section class="catalog-preview-prompt">
+          <div class="preview-message-heading"><h4>Latest prompt</h4>
+            <button id="catalog-preview-prompt-read" data-role="prompt" type="button" aria-controls="catalog-preview-prompt" aria-expanded="false" hidden>Read full prompt</button></div>
+          <p dir="auto"><span id="catalog-preview-prompt"></span><span id="catalog-preview-prompt-ending" class="preview-ending" hidden><span aria-hidden="true">…</span><span class="sr-only"> Prompt continues in the conversation. </span></span></p>
+        </section>
+        <section class="catalog-preview-reply">
+          <div class="preview-message-heading"><h4>Latest reply</h4>
+            <button id="catalog-preview-reply-read" data-role="reply" type="button" aria-controls="catalog-preview-reply" aria-expanded="false" hidden>Read full reply</button></div>
+          <p dir="auto"><span id="catalog-preview-reply" class="preview-reply"></span><span id="catalog-preview-reply-ending" class="preview-ending" hidden><span aria-hidden="true">…</span><span class="sr-only"> Reply continues in the conversation. </span></span></p>
+        </section>
+        <p id="catalog-preview-status" role="status"></p>
+      </div>
+      <footer>
+        <button id="catalog-preview-prev" type="button" class="secondary" aria-label="Previous session">Previous</button>
+        <button id="catalog-preview-next" type="button" class="secondary" aria-label="Next session">Next</button>
+        <button id="catalog-preview-open" type="button" class="primary">Open session</button>
+      </footer>
+    </dialog>
+    <dialog id="archive-preview" aria-label="Archived session preview">
+      <header class="archive-preview-header">
+        <div>
+          <span class="archive-preview-caption">Archived</span>
+          <h2 id="archive-preview-title" dir="auto"><span id="archive-preview-color" class="session-color-swatch" role="img" hidden></span><bdi id="archive-preview-name"></bdi></h2>
+        </div>
+        <button
+          type="button"
+          class="icon-button"
+          id="archive-preview-close"
+          aria-label="Close"
+          title="Close preview"
+        >
+          ×
+        </button>
+        <div class="archive-preview-path">
+          <bdi id="archive-preview-directory"></bdi>
+        </div>
+      </header>
+      <div
+        id="archive-preview-history"
+        role="region"
+        aria-label="Saved messages"
+        tabindex="0"
+      ></div>
+      <footer>
+        <p id="archive-preview-restore-error" role="status"></p>
+        <p id="archive-preview-status" role="status"></p>
+        <button
+          type="button"
+          id="archive-preview-more"
+          class="secondary"
+          hidden
+        >
+          Load older turns
+        </button>
+        <button type="button" id="archive-preview-restore" class="primary">
+          Restore and open
+        </button>
+      </footer>
+    </dialog>
+    <dialog id="diff-panel" aria-labelledby="diff-title">
+      <header class="diff-panel-header">
+        <div class="title-stack">
+          <bdi
+            id="diff-installation-name"
+            class="installation-caption"
+            hidden
+          ></bdi>
+          <h2 id="diff-title">Session diff</h2>
+        </div>
+        <span id="diff-desktop-count" class="diff-file-count"></span>
+        <button
+          id="diff-files-toggle"
+          type="button"
+          aria-label="Changed files"
+          aria-describedby="diff-desktop-count"
+          aria-expanded="false"
+          aria-controls="diff-file-picker"
+          class="secondary"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#folder" /></svg>
+          <span id="diff-count"></span>
+        </button>
+        <button
+          id="diff-wrap"
+          class="secondary viewer-wrap"
+          type="button"
+          aria-label="Wrap lines"
+          aria-pressed="false"
+          title="Wrap lines in this view"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#wrap-lines" /></svg>
+          <span>Wrap lines</span>
+        </button>
+        <button
+          id="diff-options-toggle"
+          type="button"
+          aria-label="Diff options"
+          title="Diff options"
+          aria-expanded="false"
+          aria-controls="diff-options"
+          class="secondary"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#sliders" /></svg>
+        </button>
+        <button id="diff-fullscreen" class="secondary" type="button"
+          aria-label="Full screen diff" title="Full screen diff">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" /></svg>
+        </button>
+        <button
+          id="diff-popout"
+          class="secondary"
+          type="button"
+          aria-label="Pop out diff"
+          title="Open this diff in a separate window"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg>
+          Pop out
+        </button>
+        <button id="diff-close" class="secondary" type="button"
+          aria-label="Close" title="Close" autofocus>
+          <span class="diff-close-label">Close</span>
+          <span class="diff-close-icon" aria-hidden="true">×</span>
+        </button>
+      </header>
+      <div class="diff-toolbar" role="group" aria-label="Diff display">
+        <div id="diff-options" role="group" aria-label="Diff options">
+          <div class="diff-source-label">
+            <label for="diff-source">Source</label>
+            <select id="diff-source" aria-label="Diff source">
+              <option value="">Session changes</option>
+            </select>
+            <button
+              id="diff-find-source"
+              class="secondary"
+              type="button"
+              aria-haspopup="dialog"
+              aria-controls="diff-source-picker"
+              hidden
+            >
+              <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
+              <span>Session changes</span>
+            </button>
+          </div>
+          <label class="diff-compare-label" for="diff-compare" hidden
+            >Comparison
+            <select id="diff-compare" aria-label="Git comparison">
+              <option value="branch">Branch changes</option>
+              <option value="working">Uncommitted changes</option>
+              <option value="staged">Staged changes</option>
+              <option value="unstaged">Unstaged and untracked</option>
+            </select>
+          </label>
+          <button id="diff-git-refresh" type="button" class="secondary" hidden>
+            Refresh Git diff
+          </button>
+          <button id="diff-save-comparison" type="button" class="secondary" disabled hidden>
+            Download full patch
+          </button>
+          <label class="diff-layout-label" for="diff-layout"
+            ><span>Diff layout</span>
+            <select id="diff-layout" disabled>
+              <option value="auto">Auto layout</option>
+              <option value="unified">Unified</option>
+              <option value="split">Side by side</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            id="diff-find"
+            class="secondary"
+            aria-expanded="false"
+            aria-controls="diff-find-form"
+            title="Find in changes (Ctrl+F or ⌘F)"
+          >
+            <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
+            Find in changes
+          </button>
+          <button
+            id="diff-fold-all"
+            class="secondary"
+            type="button"
+            aria-controls="diff-changes"
+            hidden
+          >
+            Collapse all files
+          </button>
+        </div>
+        <span id="diff-total-stats" class="diff-stats" hidden></span>
+        <span id="diff-review-progress" hidden></span>
+        <span
+          id="diff-progress"
+          role="status"
+          title="Loading recorded changes"
+          hidden
+        ></span>
+        <div class="diff-hunk-nav" role="group" aria-label="Change navigation">
+          <button
+            id="diff-prev-hunk"
+            type="button"
+            aria-label="Previous hunk"
+            aria-keyshortcuts="P"
+            title="Previous hunk (P)"
+            disabled
+          >
+            <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
+          </button>
+          <button
+            id="diff-next-hunk"
+            type="button"
+            aria-label="Next hunk"
+            aria-keyshortcuts="N"
+            title="Next hunk (N)"
+            disabled
+          >
+            <svg class="icon" aria-hidden="true">
+              <use href="#arrow-down" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <form
+        id="diff-find-form"
+        role="search"
+        aria-label="Find in changes"
+        hidden
+      >
+        <input
+          id="diff-find-query"
+          type="text"
+          class="answer-field"
+          aria-label="Find in changes"
+          placeholder="Find in changes"
+          autocomplete="off"
+          spellcheck="false"
+          enterkeyhint="next"
+          dir="auto"
+        />
+        <span id="diff-find-count" dir="auto" role="status"></span>
+        <button
+          type="button"
+          id="diff-find-prev"
+          class="secondary"
+          aria-label="Previous match"
+          title="Previous match"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
+        </button>
+        <button
+          type="submit"
+          id="diff-find-next"
+          class="secondary"
+          aria-label="Next match"
+          title="Next match"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#arrow-down" /></svg>
+        </button>
+        <button
+          type="button"
+          id="diff-find-close"
+          class="secondary"
+          aria-label="Close find"
+          title="Close find"
+        >
+          ×
+        </button>
+      </form>
+      <div id="diff-git-source-info" hidden>
+        <button id="diff-git-toggle" type="button" aria-expanded="false" aria-controls="diff-git-info" title="Worktree details">
+          <span class="sr-only">Worktree details: </span>
+          <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+          <span id="diff-git-comparison"></span>
+          <span aria-hidden="true">·</span>
+          <bdi id="diff-git-name"></bdi>
+        </button>
+        <p id="diff-git-info" dir="auto" tabindex="-1"></p>
+        <p id="diff-git-warnings" role="status" hidden></p>
+      </div>
+      <p id="diff-display-error" role="alert" hidden></p>
+      <div id="diff-ask-bar">
+        <button
+          id="diff-ask"
+          aria-label="Ask Codex about this"
+          class="secondary"
+          type="button"
+          disabled
+          aria-describedby="diff-line-status"
+        >
+          Ask Codex<span class="diff-ask-detail"> about this</span>
+        </button>
+        <button
+          id="diff-extend"
+          class="secondary"
+          type="button"
+          aria-pressed="false"
+          hidden
+        >
+          Extend range
+        </button>
+        <button
+          id="diff-copy-link"
+          class="secondary"
+          type="button"
+          aria-label="Copy link to selected lines"
+          title="Copy link to selected lines"
+          aria-describedby="diff-line-status"
+          hidden
+        >
+          Copy link
+        </button>
+        <button
+          id="diff-open-file"
+          class="secondary"
+          type="button"
+          title="Open the selected lines in the current worktree file in a new tab"
+          aria-describedby="diff-line-status"
+          hidden
+        >
+          Open in file
+          <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg>
+        </button>
+        <span id="diff-line-status" role="status"
+          >Select lines in one patch.</span
+        >
+      </div>
+      <span id="diff-line-keys" class="sr-only"
+        >Click a line, or use Up and Down on a patch. Hold Shift or choose
+        Extend range to select through another line.</span
+      >
+      <div id="diff-close-help" role="status" hidden>
+        Use your browser’s close button to close this tab.
+      </div>
+      <div id="diff-problem" hidden>
+        <span id="diff-error" role="alert"></span>
+        <button type="button" class="secondary" id="diff-retry">Retry</button>
+      </div>
+      <div class="diff-workspace">
+        <nav
+          id="diff-file-picker"
+          aria-label="Changed files"
+          class="diff-navigation"
+        >
+          <input
+            id="diff-filter"
+            type="search"
+            aria-label="Filter changed files"
+            aria-keyshortcuts="/"
+            title="Filter changed files (/)"
+            placeholder="Filter files…"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button id="diff-all" type="button" aria-pressed="true">
+            Full diff
+          </button>
+          <button id="diff-this-turn" type="button" aria-pressed="true" hidden>
+            This turn
+          </button>
+          <div id="diff-files">
+            <section hidden>
+              <h3 id="diff-remaining-label">
+                Remaining <span id="diff-remaining-count"></span>
+              </h3>
+              <ul
+                id="diff-remaining-files"
+                aria-labelledby="diff-remaining-label"
+              ></ul>
+            </section>
+            <section hidden>
+              <h3 id="diff-viewed-label">
+                Viewed <span id="diff-viewed-count"></span>
+              </h3>
+              <ul
+                id="diff-viewed-files"
+                aria-labelledby="diff-viewed-label"
+              ></ul>
+            </section>
+          </div>
+          <p id="diff-filter-empty" hidden>No matching files</p>
+        </nav>
+        <section id="diff-details" aria-label="Recorded changes" tabindex="0">
+          <h3 id="diff-missing-file" dir="auto" hidden></h3>
+          <p id="diff-empty" class="empty" hidden></p>
+          <p id="diff-review-done" role="status" hidden></p>
+          <div id="diff-changes"></div>
+        </section>
+      </div>
+    </dialog>
+    <dialog id="diff-source-picker" aria-labelledby="diff-source-title">
+      <div class="navigator-header">
+        <h2 id="diff-source-title">Choose diff source</h2>
+        <button
+          type="button"
+          id="diff-source-dismiss"
+          class="icon-button"
+          aria-label="Close source picker"
+        >
+          ×
+        </button>
+      </div>
+      <input
+        id="diff-source-query"
+        class="answer-field"
+        type="search"
+        role="combobox"
+        aria-label="Search by branch or path"
+        aria-autocomplete="list"
+        aria-expanded="true"
+        aria-controls="diff-source-results"
+        placeholder="Search by branch or path…"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <p id="diff-source-status" role="status"></p>
+      <div
+        id="diff-source-results"
+        role="listbox"
+        aria-label="Diff sources"
+      ></div>
+    </dialog>
+    <dialog
+      id="file-preview"
+      aria-labelledby="file-preview-title"
+      aria-describedby="file-preview-path file-preview-meta"
+    >
+      <header class="file-preview-header">
+        <div class="file-preview-identity">
+          <h2 id="file-preview-title" dir="auto">File preview</h2>
+          <p id="file-preview-path" dir="auto"></p>
+          <button
+            id="file-preview-copy"
+            type="button"
+            class="icon-button"
+            aria-label="Copy path"
+            title="Copy path"
+          >
+            <svg class="icon" aria-hidden="true">
+              <use href="#copy-id"></use>
+            </svg>
+          </button>
+        </div>
+        <button
+          id="file-preview-wrap"
+          class="secondary viewer-wrap"
+          type="button"
+          aria-label="Wrap lines"
+          aria-pressed="false"
+          aria-controls="file-preview-content"
+          title="Wrap lines"
+        >
+          <svg class="icon" aria-hidden="true">
+            <use href="#wrap-lines"></use>
+          </svg>
+          <span>Wrap</span>
+        </button>
+        <button type="button" id="file-preview-close" class="secondary">
+          Close
+        </button>
+      </header>
+      <div class="file-preview-tools" role="group" aria-label="File actions">
+        <a
+          id="file-preview-up"
+          aria-label="Parent directory"
+          title="Parent directory"
+          hidden
+        >
+          <svg class="icon" aria-hidden="true"><use href="#arrow-up"></use></svg
+          ><span>Up</span>
+        </a>
+        <span id="file-preview-meta"></span>
+        <button
+          id="file-preview-copy-link"
+          type="button"
+          class="secondary"
+          aria-label="Copy preview link"
+          title="Copy preview link"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#link-icon" /></svg>
+        </button>
+        <button
+          type="button"
+          id="file-preview-find"
+          class="secondary"
+          aria-label="Find in file"
+          title="Find in file"
+          aria-keyshortcuts="Control+f Meta+f"
+          aria-controls="file-preview-find-form"
+          aria-expanded="false"
+          hidden
+        >
+          <svg class="icon" aria-hidden="true"><use href="#search"></use></svg>
+          <span>Find</span>
+        </button>
+        <button
+          id="file-preview-download"
+          class="secondary"
+          type="button"
+          aria-labelledby="file-preview-download-label"
+          hidden
+        >
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+          </svg>
+          <span id="file-preview-download-label">Download file</span>
+        </button>
+        <button
+          type="button"
+          id="file-preview-goto"
+          class="secondary"
+          aria-label="Go to line"
+          title="Go to line"
+          aria-keyshortcuts="Control+g Meta+g"
+          aria-controls="file-preview-line-form"
+          aria-expanded="false"
+          hidden
+        >
+          <span class="line-shortcut-glyph" aria-hidden="true">#</span>
+          <span class="line-shortcut-label">Go to line</span>
+        </button>
+        <div
+          id="file-preview-modes"
+          role="group"
+          aria-label="Markdown display"
+          hidden
+        >
+          <button id="file-preview-rendered" type="button" aria-pressed="true">
+            Preview
+          </button>
+          <button id="file-preview-source" type="button" aria-pressed="false">
+            Source
+          </button>
+        </div>
+        <button
+          type="button"
+          id="file-preview-worktree"
+          class="secondary"
+          hidden
+        >
+          View worktree diff
+        </button>
+        <button
+          type="button"
+          id="file-preview-popout"
+          class="secondary"
+          title="Pop out"
+          aria-label="Pop out"
+          hidden
+        >
+          <svg class="icon" aria-hidden="true"><use href="#pop-out"></use></svg
+          ><span>Pop out</span>
+        </button>
+      </div>
+      <form
+        id="file-preview-find-form"
+        role="search"
+        aria-label="Find in file"
+        hidden
+      >
+        <input
+          id="file-preview-query"
+          type="text"
+          class="answer-field"
+          aria-label="Find in file"
+          placeholder="Find in file"
+          autocomplete="off"
+          spellcheck="false"
+          enterkeyhint="next"
+          dir="auto"
+        />
+        <span id="file-preview-find-count" dir="auto" role="status" dir="auto"></span>
+        <button
+          type="button"
+          id="file-preview-prev"
+          class="secondary"
+          aria-label="Previous match"
+          title="Previous match"
+        >
+          <svg class="icon" aria-hidden="true">
+            <use href="#arrow-up"></use>
+          </svg>
+        </button>
+        <button
+          type="submit"
+          id="file-preview-next"
+          class="secondary"
+          aria-label="Next match"
+          title="Next match"
+        >
+          <svg class="icon" aria-hidden="true">
+            <use href="#arrow-down"></use>
+          </svg>
+        </button>
+        <button
+          type="button"
+          id="file-preview-find-close"
+          class="secondary"
+          aria-label="Close find"
+          title="Close find"
+        >
+          ×
+        </button>
+      </form>
+      <form id="file-preview-line-form" hidden>
+        <div id="file-preview-goto-mode" role="group" aria-label="Go to" hidden>
+          <button
+            type="button"
+            id="file-preview-goto-heading"
+            aria-pressed="false"
+          >
+            Headings
+          </button>
+          <button type="button" id="file-preview-goto-line" aria-pressed="true">
+            Line
+          </button>
+        </div>
+        <label
+          id="file-preview-heading-label"
+          for="file-preview-heading-select"
+          class="sr-only"
+          hidden
+          >Heading</label
+        >
+        <select
+          id="file-preview-heading-select"
+          class="answer-field"
+          dir="auto"
+          hidden
+        ></select>
+        <label id="file-preview-line-label" for="file-preview-line-input"
+          >Line or range</label
+        >
+        <input
+          id="file-preview-line-input"
+          type="text"
+          size="12"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="12 or 12–18"
+          aria-describedby="file-preview-line-error"
+        />
+        <button type="submit" id="file-preview-line-submit" class="secondary">
+          Go
+        </button>
+        <button id="file-preview-line-cancel" type="button" class="secondary">
+          Cancel
+        </button>
+        <span id="file-preview-line-error" role="status"></span>
+      </form>
+      <p id="file-preview-notice" role="status" hidden></p>
+      <div id="file-preview-problem" hidden>
+        <span id="file-preview-error" role="alert"></span>
+        <button id="file-preview-retry" class="secondary" type="button" hidden>
+          Retry
+        </button>
+      </div>
+      <section
+        id="file-preview-content"
+        tabindex="0"
+        aria-label="File contents"
+      ></section>
+    </dialog>
+    <div
+      id="file-preview-menu"
+      class="context-menu"
+      role="menu"
+      aria-label="File actions"
+      hidden
+    >
+      <button data-action="open" type="button" role="menuitem" tabindex="-1">
+        Open preview
+      </button>
+      <button
+        data-action="download"
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+      >
+        Download
+      </button>
+      <button data-action="copy" type="button" role="menuitem" tabindex="-1">
+        Copy path
+      </button>
+      <button data-action="copy-link" type="button" role="menuitem" tabindex="-1">
+        Copy preview link
+      </button>
+    </div>
+    <dialog
+      id="reconnect-inputs"
+      aria-labelledby="reconnect-title"
+      aria-describedby="reconnect-description"
+    >
+      <h2 id="reconnect-title" tabindex="-1">Save your work before reconnecting</h2>
+      <p id="reconnect-description">
+        The connection needs a fresh page. Keep a copy of anything you need from
+        this tab.
+      </p>
+      <div id="reconnect-items"></div>
+      <p id="reconnect-status" role="status"></p>
+      <div class="actions">
+        <button id="reconnect-later" type="button" class="secondary">
+          Keep this tab open
+        </button>
+        <button id="reconnect-proceed" type="button" class="primary">
+          Discard and reconnect
+        </button>
+      </div>
+    </dialog>
+    <dialog id="recorded-image" aria-labelledby="recorded-image-title">
+      <header>
+        <h2 id="recorded-image-title" aria-label="Attached image" aria-live="polite" aria-atomic="true">
+          <span>Attached image</span><span class="recorded-image-compact" aria-hidden="true">Image</span>
+        </h2>
+        <button id="recorded-image-prev" class="secondary image-step" type="button" aria-label="Previous image" title="Previous image" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+        </button>
+        <button id="recorded-image-next" class="secondary image-step" type="button" aria-label="Next image" title="Next image" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+        </button>
+        <button id="recorded-image-size" class="secondary" type="button" aria-label="Actual size" hidden>
+          <span>Actual size</span><span class="recorded-image-compact compact-zoom" aria-hidden="true">1:1</span>
+        </button>
+        <button id="recorded-image-close" class="secondary" type="button" aria-label="Close" title="Close" autofocus>
+          <span>Close</span><span class="recorded-image-compact" aria-hidden="true">×</span>
+        </button>
+      </header>
+      <div id="recorded-image-area" role="region" aria-label="Image" tabindex="-1">
+        <img class="preview-image" alt="" />
+      </div>
+    </dialog>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <form id="dialog-form">
+        <h2 id="dialog-title"></h2>
+        <div id="dialog-body"></div>
+        <div id="dialog-actions" class="actions"></div>
+      </form>
+    </dialog>
+    <template id="saved-view-options">
+      <div class="saved-view-picker">
+        <input
+          class="answer-field"
+          type="search"
+          aria-label="Filter saved views"
+          placeholder="Filter saved views"
+          aria-controls="saved-view-list"
+          aria-keyshortcuts="/"
+          autocomplete="off"
+          spellcheck="false"
+          enterkeyhint="go"
+          hidden
+        />
+        <div
+          id="saved-view-list"
+          class="saved-view-list"
+          role="group"
+          aria-label="Choose a saved view"
+        ></div>
+        <p class="saved-view-empty" role="status" hidden>
+          No matching saved views.
+        </p>
+        <p class="saved-view-status" role="status">Loading saved views…</p>
+        <div class="saved-view-save">
+          <h3>Save current filters</h3>
+          <p class="saved-view-hint" hidden>
+            This host remembers No color in this tab. Choose another color
+            filter to save a named view.
+          </p>
+          <p class="saved-view-scope"></p>
+          <label
+            >View name<input
+              class="answer-field"
+              type="text"
+              autocomplete="off"
+              disabled
+          /></label>
+          <button class="secondary saved-view-cancel" type="button" hidden>Cancel rename</button>
+          <button class="secondary" type="submit" disabled>Save view</button>
+        </div>
+      </div>
+    </template>
+    <template id="appearance-options">
+      <div class="appearance">
+        <div id="duo-device-setting" hidden>
+          <label><input id="duo-layout-device" type="checkbox" /> Foldable layout on this device</label>
+          <p class="appearance-hint">Show layout choices on a wide touch screen. Applies immediately in this browser.</p>
+        </div>
+        <fieldset disabled>
+          <legend><label for="web-theme">Theme</label></legend>
+          <select id="web-theme" name="palette">
+            <option value="github">GitHub</option>
+            <option value="aurora">Aurora</option>
+            <option value="ember">Ember</option>
+            <option value="lagoon">Lagoon</option>
+            <option value="velvet">Velvet</option>
+            <option value="codex">Codex TUI</option>
+            <option value="github-dimmed">GitHub Dimmed</option>
+            <option value="github-contrast">GitHub High Contrast</option>
+            <option value="catppuccin">Catppuccin</option>
+            <option value="nord">Nord</option>
+            <option value="solarized">Solarized</option>
+            <option value="tokyo-night">Tokyo Night</option>
+            <option value="bright">Bright</option>
+            <option value="classic">Classic</option>
+          </select>
+          <div class="theme-preview" aria-hidden="true">
+            <div class="theme-preview-head">
+              <strong>Preview</strong
+              ><span class="pill" data-status="working">Working</span>
+            </div>
+            <div class="theme-preview-row theme-preview-user">
+              <span>You</span><span>Run the tests.</span>
+            </div>
+            <div class="theme-preview-row">
+              <span>Codex</span><span><code>parser.test</code> passed.</span>
+            </div>
+          </div>
+          <p class="appearance-hint">
+            Save applies your preferences to every browser on this host.
+          </p>
+        </fieldset>
+        <fieldset disabled>
+          <legend>Color scheme</legend>
+          <div class="appearance-options">
+            <label
+              ><input
+                type="radio"
+                name="colorScheme"
+                value="system"
+              />System</label
+            >
+            <label
+              ><input
+                type="radio"
+                name="colorScheme"
+                value="light"
+              />Light</label
+            >
+            <label
+              ><input type="radio" name="colorScheme" value="dark" />Dark</label
+            >
+          </div>
+        </fieldset>
+        <fieldset disabled>
+          <legend>Text sizes</legend>
+          <table class="header-options viewer-options text-size-options">
+            <thead>
+              <tr>
+                <td></td>
+                <th scope="col">Desktop</th>
+                <th scope="col">Mobile</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <p class="appearance-hint">
+            Other text includes session lists, activity, and controls.
+          </p>
+        </fieldset>
+        <fieldset disabled>
+          <legend>Session colors</legend>
+          <div class="appearance-options">
+            <label
+              ><input
+                type="radio"
+                name="sessionColorStyle"
+                value="marker"
+              />Marker</label
+            >
+            <label
+              ><input
+                type="radio"
+                name="sessionColorStyle"
+                value="background"
+              />Row background</label
+            >
+          </div>
+        </fieldset>
+        <fieldset disabled>
+          <legend>Activity groups</legend>
+          <div
+            class="device-choices"
+            role="group"
+            aria-labelledby="activity-desktop"
+          >
+            <span id="activity-desktop">Desktop</span>
+            <div class="appearance-options">
+              <label
+                ><input
+                  type="radio"
+                  name="desktopActivityGroups"
+                  value="expanded"
+                />Expanded</label
+              >
+              <label
+                ><input
+                  type="radio"
+                  name="desktopActivityGroups"
+                  value="collapsed"
+                />Collapsed</label
+              >
+            </div>
+            <label class="current-activity-choice">
+              <input type="checkbox" name="desktopKeepCurrentGroupCollapsed" />
+              Keep the current group collapsed
+            </label>
+          </div>
+          <div
+            class="device-choices"
+            role="group"
+            aria-labelledby="activity-mobile"
+          >
+            <span id="activity-mobile">Mobile</span>
+            <div class="appearance-options">
+              <label
+                ><input
+                  type="radio"
+                  name="mobileActivityGroups"
+                  value="expanded"
+                />Expanded</label
+              >
+              <label
+                ><input
+                  type="radio"
+                  name="mobileActivityGroups"
+                  value="collapsed"
+                />Collapsed</label
+              >
+            </div>
+            <label class="current-activity-choice">
+              <input type="checkbox" name="mobileKeepCurrentGroupCollapsed" />
+              Keep the current group collapsed
+            </label>
+          </div>
+        </fieldset>
+        <fieldset disabled>
+          <legend><label for="copy-format">Default copy format</label></legend>
+          <select id="copy-format" name="copyFormat">
+            <option value="raw">Raw text</option>
+            <option value="markdown">Markdown</option>
+          </select>
+          <p class="appearance-hint">
+            Applies to Cmd+C and Ctrl+C on selected session content.
+          </p>
+        </fieldset>
+        <fieldset disabled>
+          <legend><label for="slack-recipients">Slack recipients</label></legend>
+          <textarea id="slack-recipients" name="slackRecipients" rows="3"
+            dir="auto" autocomplete="off" spellcheck="false"
+            aria-describedby="slack-recipients-hint"></textarea>
+          <p id="slack-recipients-hint" class="appearance-hint">
+            Enter one display name, @name, or #channel per line.
+          </p>
+        </fieldset>
+        <fieldset disabled>
+          <legend>Conversation</legend>
+          <table class="header-options">
+            <thead><tr><td></td><th scope="col">Desktop</th><th scope="col">Mobile</th></tr></thead>
+            <tbody><tr>
+              <th scope="row">Pin turn prompt while scrolling</th>
+              <td><label><input type="checkbox" name="desktopPinTurnPrompt" aria-label="Desktop pin turn prompt" /></label></td>
+              <td><label><input type="checkbox" name="mobilePinTurnPrompt" aria-label="Mobile pin turn prompt" /></label></td>
+            </tr></tbody>
+          </table>
+        </fieldset>
+        <fieldset disabled>
+          <legend>Diff and file previews</legend>
+          <table class="header-options viewer-options">
+            <thead>
+              <tr>
+                <td></td>
+                <th scope="col">Desktop</th>
+                <th scope="col">Mobile</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Wrap lines</th>
+                <td>
+                  <label
+                    ><input
+                      type="checkbox"
+                      name="desktopViewerWrap"
+                      aria-label="Desktop wrap lines"
+                  /></label>
+                </td>
+                <td>
+                  <label
+                    ><input
+                      type="checkbox"
+                      name="mobileViewerWrap"
+                      aria-label="Mobile wrap lines"
+                  /></label>
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">Font size</th>
+                <td>
+                  <select
+                    name="desktopViewerFontSize"
+                    aria-label="Desktop font size"
+                  ></select>
+                </td>
+                <td>
+                  <select
+                    name="mobileViewerFontSize"
+                    aria-label="Mobile font size"
+                  ></select>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="appearance-hint">
+            The wrap button in an open viewer applies until you close it.
+          </p>
+        </fieldset>
+        <details id="header-preferences">
+          <summary>Header</summary>
+          <fieldset disabled>
+            <legend class="sr-only">Header</legend>
+            <label class="installation-setting" for="installation-name"
+              >Installation name</label
+            >
+            <input
+              id="installation-name"
+              name="installationName"
+              type="text"
+              dir="auto"
+              placeholder="Codex"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="installation-name-hint"
+            />
+            <p id="installation-name-hint" class="appearance-hint">
+              Shown in the header and browser tab on every device. Leave blank
+              to use Codex.
+            </p>
+            <table class="header-options">
+              <thead>
+                <tr>
+                  <td></td>
+                  <th scope="col">Desktop</th>
+                  <th scope="col">Mobile</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </fieldset>
+          <fieldset id="resource-volumes" disabled hidden>
+            <legend>Disk volumes</legend>
+            <div id="resource-volume-choices"></div>
+            <p class="appearance-hint">
+              Choose mounts to monitor on this host.
+            </p>
+          </fieldset>
+        </details>
+        <p class="appearance-status" role="status"></p>
+        <p class="appearance-error" role="alert"></p>
+      </div>
+    </template>
+    <div id="notice" class="notice" role="alert" hidden>
+      <span></span><button type="button" aria-label="Dismiss notice">×</button>
+    </div>
+    <noscript>Enable JavaScript to open your Codex sessions.</noscript>
+  </body>
+</html>
