@@ -3512,6 +3512,7 @@ kbd {
 }
 @container conversation (max-width: 480px) {
   .message.user { max-inline-size: calc(100% - 8px); }
+  .message.user .byline { flex-wrap: wrap; }
   #messages .byline { gap: 0 4px; }
   .byline > .speaker { white-space: nowrap; }
 }

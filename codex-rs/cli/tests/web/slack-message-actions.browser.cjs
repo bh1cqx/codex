@@ -3,6 +3,8 @@ const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const threadId = "00000000-0000-4000-8000-000000000081";
+const historicalStartedAt = "2024-11-21T21:43:00.000Z";
+const sameDayStartedAt = "2026-01-02T09:43:00.000Z";
 const prompt = "OK";
 const update = "Checking the short list.";
 const code = "const cost = '$inspect';\n";
@@ -18,6 +20,7 @@ async function verify(browser, width) {
     locale: "en-US",
     timezoneId: "UTC",
   });
+  await page.clock.setFixedTime(new Date("2026-01-02T10:00:00Z"));
   const writes = [], errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const row = (id) => page.locator(`#messages [data-item-id="${id}"]`);
@@ -55,8 +58,16 @@ async function verify(browser, width) {
         slackRecipients: ["#reviews", "@Dev Partner"], ...(width === 390 && { mobileFontSizes: { other: 24 } }) };
       else if (method === "thread/resume" || method === "thread/read") response = {
         thread: { id: threadId, name: "Report review", cwd: "/project", status: { type: "idle" }, historyMode: "paginated", canAcceptDirectInput: true },
-        initialTurnsPage: { data: [{ id: "00000000-0000-4000-8001-000000000081", status: "completed",
-          startedAt: Date.UTC(2024, 10, 21, 21, 43) / 1000, items }], nextCursor: null },
+        initialTurnsPage: { data: [
+          {
+            id: "00000000-0000-4000-8001-000000000082", status: "completed", startedAt: Date.parse(sameDayStartedAt) / 1000,
+            items: [{ type: "userMessage", id: "recent", content: [{ type: "text", text: "Thanks" }] }],
+          },
+          {
+            id: "00000000-0000-4000-8001-000000000081", status: "completed", startedAt: Date.parse(historicalStartedAt) / 1000,
+            items,
+          },
+        ], nextCursor: null },
       };
       else if (method === "turn/start") { writes.push(params); response = {}; }
       else return false;
@@ -67,22 +78,30 @@ async function verify(browser, width) {
     await row("reply").waitFor();
     if (mobile) {
       await row("request").getByRole("button", { name: "Roll back to before this prompt" }).waitFor();
-      for (const id of ["request", "progress", "reply"]) {
+      for (const id of ["request", "progress", "reply", "recent"]) {
         const geometry = await row(id).locator(".byline").evaluate(header => {
           const time = header.querySelector("time"), speaker = header.querySelector(".speaker");
           const range = new Range();
           range.selectNodeContents(time);
           return {
             date: time.dateTime,
+            timeBounds: time.getBoundingClientRect().toJSON(),
+            fits: time.scrollWidth <= time.clientWidth + 1 && header.scrollWidth <= header.clientWidth + 1,
             lines: new Set([...range.getClientRects()].map(r => r.y)).size,
             speakerHeight: speaker.getBoundingClientRect().height,
             lineHeight: parseFloat(getComputedStyle(speaker).lineHeight),
             controls: [...header.querySelectorAll("button:not([hidden])")].map(b => b.getBoundingClientRect().toJSON()),
           };
         });
-        assert.equal(geometry.date, "2024-11-21T21:43:00.000Z");
-        assert(geometry.lines <= (width === 390 ? 1 : 2), `Dated ${id} byline at ${width}px`);
+        assert.equal(geometry.date, id === "recent" ? sameDayStartedAt : historicalStartedAt);
+        const maxLines = width === 390 || id === "request" || id === "recent" ? 1 : 2;
+        assert(geometry.fits && geometry.lines >= 1 && geometry.lines <= maxLines, `Dated ${id} byline at ${width}px`);
         assert(geometry.controls.every(r => r.width >= 44 && r.height >= 44));
+        if (id === "recent" && width === 320) {
+          assert.equal(geometry.controls.length, 3);
+          assert(geometry.controls.every(r => r.top < geometry.timeBounds.bottom && r.bottom > geometry.timeBounds.top),
+            "A same-day timestamp fits beside the prompt actions");
+        }
         if (Number.isFinite(geometry.lineHeight)) assert(geometry.speakerHeight <= Math.ceil(geometry.lineHeight));
       }
     }
