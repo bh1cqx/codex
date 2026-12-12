@@ -13977,6 +13977,12 @@ function statusFacts(thread) {
     Overview: [
       ["Model", thread.model || "Unavailable"],
       [
+        "Service tier",
+        thread.serviceTier === null || thread.serviceTier === "default"
+          ? "Standard"
+          : thread.serviceTier,
+      ],
+      [
         "Reasoning",
         effort
           ? `${effort}${thread.reasoningEffortSource === "modelDefault" ? " (model default)" : ""}`
@@ -14172,17 +14178,69 @@ function showSessionStatus() {
   refreshDialog = refresh;
 }
 $("session-runtime").onclick = showSessionStatus;
+function availableModelTiers(model, modes) {
+  if (!Array.isArray(model.serviceTiers)) return null;
+  if (model.serviceTiers.length && !modes) return null;
+  return model.serviceTiers.filter(
+    ({ id }) =>
+      id === "flex" || (id === "ultrafast" ? modes.ultrafast : modes.fast),
+  );
+}
+
 async function modelCommand(args) {
   const thread = state.thread;
   const currentSession = client.modelSelection();
+  function requireCurrentSession() {
+    if (!currentSession())
+      throw new Error("The session or its model settings changed.");
+  }
   const models = await client.listModels();
-  if (!currentSession())
-    throw new Error("The session or model provider changed.");
+  requireCurrentSession();
+  const modes = models.some((m) => m.serviceTiers?.length)
+    ? await client.serviceTierModes().catch(() => null)
+    : null;
+  requireCurrentSession();
   if (!models.length) throw new Error("The daemon did not return any models.");
   const current =
     models.find((model) => model.model === thread.model) ||
     models.find((model) => model.isDefault) ||
     models[0];
+  const savedTier =
+    thread.serviceTier === "fast" ? "priority" : thread.serviceTier;
+  function preferredTier(target) {
+    const tiers = availableModelTiers(target, modes);
+    if (!tiers) return undefined;
+    if (
+      target.model === thread.model ||
+      savedTier === "default" ||
+      tiers.some((t) => t.id === savedTier)
+    )
+      return savedTier ?? "default";
+    return (
+      tiers.find((t) => t.id === target.defaultServiceTier)?.id ?? "default"
+    );
+  }
+  async function applyModel(target, effort, tier) {
+    requireCurrentSession();
+    const changedTier = tier !== undefined && tier !== (savedTier ?? "default");
+    if (changedTier && tier !== "default") {
+      const latest = availableModelTiers(
+        target,
+        await client.serviceTierModes(),
+      );
+      if (!latest?.some((t) => t.id === tier))
+        throw new Error(
+          "That service tier is no longer available. Reopen the model picker.",
+        );
+    }
+    requireCurrentSession();
+    const serviceTier = tier === "default" ? null : tier;
+    await client.setModel(
+      target.model,
+      effort,
+      changedTier ? serviceTier : undefined,
+    );
+  }
   if (args) {
     const match = /^(?:(?!-)(\S+))?(?:\s*--reasoning(?:=|\s+)(\S+))?$/.exec(
       args,
@@ -14203,27 +14261,34 @@ async function modelCommand(args) {
       )
     )
       throw new Error("That reasoning effort is unavailable for this model.");
-    await client.setModel(
-      chosen.model,
+    await applyModel(
+      chosen,
       match[2] ||
         (chosen.model === thread.model
           ? undefined
           : chosen.defaultReasoningEffort),
+      preferredTier(chosen),
     );
     return;
   }
   const body = el("div", "model-choices"),
     model = el("select", "answer-field"),
-    effort = el("select", "answer-field");
+    effort = el("select", "answer-field"),
+    tier = el("select", "answer-field");
   const first = el("label", "", "Model"),
-    second = el("label", "", "Reasoning effort");
+    second = el("label", "", "Reasoning effort"),
+    tierLabel = el("label", "", "Service tier"),
+    tierNote = el("p", "context-note");
   first.append(model);
   second.append(effort);
-  body.append(first, second);
+  tierLabel.append(tier);
+  tierNote.id = "model-tier-note";
+  tier.setAttribute("aria-describedby", tierNote.id);
+  body.append(first, second, tierLabel, tierNote);
   for (const m of models)
     model.append(new Option(m.displayName || m.model, m.model));
   model.value = current.model;
-  function efforts() {
+  function updateChoices() {
     const target = models.find((m) => m.model === model.value);
     effort.replaceChildren(
       ...target.supportedReasoningEfforts.map(
@@ -14236,17 +14301,59 @@ async function modelCommand(args) {
         ? thread.reasoningEffort
         : target.defaultReasoningEffort;
     second.hidden = !effort.options.length;
+    const tiers = availableModelTiers(target, modes);
+    const selected = preferredTier(target);
+    tier.replaceChildren(new Option("Standard", "default"));
+    for (const entry of tiers ?? []) {
+      if (entry.id === "default") continue;
+      const label = entry.name || entry.id;
+      const option = new Option(
+        entry.id === target.defaultServiceTier
+          ? label + " (model default)"
+          : label,
+        entry.id,
+      );
+      option.title = entry.description || "";
+      tier.append(option);
+    }
+    if (
+      selected &&
+      selected !== "default" &&
+      !tiers.some((t) => t.id === selected)
+    ) {
+      const priorName =
+        target.serviceTiers.find((entry) => entry.id === selected)?.name ||
+        selected;
+      const prior = new Option(priorName + " (unavailable)", selected);
+      prior.disabled = true;
+      tier.append(prior);
+    }
+    tier.value = selected ?? "default";
+    tierLabel.hidden =
+      !tiers ||
+      (tier.options.length === 1 && (!savedTier || savedTier === "default"));
+    tier.onchange = () => {
+      tierNote.textContent =
+        !tiers && target.serviceTiers?.length
+          ? "Could not verify service tiers for this session."
+          : tier.selectedOptions[0]?.title || "";
+      tierNote.hidden = !tierNote.textContent;
+    };
+    tier.onchange();
   }
-  efforts();
-  model.onchange = efforts;
+  updateChoices();
+  model.onchange = updateChoices;
   const save = el("button", "primary", "Use model");
   save.type = "submit";
   $("dialog-form").onsubmit = (event) => {
     event.preventDefault();
     busy(save, async () => {
-      if (!currentSession())
-        throw new Error("The session or model provider changed.");
-      await client.setModel(model.value, effort.value || undefined);
+      const target = models.find((m) => m.model === model.value);
+      await applyModel(
+        target,
+        effort.value || undefined,
+        tierLabel.hidden ? preferredTier(target) : tier.value,
+      );
       if (body.isConnected) $("dialog").close();
     });
   };

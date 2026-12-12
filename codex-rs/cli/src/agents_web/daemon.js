@@ -633,12 +633,19 @@ function sessionMetadata(result) {
     ...result.thread,
     modelProvider: result.modelProvider ?? result.thread.modelProvider,
     model: result.model ?? mode?.model ?? result.thread.model,
+    ...(Object.hasOwn(result, "serviceTier") && {
+      serviceTier: result.serviceTier,
+    }),
     reasoningEffort: effort,
     reasoningEffortSource: effort == null ? null : "session",
     collaborationMode: result.collaborationMode,
     runtimeWorkspaceRoots: result.runtimeWorkspaceRoots,
     ...permissionSnapshot(result),
   };
+}
+
+function sessionReasoningEffort(thread) {
+  return thread?.reasoningEffortSource === "session" ? thread.reasoningEffort : null;
 }
 
 export function sessionTime(seconds) {
@@ -8603,6 +8610,9 @@ export function createAgentClient({
         ...(Object.hasOwn(settings, "modelProvider")
           ? { modelProvider: settings.modelProvider }
           : {}),
+        ...(Object.hasOwn(settings, "serviceTier") && {
+          serviceTier: settings.serviceTier,
+        }),
         reasoningEffort:
           settings.collaborationMode?.settings?.reasoning_effort ??
           settings.effort ??
@@ -9915,17 +9925,35 @@ export function createAgentClient({
     listSkills,
     modelSelection() {
       const threadId = writableThread(),
-        provider = state.thread.modelProvider,
+        { modelProvider, model, serviceTier, cwd } = state.thread,
+        effort = sessionReasoningEffort(state.thread),
+        peer = socket,
         visit = selection,
         account = catalogAccount;
       return () =>
         state.connection === "connected" &&
+        socket === peer &&
+        !state.loadingThread &&
+        !state.sessionUnavailable &&
         state.selectedId === threadId &&
-        state.thread?.modelProvider === provider &&
+        state.thread?.canAcceptDirectInput !== false &&
+        state.thread?.modelProvider === modelProvider &&
+        state.thread?.model === model &&
+        state.thread?.serviceTier === serviceTier &&
+        state.thread?.cwd === cwd &&
+        sessionReasoningEffort(state.thread) === effort &&
         selection === visit &&
         account === catalogAccount;
     },
     listModels,
+    async serviceTierModes() {
+      const modes = await request("web/serviceTiers/read", {
+        threadId: writableThread(),
+      });
+      if (typeof modes?.fast !== "boolean" || typeof modes.ultrafast !== "boolean")
+        throw new Error("Could not read service tiers for this session.");
+      return modes;
+    },
     async searchFiles(query) {
       const threadId = writableThread();
       const { files } = await request("web/threadFileSearch", {
@@ -9990,27 +10018,31 @@ export function createAgentClient({
       }
       return currentPermissionMode(state.thread);
     },
-    async setModel(model, effort) {
+    async setModel(model, effort, serviceTier) {
       const threadId = writableThread(),
+        peer = socket,
+        account = catalogAccount,
         generation = selection,
         revision = settingsRevision;
       await request("thread/settings/update", {
         threadId,
         model,
         ...(effort ? { effort } : {}),
+        ...(serviceTier !== undefined && { serviceTier }),
       });
       if (
         state.thread?.id === threadId &&
+        socket === peer &&
+        catalogAccount === account &&
         selection === generation &&
         settingsRevision === revision
       ) {
         applySettings({
           model,
-          reasoningEffort:
-            effort ??
-            (state.thread.reasoningEffortSource === "session"
-              ? state.thread.reasoningEffort
-              : null),
+          ...(serviceTier !== undefined && {
+            serviceTier: serviceTier ?? "default",
+          }),
+          reasoningEffort: effort ?? sessionReasoningEffort(state.thread),
         });
       }
     },

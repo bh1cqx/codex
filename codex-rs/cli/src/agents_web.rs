@@ -640,6 +640,7 @@ async fn relay(
     let mut auto_answer_owner: Option<String> = None;
     let mut snapshots = tokio::task::JoinSet::new();
     let mut permission_jobs = tokio::task::JoinSet::<PermissionReply>::new();
+    let mut service_tier_reads = tokio::task::JoinSet::new();
     let mut tmux_jobs = tokio::task::JoinSet::<String>::new();
     let mut process_reads = tokio::task::JoinSet::new();
     let mut worktree_jobs = tokio::task::JoinSet::new();
@@ -746,6 +747,18 @@ async fn relay(
                             let archive=matches!(request,side::Request::Archive{..});
                             // Dropping a JoinHandle detaches it. A disconnect must not interrupt a fork between creation and its boundary or rollback.
                             side_mutation=Some(tokio::spawn(async move{(id,selected,generation,account_generation,archive,side::run(service,home,request,local,settings).await)}));
+                        }
+                    }
+                    Ok(Some(BrowserRequest::ServiceTiers(id, thread))) => {
+                        if service_tier_reads.len() >= 4 {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Service tier discovery is busy."))).await?;
+                        } else {
+                            let socket = state.socket.clone();
+                            let generation = tab.selection_generation;
+                            service_tier_reads.spawn(async move {
+                                let modes = tokio::time::timeout(Duration::from_secs(8), service_tier_modes(&socket, &thread)).await;
+                                (id, thread, generation, account_generation, modes)
+                            });
                         }
                     }
                     Ok(Some(BrowserRequest::PermissionModes(id, scope, request))) => {
@@ -1082,6 +1095,17 @@ async fn relay(
             }
             Some(done) = durable_answers.join_next(), if !durable_answers.is_empty() => {
                 if let Ok(Ok(confirmed)) = done { state.answers.release(&confirmed); }
+            }
+            Some(done) = service_tier_reads.join_next(), if !service_tier_reads.is_empty() => {
+                let (id, thread, generation, account, modes) = done?;
+                let message = if generation != tab.selection_generation || account != account_generation || tab.service_tier_thread(&thread).is_none() {
+                    rpc_error(Some(&id), -32602, "The selected session changed.")
+                } else if let Ok(Ok(modes)) = modes {
+                    json!({"id":id,"result":modes}).to_string()
+                } else {
+                    rpc_error(Some(&id), -32000, "Could not read service tiers for this session.")
+                };
+                browser.send(BrowserMessage::text(message)).await?;
             }
             Some(reply) = permission_jobs.join_next(), if !permission_jobs.is_empty() => {
                 match reply?.route(&tab) {
@@ -1460,6 +1484,7 @@ enum BrowserRequest {
     AutoAnswer(RequestId, auto_answer_control::Operation),
     Side(RequestId, side::Request, PathBuf),
     PermissionModes(RequestId, ThreadScope, PermissionRequest),
+    ServiceTiers(RequestId, String),
     Preferences(RequestId, preferences::Operation),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Tmux(RequestId, tmux::Request),
@@ -1891,6 +1916,36 @@ async fn permission_pages(
     anyhow::bail!("Permission discovery exceeded its pagination limit.")
 }
 
+async fn service_tier_modes(socket: &Path, thread: &str) -> anyhow::Result<serde_json::Value> {
+    let mut peer = DaemonRpc::new(socket, "codex_agents_web_service_tiers").await?;
+    // The thread-scoped feature list incorporates managed requirements and project-local settings.
+    let features = permission_pages(
+        &mut peer.socket,
+        "experimentalFeature/list",
+        json!({"threadId":thread}),
+    )
+    .await?;
+    service_tier_flags(&features)
+}
+
+fn service_tier_flags(features: &[serde_json::Value]) -> anyhow::Result<serde_json::Value> {
+    let enabled = |name: &str| {
+        features
+            .iter()
+            .find(|feature| feature["name"] == name)
+            .map(|feature| {
+                feature["enabled"]
+                    .as_bool()
+                    .context("Invalid feature state.")
+            })
+            .transpose()
+    };
+    let fast = enabled("fast_mode")?.unwrap_or(false);
+    // Servers predating the independent Ultra Fast switch use the Fast switch for both.
+    let ultrafast = enabled("ultrafast_mode")?.unwrap_or(fast);
+    Ok(json!({"fast":fast,"ultrafast":ultrafast}))
+}
+
 async fn discover_permissions(
     socket: &Path,
     scope: &ThreadScope,
@@ -2120,6 +2175,26 @@ fn client_message(
                 )
             })?;
             return Ok(Some(BrowserRequest::Side(req.id.clone(), side, home)));
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/serviceTiers/read" => {
+            let thread = req
+                .params
+                .as_ref()
+                .and_then(|p| p.as_object())
+                .filter(|p| p.len() == 1)
+                .and_then(|p| p.get("threadId")?.as_str())
+                .and_then(|id| tab.service_tier_thread(id))
+                .ok_or_else(|| {
+                    rpc_error(
+                        Some(&req.id),
+                        -32602,
+                        "Service tiers require a writable session on Codex 0.133.0 or later.",
+                    )
+                })?;
+            return Ok(Some(BrowserRequest::ServiceTiers(
+                req.id.clone(),
+                thread.id.clone(),
+            )));
         }
         JSONRPCMessage::Request(req)
             if matches!(
@@ -2619,7 +2694,15 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
                 }
                 &["threadId", "collaborationMode"]
             } else {
-                &["threadId", "model", "effort"]
+                if let Some(tier) = req.params.as_ref().and_then(|p| p.get("serviceTier"))
+                    && !tier.is_null()
+                    && !tier.as_str().is_some_and(|id| {
+                        !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
+                    })
+                {
+                    return false;
+                }
+                &["threadId", "model", "effort", "serviceTier"]
             }
         }
         "thread/compact/start" => &["threadId"],
@@ -2903,6 +2986,14 @@ impl BrowserTab {
         })
     }
 
+    fn service_tier_thread(&self, id: &str) -> Option<&ThreadDirectory> {
+        // 0.133.0 supports both thread-scoped feature reads and persisted tier updates.
+        if !self.account_attached || self.daemon_release < Some((0, 133, 0, true)) {
+            return None;
+        }
+        self.permission_thread(id)
+    }
+
     fn invalidate_selection(&mut self) {
         self.selection_generation += 1;
         self.confirmed_agent_parent = None;
@@ -2952,6 +3043,14 @@ impl BrowserTab {
         let params = req.params.as_ref();
         let thread_id = params.and_then(|p| p["threadId"].as_str());
         match req.method.as_str() {
+            "thread/settings/update" if params.is_some_and(|p| p.get("serviceTier").is_some()) => {
+                if thread_id
+                    .and_then(|id| self.service_tier_thread(id))
+                    .is_none()
+                {
+                    return Err("Select a writable session to change its service tier.");
+                }
+            }
             "account/rateLimits/read" => {
                 if let Some(id) = thread_id {
                     if self.daemon_release < Some((0, 175, 0, true)) {
