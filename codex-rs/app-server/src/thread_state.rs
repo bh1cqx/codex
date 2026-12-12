@@ -121,6 +121,8 @@ pub(crate) struct TurnSummary {
 }
 
 pub(crate) struct ThreadState {
+    pub(crate) directory_creator: Option<(ConnectionId, String)>,
+    pub(crate) directory_reviews: HashMap<String, (String, String, bool, std::time::Instant)>,
     goal_resume_lock: Arc<Mutex<()>>,
     pub(crate) pending_interrupts: PendingInterruptQueue,
     pub(crate) network_approvals: HashMap<String, PendingNetworkApproval>,
@@ -152,6 +154,8 @@ pub(crate) struct ThreadState {
 impl Default for ThreadState {
     fn default() -> Self {
         Self {
+            directory_creator: None,
+            directory_reviews: HashMap::new(),
             goal_resume_lock: Default::default(),
             pending_interrupts: Default::default(),
             network_approvals: HashMap::new(),
