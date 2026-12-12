@@ -1589,6 +1589,26 @@ fn composer_commands_only_allow_catalog_reads_compaction_and_model_settings() ->
         ),
         (
             "thread/settings/update",
+            json!({"threadId":"t","serviceTier":null}),
+            true,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","model":"m","serviceTier":"priority"}),
+            true,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","serviceTier":{}}),
+            false,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","serviceTier":""}),
+            false,
+        ),
+        (
+            "thread/settings/update",
             json!({"threadId":"t","approvalPolicy":"never"}),
             false,
         ),
@@ -1608,6 +1628,82 @@ fn composer_commands_only_allow_catalog_reads_compaction_and_model_settings() ->
         assert_eq!(allow_client_request(&serde_json::from_value(req)?), allowed);
     }
     Ok(())
+}
+
+#[test]
+fn service_tier_discovery_uses_thread_feature_flags_and_legacy_shared_switch() -> anyhow::Result<()>
+{
+    let fast = json!({"name":"fast_mode","enabled":true});
+    let fast_off = json!({"name":"fast_mode","enabled":false});
+    let ultra = json!({"name":"ultrafast_mode","enabled":true});
+    let ultra_off = json!({"name":"ultrafast_mode","enabled":false});
+    for (features, expected) in [
+        (vec![fast.clone()], json!({"fast":true,"ultrafast":true})),
+        (
+            vec![fast_off.clone()],
+            json!({"fast":false,"ultrafast":false}),
+        ),
+        (
+            vec![fast, ultra_off],
+            json!({"fast":true,"ultrafast":false}),
+        ),
+        (
+            vec![fast_off, ultra],
+            json!({"fast":false,"ultrafast":true}),
+        ),
+        (
+            vec![json!({"name":"other","enabled":true})],
+            json!({"fast":false,"ultrafast":false}),
+        ),
+    ] {
+        assert_eq!(service_tier_flags(&features)?, expected);
+    }
+    assert!(service_tier_flags(&[json!({"name":"fast_mode","enabled":"false"})]).is_err());
+    Ok(())
+}
+
+#[test]
+fn service_tier_reads_and_writes_require_the_selected_writable_thread() {
+    let mut tab = BrowserTab {
+        daemon_release: Some((0, 133, 0, true)),
+        ..Default::default()
+    };
+    let request = |tab: &mut BrowserTab, method, params| {
+        client_message(
+            &json!({"id":1,"method":method,"params":params}).to_string(),
+            tab,
+            "/project",
+        )
+    };
+    for writable in [false, true] {
+        assert!(request(&mut tab, "thread/resume", json!({"threadId":"one"})).is_ok());
+        forward_daemon(&json!({"id":1,"result":{"thread":{"id":"one","cwd":"/project","canAcceptDirectInput":writable}}}).to_string(), &mut tab);
+        for (id, allowed) in [("one", writable), ("two", false)] {
+            assert_eq!(
+                request(&mut tab, "web/serviceTiers/read", json!({"threadId":id})).is_ok(),
+                allowed
+            );
+            assert_eq!(
+                request(
+                    &mut tab,
+                    "thread/settings/update",
+                    json!({"threadId":id,"serviceTier":null})
+                )
+                .is_ok(),
+                allowed
+            );
+        }
+        assert!(
+            request(
+                &mut tab,
+                "web/serviceTiers/read",
+                json!({"threadId":"one","cwd":"/other"})
+            )
+            .is_err()
+        );
+    }
+    tab.daemon_release = Some((0, 132, 0, true));
+    assert!(request(&mut tab, "web/serviceTiers/read", json!({"threadId":"one"})).is_err());
 }
 
 #[test]
