@@ -25,6 +25,44 @@ use tempfile::TempDir;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
 
+#[tokio::test]
+async fn paired_config_edits_restore_the_original_file_when_the_second_write_fails() {
+    let tmp = tempdir().unwrap();
+    let multiline = tmp.path().join("multiline.config.toml");
+    let shared = tmp.path().join("config.toml");
+    std::fs::write(&shared, "# shared\n").unwrap();
+    for original in [None, Some("# layout\n")] {
+        if let Some(contents) = original {
+            std::fs::write(&multiline, contents).unwrap();
+        }
+        let layout = ConfigEditsBuilder::for_config_path(&multiline)
+            .with_edits([status_line_rows_edit(&[])]);
+        let unwritable = ConfigEditsBuilder::for_config_path(&shared.join("child"))
+            .with_edits([status_line_use_colors_edit(true)]);
+        assert!(layout.apply_with(unwritable).await.is_err());
+        assert_eq!(
+            read_existing_config(&multiline).unwrap().as_deref(),
+            original
+        );
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "# shared\n");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn paired_config_edits_reject_a_symlink_to_the_shared_config() {
+    let tmp = tempdir().unwrap();
+    let shared = tmp.path().join("config.toml");
+    let multiline = tmp.path().join("multiline.config.toml");
+    symlink(&shared, &multiline).unwrap();
+    let layout =
+        ConfigEditsBuilder::for_config_path(&multiline).with_edits([status_line_rows_edit(&[])]);
+    let fallback = ConfigEditsBuilder::for_config_path(&shared);
+    assert!(layout.apply_with(fallback).await.is_err());
+    assert!(!shared.exists());
+    assert!(multiline.is_symlink());
+}
+
 #[test]
 fn blocking_set_model_top_level() {
     let tmp = tempdir().expect("tmpdir");
@@ -1078,7 +1116,8 @@ async fn for_config_writes_selected_user_config_file() -> anyhow::Result<()> {
     let codex_home = TempDir::new()?;
     let base_config = codex_home.path().join(CONFIG_TOML_FILE);
     let selected_config = codex_home.path().join("work.config.toml");
-    tokio::fs::write(&base_config, r#"model_provider = "openai""#).await?;
+    let original = r#"model = "base-model""#;
+    tokio::fs::write(&base_config, original).await?;
     tokio::fs::write(&selected_config, r#"model = "gpt-old""#).await?;
 
     let config = ConfigBuilder::without_managed_config_for_tests()
@@ -1100,10 +1139,7 @@ async fn for_config_writes_selected_user_config_file() -> anyhow::Result<()> {
     let selected: ConfigToml = toml::from_str(&selected_serialized)?;
     assert_eq!(selected.model.as_deref(), Some("gpt-new"));
     assert_eq!(selected.model_reasoning_effort, Some(ReasoningEffort::High));
-    assert_eq!(
-        tokio::fs::read_to_string(&base_config).await?,
-        r#"model_provider = "openai""#
-    );
+    assert_eq!(tokio::fs::read_to_string(&base_config).await?, original);
 
     Ok(())
 }
