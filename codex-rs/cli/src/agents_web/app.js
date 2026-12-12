@@ -5076,6 +5076,16 @@ const catalogColorFilter = installCatalogColorFilter((color) => {
   renderCatalog();
 });
 const statusFilters = installStatusFilters();
+function applyStatusFilter(value) {
+  if (frame) renderCatalog();
+  if (!statusFilters.isAvailable(value)) return false;
+  filter = value;
+  rememberFilterChoice();
+  // The next selection action must see the filtered rows and toolbar position.
+  renderCatalog();
+  schedule();
+  return true;
+}
 $("more-filters").onchange = (event) => {
   const menu = event.currentTarget;
   const choice = menu.selectedOptions[0];
@@ -5083,16 +5093,11 @@ $("more-filters").onchange = (event) => {
     document.activeElement === menu ||
     (menu.hidden && document.activeElement === activeCatalogFilter());
   // A native picker can commit an option after a live update removes it.
-  if (frame) renderCatalog();
-  if (!statusFilters.isAvailable(choice?.value)) {
+  if (!applyStatusFilter(choice?.value)) {
     menu.value = activeCatalogFilter() === menu ? filter : "";
     return;
   }
-  filter = choice.value;
-  rememberFilterChoice();
-  renderCatalog();
   if (focusOnChoice) activeCatalogFilter()?.focus({ preventScroll: true });
-  schedule();
 };
 if (!sessionWindow && !diffWindow && !fileWindow) {
   const catalog = $("catalog");
@@ -5162,11 +5167,7 @@ if (!sessionWindow && !diffWindow && !fileWindow) {
 }
 $("filters").onclick = (event) => {
   const target = event.target.closest("button[data-filter]");
-  if (target) {
-    filter = target.dataset.filter;
-    rememberFilterChoice();
-    schedule();
-  }
+  if (target) applyStatusFilter(target.dataset.filter);
 };
 document.addEventListener("keydown", (event) => {
   if (

@@ -202,20 +202,34 @@ async function checkStandaloneFilterHeight(browser) {
     await frame(page);
     const initial = await height();
     assert(await more(page).isHidden());
-    for (const draft of ["Unsent note", ""]) {
-      await row.click();
-      await page.locator("#message").fill(draft);
-      await page.locator("#back").click();
-      await row.waitFor();
-      await frame(page);
-      const count = await button(page, "drafts")
-        .locator(".count")
-        .textContent();
-      assert.equal(count, draft ? "1" : "0");
-      if (draft && browser.browserType().name() === "chromium")
-        assert(await more(page).isVisible());
-      if (!draft) assert(await more(page).isHidden());
-      assert.equal(await height(), initial, "A draft must not shift the list");
+    for (const constrain of [false, true]) {
+      if (constrain) {
+        // Size the strip to its filters so that adding Drafts exercises More at any font width.
+        await bar.evaluate((node) => {
+          node.parentElement.style.maxInlineSize =
+            `${Math.ceil(node.getBoundingClientRect().width) + 1}px`;
+        });
+        await frame(page);
+        assert(await more(page).isHidden());
+      }
+      for (const draft of ["Unsent note", ""]) {
+        await row.click();
+        await page.locator("#message").fill(draft);
+        await page.locator("#back").click();
+        await row.waitFor();
+        await frame(page);
+        const count = await button(page, "drafts").locator(".count").textContent();
+        assert.equal(count, draft ? "1" : "0");
+        const { options } = await layout(page, Boolean(draft));
+        if (draft && constrain) {
+          assert(options.includes("drafts"));
+          await more(page).selectOption("drafts");
+          assert.equal(await page.locator(".session-row:visible").count(), 1);
+          await select(page, "all");
+        }
+        if (!draft) assert(await more(page).isHidden());
+        assert.equal(await height(), initial, "A draft must not shift the list");
+      }
     }
   } finally {
     await page.close();
