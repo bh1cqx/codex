@@ -835,7 +835,11 @@ impl App {
         let mut provider_writes = HashMap::new();
         let model_catalog = Arc::new(
             ModelCatalog::from_catalogs(app_server.catalogs.clone())
-                .for_backend(app_server.backend_id(), &mut provider_writes)
+                .for_backend(
+                    app_server.backend_id(),
+                    app_server.thread_params_mode(),
+                    &mut provider_writes,
+                )
                 .with_collaboration_modes(bootstrap.collaboration_modes),
         );
         let feedback_audience = bootstrap.feedback_audience;
@@ -1664,15 +1668,16 @@ See the Codex keymap documentation for supported actions and examples."
 
         #[cfg(not(debug_assertions))]
         let pre_loop_exit_reason = if let Some(latest_version) = upgrade_version {
-            let control = Box::pin(app.handle_event(
-                tui,
-                &mut app_server,
-                AppEvent::InsertHistoryCell(Box::new(UpdateAvailableHistoryCell::new(
-                    latest_version,
-                    crate::update_action::get_update_action(),
-                ))),
-            ))
-            .await;
+            let control = app
+                .handle_event(
+                    tui,
+                    &mut app_server,
+                    AppEvent::InsertHistoryCell(Box::new(UpdateAvailableHistoryCell::new(
+                        latest_version,
+                        crate::update_action::get_update_action(),
+                    ))),
+                )
+                .await;
             match startup_try!(control) {
                 AppRunControl::Continue => None,
                 AppRunControl::Exit(exit_reason) => Some(exit_reason),
@@ -1711,6 +1716,8 @@ See the Codex keymap documentation for supported actions and examples."
         )));
         let mut displayed_notice = None;
 
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let mut tmux_pane = crate::tmux_pane::PaneThread::detect().await;
         let exit_reason_result = if let Some(exit_reason) = pre_loop_exit_reason {
             Ok(exit_reason)
         } else {
@@ -1783,6 +1790,15 @@ See the Codex keymap documentation for supported actions and examples."
                             tracing::warn!(%error, "could not save announcement dismissal");
                         }
                     });
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(pane) = &mut tmux_pane {
+                    let thread = app.current_displayed_thread_id().filter(|_| {
+                        !app.reconnect.offline
+                            && backends.is_listening(displayed_owner)
+                            && !app.chat_widget.active_view_is(AGENTS_OVERVIEW_VIEW_ID)
+                    });
+                    pane.update(&app.app_server_target, thread);
                 }
                 if let Some(events) = parked_side_completions.remove(&displayed_owner) {
                     for event in events {
@@ -2202,7 +2218,7 @@ See the Codex keymap documentation for supported actions and examples."
                         let confirm_exit = matches!(event, AppEvent::ExitFromReconnect);
                         let had_visible_modal = app.chat_widget.has_active_modal()
                             && !app.awaiting_side_replay(tui);
-                        match Box::pin(app.handle_event(tui, backends.session_at_mut(event_session), event)).await {
+                        match app.handle_event(tui, backends.session_at_mut(event_session), event).await {
                             Ok(AppRunControl::Continue) => {
                                 if is_initial_session_header {
                                     waiting_for_initial_session_header = false;
@@ -2243,6 +2259,10 @@ See the Codex keymap documentation for supported actions and examples."
                         } else if let Some(crate::tui::TerminalInput::Event(event)) = event {
                             if matches!(&event, TuiEvent::FocusGained) {
                                 notice_poll_at = tokio::time::Instant::now();
+                            }
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            if matches!(event, TuiEvent::Resume) && let Some(pane) = &mut tmux_pane {
+                                pane.clear();
                             }
                             let is_input = matches!(
                                 &event,
@@ -2539,6 +2559,8 @@ See the Codex keymap documentation for supported actions and examples."
         {
             reporter.clear(&mut std::io::stdout());
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        drop(tmux_pane);
         // Let the pending terminal poll unwind while the app server shuts down.
         tui.pause_events();
         update_shutdown.cancel();

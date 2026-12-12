@@ -138,6 +138,9 @@ define_keymap_actions! {
         open_agents => "Open and focus Command Center. A matching Agents binding takes priority there.",
         open_transcript => "Open the transcript overlay.",
         find_transcript => "Find text in the full transcript.",
+        previous_answer => "Jump to the previous teal answer.",
+        next_answer => "Jump to the next teal answer.",
+        toggle_answers_only => "Show prompts and answers, or restore the normal view.",
         // Keep the new warnings action out of shared-config writes until older strict readers
         // accept it. Its built-in shortcuts remain available.
         focus_activity => "Focus transcript activity groups to expand or collapse their details.",
@@ -151,6 +154,10 @@ define_keymap_actions! {
         leader => "Set the prefix used by shared leader shortcuts.",
     }
     chat "Chat" {
+        session_tab_previous => "Switch to the previous pinned session tab.",
+        session_tab_next => "Switch to the next pinned session tab.",
+        session_tab_last => "Return to the last viewed session.",
+        toggle_session_pin => "Pin or unpin the current session.",
         interrupt_turn => "Interrupt the active turn.",
         decrease_reasoning_effort => "Decrease reasoning effort.",
         increase_reasoning_effort => "Increase reasoning effort.",

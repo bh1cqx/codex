@@ -69,6 +69,7 @@ const COMPOSER_EDIT_ONLY: u64 = 1 << 31;
 const CLOUD_ENVIRONMENT_SELECTION: u64 = 1 << 32;
 const COMPOSER_SUBMIT: u64 = 1 << 33;
 const CHAT_SCROLL: u64 = 1 << 34;
+const SESSION_TABS_BLOCKED: u64 = 1 << 35;
 
 const TRANSCRIPT_BROWSING: u64 = 1 << 14;
 
@@ -140,6 +141,18 @@ impl KeymapContextSet {
     /// Enable Markdown marking while the transcript owns the selection caret.
     pub(crate) const fn with_transcript_select(self) -> Self {
         Self(self.0 | TRANSCRIPT_SELECT)
+    }
+
+    pub(crate) const fn transcript_search() -> Self {
+        Self(
+            context_bit(KeymapContext::Editor)
+                | context_bit(KeymapContext::Global)
+                | TRANSCRIPT_ACTIONS,
+        )
+    }
+
+    pub(crate) const fn without_session_tabs(self) -> Self {
+        Self(self.0 | SESSION_TABS_BLOCKED)
     }
 
     /// Warning pages admit navigation plus their own toggle and copy.
@@ -273,6 +286,18 @@ impl KeymapContextSet {
                 _ => {}
             }
         }
+        if action.context == KeymapContext::Chat
+            && matches!(
+                action.action,
+                "session_tab_previous"
+                    | "session_tab_next"
+                    | "session_tab_last"
+                    | "toggle_session_pin"
+            )
+            && self.0 & SESSION_TABS_BLOCKED != 0
+        {
+            return false;
+        }
         if action.is_side_pane() {
             let required = match action.action {
                 "focus_pane_left" | "focus_pane_right" => PANE_DIRECTION,
@@ -288,6 +313,11 @@ impl KeymapContextSet {
                 _ => SIDE_PANE,
             };
             return self.0 & required != 0;
+        }
+        if action.is_conversation_navigation() {
+            return self.contains(KeymapContext::Global)
+                && (!self.contains(KeymapContext::List) || self.0 & ACTIVITY_FOCUS != 0)
+                && !self.is_warnings();
         }
         if action.is_chat_scroll() {
             return self.allows_chat_scroll();
@@ -316,7 +346,8 @@ impl KeymapContextSet {
                 || matches!(action.action, "open_transcript" | "select_transcript"))
             && (self.0 & TRANSCRIPT_ACTIONS == 0
                 || action.context != KeymapContext::Global
-                || matches!(action.action, "find_transcript" | "select_transcript"))
+                || (!self.contains(KeymapContext::Editor)
+                    && matches!(action.action, "find_transcript" | "select_transcript")))
             && (!self.is_warnings()
                 || action.context != KeymapContext::List
                 || action.action != "accept")

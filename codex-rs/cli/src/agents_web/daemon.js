@@ -1,0 +1,10217 @@
+import { assistantPreviewSource } from "./file-citations.js";
+import {
+  asyncAnswerText,
+  ELICITATION_REQUEST,
+  supportedElicitation,
+  catalogQuestionScan,
+  questionProjection,
+  finishQuestion,
+  isQuestionOutput,
+  observeQuestion,
+  validRequestQuestions,
+  submitQuestion,
+  parseQuestionReply,
+} from "./questions.js";
+
+// The managed Unix-socket WebSocket accepts 16 MiB per unfragmented request.
+export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
+// Browser-only ordering stays out of tool payloads displayed as JSON.
+export const activityOrder = Symbol("activity order");
+export const reasoningPreview = Symbol("latest reasoning part");
+export const itemLifecycle = Symbol("observed item lifecycle");
+const creationPosition = Symbol("native creation order");
+const CATALOG_EXCERPT_LENGTH = 240;
+export const MIN_FONT_SIZE = 11;
+export const MAX_FONT_SIZE = 24;
+export const FONT_ROLES = ["prompt", "reply", "other"];
+export const DEFAULT_VIEWER = Object.freeze({
+  desktopViewerWrap: false,
+  mobileViewerWrap: true,
+  desktopViewerFontSize: 14,
+  mobileViewerFontSize: 12,
+});
+function validFontSize(size) {
+  return (
+    Number.isInteger(size) && size >= MIN_FONT_SIZE && size <= MAX_FONT_SIZE
+  );
+}
+function validFontSizes(sizes, allowReset = false) {
+  return (
+    sizes !== null &&
+    typeof sizes === "object" &&
+    !Array.isArray(sizes) &&
+    Object.entries(sizes).every(
+      ([role, size]) =>
+        FONT_ROLES.includes(role) &&
+        (validFontSize(size) || (allowReset && size === null)),
+    )
+  );
+}
+export const DEFAULT_HEADER = Object.freeze({
+  usage5h: true,
+  usageWeekly: true,
+  usageSpend: true,
+  resources: true,
+  activity: true,
+  connection: true,
+  status: true,
+  directory: true,
+  model: true,
+  effort: true,
+  context: true,
+  permissions: true,
+});
+
+function headerPreferences(overrides = {}) {
+  if (
+    !overrides ||
+    typeof overrides !== "object" ||
+    Array.isArray(overrides) ||
+    !Object.entries(overrides).every(
+      ([key, value]) =>
+        Object.hasOwn(DEFAULT_HEADER, key) && typeof value === "boolean",
+    )
+  )
+    throw new Error("The host returned invalid appearance preferences.");
+  return { ...DEFAULT_HEADER, ...overrides };
+}
+function installationTitle(value) {
+  if (typeof value === "string" && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value)) {
+    const name = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    if ([...name].length <= 64) return name;
+  }
+  throw new Error(
+    "Use one line of up to 64 characters for the installation name, without control characters.",
+  );
+}
+export function slackRecipientList(values) {
+  if (
+    !Array.isArray(values) ||
+    values.some(
+      (name) => typeof name !== "string" || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(name),
+    )
+  )
+    throw new Error(
+      "Enter each Slack recipient on one line, without control characters.",
+    );
+  const names = values.map((name) =>
+    name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""),
+  );
+  return [...new Set(names.filter(Boolean))];
+}
+function mountList(value) {
+  return (
+    Array.isArray(value) &&
+    value.every((path) => typeof path === "string" && path.startsWith("/"))
+  );
+}
+
+function mergeHostResources(previous, frame, after) {
+  if (
+    !frame ||
+    !Number.isSafeInteger(frame.intervalMs) ||
+    frame.intervalMs <= 0 ||
+    !mountList(frame.mounts) ||
+    !mountList(frame.selectedMounts) ||
+    !Array.isArray(frame.samples) ||
+    frame.samples.length > 60
+  )
+    return null;
+  let last = frame.incremental ? after : -1;
+  if (
+    last == null ||
+    (frame.incremental && previous?.samples.at(-1)?.atMs !== last)
+  )
+    return null;
+  for (const sample of frame.samples) {
+    if (!Number.isSafeInteger(sample?.atMs) || sample.atMs <= last) return null;
+    last = sample.atMs;
+  }
+  return {
+    mounts: frame.mounts,
+    selectedMounts: frame.selectedMounts,
+    intervalMs: frame.intervalMs,
+    samples: frame.incremental
+      ? previous.samples.concat(frame.samples).slice(-60)
+      : frame.samples,
+  };
+}
+const SOURCES = [[], ["exec", "appServer", "subAgent"]];
+const NAMED_SOURCES = ["cli", "vscode", ...SOURCES[1]];
+const PINS_CHANGED =
+  "Pinned sessions changed. Refresh their order and try again.";
+export const THREAD_PAGE = 25;
+const CATALOG_READ_TIMEOUT_MS = 30_000;
+const CATALOG_PAGE_TTL_MS = 60_000;
+const METADATA_READ_CONCURRENCY = 8;
+const THREAD_LIST_ID_LIMIT = 100;
+const PREVIEW_WORKERS = 3;
+// Keep at most one suspended row for each worker.
+const MAX_PREVIEW_SCANS = PREVIEW_WORKERS * 2;
+export const RECENT_DIRECTORY_LIMIT = 8;
+const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
+const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
+const GOAL_STATUSES = new Set([
+  "active",
+  "paused",
+  "blocked",
+  "usageLimited",
+  "budgetLimited",
+  "complete",
+]);
+
+function budgetDigits(text) {
+  if (!/^[1-9]\d{0,18}$/.test(text)) return undefined;
+  return text.length === 19 && text > "9223372036854775807" ? undefined : text;
+}
+
+function currentGoalBudget(budget) {
+  if (budget == null) return null;
+  if (typeof budget === "number")
+    return Number.isSafeInteger(budget) && budget > 0
+      ? String(budget)
+      : undefined;
+  return typeof budget === "string" ? budgetDigits(budget) : undefined;
+}
+
+export function goalBudgetValue(input) {
+  if (typeof input !== "string") return undefined;
+  const text = input.trim();
+  if (text === "") return null;
+  return budgetDigits(text.replace(/^0+/, ""));
+}
+
+export function goalTokenCount(value) {
+  if (Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  if (typeof value === "string" && (value === "0" || budgetDigits(value)))
+    return BigInt(value);
+  return null;
+}
+
+function daemonVersionAtLeast(version, minor) {
+  return Boolean(
+    version &&
+      (+version[1] > 0 ||
+        +version[2] > minor ||
+        (+version[2] === minor && (+version[3] > 0 || !version[4]))),
+  );
+}
+
+const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+export function exactSessionId(text) {
+  const id = typeof text === "string" ? text.trim() : "";
+  return uuid.test(id) ? id.toLowerCase() : null;
+}
+export const SESSION_COLORS = Object.freeze([
+  "blue",
+  "teal",
+  "green",
+  "amber",
+  "orange",
+  "rose",
+  "violet",
+]);
+export function matchesSessionColor(filter, assigned) {
+  if (!filter) return true;
+  if (filter === "none") return !assigned;
+  return filter === "any" ? Boolean(assigned) : filter === assigned;
+}
+const sessionColorStyles = new Set(["marker", "background"]);
+function validSessionColors(colors, allowClear = false) {
+  return (
+    colors !== null &&
+    typeof colors === "object" &&
+    !Array.isArray(colors) &&
+    Object.entries(colors).every(
+      ([id, color]) =>
+        id === id.toLowerCase() &&
+        uuid.test(id) &&
+        (SESSION_COLORS.includes(color) || (allowClear && color === null)),
+    )
+  );
+}
+const PALETTES = new Set([
+  "github",
+  "aurora",
+  "ember",
+  "lagoon",
+  "velvet",
+  "github-dimmed",
+  "github-contrast",
+  "catppuccin",
+  "nord",
+  "solarized",
+  "tokyo-night",
+  "codex",
+  "bright",
+  "classic",
+]);
+const QUESTIONS = new Set([
+  ELICITATION_REQUEST,
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+  "item/permissions/requestApproval",
+  "item/tool/requestUserInput",
+]);
+
+const MENTION = /\[\$([\w:-]+)\]\(([^)\n]+)\)|\$([\w:-]+)/g;
+// The native mention parser treats common shell variables as ordinary text.
+const ENV_NAMES = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "SHELL",
+  "PWD",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "TERM",
+  "XDG_CONFIG_HOME",
+]);
+
+function unboundSkills(text, parts) {
+  const refs = [];
+  for (const [, linked, target, plain] of text.matchAll(MENTION)) {
+    const name = linked || plain;
+    const path = linked ? target.replace(/^skill:\/\//, "") : undefined;
+    if (
+      !ENV_NAMES.has(name.toUpperCase()) &&
+      !parts.some(
+        (p) =>
+          p?.type === "skill" && p.name === name && (!path || p.path === path),
+      )
+    )
+      refs.push({ name, path });
+  }
+  return refs;
+}
+
+function catalogSkills(refs, catalog) {
+  const inputs = new Map();
+  for (const { name, path } of refs) {
+    const skill = catalog.find(
+      (s) => s.enabled && s.name === name && (!path || s.path === path),
+    );
+    if (skill)
+      inputs.set(skill.path, {
+        type: "skill",
+        name: skill.name,
+        path: skill.path,
+      });
+  }
+  return [...inputs.values()];
+}
+
+export function skillInputs(text, catalog) {
+  return catalogSkills(unboundSkills(text, []), catalog);
+}
+
+// Bindings use browser string offsets while editing. App-server text elements use UTF-8 byte offsets.
+function pluginTokenRanges(text, labels) {
+  const matches = [];
+  for (const label of labels) {
+    if (!label) continue;
+    for (const sigil of ["@", "$"]) {
+      const token = sigil + label;
+      let pos = 0;
+      while ((pos = text.indexOf(token, pos)) !== -1) {
+        const start = pos;
+        pos += token.length;
+        if (
+          /[\p{L}\p{N}_-]/u.test(text[start - 1] || "") ||
+          /[\p{L}\p{N}_-]/u.test(text[pos] || "")
+        )
+          continue;
+        matches.push({ start, end: pos });
+      }
+    }
+  }
+  return matches.sort((a, b) => a.start - b.start || b.end - a.end);
+}
+
+export function recalledPluginPrompt(content, separator = "") {
+  const inputs = Array.isArray(content) ? content : [];
+  const textParts = inputs.filter(
+    (part) => part?.type === "text" && typeof part.text === "string",
+  );
+  const text = textParts.map((part) => part.text).join(separator);
+  const mentions = inputs.filter(
+    (part) =>
+      part?.type === "mention" &&
+      typeof part.name === "string" &&
+      typeof part.path === "string" &&
+      /^plugin:\/\/[^?\s]+(?:\?[^\s]*)?$/.test(part.path),
+  );
+  if (!mentions.length && !text.includes("plugin://"))
+    return { text, bindings: [] };
+  const annotations = [];
+  let offset = 0;
+  for (const part of textParts) {
+    if (!Array.isArray(part.text_elements) || !part.text_elements.length) {
+      offset += part.text.length + separator.length;
+      continue;
+    }
+    const points = new Map([[0, 0]]);
+    let index = 0,
+      byte = 0;
+    for (const ch of part.text) {
+      const cp = ch.codePointAt(0);
+      byte += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+      index += ch.length;
+      points.set(byte, index);
+    }
+    for (const el of part.text_elements || []) {
+      const range = el?.byteRange || el?.byte_range;
+      const start = points.get(range?.start),
+        end = points.get(range?.end);
+      if (start !== undefined && end > start)
+        annotations.push({
+          start: offset + start,
+          end: offset + end,
+          placeholder: el.placeholder,
+        });
+    }
+    offset += part.text.length + separator.length;
+  }
+
+  const edits = [];
+  const shown = [];
+  let cursor = 0,
+    size = 0;
+  const candidates = [];
+  for (const m of text.matchAll(
+    /\[(@[^\]\r\n]+)\]\((plugin:\/\/[^\s()]+)\)/g,
+  )) {
+    const [original, token, path] = m;
+    if (!path.slice(9).split("?")[0]) continue;
+    const attr = annotations.find(
+      (a) => a.start === m.index && a.end === m.index + original.length,
+    );
+    if (
+      attr &&
+      typeof attr.placeholder === "string" &&
+      attr.placeholder !== token
+    )
+      continue;
+    const before = text.slice(cursor, m.index);
+    shown.push(before, token);
+    size += before.length;
+    candidates.push({
+      start: size,
+      end: size + token.length,
+      name: token.slice(1),
+      path,
+    });
+    size += token.length;
+    cursor = m.index + original.length;
+    edits.push({ end: cursor, removed: original.length - token.length });
+  }
+  shown.push(text.slice(cursor));
+  const display = shown.join("");
+  const mapped = (position) =>
+    position -
+    edits.reduce((n, e) => n + (e.end <= position ? e.removed : 0), 0);
+  const covered = (a, b) => a.start < b.end && b.start < a.end;
+  const attributed = annotations.map((a) => ({
+    start: mapped(a.start),
+    end: mapped(a.end),
+    placeholder: a.placeholder,
+  }));
+  const bindings = candidates.slice();
+  const matchedLinks = new Set();
+  for (const part of mentions) {
+    const link = candidates.find(
+      (c) => c.path === part.path && !matchedLinks.has(c),
+    );
+    if (link) {
+      link.name = part.name;
+      matchedLinks.add(link);
+      continue;
+    }
+    const slug = part.path.slice(9).split(/[?@]/, 1)[0];
+    const labels = new Set([part.name, slug]);
+    if (slug.toLowerCase() === part.name.toLowerCase().replace(/\s+/g, "-"))
+      labels.add(part.name.replace(/\s+/g, "-"));
+    const ranges = pluginTokenRanges(display, labels).filter(
+      (r) => !bindings.some((b) => b.start !== null && covered(r, b)),
+    );
+    const selected = ranges.find((r) =>
+      attributed.some(
+        (a) =>
+          a.start === r.start &&
+          a.end === r.end &&
+          (a.placeholder == null ||
+            a.placeholder === display.slice(r.start, r.end)),
+      ),
+    );
+    const plain = ranges.filter((r) => !attributed.some((a) => covered(r, a)));
+    const range = selected || (plain.length === 1 ? plain[0] : null);
+    if (range) bindings.push({ ...range, name: part.name, path: part.path });
+    else if (plain.length > 1) {
+      bindings.push({
+        start: null,
+        name: part.name,
+        path: part.path,
+        candidates: plain,
+      });
+    }
+  }
+  return { text: display, bindings };
+}
+
+export function editPluginBindings(before, after, bindings, selection) {
+  if (!bindings.length || before === after) return bindings;
+  const change = (start, end) =>
+    before.slice(0, start) === after.slice(0, start) &&
+    after.length >= start + before.length - end &&
+    after.endsWith(before.slice(end));
+  let start, end;
+  if (selection && change(selection.start, selection.end)) {
+    ({ start, end } = selection);
+    let right = end + after.length - before.length;
+    // A paste or accessibility edit can replace the whole field and retain its original prefix.
+    while (start < end && start < right && before[start] === after[start])
+      start++;
+    while (
+      end > start &&
+      right > start &&
+      before[end - 1] === after[right - 1]
+    ) {
+      end--;
+      right--;
+    }
+  } else {
+    start = 0;
+    while (
+      start < before.length &&
+      start < after.length &&
+      before[start] === after[start]
+    )
+      start++;
+    end = before.length;
+    let right = after.length;
+    while (
+      end > start &&
+      right > start &&
+      before[end - 1] === after[right - 1]
+    ) {
+      end--;
+      right--;
+    }
+  }
+  const delta = after.length - before.length;
+  function move(range) {
+    const shift = range.end <= start ? 0 : range.start >= end ? delta : null;
+    if (shift === null) return null;
+    const next = { start: range.start + shift, end: range.end + shift };
+    if (
+      before.slice(range.start, range.end) !==
+        after.slice(next.start, next.end) ||
+      /[\p{L}\p{N}_-]/u.test(after[next.start - 1] || "") ||
+      /[\p{L}\p{N}_-]/u.test(after[next.end] || "")
+    )
+      return null;
+    return next;
+  }
+  const result = [];
+  for (const binding of bindings) {
+    if (binding.start === null) {
+      const candidates = binding.candidates.map(move);
+      if (candidates.every(Boolean)) result.push({ ...binding, candidates });
+    } else {
+      const range = move(binding);
+      if (range) result.push({ ...binding, ...range });
+    }
+  }
+  return result;
+}
+
+function pluginInput(text, bindings) {
+  const encode = new TextEncoder();
+  let position = 0,
+    bytes = 0;
+  const placed = bindings.filter(b => b.start !== null).sort((a, b) => a.start - b.start);
+  const elements = placed.map(b => {
+      bytes += encode.encode(text.slice(position, b.start)).length;
+      const start = bytes,
+        token = text.slice(b.start, b.end);
+      bytes += encode.encode(token).length;
+      position = b.end;
+      return { byteRange: { start, end: bytes }, placeholder: token };
+    });
+  return {
+    elements,
+    mentions: [...placed, ...bindings.filter(b => b.start === null)].map(({ name, path }) => ({
+      type: "mention",
+      name,
+      path,
+    })),
+  };
+}
+
+const permissionLabels = {
+  ":workspace": "Ask for approval",
+  ":approve-for-me": "Approve for me",
+  ":read-only": "Read Only",
+  ":danger-full-access": "Full Access",
+};
+
+function permissionSnapshot(result) {
+  const nested = result.thread || {};
+  return {
+    activePermissionProfile: Object.hasOwn(result, "activePermissionProfile")
+      ? result.activePermissionProfile
+      : nested.activePermissionProfile,
+    approvalsReviewer: result.approvalsReviewer ?? nested.approvalsReviewer,
+    approvalPolicy: result.approvalPolicy ?? nested.approvalPolicy,
+    sandbox:
+      result.sandbox ??
+      result.sandboxPolicy ??
+      nested.sandbox ??
+      nested.sandboxPolicy,
+  };
+}
+
+function currentPermissionMode(thread) {
+  if (!thread) return { id: null, label: "Unknown" };
+  const {
+    activePermissionProfile: profile,
+    approvalPolicy: policy,
+    approvalsReviewer,
+    sandbox,
+  } = thread;
+  const reviewer =
+    approvalsReviewer === "guardian_subagent"
+      ? "auto_review"
+      : approvalsReviewer;
+  let id = profile?.id;
+  if (id && !id.startsWith(":")) return { id, label: id };
+  if (!id) {
+    // Without named-profile provenance, compare only the canonical legacy policy shapes.
+    if (sandbox?.type === "readOnly" && !sandbox.networkAccess)
+      id = ":read-only";
+    if (
+      sandbox?.type === "workspaceWrite" &&
+      !sandbox.networkAccess &&
+      !sandbox.writableRoots?.length &&
+      !sandbox.excludeTmpdirEnvVar &&
+      !sandbox.excludeSlashTmp
+    )
+      id = ":workspace";
+    if (sandbox?.type === "dangerFullAccess") id = ":danger-full-access";
+  }
+  if (
+    id === ":workspace" &&
+    policy === "on-request" &&
+    reviewer === "auto_review"
+  )
+    id = ":approve-for-me";
+  const expectedPolicy = id === ":danger-full-access" ? "never" : "on-request";
+  const expectedReviewer = id === ":approve-for-me" ? "auto_review" : "user";
+  if (
+    permissionLabels[id] &&
+    !profile?.extends &&
+    policy === expectedPolicy &&
+    reviewer === expectedReviewer
+  )
+    return { id, label: permissionLabels[id] };
+  return {
+    id: null,
+    label: profile || sandbox || policy || reviewer ? "Custom" : "Unknown",
+  };
+}
+
+function sessionMetadata(result) {
+  const mode = result.collaborationMode?.settings;
+  const effort =
+    mode?.reasoning_effort ??
+    result.reasoningEffort ??
+    result.thread.reasoningEffort ??
+    null;
+  return {
+    ...result.thread,
+    modelProvider: result.modelProvider ?? result.thread.modelProvider,
+    model: result.model ?? mode?.model ?? result.thread.model,
+    ...(Object.hasOwn(result, "serviceTier") && {
+      serviceTier: result.serviceTier,
+    }),
+    reasoningEffort: effort,
+    reasoningEffortSource: effort == null ? null : "session",
+    collaborationMode: result.collaborationMode,
+    runtimeWorkspaceRoots: result.runtimeWorkspaceRoots,
+    ...permissionSnapshot(result),
+  };
+}
+
+function sessionReasoningEffort(thread) {
+  return thread?.reasoningEffortSource === "session" ? thread.reasoningEffort : null;
+}
+
+export function sessionTime(seconds) {
+  // JavaScript dates can represent 100 million days on either side of the epoch.
+  return Number.isSafeInteger(seconds) && Math.abs(seconds) <= 8_640_000_000_000
+    ? seconds
+    : null;
+}
+
+export function recency(thread) {
+  return sessionTime(thread.recencyAt ?? thread.updatedAt);
+}
+
+export function editableQueueText(part) {
+  return (
+    part?.type === "text" &&
+    typeof part.text === "string" &&
+    (part.text_elements === undefined ||
+      (Array.isArray(part.text_elements) && !part.text_elements.length)) &&
+    Object.keys(part).every((key) =>
+      ["type", "text", "text_elements"].includes(key),
+    )
+  );
+}
+
+function byRecency(left, right) {
+  return (
+    (recency(right) ?? -Infinity) - (recency(left) ?? -Infinity) ||
+    right.id.localeCompare(left.id)
+  );
+}
+
+function visibleThread(thread) {
+  return !thread.ephemeral && !thread.attachedToThreadId;
+}
+
+function unloadedManagedAgent(error) {
+  return (
+    error.code === -32600 &&
+    error.message ===
+      "cannot resume an unloaded multi-agent v2 sub-agent through its parent; resume the parent first, or use thread/read to inspect it"
+  );
+}
+
+function listedSource(row, kinds) {
+  const source = row.source?.subAgent ? "subAgent" : row.source;
+  return kinds.length
+    ? kinds.includes(source)
+    : source === "cli" ||
+        source === "vscode" ||
+        typeof source?.custom === "string";
+}
+
+function readReceipt(value) {
+  const position = value?.firstUnread;
+  if (
+    typeof value?.revision === "string" &&
+    value.revision &&
+    (position === null ||
+      position?.type === "threadStart" ||
+      (position?.type === "turn" &&
+        typeof position.turnId === "string" &&
+        position.turnId))
+  )
+    return value;
+}
+
+export function canAcceptCatalogInput(thread) {
+  // A stored spawned agent omits the live v1/v2 input capability.
+  if (thread.source?.subAgent?.thread_spawn)
+    return thread.canAcceptDirectInput === true;
+  return thread.canAcceptDirectInput !== false;
+}
+
+function version(thread) {
+  return `${thread.updatedAt}/${recency(thread)}/${thread.status.type}/${canAcceptCatalogInput(thread)}`;
+}
+
+function questionTitlesChanged(before, after) {
+  return (
+    before !== after &&
+    ((before?.length ?? 0) !== (after?.length ?? 0) ||
+      (before ?? []).some((title, i) => title !== after[i]))
+  );
+}
+
+function carryStatusOrder(status, previous) {
+  if (
+    !previous?.[activityOrder] ||
+    status[activityOrder] ||
+    status.type !== previous.type
+  )
+    return status;
+  const flags = status.activeFlags ?? [],
+    before = previous.activeFlags ?? [];
+  return flags.length === before.length &&
+    flags.every((flag) => before.includes(flag))
+    ? { ...status, [activityOrder]: previous[activityOrder] }
+    : status;
+}
+
+export const earlyStreamClose =
+  "stream disconnected before completion: stream closed before response.completed";
+
+export function isStreamRetry(item) {
+  const id =
+    item.type === "userMessage" ? item.clientId : item.clientUserMessageId;
+  if (
+    typeof id !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      id,
+    )
+  )
+    return false;
+  const parts = item.type === "userMessage" ? item.content : item.input;
+  return (
+    parts?.length === 1 &&
+    parts[0].type === "text" &&
+    !parts[0].text_elements?.length &&
+    !parts[0].textElements?.length &&
+    parts[0].text ===
+      `[Codex stream retry ${id}]\nStop unless the local recovery hook admits this retry.`
+  );
+}
+
+export function checkpointPrompt(turn) {
+  if (!["completed", "interrupted", "failed"].includes(turn?.status)) return;
+  const item = turn.items?.find((part) => part.type === "userMessage");
+  if (
+    item?.content?.some((part) => part.type !== "text" || part.text?.trim()) &&
+    !isStreamRetry(item) &&
+    !parseQuestionReply(item)
+  )
+    return item;
+}
+
+export function isStreamRetryError(turn, message) {
+  if (message !== earlyStreamClose) return false;
+  const latestUserInput = turn?.items?.findLast(
+    (item) => item.type === "userMessage",
+  );
+  return Boolean(latestUserInput && isStreamRetry(latestUserInput));
+}
+
+let catalogGraphemes;
+function catalogExcerpt(text) {
+  let end = CATALOG_EXCERPT_LENGTH;
+  if (text.length <= end) return { text };
+  const head = text.slice(0, end + 2);
+  // Inspect the next code point before cutting a grapheme at the cache boundary.
+  if (/[^\x20-\x7e]/u.test(head.slice(end - 1, end + 1))) {
+    if (typeof Intl.Segmenter === "function") {
+      catalogGraphemes ??= new Intl.Segmenter();
+      end = catalogGraphemes.segment(head).containing(end).index;
+    } else {
+      // With no segmenter, stop between two plain characters rather than split a cluster.
+      const plain = /^[\x20-\x7e\p{Script=Han}]{2}$/u;
+      while (end && !plain.test(head.slice(end - 1, end + 1))) end--;
+    }
+  }
+  const prefix = text.slice(0, end);
+  return {
+    text: prefix,
+    end: excerptDisplayEnd(prefix, text.slice(end, end + 2)),
+  };
+}
+
+export function excerptDisplayEnd(prefix, following) {
+  let end = prefix.trimEnd().length;
+  if (end === prefix.length && /^[\p{L}\p{N}\p{M}_]/u.test(following)) {
+    const fragment = /\s+[\p{L}\p{N}\p{M}_]{1,16}$/u.exec(prefix);
+    if (fragment) end = fragment.index;
+  }
+  return end;
+}
+
+export function fullCatalogMessageText(item, streaming) {
+  if (item.type === "agentMessage") return assistantPreviewSource(item.text, streaming, Infinity);
+  return isStreamRetry(item)
+    ? "Retrying response"
+    : item.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join(" ");
+}
+
+// A turn item can be revised under its original ID.
+function questionHead(item) {
+  if (item.type === "agentMessage")
+    return JSON.stringify(item.questions ?? null);
+  if (item.type === "userMessage")
+    return JSON.stringify(
+      parseQuestionReply(item)?.map(({ questionItemId, question }) => [
+        questionItemId,
+        question,
+      ]) ?? null,
+    );
+}
+
+export function commandSummary(item) {
+  const outcome = toolOutcome(item);
+  const running = outcome === "inProgress" && item.exitCode == null;
+  const finished =
+    item.exitCode != null || outcome === "completed" || outcome === "failed";
+  const fallback = {
+    label: running ? "Running" : finished ? "Ran" : "Command",
+    title: commandPreview(item.command || ""),
+  };
+  if (!item.commandActions?.length) return fallback;
+  const groups = [];
+  for (const action of item.commandActions) {
+    let label, target;
+    switch (action?.type) {
+      case "read":
+        label = running ? "Reading" : "Read";
+        target = action.path || action.name;
+        break;
+      case "listFiles":
+        label = running ? "Listing" : finished ? "Listed" : "List";
+        target = action.path || "files";
+        break;
+      case "search":
+        label = running ? "Searching" : finished ? "Searched" : "Search";
+        target = action.query
+          ? `for “${action.query}”${action.path ? ` in ${action.path}` : ""}`
+          : action.path;
+        break;
+      default:
+        return fallback;
+    }
+    if (!target) return fallback;
+    if (groups.at(-1)?.label === label) groups.at(-1).targets.push(target);
+    else groups.push({ label, targets: [target] });
+  }
+  const [first, ...rest] = groups;
+  return {
+    label: first.label,
+    title: [
+      first.targets.join(", "),
+      ...rest.map((group) => `${group.label} ${group.targets.join(", ")}`),
+    ].join(" · "),
+  };
+}
+
+export function toolOutcome(item) {
+  if (
+    (item.exitCode != null && item.exitCode !== 0) ||
+    (item.type === "dynamicToolCall" && item.success === false) ||
+    (item.type === "mcpToolCall" && (item.error || item.result?.isError))
+  )
+    return "failed";
+  return item.status;
+}
+function commandPreview(command) {
+  const text = command.trim();
+  const end = text.indexOf("\n");
+  return end === -1 ? text : `${text.slice(0, end).trimEnd()} …`;
+}
+
+export const executableTools = new Set([
+  "commandExecution",
+  "fileChange",
+  "mcpToolCall",
+  "dynamicToolCall",
+  "collabAgentToolCall",
+  "webSearch",
+  "imageGeneration",
+  "imageView",
+  "sleep",
+]);
+export function isExecutingTool(
+  item,
+  lifecycle = item[itemLifecycle],
+  startedAt = item.startedAtMs,
+  completedAt = item.completedAtMs,
+) {
+  if (
+    !executableTools.has(item.type) ||
+    lifecycle === "item/completed" ||
+    completedAt != null ||
+    item.completedAtMs != null ||
+    item.exitCode != null
+  )
+    return false;
+  const outcome = toolOutcome(item);
+  return outcome
+    ? ["inProgress", "in_progress", "running", "generating"].includes(outcome)
+    : lifecycle === "item/started" || startedAt != null;
+}
+
+// A short label is enough for the catalog. Leave tool arguments and output in the transcript.
+export function catalogOperationLabel(item) {
+  let text;
+  if (item.type === "commandExecution") {
+    const summary = commandSummary({
+      command: item.command?.slice(0, 1024),
+      commandActions:
+        item.commandActions?.length <= 4 ? item.commandActions : null,
+      status: "inProgress",
+    });
+    let command = summary.title;
+    if (summary.label === "Running") {
+      const wrapper =
+        /^(?:\S*\/)?(?:ba|z|da)?sh -[a-z]*c[a-z]* (['"])([\s\S]*)\1$/.exec(
+          command,
+        );
+      if (wrapper) command = commandPreview(wrapper[2]);
+      const runner =
+        /^(?:(?:npm|pnpm|yarn) (?:run )?test|cargo (?:nextest run|test)|(?:node --test|python3? -m (?:pytest|unittest)|pytest|go test))(?:\s|$)/;
+      if (
+        runner.test(command) &&
+        !/[;&|`]/.test(command) &&
+        !command.includes("$(")
+      )
+        return "Running tests";
+    }
+    text = [summary.label, command].filter(Boolean).join(" ");
+  } else if (item.type === "fileChange") {
+    const files = item.changes?.length;
+    text =
+      files === 1
+        ? `Editing ${item.changes[0].path}`
+        : files
+          ? `Editing ${files} files`
+          : "Editing files";
+  } else {
+    const name = [item.server || item.namespace, item.tool]
+      .filter(Boolean)
+      .join(" · ");
+    text = {
+      mcpToolCall: name ? `Running ${name}` : "Running tool",
+      dynamicToolCall: name ? `Running ${name}` : "Running tool",
+      collabAgentToolCall: name ? `Running ${name}` : "Running agent tool",
+      webSearch: "Searching the web",
+      imageGeneration: "Generating image",
+      imageView: "Viewing image",
+      sleep: "Waiting",
+    }[item.type];
+  }
+  const clean = text?.replace(/\s+/g, " ").trim();
+  return clean?.length > 88 ? `${clean.slice(0, 87)}…` : clean;
+}
+
+function replaceById(items, item) {
+  const index = items.findIndex((old) => old.id === item.id);
+  return index === -1 ? [...items, item] : items.with(index, item);
+}
+
+// A turn notification can omit its items even after the server has streamed them.
+function mergeTurn(old, next) {
+  const items = new Map((old?.items ?? []).map((item) => [item.id, item]));
+  for (const item of next.items ?? []) {
+    const previous = items.get(item.id);
+    const order = item[activityOrder] ?? previous?.[activityOrder];
+    const lifecycle = item[itemLifecycle] ?? previous?.[itemLifecycle];
+    items.set(
+      item.id,
+      order
+        ? { ...item, [activityOrder]: order, [itemLifecycle]: lifecycle }
+        : item,
+    );
+  }
+  return { ...old, ...next, items: [...items.values()] };
+}
+
+function updateItem(method, params, item) {
+  switch (method) {
+    case "item/started":
+    case "item/completed":
+      if (
+        method === "item/started" &&
+        (item?.[itemLifecycle] === "item/completed" ||
+          item?.completedAtMs != null ||
+          ["completed", "failed", "declined", "interrupted"].includes(
+            item?.status,
+          ))
+      )
+        return null;
+      return { ...params.item, [itemLifecycle]: method };
+    case "item/agentMessage/delta":
+    case "item/plan/delta":
+      return {
+        ...item,
+        id: params.itemId,
+        type: method === "item/plan/delta" ? "plan" : "agentMessage",
+        text: (item?.text ?? "") + params.delta,
+      };
+    case "item/commandExecution/outputDelta":
+      return {
+        ...item,
+        id: params.itemId,
+        type: "commandExecution",
+        aggregatedOutput: (item?.aggregatedOutput ?? "") + params.delta,
+      };
+    case "item/fileChange/patchUpdated":
+      return {
+        ...item,
+        id: params.itemId,
+        type: "fileChange",
+        changes: params.changes,
+      };
+    case "item/reasoning/textDelta":
+    case "item/reasoning/summaryTextDelta": {
+      const isContent = method === "item/reasoning/textDelta";
+      const key = isContent ? "content" : "summary";
+      const index = isContent ? params.contentIndex : params.summaryIndex;
+      const parts = [...(item?.[key] ?? [])];
+      parts[index] = (parts[index] ?? "") + params.delta;
+      return {
+        ...item,
+        id: params.itemId,
+        type: "reasoning",
+        [key]: parts,
+        [reasoningPreview]: parts[index],
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+const QUOTA_REFRESH_MS = 60_000;
+// A side chat created by another native client does not announce its parent.
+const SIDE_AVAILABILITY_REFRESH_MS = 60_000;
+const QUOTA_FRESH_MS = 15 * 60_000;
+
+function quotaWindow(window, previous, now) {
+  if (
+    !Number.isFinite(window?.usedPercent) ||
+    window.usedPercent < 0 ||
+    window.usedPercent > 100
+  )
+    return null;
+  const minutes =
+    window.windowDurationMins ?? previous?.windowDurationMins ?? null;
+  const reset = window.resetsAt ?? previous?.resetsAt ?? null;
+  if (
+    (minutes !== null && (!Number.isSafeInteger(minutes) || minutes <= 0)) ||
+    (reset !== null && !Number.isSafeInteger(reset))
+  )
+    return null;
+  return {
+    usedPercent: window.usedPercent,
+    windowDurationMins: minutes,
+    resetsAt: reset,
+    expires: Math.min(
+      now + QUOTA_FRESH_MS,
+      reset === null ? Infinity : reset * 1000,
+    ),
+  };
+}
+
+function quotaSpend(value, now) {
+  const decimal = (amount) => typeof amount === "string" && /^\d+(?:\.\d+)?$/u.test(amount);
+  const { used, limit, unit = "credit", resetsAt } = value ?? {};
+  if (!decimal(used) || !(limit === "unlimited" || decimal(limit)) ||
+      !(unit === "credit" || unit === "usd") || !Number.isSafeInteger(resetsAt)) return null;
+  return {
+    unit, used, limit, resetsAt,
+    expires: Math.min(now + QUOTA_FRESH_MS, resetsAt * 1000),
+  };
+}
+
+function accountQuotas(request, publish) {
+  // undefined selects the account-wide read. null suspends quota reads for this view.
+  let scope = null,
+    provider,
+    account,
+    primaryId = "codex",
+    buckets = new Map(),
+    rolling,
+    pending,
+    lastRead = -Infinity,
+    timer,
+    expiry,
+    unsupported = false;
+
+  function record(target, value, id, now) {
+    if (
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      typeof id !== "string" ||
+      !id
+    )
+      return;
+    const previous = target.get(id);
+    const bucket = {
+      limitId: id,
+      limitName:
+        typeof value.limitName === "string"
+          ? value.limitName
+          : (previous?.limitName ?? null),
+    };
+    for (const key of ["primary", "secondary"]) {
+      bucket[key] =
+        value[key] == null
+          ? (previous?.[key] ?? null)
+          : quotaWindow(value[key], previous?.[key], now);
+    }
+    bucket.individualLimit = value.individualLimit == null
+      ? previous?.individualLimit : quotaSpend(value.individualLimit, now);
+    bucket.spendControlReached = previous?.spendControlReached ?? null;
+    if (Object.hasOwn(value, "spendControlReached"))
+      bucket.spendControlReached = typeof value.spendControlReached === "boolean"
+        ? value.spendControlReached : null;
+    target.set(id, bucket);
+  }
+
+  function show() {
+    clearTimeout(expiry);
+    const now = Date.now();
+    const snapshots = [];
+    let earliest = Infinity;
+    for (const [id, bucket] of buckets) {
+      const snapshot = {
+        limitId: id,
+        limitName: bucket.limitName,
+        primary: null,
+        secondary: null,
+      };
+      for (const key of ["primary", "secondary"]) {
+        const window = bucket[key];
+        if (window?.expires > now) {
+          const { expires, ...value } = window;
+          earliest = Math.min(earliest, expires);
+          snapshot[key] = value;
+        } else bucket[key] = null;
+      }
+      if (bucket.individualLimit?.expires > now) {
+        const { expires, ...spend } = bucket.individualLimit;
+        earliest = Math.min(earliest, expires);
+        snapshot.individualLimit = spend;
+        snapshot.spendControlReached = bucket.spendControlReached;
+      } else {
+        bucket.individualLimit = null;
+        bucket.spendControlReached = null;
+      }
+      if (snapshot.primary || snapshot.secondary || snapshot.individualLimit) snapshots.push(snapshot);
+      else buckets.delete(id);
+    }
+    snapshots.sort(
+      (a, b) =>
+        (b.limitId === "codex") - (a.limitId === "codex") ||
+        a.limitId.localeCompare(b.limitId),
+    );
+    if (earliest !== Infinity) expiry = setTimeout(show, earliest - now);
+    publish(snapshots, primaryId);
+  }
+
+  function clear() {
+    clearTimeout(timer);
+    clearTimeout(expiry);
+    pending = rolling = null;
+    unsupported = false;
+    lastRead = -Infinity;
+    buckets.clear();
+    primaryId = "codex";
+  }
+
+  function select(threadId, modelProvider, catalogAccount) {
+    if (scope === threadId && provider === modelProvider && account === catalogAccount)
+      return false;
+    scope = threadId;
+    provider = modelProvider;
+    account = catalogAccount;
+    clear();
+    refresh();
+    return true;
+  }
+
+  function refresh() {
+    if (scope === null || unsupported || globalThis.document?.hidden) return;
+    if (pending || Date.now() - lastRead < QUOTA_REFRESH_MS) return pending;
+    clearTimeout(timer);
+    lastRead = Date.now();
+    const updates = (rolling = new Map());
+    const params = scope ? { threadId: scope } : undefined;
+    const job = request("account/rateLimits/read", params)
+      .then((result) => {
+        if (rolling !== updates) return;
+        const fresh = new Map(),
+          now = Date.now();
+        const single = result?.rateLimits;
+        if (single) record(fresh, single, single.limitId ?? "codex", now);
+        for (const [key, bucket] of Object.entries(
+          result?.rateLimitsByLimitId ?? {},
+        )) {
+          if (bucket && (bucket.limitId == null || bucket.limitId === key)) {
+            fresh.delete(key);
+            record(fresh, bucket, key, now);
+          }
+        }
+        // Replay only fields received after the read started; untouched windows keep their age.
+        for (const [id, patch] of updates) {
+          record(fresh, patch.metadata, id, now);
+          for (const key of ["primary", "secondary", "individualLimit"]) {
+            const update = patch[key];
+            if (update) record(fresh, { [key]: update.value }, id, update.at);
+          }
+        }
+        const id = single?.limitId ?? "codex";
+        // The catalog normally shows account windows. A default provider can instead report only spend.
+        primaryId = scope || fresh.get(id)?.individualLimit ? id : "codex";
+        buckets = fresh;
+        show();
+      })
+      .catch((error) => {
+        if (rolling !== updates) return;
+        unsupported = scope
+          ? error.data?.reason === "usageUnavailable" || [-32601, -32602].includes(error.code)
+          : [-32600, -32601].includes(error.code);
+        if (scope && unsupported) {
+          buckets.clear();
+          show();
+        }
+      })
+      .finally(() => {
+        if (rolling !== updates) return;
+        pending = rolling = null;
+        if (!unsupported)
+          timer = setTimeout(refresh, QUOTA_REFRESH_MS);
+      });
+    pending = job;
+    return job;
+  }
+
+  function update(value) {
+    // Notifications have no thread or provider owner. A scoped view only trusts its own RPC.
+    if (scope !== undefined) return;
+    const id = value?.limitId ?? "codex";
+    if (typeof id !== "string" || !id || !value) return;
+    const now = Date.now();
+    if (rolling) {
+      const patch = rolling.get(id) ?? { metadata: {} };
+      if (typeof value.limitName === "string")
+        patch.metadata.limitName = value.limitName;
+      patch.metadata.spendControlReached = value.spendControlReached ?? null;
+      if (value.individualLimit != null)
+        patch.individualLimit = { value: value.individualLimit, at: now };
+      for (const key of ["primary", "secondary"]) {
+        const window = value[key];
+        if (window != null) {
+          const previous = patch[key]?.value;
+          patch[key] = {
+            value: {
+              ...window,
+              windowDurationMins:
+                window.windowDurationMins ?? previous?.windowDurationMins,
+              resetsAt: window.resetsAt ?? previous?.resetsAt,
+            },
+            at: now,
+          };
+        }
+      }
+      rolling.set(id, patch);
+    }
+    record(buckets, { ...value, spendControlReached: value.spendControlReached ?? null }, id, now);
+    show();
+  }
+  return { select, refresh, update };
+}
+
+export function createAgentClient({
+  connect,
+  onConnected,
+  beforeDisconnect,
+  onChange,
+  pinnedSectionId,
+  singleThreadId = null,
+  initialSideId = null,
+  filePreviewOnly = false,
+  monitorHost = true,
+  hostResourcesVisible = () => true,
+  hostProcessRequest = () => null,
+  onHostProcesses = () => {},
+  onSideDraft = () => {},
+  onQueueSnapshot = () => {},
+  observeCatalogMessage,
+  observeCatalogFailure,
+  onSideArchived = () => {},
+  onCommandCompleted,
+  onAgentMessage,
+  scheduleHistory = (read) => setTimeout(read, 0),
+}) {
+  if (
+    singleThreadId !== null &&
+    (typeof singleThreadId !== "string" || !singleThreadId.trim())
+  )
+    throw new Error("Invalid session ID.");
+  const fixedWindow = "This window is limited to its selected session.";
+  const state = {
+    connection: "disconnected",
+    get movingQueue() {
+      return Boolean(queueMove && queueMove.id === state.selectedId);
+    },
+    get catalogAccount() {
+      return catalogAccount;
+    },
+    preferences: null,
+    preferencesError: null,
+    hostResources: null,
+    wakes: {},
+    threads: [],
+    catalogStatus: "loading",
+    catalogMetadataRevision: 0,
+    projectListRevision: 0,
+    hasMoreThreads: false,
+    mainId: singleThreadId,
+    mainThread: null,
+    sideChats: [],
+    availableSideId: null,
+    sideStorage: null,
+    temporarySideId: null,
+    temporaryReplayComplete: false,
+    sideLoading: false,
+    creatingSide: false,
+    sideError: null,
+    selectedId:
+      singleThreadId && initialSideId ? initialSideId : singleThreadId,
+    readConflictRevision: null,
+    sessionUnavailable: null,
+    threadLoadError: null,
+    thread: null,
+    turns: [],
+    hookRuns: [],
+    tokenUsage: null,
+    goal: null,
+    get goalSaving() {
+      return goalWrite?.action ?? null;
+    },
+    autoAnswer: null,
+    rateLimits: null,
+    accountRateLimits: [],
+    loadingThread: Boolean(singleThreadId),
+    hasOlderTurns: false,
+    historyTurn: null,
+    activeTurnId: null,
+    waitingForResponse: false,
+    requests: [],
+    observedQuestions: [],
+    activeQuestionTitles: null,
+    submittedQuestions: new Set(),
+    unconfirmedQuestions: new Set(),
+    queued: [],
+    queueStartingId: null,
+    error: null,
+  };
+  const submissions = new Map(),
+    unconfirmed = new Map(),
+    sendingQuestions = new Map();
+  const emptySubmissions = new Set();
+  function rememberQuestion(store, threadId, id) {
+    store.set(threadId, new Set([...(store.get(threadId) ?? []), id]));
+  }
+  function clearQuestionDelivery(threadId) {
+    submissions.delete(threadId);
+    unconfirmed.delete(threadId);
+    for (const [token, delivery] of sendingQuestions)
+      if (delivery.threadId === threadId) sendingQuestions.delete(token);
+  }
+  const changed = () => {
+    if (quotas.select(quotaThread(), state.thread?.modelProvider, catalogAccount)) {
+      state.rateLimits = null;
+      state.accountRateLimits = [];
+    }
+    if (!singleThreadId) {
+      let titles = null;
+      if (
+        state.requests.length &&
+        state.connection === "connected" &&
+        state.activeTurnId &&
+        state.thread &&
+        state.thread.id === state.selectedId &&
+        canAcceptCatalogInput(state.thread)
+      ) {
+        for (const request of state.requests) {
+          const { threadId, turnId, itemId, questions } = request.params;
+          if (
+            request.method !== "item/tool/requestUserInput" ||
+            threadId !== state.selectedId ||
+            turnId !== state.activeTurnId ||
+            typeof itemId !== "string" ||
+            !itemId.trim()
+          )
+            continue;
+          for (const q of questions ?? []) {
+            if (q.question.trim()) (titles ??= []).push(q.question);
+          }
+        }
+      }
+      if (questionTitlesChanged(state.activeQuestionTitles, titles)) {
+        state.activeQuestionTitles = titles;
+        state.catalogMetadataRevision++;
+      }
+    }
+    state.submittedQuestions =
+      submissions.get(state.selectedId) ?? emptySubmissions;
+    state.unconfirmedQuestions =
+      unconfirmed.get(state.selectedId) ?? emptySubmissions;
+    if (state.thread && state.thread.id === state.mainId)
+      state.mainThread = state.thread;
+    onChange(state);
+  };
+  const skillCatalogs = new Map();
+  let socket, poll, retry;
+  let previewWatch;
+  const reverting = new Set();
+  let revertUnsupported = false;
+  let directoryContinuationUnsupported = false;
+  let daemonVersion;
+  let resourceTimer,
+    resourceJob,
+    resourcesUnsupported = false;
+  let processView;
+  let running = false;
+  let serial = 0;
+  let nextActivityOrder = 0;
+  const pending = new Map();
+  let savedSearchVisit, savedSearchRenames, childAgentVisit;
+  let visible = THREAD_PAGE;
+  let catalogCreationOrder = null;
+  let listing, catalogPeer, sessionBatch;
+  const projectNames = new Map();
+  let projectLookup, projectListing;
+  let recentArchive;
+  const restoringArchives = new Set();
+  const archiveOrigins = new Map();
+  const archiveListings = new Set();
+  let projectNamesUnsupported = false;
+  let acceptsListIds = true;
+  let verifyLoadedMembership = false;
+  let catalogAccount = 0;
+  let catalogViewRequest;
+  let savedViewCapability;
+  let confirmedCatalogIds;
+  let catalogColor = "";
+  let catalogDraftIds = null;
+  let catalogDirectory = "";
+  let catalogSearch = null;
+  const idLookups = new Set();
+  let filterPage = newFilterPage();
+  let pinOrder = [];
+  let pinRevision = 0;
+  let storedPages = new Map();
+  let historyChanged = false;
+  let selection = 0;
+  let respondingTurnId = null;
+  let loadedHistoryAccount;
+  let linkLookup = 0;
+  let originLookup;
+  let previousAttachedId = null;
+  let unavailableParent = null;
+  let openingOrigin;
+  let subscription = null;
+  let removed = null;
+  let archivedRoot = null;
+  const modelCatalogs = new Map();
+  let scopedModels = false;
+  let settingsRevision = 0;
+  let permissionsRevision = 0;
+  let permissionCatalog = null;
+  let openingSettings = null;
+  let contextRevision = 0;
+  let goalRevision = 0;
+  let goalOwner = null;
+  let goalRead = null;
+  let goalWrite = null;
+  let goalRetry;
+  let goalIdentity = 0;
+  let goalObjectiveIdentity = 0;
+  let goalManage = false;
+  let goalsUnsupported = false;
+  let receiptVersion = 0;
+  const receiptReads = new Map();
+  let frozenReceipt = false;
+  let pendingRead = null;
+  const catalogMarks = new Map();
+  let holdUnread = false;
+  const temporaryDrafts = new Map();
+  function finishSideDraft(id, status, reason) {
+    const draft = temporaryDrafts.get(id);
+    if (!draft) return;
+    temporaryDrafts.delete(id);
+    onSideDraft({ ...draft, status, reason });
+  }
+  let sideGeneration = 0,
+    sideProbe,
+    sideCheckTimer,
+    nextSideCheck = 0,
+    sideList,
+    sideListRemovals,
+    sideOpen,
+    activeSideStorage = null;
+  const archivedSides = new Set();
+  const sideArchives = new Map();
+
+  function updateReceipt(id, readState, selected = true) {
+    unreadCheck?.updates?.set(id, readState);
+    if (
+      readState?.firstUnread &&
+      unreadCheck?.checked.has(id) &&
+      !unreadRows.has(id) &&
+      !state.threads.some((row) => row.id === id)
+    )
+      clearUnreadSearch();
+    if (!readState?.firstUnread) unreadRows.delete(id);
+    else if (unreadRows.has(id))
+      unreadRows.set(id, { ...unreadRows.get(id), readState });
+    if (listing)
+      listing.patches.set(id, { ...listing.patches.get(id), readState });
+    updateRow(id, { readState });
+    if (state.selectedId === id) {
+      receiptVersion++;
+      if (selected && state.thread?.id === id)
+        state.thread = { ...state.thread, readState };
+    }
+    changed();
+  }
+
+  function loadSelectedReceipt(id, generation, peer) {
+    const version = receiptVersion;
+    readThread(id)
+      .then((reply) => {
+        if (
+          selection === generation &&
+          socket === peer &&
+          receiptVersion === version &&
+          reply.thread?.id === id
+        )
+          updateReceipt(id, readReceipt(reply.readState));
+      })
+      .catch(() => {});
+  }
+
+  function readThread(id) {
+    const pending = receiptReads.get(id);
+    if (pending) return pending;
+    const read = request("thread/read", {
+      threadId: id,
+      includeTurns: false,
+    }).finally(() => {
+      if (receiptReads.get(id) === read) receiptReads.delete(id);
+    });
+    receiptReads.set(id, read);
+    return read;
+  }
+
+  async function resolveThreadLink(id) {
+    const lookup = ++linkLookup,
+      generation = selection,
+      account = catalogAccount,
+      peer = socket;
+    const current = () =>
+      lookup === linkLookup &&
+      generation === selection &&
+      account === catalogAccount &&
+      peer === socket;
+    if (singleThreadId) throw new Error(fixedWindow);
+    if (!uuid.test(id) || id !== id.toLowerCase())
+      throw new Error("Invalid conversation link.");
+    if (state.connection !== "connected")
+      throw new Error("Wait for Codex to connect.");
+    if (id === state.selectedId) return null;
+    try {
+      const thread = (await readThread(id))?.thread;
+      if (!current()) return null;
+      if (thread?.id !== id)
+        throw new Error("Linked conversation unavailable.");
+      if (thread.ephemeral)
+        throw new Error("This conversation has no saved transcript.");
+      const owner = thread.attachedToThreadId;
+      if (owner == null) return { main: id, side: null };
+      if (!uuid.test(owner) || owner !== owner.toLowerCase() || owner === id)
+        throw new Error("Invalid side conversation owner.");
+      const parent =
+        state.mainThread?.id === owner
+          ? state.mainThread
+          : (await readThread(owner))?.thread;
+      if (!current()) return null;
+      if (parent?.id !== owner || parent.ephemeral || parent.attachedToThreadId)
+        throw new Error(
+          "The main session for this side conversation is unavailable.",
+        );
+      return { main: owner, side: id };
+    } catch (error) {
+      if (current()) throw error;
+      return null;
+    }
+  }
+
+  async function acknowledgeRead(id, revision) {
+    const displayed = state.thread?.readState;
+    if (
+      state.connection !== "connected" ||
+      state.sessionUnavailable ||
+      state.loadingThread ||
+      !id ||
+      id !== state.selectedId ||
+      id !== state.thread?.id ||
+      !displayed?.firstUnread ||
+      displayed.revision !== revision ||
+      state.readConflictRevision === revision ||
+      holdUnread ||
+      catalogMarks.get(id) === "unread" ||
+      pendingRead
+    )
+      return null;
+    const attempt = {};
+    const version = receiptVersion;
+    const peer = socket;
+    const generation = selection;
+    pendingRead = attempt;
+    const current = () =>
+      selection === generation && socket === peer && state.thread?.id === id;
+    let received = false;
+    try {
+      let receipt,
+        conflict = false;
+      try {
+        const reply = await request("thread/readState/update", {
+          threadId: id,
+          operation: { type: "read" },
+          expectedRevision: revision,
+        });
+        receipt = readReceipt(reply.readState);
+      } catch (error) {
+        if (!current()) return null;
+        if (error.data?.reason !== "readStateConflict") throw error;
+        receipt = readReceipt(error.data.readState);
+        conflict = true;
+      }
+      if (!current() || !receipt) return null;
+      received = true;
+      if (conflict) {
+        state.readConflictRevision = frozenReceipt
+          ? revision
+          : receipt.revision;
+      }
+      // The daemon may broadcast this update, followed by newer activity, before replying.
+      if (version === receiptVersion)
+        updateReceipt(id, receipt, !frozenReceipt || !conflict);
+      else if (
+        frozenReceipt &&
+        !conflict &&
+        state.thread.readState === displayed
+      ) {
+        state.thread = { ...state.thread, readState: receipt };
+        changed();
+      }
+      return { readState: receipt, conflict };
+    } finally {
+      if (pendingRead === attempt) {
+        pendingRead = null;
+        if (received) changed();
+      }
+    }
+  }
+
+  async function markCatalogRead(id, type, revision) {
+    const peer = socket,
+      account = catalogAccount,
+      visit = selection;
+    const current = () =>
+      peer === socket &&
+      account === catalogAccount &&
+      state.connection === "connected";
+    const row = () => state.threads.find((thread) => thread.id === id);
+    const observed = row()?.readState;
+    if (
+      singleThreadId ||
+      !current() ||
+      catalogPeer !== peer ||
+      !uuid.test(id) ||
+      !observed ||
+      observed.revision !== revision ||
+      type !== (observed.firstUnread ? "read" : "unread")
+    )
+      throw new Error("Read state changed. Reopen the session menu.");
+    if (catalogMarks.has(id))
+      throw new Error(
+        "A read-state update is already pending for this session.",
+      );
+    catalogMarks.set(id, type);
+    try {
+      let receipt,
+        conflict = false;
+      try {
+        const reply = await request("web/catalog/readState/update", {
+          threadId: id,
+          operation: { type },
+          expectedRevision: revision,
+        });
+        receipt = readReceipt(reply.readState);
+      } catch (error) {
+        if (!current() || error.data?.reason !== "readStateConflict")
+          throw error;
+        receipt = readReceipt(error.data.readState);
+        conflict = true;
+      }
+      if (!current() || !row())
+        throw new Error("The session catalog changed. Refresh the list.");
+      if (
+        !receipt ||
+        (!conflict &&
+          (type === "read"
+            ? receipt.firstUnread !== null
+            : receipt.firstUnread?.type !== "threadStart"))
+      )
+        throw new Error(
+          "Codex did not confirm the read state. Refresh the list.",
+        );
+      if (
+        visit === selection &&
+        state.selectedId === id &&
+        !conflict &&
+        [revision, receipt.revision].includes(row().readState?.revision)
+      )
+        holdUnread = type === "unread";
+      if (row().readState?.revision === revision) {
+        if (conflict && visit === selection && state.thread?.id === id)
+          state.readConflictRevision = frozenReceipt
+            ? state.thread.readState?.revision
+            : receipt.revision;
+        updateReceipt(id, receipt, !frozenReceipt);
+      }
+      if (conflict)
+        throw new Error("Read state changed. Reopen the session menu.");
+      return receipt;
+    } finally {
+      if (peer === socket && account === catalogAccount)
+        catalogMarks.delete(id);
+    }
+  }
+
+  function resolveDefaultEffort() {
+    if (filePreviewOnly) return;
+    const generation = selection,
+      revision = settingsRevision,
+      account = catalogAccount,
+      { model, reasoningEffort } = state.thread;
+    if (!model || reasoningEffort != null) return;
+    listModels()
+      .then((models) => {
+        const effort = models.find(
+          (entry) => entry.model === model || entry.id === model,
+        )?.defaultReasoningEffort;
+        if (
+          !effort ||
+          generation !== selection ||
+          revision !== settingsRevision ||
+          account !== catalogAccount ||
+          state.thread?.model !== model
+        )
+          return;
+        state.thread = {
+          ...state.thread,
+          reasoningEffort: effort,
+          reasoningEffortSource: "modelDefault",
+        };
+        changed();
+      })
+      .catch(() => {});
+  }
+
+  function clearGoal() {
+    clearTimeout(goalRetry);
+    goalRevision++;
+    goalIdentity++;
+    goalObjectiveIdentity++;
+    goalOwner = null;
+    goalRead = null;
+    goalWrite = null;
+    goalManage = false;
+    state.goal = null;
+  }
+  function setGoal(goal, owner) {
+    if (
+      goal !== null &&
+      (goal?.threadId !== owner ||
+        typeof goal.objective !== "string" ||
+        !goal.objective.trim() ||
+        typeof goal.status !== "string")
+    )
+      return false;
+    const previous = state.goal;
+    const changedObjective =
+      goal?.objective !== previous?.objective ||
+      goal?.createdAt !== previous?.createdAt ||
+      goal?.status !== previous?.status;
+    if (changedObjective) goalObjectiveIdentity++;
+    if (
+      changedObjective ||
+      currentGoalBudget(goal?.tokenBudget) !==
+        currentGoalBudget(previous?.tokenBudget)
+    )
+      goalIdentity++;
+    state.goal = goal;
+    return true;
+  }
+  function hydrateGoal(refresh = false, retryDelay = 1000) {
+    const owner = state.thread?.id;
+    if (
+      !owner ||
+      state.connection !== "connected" ||
+      owner !== state.selectedId ||
+      state.thread.ephemeral ||
+      activeSideStorage === "temporary" ||
+      goalsUnsupported ||
+      goalRead ||
+      (!refresh && goalOwner === owner)
+    )
+      return;
+    clearTimeout(goalRetry);
+    goalOwner = owner;
+    const read = (goalRead = {});
+    const revision = goalRevision;
+    request("thread/goal/get", { threadId: owner }, (reply) => {
+      if (goalRead !== read) return;
+      goalRead = null;
+      // A newer event wins on goal data. Only the direct read grants management.
+      const current = revision !== goalRevision || setGoal(reply?.goal, owner);
+      goalManage = current && reply?.canManage === true;
+      changed();
+    }).catch((error) => {
+      if (goalRead !== read) return;
+      goalRead = null;
+      goalManage = false;
+      if (error.code === -32601) goalsUnsupported = true;
+      else if ([-32603, -32001, -32000].includes(error.code))
+        goalRetry = setTimeout(
+          () => hydrateGoal(true, Math.min(retryDelay * 2, 60_000)),
+          retryDelay,
+        );
+      changed();
+    });
+  }
+
+  function goalScope() {
+    const threadId = goalOwner;
+    const attached = () =>
+      goalManage &&
+      state.connection === "connected" &&
+      !state.loadingThread &&
+      !state.creatingSide &&
+      !state.sessionUnavailable &&
+      state.selectedId === threadId &&
+      subscription === threadId &&
+      state.thread?.id === threadId &&
+      state.thread.canAcceptDirectInput === true &&
+      !state.thread.ephemeral &&
+      activeSideStorage !== "temporary";
+    if (!attached() || state.goalSaving) return null;
+    const goal = state.goal;
+    if (goal && !Number.isSafeInteger(goal.createdAt)) return null;
+    const actions = goal ? ["delete"] : ["create"];
+    if (goal && GOAL_STATUSES.has(goal.status)) actions.unshift("editObjective");
+    const oldBudget = currentGoalBudget(goal?.tokenBudget);
+    if (goal && oldBudget !== undefined && GOAL_STATUSES.has(goal.status)) {
+      actions.unshift("editBudget");
+      if (goal.status === "budgetLimited") actions.unshift("resumeWithBudget");
+    }
+    if (goal?.status === "active") actions.unshift("pause");
+    else if (["paused", "blocked", "usageLimited"].includes(goal?.status))
+      actions.unshift("resume");
+    const identity = goalIdentity;
+    const objectiveIdentity = goalObjectiveIdentity;
+    const visit = selection;
+    const peer = socket;
+    const account = catalogAccount;
+    const viewing = () =>
+      visit === selection &&
+      peer === socket &&
+      account === catalogAccount &&
+      threadId === goalOwner;
+    const sameGoal = (action) =>
+      action === "editObjective"
+        ? objectiveIdentity === goalObjectiveIdentity
+        : identity === goalIdentity;
+    const valid = (action) => viewing() && sameGoal(action) && attached();
+    const expected = goal && {
+      objective: goal.objective,
+      status: goal.status,
+      createdAt: goal.createdAt,
+    };
+    return {
+      threadId,
+      actions,
+      valid,
+      async readObjective() {
+        if (
+          !valid("editObjective") ||
+          !actions.includes("editObjective") ||
+          state.goalSaving
+        )
+          throw new Error("The goal changed. Open its actions again.");
+        const reply = await request("web/goal/change", {
+          threadId,
+          action: "readObjective",
+          expected,
+        });
+        if (!valid("editObjective"))
+          throw new Error("The goal changed. Open its actions again.");
+        if (
+          typeof reply?.objective !== "string" ||
+          !reply.objective.trim() ||
+          typeof reply.revision !== "string" ||
+          !reply.revision
+        )
+          throw new Error("Codex did not return the current objective.");
+        return { objective: reply.objective, revision: reply.revision };
+      },
+      async change(action, objective, tokenBudget = "", objectiveRevision) {
+        if (!valid(action) || !actions.includes(action) || state.goalSaving)
+          throw new Error("The goal changed. Open its actions again.");
+        const params = { threadId, action };
+        const editBudget =
+          action === "editBudget" || action === "resumeWithBudget";
+        const budget = goalBudgetValue(tokenBudget);
+        if ((action === "create" || editBudget) && budget === undefined)
+          throw new Error(
+            "Enter a token budget from 1 to 9223372036854775807.",
+          );
+        if (action === "create") {
+          const text = typeof objective === "string" ? objective.trim() : "";
+          if (!text) throw new Error("Enter a goal objective.");
+          if ([...text].length > 4000)
+            throw new Error("Use 4,000 characters or fewer for the objective.");
+          params.objective = text;
+          if (budget !== null) params.tokenBudget = budget;
+        } else {
+          params.expected = { ...expected };
+          if (action === "editObjective") {
+            if (typeof objective !== "string" || !objective.trim())
+              throw new Error("Enter a goal objective.");
+            if (typeof objectiveRevision !== "string" || !objectiveRevision)
+              throw new Error("Read the current objective before saving.");
+            params.objective = objective;
+            params.revision = objectiveRevision;
+          } else if (editBudget) {
+            const used = goalTokenCount(state.goal.tokensUsed);
+            if (
+              action === "resumeWithBudget" &&
+              (budget === null || (used !== null && BigInt(budget) <= used))
+            )
+              throw new Error(
+                "Enter a total token budget greater than the tokens already used to resume this goal.",
+              );
+            params.tokenBudget = budget;
+            params.expected.tokenBudget = oldBudget;
+          }
+        }
+        const write = (goalWrite = { action });
+        const revision = goalRevision;
+        changed();
+        try {
+          await request("web/goal/change", params, (reply) => {
+            if (goalWrite !== write || !sameGoal(action)) return;
+            const confirmed = reply?.goal;
+            if (
+              confirmed?.threadId === threadId &&
+              revision !== goalRevision &&
+              state.goal
+            ) {
+              // Usage can advance while the mutation response is in flight.
+              const observed = goalTokenCount(state.goal.tokensUsed);
+              if (
+                observed !== null &&
+                observed > (goalTokenCount(confirmed.tokensUsed) ?? -1n)
+              )
+                confirmed.tokensUsed = state.goal.tokensUsed;
+              if (
+                action === "editObjective" &&
+                currentGoalBudget(state.goal.tokenBudget) !== oldBudget
+              )
+                confirmed.tokenBudget = state.goal.tokenBudget;
+              for (const key of ["timeUsedSeconds", "updatedAt"])
+                if (
+                  Number.isFinite(state.goal[key]) &&
+                  (!Number.isFinite(confirmed[key]) ||
+                    state.goal[key] > confirmed[key])
+                )
+                  confirmed[key] = state.goal[key];
+            }
+            if (
+              (action === "delete" ? confirmed !== null : !confirmed) ||
+              !setGoal(confirmed, threadId)
+            )
+              throw new Error("Codex did not confirm the goal change.");
+            goalRevision++;
+          });
+          return viewing();
+        } catch (error) {
+          if (visit !== selection || account !== catalogAccount) return false;
+          if (error.connectionClosed)
+            throw new Error(
+              "Connection lost. Check the goal after reconnecting.",
+            );
+          if (!viewing()) return false;
+          if (error.code === -32601) goalManage = false;
+          else hydrateGoal(true);
+          throw error;
+        } finally {
+          if (goalWrite === write) {
+            goalWrite = null;
+            changed();
+          }
+        }
+      },
+    };
+  }
+
+  function applyAutoAnswer(result) {
+    if (
+      !state.autoAnswer ||
+      result?.threadId !== state.autoAnswer.threadId ||
+      typeof result.enabled !== "boolean"
+    )
+      return false;
+    state.autoAnswer = { threadId: result.threadId, enabled: result.enabled };
+    changed();
+    return true;
+  }
+
+  function loadAutoAnswer() {
+    const thread = state.thread;
+    if (
+      thread?.canAcceptDirectInput !== true ||
+      !uuid.test(thread.id) ||
+      thread.id !== thread.id.toLowerCase() ||
+      thread.ephemeral ||
+      activeSideStorage === "temporary"
+    )
+      return;
+    const scope = (state.autoAnswer = { threadId: thread.id });
+    request("web/autoAnswer/get", { threadId: thread.id }, (result) => {
+      if (state.autoAnswer === scope) applyAutoAnswer(result);
+    }).catch(() => {});
+  }
+
+  async function setAutoAnswer(threadId, enabled) {
+    const current = state.autoAnswer;
+    if (
+      writableThread() !== threadId ||
+      state.selectedId !== threadId ||
+      state.creatingSide ||
+      current?.threadId !== threadId ||
+      typeof current.enabled !== "boolean" ||
+      typeof enabled !== "boolean"
+    )
+      throw new Error("Open a writable session to change auto-answer.");
+    if (current.saving || current.enabled === enabled) return;
+    const pending = (state.autoAnswer = { ...current, saving: true });
+    changed();
+    try {
+      await request("web/autoAnswer/set", { threadId, enabled }, (result) => {
+        if (state.autoAnswer === pending && !applyAutoAnswer(result))
+          throw new Error("The host did not confirm the auto-answer setting.");
+      });
+    } catch (error) {
+      if (state.autoAnswer !== pending) return;
+      state.autoAnswer = current;
+      changed();
+      throw error;
+    }
+  }
+
+  function hydrateContext() {
+    if (state.tokenUsage || !state.thread?.path) return;
+    const threadId = state.thread.id,
+      generation = selection,
+      version = contextRevision,
+      peer = socket;
+    request("web/threadContext", { threadId })
+      .then(({ tokenUsage, model }) => {
+        if (
+          tokenUsage?.last &&
+          (!model || state.thread?.model === model) &&
+          generation === selection &&
+          version === contextRevision &&
+          peer === socket &&
+          state.thread?.id === threadId
+        ) {
+          state.tokenUsage = tokenUsage;
+          changed();
+        }
+      })
+      .catch(() => {});
+  }
+
+  function updateCatalogModel(id, settings) {
+    const fields = {};
+    for (const key of ["model", "modelProvider"]) {
+      if (typeof settings[key] === "string" || settings[key] === null)
+        fields[key] = settings[key];
+    }
+    if (!Object.keys(fields).length) return false;
+    if (listing)
+      listing.patches.set(id, { ...listing.patches.get(id), ...fields });
+    const row = state.threads.find((entry) => entry.id === id);
+    if (!row || Object.keys(fields).every((key) => fields[key] === row[key]))
+      return false;
+    updateRow(id, fields);
+    if (state.mainThread?.id === id)
+      state.mainThread = { ...state.mainThread, ...fields };
+    if (unreadRows.has(id))
+      unreadRows.set(id, { ...unreadRows.get(id), ...fields });
+    state.catalogMetadataRevision++;
+    return true;
+  }
+
+  function applySettings(settings) {
+    updateCatalogModel(state.thread.id, settings);
+    if (
+      (Object.hasOwn(settings, "model") &&
+        state.thread.model !== settings.model) ||
+      (Object.hasOwn(settings, "modelProvider") &&
+        settings.modelProvider !== state.thread.modelProvider)
+    ) {
+      contextRevision++;
+      state.tokenUsage = null;
+    }
+    settingsRevision++;
+    state.thread = {
+      ...state.thread,
+      ...settings,
+      reasoningEffortSource:
+        settings.reasoningEffort == null ? null : "session",
+    };
+    resolveDefaultEffort();
+    changed();
+  }
+
+  let creating = null;
+  let queueRevision = 0;
+  let queueMove = null;
+  async function refreshQueue(threadId) {
+    if (threadId !== state.selectedId) return;
+    const revision = ++queueRevision;
+    const peer = socket;
+    const account = catalogAccount;
+    const current = () =>
+      revision === queueRevision &&
+      peer === socket &&
+      account === catalogAccount &&
+      threadId === state.selectedId;
+    const rows = [];
+    const cursors = new Set();
+    let cursor, startingId;
+    try {
+      do {
+        const page = await request("thread/queue/list", {
+          threadId,
+          limit: 50,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (!current()) return;
+        if (!Array.isArray(page?.data))
+          throw new Error("The daemon returned an invalid queue.");
+        if (!cursor) startingId = page.webStartingId ?? null;
+        rows.push(...page.data);
+        cursor = page.nextCursor;
+        if (cursor && cursors.has(cursor))
+          throw new Error("The daemon returned a repeated queue cursor.");
+        cursors.add(cursor);
+      } while (cursor);
+      state.queued = rows;
+      state.queueStartingId = startingId;
+      onQueueSnapshot(threadId, rows);
+      changed();
+      return rows;
+    } catch {
+      if (current()) onQueueSnapshot(threadId, null);
+    }
+  }
+
+  function editQueued(threadId, item) {
+    const current = sessionVisit(threadId);
+    if (
+      !daemonVersionAtLeast(daemonVersion, 170) ||
+      !Array.isArray(item?.input) ||
+      state.queueStartingId === item.id ||
+      state.thread?.canAcceptDirectInput !== true ||
+      !current() ||
+      state.loadingThread ||
+      state.sessionUnavailable ||
+      state.thread.id !== threadId
+    )
+      return null;
+    const input = item.input;
+    const revision = JSON.stringify(input);
+    let lastInput = input;
+    let unchanged = true;
+    const original = input.filter(editableQueueText).map((part) => part.text);
+    if (!original.length) return null;
+    const present = () => {
+      if (
+        !current() ||
+        state.thread?.canAcceptDirectInput !== true ||
+        state.loadingThread ||
+        state.sessionUnavailable ||
+        state.queueStartingId === item.id
+      )
+        return false;
+      const live = state.queued.find((entry) => entry.id === item.id)?.input;
+      if (live !== lastInput) {
+        lastInput = live;
+        unchanged = JSON.stringify(live) === revision;
+      }
+      return unchanged;
+    };
+    return {
+      current,
+      present,
+      original,
+      input,
+      async save(texts, onConfirmed) {
+        if (!present())
+          throw new Error(
+            "This queued message changed or has already started. Reopen it to edit the current text.",
+          );
+        const backup = temporaryDrafts.get(item.id);
+        const corrected = backup && { ...backup, text: texts.join("\n\n") };
+        if (
+          corrected &&
+          onSideDraft({ ...corrected, status: "queued" }) === false
+        ) {
+          onSideDraft({ ...backup, status: "queued" });
+          throw new Error(
+            "There is not enough draft storage for this edit. Shorten it and reopen the message.",
+          );
+        }
+        if (corrected) temporaryDrafts.set(item.id, corrected);
+        let updated;
+        try {
+          updated = await request("web/queue/edit", {
+            threadId,
+            queuedSubmissionId: item.id,
+            expectedInput: input,
+            texts,
+          });
+        } catch (error) {
+          if (
+            corrected &&
+            !error.connectionClosed &&
+            temporaryDrafts.get(item.id) === corrected
+          ) {
+            temporaryDrafts.set(item.id, backup);
+            onSideDraft({ ...backup, status: "queued" });
+          }
+          throw error;
+        }
+        if (current()) {
+          if (updated?.updated !== true)
+            throw new Error(
+              "Codex could not confirm the edit. Check this session’s queue before trying again.",
+            );
+          onConfirmed();
+          await refreshQueue(threadId);
+        }
+      },
+    };
+  }
+
+  async function moveQueued(threadId, expected, fromId, toId, direction) {
+    const generation = selection;
+    const account = catalogAccount;
+    const peer = socket;
+    function checkOwner() {
+      if (
+        peer !== socket ||
+        account !== catalogAccount ||
+        generation !== selection ||
+        writableThread() !== threadId ||
+        state.selectedId !== threadId
+      )
+        throw new Error(
+          "The selected session changed before moving the message.",
+        );
+    }
+    checkOwner();
+    if (queueMove?.id === threadId) return;
+    const move = { id: threadId };
+    queueMove = move;
+    changed();
+    async function apply() {
+      checkOwner();
+      const rows = await refreshQueue(threadId);
+      checkOwner();
+      const ids = rows?.map((row) => row.id);
+      if (
+        !ids ||
+        (direction !== -1 && direction !== 1) ||
+        ids.length !== expected.length ||
+        ids.some((id, i) => id !== expected[i]) ||
+        new Set(ids).size !== ids.length
+      )
+        throw new Error("The queue changed. Check the order and try again.");
+      const visible = rows.filter((row) => !isStreamRetry(row));
+      const index = visible.findIndex((row) => row.id === fromId);
+      if (fromId === state.queueStartingId || toId === state.queueStartingId)
+        throw new Error("The first queued message is already starting.");
+      if (index < 0 || visible[index + direction]?.id !== toId)
+        throw new Error(
+          "The queued messages are no longer next to each other.",
+        );
+      const from = ids.indexOf(fromId);
+      const to = ids.indexOf(toId);
+      [ids[from], ids[to]] = [ids[to], ids[from]];
+      await request("thread/queue/reorder", {
+        threadId,
+        queuedSubmissionIds: ids,
+      });
+    }
+    try {
+      if (globalThis.navigator?.locks)
+        await navigator.locks.request(`codex-web-queue-${threadId}`, apply);
+      else await apply();
+    } finally {
+      if (
+        peer === socket &&
+        account === catalogAccount &&
+        generation === selection &&
+        threadId === state.selectedId
+      )
+        await refreshQueue(threadId);
+      if (queueMove === move) queueMove = null;
+      changed();
+    }
+  }
+  let olderCursor, olderRequest, initialHistory;
+  const visitedHistoryCursors = new Set();
+  let details = new Map();
+  let previewQueue = [];
+  let preferredPreviewIds,
+    focusedPreviewId,
+    preferFilteredPreview = true;
+  const previewJobs = new Map();
+  const previewContinuations = [];
+  let preferNewPreview = true;
+  let decisionCheck, unreadCheck;
+  const unreadRows = new Map(),
+    unreadOnlyRows = new Set(),
+    unreadPages = new Map();
+  let unreadReceiptsUnavailable = false,
+    legacyReceiptPages = false;
+  const decisionRows = new Map();
+
+  function quotaThread() {
+    if (filePreviewOnly || !socket || state.connection !== "connected") return null;
+    const id = state.selectedId;
+    if (!id) return undefined;
+    // An old transcript read may succeed even when the provider's thread is not loaded.
+    if (state.loadingThread || subscription !== id || !hasLoadedHistory(id))
+      return null;
+    if (daemonVersionAtLeast(daemonVersion, 175)) return id;
+    // Only a confirmed first-party thread can use the older daemon's default-account snapshot.
+    return state.thread.modelProvider === "openai" ? undefined : null;
+  }
+
+  const quotas = accountQuotas(request, (snapshots, primaryId) => {
+    state.accountRateLimits = snapshots;
+    state.rateLimits =
+      snapshots.find((snapshot) => snapshot.limitId === primaryId) ?? null;
+    changed();
+  });
+
+  function shouldReadHostResources() {
+    return monitorHost && !filePreviewOnly && !resourcesUnsupported &&
+      state.connection === "connected" && !globalThis.document?.hidden && hostResourcesVisible();
+  }
+  function syncHostResourcePolling() {
+    syncHostProcessPolling();
+    const poll = shouldReadHostResources();
+    if (poll === (resourceTimer !== undefined)) return;
+    if (poll) {
+      resourceTimer = setInterval(refreshHostResources, 3000);
+      refreshHostResources();
+    } else {
+      clearInterval(resourceTimer);
+      resourceTimer = undefined;
+    }
+  }
+
+  function processDemand() {
+    const demand = monitorHost && !filePreviewOnly && socket && state.connection === "connected"
+      ? hostProcessRequest() : null;
+    return !globalThis.document?.hidden || demand?.paused ? demand : null;
+  }
+
+  function sameProcessRequest(view, demand) {
+    return view && demand && view.peer === socket && view.account === catalogAccount &&
+      view.sort === demand.sort && view.query === demand.query;
+  }
+
+  function syncHostProcessPolling() {
+    const demand = processDemand();
+    const previous = processView;
+    const same = sameProcessRequest(previous, demand);
+    if ((!demand && !previous) || (same && Boolean(previous.paused) === Boolean(demand.paused))) return;
+    if (previous) {
+      clearTimeout(previous.timer);
+      previous.controller.abort();
+    }
+    if (same && demand.paused) {
+      processView = { ...previous, paused: true };
+      return;
+    }
+    processView = null;
+    onHostProcesses(null);
+    if (!demand) return;
+
+    const view = { ...demand, paused: false, peer: socket, account: catalogAccount, controller: new AbortController() };
+    processView = view;
+    if (previous && previous.query !== view.query && previous.sort === view.sort) {
+      view.timer = setTimeout(() => pollProcesses(view), 150);
+    } else {
+      void pollProcesses(view);
+    }
+  }
+
+  async function pollProcesses(view) {
+    const current = () => processView === view && sameProcessRequest(view, processDemand());
+    if (!current()) return syncHostProcessPolling();
+    try {
+      const frame = await request("web/resources/processes",
+        { sort: view.sort, query: view.query }, undefined, view.controller.signal);
+      if (!current()) return syncHostProcessPolling();
+      if (typeof frame?.supported !== "boolean" || !Array.isArray(frame.rows) ||
+          (frame.rows.length && (!Number.isSafeInteger(frame.sampledAtMs) || !Number.isFinite(new Date(frame.sampledAtMs).getTime()))) ||
+          frame.rows.length > 20 || !frame.rows.every(row => Number.isSafeInteger(row?.pid) && typeof row.name === "string")) {
+        throw new Error("Invalid process readings.");
+      }
+      onHostProcesses(frame);
+      if (!frame.supported) return;
+    } catch (error) {
+      if (!current()) return syncHostProcessPolling();
+      if (error.code === -32601) {
+        onHostProcesses({ supported: false, rows: [] });
+        return;
+      }
+      onHostProcesses(null, error);
+    }
+    view.timer = setTimeout(() => pollProcesses(view), 3000);
+  }
+
+  function refreshHostResources() {
+    if (!shouldReadHostResources()) return;
+    if (resourceJob) return resourceJob;
+    const peer = socket;
+    const after = state.hostResources?.samples.at(-1)?.atMs;
+    const job = request(
+      "web/resources/read",
+      after == null ? {} : { afterMs: after },
+    )
+      .then((frame) => {
+        if (peer !== socket) return;
+        state.hostResources = mergeHostResources(
+          state.hostResources,
+          frame,
+          after,
+        );
+        changed();
+      })
+      .catch((error) => {
+        if (peer !== socket) return;
+        resourcesUnsupported = error.code === -32601;
+        if (resourcesUnsupported) syncHostResourcePolling();
+        if (state.hostResources) {
+          state.hostResources = null;
+          changed();
+        }
+      })
+      .finally(() => {
+        if (resourceJob === job) resourceJob = null;
+      });
+    resourceJob = job;
+    return job;
+  }
+
+  function request(method, params, applyResult, signal) {
+    return new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
+      if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
+      const id = `web-${++serial}`;
+      pending.set(id, { method, resolve, reject, applyResult });
+      if (signal) {
+        const peer = socket;
+        const abort = () => {
+          pending.delete(id);
+          if (
+            method === "thread/search" &&
+            peer === socket &&
+            peer.readyState === 1 &&
+            daemonVersionAtLeast(daemonVersion, 171)
+          ) {
+            // Native cancellation is scoped to the original request on this connection.
+            request("thread/search/cancel", { requestId: id }).catch(() => {});
+          }
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", abort, { once: true });
+        pending.get(id).cleanup = () =>
+          signal.removeEventListener("abort", abort);
+      }
+      try {
+        const message = JSON.stringify({ id, method, params });
+        if (
+          (Array.isArray(params?.input) || method === "web/queue/edit") &&
+          new Blob([message]).size > MAX_WEB_FRAME_BYTES
+        ) {
+          throw new Error(
+            "The message exceeds the 16 MiB encoded message limit. Remove an attachment or shorten the text.",
+          );
+        }
+        socket.send(message);
+      } catch (error) {
+        pending.get(id)?.cleanup?.();
+        pending.delete(id);
+        reject(error);
+      }
+    });
+  }
+
+  function report(error) {
+    if (!state.sessionUnavailable) state.error = error.message;
+    changed();
+  }
+
+  function preferencesError(error) {
+    state.preferencesError = error.message;
+    changed();
+  }
+
+  function applyPreferences(preferences) {
+    // Older bridges omit preferences added in newer releases.
+    const {
+      activityGroups = "auto",
+      desktopActivityGroups = activityGroups === "auto"
+        ? "expanded"
+        : activityGroups,
+      mobileActivityGroups = activityGroups === "auto"
+        ? "collapsed"
+        : activityGroups,
+      copyFormat = "raw",
+      installationName = "",
+      slackRecipients = [],
+      diffLayout = "auto",
+      diffWrap = false,
+      desktopViewerWrap = preferences?.diffWrap ??
+        DEFAULT_VIEWER.desktopViewerWrap,
+      mobileViewerWrap = preferences?.diffWrap ??
+        DEFAULT_VIEWER.mobileViewerWrap,
+      desktopViewerFontSize = DEFAULT_VIEWER.desktopViewerFontSize,
+      mobileViewerFontSize = DEFAULT_VIEWER.mobileViewerFontSize,
+      resourceMounts = ["/"],
+    } = preferences || {};
+    const width = preferences?.sessionListWidth;
+    if (
+      (width != null &&
+        (!Number.isInteger(width) || width < 240 || width > 4096)) ||
+      !["system", "light", "dark"].includes(preferences?.colorScheme) ||
+      !PALETTES.has(preferences?.palette) ||
+      !["auto", "collapsed", "expanded"].includes(activityGroups) ||
+      !["expanded", "collapsed"].includes(desktopActivityGroups) ||
+      !["expanded", "collapsed"].includes(mobileActivityGroups) ||
+      (Object.hasOwn(preferences, "desktopKeepCurrentGroupCollapsed") &&
+        typeof preferences.desktopKeepCurrentGroupCollapsed !== "boolean") ||
+      (Object.hasOwn(preferences, "mobileKeepCurrentGroupCollapsed") &&
+        typeof preferences.mobileKeepCurrentGroupCollapsed !== "boolean") ||
+      (Object.hasOwn(preferences, "desktopPinTurnPrompt") &&
+        typeof preferences.desktopPinTurnPrompt !== "boolean") ||
+      (Object.hasOwn(preferences, "mobilePinTurnPrompt") &&
+        typeof preferences.mobilePinTurnPrompt !== "boolean") ||
+      !["raw", "markdown"].includes(copyFormat) ||
+      !["auto", "unified", "split"].includes(diffLayout) ||
+      typeof diffWrap !== "boolean" ||
+      typeof desktopViewerWrap !== "boolean" ||
+      typeof mobileViewerWrap !== "boolean" ||
+      !validFontSize(desktopViewerFontSize) ||
+      !validFontSize(mobileViewerFontSize) ||
+      (Object.hasOwn(preferences, "desktopFontSizes") &&
+        !validFontSizes(preferences.desktopFontSizes)) ||
+      (Object.hasOwn(preferences, "mobileFontSizes") &&
+        !validFontSizes(preferences.mobileFontSizes)) ||
+      !mountList(resourceMounts) ||
+      (Object.hasOwn(preferences, "sessionColorStyle") &&
+        !sessionColorStyles.has(preferences.sessionColorStyle)) ||
+      (Object.hasOwn(preferences, "sessionColors") &&
+        !validSessionColors(preferences.sessionColors))
+    )
+      throw new Error("The host returned invalid appearance preferences.");
+    if (
+      catalogColor === "none" &&
+      (unreadCheck || (decisionCheck && !decisionCheck.global))
+    ) {
+      const before = state.preferences?.sessionColors ?? {};
+      const after = preferences.sessionColors ?? {};
+      if (
+        Object.keys(before).some((id) => !after[id]) ||
+        Object.keys(after).some((id) => !before[id])
+      ) {
+        clearUnreadSearch();
+        if (!decisionCheck?.global) stopDecisionCheck(true);
+      }
+    }
+    state.preferences = {
+      ...preferences,
+      resourceMounts,
+      installationName: installationTitle(installationName),
+      slackRecipients: slackRecipientList(slackRecipients),
+      desktopHeader: headerPreferences(preferences.desktopHeader),
+      mobileHeader: headerPreferences(preferences.mobileHeader),
+      activityGroups,
+      desktopActivityGroups,
+      mobileActivityGroups,
+      copyFormat,
+      diffLayout,
+      diffWrap,
+      desktopViewerWrap,
+      mobileViewerWrap,
+      desktopViewerFontSize,
+      mobileViewerFontSize,
+    };
+    if (catalogColor) updateFilterPage(false);
+    state.preferencesError = null;
+    changed();
+  }
+
+  async function loadPreferences() {
+    const peer = socket;
+    try {
+      return await request("web/preferences/get", {}, applyPreferences);
+    } catch (error) {
+      if (peer === socket) preferencesError(error);
+      throw error;
+    }
+  }
+
+  function requestCatalogViews(action, params) {
+    const peer = socket,
+      account = catalogAccount;
+    const current = () => peer === socket && account === catalogAccount;
+    const send = async () => {
+      if (!current())
+        throw new Error("The session catalog changed. Reopen Saved views.");
+      const method = `web/catalogViews/${action}`;
+      if (action === "owner") return request(method, params);
+      const known =
+        savedViewCapability?.peer === peer && savedViewCapability.account === account
+          ? savedViewCapability.enabled
+          : undefined;
+      if (known || (action === "list" && known === undefined)) {
+        try {
+          const result = await request(method, { ...params, includeNoColor: true });
+          if (current())
+            savedViewCapability = { peer, account, enabled: result?.supportsNoColor === true };
+          return result;
+        } catch (error) {
+          if (action !== "list" || ![-32601, -32602].includes(error.code) || !current())
+            throw error;
+          savedViewCapability = { peer, account, enabled: false };
+        }
+      }
+      if (action === "rename") throw new Error("This host cannot rename saved views.");
+      if (params.view?.color === "none")
+        throw new Error("This host cannot save No color views.");
+      return request(method, params);
+    };
+    // The bridge allows one saved-view request per socket, including during account changes.
+    const previous = catalogViewRequest;
+    const sameConnection = previous && previous.peer === peer;
+    if (
+      sameConnection &&
+      previous.account === account &&
+      previous.action === action &&
+      (action === "list" || action === "owner")
+    )
+      return previous.result;
+    const result = sameConnection ? previous.result.then(send, send) : send();
+    catalogViewRequest = { peer, account, action, result };
+    const clear = () => {
+      if (catalogViewRequest?.result === result) catalogViewRequest = null;
+    };
+    result.then(clear, clear);
+    return result;
+  }
+
+  function projectName(id) {
+    return projectNames.get(id)?.name ?? "";
+  }
+
+  function resetProjectNames() {
+    projectLookup = null;
+    projectNames.clear();
+    projectNamesUnsupported = false;
+    state.catalogMetadataRevision++;
+  }
+
+  async function loadProjectNames() {
+    if (
+      projectLookup ||
+      projectNamesUnsupported ||
+      !socket ||
+      catalogPeer !== socket ||
+      state.catalogStatus !== "ready"
+    )
+      return;
+    const ids = new Set();
+    const now = Date.now();
+    for (const { projectId } of state.threads) {
+      if (!projectId) continue;
+      const cached = projectNames.get(projectId);
+      if (!cached || (cached.retryAt ?? Infinity) <= now) ids.add(projectId);
+      if (ids.size === THREAD_PAGE) break;
+    }
+    if (!ids.size) return;
+    projectLookup = ids;
+    let names, retry;
+    try {
+      const result = await request("web/catalog/projectNames", {
+        projectIds: [...ids],
+      });
+      names = result.names;
+      retry = new Set(result.retryProjectIds);
+    } catch (error) {
+      if (projectLookup !== ids) return;
+      if (error.code === -32601) projectNamesUnsupported = true;
+      retry = ids;
+    }
+    if (projectLookup !== ids) return;
+    projectLookup = null;
+    let renamed = false;
+    for (const id of ids) {
+      if (retry.has(id)) {
+        projectNames.set(id, {
+          name: projectName(id),
+          retryAt: Date.now() + 30_000,
+        });
+        continue;
+      }
+      const name = typeof names?.[id] === "string" ? names[id] : "";
+      if (projectName(id) !== name) renamed = true;
+      projectNames.set(id, { name });
+    }
+    if (renamed) {
+      state.catalogMetadataRevision++;
+      changed();
+    }
+    void loadProjectNames();
+  }
+
+  function updateRow(id, fields) {
+    if (decisionRows.has(id)) {
+      const updated = { ...decisionRows.get(id), ...fields };
+      if (
+        updated.hasPendingAsyncQuestion === false &&
+        !waitingForDecision(updated)
+      )
+        decisionRows.delete(id);
+      else decisionRows.set(id, updated);
+    }
+    for (const lookup of idLookups)
+      if (lookup.id === id) Object.assign(lookup.fields, fields);
+    const search = catalogSearch;
+    if (search?.side?.id === id && Object.hasOwn(fields, "name"))
+      search.side = { ...search.side, name: fields.name };
+    if (search?.kind === "title") {
+      if (search.patches)
+        search.patches.set(id, { ...search.patches.get(id), ...fields });
+      if (Object.hasOwn(fields, "name") && search.removed.get(id))
+        search.removed.set(id, { name: fields.name ?? null });
+      if (
+        search.directory &&
+        search.ids.has(id) &&
+        Object.hasOwn(fields, "name")
+      ) {
+        const row = state.threads.find((row) => row.id === id);
+        if (row) patchTitleResult(search, row, fields);
+      }
+      for (const { rows } of search.directoryPages.values()) {
+        const row = rows.get(id);
+        if (row) rows.set(id, patchTitleResult(search, row, fields));
+      }
+    }
+    state.threads = state.threads.map((row) => {
+      if (row.id !== id) return row;
+      if (
+        (Object.hasOwn(fields, "pendingQuestionTitles") &&
+          questionTitlesChanged(row.pendingQuestionTitles, fields.pendingQuestionTitles)) ||
+        (Object.hasOwn(fields, "pendingQuestionStartedAtMs") &&
+          row.pendingQuestionStartedAtMs !== fields.pendingQuestionStartedAtMs)
+      )
+        state.catalogMetadataRevision++;
+      return { ...row, ...fields };
+    });
+  }
+
+  function needsPreview(row) {
+    if (
+      catalogSearch?.extra.has(row.id) ||
+      (unreadOnlyRows.has(row.id) && !decisionRows.has(row.id))
+    )
+      return false;
+    const saved = details.get(row.id);
+    return (
+      saved?.version !== version(row) ||
+      Date.now() >= (saved.retryAfter ?? Infinity)
+    );
+  }
+
+  function byCatalogOrder(left, right) {
+    if (!catalogCreationOrder) return byRecency(left, right);
+    if (catalogCreationOrder === "desc") [left, right] = [right, left];
+    const unknown = catalogCreationOrder === "asc" ? Infinity : -Infinity;
+    const seconds =
+      (sessionTime(left.createdAt) ?? unknown) - (sessionTime(right.createdAt) ?? unknown);
+    if (seconds) return seconds;
+    const a = left[creationPosition], b = right[creationPosition];
+    // A source bucket keeps legacy native page order when its daemon only exposes whole seconds.
+    return (
+      (a?.ms ?? Infinity) - (b?.ms ?? Infinity) ||
+      (a?.source ?? Infinity) - (b?.source ?? Infinity) ||
+      (a?.rank ?? Infinity) - (b?.rank ?? Infinity) ||
+      left.id.localeCompare(right.id)
+    );
+  }
+
+  function orderRows(rows) {
+    const ranks = new Map(pinOrder.map((id, index) => [id, index]));
+    return rows.sort(
+      (left, right) =>
+        Number(right.isPinned) - Number(left.isPinned) ||
+        (ranks.get(left.id) ?? Infinity) - (ranks.get(right.id) ?? Infinity) ||
+        byCatalogOrder(left, right),
+    );
+  }
+
+  function pendingQuestionFields(row, sources, latestTurn) {
+    const titles = [];
+    let earliest;
+    const active = latestTurn?.status === "inProgress" ? latestTurn.id : null;
+    if (canAcceptCatalogInput(row)) {
+      const submitted = submissions.get(row.id);
+      const unknown = unconfirmed.get(row.id);
+      for (const source of sources.values()) {
+        if (!source || (active && active !== source.turnId)) continue;
+        for (const { id, title } of source.questions)
+          if (!submitted?.has(id) && !unknown?.has(id)) {
+            titles.push(title);
+            if (source.startedAtMs !== undefined && (earliest === undefined || source.startedAtMs < earliest))
+              earliest = source.startedAtMs;
+          }
+      }
+    }
+    return {
+      hasPendingAsyncQuestion: titles.length > 0,
+      pendingQuestionTitles: titles.length ? titles : undefined,
+      pendingQuestionStartedAtMs: earliest,
+    };
+  }
+
+  function updatePendingQuestions(id) {
+    const saved = details.get(id);
+    const row = state.threads.find((entry) => entry.id === id);
+    if (!row || !saved?.questionSources) return;
+    const fields = pendingQuestionFields(
+      row,
+      saved.pendingSources ?? saved.questionSources,
+      row.latestTurn,
+    );
+    Object.assign(saved.snippet, fields);
+    updateRow(id, fields);
+  }
+
+  function catalogFailureMessage(error) {
+    if (typeof error?.message !== "string") return;
+    let message = error.message.trim();
+    // Some providers put their whole JSON error response in the message field.
+    const envelope = /^(?:stream disconnected before completion:\s*)?(?=\{|\[)/;
+    const prefix = envelope.exec(message);
+    if (prefix) {
+      const payload = message.slice(prefix[0].length);
+      if (payload.length > 16_384) return;
+      try {
+        const body = JSON.parse(payload);
+        const reason = body?.error?.message ?? body?.message;
+        if (typeof reason !== "string") return;
+        message = reason.trim();
+      } catch {
+        return;
+      }
+      if (envelope.test(message)) return;
+    }
+    return message || undefined;
+  }
+
+  function catalogFailureExcerpt(message) {
+    const { text, end } = catalogExcerpt(message);
+    return end === undefined ? { errorMessage: text } :
+      { errorMessage: text.slice(0, end) + "…", errorMessageContinues: true };
+  }
+
+  function catalogTurn(owner, turn) {
+    const summary = {
+      id: turn.id,
+      status: turn.status,
+      startedAt: turn.startedAt,
+      completedAt: turn.completedAt,
+    };
+    if (turn.status === "failed") {
+      const message = catalogFailureMessage(turn.error);
+      if (message) Object.assign(summary, catalogFailureExcerpt(message));
+      observeCatalogFailure?.(owner, turn.id, message);
+    }
+    return summary;
+  }
+
+  async function latestExchange(row, current, job, read = request) {
+    const legacy = row.historyMode === "legacy";
+    // Legacy rollouts support turn reads but do not have a paginated item index.
+    const scan = catalogQuestionScan(legacy);
+    const saved = details.get(row.id);
+    const turnCursors = new Set();
+    const changedItems = new Set(saved?.changedItems);
+    let latestPrompt, lastMessage, turnCursor, head, operation;
+    const canAnswer = canAcceptCatalogInput(row);
+    const doneQuestions = () => !canAnswer || scan.complete;
+    const complete = () =>
+      doneQuestions() &&
+      latestPrompt !== undefined &&
+      lastMessage !== undefined;
+    do {
+      if (!current()) return null;
+      const turns = await read("thread/turns/list", {
+        threadId: row.id,
+        // Most sessions end at their latest prompt. Batch older answer-only turns on demand.
+        limit: turnCursor ? HISTORY.limit : 1,
+        sortDirection: "desc",
+        itemsView: legacy ? "full" : "notLoaded",
+        cursor: turnCursor,
+      });
+      for (const turn of turns.data) {
+        if (!current()) return null;
+        const latest = !job.latestTurn;
+        if (latest) job.latestTurn = catalogTurn(row.id, turn);
+        const itemCursors = new Set();
+        let cursor;
+        do {
+          if (!current()) return null;
+          const page = legacy
+            ? { data: turn.items.toReversed().map((item) => ({ item })) }
+            : await read("thread/items/list", {
+                threadId: row.id,
+                turnId: turn.id,
+                limit: 16,
+                sortDirection: "desc",
+                cursor,
+                deferOutput: { commandExecution: true, mcpToolCall: true },
+              });
+          // Limit operation discovery to the page already needed for the newest turn.
+          if (
+            latest &&
+            !cursor &&
+            turn.status === "inProgress" &&
+            row.status.type === "active"
+          ) {
+            for (const entry of page.data.slice(0, 16)) {
+              const item = entry.item,
+                started = entry.startedAtMs ?? item.startedAtMs;
+              if (
+                !isExecutingTool(
+                  item,
+                  item[itemLifecycle],
+                  started,
+                  entry.completedAtMs ?? item.completedAtMs,
+                )
+              )
+                continue;
+              if (
+                !operation ||
+                (Number.isFinite(started) &&
+                  Number.isFinite(operation.startedAtMs) &&
+                  started > operation.startedAtMs)
+              ) {
+                operation = {
+                  id: item.id,
+                  label: catalogOperationLabel(item),
+                  turnId: turn.id,
+                  startedAtMs: started,
+                };
+              }
+            }
+          }
+          for (const { item, completedAtMs } of page.data) {
+            const streaming = turn.status === "inProgress" && (completedAtMs ?? item.completedAtMs) == null;
+            if (item.type === "agentMessage" || item.type === "userMessage")
+              observeCatalogMessage?.(row.id, turn.id, item, streaming);
+            const revised = changedItems.delete(
+              JSON.stringify([turn.id, item.id]),
+            );
+            head ??= {
+              id: item.id,
+              turnId: turn.id,
+              question: questionHead(item),
+            };
+            if (
+              latest &&
+              latestPrompt === undefined &&
+              item.type === "userMessage" &&
+              !parseQuestionReply(item)
+            )
+              latestPrompt = { ...catalogExcerpt(fullCatalogMessageText(item)), id: item.id, cursor };
+            if (latest && lastMessage === undefined && item.type === "agentMessage") {
+              const excerpt = catalogExcerpt(
+                assistantPreviewSource(
+                  item.text,
+                  turn.status === "inProgress" &&
+                    head.id === item.id &&
+                    (completedAtMs ?? item.completedAtMs) == null,
+                  CATALOG_EXCERPT_LENGTH,
+                ),
+              );
+              lastMessage = { ...excerpt, id: item.id, cursor };
+            }
+            if (
+              saved?.head?.turnId === turn.id &&
+              saved.head.id === item.id &&
+              !revised &&
+              !changedItems.size &&
+              saved.head.question === questionHead(item)
+            ) {
+              if (latest && saved.snippet.latestTurn?.id === turn.id) {
+                if (!latestPrompt && saved.snippet.latestPrompt !== undefined) {
+                  latestPrompt = {
+                    text: saved.snippet.latestPrompt,
+                    end: saved.snippet.promptExcerptEnd,
+                    ...saved.promptPage,
+                  };
+                }
+                if (!lastMessage && saved.snippet.lastMessage !== undefined) {
+                  lastMessage = {
+                    text: saved.snippet.lastMessage,
+                    end: saved.snippet.replyExcerptEnd,
+                    ...saved.replyPage,
+                  };
+                }
+              }
+              if (!doneQuestions() && saved.questionSources)
+                scan.useCached(saved.questionSources);
+            }
+            if (!doneQuestions()) scan.observe(item, turn.id);
+            if (complete()) break;
+          }
+          cursor = page.nextCursor;
+          if (cursor && itemCursors.has(cursor))
+            throw new Error("Codex returned a repeated item cursor.");
+          itemCursors.add(cursor);
+        } while (cursor && !complete());
+        // The catalog snippets describe only the latest turn.
+        latestPrompt ??= { text: "" };
+        lastMessage ??= { text: "" };
+        if (complete()) break;
+      }
+      turnCursor = turns.nextCursor;
+      if (turnCursor && turnCursors.has(turnCursor))
+        throw new Error("Codex returned a repeated turn cursor.");
+      turnCursors.add(turnCursor);
+    } while (turnCursor && !complete());
+    return {
+      head,
+      messageTurn: job.latestTurn?.id,
+      messageRevision: saved?.messageRevision ?? 0,
+      promptPage: latestPrompt?.end !== undefined && { id: latestPrompt.id, cursor: latestPrompt.cursor },
+      replyPage: lastMessage?.end !== undefined && { id: lastMessage.id, cursor: lastMessage.cursor },
+      questionSources: canAnswer ? scan.sources : undefined,
+      snippet: {
+        latestTurn: job.latestTurn ?? null,
+        currentOperation: operation ?? null,
+        latestPrompt: latestPrompt?.text ?? "",
+        lastMessage: lastMessage?.text ?? "",
+        promptExcerptEnd: latestPrompt?.end,
+        replyExcerptEnd: lastMessage?.end,
+        ...pendingQuestionFields(row, scan.sources, job.latestTurn),
+      },
+    };
+  }
+
+  function catalogMessagePage(row, role) {
+    if (role === "reason") {
+      const turn = row?.latestTurn ?? row?.lastConfirmedFailure;
+      if (turn?.status === "failed" && turn.errorMessageContinues)
+        return { turn: turn.id, excerpt: turn.errorMessage };
+      return;
+    }
+    const saved = details.get(row?.id);
+    if (!saved?.messageTurn || saved.messageTurn !== row.latestTurn?.id) return;
+    const page = role === "prompt" ? saved.promptPage : saved.replyPage;
+    if (page?.id) return { ...page, turn: saved.messageTurn, revision: saved.messageRevision };
+  }
+
+  async function readCatalogMessage(id, role, target, stillOpen) {
+    const row = catalogSessionById(id);
+    const turn = row?.latestTurn;
+    const peer = socket;
+    const current = () => {
+      const page = catalogMessagePage(catalogSessionById(id), role);
+      return Boolean(stillOpen() && peer === socket && page && page.turn === target.turn &&
+        page.id === target.id && page.revision === target.revision && page.excerpt === target.excerpt);
+    };
+    const stale = role === "reason" ? "The latest turn no longer has this failure reason." :
+      "This message changed. Read it again from the current preview.";
+    if (!current()) throw new Error(stale);
+    let entry;
+    const legacy = row.historyMode === "legacy";
+    if (legacy || role === "reason") {
+      const result = await request("thread/turns/list", {
+        threadId: id, sortDirection: "desc", limit: 1, itemsView: role === "reason" ? "notLoaded" : "full",
+      });
+      const latest = result.data[0];
+      if (role === "reason") {
+        const message = latest?.status === "failed" && catalogFailureMessage(latest.error);
+        const excerpt = message && catalogFailureExcerpt(message);
+        if (current() && latest?.id === target.turn && excerpt?.errorMessageContinues &&
+            excerpt.errorMessage === target.excerpt) return message;
+        throw new Error(stale);
+      }
+      if (latest?.id === turn.id) {
+        const item = latest.items.find((part) => part.id === target.id);
+        if (item) entry = { item };
+      }
+    } else {
+      // New activity can shift an item off the page that supplied its excerpt.
+      const seen = new Set();
+      let cursor = target.cursor;
+      let retryFromHead = Boolean(cursor);
+      while (current()) {
+        const result = await request("thread/items/list", {
+          threadId: id, turnId: turn.id, limit: 16, sortDirection: "desc", cursor,
+          deferOutput: { commandExecution: true, mcpToolCall: true },
+        });
+        entry = result.data.find((part) => part.turnId === turn.id && part.item.id === target.id);
+        if (entry) break;
+        cursor = retryFromHead ? undefined : result.nextCursor;
+        if (!retryFromHead && (!cursor || seen.has(cursor))) break;
+        retryFromHead = false;
+        seen.add(cursor);
+      }
+    }
+    if (!current() || !entry) throw new Error(stale);
+    const item = entry.item;
+    if ((role === "prompt" && item.type === "userMessage" && !parseQuestionReply(item)) ||
+        (role === "reply" && item.type === "agentMessage"))
+      return fullCatalogMessageText(item, turn.status === "inProgress" &&
+        (entry.completedAtMs ?? item.completedAtMs) == null);
+    throw new Error(stale);
+  }
+
+  function forgetPreviews() {
+    details.clear();
+    previewQueue = [];
+    preferredPreviewIds = focusedPreviewId = null;
+    preferFilteredPreview = true;
+    for (const job of previewJobs.values()) job.stale = true;
+    for (const resume of previewContinuations.splice(0)) resume();
+    if (!socket) previewJobs.clear();
+    preferNewPreview = true;
+    state.threads = state.threads.map((row) => ({
+      ...row,
+      hasPendingAsyncQuestion: undefined,
+      pendingQuestionTitles: undefined,
+      pendingQuestionStartedAtMs: undefined,
+      currentOperation: null,
+      lastConfirmedFailure: null,
+    }));
+  }
+
+  function observeCatalogActivity(method, p) {
+    const turnEvent = method === "turn/started" || method === "turn/completed";
+    const itemEvent =
+      (method === "item/started" || method === "item/completed") &&
+      executableTools.has(p.item?.type);
+    const statusEvent = method === "thread/status/changed";
+    if (
+      !turnEvent &&
+      !itemEvent &&
+      !statusEvent &&
+      method !== "thread/reverted"
+    )
+      return;
+    const row = state.threads.find((thread) => thread.id === p.threadId);
+    if (!row) return;
+    let fields;
+    if (turnEvent) {
+      const turn = p.turn;
+      const latest = row.latestTurn ?? row.lastConfirmedFailure;
+      if (
+        method === "turn/started" &&
+        latest &&
+        ((latest.id === turn?.id && latest.status && latest.status !== "inProgress") ||
+          (latest.id !== turn?.id &&
+            Number.isFinite(turn?.startedAt) &&
+            Number.isFinite(latest.startedAt) &&
+            turn.startedAt < latest.startedAt))
+      )
+        return;
+      if (!turn?.id) return;
+      if (method === "turn/completed" && latest?.id && latest.id !== turn.id) {
+        // A later terminal event can arrive without a start; history resolves ambiguous ordering.
+        if (
+          row.latestTurn ||
+          !Number.isFinite(turn.startedAt) ||
+          !Number.isFinite(latest.completedAt) ||
+          turn.startedAt <= latest.completedAt
+        )
+          return;
+      }
+      fields = {
+        currentOperation: null,
+        latestTurn: catalogTurn(row.id, turn),
+      };
+      if (method === "turn/completed" && turn.status === "failed")
+        fields.latestTurn.liveFailure = true;
+      if (
+        method === "turn/started" &&
+        row.latestTurn?.id !== turn.id &&
+        row.hasPendingAsyncQuestion
+      ) {
+        Object.assign(fields, {
+          hasPendingAsyncQuestion: undefined,
+          pendingQuestionTitles: undefined,
+          pendingQuestionStartedAtMs: undefined,
+        });
+      }
+    } else if (itemEvent) {
+      if (
+        row.latestTurn?.id !== p.turnId ||
+        row.latestTurn.status !== "inProgress"
+      )
+        return;
+      const item = p.item;
+      if (
+        method === "item/started" &&
+        isExecutingTool(item, method, p.startedAtMs ?? item.startedAtMs)
+      ) {
+        const started = p.startedAtMs ?? item.startedAtMs;
+        if (
+          row.currentOperation?.startedAtMs != null &&
+          started != null &&
+          started < row.currentOperation.startedAtMs
+        )
+          return;
+        fields = {
+          currentOperation: {
+            id: item.id,
+            turnId: p.turnId,
+            startedAtMs: started,
+            label: catalogOperationLabel(item),
+          },
+        };
+      } else if (row.currentOperation?.id === item.id)
+        fields = { currentOperation: null };
+    } else if (statusEvent && p.status?.type === "active") {
+      // Other clients can start a retry without sending this connection turn/started.
+      if (
+        row.lastConfirmedFailure ||
+        (row.status?.type !== "active" && row.latestTurn?.status === "failed")
+      )
+        fields = { latestTurn: null, currentOperation: null };
+    } else if (method === "thread/reverted") {
+      fields = { latestTurn: null, currentOperation: null };
+    } else if (statusEvent && p.status?.type !== "systemError" && row.lastConfirmedFailure) {
+      fields = { lastConfirmedFailure: null };
+    } else if (row.currentOperation) fields = { currentOperation: null };
+    if (!fields) return;
+    const saved = details.get(row.id);
+    if (saved) Object.assign(saved.snippet, fields);
+    if (Object.hasOwn(fields, "latestTurn")) fields.lastConfirmedFailure = null;
+    const pending = previewJobs.get(row.id);
+    if (pending)
+      pending.operationFields = { ...pending.operationFields, ...fields };
+    if (listing)
+      listing.patches.set(row.id, {
+        ...listing.patches.get(row.id),
+        ...fields,
+      });
+    updateRow(row.id, fields);
+    changed();
+  }
+
+  function invalidatePreview(id, history = false, reverted = false) {
+    if (decisionCheck?.status === "checking") decisionCheck.dirty.add(id);
+    if (
+      decisionCheck?.checked.has(id) &&
+      !state.threads.some((row) => row.id === id)
+    )
+      stopDecisionCheck(true);
+    const saved = details.get(id);
+    if (saved) saved.retryAfter = 0;
+    if (history && saved) {
+      saved.messageTurn = null;
+      saved.messageRevision = (saved.messageRevision ?? 0) + 1;
+    }
+    const job = previewJobs.get(id);
+    if (job) job.stale = true;
+    if (history) {
+      const row = state.threads.find((entry) => entry.id === id);
+      if (!row) return;
+      if (reverted && saved) {
+        delete saved.head;
+        delete saved.questionSources;
+        delete saved.pendingSources;
+        delete saved.changedItems;
+      }
+      if (reverted && row.hasPendingAsyncQuestion) {
+        delete saved?.snippet.hasPendingAsyncQuestion;
+        delete saved?.snippet.pendingQuestionTitles;
+        delete saved?.snippet.pendingQuestionStartedAtMs;
+        updateRow(id, {
+          hasPendingAsyncQuestion: undefined,
+          pendingQuestionTitles: undefined,
+          pendingQuestionStartedAtMs: undefined,
+        });
+        changed();
+      }
+      if (!previewQueue.some((entry) => entry.id === id))
+        previewQueue.push(row);
+      loadPreviews();
+    }
+  }
+
+  function loadPreviews() {
+    // A scan waiting on its next page keeps its cursor without occupying a worker.
+    while (previewJobs.size - previewContinuations.length < PREVIEW_WORKERS) {
+      if (
+        previewQueue.length &&
+        previewJobs.size < MAX_PREVIEW_SCANS &&
+        (preferNewPreview || !previewContinuations.length)
+      ) {
+        let index = -1;
+        if (preferFilteredPreview) {
+          if (focusedPreviewId)
+            index = previewQueue.findIndex(
+              (row) => row.id === focusedPreviewId,
+            );
+          if (index < 0 && preferredPreviewIds?.size)
+            index = previewQueue.findIndex((row) =>
+              preferredPreviewIds.has(row.id),
+            );
+        }
+        const row =
+          index > 0 ? previewQueue.splice(index, 1)[0] : previewQueue.shift();
+        const pending = previewJobs.get(row.id);
+        if (pending) {
+          pending.recheck = true;
+          continue;
+        }
+        if (!needsPreview(row)) continue;
+        // A promoted row yields the next start to the ordinary queue head.
+        preferFilteredPreview = index <= 0;
+        preferNewPreview = false;
+        startPreview(row);
+      } else if (previewContinuations.length) {
+        preferNewPreview = true;
+        previewContinuations.shift()();
+      } else return;
+    }
+  }
+
+  function startPreview(row) {
+    const peer = socket;
+    const account = catalogAccount;
+    const job = { stale: false };
+    const current = () =>
+      peer === socket &&
+      account === catalogAccount &&
+      !job.stale &&
+      state.threads.some(
+        (thread) => thread.id === row.id && version(thread) === version(row),
+      );
+    previewJobs.set(row.id, job);
+    function readPage(method, params) {
+      if (
+        !params.cursor ||
+        (!previewQueue.length && !previewContinuations.length)
+      )
+        return request(method, params);
+      return new Promise((resume) => {
+        previewContinuations.push(resume);
+        loadPreviews();
+      }).then(() => {
+        if (!current()) throw new Error("The catalog preview changed.");
+        return request(method, params);
+      });
+    }
+    latestExchange(row, current, job, readPage)
+      .then((exchange) => {
+        if (!exchange || !current()) return;
+        if (job.operationFields) {
+          const observed = job.operationFields;
+          if (
+            observed.latestTurn ||
+            !observed.currentOperation ||
+            observed.currentOperation.turnId === exchange.snippet.latestTurn?.id
+          )
+            Object.assign(exchange.snippet, observed);
+        }
+        // Recency has second precision. Recheck recent/active rows to catch changes in the same second.
+        const recent =
+          Date.now() - Math.max(row.updatedAt, recency(row)) * 1000 < 15000;
+        const retryAfter =
+          row.status.type === "active" || recent
+            ? Date.now() + 12000
+            : decisionRows.has(row.id)
+              ? Date.now() + CATALOG_PAGE_TTL_MS
+              : Infinity;
+        details.set(row.id, {
+          version: version(row),
+          retryAfter,
+          ...exchange,
+        });
+        updateRow(row.id, { ...exchange.snippet, lastConfirmedFailure: null });
+        changed();
+      })
+      .catch(() => {
+        if (current()) {
+          const saved = details.get(row.id);
+          const snippet = {
+            ...saved?.snippet,
+            latestTurn: job.latestTurn,
+            currentOperation: null,
+            hasPendingAsyncQuestion: undefined,
+            pendingQuestionTitles: undefined,
+            pendingQuestionStartedAtMs: undefined,
+          };
+          details.set(row.id, {
+            ...saved,
+            questionSources: undefined,
+            pendingSources: undefined,
+            failedDecisionRead: canAcceptCatalogInput(row),
+            snippet,
+            version: version(row),
+            retryAfter: Date.now() + 60000,
+          });
+          updateRow(
+            row.id,
+            job.latestTurn ? { ...snippet, lastConfirmedFailure: null } : snippet,
+          );
+          changed();
+        }
+      })
+      .finally(() => {
+        if (previewJobs.get(row.id) !== job) return;
+        previewJobs.delete(row.id);
+        if (
+          (job.recheck || !current()) &&
+          catalogPeer === peer &&
+          socket === peer
+        ) {
+          const latest = state.threads.find((entry) => entry.id === row.id);
+          if (latest && needsPreview(latest)) previewQueue.push(latest);
+        }
+        loadPreviews();
+      });
+  }
+
+  function catalogPage(sourceKinds, limit, cursor, scope, read = request) {
+    return read("thread/list", {
+      sourceKinds,
+      limit,
+      cursor,
+      modelProviders: [],
+      currentAccountOnly: true,
+      useStateDbOnly: true,
+      sortKey: "recency_at",
+      sortDirection: "desc",
+      ...scope,
+    });
+  }
+
+  function unsupportedProjectScope() {
+    return Object.assign(
+      new Error("This daemon does not support this project filter."),
+      {
+        code: "PROJECT_SCOPE_UNSUPPORTED",
+      },
+    );
+  }
+
+  function affectsProjectSessions(method, params) {
+    const project = projectListing;
+    if (!project) return false;
+    if (method === "project/changed") return params.projectId === project.id;
+    if (method === "thread/started")
+      return params.thread?.projectId === project.id;
+    if (
+      ![
+        "thread/name/updated",
+        "thread/project/updated",
+        "thread/archived",
+        "thread/deleted",
+        "thread/unarchived",
+      ].includes(method)
+    )
+      return false;
+    if (method === "thread/project/updated" && params.projectId === project.id)
+      return true;
+    if (project.origins.has(params.threadId)) return true;
+    const member = state.threads.find((row) => row.id === params.threadId);
+    if (member && Object.hasOwn(member, "projectId"))
+      return member.projectId === project.id;
+    if (method === "thread/name/updated")
+      return (
+        project.pending ||
+        (project.query && params.threadName?.includes(project.query))
+      );
+    // An uncataloged session may have left or re-entered the open project.
+    return true;
+  }
+
+  function projectCurrent(project) {
+    return (
+      project === projectListing &&
+      project.peer === socket &&
+      project.account === catalogAccount &&
+      project.revision === state.projectListRevision &&
+      state.connection === "connected"
+    );
+  }
+
+  async function projectPage(project, source, from, id) {
+    const scope = { projectId: project.id, archived: false };
+    if (id) scope.includedThreadIds = [id];
+    else if (project.query) scope.searchTerm = project.query;
+    const limit = id ? 1 : THREAD_PAGE;
+    let page;
+    try {
+      page = await catalogPage(SOURCES[source], limit, from, scope);
+    } catch (error) {
+      if (
+        id &&
+        [-32600, -32602].includes(error.code) &&
+        /included.?thread.?ids/i.test(error.message)
+      )
+        return null;
+      if (
+        error.code === -32601 ||
+        ([-32600, -32602].includes(error.code) &&
+          /unknown|unsupported|not supported|unrecognized/i.test(
+            error.message,
+          ) &&
+          /project|search.?term/i.test(error.message))
+      )
+        throw unsupportedProjectScope();
+      throw error;
+    }
+    if (!projectCurrent(project))
+      throw new Error("The session project or account changed.");
+    if (
+      id &&
+      Array.isArray(page?.data) &&
+      (page.nextCursor !== null || page.data.some((row) => row?.id !== id))
+    )
+      return null;
+    if (
+      !Array.isArray(page?.data) ||
+      page.data.length > limit ||
+      !(
+        page.nextCursor === null ||
+        (typeof page.nextCursor === "string" && page.nextCursor)
+      )
+    )
+      throw new Error("Codex returned an invalid project session page.");
+    const visible = page.data.filter(
+      (row) => row && visibleThread(row) && row.archived !== true,
+    );
+    if (
+      visible.some(
+        (row) =>
+          !listedSource(row, SOURCES[source]) ||
+          (!id && row.projectId !== project.id),
+      )
+    )
+      throw unsupportedProjectScope();
+    if (
+      visible.some(
+        (row) =>
+          !savedDirectoryRow(row) || typeof row.status?.type !== "string",
+      )
+    )
+      throw new Error("Codex returned an invalid project session.");
+    if (
+      !id &&
+      project.query &&
+      !project.verified.has(source) &&
+      visible.some(
+        (row) =>
+          !row.name?.includes(project.query) &&
+          !row.preview?.includes(project.query),
+      )
+    ) {
+      // An indexed native title may match even when neither display field contains the query.
+      const control = await catalogPage(SOURCES[source], 1, null, {
+        ...scope,
+        searchTerm: crypto.randomUUID(),
+      });
+      if (!projectCurrent(project))
+        throw new Error("The session project or account changed.");
+      if (
+        !Array.isArray(control?.data) ||
+        control.data.length ||
+        control.nextCursor !== null
+      )
+        throw unsupportedProjectScope();
+      project.verified.add(source);
+    }
+    const members = id
+      ? visible.filter((row) => row.projectId === project.id)
+      : visible;
+    members.sort(byRecency);
+    return {
+      rows: members.map((row) => ({ row, from })),
+      cursor: page.nextCursor,
+    };
+  }
+
+  async function listProjectSessions(projectId, term = "", cursor = null) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    if (
+      typeof projectId !== "string" ||
+      !projectId.trim() ||
+      typeof term !== "string"
+    )
+      throw new Error("Choose a session project.");
+    if (!socket || state.connection !== "connected")
+      throw new Error("Reconnect to load project sessions.");
+    const query = term.trim();
+    if (cursor === null) {
+      projectListing = {
+        id: projectId,
+        query,
+        peer: socket,
+        account: catalogAccount,
+        revision: state.projectListRevision,
+        cursor: null,
+        verified: new Set(),
+        origins: new Map(),
+        pages: SOURCES.map(() => ({
+          rows: [],
+          cursor: null,
+          started: false,
+          seen: new Set(),
+        })),
+      };
+    }
+    const project = projectListing;
+    if (
+      !project ||
+      !projectCurrent(project) ||
+      project.id !== projectId ||
+      project.query !== query ||
+      cursor !== project.cursor
+    )
+      throw new Error("Refresh this project's session list.");
+    if (project.pending) return project.pending;
+    const load = async () => {
+      const pages = await Promise.all(
+        project.pages.map(async (old, source) => {
+          if (old.rows.length || (old.started && !old.cursor))
+            return { ...old, rows: old.rows.slice() };
+          const page = await projectPage(project, source, old.cursor);
+          if (page.cursor && old.seen.has(page.cursor))
+            throw new Error(
+              "Codex returned a repeated project session cursor.",
+            );
+          return {
+            ...page,
+            started: true,
+            seen: new Set(old.seen).add(page.cursor),
+          };
+        }),
+      );
+      if (!projectCurrent(project))
+        throw new Error("The session project or account changed.");
+      const data = [];
+      // Consume the two sorted streams until either needs another native page.
+      while (
+        data.length < THREAD_PAGE &&
+        !pages.some((p) => !p.rows.length && p.cursor)
+      ) {
+        const [a, b] = pages.map((p) => p.rows[0]?.row);
+        if (!a && !b) break;
+        const source = !a || (b && byRecency(a, b) > 0) ? 1 : 0;
+        const { row, from } = pages[source].rows.shift();
+        if (!project.origins.has(row.id)) {
+          project.origins.set(row.id, { source, from });
+          data.push(row);
+        }
+      }
+      project.pages = pages;
+      project.cursor = pages.some((p) => p.rows.length || p.cursor)
+        ? crypto.randomUUID()
+        : null;
+      return { data, nextCursor: project.cursor };
+    };
+    project.pending = load().finally(() => {
+      project.pending = null;
+    });
+    return project.pending;
+  }
+
+  async function findProjectSession(projectId, id, current = () => true) {
+    const project = projectListing;
+    const origin = project?.origins.get(id);
+    if (
+      !origin ||
+      project.id !== projectId ||
+      !projectCurrent(project) ||
+      !current()
+    )
+      return null;
+    let page;
+    if (verifyLoadedMembership && acceptsListIds)
+      page = await projectPage(project, origin.source, null, id);
+    if (!projectCurrent(project) || !current()) return null;
+    if (!page) page = await projectPage(project, origin.source, origin.from);
+    if (!projectCurrent(project) || !current()) return null;
+    return page.rows.find((entry) => entry.row.id === id)?.row ?? null;
+  }
+
+  function archiveUnavailable() {
+    return Object.assign(
+      new Error("This session is no longer available in the archive."),
+      { code: "ARCHIVE_UNAVAILABLE" },
+    );
+  }
+
+  function closeArchived() {
+    archiveListings.clear();
+    archiveOrigins.clear();
+  }
+
+  function invalidateArchiveRestores(id) {
+    for (const restore of restoringArchives)
+      if (restore.id === id) restoringArchives.delete(restore);
+  }
+
+  function forgetArchived(id) {
+    invalidateArchiveRestores(id);
+    for (const removed of archiveListings) removed.add(id);
+    const undoRemoved = recentArchive?.ids.delete(id);
+    if (archiveOrigins.delete(id) || undoRemoved) changed();
+  }
+
+  function archivedRow(row) {
+    return (
+      row &&
+      typeof row.id === "string" &&
+      row.id &&
+      visibleThread(row) &&
+      row.archived !== false &&
+      listedSource(row, NAMED_SOURCES)
+    );
+  }
+
+  function archivedInput(part) {
+    switch (part?.type) {
+      case "text":
+        return typeof part.text === "string"
+          ? [{ type: part.type, text: part.text }]
+          : [];
+      case "skill":
+      case "mention":
+        return typeof part.name === "string"
+          ? [{ type: part.type, name: part.name }]
+          : [];
+      case "image":
+      case "localImage":
+      case "audio":
+      case "localAudio":
+        return [{ type: part.type }];
+      default:
+        return [];
+    }
+  }
+
+  function cancelSavedSearches() {
+    savedSearchVisit?.abort();
+    savedSearchVisit = null;
+    savedSearchRenames = null;
+  }
+
+  async function savedSearchPage(
+    { searchTerm, cursor, sortKey },
+    archived,
+    signal,
+  ) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    const peer = socket,
+      account = catalogAccount;
+    savedSearchVisit ??= new AbortController();
+    const { data, nextCursor } = await request(
+      "thread/search",
+      {
+        searchTerm,
+        ...(cursor !== null && { cursor }),
+        ...(archived && { archived: true }),
+        currentAccountOnly: true,
+        sourceKinds: NAMED_SOURCES,
+        sortKey,
+        limit: THREAD_PAGE,
+      },
+      null,
+      signal
+        ? AbortSignal.any([savedSearchVisit.signal, signal])
+        : savedSearchVisit.signal,
+    );
+    if (
+      peer !== socket ||
+      account !== catalogAccount ||
+      state.connection !== "connected"
+    )
+      throw new Error("The session catalog changed during search.");
+    if (
+      nextCursor != null &&
+      (typeof nextCursor !== "string" || !nextCursor.length)
+    )
+      throw new Error("Codex returned an invalid session search cursor.");
+    if (!Array.isArray(data) || (archived && data.length > THREAD_PAGE))
+      throw new Error("Codex returned an invalid session search page.");
+    return {
+      data: data
+        .filter((hit) =>
+          archived
+            ? archivedRow(hit?.thread) && typeof hit.snippet === "string"
+            : hit?.thread && visibleThread(hit.thread),
+        )
+        .map(({ thread, snippet }) => ({ ...thread, searchSnippet: snippet })),
+      nextCursor: nextCursor ?? null,
+    };
+  }
+
+  function archivePage(page, id, signal) {
+    if (page.searchTerm !== undefined)
+      return savedSearchPage(page, true, signal);
+    return request("thread/list", {
+      ...page,
+      archived: true,
+      sourceKinds: NAMED_SOURCES,
+      currentAccountOnly: true,
+      modelProviders: [],
+      useStateDbOnly: true,
+      ...(id && { includedThreadIds: [id] }),
+    });
+  }
+
+  async function loadArchivePage(origin) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    const peer = socket,
+      account = catalogAccount;
+    const removed = new Set();
+    archiveListings.add(removed);
+    try {
+      const page = await archivePage(origin);
+      if (
+        !archiveListings.has(removed) ||
+        peer !== socket ||
+        account !== catalogAccount
+      )
+        throw archiveUnavailable();
+      const data = page.data.filter((row) => !removed.has(row.id));
+      for (const row of data) {
+        if (archivedRow(row)) {
+          const visit = archiveOrigins.get(row.id);
+          if (visit) visit.page = origin;
+          else archiveOrigins.set(row.id, { page: origin });
+        }
+      }
+      return { ...page, data };
+    } finally {
+      archiveListings.delete(removed);
+    }
+  }
+
+  async function readArchivedPage(
+    threadId,
+    cursor = null,
+    valid = () => true,
+    signal,
+  ) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    const visit = archiveOrigins.get(threadId);
+    const peer = socket,
+      account = catalogAccount;
+    function checkVisit() {
+      if (
+        !visit ||
+        archiveOrigins.get(threadId) !== visit ||
+        !peer ||
+        peer !== socket ||
+        account !== catalogAccount ||
+        state.connection !== "connected" ||
+        !valid()
+      )
+        throw archiveUnavailable();
+    }
+    async function checkMembership() {
+      checkVisit();
+      const indexed = verifyLoadedMembership && acceptsListIds;
+      // Older daemons ignore includedThreadIds. Recheck the page that supplied the row.
+      const page = indexed
+        ? await archivePage(
+            { cursor: null, limit: 1, sortKey: "recency_at" },
+            threadId,
+          )
+        : await archivePage(visit.page, undefined, signal);
+      checkVisit();
+      if (
+        !Array.isArray(page?.data) ||
+        (indexed &&
+          (page.nextCursor !== null ||
+            page.data.some((row) => row?.id !== threadId)))
+      )
+        throw new Error("Codex returned an invalid archive membership page.");
+      if (!page.data.some((row) => row?.id === threadId && archivedRow(row))) {
+        forgetArchived(threadId);
+        throw archiveUnavailable();
+      }
+    }
+    await checkMembership();
+    checkVisit();
+    const page = await request("thread/turns/list", {
+      threadId,
+      ...HISTORY,
+      limit: 3,
+      ...(cursor !== null && { cursor }),
+    });
+    await checkMembership();
+    checkVisit();
+    if (
+      !Array.isArray(page?.data) ||
+      page.data.length > 3 ||
+      page.data.some(
+        (turn) =>
+          typeof turn?.id !== "string" ||
+          !turn.id ||
+          !Array.isArray(turn.items) ||
+          (turn.itemsView != null && turn.itemsView !== "full"),
+      ) ||
+      !(
+        page.nextCursor == null ||
+        (typeof page.nextCursor === "string" && page.nextCursor)
+      )
+    )
+      throw new Error("Codex returned an invalid archive history page.");
+    const turns = page.data.map(({ id, startedAt, status, items }) => ({
+      id,
+      startedAt,
+      status,
+      items: items.flatMap((item) => {
+        if (item?.type === "agentMessage" && typeof item.text === "string")
+          return [{ type: item.type, id: item.id, text: item.text }];
+        if (item?.type === "userMessage" && Array.isArray(item.content)) {
+          const content = item.content.filter(Boolean);
+          if (!isStreamRetry({ ...item, content }))
+            return [
+              {
+                type: item.type,
+                id: item.id,
+                content: content.flatMap(archivedInput),
+              },
+            ];
+        }
+        return [];
+      }),
+    }));
+    return { turns, nextCursor: page.nextCursor ?? null };
+  }
+
+  function catalogCreationPosition(row, page, source, rank, direction) {
+    const ms = page.creationTimesMs?.[row.id];
+    const exact = Number.isSafeInteger(ms) && Math.floor(ms / 1000) === row.createdAt;
+    if (exact) return { ms };
+    return { source: SOURCES.indexOf(source), rank: direction === "asc" ? rank : -rank };
+  }
+
+  function catalogListOrder() {
+    return catalogCreationOrder
+      ? { sortKey: "created_at", sortDirection: catalogCreationOrder }
+      : { sortKey: "recency_at" };
+  }
+
+  async function listSource(
+    sourceKinds,
+    limit,
+    pinned = false,
+    recentOnly = false,
+  ) {
+    const rows = [];
+    let missingReceipts = false;
+    let cursor = null;
+    const seenCursors = new Set();
+    const sort = catalogListOrder();
+    const pages = storedPages;
+    const cached = pages.get(sourceKinds);
+    const peer = socket,
+      account = catalogAccount;
+    do {
+      const page = await catalogPage(
+        sourceKinds,
+        Math.min(100, limit - rows.length),
+        cursor,
+        pinned
+          ? { sectionId: pinnedSectionId, sortKey: "section_position", sortDirection: "asc" }
+          : sort,
+      );
+      if (socket !== peer) throw new Error("Disconnected from Codex.");
+      if (account !== catalogAccount)
+        throw new Error("The session catalog changed. Refresh the list.");
+      if (page.data.length && !page.readStates) missingReceipts = true;
+      // Merge pin positions before hiding side or temporary sessions from the catalog.
+      for (const row of pinned ? page.data : page.data.filter(visibleThread))
+        rows.push({
+          ...row,
+          ...(sort.sortKey === "created_at" && !pinned && {
+            [creationPosition]: catalogCreationPosition(row, page, sourceKinds, rows.length, sort.sortDirection),
+          }),
+          readState: readReceipt(page.readStates?.[row.id]),
+        });
+      // Reuse older pages for one minute while the newest page has the same members and boundary.
+      if (
+        !cursor &&
+        !pinned &&
+        recentOnly &&
+        limit > 100 &&
+        cached?.limit === limit &&
+        cached.until > Date.now() &&
+        cached.boundary === page.nextCursor &&
+        cached.head.length === rows.length &&
+        cached.head.every((id, i) => id === rows[i].id) &&
+        page.nextCursor
+      ) {
+        return {
+          rows: [...rows, ...cached.tail],
+          fresh: new Set(cached.head),
+          more: cached.more,
+          missingReceipts: missingReceipts || cached.missingReceipts,
+        };
+      }
+      if (!cursor && !pinned)
+        pages.set(sourceKinds, {
+          limit,
+          head: rows.map((row) => row.id),
+          boundary: page.nextCursor,
+        });
+      if (page.nextCursor && seenCursors.has(page.nextCursor))
+        throw new Error("Codex returned a repeated session cursor.");
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    } while (cursor && rows.length < limit);
+    if (!pinned) {
+      const cache = pages.get(sourceKinds);
+      Object.assign(cache, {
+        until: Date.now() + CATALOG_PAGE_TTL_MS,
+        tail: rows.slice(cache.head.length),
+        more: Boolean(cursor),
+        missingReceipts,
+      });
+    }
+    return {
+      rows,
+      more: Boolean(cursor),
+      fresh: new Set(rows.map((row) => row.id)),
+      missingReceipts,
+    };
+  }
+
+  // Some daemons ignore includedThreadIds. Read a one-row page at each custom pin’s
+  // known position; skip intervening pins in larger pages and verify the same order.
+  async function customPinCursors(interactive, missing, params, current) {
+    const positions = new Map(interactive.map((row, i) => [row.id, i]));
+    const cursors = new Map(),
+      seen = new Set();
+    let cursor = null,
+      index = 0;
+    for (const row of missing) {
+      const target = positions.get(row.id);
+      while (index <= target) {
+        const limit = index === target ? 1 : Math.min(100, target - index);
+        const page = await request("thread/list", {
+          ...params,
+          sourceKinds: [],
+          sortDirection: "asc",
+          cursor,
+          limit,
+        });
+        if (
+          !current() ||
+          !Array.isArray(page.data) ||
+          page.data.length !== limit ||
+          page.data.some((pin, i) => pin.id !== interactive[index + i]?.id)
+        )
+          throw new Error(PINS_CHANGED);
+        if (index === target) {
+          if (typeof page.backwardsCursor !== "string" || !page.backwardsCursor)
+            throw new Error(PINS_CHANGED);
+          cursors.set(row.id, page.backwardsCursor);
+        }
+        index += limit;
+        cursor = page.nextCursor;
+        if (
+          index < interactive.length &&
+          (typeof cursor !== "string" || !cursor || seen.has(cursor))
+        )
+          throw new Error(PINS_CHANGED);
+        seen.add(cursor);
+      }
+    }
+    return cursors;
+  }
+
+  async function listPins() {
+    if (!pinnedSectionId) return [];
+    const [combined, interactive] = await Promise.all([
+      listSource(NAMED_SOURCES, Infinity, true),
+      listSource(SOURCES[0], Infinity, true),
+    ]);
+    const ids = new Set(combined.rows.map((row) => row.id));
+    const interactiveIds = new Set(interactive.rows.map((row) => row.id));
+    if (
+      ids.size !== combined.rows.length ||
+      interactiveIds.size !== interactive.rows.length
+    )
+      throw new Error(PINS_CHANGED);
+    const overlap = interactive.rows.filter((row) => ids.has(row.id));
+    if (
+      combined.rows
+        .filter((row) => interactiveIds.has(row.id))
+        .some((row, i) => row.id !== overlap[i].id)
+    )
+      throw new Error(PINS_CHANGED);
+    const missing = interactive.rows.filter((row) => !ids.has(row.id));
+    if (!missing.length) return combined.rows.filter(visibleThread);
+    if (combined.rows.every((row) => interactiveIds.has(row.id)))
+      return interactive.rows.filter(visibleThread);
+
+    // Custom interactive sources have no explicit sourceKinds variant. Their native reverse
+    // cursor finds the preceding combined-source pin without interpreting the opaque rank.
+    const after = new Map();
+    const peer = socket,
+      account = catalogAccount,
+      revision = pinRevision;
+    const current = () =>
+      socket === peer && catalogAccount === account && pinRevision === revision;
+    const params = {
+      sectionId: pinnedSectionId,
+      sortKey: "section_position",
+      modelProviders: [],
+      currentAccountOnly: true,
+      useStateDbOnly: true,
+      limit: 1,
+    };
+    let cursors;
+    for (const row of missing) {
+      let cursor = cursors?.get(row.id);
+      if (!cursor) {
+        const page = await request("thread/list", {
+          ...params,
+          sourceKinds: [],
+          includedThreadIds: [row.id],
+          sortDirection: "asc",
+        });
+        if (!current()) throw new Error(PINS_CHANGED);
+        if (
+          page.data?.length === 1 &&
+          page.data[0].id === row.id &&
+          typeof page.backwardsCursor === "string" &&
+          page.backwardsCursor
+        )
+          cursor = page.backwardsCursor;
+        else {
+          cursors = await customPinCursors(
+            interactive.rows,
+            missing,
+            params,
+            current,
+          );
+          cursor = cursors.get(row.id);
+        }
+      }
+      const previous = await request("thread/list", {
+        ...params,
+        sourceKinds: NAMED_SOURCES,
+        sortDirection: "desc",
+        cursor,
+      });
+      const id = previous.data?.[0]?.id ?? null;
+      if (
+        !current() ||
+        !Array.isArray(previous.data) ||
+        previous.data.length > 1 ||
+        (previous.data.length && !ids.has(id))
+      )
+        throw new Error(PINS_CHANGED);
+      if (!after.has(id)) after.set(id, []);
+      after.get(id).push(row);
+    }
+    return [
+      ...(after.get(null) ?? []),
+      ...combined.rows.flatMap((row) => [row, ...(after.get(row.id) ?? [])]),
+    ].filter(visibleThread);
+  }
+
+  async function listIdPage(
+    ids,
+    peer,
+    sourceKinds,
+    directory,
+    read = request,
+    archived = false,
+  ) {
+    let page;
+    try {
+      page = await read("thread/list", {
+        includedThreadIds: ids,
+        sourceKinds,
+        ...(directory && { cwd: directory }),
+        archived,
+        limit: ids.length,
+        modelProviders: [],
+        currentAccountOnly: true,
+        useStateDbOnly: true,
+      });
+    } catch (error) {
+      return error.code === -32601 || error.code === -32602 ? false : null;
+    }
+    if (socket !== peer) return null;
+    const wanted = new Set(ids);
+    if (
+      !Array.isArray(page?.data) ||
+      page.nextCursor !== null ||
+      page.data.some(
+        (row) =>
+          !wanted.delete(row?.id) || (directory && row.cwd !== directory),
+      )
+    ) {
+      // Older daemons can ignore an unrecognized list filter.
+      return false;
+    }
+    return page;
+  }
+
+  async function listLoadedMetadata(
+    ids,
+    peer,
+    members,
+    sourceKinds = NAMED_SOURCES,
+  ) {
+    const page = await listIdPage(ids, peer, sourceKinds);
+    if (page === false && socket === peer) acceptsListIds = false;
+    if (!page) return [];
+    for (const row of page.data) members.add(row.id);
+    if (!page.readStates) return [];
+    return page.data
+      .filter(
+        (row) =>
+          row.status?.type &&
+          row.status.type !== "notLoaded" &&
+          (!row.source?.subAgent?.thread_spawn ||
+            typeof row.canAcceptDirectInput === "boolean"),
+      )
+      .map((row) => ({
+        ...row,
+        readState: readReceipt(page.readStates[row.id]),
+      }));
+  }
+
+  function savedDirectoryRow(row) {
+    if (
+      typeof row?.id !== "string" ||
+      !uuid.test(row.id) ||
+      row.id !== row.id.toLowerCase() ||
+      !visibleThread(row) ||
+      row.archived === true ||
+      typeof row.cwd !== "string" ||
+      !/^(?:\/|[a-z]:[/\\]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(row.cwd)
+    )
+      return null;
+    return { id: row.id, cwd: row.cwd };
+  }
+
+  function sessionInDirectory(cwd) {
+    if (!socket || catalogPeer !== socket || state.catalogStatus !== "ready")
+      return null;
+    for (const row of state.threads) {
+      if (row.cwd !== cwd || !confirmedCatalogIds?.has(row.id)) continue;
+      const saved = savedDirectoryRow(row);
+      if (saved) return saved;
+    }
+    return null;
+  }
+
+  function hasCatalogMembership(id) {
+    return Boolean(
+      id && !singleThreadId && socket && catalogPeer === socket &&
+      state.catalogStatus === "ready" &&
+      (confirmedCatalogIds?.has(id) || catalogSearch?.ids.has(id)),
+    );
+  }
+
+  function catalogSessionById(term) {
+    const id = exactSessionId(term);
+    if (!hasCatalogMembership(id)) return null;
+    const row = state.threads.find((item) => item.id === id);
+    return row && visibleThread(row) && row.archived !== true ? row : null;
+  }
+
+  async function findSessionById(
+    term,
+    directory = "",
+    current = () => true,
+    fresh = false,
+    read = request,
+    includeExcluded = false,
+  ) {
+    const id = exactSessionId(term);
+    const empty = (status) => ({ status, thread: null });
+    if (!id || singleThreadId) return empty("unsupported");
+    const peer = socket,
+      account = catalogAccount;
+    if (
+      !peer ||
+      catalogPeer !== peer ||
+      state.catalogStatus !== "ready" ||
+      !current()
+    )
+      return empty("retry");
+    const known = catalogSessionById(id);
+    if (known && (!fresh || !verifyLoadedMembership || !acceptsListIds))
+      return {
+        status: "done",
+        thread: !directory || known.cwd === directory ? known : null,
+      };
+    if (!verifyLoadedMembership || !acceptsListIds) return empty("unsupported");
+
+    const lookup = { id, fields: {}, removed: false };
+    idLookups.add(lookup);
+    try {
+      for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
+        const result = await listIdPage([id], peer, kinds, directory, read);
+        if (peer !== socket || account !== catalogAccount || !current())
+          return empty("retry");
+        if (lookup.removed) return empty("done");
+        if (!result) return empty(result === false ? "unsupported" : "retry");
+        const row = result.data[0];
+        if (!row) continue;
+        if (!visibleThread(row) || row.archived === true)
+          return empty(includeExcluded ? "excluded" : "done");
+        if (
+          !savedDirectoryRow(row) ||
+          !listedSource(row, kinds) ||
+          typeof row.status?.type !== "string" ||
+          !Number.isFinite(row.updatedAt)
+        )
+          return empty("retry");
+        return {
+          status: "done",
+          thread: {
+            ...row,
+            readState: readReceipt(result.readStates?.[id]),
+            isPinned:
+              row.section === undefined
+                ? pinOrder.includes(id)
+                : Boolean(
+                    pinnedSectionId && row.section?.id === pinnedSectionId,
+                  ),
+            ...lookup.fields,
+          },
+        };
+      }
+      return empty("done");
+    } finally {
+      idLookups.delete(lookup);
+    }
+  }
+
+  function activeOriginSession(thread) {
+    return (
+      thread &&
+      visibleThread(thread) &&
+      thread.archived !== true &&
+      thread.threadSource !== "tui_side_chat" &&
+      (thread.path == null ||
+        (typeof thread.path === "string" &&
+          !(
+            archivedRoot &&
+            thread.path.replaceAll("\\", "/").startsWith(archivedRoot)
+          )))
+    );
+  }
+
+  function attachedChildAgentParent(id) {
+    return (
+      state.mainId === id &&
+      state.selectedId === id &&
+      (subscription === id || frozenReceipt) &&
+      historyAvailability(id) === "online" &&
+      activeOriginSession(state.thread)
+    );
+  }
+
+  function canFindChildAgents(id) {
+    return Boolean(
+      !singleThreadId &&
+        !filePreviewOnly &&
+        state.connection === "connected" &&
+        daemonVersionAtLeast(daemonVersion, 168) &&
+        id &&
+        id === exactSessionId(id) &&
+        (attachedChildAgentParent(id) ||
+          activeOriginSession(catalogSessionById(id))),
+    );
+  }
+
+  function beginChildAgents(id) {
+    if (!canFindChildAgents(id) || !attachedChildAgentParent(id)) return null;
+    const current = sessionVisit(id);
+    const rows = new Map(),
+      removed = new Set(),
+      cursors = new Set();
+    const visit = {
+      rows,
+      removed,
+      revision: 0,
+      pendingStatuses: null,
+      loading: false,
+      started: false,
+      cursor: null,
+      error: "",
+      current: () =>
+        childAgentVisit === visit &&
+        current() &&
+        state.thread?.id === id &&
+        !state.sessionUnavailable &&
+        activeOriginSession(state.thread),
+      async read() {
+        if (
+          !visit.current() ||
+          visit.loading ||
+          (visit.started && !visit.cursor && !visit.error)
+        )
+          return;
+        visit.loading = true;
+        visit.pendingStatuses = new Map();
+        visit.revision++;
+        visit.error = "";
+        changed();
+        try {
+          const page = await request("thread/list", {
+            parentThreadId: id,
+            sourceKinds: ["subAgent"],
+            currentAccountOnly: true,
+            archived: false,
+            modelProviders: [],
+            useStateDbOnly: true,
+            limit: THREAD_PAGE,
+            ...(visit.cursor && { cursor: visit.cursor }),
+          });
+          if (!visit.current()) return;
+          const next = page?.nextCursor;
+          if (
+            !Array.isArray(page?.data) ||
+            page.data.length > THREAD_PAGE ||
+            (next != null &&
+              (typeof next !== "string" || !next.length || cursors.has(next)))
+          )
+            throw new Error("Codex returned an invalid child agent page.");
+          for (const row of page.data) {
+            const spawn = row?.source?.subAgent?.thread_spawn;
+            if (
+              !row?.id ||
+              row.id !== exactSessionId(row.id) ||
+              row.id === id ||
+              removed.has(row.id) ||
+              !activeOriginSession(row) ||
+              row.forkedFromId ||
+              (row.threadSource != null && row.threadSource !== "subagent") ||
+              (spawn != null &&
+                (typeof spawn !== "object" || Array.isArray(spawn))) ||
+              (!spawn &&
+                !(row.source == null && row.threadSource === "subagent")) ||
+              (row.parentThreadId != null && row.parentThreadId !== id) ||
+              (spawn?.parent_thread_id != null &&
+                spawn.parent_thread_id !== id) ||
+              (row.parentThreadId !== id && spawn?.parent_thread_id !== id)
+            )
+              continue;
+            const status = visit.pendingStatuses.get(row.id);
+            rows.set(row.id, status ? { ...row, status } : row);
+          }
+          visit.cursor = next ?? null;
+          if (next) cursors.add(next);
+        } catch (error) {
+          if (visit.current())
+            visit.error = error.message || "Child agents unavailable.";
+        } finally {
+          visit.started = true;
+          visit.loading = false;
+          visit.pendingStatuses = null;
+          visit.revision++;
+          if (visit.current()) changed();
+        }
+      },
+    };
+    childAgentVisit = visit;
+    return visit;
+  }
+
+  function cancelOriginLookup() {
+    originLookup?.abort();
+    originLookup = null;
+    openingOrigin = null;
+  }
+
+  function recordedAgentParent(thread) {
+    const spawn = thread.source?.subAgent?.thread_spawn;
+    if (thread.threadSource != null && thread.threadSource !== "subagent")
+      return null;
+    if (spawn == null) {
+      if (thread.source != null || thread.threadSource !== "subagent") return null;
+    } else if (typeof spawn !== "object" || Array.isArray(spawn)) return null;
+    const nested = spawn?.parent_thread_id;
+    if (
+      thread.parentThreadId != null &&
+      nested != null &&
+      thread.parentThreadId !== nested
+    )
+      return null;
+    const id = thread.parentThreadId ?? nested;
+    return id && id === exactSessionId(id) && id !== thread.id ? id : null;
+  }
+
+  function catalogAgentParent(child) {
+    if (
+      filePreviewOnly || state.loadingThread || state.selectedId !== state.mainId ||
+      (state.selectedId && historyAvailability(state.selectedId) !== "online") ||
+      !daemonVersionAtLeast(daemonVersion, 168)
+    )
+      return null;
+    const row = catalogSessionById(child);
+    if (!row || row.id !== child || !activeOriginSession(row) || row.forkedFromId)
+      return null;
+    return recordedAgentParent(row);
+  }
+
+  function sessionOrigin(kind) {
+    const child = state.selectedId;
+    const thread = state.thread;
+    if (
+      singleThreadId ||
+      filePreviewOnly ||
+      state.mainId !== child ||
+      !child ||
+      child !== exactSessionId(child) ||
+      historyAvailability(child) !== "online" ||
+      state.sessionUnavailable ||
+      !activeOriginSession(thread)
+    )
+      return null;
+    const scoped = daemonVersionAtLeast(daemonVersion, 168);
+    let id;
+    if (kind === "source" && scoped && subscription === child) {
+      id = thread.forkedFromId;
+    } else if (kind === "parent" && (subscription === child || frozenReceipt)) {
+      id = recordedAgentParent(thread);
+      if (id === unavailableParent) return null;
+      if (
+        !scoped &&
+        (id !== previousAttachedId || !daemonVersion) &&
+        !(thread.canAcceptDirectInput === false && id === thread.parentThreadId)
+      )
+        return null;
+    }
+    return id && id === exactSessionId(id) && id !== child ? id : null;
+  }
+
+  async function findSessionOrigin(kind, expected, current, signal, catalogOnly = false) {
+    const empty = (status) => ({ status, thread: null });
+    // Older daemons ignore the account filter on ordinary catalog requests.
+    if (!daemonVersionAtLeast(daemonVersion, 168))
+      return kind === "parent" && current() && sessionOrigin(kind) === expected
+        ? { status: "done", thread: { id: expected } }
+        : empty("unsupported");
+    if (state.catalogStatus === "loading") {
+      // A direct session link can finish attaching before its first catalog page arrives.
+      try {
+        await new Promise((resolve, reject) => {
+          signal.throwIfAborted();
+          const abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+          refresh()
+            .then(resolve, reject)
+            .finally(() => signal.removeEventListener("abort", abort));
+        });
+      } catch {
+        return empty("retry");
+      }
+    }
+    if (!current() || signal.aborted) return empty("retry");
+    if (catalogPeer !== socket || state.catalogStatus !== "ready")
+      return empty("retry");
+    const read = (method, params) => request(method, params, null, signal);
+    const lookup = { id: expected, fields: {}, removed: false };
+    const indexed = verifyLoadedMembership && acceptsListIds;
+    idLookups.add(lookup);
+    async function pageFor(kinds, scope = {}) {
+      const byId = scope.includedThreadIds != null;
+      let cursor = null;
+      const seen = new Set();
+      do {
+        if (!current() || signal.aborted) return empty("retry");
+        const page = await catalogPage(
+          kinds,
+          byId ? 1 : THREAD_LIST_ID_LIMIT,
+          cursor,
+          { archived: false, ...scope },
+          (method, params) => readScanPage(method, params, signal),
+        );
+        if (!current()) return empty("retry");
+        if (lookup.removed) return empty("done");
+        if (
+          byId &&
+          (page.nextCursor || page.data.some((row) => row?.id !== expected))
+        )
+          return empty("retry");
+        const matches = page.data.filter((row) => row?.id === expected);
+        if (matches.length > 1) return empty("retry");
+        const row = matches[0];
+        if (row) {
+          if (!activeOriginSession(row)) return empty("excluded");
+          if (
+            !savedDirectoryRow(row) ||
+            !listedSource(row, kinds) ||
+            typeof row.status?.type !== "string" ||
+            !Number.isFinite(row.updatedAt)
+          )
+            return empty("retry");
+          return { status: "done", thread: { ...row, ...lookup.fields } };
+        }
+        cursor = page.nextCursor;
+        if (seen.has(cursor)) return empty("retry");
+        seen.add(cursor);
+      } while (cursor);
+      return empty("done");
+    }
+    try {
+      if (indexed) {
+        const found = await findSessionById(
+          expected,
+          "",
+          current,
+          true,
+          read,
+          true,
+        );
+        if (!current()) return empty("retry");
+        if (
+          lookup.removed ||
+          (found.thread && !activeOriginSession(found.thread))
+        )
+          return empty("done");
+        if (found.thread || found.status !== "done") return found;
+      } else {
+        // Earlier daemons ignore includedThreadIds; inspect only active, account-scoped pages.
+        for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
+          const found = await pageFor(kinds);
+          if (lookup.removed || found.thread || found.status !== "done")
+            return found;
+        }
+      }
+      // The managed-agent check below requires a readable, attached child.
+      if (catalogOnly) return empty("done");
+      // Managed agents can be absent from the ordinary list, even in exact-ID queries.
+      const root = state.thread?.sessionId;
+      if (
+        kind === "parent" &&
+        root &&
+        root === exactSessionId(root) &&
+        root !== state.selectedId &&
+        root !== expected
+      ) {
+        const related = await pageFor(["subAgent"], {
+          ancestorThreadId: root,
+          ...(indexed && { includedThreadIds: [expected] }),
+        });
+        if (lookup.removed || related.thread || related.status !== "done")
+          return related;
+      }
+      // Unloaded managed agents can lack a usable tree root in a saved transcript.
+      if (kind === "parent" && !lookup.removed && current()) {
+        const result = await read("web/agentParent/available", {
+          threadId: state.selectedId,
+          parentThreadId: expected,
+        });
+        if (!current() || typeof result?.available !== "boolean")
+          return empty("retry");
+        if (!lookup.removed && result.available)
+          return { status: "done", thread: { id: expected } };
+      }
+      return empty("done");
+    } catch {
+      return empty("retry");
+    } finally {
+      idLookups.delete(lookup);
+    }
+  }
+
+  async function openSessionOrigin(kind, id, current = () => true, catalogChild = null) {
+    const target = () => catalogChild ? catalogAgentParent(catalogChild) : sessionOrigin(kind);
+    if (
+      !id || openingOrigin || (catalogChild && kind !== "parent") ||
+      id !== target() || !current()
+    )
+      return false;
+    const previous = state.selectedId,
+      peer = socket,
+      visit = sessionVisit(previous);
+    originLookup?.abort();
+    const run = (originLookup = new AbortController());
+    const valid = () =>
+      !run.signal.aborted && visit() && id === target() && current();
+    try {
+      const signal = AbortSignal.any([
+        run.signal,
+        AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+      ]);
+      if (catalogChild) {
+        const childRow = await findSessionOrigin("parent", catalogChild, valid, signal, true);
+        if (!valid()) return false;
+        if (
+          !childRow.thread || childRow.thread.forkedFromId ||
+          recordedAgentParent(childRow.thread) !== id
+        )
+          throw new Error("The agent’s parent could not be verified. Refresh the session list.");
+      }
+      const lookup = (signal) => findSessionOrigin(kind, id, valid, signal, Boolean(catalogChild));
+      const { status, thread } = await lookup(signal);
+      if (!valid()) return false;
+      if (!thread)
+        throw new Error(
+          status === "done" || status === "excluded"
+            ? `The ${kind} session is unavailable in this account.`
+            : `Could not verify the ${kind} session. Try opening it again.`,
+        );
+      if (
+        catalogChild && state.mainId === id && state.selectedId === id &&
+        activeOriginSession(state.thread) && historyAvailability(id) === "online"
+      )
+        return true;
+      const staged = {
+        kind,
+        id,
+        previous,
+        current: valid,
+        removed: false,
+        opened: false,
+        wasAttached: Boolean(previous && subscription === previous),
+        async verifyRead() {
+          if (!valid()) return false;
+          const recheck = AbortSignal.any([
+            run.signal,
+            AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+          ]);
+          const match = await lookup(recheck);
+          if (!valid()) return false;
+          if (!match.thread || staged.removed)
+            throw new Error(`The ${kind} session is no longer available.`);
+          return true;
+        },
+      };
+      openingOrigin = staged;
+      try {
+        await attach(id, selection, peer, null, INITIAL_HISTORY, staged);
+      } finally {
+        // The relay changes its attachment even when the new resume fails or is dismissed.
+        if (
+          !staged.opened &&
+          previous &&
+          visit() &&
+          (subscription === previous || (!staged.wasAttached && frozenReceipt))
+        )
+          await restoreOriginChild(previous, peer, visit, staged.wasAttached);
+      }
+      return staged.opened && state.selectedId === id;
+    } finally {
+      if (originLookup === run) {
+        openingOrigin = null;
+        originLookup = null;
+      }
+    }
+  }
+
+  async function restoreOriginChild(child, peer, visit, wasAttached) {
+    const account = catalogAccount;
+    function restore(reply, attached) {
+      if (!visit()) {
+        if (
+          attached &&
+          peer === socket &&
+          account === catalogAccount &&
+          state.selectedId !== child
+        )
+          request("thread/unsubscribe", { threadId: child }).catch(() => {});
+        return;
+      }
+      if (reply?.thread?.id !== child || !activeOriginSession(reply.thread))
+        throw new Error("The original session is no longer available.");
+      state.thread = {
+        ...state.thread,
+        source: reply.thread.source,
+        sessionId: reply.thread.sessionId,
+        threadSource: reply.thread.threadSource,
+        parentThreadId: reply.thread.parentThreadId,
+        forkedFromId: reply.thread.forkedFromId,
+        canAcceptDirectInput:
+          wasAttached && reply.thread.canAcceptDirectInput === true,
+      };
+      subscription = attached ? child : null;
+      changed();
+    }
+    try {
+      try {
+        await request(
+          "thread/resume",
+          { threadId: child, excludeTurns: true },
+          (reply) => restore(reply, true),
+        );
+      } catch (error) {
+        if (wasAttached || !visit() || !unloadedManagedAgent(error))
+          throw error;
+        await request(
+          "thread/read",
+          { threadId: child, includeTurns: false },
+          (reply) => restore(reply, false),
+        );
+      }
+    } catch (error) {
+      if (visit()) {
+        subscription = null;
+        frozenReceipt = false;
+        state.thread = { ...state.thread, canAcceptDirectInput: false };
+        changed();
+        throw error;
+      }
+    }
+  }
+
+  async function findSessionLink(
+    link,
+    directory = "",
+    current = () => true,
+    fresh = false,
+  ) {
+    const main = exactSessionId(link?.main),
+      side = exactSessionId(link?.side);
+    const empty = (status) => ({ status, thread: null, side: null });
+    if (!main || (link.side != null && (!side || side === main)))
+      return empty("unsupported");
+    if (!side)
+      return {
+        ...(await findSessionById(main, directory, current, fresh)),
+        side: null,
+      };
+    const peer = socket,
+      account = catalogAccount;
+    const valid = () =>
+      peer === socket && account === catalogAccount && current();
+    const owner = { id: main, fields: {} },
+      child = { id: side, fields: {} };
+    idLookups.add(owner);
+    idLookups.add(child);
+    try {
+      const parent = await findSessionById(main, directory, valid, fresh);
+      if (!valid()) return empty("retry");
+      if (owner.removed || child.removed) return empty("done");
+      if (!parent.thread) return empty(parent.status);
+      if (!verifyLoadedMembership || !acceptsListIds)
+        return empty("unsupported");
+      const reply = await request("web/catalog/linkedSide", {
+        threadId: main,
+        sideThreadId: side,
+      });
+      if (!valid()) return empty("retry");
+      if (owner.removed || child.removed || reply?.side === null)
+        return empty("done");
+      const result = reply?.side;
+      if (
+        result?.id !== side ||
+        result.attachedToThreadId !== main ||
+        (result.name !== null && typeof result.name !== "string")
+      )
+        return empty("retry");
+      return {
+        status: "done",
+        thread: { ...parent.thread, ...owner.fields },
+        side: {
+          id: side,
+          attachedToThreadId: main,
+          name: Object.hasOwn(child.fields, "name")
+            ? child.fields.name
+            : result.name,
+        },
+      };
+    } catch (error) {
+      return empty(
+        valid() && [-32601, -32602].includes(error.code)
+          ? "unsupported"
+          : "retry",
+      );
+    } finally {
+      idLookups.delete(child);
+      idLookups.delete(owner);
+    }
+  }
+
+  async function recentDirectoryRows(ids) {
+    const peer = socket,
+      account = catalogAccount;
+    if (
+      !peer ||
+      singleThreadId ||
+      state.connection !== "connected" ||
+      !Array.isArray(ids)
+    )
+      return [];
+    const wanted = new Set();
+    for (const id of ids) {
+      if (typeof id === "string" && uuid.test(id) && id === id.toLowerCase())
+        wanted.add(id);
+      if (wanted.size === RECENT_DIRECTORY_LIMIT) break;
+    }
+    if (!wanted.size) return [];
+    const matches = new Map();
+    function collect(row) {
+      const saved = savedDirectoryRow(row);
+      if (saved) matches.set(saved.id, saved);
+    }
+    if (!verifyLoadedMembership || !acceptsListIds) {
+      if (catalogPeer !== peer || state.catalogStatus !== "ready") return [];
+      for (const row of state.threads)
+        if (wanted.has(row.id) && confirmedCatalogIds?.has(row.id))
+          collect(row);
+    } else {
+      let missing = [...wanted];
+      for (const sources of [NAMED_SOURCES, SOURCES[0]]) {
+        const result = await listIdPage(missing, peer, sources);
+        if (!result || peer !== socket || account !== catalogAccount) return [];
+        const seen = new Set();
+        for (const row of result.data) {
+          seen.add(row.id);
+          collect(row);
+        }
+        missing = missing.filter((id) => !seen.has(id));
+        if (!missing.length) break;
+      }
+    }
+    return [...wanted]
+      .filter((id) => matches.has(id))
+      .map((id) => matches.get(id));
+  }
+
+  function newFilterPage(ids = []) {
+    return {
+      ids,
+      limit: THREAD_PAGE,
+      status: ids.length || (catalogDirectory && !hasFilterIds()) ? "loading" : "done",
+      extra: new Set(),
+      checked: new Set(),
+      until: 0,
+      directoryPages: new Map(),
+      useCwdOnly: false,
+      useIdsOnly: false,
+    };
+  }
+
+  function hasFilterIds() {
+    return (
+      catalogDraftIds !== null || Boolean(catalogColor && catalogColor !== "none")
+    );
+  }
+
+  function usesFilterPage() {
+    if (catalogDraftIds !== null && !filterPage.ids.length) return true;
+    return (
+      (catalogDirectory ||
+        (hasFilterIds() && verifyLoadedMembership)) &&
+      filterPage.status !== "fallback"
+    );
+  }
+
+  function filteredCatalogIds(preferences) {
+    const colors = preferences?.sessionColors ?? {};
+    if (!hasFilterIds()) return [];
+    const ids =
+      catalogDraftIds === null
+        ? Object.keys(colors)
+        : [
+            ...new Set(
+              catalogDraftIds.filter(
+                (id) =>
+                  typeof id === "string" &&
+                  uuid.test(id) &&
+                  id === id.toLowerCase(),
+              ),
+            ),
+          ];
+    if (!catalogColor) return ids;
+    if (catalogColor === "none" && !preferences) return [];
+    return ids.filter((id) => matchesSessionColor(catalogColor, colors[id]));
+  }
+
+  function setCatalogFilter(
+    color, draftIds = null, directory = "", creationOrder = null, initialLimit = THREAD_PAGE,
+  ) {
+    const order = creationOrder === "asc" ? "asc" : creationOrder ? "desc" : null;
+    const orderChanged = order !== catalogCreationOrder;
+    if (
+      !orderChanged &&
+      color === catalogColor &&
+      draftIds === catalogDraftIds &&
+      directory === catalogDirectory
+    )
+      return;
+    const previousPages = usesFilterPage();
+    stopDecisionCheck(true);
+    clearUnreadSearch();
+    const newView =
+      orderChanged ||
+      directory !== catalogDirectory ||
+      color !== catalogColor ||
+      (draftIds === null) !== (catalogDraftIds === null);
+    const keepDirectoryPages =
+      !orderChanged &&
+      directory &&
+      directory === catalogDirectory &&
+      (!verifyLoadedMembership || filterPage.useCwdOnly);
+    if (
+      orderChanged ||
+      (directory !== catalogDirectory &&
+        directory !== catalogSearch?.directory) ||
+      (catalogSearch?.kind === "title" &&
+        !directory &&
+        (color || draftIds !== null))
+    )
+      clearCatalogSearch();
+    if (orderChanged) {
+      catalogCreationOrder = order;
+      visible = THREAD_PAGE;
+      storedPages = new Map();
+      listing = null;
+      replaceCatalogRows(orderRows([...state.threads]));
+    }
+    catalogDirectory = directory;
+    catalogColor = color;
+    catalogDraftIds = draftIds;
+    updateFilterPage(newView, keepDirectoryPages, previousPages, initialLimit);
+  }
+
+  function updateFilterPage(
+    newView,
+    keepDirectoryPages = false,
+    previousPages = usesFilterPage(),
+    initialLimit = THREAD_PAGE,
+  ) {
+    const ids = filteredCatalogIds(state.preferences);
+    const prior = filterPage;
+    if (
+      !newView &&
+      ids.length === prior.ids.length &&
+      ids.every((id, i) => id === prior.ids[i])
+    )
+      return;
+    if (!decisionCheck?.global) stopDecisionCheck(true);
+    clearUnreadSearch();
+    filterPage = newFilterPage(ids);
+    filterPage.limit = initialLimit;
+    if (
+      keepDirectoryPages ||
+      (!newView &&
+        catalogDirectory &&
+        (!verifyLoadedMembership || prior.useCwdOnly))
+    ) {
+      filterPage.limit = prior.limit;
+      filterPage.directoryPages = prior.directoryPages;
+      filterPage.useCwdOnly = prior.useCwdOnly;
+      filterPage.extra = prior.extra;
+      filterPage.status = prior.status;
+    } else if (!newView && catalogDraftIds !== null) {
+      filterPage.limit = prior.limit;
+      filterPage.until = prior.until;
+      if (ids.length && prior.status === "fallback")
+        filterPage.status = "fallback";
+      const eligible = new Set(ids);
+      for (const id of prior.extra) {
+        if (!eligible.has(id)) continue;
+        filterPage.extra.add(id);
+        if (prior.checked.has(id)) filterPage.checked.add(id);
+      }
+    }
+    if (prior.extra.size)
+      replaceCatalogRows(
+        state.threads.filter((row) => {
+          if (!prior.extra.has(row.id) || filterPage.extra.has(row.id))
+            return true;
+          if (!catalogSearch?.ids.has(row.id)) return false;
+          catalogSearch.extra.add(row.id);
+          return true;
+        }),
+      );
+    if (
+      state.connection === "connected" &&
+      (newView || catalogColor !== "none" || previousPages || usesFilterPage())
+    )
+      refresh(true).catch(report);
+  }
+
+  async function lookupFilterRows(ids, peer, current) {
+    const rows = new Map();
+    const directory = catalogDirectory;
+    const page = filterPage;
+    for (let i = 0; i < ids.length; i += THREAD_LIST_ID_LIMIT) {
+      let chunk = ids.slice(i, i + THREAD_LIST_ID_LIMIT);
+      for (const source of [NAMED_SOURCES, SOURCES[0]]) {
+        if (!chunk.length) break;
+        const cwd = !page.useIdsOnly && directory;
+        let reply = await listIdPage(chunk, peer, source, cwd);
+        if (reply === false && cwd && current()) {
+          // Some daemons support the ID index but ignore or reject the directory predicate.
+          page.useIdsOnly = true;
+          reply = await listIdPage(chunk, peer, source);
+        }
+        if (!current()) return null;
+        if (!reply) return reply;
+        const found = new Set();
+        for (const row of reply.data) {
+          found.add(row.id);
+          if (directory && row.cwd !== directory) continue;
+          rows.set(row.id, {
+            ...row,
+            ...(reply.creationTimesMs && {
+              [creationPosition]: catalogCreationPosition(row, reply, source, rows.size, "desc"),
+            }),
+            readState: readReceipt(reply.readStates?.[row.id]),
+          });
+        }
+        chunk = chunk.filter((id) => !found.has(id));
+      }
+    }
+    return rows;
+  }
+
+  async function collectFilterRows(batch, candidates, fresh, peer, reuseOlder) {
+    const page = batch.filterPage;
+    const ids = page.ids.filter((id) => !candidates.has(id));
+    const current = () =>
+      page === filterPage &&
+      peer === socket &&
+      batch.account === catalogAccount;
+    const idFilter = hasFilterIds();
+    if (idFilter && !page.ids.length) {
+      page.status = "done";
+      return;
+    }
+    if (
+      catalogDirectory &&
+      (!idFilter || !verifyLoadedMembership || page.useCwdOnly)
+    ) {
+      await collectDirectoryRows(batch, candidates, fresh, current, reuseOlder);
+      return;
+    }
+    if (!batch.recentOnly || page.until <= Date.now()) {
+      page.checked.clear();
+      page.until = Date.now() + CATALOG_PAGE_TTL_MS;
+    }
+    const needsMatch =
+      (catalogDraftIds !== null || catalogDirectory) &&
+      !page.ids.some((id) => {
+        const row = candidates.get(id);
+        return (
+          row &&
+          (!catalogDirectory || row.cwd === catalogDirectory) &&
+          visibleThread(row) &&
+          !batch.archived.has(id)
+        );
+      });
+    const extra = new Set();
+    let end = 0;
+    do {
+      const requested = ids.slice(end, page.limit);
+      end += requested.length;
+      const missing = requested.filter((id) => !page.checked.has(id));
+      // Record the snapshot before awaiting so a concurrent restore can invalidate it.
+      for (const id of missing) page.checked.add(id);
+      const rows = await lookupFilterRows(missing, peer, current);
+      if (!current()) return;
+      if (!rows) {
+        if (rows === false && catalogDirectory) {
+          page.useCwdOnly = true;
+          await collectDirectoryRows(
+            batch,
+            candidates,
+            fresh,
+            current,
+            reuseOlder,
+          );
+          return;
+        }
+        if (rows === null) {
+          for (const id of page.extra) {
+            const row = batch.previous.get(id);
+            if (row && !candidates.has(id) && !batch.archived.has(id))
+              candidates.set(id, row);
+          }
+        }
+        page.checked.clear();
+        page.status = rows === false ? "fallback" : "retry";
+        return;
+      }
+      const fetched = new Set(missing);
+      for (const id of requested) {
+        if (!page.checked.has(id)) continue;
+        const row = fetched.has(id) ? rows.get(id) : batch.previous.get(id);
+        if (!row || !visibleThread(row) || batch.archived.has(id)) continue;
+        candidates.set(id, row);
+        if (fetched.has(id)) fresh.add(id);
+        extra.add(id);
+      }
+      if (!needsMatch || extra.size || end === ids.length) break;
+      // This tab can keep draft IDs after their sessions have been archived.
+      page.limit = Math.max(page.limit, end + THREAD_PAGE);
+    } while (end < ids.length);
+    page.extra = extra;
+    page.status = end < ids.length ? "more" : "done";
+  }
+
+  async function directorySource(page, sourceKinds, current, reuseOlder) {
+    const cached = page.directoryPages.get(sourceKinds);
+    const valid = page.query
+      ? Boolean(cached)
+      : reuseOlder && cached?.until > Date.now();
+    const extend = valid && page.limit > cached.limit;
+    const fresh = new Set();
+    const rows = new Map(extend ? cached.rows : []);
+    let cursor = extend ? cached.cursor : null;
+    if (extend && !cursor) return { ...cached, limit: page.limit, fresh };
+    const seen = extend ? new Set(cached.seen) : new Set();
+    let head = extend ? cached.head : null;
+    const directory = catalogDirectory;
+    const sort = catalogListOrder();
+    do {
+      let result;
+      const limit = Math.min(THREAD_PAGE, page.limit - rows.size);
+      try {
+        result = await catalogPage(sourceKinds, limit, cursor, {
+          ...sort,
+          ...(directory && { cwd: directory }),
+          archived: false,
+          ...(page.query && { searchTerm: page.query }),
+        });
+      } catch (error) {
+        if (error.code === -32602 && (!cursor || page.query)) return false;
+        throw error;
+      }
+      if (!current()) return false;
+      if (
+        !Array.isArray(result?.data) ||
+        result.data.length > limit ||
+        (result.nextCursor !== null &&
+          (typeof result.nextCursor !== "string" || !result.nextCursor))
+      )
+        throw new Error("Invalid directory session page.");
+      if (directory && result.data.some((row) => row?.cwd !== directory))
+        return false;
+      const visible = result.data.filter(
+        (row) => visibleThread(row) && row.archived !== true,
+      );
+      if (page.query) {
+        for (const row of visible) {
+          if (
+            !savedDirectoryRow(row) ||
+            typeof row.status?.type !== "string" ||
+            !Number.isFinite(row.updatedAt)
+          )
+            throw new Error("Invalid directory search result.");
+          if (!listedSource(row, sourceKinds)) return false;
+        }
+        // The stored title can match even when both public display fields differ.
+        if (
+          !page.verified.has(sourceKinds) &&
+          visible.some(
+            (row) =>
+              !row.name?.includes(page.query) &&
+              !row.preview?.includes(page.query),
+          )
+        ) {
+          const control = await catalogPage(sourceKinds, 1, null, {
+            ...sort,
+            ...(directory && { cwd: directory }),
+            archived: false,
+            searchTerm: crypto.randomUUID(),
+          });
+          if (
+            !current() ||
+            !Array.isArray(control?.data) ||
+            control.data.length ||
+            control.nextCursor !== null
+          )
+            return false;
+          page.verified.add(sourceKinds);
+        }
+      }
+      for (const row of visible) {
+        rows.set(row.id, {
+          ...row,
+          ...(sort.sortKey === "created_at" && {
+            [creationPosition]: catalogCreationPosition(row, result, sourceKinds, rows.size, sort.sortDirection),
+          }),
+          readState: readReceipt(result.readStates?.[row.id]),
+        });
+        fresh.add(row.id);
+      }
+      if (!head) {
+        head = { ids: [...rows.keys()], next: result.nextCursor };
+        if (
+          valid &&
+          cached.limit === page.limit &&
+          head.next &&
+          head.next === cached.head.next &&
+          head.ids.length === cached.head.ids.length &&
+          head.ids.every((id, i) => id === cached.head.ids[i])
+        ) {
+          return { ...cached, fresh, rows: new Map([...cached.rows, ...rows]) };
+        }
+      }
+      cursor = result.nextCursor;
+      if (cursor && seen.has(cursor))
+        throw new Error("Repeated directory session cursor.");
+      if (cursor) seen.add(cursor);
+    } while (!page.query && cursor && rows.size < page.limit);
+    return {
+      rows,
+      cursor,
+      seen,
+      head,
+      fresh,
+      limit: page.limit,
+      until: extend ? cached.until : Date.now() + CATALOG_PAGE_TTL_MS,
+    };
+  }
+
+  function narrowCatalogSearch(directory, query) {
+    const search = catalogSearch;
+    if (!search || search.query !== query || !search.ids.size) return;
+    const ids = new Set(
+      state.threads
+        .filter((row) => row.cwd === directory && search.ids.has(row.id))
+        .map((row) => row.id),
+    );
+    if (!ids.size) return;
+    replaceCatalogRows(
+      state.threads.filter(
+        (row) => !search.extra.has(row.id) || ids.has(row.id),
+      ),
+    );
+    catalogSearch = {
+      ...search,
+      directory,
+      ids,
+      extra: new Set([...search.extra].filter((id) => ids.has(id))),
+    };
+    if (search.kind === "title") {
+      // Known hits survive narrowing. A directory search starts its own cursors.
+      Object.assign(catalogSearch, {
+        status: search.status === "done" ? "done" : "more",
+        limit: 0,
+        directoryPages: new Map(),
+        verified: new Set(),
+        patches: null,
+      });
+    }
+  }
+
+  function clearCatalogSearch(notify = true) {
+    if (!catalogSearch) return;
+    const { extra } = catalogSearch;
+    catalogSearch = null;
+    if (extra.size)
+      replaceCatalogRows(state.threads.filter((row) => !extra.has(row.id)));
+    if (notify) changed();
+  }
+
+  function replaceCatalogRows(rows, previous) {
+    if (
+      rows.length !== state.threads.length ||
+      rows.some((row) => {
+        previous ??= new Map(
+          state.threads.map((thread) => [thread.id, thread]),
+        );
+        const old = previous.get(row.id);
+        return (
+          !old ||
+          questionTitlesChanged(
+            old.pendingQuestionTitles,
+            row.pendingQuestionTitles,
+          ) ||
+          old.pendingQuestionStartedAtMs !== row.pendingQuestionStartedAtMs ||
+          old.model !== row.model ||
+          old.modelProvider !== row.modelProvider ||
+          (old.gitInfo && old.gitInfo.branch) !==
+            (row.gitInfo && row.gitInfo.branch) ||
+          old.projectId !== row.projectId ||
+          recency(old) !== recency(row) ||
+          sessionTime(old.createdAt) !== sessionTime(row.createdAt)
+        );
+      })
+    )
+      state.catalogMetadataRevision++;
+    state.threads = rows;
+  }
+
+  function mergeCatalogSearchRows(rows, hits) {
+    if (catalogSearch) {
+      const { ids, extra } = catalogSearch;
+      extra.clear();
+      for (const row of hits) {
+        if (ids.has(row.id) && !rows.has(row.id)) {
+          extra.add(row.id);
+          rows.set(row.id, row);
+        }
+      }
+    }
+    return orderRows([...rows.values()]);
+  }
+
+  function searchCatalogById(term) {
+    return searchCatalogTarget(term, { main: term }, "id");
+  }
+
+  function searchCatalogLink(term, link, fresh = false) {
+    return searchCatalogTarget(term, link, "link", fresh);
+  }
+
+  async function searchCatalogTarget(term, link, kind, fresh = false) {
+    const id = exactSessionId(link?.main),
+      sideId = exactSessionId(link?.side);
+    if (
+      typeof term !== "string" ||
+      !term.trim() ||
+      !id ||
+      (link.side != null && (!sideId || sideId === id)) ||
+      singleThreadId
+    )
+      return;
+    const query = term.trim();
+    if (
+      catalogSearch?.kind !== kind ||
+      catalogSearch.query !== query ||
+      catalogSearch.main !== id ||
+      catalogSearch.sideId !== sideId
+    ) {
+      clearCatalogSearch(false);
+      catalogSearch = {
+        kind,
+        query,
+        main: id,
+        sideId,
+        ids: new Set(),
+        extra: new Set(),
+      };
+    }
+    const search = catalogSearch;
+    if (
+      search.status === "loading" ||
+      (!fresh && ["done", "unsupported"].includes(search.status))
+    )
+      return;
+    search.status = "loading";
+    changed();
+    const current = () =>
+      catalogSearch === search && search.status === "loading";
+    const result =
+      kind === "link"
+        ? await findSessionLink(link, catalogDirectory, current, fresh)
+        : await findSessionById(id, catalogDirectory, current);
+    if (!current()) return;
+    const { status, thread } = result;
+    if (thread || search.extra.size) {
+      const rows = new Map(state.threads.map((row) => [row.id, row]));
+      for (const extra of search.extra) rows.delete(extra);
+      search.ids.clear();
+      if (thread) {
+        search.ids.add(id);
+        if (rows.has(id) && !confirmedCatalogIds?.has(id))
+          rows.set(id, { ...rows.get(id), ...thread });
+      }
+      replaceCatalogRows(mergeCatalogSearchRows(rows, thread ? [thread] : []));
+    } else search.ids.clear();
+    if (kind === "link") search.side = result.side;
+    search.status = status;
+    changed();
+    return result;
+  }
+
+  async function searchCatalogTitles(term) {
+    const query = typeof term === "string" ? term.trim() : "";
+    const peer = socket;
+    if (
+      !query ||
+      singleThreadId ||
+      (!catalogDirectory && (catalogColor || catalogDraftIds !== null)) ||
+      !peer ||
+      catalogPeer !== peer ||
+      state.connection !== "connected" ||
+      state.catalogStatus !== "ready"
+    )
+      return;
+    if (catalogSearch?.kind !== "title" || catalogSearch.query !== query) {
+      clearCatalogSearch(false);
+      catalogSearch = {
+        kind: "title",
+        query,
+        limit: THREAD_PAGE,
+        directoryPages: new Map(),
+        verified: new Set(),
+        ids: new Set(),
+        extra: new Set(),
+        removed: new Map(),
+      };
+    }
+    const page = catalogSearch;
+    if (["loading", "done", "unsupported"].includes(page.status)) return;
+    if (page.status === "more") page.limit += THREAD_PAGE;
+    page.status = "loading";
+    const patches = new Map();
+    page.patches = patches;
+    changed();
+    const current = () =>
+      socket === peer && page === catalogSearch && page.patches === patches;
+    try {
+      const sources = await Promise.all(
+        SOURCES.map((s) => directorySource(page, s, current, true)),
+      );
+      if (!current()) return;
+      if (sources.some((source) => !source)) {
+        page.status = "unsupported";
+      } else {
+        const found = new Map();
+        for (const [index, source] of sources.entries()) {
+          page.directoryPages.set(SOURCES[index], source);
+          for (let [id, row] of source.rows) {
+            // A fresh match under the new name also confirms a matching stored title.
+            if (
+              source.fresh.has(id) &&
+              page.removed.get(id)?.name === (row.name ?? null)
+            )
+              page.removed.delete(id);
+            if (patches.has(id)) {
+              row = patchTitleResult(page, row, patches.get(id));
+              source.rows.set(id, row);
+            }
+            if (!page.removed.has(id)) found.set(id, row);
+          }
+        }
+        const previous = new Map(state.threads.map((row) => [row.id, row]));
+        const hits = [...found.values()].sort(byCatalogOrder).slice(0, page.limit);
+        const rows = new Map(previous);
+        for (const id of page.extra) rows.delete(id);
+        const more = found.size > page.limit || sources.some((s) => s.cursor);
+        const retained =
+          page.directory && more
+            ? state.threads.filter(
+                (row) => page.ids.has(row.id) && row.cwd === page.directory,
+              )
+            : [];
+        page.ids = new Set([...retained, ...hits].map((row) => row.id));
+        replaceCatalogRows(
+          mergeCatalogSearchRows(rows, [
+            ...retained,
+            ...hits.map((row) => previous.get(row.id) ?? row),
+          ]),
+          previous,
+        );
+        page.status = more ? "more" : "done";
+      }
+    } catch (error) {
+      if (!current()) return;
+      page.status = [-32601, -32602].includes(error.code)
+        ? "unsupported"
+        : "retry";
+    }
+    page.patches = null;
+    changed();
+  }
+
+  function removeCatalogSearchHit(id) {
+    confirmedCatalogIds?.delete(id);
+    for (const lookup of idLookups) if (lookup.id === id) lookup.removed = true;
+    if (!catalogSearch) return;
+    if (id && (catalogSearch.main === id || catalogSearch.sideId === id)) {
+      catalogSearch.status = "done";
+      catalogSearch.side = null;
+      catalogSearch.ids.clear();
+      if (catalogSearch.extra.size) {
+        replaceCatalogRows(
+          state.threads.filter((row) => !catalogSearch.extra.has(row.id)),
+        );
+        catalogSearch.extra.clear();
+      }
+    }
+    catalogSearch.removed?.set(id, null);
+    catalogSearch.ids.delete(id);
+  }
+
+  function patchTitleResult(search, row, fields) {
+    if (
+      Object.hasOwn(fields, "name") &&
+      search.removed.get(row.id) !== null &&
+      row.name?.includes(search.query) &&
+      !fields.name?.includes(search.query) &&
+      !row.preview?.includes(search.query)
+    ) {
+      search.removed.set(row.id, { name: fields.name ?? null });
+      search.ids.delete(row.id);
+    }
+    return { ...row, ...fields };
+  }
+
+  async function collectDirectoryRows(
+    batch,
+    candidates,
+    fresh,
+    current,
+    reuseOlder,
+  ) {
+    const page = batch.filterPage;
+    let sources;
+    try {
+      sources = await Promise.all(
+        SOURCES.map((s) => directorySource(page, s, current, reuseOlder)),
+      );
+    } catch {
+      if (!current()) return;
+      page.directoryPages.clear();
+      page.status = "retry";
+      for (const id of page.extra) {
+        const row = batch.previous.get(id);
+        if (row && !candidates.has(id) && !batch.archived.has(id))
+          candidates.set(id, row);
+      }
+      return;
+    }
+    if (!current()) return;
+    if (sources.some((s) => !s)) {
+      page.status = "fallback";
+      return;
+    }
+    const found = new Map();
+    const fetched = new Set();
+    for (const [i, source] of sources.entries()) {
+      page.directoryPages.set(SOURCES[i], source);
+      for (const row of source.rows.values()) {
+        if (batch.archived.has(row.id)) continue;
+        if (source.fresh.has(row.id)) {
+          found.set(row.id, row);
+          fetched.add(row.id);
+        } else if (!found.has(row.id)) {
+          found.set(row.id, batch.previous.get(row.id) ?? row);
+        }
+      }
+    }
+    page.extra = new Set();
+    for (const row of [...found.values()]
+      .sort(byCatalogOrder)
+      .slice(0, page.limit)) {
+      if (candidates.has(row.id)) continue;
+      page.extra.add(row.id);
+      candidates.set(row.id, row);
+      if (fetched.has(row.id) || !batch.previous.has(row.id)) fresh.add(row.id);
+    }
+    page.status =
+      found.size > page.limit || sources.some((s) => s.cursor)
+        ? "more"
+        : "done";
+  }
+
+  async function loadedIds() {
+    const ids = [];
+    let cursor = null;
+    do {
+      const page = await request(
+        "thread/loaded/list",
+        cursor ? { cursor } : {},
+      );
+      ids.push(...page.data);
+      if (cursor && page.nextCursor === cursor)
+        throw new Error("Codex returned a repeated loaded-session cursor.");
+      cursor = page.nextCursor;
+    } while (cursor);
+    return ids;
+  }
+
+  function refresh(recentOnly = false) {
+    if (filePreviewOnly || singleThreadId || state.connection !== "connected")
+      return Promise.resolve();
+    if (state.catalogStatus === "error" && !recentOnly) {
+      state.catalogStatus = "loading";
+      changed();
+    }
+    if (
+      sessionBatch?.deferRefresh &&
+      sessionBatch.peer === socket &&
+      sessionBatch.account === catalogAccount
+    ) {
+      sessionBatch.refreshRequested = true;
+      return Promise.resolve();
+    }
+    if (listing) return listing.promise;
+    const reuseOlder = recentOnly && !historyChanged;
+    historyChanged = false;
+    const batch = {
+      filterPage,
+      recentOnly,
+      patches: new Map(),
+      created: new Map(),
+      archived: new Set(),
+      previous: new Map(state.threads.map((row) => [row.id, row])),
+      account: catalogAccount,
+      pinRevision,
+    };
+    const peer = socket;
+    listing = batch;
+    const currentListing = () => listing === batch && socket === peer && batch.account === catalogAccount;
+    batch.promise = Promise.all([
+      Promise.all(
+        SOURCES.map((sources) =>
+          listSource(sources, visible, false, reuseOlder),
+        ),
+      ),
+      loadedIds(),
+      listPins(),
+      request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
+    ])
+      .then(async ([pages, loaded, pinnedRows, schedules]) => {
+        if (!currentListing()) return;
+        state.wakes = schedules.wakes ?? {};
+        const stored = new Map(
+          pages.flatMap((page) => page.rows.map((row) => [row.id, row])),
+        );
+        const candidates = new Map(
+          [...stored.values()]
+            .sort(byCatalogOrder)
+            .slice(0, visible)
+            .map((row) => [row.id, row]),
+        );
+        const pinnedIds = new Set(pinnedRows.map((row) => row.id));
+        for (const row of pinnedRows) candidates.set(row.id, row);
+        const fresh = new Set([
+          ...pinnedIds,
+          ...pages.flatMap((page) => [...page.fresh]),
+        ]);
+        for (const id of loaded)
+          if (stored.has(id) && fresh.has(id))
+            candidates.set(id, stored.get(id));
+        const missing = loaded.filter((id) => !fresh.has(id));
+        const ownerChanged = batch.account > 0;
+        const listed = new Set(stored.keys());
+        if (ownerChanged || missing.length > METADATA_READ_CONCURRENCY) {
+          for (
+            let offset = 0;
+            acceptsListIds && offset < missing.length;
+            offset += THREAD_LIST_ID_LIMIT
+          ) {
+            if (!currentListing()) return;
+            const ids = missing.slice(offset, offset + THREAD_LIST_ID_LIMIT);
+            const rows = await listLoadedMetadata(ids, peer, listed);
+            if (!currentListing()) return;
+            // Custom interactive sources are not expressible in the named source filter.
+            if (ownerChanged && acceptsListIds) {
+              const unmatched = ids.filter((id) => !listed.has(id));
+              if (unmatched.length)
+                rows.push(
+                  ...(await listLoadedMetadata(
+                    unmatched,
+                    peer,
+                    listed,
+                    SOURCES[0],
+                  )),
+                );
+            }
+            for (const row of rows) {
+              candidates.set(row.id, row);
+              fresh.add(row.id);
+            }
+          }
+        }
+        // A first connection can also inherit loaded sessions from a different owner.
+        const excluded = new Set();
+        if (!ownerChanged && verifyLoadedMembership) {
+          const unknown = missing.filter((id) => !listed.has(id));
+          for (
+            let offset = 0;
+            offset < unknown.length;
+            offset += THREAD_LIST_ID_LIMIT
+          ) {
+            if (!currentListing()) return;
+            const ids = unknown.slice(offset, offset + THREAD_LIST_ID_LIMIT);
+            const reply = await request("web/catalog/loadedMembership", {
+              threadIds: ids,
+            }).catch(() => null);
+            if (Array.isArray(reply?.excludedThreadIds))
+              for (const id of reply.excludedThreadIds) excluded.add(id);
+          }
+        }
+        const unresolved = missing.filter(
+          (id) =>
+            !fresh.has(id) &&
+            !excluded.has(id) &&
+            (!ownerChanged || listed.has(id)),
+        );
+        for (
+          let offset = 0;
+          offset < unresolved.length;
+          offset += METADATA_READ_CONCURRENCY
+        ) {
+          if (!currentListing()) return;
+          const reads = await Promise.allSettled(
+            unresolved
+              .slice(offset, offset + METADATA_READ_CONCURRENCY)
+              .map((threadId) => readThread(threadId)),
+          );
+          for (const read of reads)
+            if (read.status === "fulfilled") {
+              const { thread, readState } = read.value;
+              candidates.set(thread.id, {
+                ...thread,
+                readState: readReceipt(readState),
+              });
+              fresh.add(thread.id);
+            }
+        }
+        if (
+          socket !== peer ||
+          batch.account !== catalogAccount ||
+          batch.filterPage !== filterPage
+        )
+          return;
+        if (usesFilterPage()) {
+          await collectFilterRows(batch, candidates, fresh, peer, reuseOlder);
+          if (
+            socket !== peer ||
+            batch.account !== catalogAccount ||
+            batch.filterPage !== filterPage
+          )
+            return;
+        }
+        if (decisionRows.size || unreadRows.size) {
+          for (const id of unreadOnlyRows)
+            if (candidates.has(id)) unreadOnlyRows.delete(id);
+          const current = () =>
+            socket === peer &&
+            batch.account === catalogAccount &&
+            batch.filterPage === filterPage;
+          await refreshDiscoveredRows(
+            candidates,
+            listed,
+            fresh,
+            batch.patches,
+            peer,
+            current,
+          );
+          if (!current()) return;
+        }
+        const rows = new Map();
+        unreadReceiptsUnavailable = pages.some((page) => page.missingReceipts);
+        for (const row of batch.created.values()) candidates.set(row.id, row);
+        for (const [id, patch] of batch.patches) {
+          if (patch.isPinned === false) pinnedIds.delete(id);
+          if (patch.isPinned === true) pinnedIds.add(id);
+        }
+        if (batch.pinRevision === pinRevision) pinOrder = [...pinnedIds];
+        for (const row of candidates.values()) {
+          if (visibleThread(row) && !batch.archived.has(row.id)) {
+            const cached = details.get(row.id);
+            const previous = batch.previous.get(row.id);
+            const entry = {
+              ...row,
+              ...(!fresh.has(row.id) &&
+                previous && {
+                  model: previous.model,
+                  modelProvider: previous.modelProvider,
+                }),
+              readState: fresh.has(row.id)
+                ? row.readState
+                : previous?.readState,
+              isPinned: pinnedIds.has(row.id),
+              ...cached?.snippet,
+              ...batch.patches.get(row.id),
+            };
+            entry.status = carryStatusOrder(entry.status, previous?.status);
+            const turnPatched = Object.hasOwn(batch.patches.get(row.id) ?? {}, "latestTurn");
+            const mayShowPriorFailure =
+              previous &&
+              entry.status.type === "systemError" &&
+              canAcceptCatalogInput(previous) === canAcceptCatalogInput(entry) &&
+              !turnPatched;
+            entry.lastConfirmedFailure =
+              mayShowPriorFailure && !entry.latestTurn ? previous.lastConfirmedFailure : null;
+            if (
+              cached?.version !== version(entry) ||
+              cached?.retryAfter === 0
+            ) {
+              const priorFailure = previous?.latestTurn;
+              const sameFailureHistory =
+                priorFailure?.status === "failed" &&
+                previous.updatedAt === entry.updatedAt &&
+                recency(previous) === recency(entry) &&
+                canAcceptCatalogInput(previous) === canAcceptCatalogInput(entry);
+              const observedFailure =
+                sameFailureHistory &&
+                priorFailure.liveFailure &&
+                ["idle", "notLoaded", "systemError"].includes(entry.status.type);
+              const sameFailedTurn =
+                sameFailureHistory &&
+                entry.status.type === "systemError" &&
+                (previous.status.type === "systemError" ||
+                  batch.patches.get(row.id)?.status?.type === "systemError") &&
+                cached?.snippet.latestTurn?.status === "failed" &&
+                priorFailure.id === cached.snippet.latestTurn.id;
+              if (!turnPatched) {
+                if (
+                  observedFailure &&
+                  (!entry.latestTurn || entry.latestTurn === priorFailure)
+                )
+                  entry.latestTurn = priorFailure;
+                else if (!sameFailedTurn) {
+                  const lastFailure = priorFailure?.liveFailure
+                    ? priorFailure
+                    : previous?.lastConfirmedFailure;
+                  if (mayShowPriorFailure && lastFailure?.errorMessage)
+                    entry.lastConfirmedFailure = lastFailure;
+                  delete entry.latestTurn;
+                }
+              }
+              if (
+                !Object.hasOwn(
+                  batch.patches.get(row.id) ?? {},
+                  "currentOperation",
+                )
+              )
+                delete entry.currentOperation;
+              delete entry.hasPendingAsyncQuestion;
+              delete entry.pendingQuestionTitles;
+              delete entry.pendingQuestionStartedAtMs;
+            }
+            rows.set(row.id, entry);
+          }
+        }
+        // Loaded-session reads alone cannot establish current account membership.
+        for (const row of pinnedRows) listed.add(row.id);
+        for (const id of filterPage.extra) listed.add(id);
+        for (const page of filterPage.directoryPages.values())
+          for (const id of page.rows.keys()) listed.add(id);
+        for (const id of batch.archived) listed.delete(id);
+        confirmedCatalogIds = listed;
+        catalogPeer = peer;
+        state.catalogStatus = "ready";
+        replaceCatalogRows(
+          mergeCatalogSearchRows(rows, state.threads),
+          batch.previous,
+        );
+        const parent = rows.get(state.mainId);
+        if (state.mainThread && parent && state.selectedId !== state.mainId)
+          state.mainThread = { ...state.mainThread, ...parent };
+        const selected = rows.get(state.selectedId);
+        if (
+          state.thread &&
+          selected &&
+          state.thread.isPinned !== selected.isPinned
+        )
+          state.thread = { ...state.thread, isPinned: selected.isPinned };
+        state.hasMoreThreads =
+          stored.size > visible || pages.some((page) => page.more);
+        for (const id of unreadOnlyRows)
+          if (!unreadRows.has(id)) unreadOnlyRows.delete(id);
+        for (const id of unreadPages.keys())
+          if (!unreadRows.has(id)) unreadPages.delete(id);
+        details = new Map([...details].filter(([id]) => rows.has(id)));
+        previewQueue = state.threads.filter(needsPreview);
+        changed();
+        loadPreviews();
+      })
+      .catch((error) => {
+        if (!currentListing()) return;
+        state.catalogStatus = "error";
+        changed();
+        throw error;
+      })
+      .finally(() => {
+        if (listing === batch) {
+          listing = null;
+          if (
+            (batch.pinRevision !== pinRevision ||
+              batch.filterPage !== filterPage) &&
+            socket === peer
+          )
+            return refresh(true);
+        }
+      });
+    return batch.promise;
+  }
+
+  async function loadMoreThreads() {
+    if (singleThreadId) return;
+    visible += THREAD_PAGE;
+    await listing?.promise;
+    await refresh();
+  }
+
+  async function loadMoreCatalogThreads() {
+    if (!usesFilterPage()) return loadMoreThreads();
+    if (filterPage.status !== "more") return;
+    filterPage.limit += THREAD_PAGE;
+    await listing?.promise;
+    await refresh(true);
+  }
+
+  function stopDecisionCheck(reset = false) {
+    const check = decisionCheck;
+    if (!check) return;
+    if (reset) decisionCheck = undefined;
+    else if (check.status === "checking") check.status = "stopped";
+    else return;
+    check.run?.abort();
+    changed();
+  }
+  function waitingForDecision(row) {
+    return row.status.activeFlags?.some(
+      (flag) => flag === "waitingOnApproval" || flag === "waitingOnUserInput",
+    );
+  }
+  async function refreshDiscoveredRows(
+    candidates,
+    listed,
+    fresh,
+    patches,
+    peer,
+    current,
+  ) {
+    const cached = new Map([...unreadRows, ...decisionRows]);
+    for (const id of unreadRows.keys()) {
+      const ordinary = candidates.get(id);
+      const receipt =
+        ordinary?.readState &&
+        (patches.get(id)?.readState ?? ordinary.readState);
+      if (ordinary && fresh.has(id) && !receipt?.firstUnread)
+        unreadRows.delete(id);
+    }
+    // Older daemons ignore includedThreadIds. Recheck only each hit’s originating catalog page.
+    if (unreadPages.size && unreadRows.size) {
+      const sources = new Set(
+        [...unreadRows.keys()]
+          .filter((id) => !candidates.has(id))
+          .map((id) => unreadPages.get(id))
+          .filter(Boolean),
+      );
+      for (const scope of sources) {
+        const result = await catalogPage(
+          scope.source,
+          THREAD_PAGE,
+          scope.cursor,
+          {
+            archived: false,
+            ...(scope.directory && { cwd: scope.directory }),
+          },
+          (method, params) =>
+            request(
+              method,
+              params,
+              null,
+              AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+            ),
+        ).catch(() => null);
+        if (!current()) return;
+        const valid =
+          Array.isArray(result?.data) &&
+          result.data.length <= THREAD_PAGE &&
+          (result.nextCursor === null ||
+            (typeof result.nextCursor === "string" &&
+              result.nextCursor &&
+              result.data.length)) &&
+          new Set(result.data.map((row) => row?.id)).size ===
+            result.data.length;
+        const rows = new Map(
+          (valid ? result.data : []).map((row) => [row?.id, row]),
+        );
+        for (const [id, page] of unreadPages) {
+          if (page !== scope || candidates.has(id) || !unreadRows.has(id))
+            continue;
+          const row = rows.get(id),
+            verified = readReceipt(result?.readStates?.[id]);
+          const receipt = verified && (patches.get(id)?.readState ?? verified);
+          if (
+            row &&
+            savedDirectoryRow(row) &&
+            typeof row.status?.type === "string" &&
+            Number.isFinite(row.updatedAt) &&
+            listedSource(row, scope.source) &&
+            (!scope.directory || row.cwd === scope.directory) &&
+            receipt?.firstUnread
+          ) {
+            candidates.set(id, { ...row, readState: receipt });
+            fresh.add(id);
+            listed.add(id);
+          } else {
+            unreadRows.delete(id);
+            unreadOnlyRows.delete(id);
+            unreadPages.delete(id);
+            if (unreadCheck && (!row || !result?.readStates))
+              restartUnreadSearch(result?.readStates ? "retry" : "unavailable");
+          }
+        }
+      }
+    }
+    const ids = [...cached.keys()].filter(
+      (id) =>
+        !candidates.has(id) && (decisionRows.has(id) || unreadRows.has(id)),
+    );
+    for (let i = 0; i < ids.length; i += THREAD_LIST_ID_LIMIT) {
+      let batch = ids.slice(i, i + THREAD_LIST_ID_LIMIT);
+      for (const source of SOURCES) {
+        if (!batch.length) break;
+        const page = await listIdPage(
+          batch,
+          peer,
+          source,
+          null,
+          (method, params) =>
+            request(
+              method,
+              params,
+              null,
+              AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS),
+            ),
+        );
+        if (!current()) return;
+        if (!page) {
+          let decisionMiss = false,
+            unreadMiss = false;
+          for (const id of batch) {
+            if (decisionRows.delete(id)) decisionMiss = true;
+            if (unreadRows.delete(id)) unreadMiss = true;
+            decisionCheck?.checked.delete(id);
+          }
+          if (unreadMiss) restartUnreadSearch("retry");
+          if (decisionMiss && decisionCheck) {
+            decisionCheck.run?.abort();
+            Object.assign(decisionCheck, {
+              status: "retry",
+              offset: 0,
+              source: 0,
+              cursor: null,
+            });
+            decisionCheck.cursors.clear();
+            decisionCheck.listed.clear();
+          }
+          break;
+        }
+        for (const row of page.data) {
+          if (
+            (!decisionRows.has(row.id) && !unreadRows.has(row.id)) ||
+            !visibleThread(row) ||
+            row.archived ||
+            !listedSource(row, source)
+          )
+            continue;
+          const verified = readReceipt(page.readStates?.[row.id]);
+          const receipt =
+            verified && (patches.get(row.id)?.readState ?? verified);
+          if (unreadRows.has(row.id) && !receipt?.firstUnread) {
+            unreadRows.delete(row.id);
+            if (!page.readStates) restartUnreadSearch("unavailable");
+          }
+          if (!decisionRows.has(row.id) && !unreadRows.has(row.id)) continue;
+          listed.add(row.id);
+          fresh.add(row.id);
+          candidates.set(row.id, { ...row, readState: receipt });
+        }
+        batch = batch.filter((id) => !candidates.has(id));
+      }
+      for (const id of batch) {
+        decisionRows.delete(id);
+        unreadRows.delete(id);
+        unreadOnlyRows.delete(id);
+        decisionCheck?.checked.delete(id);
+      }
+    }
+    for (const [id, row] of [...unreadRows, ...decisionRows])
+      if (!cached.has(id) && !candidates.has(id)) candidates.set(id, row);
+  }
+
+  async function readScanPage(method, params, signal) {
+    signal.throwIfAborted();
+    const timeout = AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS);
+    const result = await request(
+      method,
+      params,
+      null,
+      AbortSignal.any([signal, timeout]),
+    );
+    if (
+      !Array.isArray(result?.data) ||
+      result.data.length > params.limit ||
+      !(
+        result.nextCursor === null ||
+        (typeof result.nextCursor === "string" && result.nextCursor)
+      ) ||
+      (result.nextCursor && !result.data.length)
+    )
+      throw new Error("Invalid saved session page.");
+    if (method !== "thread/list") {
+      for (const entry of result.data) {
+        if (method === "thread/turns/list") {
+          if (
+            typeof entry?.id !== "string" ||
+            !entry.id ||
+            typeof entry.status !== "string" ||
+            (params.itemsView === "full" &&
+              (!Array.isArray(entry.items) ||
+                entry.items.some(
+                  (item) => !item?.id || typeof item.type !== "string",
+                )))
+          )
+            throw new Error("Invalid recorded turn.");
+        } else if (
+          typeof entry?.item?.id !== "string" ||
+          !entry.item.id ||
+          typeof entry.item.type !== "string"
+        )
+          throw new Error("Invalid recorded item.");
+      }
+    }
+    return result;
+  }
+  async function checkDecisionRow(row, check, current, read) {
+    const id = row.id;
+    if (!canAcceptCatalogInput(row)) return;
+    const waiting = waitingForDecision(row);
+    let exchange;
+    if (!waiting) {
+      const cached = details.get(id);
+      if (
+        cached?.version === version(row) &&
+        cached.questionSources &&
+        !needsPreview(row) &&
+        !decisionRows.has(id)
+      )
+        exchange = cached;
+      else {
+        check.dirty.delete(id);
+        exchange = await latestExchange(row, current, {}, read);
+        if (check.dirty.has(id) && !check.removed.has(id))
+          throw new Error("The recorded session changed during the check.");
+      }
+    }
+    if (!current() || check.removed.has(id)) return;
+    check.checked.add(id);
+    const existing = state.threads.find((entry) => entry.id === id);
+    const verifiedSnippet = exchange && { ...exchange.snippet, lastConfirmedFailure: null };
+    const found = { ...row, ...existing, ...verifiedSnippet };
+    if (exchange && (existing || exchange.snippet.hasPendingAsyncQuestion))
+      details.set(id, {
+        ...exchange,
+        version: version(found),
+        failedDecisionRead: false,
+        retryAfter:
+          Date.now() +
+          (found.status.type === "active" ? 12000 : CATALOG_PAGE_TTL_MS),
+      });
+    if (existing && verifiedSnippet) updateRow(id, verifiedSnippet);
+    if (waiting || exchange?.snippet.hasPendingAsyncQuestion) {
+      decisionRows.set(id, found);
+      if (!existing) replaceCatalogRows(orderRows([...state.threads, found]));
+    } else if (decisionRows.has(id)) {
+      decisionRows.delete(id);
+    }
+  }
+  function newCatalogScan(global) {
+    return {
+      checked: new Set(),
+      listed: new Set(),
+      removed: new Set(),
+      global:
+        global ||
+        (!catalogColor && !catalogDirectory && catalogDraftIds === null),
+      directory: global ? "" : catalogDirectory,
+      ids:
+        !global && hasFilterIds()
+          ? filteredCatalogIds(state.preferences)
+          : null,
+      offset: 0,
+      source: 0,
+      cursor: null,
+      cursors: new Set(),
+    };
+  }
+  function clearUnreadSearch() {
+    unreadCheck?.run?.abort();
+    unreadCheck = undefined;
+  }
+  function restartUnreadSearch(status) {
+    clearUnreadSearch();
+    unreadCheck = newCatalogScan(false);
+    unreadCheck.status = status;
+  }
+  function stopUnreadSearch() {
+    if (unreadCheck?.status !== "checking") return;
+    unreadCheck.status = "stopped";
+    unreadCheck.run?.abort();
+    changed();
+  }
+  function collectUnreadRows(page, rows, check) {
+    const location = {
+      source: SOURCES[check.source],
+      cursor: check.cursor,
+      directory: check.directory,
+    };
+    if (
+      !page.readStates ||
+      typeof page.readStates !== "object" ||
+      Array.isArray(page.readStates)
+    ) {
+      check.status = "unavailable";
+      return false;
+    }
+    for (const row of rows) {
+      if (
+        Object.hasOwn(page.readStates, row.id) &&
+        !readReceipt(page.readStates[row.id])
+      )
+        throw new Error("Invalid saved read receipt.");
+    }
+    let found = false;
+    const metadata = new Map(state.threads.map((row) => [row.id, row]));
+    for (const row of rows) {
+      const id = row.id;
+      const saved = readReceipt(page.readStates[id]);
+      const receipt = saved && (check.updates.get(id) ?? saved);
+      if (!receipt) continue;
+      if (receipt.firstUnread) {
+        const existing = metadata.get(id),
+          match = { ...row, ...existing, readState: receipt };
+        unreadRows.set(id, match);
+        if (legacyReceiptPages) unreadPages.set(id, location);
+        if (!existing) unreadOnlyRows.add(id);
+        metadata.set(id, match);
+        if (!existing?.readState?.firstUnread) found = true;
+      } else {
+        unreadRows.delete(id);
+        if (metadata.get(id)?.readState?.firstUnread)
+          metadata.set(id, { ...metadata.get(id), readState: receipt });
+      }
+      check.checked.add(id);
+    }
+    if (rows.length) replaceCatalogRows(orderRows([...metadata.values()]));
+    return found;
+  }
+  function findOlderUnread() {
+    if (!unreadCheck || unreadCheck.status === "done")
+      unreadCheck = newCatalogScan(false);
+    return scanCatalog(unreadCheck, true);
+  }
+  function checkOlderDecisions(global = false) {
+    const unfiltered =
+      global ||
+      (!catalogColor && !catalogDirectory && catalogDraftIds === null);
+    if (
+      !decisionCheck ||
+      decisionCheck.status === "done" ||
+      decisionCheck.global !== unfiltered
+    )
+      decisionCheck = { ...newCatalogScan(global), dirty: new Set() };
+    return scanCatalog(decisionCheck, false);
+  }
+  async function scanCatalog(check, unread) {
+    if (
+      singleThreadId ||
+      catalogPeer !== socket ||
+      state.connection !== "connected" ||
+      state.catalogStatus !== "ready" ||
+      check.status === "checking"
+    )
+      return;
+    const peer = socket,
+      account = catalogAccount,
+      run = (check.run = new AbortController());
+    const selected = () =>
+      (unread ? unreadCheck : decisionCheck) === check && check.run === run;
+    const current = () =>
+      selected() &&
+      !run.signal.aborted &&
+      socket === peer &&
+      catalogAccount === account;
+    const read = (method, params) => readScanPage(method, params, run.signal);
+    check.status = "checking";
+    changed();
+    try {
+      while (
+        current() &&
+        check.source < SOURCES.length &&
+        (!check.ids || check.offset < check.ids.length)
+      ) {
+        const source = SOURCES[check.source];
+        const ids = check.ids?.slice(check.offset, check.offset + THREAD_PAGE);
+        if (unread) check.updates = new Map();
+        const byId = ids && !(unread && legacyReceiptPages);
+        const page = await catalogPage(
+          source,
+          byId ? ids.length : THREAD_PAGE,
+          check.cursor,
+          {
+            archived: false,
+            ...(check.directory && { cwd: check.directory }),
+            ...(byId && { includedThreadIds: ids }),
+          },
+          read,
+        );
+        if (!current()) return;
+        if (page.nextCursor && check.cursors.has(page.nextCursor))
+          throw new Error("Repeated saved session cursor.");
+        const seen = new Set(),
+          rows = [];
+        for (const row of page.data) {
+          if (
+            !row ||
+            seen.has(row.id) ||
+            (byId && !ids.includes(row.id)) ||
+            (check.directory && row.cwd !== check.directory)
+          )
+            throw new Error("Unexpected saved session.");
+          seen.add(row.id);
+          if (ids && !byId) {
+            check.eligibleIds ??= new Set(check.ids);
+            if (!check.eligibleIds.has(row.id)) continue;
+          }
+          if (
+            !check.global &&
+            catalogColor === "none" &&
+            (!state.preferences || state.preferences.sessionColors?.[row.id])
+          )
+            continue;
+          if (!visibleThread(row) || row.archived || check.removed.has(row.id))
+            continue;
+          if (
+            !savedDirectoryRow(row) ||
+            !listedSource(row, source) ||
+            !Number.isFinite(row.updatedAt) ||
+            typeof row.status?.type !== "string"
+          )
+            throw new Error("Invalid saved session.");
+          if (!check.checked.has(row.id)) rows.push(row);
+        }
+        if (
+          page.nextCursor &&
+          page.data.every((row) => check.listed.has(row.id))
+        )
+          throw new Error("The saved session page did not advance.");
+        let found = false;
+        if (unread) {
+          found = collectUnreadRows(page, rows, check);
+          if (check.status === "unavailable") return;
+        } else {
+          for (let i = 0; i < rows.length; i += 3) {
+            await Promise.all(
+              rows
+                .slice(i, i + 3)
+                .map((row) => checkDecisionRow(row, check, current, read)),
+            );
+            if (!current()) return;
+            changed();
+          }
+        }
+        if (page.nextCursor) {
+          for (const id of seen) check.listed.add(id);
+          check.cursors.add(page.nextCursor);
+          check.cursor = page.nextCursor;
+        } else {
+          check.cursor = null;
+          check.listed.clear();
+          check.cursors.clear();
+          if (++check.source === SOURCES.length && byId) {
+            check.offset += ids.length;
+            check.source = 0;
+          }
+        }
+        if (unread) {
+          changed();
+          if (
+            found &&
+            check.source < SOURCES.length &&
+            (!check.ids || check.offset < check.ids.length)
+          ) {
+            check.status = "more";
+            return;
+          }
+        }
+      }
+      if (current()) check.status = "done";
+    } catch {
+      if (current()) check.status = "retry";
+    } finally {
+      run.abort();
+      if (selected()) {
+        check.updates = null;
+        check.run = null;
+        changed();
+      }
+    }
+  }
+
+  function resetSideChats() {
+    clearTimeout(sideCheckTimer);
+    sideGeneration++;
+    sideArchives.clear();
+    archivedSides.clear();
+    sideListRemovals = null;
+    sideProbe = sideList = sideOpen = null;
+    nextSideCheck = 0;
+    state.availableSideId = state.sideStorage = state.sideError = null;
+    state.sideChats = [];
+    state.sideLoading = state.creatingSide = false;
+  }
+
+  function setMain(id) {
+    if (state.mainId === id) return;
+    resetSideChats();
+    state.mainId = id;
+    state.mainThread = null;
+  }
+
+  function scheduleSideAvailability() {
+    clearTimeout(sideCheckTimer);
+    nextSideCheck = Date.now() + SIDE_AVAILABILITY_REFRESH_MS;
+    sideCheckTimer = setTimeout(() => {
+      nextSideCheck = 0;
+      if (!globalThis.document?.hidden) changed();
+    }, SIDE_AVAILABILITY_REFRESH_MS);
+  }
+
+  function checkSideAvailability({ roster = false, force = false } = {}) {
+    const parent = state.mainId;
+    if (
+      !parent ||
+      state.mainThread?.id !== parent ||
+      historyAvailability(state.selectedId) !== "online" ||
+      state.sessionUnavailable ||
+      state.creatingSide ||
+      sideArchives.size ||
+      sideList ||
+      sideProbe ||
+      globalThis.document?.hidden ||
+      (!force && Date.now() < nextSideCheck)
+    )
+      return;
+    if (roster) {
+      listSideChats().catch(() => {});
+      return;
+    }
+    scheduleSideAvailability();
+    const probe = (sideProbe = { removed: new Set() });
+    request("web/sideConversation/availability", { threadId: parent })
+      .then((result) => {
+        if (sideProbe !== probe || sideList || nextSideCheck === 0) return;
+        const id = result?.sideThreadId;
+        if (probe.removed.has(id)) {
+          nextSideCheck = 0;
+          return;
+        }
+        state.availableSideId =
+          uuid.test(id) && id !== parent && !archivedSides.has(id) ? id : null;
+        if (id === null && state.sideChats.length) state.sideChats = [];
+      })
+      .catch(() => {
+        if (sideProbe === probe && !sideList) state.availableSideId = null;
+      })
+      .finally(() => {
+        if (sideProbe !== probe) return;
+        sideProbe = null;
+        changed();
+      });
+  }
+
+  function listSideChats() {
+    if (sideList) return sideList;
+    const parent = state.mainId,
+      peer = socket,
+      generation = sideGeneration;
+    if (
+      !parent ||
+      state.mainThread?.id !== parent ||
+      state.sessionUnavailable ||
+      state.connection !== "connected"
+    )
+      return Promise.reject(new Error("Open a connected main session first."));
+    scheduleSideAvailability();
+    const current = () => peer === socket && generation === sideGeneration;
+    // A notification can arrive before a first listing reveals that this ID is a side.
+    const removals = new Set();
+    sideListRemovals = removals;
+    state.sideLoading = true;
+    state.sideError = null;
+    const job = request("web/sideConversation/list", { threadId: parent })
+      .then(({ chats, storage }) => {
+        if (!current()) return [];
+        if (
+          !Array.isArray(chats) ||
+          !["attached", "temporary"].includes(storage)
+        )
+          throw new Error(
+            "The daemon returned an invalid side conversation list.",
+          );
+        state.sideChats = chats.filter((chat) => {
+          if (!uuid.test(chat?.id) || chat.id === parent) return false;
+          if (removals.has(chat.id)) archivedSides.add(chat.id);
+          return !archivedSides.has(chat.id);
+        });
+        sideProbe = null;
+        state.sideStorage = storage;
+        state.availableSideId = state.sideChats[0]?.id ?? null;
+        return state.sideChats;
+      })
+      .catch((error) => {
+        if (!current()) return [];
+        sideProbe = null;
+        state.availableSideId = null;
+        state.sideError = error.message;
+        throw error;
+      })
+      .finally(() => {
+        if (sideList === job) {
+          sideList = null;
+          sideListRemovals = null;
+          state.sideLoading = false;
+          changed();
+        }
+      });
+    sideList = job;
+    changed();
+    return job;
+  }
+
+  function openSide(
+    mode,
+    requested,
+    prompt = "",
+    images = [],
+    restoring = false,
+    deliveryId,
+  ) {
+    if (sideOpen) {
+      if (
+        mode === sideOpen.mode &&
+        requested === sideOpen.id &&
+        prompt === sideOpen.prompt &&
+        images.length === sideOpen.images.length &&
+        images.every((image, i) => image === sideOpen.images[i])
+      )
+        return sideOpen.job;
+      return Promise.reject(
+        new Error("Wait for the side conversation to open."),
+      );
+    }
+    const parent = state.mainId,
+      peer = socket,
+      generation = selection;
+    if (
+      !parent ||
+      (!restoring && (!state.thread || state.loadingThread)) ||
+      state.sessionUnavailable ||
+      state.connection !== "connected"
+    )
+      return Promise.reject(new Error("Open a connected main session first."));
+    if (mode === "new" && state.selectedId !== parent)
+      return Promise.reject(
+        new Error(
+          "Return to the main session before starting another side conversation.",
+        ),
+      );
+    if (requested && archivedSides.has(requested)) {
+      const error = new Error("This side conversation was archived.");
+      if (restoring) {
+        state.loadingThread = false;
+        state.sideError = error.message;
+        changed();
+      }
+      return Promise.reject(error);
+    }
+    if (state.mainThread?.canAcceptDirectInput === false && !requested)
+      return Promise.reject(new Error("This session is read-only."));
+    const operation = { mode, id: requested, prompt, images };
+    const account = catalogAccount;
+    const current = () =>
+      sideOpen === operation && parent === state.mainId && peer === socket &&
+      account === catalogAccount;
+    const job = (async () => {
+      if (restoring) {
+        // The bridge requires an attached parent. Request metadata only and never select its transcript.
+        const { thread } = await request("thread/resume", {
+          threadId: parent,
+          excludeTurns: true,
+        });
+        if (!current() || generation !== selection) {
+          if (
+            peer === socket &&
+            state.mainId !== parent &&
+            state.selectedId !== parent
+          )
+            request("thread/unsubscribe", { threadId: parent }).catch(() => {});
+          throw new Error("Session selection changed.");
+        }
+        subscription = parent;
+        if (thread.id !== parent || thread.attachedToThreadId)
+          throw new Error("The daemon returned a different main session.");
+        if (
+          singleThreadId &&
+          archivedRoot &&
+          thread.path?.replaceAll("\\", "/").startsWith(archivedRoot)
+        ) {
+          unavailable("This session was archived.", "archived");
+          throw new Error(state.sessionUnavailable);
+        }
+        state.mainThread = thread;
+      }
+      const side = await request("web/sideConversation/open", {
+        threadId: parent,
+        mode,
+        ...(requested ? { sideThreadId: requested } : {}),
+      });
+      if (!current() || generation !== selection)
+        throw new Error("Session selection changed.");
+      if (
+        !uuid.test(side.threadId) ||
+        side.threadId === parent ||
+        (requested && requested !== side.threadId) ||
+        !["attached", "temporary"].includes(side.storage)
+      )
+        throw new Error("The daemon returned a different side conversation.");
+      const id = side.threadId;
+      if (archivedSides.has(id))
+        throw new Error("This side conversation was archived.");
+      operation.childId = id;
+      if (side.storage === "temporary") state.temporarySideId = id;
+      state.sideError = null;
+      sideGeneration++;
+      sideList = null;
+      sideListRemovals = null;
+      state.sideLoading = false;
+      state.sideStorage = side.storage;
+      sideProbe = null;
+      scheduleSideAvailability();
+      state.availableSideId = id;
+      if (!state.sideChats.some((chat) => chat.id === id))
+        state.sideChats = [
+          ...state.sideChats,
+          { id, name: null, preview: prompt.slice(0, 240) },
+        ];
+      await selectThread(id, side.storage);
+      if (!current() || state.selectedId !== id || state.thread?.id !== id)
+        throw new Error("Session selection changed.");
+      if (prompt.trim() || images.length)
+        await deliver(prompt, Boolean(state.activeTurnId), images, deliveryId);
+      return id;
+    })()
+      .catch((error) => {
+        if (current()) {
+          state.sideError = error.message;
+          if (restoring) {
+            state.loadingThread = false;
+            if (subscription === parent) {
+              subscription = null;
+              request("thread/unsubscribe", { threadId: parent }).catch(
+                () => {},
+              );
+            }
+          }
+        }
+        throw error;
+      })
+      .finally(() => {
+        if (sideOpen === operation) {
+          sideOpen = null;
+          state.creatingSide = false;
+          changed();
+        }
+      });
+    operation.job = job;
+    sideOpen = operation;
+    state.creatingSide = true;
+    state.sideError = null;
+    changed();
+    return job;
+  }
+
+  function clearThread() {
+    childAgentVisit = null;
+    previousAttachedId = unavailableParent = null;
+    cancelOriginLookup();
+    loadedHistoryAccount = null;
+    respondingTurnId = null;
+    clearGoal();
+    state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
+    state.autoAnswer = null;
+    pendingRead = null;
+    frozenReceipt = false;
+    holdUnread = false;
+    state.readConflictRevision = null;
+    permissionCatalog = null;
+    openingSettings = null;
+    olderCursor = null;
+    olderRequest = initialHistory = null;
+    visitedHistoryCursors.clear();
+    Object.assign(state, {
+      temporaryReplayComplete: false,
+      threadLoadError: null,
+      historyTurn: null,
+      thread: null,
+      turns: [],
+      hasOlderTurns: false,
+      activeTurnId: null,
+      waitingForResponse: false,
+      tokenUsage: null,
+      requests: [],
+      observedQuestions: [],
+      queued: [],
+      queueStartingId: null,
+    });
+  }
+
+  function unavailable(reason, removal = null) {
+    selection++;
+    queueRevision++;
+    clearThread();
+    removed = removal;
+    if (subscription && socket?.readyState === 1)
+      request("thread/unsubscribe", { threadId: subscription }).catch(() => {});
+    subscription = null;
+    state.selectedId = state.mainId;
+    activeSideStorage = null;
+    resetSideChats();
+    state.mainThread = null;
+    state.loadingThread = false;
+    state.error = state.sessionUnavailable = `Session unavailable. ${reason}`;
+    changed();
+  }
+
+  // A focused window has no row actions for other sessions, even if invoked programmatically.
+  function guardTarget(id) {
+    if (id === state.selectedId && id !== state.mainId) {
+      if (!activeSideStorage)
+        throw new Error("Open a connected side conversation first.");
+      writableThread();
+    }
+    if (!singleThreadId) return;
+    if (
+      id !== state.selectedId ||
+      (id !== singleThreadId && !activeSideStorage)
+    )
+      throw new Error(fixedWindow);
+    if (state.sessionUnavailable) throw new Error(state.sessionUnavailable);
+    writableThread();
+  }
+
+  function attach(
+    id,
+    generation,
+    peer,
+    sideStorage = null,
+    history = INITIAL_HISTORY,
+    fromOrigin = null,
+  ) {
+    const account = catalogAccount;
+    const current = () =>
+      selection === generation &&
+      socket === peer &&
+      (!fromOrigin || account === catalogAccount);
+    const parent = state.mainId;
+    function verify(thread) {
+      if (thread.id !== id)
+        throw new Error("The daemon returned a different session.");
+      if (fromOrigin?.destinationCwd !== undefined &&
+          (thread.cwd !== fromOrigin.destinationCwd || thread.canAcceptDirectInput !== true))
+        throw new Error("The new session did not confirm the reviewed working directory.");
+      if (fromOrigin && (fromOrigin.removed || !activeOriginSession(thread)))
+        throw new Error(
+          `The ${fromOrigin.kind} session is no longer available.`,
+        );
+      if (sideStorage === "attached" && thread.attachedToThreadId !== parent)
+        throw new Error(
+          "The side conversation belongs to a different session.",
+        );
+      if (
+        sideStorage === "temporary" &&
+        (!thread.ephemeral || thread.forkedFromId !== parent)
+      )
+        throw new Error(
+          "The temporary conversation belongs to a different session.",
+        );
+      if (!sideStorage && thread.attachedToThreadId)
+        throw new Error("Open this side conversation from its main session.");
+    }
+    const job = Promise.resolve()
+      .then(async () => {
+        if (!current()) return;
+        if (!fromOrigin && subscription && subscription !== id) {
+          const leaving = request("thread/unsubscribe", {
+            threadId: subscription,
+          });
+          subscription = null;
+          if (!id) return leaving;
+          // The daemon orders requests for the same thread. A different thread can resume immediately.
+          leaving.catch((error) => {
+            if (peer === socket) report(error);
+          });
+        }
+        if (!id || !current()) return;
+        function show(thread, page, readOnlyError = null) {
+          verify(thread);
+          if (
+            singleThreadId &&
+            archivedRoot &&
+            thread.path?.replaceAll("\\", "/").startsWith(archivedRoot)
+          ) {
+            if (sideStorage)
+              throw new Error("This side conversation was archived.");
+            unavailable("This session was archived.", "archived");
+            return;
+          }
+          if (fromOrigin) {
+            if (
+              !Array.isArray(page?.data) ||
+              page.data.some(
+                (turn) =>
+                  !turn?.id ||
+                  !Array.isArray(turn.items) ||
+                  turn.items.some(
+                    (item) => !item?.id || typeof item.type !== "string",
+                  ),
+              ) ||
+              !(page.nextCursor === null || typeof page.nextCursor === "string")
+            )
+              throw new Error(
+                `The daemon did not return a valid ${fromOrigin.kind} history.`,
+              );
+            generation = ++selection;
+            setMain(id);
+            clearThread();
+            state.selectedId = id;
+            subscription = readOnlyError ? null : id;
+            activeSideStorage = null;
+            state.error = state.sessionUnavailable = null;
+            fromOrigin.opened = true;
+            if (fromOrigin.wasAttached && fromOrigin.previous !== id)
+              request("thread/unsubscribe", {
+                threadId: fromOrigin.previous,
+              }).catch(() => {});
+          }
+          if (readOnlyError) {
+            state.error = `Opened read-only. ${readOnlyError}`;
+            frozenReceipt = true;
+          }
+          state.thread = {
+            ...thread,
+            ...(fromOrigin && {
+              canAcceptDirectInput: thread.canAcceptDirectInput === true,
+            }),
+            isPinned: Boolean(
+              pinnedSectionId && thread.section?.id === pinnedSectionId,
+            ),
+          };
+          if (account === catalogAccount)
+            updateCatalogModel(id, { ...thread, ...openingSettings });
+          if (filePreviewOnly) {
+            if (openingSettings) {
+              applySettings(openingSettings);
+              openingSettings = null;
+            }
+            return;
+          }
+          olderCursor = page.nextCursor;
+          state.turns = page.data.toReversed().map(safeTurn);
+          loadedHistoryAccount = account;
+          if (thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
+          state.hasOlderTurns = Boolean(olderCursor);
+          state.activeTurnId =
+            state.turns.findLast((turn) => turn.status === "inProgress")?.id ??
+            null;
+          state.loadingThread = false;
+          if (openingSettings) {
+            const settings = openingSettings;
+            openingSettings = null;
+            applySettings(settings);
+          } else {
+            resolveDefaultEffort();
+          }
+          hydrateContext();
+          hydrateGoal();
+          loadAutoAnswer();
+          changed();
+          const remaining = HISTORY.limit - page.data.length;
+          if (olderCursor && remaining > 0) {
+            const cursor = olderCursor;
+            initialHistory = new Promise((done) => {
+              scheduleHistory(() => {
+                const hydration =
+                  current() && olderCursor === cursor
+                    ? loadOlderTurns(remaining)
+                    : Promise.resolve();
+                hydration
+                  .catch((error) => {
+                    if (current()) report(error);
+                  })
+                  .then(done);
+              });
+            });
+          }
+        }
+        let resumed = false;
+        try {
+          // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
+          await request(
+            "thread/resume",
+            {
+              threadId: id,
+              excludeTurns: true,
+              ...(!filePreviewOnly && { initialTurnsPage: history }),
+            },
+            (result) => {
+              if (socket !== peer || (fromOrigin && account !== catalogAccount))
+                return;
+              if (!current() || (fromOrigin && !fromOrigin.current())) {
+                // A successful resume subscribes even when the user has already selected another thread.
+                if (
+                  (state.selectedId !== id || removed) &&
+                  (!openingOrigin ||
+                    openingOrigin === fromOrigin ||
+                    openingOrigin.id !== id)
+                )
+                  request("thread/unsubscribe", { threadId: id }).catch(
+                    (error) => {
+                      if (peer === socket) report(error);
+                    },
+                  );
+                return;
+              }
+              if (!fromOrigin) subscription = id;
+              resumed = true;
+              if (!filePreviewOnly && !result.initialTurnsPage)
+                throw new Error(
+                  "The daemon did not return a live session snapshot.",
+                );
+              show(sessionMetadata(result), result.initialTurnsPage);
+              if (!filePreviewOnly && current()) {
+                receiptReads.delete(id);
+                loadSelectedReceipt(id, generation, peer);
+                const queue = refreshQueue(id);
+                if (sideStorage === "temporary") {
+                  // The bridge finishes replaying this side before answering its queue read.
+                  queue.then(() => {
+                    if (
+                      current() &&
+                      account === catalogAccount &&
+                      state.temporarySideId === id
+                    ) {
+                      state.temporaryReplayComplete = true;
+                      changed();
+                    }
+                  });
+                }
+              }
+            },
+          );
+        } catch (error) {
+          if (!current()) return;
+          if (resumed) {
+            if (subscription === id || fromOrigin) {
+              if (subscription === id) subscription = null;
+              request("thread/unsubscribe", { threadId: id }).catch(() => {});
+            }
+            throw error;
+          }
+          if (sideStorage && /\bis archived\b/i.test(error.message))
+            throw error;
+          if (
+            sideStorage === "temporary" ||
+            (fromOrigin &&
+              (fromOrigin.kind !== "parent" || !unloadedManagedAgent(error)))
+          )
+            throw error;
+          if (fromOrigin && !(await fromOrigin.verifyRead())) return;
+          if (
+            singleThreadId &&
+            !sideStorage &&
+            /\bis archived\b/i.test(error.message)
+          ) {
+            unavailable("This session was archived.", "archived");
+            return;
+          }
+          // A separate daemon may hold the writer lease while the saved transcript remains readable.
+          receiptReads.delete(id);
+          // Freeze the receipt before loading history so it cannot describe a later, unseen result.
+          const metadata = await readThread(id);
+          if (!current() || (fromOrigin && !fromOrigin.current())) return;
+          verify(metadata.thread);
+          const page = filePreviewOnly
+            ? null
+            : await request("thread/turns/list", { threadId: id, ...history });
+          if (!current() || (fromOrigin && !(await fromOrigin.verifyRead())))
+            return;
+          show(
+            {
+              ...sessionMetadata(metadata),
+              canAcceptDirectInput: false,
+              readState: readReceipt(metadata.readState),
+            },
+            page,
+            error.message,
+          );
+        }
+      })
+      .catch((error) => {
+        if (!current()) return;
+        if (fromOrigin) throw error;
+        if (!singleThreadId || sideStorage) {
+          state.threadLoadError = error.message;
+          throw error;
+        }
+        unavailable(error.message);
+      })
+      .finally(() => {
+        if (current() && (!fromOrigin || fromOrigin.opened)) {
+          state.loadingThread = false;
+          changed();
+        }
+      });
+    return job;
+  }
+
+  function selectThread(id, sideStorage = null) {
+    state.sessionUnavailable = null;
+    selection++;
+    clearThread();
+    state.selectedId = id;
+    activeSideStorage = sideStorage;
+    state.error = null;
+    state.loadingThread = Boolean(id);
+    changed();
+    if (state.connection !== "connected") return Promise.resolve();
+    return attach(id, selection, socket, sideStorage);
+  }
+
+  let revertingHistory;
+  function refreshRevertedHistory(id, fromNotification = false) {
+    if (
+      fromNotification &&
+      revertingHistory?.generation === selection &&
+      revertingHistory.awaitingNotification
+    ) {
+      revertingHistory.awaitingNotification = false;
+      return;
+    }
+    const generation = ++selection;
+    const refresh = (revertingHistory = {
+      generation,
+      awaitingNotification: !fromNotification,
+    });
+    const thread = state.thread,
+      turns = state.turns;
+    clearThread();
+    // Keep this same-session snapshot on screen until its replacement is ready.
+    state.thread = thread;
+    state.turns = turns;
+    state.loadingThread = true;
+    changed();
+    void attach(id, generation, socket, activeSideStorage, HISTORY)
+      .catch((error) => {
+        if (selection !== generation) return;
+        state.thread = null;
+        state.turns = [];
+        report(error);
+      })
+      .finally(() => {
+        if (revertingHistory === refresh) revertingHistory = null;
+      });
+  }
+
+  function openThread(id, sideId = null) {
+    if (singleThreadId && id !== singleThreadId)
+      return Promise.reject(new Error(fixedWindow));
+    if (removed) return Promise.reject(new Error(state.sessionUnavailable));
+    if (decisionCheck?.run) stopDecisionCheck();
+    if (unreadCheck?.run) stopUnreadSearch();
+    const previous =
+      daemonVersion &&
+      !daemonVersionAtLeast(daemonVersion, 168) &&
+      !sideId &&
+      id &&
+      state.mainId === state.selectedId &&
+      subscription === state.selectedId &&
+      historyAvailability(state.selectedId) === "online" &&
+      activeOriginSession(state.thread)
+        ? state.selectedId
+        : null;
+    setMain(id);
+    sideOpen = null;
+    state.creatingSide = false;
+    if (sideId !== null) {
+      selection++;
+      clearThread();
+      state.selectedId = sideId;
+      activeSideStorage = null;
+      state.loadingThread = true;
+      state.error = state.sideError = state.sessionUnavailable = null;
+      changed();
+      if (!id || !uuid.test(sideId) || id === sideId) {
+        state.loadingThread = false;
+        state.sideError = "Invalid side conversation.";
+        changed();
+        return Promise.reject(new Error(state.sideError));
+      }
+      if (state.connection !== "connected") return Promise.resolve();
+      return openSide("reuse", sideId, "", [], true);
+    }
+    state.sideError = null;
+    const open = selectThread(id);
+    previousAttachedId = previous;
+    return open;
+  }
+
+  async function createSession(
+    cwd,
+    { forkFrom, lastTurnId, summary, projectId } = {},
+  ) {
+    if (singleThreadId) throw new Error(fixedWindow);
+    if (state.connection !== "connected")
+      throw new Error("Wait for Codex to connect.");
+    const peer = socket,
+      account = catalogAccount;
+    const generation = ++selection;
+    const previous = state.selectedId;
+    const current = () =>
+      socket === peer && selection === generation && catalogAccount === account;
+    state.loadingThread = true;
+    state.error = null;
+    changed();
+    const job = (creating?.job ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        if (!current()) return null;
+        const oldSubscription = subscription;
+        let id,
+          adopted = false;
+        await request(
+          forkFrom ? "thread/fork" : "thread/start",
+          forkFrom
+            ? {
+                threadId: forkFrom,
+                ...(lastTurnId !== undefined && { lastTurnId }),
+                excludeTurns: true,
+              }
+            : {
+                ...(cwd?.trim() && { cwd }),
+                ...(projectId && { projectId }),
+                ...(summary && {
+                  config: { model_reasoning_summary: summary },
+                }),
+              },
+          (result) => {
+            const thread = sessionMetadata(result);
+            id = thread.id;
+            if (!current()) return;
+            adopted = true;
+            clearThread();
+            setMain(id);
+            activeSideStorage = null;
+            subscription = id;
+            listing?.created.set(id, thread);
+            state.selectedId = id;
+            state.thread = {
+              ...thread,
+              isPinned: Boolean(
+                pinnedSectionId && thread.section?.id === pinnedSectionId,
+              ),
+            };
+            loadedHistoryAccount = account;
+            replaceCatalogRows(
+              orderRows([
+                state.thread,
+                ...state.threads.filter((row) => row.id !== id),
+              ]),
+            );
+            state.loadingThread = false;
+            resolveDefaultEffort();
+            hydrateContext();
+            hydrateGoal();
+            loadAutoAnswer();
+            loadSelectedReceipt(id, generation, peer);
+            changed();
+          },
+        );
+        const release = adopted ? oldSubscription : id;
+        if (
+          peer === socket &&
+          release &&
+          release !== subscription &&
+          release !== state.selectedId
+        )
+          await request("thread/unsubscribe", { threadId: release }).catch(
+            (error) => {
+              if (current()) report(error);
+            },
+          );
+        if (adopted && forkFrom && current() && state.selectedId === id) {
+          let page;
+          try {
+            page = await request("thread/turns/list", {
+              threadId: id,
+              ...HISTORY,
+            });
+          } catch (error) {
+            if (!current()) return null;
+            report(
+              new Error(
+                `Fork created. Reopen this session to load its history. ${error.message}`,
+              ),
+            );
+            return id;
+          }
+          if (current()) {
+            const snapshot = page.data.toReversed().map(safeTurn);
+            for (const live of state.turns) {
+              const i = snapshot.findIndex((turn) => turn.id === live.id);
+              if (i === -1) snapshot.push(live);
+              else snapshot[i] = mergeTurn(snapshot[i], live);
+            }
+            state.turns = snapshot;
+            olderCursor = page.nextCursor;
+            state.hasOlderTurns = Boolean(olderCursor);
+            changed();
+          }
+        }
+        return adopted && current() ? id : null;
+      })
+      .catch(async (error) => {
+        if (!current()) return null;
+        if (lastTurnId !== undefined && state.selectedId === forkFrom) {
+          // A rejected fork releases the bridge’s attachment to the parent.
+          loadedHistoryAccount = null;
+          try {
+            await attach(forkFrom, generation, peer);
+          } catch (resumeError) {
+            if (!current()) return null;
+            throw new Error(
+              `${error.message} Could not reopen the original session. ${resumeError.message}`,
+            );
+          }
+          if (!current()) return null;
+        }
+        throw error;
+      })
+      .finally(() => {
+        if (creating?.job === job) creating = null;
+        if (current() && state.selectedId === previous) {
+          state.loadingThread = false;
+          changed();
+        }
+      });
+    creating = { generation, job };
+    return job;
+  }
+
+  async function renameSession(name, id = state.selectedId) {
+    guardTarget(id);
+    if (!id || !name.trim()) throw new Error("Enter a session name.");
+    await request("thread/name/set", { threadId: id, name: name.trim() });
+    notify("thread/name/updated", { threadId: id, threadName: name.trim() });
+  }
+
+  async function setPinned(pinned, threadId = state.selectedId) {
+    guardTarget(threadId);
+    if (!threadId || !pinnedSectionId)
+      throw new Error("Select a session to pin or unpin.");
+    const sectionId = pinned ? pinnedSectionId : null;
+    const peer = socket,
+      account = catalogAccount;
+    const batch = sessionBatch?.deferredPinNotes.has(threadId)
+      ? sessionBatch
+      : null;
+    await request("thread/section/move", { threadId, sectionId });
+    if (
+      peer === socket &&
+      account === catalogAccount &&
+      (!batch || batch.deferredPinNotes.has(threadId))
+    )
+      notify("thread/section/changed", { threadId, sectionId }, true);
+  }
+
+  function pinnedEndpoints(threadId) {
+    if (!socket || catalogPeer !== socket || !pinOrder.includes(threadId))
+      return {};
+    return { first: pinOrder[0], last: pinOrder.at(-1), count: pinOrder.length };
+  }
+
+  async function movePinned(threadId, targetId, placement) {
+    const endpoint = placement === "top" || placement === "bottom";
+    if (
+      singleThreadId ||
+      !pinnedSectionId ||
+      state.connection !== "connected" ||
+      !threadId ||
+      (!endpoint && (!targetId || !["before", "after"].includes(placement)))
+    )
+      throw new Error("Select pinned sessions to reorder.");
+    if (!endpoint && threadId === targetId) return false;
+    const peer = socket,
+      account = catalogAccount,
+      revision = pinRevision;
+    const pins = (await listPins()).map((row) => row.id);
+    if (
+      socket !== peer ||
+      account !== catalogAccount ||
+      revision !== pinRevision ||
+      !pins.includes(threadId) ||
+      (!endpoint && !pins.includes(targetId))
+    )
+      throw new Error(PINS_CHANGED);
+    const others = pins.filter((id) => id !== threadId);
+    const index = endpoint
+      ? placement === "top"
+        ? 0
+        : others.length
+      : others.indexOf(targetId) + Number(placement === "after");
+    if (pins.indexOf(threadId) === index) return false;
+    const beforeThreadId = others[index];
+    await request("thread/section/move", {
+      threadId,
+      sectionId: pinnedSectionId,
+      ...(beforeThreadId && { beforeThreadId }),
+    });
+    if (socket !== peer || account !== catalogAccount)
+      throw new Error("Reconnect to confirm the pinned order.");
+    pinRevision++;
+    await refresh(true);
+    return true;
+  }
+
+  async function archiveSession(id = state.selectedId) {
+    if (singleThreadId) throw new Error(fixedWindow);
+    if (!id) throw new Error("Select a session first.");
+    if (
+      id !== state.mainId &&
+      (id === state.selectedId ||
+        state.sideChats.some((chat) => chat.id === id))
+    )
+      return archiveSideConversation(state.mainId, id);
+    guardTarget(id);
+    const archive = beginArchive();
+    try {
+      await archiveCatalogRow(id, archive);
+      await refresh();
+    } finally {
+      archive.ready = true;
+      changed();
+    }
+  }
+
+  function beginArchive(previous) {
+    const ids =
+      previous && previous === recentArchive && !previous.restoring
+        ? previous.ids
+        : [];
+    recentArchive = { ids: new Map(ids), ready: false, restoring: false };
+    changed();
+    return recentArchive;
+  }
+
+  async function archiveCatalogRow(id, archive) {
+    const peer = socket,
+      account = catalogAccount;
+    const row = state.threads.find((entry) => entry.id === id);
+    if (row && visibleThread(row) && row.threadSource !== "tui_side_chat")
+      archive.ids.set(id, listedSource(row, SOURCES[1]) ? SOURCES[1] : []);
+    try {
+      await request("thread/archive", { threadId: id });
+    } catch (error) {
+      archive.ids.delete(id);
+      throw error;
+    }
+    if (peer !== socket || account !== catalogAccount) return;
+    invalidateArchiveRestores(id);
+    listing?.archived.add(id);
+    filterPage.checked.delete(id);
+    removeCatalogSearchHit(id);
+    replaceCatalogRows(state.threads.filter((row) => row.id !== id));
+    historyChanged = true;
+    if (state.selectedId === id) await openThread(null);
+    else changed();
+  }
+
+  async function openInTmux(threadId, sessionId) {
+    guardTarget(threadId);
+    return request("web/tmux/open", { threadId, sessionId });
+  }
+
+  async function runSessionBatch(
+    ids,
+    action,
+    tmuxSessionId,
+    receipts,
+    previousArchive,
+  ) {
+    if (singleThreadId) throw new Error(fixedWindow);
+    if (sessionBatch) throw new Error("Another bulk action is in progress.");
+    if (state.connection !== "connected" || !socket || catalogPeer !== socket)
+      throw new Error("Wait for the session catalog to reconnect.");
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.some((id) => typeof id !== "string" || !id.trim())
+    )
+      throw new Error("Select sessions from the catalog first.");
+    const mark =
+      action === "mark-read"
+        ? "read"
+        : action === "mark-unread"
+          ? "unread"
+          : null;
+    if (!mark && !["pin", "unpin", "archive", "tmux"].includes(action))
+      throw new Error("Unknown bulk session action.");
+    const pin = action === "pin" || action === "unpin";
+    if (pin && !pinnedSectionId)
+      throw new Error("The pinned section is unavailable.");
+    if (
+      action === "tmux" &&
+      (typeof tmuxSessionId !== "string" || !tmuxSessionId.trim())
+    )
+      throw new Error("Choose a tmux session first.");
+    function catalogTarget(id) {
+      const row = state.threads.find((entry) => entry.id === id);
+      return row &&
+        visibleThread(row) &&
+        row.threadSource !== "tui_side_chat" &&
+        (state.selectedId !== id || state.mainId === id) &&
+        !state.sideChats.some((chat) => chat.id === id)
+        ? row
+        : null;
+    }
+    const targets = new Set(ids);
+    const allowed = new Set([...targets].filter(catalogTarget));
+    const parents = new Map(
+      state.threads.map((row) => [row.id, row.parentThreadId]),
+    );
+    const requestedArchives = new Set();
+    function actedOnAncestor(id) {
+      const visited = new Set();
+      for (
+        let parent = parents.get(id);
+        parent && !visited.has(parent);
+        parent = parents.get(parent)
+      ) {
+        if (requestedArchives.has(parent)) return true;
+        visited.add(parent);
+      }
+      return false;
+    }
+    const batch = {
+      peer: socket,
+      account: catalogAccount,
+      action,
+      targets,
+      archived: new Set(),
+      deferredPinNotes: new Set(),
+      deferRefresh: pin || action === "archive",
+      refreshRequested: false,
+    };
+    const current = () =>
+      socket === batch.peer &&
+      catalogAccount === batch.account &&
+      state.connection === "connected";
+    const result = { succeeded: [], skipped: [], failed: [] };
+    sessionBatch = batch;
+    const archive = action === "archive" && beginArchive(previousArchive);
+    try {
+      for (const id of batch.targets) {
+        if (!current()) {
+          result.failed.push({
+            id,
+            message: "Not attempted because the connection or account changed.",
+          });
+          continue;
+        }
+        const row = allowed.has(id) && catalogTarget(id);
+        if (allowed.has(id) && action === "archive" && batch.archived.has(id)) {
+          result.skipped.push(id);
+          continue;
+        }
+        if (!row) {
+          result.failed.push({
+            id,
+            message: "This session is no longer available in the catalog.",
+            ...(mark && { retryable: false }),
+          });
+          continue;
+        }
+        if (pin && row.isPinned === (action === "pin")) {
+          result.skipped.push(id);
+          continue;
+        }
+        try {
+          if (mark) {
+            const seen = receipts?.get(id);
+            if (!seen || !row.readState) {
+              result.failed.push({
+                id,
+                message: "Read state is unavailable for this session.",
+                retryable: false,
+              });
+              continue;
+            }
+            if (Boolean(seen.firstUnread) !== (mark === "read")) {
+              result.skipped.push(id);
+              continue;
+            }
+            await markCatalogRead(id, mark, seen.revision);
+          } else if (pin) {
+            batch.deferredPinNotes.add(id);
+            await setPinned(action === "pin", id);
+          } else if (action === "archive") {
+            if (actedOnAncestor(id)) {
+              // The daemon acknowledges a parent's archive before broadcasting the affected child IDs.
+              const { data } = await request("thread/list", {
+                includedThreadIds: [id],
+                archived: true,
+                currentAccountOnly: true,
+                sourceKinds: NAMED_SOURCES,
+                modelProviders: [],
+                useStateDbOnly: true,
+                limit: 1,
+              });
+              if (!current())
+                throw new Error(
+                  "Not attempted because the connection or account changed.",
+                );
+              if (batch.archived.has(id) || data.some((row) => row.id === id)) {
+                result.skipped.push(id);
+                continue;
+              }
+              if (!catalogTarget(id))
+                throw new Error(
+                  "This session is no longer available in the catalog.",
+                );
+            }
+            await archiveCatalogRow(id, archive);
+            requestedArchives.add(id);
+          } else await openInTmux(id, tmuxSessionId);
+          result.succeeded.push(id);
+        } catch (error) {
+          if (action === "archive" && batch.archived.has(id))
+            result.skipped.push(id);
+          else
+            result.failed.push({
+              id,
+              message: error.message || "The session action failed.",
+              ...(mark &&
+                catalogTarget(id)?.readState?.revision !==
+                  receipts?.get(id)?.revision && { retryable: false }),
+            });
+        }
+      }
+      if (
+        batch.deferRefresh &&
+        (result.succeeded.length || batch.refreshRequested) &&
+        current()
+      ) {
+        // A pre-existing listing may have sampled the old section positions.
+        if (listing) await listing.promise.catch(() => {});
+        batch.deferRefresh = false;
+        if (current()) await refresh().catch(report);
+      }
+      return result;
+    } finally {
+      sessionBatch = null;
+      if (archive) {
+        archive.ready = true;
+        changed();
+      }
+    }
+  }
+
+  async function restoreSession(threadId, refreshList = true) {
+    if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
+    const restore = { id: threadId };
+    restoringArchives.add(restore);
+    try {
+      await request("thread/unarchive", { threadId });
+      // Later lifecycle events already updated the picker and Undo.
+      if (!restoringArchives.has(restore)) return false;
+      forgetArchived(threadId);
+      filterPage.checked.delete(threadId);
+      historyChanged = true;
+      if (refreshList) refresh().catch(report);
+      return true;
+    } finally {
+      restoringArchives.delete(restore);
+    }
+  }
+
+  async function undoArchive(archive) {
+    if (
+      !archive ||
+      archive !== recentArchive ||
+      !archive.ready ||
+      archive.restoring
+    )
+      return;
+    archive.restoring = true;
+    archive.error = "";
+    changed();
+    let restored = 0;
+    try {
+      for (const [id, sources] of archive.ids) {
+        if (archive !== recentArchive) return;
+        try {
+          if (verifyLoadedMembership && acceptsListIds) {
+            const page = await listIdPage([id], socket, sources, null, request, true);
+            if (archive !== recentArchive) return;
+            if (!archive.ids.has(id)) continue;
+            if (!page)
+              throw new Error("Codex could not verify this archived session.");
+            const [row] = page.data;
+            if (
+              !row ||
+              !visibleThread(row) ||
+              row.archived === false ||
+              row.threadSource === "tui_side_chat" ||
+              (row.source != null && !listedSource(row, sources))
+            ) {
+              archive.ids.delete(id);
+              continue;
+            }
+          }
+          await restoreSession(id, false);
+          restored++;
+        } catch (error) {
+          archive.error ||=
+            error.message || "The session could not be restored.";
+        }
+      }
+      if (restored && archive === recentArchive) {
+        if (listing) await listing.promise.catch(() => {});
+        if (archive === recentArchive) await refresh().catch(report);
+      }
+      return archive === recentArchive ? restored : null;
+    } finally {
+      archive.restoring = false;
+      if (archive === recentArchive) changed();
+    }
+  }
+
+  function removeSide(id, removal) {
+    removeCatalogSearchHit(id);
+    const parent = state.mainId;
+    const active = state.selectedId === id;
+    const openingAnother = sideOpen && (sideOpen.childId ?? sideOpen.id) !== id;
+    const attached =
+      active &&
+      activeSideStorage === "attached" &&
+      state.thread?.id === id &&
+      state.thread.attachedToThreadId === parent &&
+      !state.loadingThread;
+    archivedSides.add(id);
+    state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
+    if (state.availableSideId === id) {
+      state.availableSideId = state.sideChats[0]?.id ?? null;
+      nextSideCheck = 0;
+    }
+    clearQuestionDelivery(id);
+    if (removal === "archived" && attached && !openingAnother) {
+      const operation = sideArchives.get(id);
+      if (operation) operation.returnedToMain = true;
+      openThread(parent).catch((error) => {
+        if (state.mainId === parent && state.selectedId === parent)
+          report(error);
+      });
+      onSideArchived(parent, id);
+    } else if (active) {
+      // Deep links whose ownership is unconfirmed and deleted children stay read-only.
+      if (!openingAnother) {
+        selection++;
+        sideGeneration++;
+        sideProbe = sideOpen = sideList = null;
+        sideListRemovals = null;
+        state.creatingSide = state.sideLoading = false;
+      }
+      clearThread();
+      activeSideStorage = null;
+      state.loadingThread = false;
+      state.sideError = `This side conversation was ${removal}.`;
+      if (subscription === id) {
+        subscription = null;
+        request("thread/unsubscribe", { threadId: id }).catch(() => {});
+      }
+      changed();
+    } else changed();
+  }
+
+  function archiveSideConversation(parentId, sideId) {
+    if (
+      !uuid.test(parentId) ||
+      !uuid.test(sideId) ||
+      sideId === parentId ||
+      state.mainId !== parentId ||
+      state.mainThread?.id !== parentId ||
+      state.connection !== "connected" ||
+      state.sessionUnavailable
+    )
+      return Promise.reject(
+        new Error("Open the side conversation's main session first."),
+      );
+    const inFlight = sideArchives.get(sideId);
+    if (inFlight) return inFlight.job;
+    if (
+      state.mainThread.canAcceptDirectInput === false ||
+      state.thread?.canAcceptDirectInput === false
+    )
+      return Promise.reject(new Error("This session is read-only."));
+    if (state.sideStorage !== "attached")
+      return Promise.reject(
+        new Error("Only saved side conversations can be archived."),
+      );
+    const active = state.selectedId === sideId;
+    if (
+      state.loadingThread ||
+      state.thread?.id !== state.selectedId ||
+      (state.selectedId !== parentId &&
+        (activeSideStorage !== "attached" ||
+          state.thread.attachedToThreadId !== parentId)) ||
+      (!active &&
+        !archivedSides.has(sideId) &&
+        !state.sideChats.some((chat) => chat.id === sideId))
+    )
+      return Promise.reject(
+        new Error(
+          "This side conversation is no longer available for this main session.",
+        ),
+      );
+    if (archivedSides.has(sideId))
+      return Promise.resolve({ parentId, sideId, returnedToMain: false });
+    const operation = { returnedToMain: false, confirmed: false };
+    sideArchives.set(sideId, operation);
+    operation.job = request("web/sideConversation/archive", {
+      threadId: parentId,
+      sideThreadId: sideId,
+    })
+      .then(() => {
+        if (sideArchives.get(sideId) === operation && !operation.confirmed)
+          removeSide(sideId, "archived");
+      })
+      .catch((error) => {
+        if (!operation.confirmed) throw error;
+      })
+      .then(() => ({
+        parentId,
+        sideId,
+        returnedToMain: operation.returnedToMain,
+      }))
+      .finally(() => {
+        if (sideArchives.get(sideId) === operation) sideArchives.delete(sideId);
+      });
+    return operation.job;
+  }
+
+  function loadOlderTurns(limit = HISTORY.limit, isCurrent) {
+    if (olderRequest) {
+      // A manual page request can adopt an in-flight reading-position page.
+      if (!isCurrent) olderRequest.isCurrent = null;
+      return olderRequest.promise;
+    }
+    if (!olderCursor || state.connection !== "connected")
+      return Promise.resolve();
+    const generation = selection;
+    const peer = socket;
+    const cursor = olderCursor;
+    const job = { isCurrent };
+    job.promise = request("thread/turns/list", {
+      threadId: state.selectedId,
+      cursor,
+      ...HISTORY,
+      limit,
+    })
+      .then((page) => {
+        if (
+          generation !== selection ||
+          peer !== socket ||
+          job.isCurrent?.() === false
+        )
+          return;
+        if (
+          page.nextCursor &&
+          (page.nextCursor === cursor ||
+            visitedHistoryCursors.has(page.nextCursor))
+        )
+          throw new Error(
+            "Codex returned a repeated history cursor. Retry loading earlier turns.",
+          );
+        const loaded = new Set(state.turns.map((turn) => turn.id));
+        state.turns = [
+          ...page.data
+            .toReversed()
+            .filter((turn) => !loaded.has(turn.id))
+            .map(safeTurn),
+          ...state.turns,
+        ];
+        if (state.turns.some((turn) => turn.id === state.historyTurn?.id))
+          state.historyTurn = null;
+        visitedHistoryCursors.add(cursor);
+        olderCursor = page.nextCursor;
+        state.hasOlderTurns = Boolean(olderCursor);
+        changed();
+      })
+      .finally(() => {
+        if (olderRequest === job) olderRequest = null;
+      });
+    olderRequest = job;
+    return job.promise;
+  }
+
+  function hasLoadedHistory(threadId) {
+    return Boolean(
+      threadId &&
+        state.selectedId === threadId &&
+        state.thread?.id === threadId &&
+        loadedHistoryAccount === catalogAccount,
+    );
+  }
+
+  function historyAvailability(threadId) {
+    const online = state.connection === "connected";
+    if (online && state.loadingThread) return "loading";
+    if (!hasLoadedHistory(threadId)) return "unavailable";
+    return online ? "online" : "offline";
+  }
+
+  function sessionVisit(threadId, { allowOffline = false } = {}) {
+    const peer = socket,
+      account = catalogAccount,
+      visit = selection,
+      offline = allowOffline && state.connection !== "connected";
+    return () =>
+      account === catalogAccount &&
+      visit === selection &&
+      state.selectedId === threadId &&
+      (offline
+        ? historyAvailability(threadId) === "offline"
+        : peer !== null && peer === socket && state.connection === "connected");
+  }
+
+  function historyAccess(
+    threadId,
+    changedMessage = "The open session changed. Search again.",
+  ) {
+    const current = sessionVisit(threadId);
+    const verify = () => {
+      if (
+        !threadId ||
+        !current() ||
+        state.loadingThread ||
+        state.thread?.id !== threadId
+      )
+        throw new Error(changedMessage);
+    };
+    verify();
+    return verify;
+  }
+
+  async function worktreeRequest(method, params = {}) {
+    const threadId = state.selectedId;
+    const cwd = state.thread?.cwd;
+    const current = historyAccess(
+      threadId,
+      "Reopen the session to view its worktrees.",
+    );
+    const result = await request(method, { threadId, ...params });
+    current();
+    if (state.thread.cwd !== cwd)
+      throw new Error("The session directory changed. Refresh the diff.");
+    return result;
+  }
+
+  function supportsIndexedHistory() {
+    return (
+      state.thread?.historyMode === "paginated" &&
+      activeSideStorage !== "temporary"
+    );
+  }
+
+  async function searchMessages(threadId, searchTerm, cursor, role = "all") {
+    if (!["all", "agentMessage", "userMessage"].includes(role))
+      throw new Error("Unknown message author filter.");
+    const current = historyAccess(threadId);
+    if (!supportsIndexedHistory())
+      throw new Error("This session supports search in loaded turns.");
+    const page = await request("thread/searchOccurrences", {
+      threadId,
+      searchTerm,
+      cursor,
+      limit: 25,
+    });
+    current();
+    if (cursor && page.nextCursor === cursor)
+      throw new Error("Codex returned a repeated search cursor.");
+    if (role === "all" || !page.data.length) return page;
+    const types = new Map();
+    for (const hit of page.data) {
+      if (!types.has(hit.turnId)) types.set(hit.turnId, new Map());
+      const group = types.get(hit.turnId);
+      if (group.has(hit.itemId)) continue;
+      const loaded = state.turns
+        .find((turn) => turn.id === hit.turnId)
+        ?.items?.find((item) => item.id === hit.itemId);
+      group.set(hit.itemId, loaded?.type ?? null);
+    }
+    for (const [turnId, group] of types) {
+      const itemIds = [...group].filter(([, type]) => !type).map(([id]) => id);
+      if (!itemIds.length) continue;
+      current();
+      const reply = await request("thread/items/read", {
+        threadId,
+        turnId,
+        itemIds,
+      });
+      current();
+      for (const { item, turnId: owner } of reply.data)
+        if (owner === turnId && group.has(item.id))
+          group.set(item.id, item.type);
+    }
+    return {
+      ...page,
+      data: page.data.filter(
+        (hit) => types.get(hit.turnId).get(hit.itemId) === role,
+      ),
+    };
+  }
+
+  async function locateStart(threadId, isCurrent) {
+    const current = historyAccess(threadId);
+    if (!state.hasOlderTurns || activeSideStorage === "temporary")
+      return state.turns[0]?.id;
+    const page = await request("thread/turns/list", {
+      threadId,
+      sortDirection: "asc",
+      itemsView: "full",
+      limit: 1,
+    });
+    current();
+    if (!isCurrent() || !page.data[0]) return null;
+    const first = page.data[0];
+    if (!state.turns.some((turn) => turn.id === first.id)) {
+      state.historyTurn = safeTurn(first);
+      changed();
+    }
+    return first.id;
+  }
+
+  async function locateTurn(
+    threadId,
+    turnId,
+    turnCursor,
+    isCurrent = () => true,
+  ) {
+    if (state.connection !== "connected")
+      return Boolean(
+        turnId &&
+          hasLoadedHistory(threadId) &&
+          isCurrent() &&
+          (state.historyTurn?.id === turnId ||
+            state.turns.some((turn) => turn.id === turnId)),
+      );
+    const verify = historyAccess(threadId);
+    const current = () => {
+      verify();
+      return isCurrent();
+    };
+    if (!turnId || !current()) return false;
+    if (state.turns.some((turn) => turn.id === turnId)) {
+      state.historyTurn = null;
+      changed();
+      return true;
+    }
+    if (state.historyTurn?.id === turnId) return true;
+    if (activeSideStorage === "temporary") return false;
+    if (!turnCursor) {
+      // Receipts identify a turn but carry no page cursor. Check cheap turn headers first.
+      let cursor = olderCursor;
+      const seen = new Set();
+      while (cursor && current()) {
+        if (seen.has(cursor))
+          throw new Error("Codex returned a repeated turn cursor.");
+        seen.add(cursor);
+        const page = await request("thread/turns/list", {
+          threadId,
+          cursor,
+          limit: 32,
+          itemsView: "notLoaded",
+          sortDirection: "desc",
+        });
+        if (!current()) return false;
+        if (page.data.some((turn) => turn.id === turnId)) {
+          const before = page.data.findIndex((turn) => turn.id === turnId);
+          let targetCursor = cursor;
+          if (before) {
+            const prefix = await request("thread/turns/list", {
+              threadId,
+              cursor,
+              limit: before,
+              itemsView: "notLoaded",
+              sortDirection: "desc",
+            });
+            if (
+              !current() ||
+              !prefix.nextCursor ||
+              prefix.data.at(-1)?.id !== page.data[before - 1].id
+            )
+              return false;
+            targetCursor = prefix.nextCursor;
+          }
+          const full = await request("thread/turns/list", {
+            threadId,
+            cursor: targetCursor,
+            limit: 1,
+            itemsView: "full",
+            sortDirection: "desc",
+          });
+          if (!current()) return false;
+          const found = full.data.find((turn) => turn.id === turnId);
+          if (!found) return false;
+          state.historyTurn = state.turns.some((turn) => turn.id === turnId)
+            ? null
+            : safeTurn(found);
+          changed();
+          return true;
+        }
+        cursor = page.nextCursor;
+      }
+      return false;
+    }
+    const page = await request("thread/turns/list", {
+      threadId,
+      cursor: turnCursor,
+      limit: 1,
+      itemsView: "full",
+      sortDirection: "desc",
+    });
+    if (!current() || page.data[0]?.id !== turnId) return false;
+    state.historyTurn = state.turns.some((turn) => turn.id === turnId)
+      ? null
+      : safeTurn(page.data[0]);
+    changed();
+    return true;
+  }
+
+  function safeQuestionItem(item, turnId) {
+    if (!isQuestionOutput(item)) return item;
+    const observed = state.observedQuestions.find(
+      (q) => q.turnId === turnId && q.callId === item.id,
+    );
+    if (observed) {
+      const resolved = finishQuestion(observed, item);
+      state.observedQuestions = state.observedQuestions.map((q) =>
+        q === observed ? resolved : q,
+      );
+    }
+    // An output without its typed prompt cannot distinguish secret answer fields.
+    return { ...item, output: undefined };
+  }
+
+  function safeTurn(turn) {
+    if (!turn.items?.some(isQuestionOutput)) return turn;
+    return {
+      ...turn,
+      items: turn.items.map((item) => safeQuestionItem(item, turn.id)),
+    };
+  }
+
+  function watchFilePreview({ path }, onChange) {
+    previewWatch?.stop();
+    const watch = { path, onChange, stop, watchId: null, registered: false };
+    previewWatch = watch;
+    subscribeFilePreview();
+    return stop;
+
+    function stop() {
+      if (previewWatch !== watch) return;
+      previewWatch = null;
+      clearTimeout(watch.retry);
+      if (watch.watchId && state.connection === "connected")
+        request("web/filePreview/unwatch", { watchId: watch.watchId }).catch(
+          () => {},
+        );
+    }
+  }
+
+  function subscribeFilePreview() {
+    const watch = previewWatch;
+    if (!watch || state.connection !== "connected") return;
+    clearTimeout(watch.retry);
+    const wasOpen = Boolean(watch.watchId);
+    const watchId = crypto.randomUUID();
+    watch.watchId = watchId;
+    watch.registered = false;
+    const current = () =>
+      previewWatch === watch &&
+      watch.watchId === watchId &&
+      state.connection === "connected";
+    request("web/filePreview/watch", { path: watch.path, watchId }).then(
+      (result) => {
+        if (
+          current() &&
+          result &&
+          typeof result === "object" &&
+          !Array.isArray(result) &&
+          Object.keys(result).length === 0
+        ) {
+          // Recheck edits made between the first preview read and watch registration.
+          watch.registered = true;
+          watch.onChange();
+        }
+      },
+      () => {
+        if (wasOpen && current()) watch.onChange();
+      },
+    );
+  }
+
+  function notify(method, p, local = false) {
+    if (method === "web/filePreview/watchEnded") {
+      if (previewWatch?.registered && previewWatch.watchId === p.watchId) {
+        previewWatch.registered = false;
+        previewWatch.retry = setTimeout(subscribeFilePreview, 1000);
+      }
+      return;
+    }
+    if (method === "web/filePreview/changed") {
+      if (previewWatch?.registered && previewWatch.watchId === p.watchId)
+        previewWatch.onChange();
+      return;
+    }
+    if (method === "web/preferences/changed") {
+      try {
+        applyPreferences(p);
+      } catch (error) {
+        preferencesError(error);
+      }
+      return;
+    }
+    if (
+      filePreviewOnly &&
+      (!singleThreadId ||
+        ![
+          "account/updated",
+          "thread/settings/updated",
+          "thread/archived",
+          "thread/unarchived",
+          "thread/deleted",
+        ].includes(method))
+    )
+      return;
+    if (method === "account/rateLimits/updated") {
+      quotas.update(p.rateLimits);
+      return;
+    }
+    if (method === "account/updated") {
+      if (p.reason === "workspaceRoutingReady") {
+        refresh(true).catch(report);
+        return;
+      }
+      clearGoal();
+      state.autoAnswer = null;
+      state.requests = state.requests.filter(
+        (r) =>
+          r.method !== ELICITATION_REQUEST &&
+          r.method !== "item/tool/requestUserInput",
+      );
+      state.observedQuestions = [];
+      state.historyTurn = null;
+      state.hookRuns = [];
+      previousAttachedId = unavailableParent = null;
+      cancelOriginLookup();
+      catalogAccount++;
+      state.waitingForResponse = false;
+      respondingTurnId = null;
+      syncHostProcessPolling();
+      openingSettings = null;
+      state.temporarySideId = null;
+      resetSideChats();
+      recentArchive = null;
+      restoringArchives.clear();
+      childAgentVisit = null;
+      cancelSavedSearches();
+      closeArchived();
+      projectListing = null;
+      resetProjectNames();
+      stopDecisionCheck(true);
+      clearUnreadSearch();
+      unreadPages.clear();
+      unreadOnlyRows.clear();
+      unreadRows.clear();
+      decisionRows.clear();
+      confirmedCatalogIds = null;
+      catalogSearch = null;
+      catalogColor = "";
+      catalogDraftIds = null;
+      catalogDirectory = "";
+      filterPage = newFilterPage();
+      if (creating?.generation === selection) state.loadingThread = false;
+      creating = null;
+      listing = null;
+      receiptReads.clear();
+      visible = THREAD_PAGE;
+      pinOrder = [];
+      pinRevision++;
+      state.threads = [];
+      state.wakes = {};
+      state.hasMoreThreads = false;
+      state.catalogStatus = "loading";
+      state.queued = [];
+      if (!filePreviewOnly && state.selectedId)
+        void refreshQueue(state.selectedId);
+      modelCatalogs.clear();
+      catalogMarks.clear();
+      holdUnread = false;
+      catalogPeer = null;
+      storedPages.clear();
+      submissions.clear();
+      unconfirmed.clear();
+      sendingQuestions.clear();
+      historyChanged = true;
+      forgetPreviews();
+      if (state.thread?.reasoningEffortSource === "modelDefault") {
+        state.thread = {
+          ...state.thread,
+          reasoningEffort: null,
+          reasoningEffortSource: null,
+        };
+      }
+      if (state.thread) resolveDefaultEffort();
+      changed();
+      refresh().catch(report);
+      return;
+    }
+    if (affectsProjectSessions(method, p)) {
+      state.projectListRevision++;
+      changed();
+    }
+    if (method === "project/changed") {
+      const id = p.projectId;
+      if (!projectNames.has(id) && !projectLookup?.has(id)) return;
+      projectLookup?.delete(id);
+      projectNames.set(
+        id,
+        p.changeType === "deleted"
+          ? { name: "" }
+          : { name: projectName(id), retryAt: 0 },
+      );
+      state.catalogMetadataRevision++;
+      changed();
+      return;
+    }
+    const id = p.threadId;
+    if (id && (method === "thread/archived" || method === "thread/deleted")) {
+      if (
+        childAgentVisit?.current() &&
+        (childAgentVisit.loading || childAgentVisit.rows.has(id))
+      ) {
+        childAgentVisit.removed.add(id);
+        childAgentVisit.rows.delete(id);
+        childAgentVisit.revision++;
+      }
+      if (id === sessionOrigin("parent")) unavailableParent = id;
+      if (id === previousAttachedId) previousAttachedId = null;
+    } else if (method === "thread/unarchived" && id === unavailableParent) {
+      unavailableParent = null;
+    }
+    if (method === "thread/unarchived" || method === "thread/deleted")
+      forgetArchived(id);
+    else if (method === "thread/archived") invalidateArchiveRestores(id);
+    if (method === "web/autoAnswer/changed") {
+      applyAutoAnswer(p);
+      return;
+    }
+    if (sessionBatch?.targets.has(id) && method === "thread/archived")
+      sessionBatch.archived.add(id);
+    if (method === "web/sideConversation/queuedResult") {
+      if (temporaryDrafts.get(p.id)?.sideId === id)
+        finishSideDraft(
+          p.id,
+          p.accepted ? "settled" : "recover",
+          p.accepted
+            ? undefined
+            : "The daemon did not start this queued side message.",
+        );
+      return;
+    }
+    if (method === "thread/closed") {
+      if (state.temporarySideId === id) {
+        state.temporarySideId = null;
+        changed();
+      }
+      if (openingOrigin?.id === id) openingOrigin.removed = true;
+      for (const [key, draft] of temporaryDrafts)
+        if (draft.sideId === id)
+          finishSideDraft(
+            key,
+            "recover",
+            "The temporary side disconnected before delivery was confirmed.",
+          );
+      if (
+        state.sideStorage === "temporary" &&
+        state.sideChats.some((chat) => chat.id === id)
+      ) {
+        state.sideChats = state.sideChats.filter((chat) => chat.id !== id);
+        if (state.availableSideId === id) state.availableSideId = null;
+        sideProbe?.removed.add(id);
+        sideListRemovals?.add(id);
+        nextSideCheck = 0;
+        changed();
+      }
+    }
+    if (method === "skills/changed") {
+      skillCatalogs.clear();
+      state.skillsRevision = (state.skillsRevision ?? 0) + 1;
+      changed();
+      return;
+    }
+    if (method === "web/sideConversation/changed") {
+      if (state.mainId === id) {
+        nextSideCheck = 0;
+        changed();
+      }
+      return;
+    }
+    const side = state.sideChats.some((chat) => chat.id === id);
+    const viewingSide = id === state.selectedId && id !== state.mainId;
+    if (method === "thread/unarchived") {
+      if (archivedSides.delete(id)) {
+        nextSideCheck = 0;
+        changed();
+      }
+      sideProbe?.removed.delete(id);
+      sideListRemovals?.delete(id);
+    }
+    if ((side || viewingSide) && method === "thread/name/updated")
+      state.sideChats = state.sideChats.map((chat) =>
+        chat.id === id ? { ...chat, name: p.threadName ?? null } : chat,
+      );
+    if (method === "thread/archived" || method === "thread/deleted") {
+      if (openingOrigin?.id === id) openingOrigin.removed = true;
+      decisionRows.delete(id);
+      unreadRows.delete(id);
+      unreadOnlyRows.delete(id);
+      unreadCheck?.removed.add(id);
+      decisionCheck?.removed.add(id);
+      decisionCheck?.checked.delete(id);
+      removeCatalogSearchHit(id);
+      sideProbe?.removed.add(id);
+      sideListRemovals?.add(id);
+      const archive = sideArchives.get(id);
+      if (archive) archive.confirmed = true;
+      if (
+        state.availableSideId === id ||
+        side ||
+        viewingSide ||
+        archive ||
+        sideOpen?.id === id
+      ) {
+        removeSide(id, method.slice("thread/".length));
+        return;
+      }
+    }
+    if (
+      state.mainId === id &&
+      activeSideStorage &&
+      (method === "thread/archived" || method === "thread/deleted")
+    ) {
+      if (singleThreadId)
+        unavailable(`This session was ${method.slice(7)}.`, method.slice(7));
+      else openThread(null).catch(report);
+      return;
+    }
+    if (singleThreadId) {
+      if (
+        id !== singleThreadId &&
+        (id !== state.selectedId || !activeSideStorage)
+      )
+        return;
+      if (method === "thread/archived" || method === "thread/deleted") {
+        const removal = method.slice("thread/".length);
+        unavailable(`This session was ${removal}.`, removal);
+        return;
+      }
+      if (method === "thread/unarchived" && removed === "archived") {
+        removed = null;
+        openThread(id).catch(report);
+        return;
+      }
+      if (state.sessionUnavailable) return;
+    }
+    if (method === "thread/readState/changed") {
+      const readState = readReceipt(p.readState);
+      if (id && readState) {
+        if (state.thread?.id === id) {
+          // Explicit marks from another client must survive the current visit.
+          if (readState.firstUnread?.type !== "threadStart") holdUnread = false;
+          else if (state.thread.readState?.firstUnread?.type !== "threadStart")
+            holdUnread = true;
+        }
+        updateReceipt(id, readState, !frozenReceipt);
+      }
+      return;
+    }
+    if (method === "thread/closed" && state.selectedId === id) {
+      if (subscription === id) subscription = null;
+      state.waitingForResponse = false;
+      respondingTurnId = null;
+      state.autoAnswer = null;
+      updateReceipt(id, undefined);
+      return;
+    }
+    if (method === "thread/settings/updated") {
+      const settings = p.threadSettings;
+      if (!id || !settings) return;
+      if (state.selectedId !== id) {
+        if (updateCatalogModel(id, settings)) changed();
+        return;
+      }
+      permissionsRevision++;
+      if (settings.cwd && settings.cwd !== state.thread?.cwd)
+        permissionCatalog = null;
+      const snapshot = {
+        cwd: settings.cwd,
+        environments: settings.environments,
+        runtimeWorkspaceRoots: settings.runtimeWorkspaceRoots,
+        ...(Object.hasOwn(settings, "model") ? { model: settings.model } : {}),
+        ...(Object.hasOwn(settings, "modelProvider")
+          ? { modelProvider: settings.modelProvider }
+          : {}),
+        ...(Object.hasOwn(settings, "serviceTier") && {
+          serviceTier: settings.serviceTier,
+        }),
+        reasoningEffort:
+          settings.collaborationMode?.settings?.reasoning_effort ??
+          settings.effort ??
+          null,
+        collaborationMode: settings.collaborationMode,
+        ...permissionSnapshot(settings),
+      };
+      if (state.thread?.id === id) applySettings(snapshot);
+      else {
+        openingSettings = { ...openingSettings, ...snapshot };
+        if (updateCatalogModel(id, settings)) changed();
+      }
+      return;
+    }
+    if (method === "thread/goal/updated" || method === "thread/goal/cleared") {
+      if (
+        !id ||
+        id !== goalOwner ||
+        id !== state.selectedId ||
+        id !== state.thread?.id ||
+        state.connection !== "connected" ||
+        (method === "thread/goal/updated" && p.goal?.threadId !== id)
+      )
+        return;
+      if (setGoal(method === "thread/goal/updated" ? p.goal : null, id)) {
+        goalRevision++;
+        changed();
+      }
+      return;
+    }
+    if (method === "thread/tokenUsage/updated" && state.selectedId === id) {
+      contextRevision++;
+      state.tokenUsage = p.tokenUsage;
+      changed();
+      return;
+    }
+    if (!singleThreadId) {
+      observeCatalogActivity(method, p);
+      if (method === "thread/status/changed") invalidatePreview(id);
+      const itemChanged =
+        method === "item/completed" &&
+        ["agentMessage", "userMessage"].includes(p.item?.type);
+      if (itemChanged && p.turnId && p.item.id) {
+        const saved = details.get(id);
+        const row = state.threads.find((thread) => thread.id === id);
+        if (
+          row?.hasPendingAsyncQuestion &&
+          saved?.questionSources &&
+          (p.item.type === "userMessage" ||
+            saved.questionSources.has(p.item.id))
+        ) {
+          const sources = saved.pendingSources ?? saved.questionSources;
+          if (p.item.type === "userMessage") {
+            const scan = catalogQuestionScan(row.historyMode === "legacy");
+            scan.observe(p.item, p.turnId);
+            if (!scan.complete) scan.useCached(sources);
+            saved.pendingSources = scan.sources;
+          } else {
+            saved.pendingSources = new Map(sources);
+            saved.pendingSources.delete(p.item.id);
+          }
+          updatePendingQuestions(id);
+          changed();
+        }
+        // A completion may revise a historical item behind the cached head.
+        if (saved?.head)
+          (saved.changedItems ??= new Set()).add(
+            JSON.stringify([p.turnId, p.item.id]),
+          );
+      }
+      if (
+        method === "turn/started" ||
+        method === "turn/completed" ||
+        method === "thread/reverted" ||
+        itemChanged
+      )
+        invalidatePreview(id, true, method === "thread/reverted");
+    }
+    if (
+      method === "thread/archived" ||
+      method === "thread/deleted" ||
+      method === "thread/name/updated" ||
+      method === "thread/unarchived"
+    ) {
+      historyChanged = true;
+      if (method !== "thread/name/updated") filterPage.checked.delete(id);
+    }
+    if (
+      method === "thread/status/changed" ||
+      method === "thread/name/updated" ||
+      method === "thread/project/updated" ||
+      method === "thread/section/changed"
+    ) {
+      if (method === "thread/project/updated") {
+        if (p.projectId !== null && typeof p.projectId !== "string") return;
+        if (p.projectId && !projectName(p.projectId)) {
+          projectLookup?.delete(p.projectId);
+          projectNames.delete(p.projectId);
+        }
+        state.catalogMetadataRevision++;
+      }
+      const fields =
+        method === "thread/status/changed"
+          ? { status: { ...p.status, [activityOrder]: ++nextActivityOrder } }
+          : method === "thread/name/updated"
+            ? { name: p.threadName ?? null }
+            : method === "thread/project/updated"
+              ? { projectId: p.projectId }
+              : {
+                  isPinned: Boolean(
+                    pinnedSectionId && p.sectionId === pinnedSectionId,
+                  ),
+                };
+      if (method === "thread/name/updated")
+        savedSearchRenames?.set(id, fields.name);
+      if (fields.status && childAgentVisit?.current()) {
+        childAgentVisit.pendingStatuses?.set(id, fields.status);
+        const child = childAgentVisit.rows.get(id);
+        if (child) {
+          childAgentVisit.rows.set(id, { ...child, status: fields.status });
+          childAgentVisit.revision++;
+        }
+      }
+      if (listing)
+        listing.patches.set(id, { ...listing.patches.get(id), ...fields });
+      updateRow(id, fields);
+      if (state.mainThread?.id === id)
+        state.mainThread = { ...state.mainThread, ...fields };
+      if (method === "thread/section/changed") {
+        // The targeted section move is committed before the final catalog read. Its broadcast
+        // may arrive during that read and carries no additional ordering information.
+        const expectedMove =
+          !local &&
+          sessionBatch?.peer === socket &&
+          sessionBatch.account === catalogAccount &&
+          sessionBatch.action === (fields.isPinned ? "pin" : "unpin") &&
+          sessionBatch.deferredPinNotes.delete(id);
+        if (!expectedMove || sessionBatch.deferRefresh) pinRevision++;
+        if (!fields.isPinned) pinOrder = pinOrder.filter((pin) => pin !== id);
+        else if (!pinOrder.includes(id)) pinOrder.push(id);
+        state.threads = orderRows([...state.threads]);
+        if (!singleThreadId && (!expectedMove || sessionBatch.deferRefresh))
+          refresh(true).catch(report);
+      }
+      if (state.thread?.id === id)
+        state.thread = { ...state.thread, ...fields };
+      changed();
+      return;
+    }
+    if (
+      method === "thread/reverted" ||
+      method === "thread/deleted" ||
+      method === "thread/archived"
+    )
+      clearQuestionDelivery(id);
+    if (method === "thread/deleted" || method === "thread/archived") {
+      listing?.archived.add(id);
+      replaceCatalogRows(state.threads.filter((row) => row.id !== id));
+      changed();
+    }
+    if (
+      ["thread/reverted", "thread/archived", "thread/deleted"].includes(method)
+    )
+      state.hookRuns = state.hookRuns.filter((run) => run.threadId !== id);
+    if (!id || id !== state.selectedId) return;
+    if (method === "item/completed" && p.item?.type === "commandExecution")
+      onCommandCompleted?.(id, p.item);
+    if (method === "hook/started" || method === "hook/completed") {
+      const run = p.run,
+        started = method === "hook/started";
+      if (
+        frozenReceipt ||
+        run?.eventName !== "preToolUse" ||
+        typeof run.id !== "string" ||
+        !run.id.trim() ||
+        (p.turnId != null && (typeof p.turnId !== "string" || !p.turnId)) ||
+        (started
+          ? run.status !== "running"
+          : !["completed", "failed", "blocked", "stopped"].includes(run.status))
+      )
+        return;
+      const owners = state.hookRuns.filter(
+        (r) => r.threadId === id && r.id === run.id,
+      );
+      // Only an unambiguous start or completion can supply a missing turn ID.
+      const prior =
+        owners.find((r) => r.turnId === (p.turnId ?? null)) ??
+        (owners.length === 1 && (!owners[0].turnId || !p.turnId)
+          ? owners[0]
+          : null);
+      const finished = prior && prior.status !== "running";
+      if (finished && (!p.turnId || prior.turnId)) return;
+      const turnId = p.turnId ?? prior?.turnId ?? null;
+      const turn = state.turns.find((t) => t.id === turnId);
+      const after =
+        turn || !turnId ? (turn?.items?.at(-1)?.id ?? null) : undefined;
+      const item = finished
+        ? { ...prior, turnId, after }
+        : {
+            type: "preToolCheck",
+            id: run.id,
+            threadId: id,
+            turnId,
+            after: prior?.turnId === turnId ? prior.after : after,
+            status: run.status,
+            statusMessage:
+              typeof run.statusMessage === "string" ? run.statusMessage : "",
+            durationMs: run.durationMs,
+            entries: Array.isArray(run.entries)
+              ? run.entries.filter(
+                  (entry) =>
+                    ["warning", "stop", "feedback", "error"].includes(
+                      entry?.kind,
+                    ) &&
+                    typeof entry.text === "string" &&
+                    entry.text.trim(),
+                )
+              : [],
+            [activityOrder]: ++nextActivityOrder,
+          };
+      // Turn snapshots omit hook notifications. Keep the most recent runs in this tab.
+      state.hookRuns = prior
+        ? state.hookRuns.with(state.hookRuns.indexOf(prior), item)
+        : [...state.hookRuns, item].slice(-256);
+      changed();
+      return;
+    }
+    if (method === "thread/queue/changed") {
+      refreshQueue(id);
+      return;
+    } else if (method === "serverRequest/resolved") {
+      state.requests = state.requests.filter((req) => req.id !== p.requestId);
+      state.observedQuestions = state.observedQuestions.map((q) =>
+        q.requestId === p.requestId && q.status !== "resolved"
+          ? finishQuestion(q)
+          : q,
+      );
+    } else if (method === "thread/reverted") {
+      refreshRevertedHistory(id, true);
+    } else if (method === "thread/archived" || method === "thread/deleted") {
+      openThread(null).catch(report);
+      refresh().catch(report);
+    } else if (
+      frozenReceipt &&
+      (method.startsWith("turn/") || method.startsWith("item/"))
+    ) {
+      return;
+    } else if (!state.thread || state.loadingThread) {
+      return;
+    } else if (method === "model/safetyBuffering/updated") {
+      if (
+        frozenReceipt ||
+        subscription !== id ||
+        !hasLoadedHistory(id) ||
+        !state.activeTurnId ||
+        p.turnId !== state.activeTurnId ||
+        typeof p.showBufferingUi !== "boolean" ||
+        respondingTurnId === p.turnId ||
+        state.waitingForResponse === p.showBufferingUi
+      )
+        return;
+      state.waitingForResponse = p.showBufferingUi;
+    } else if (method === "turn/started" || method === "turn/completed") {
+      const turn = safeTurn(p.turn);
+      state.turns = replaceById(
+        state.turns,
+        mergeTurn(
+          state.turns.find((old) => old.id === turn.id),
+          turn,
+        ),
+      );
+      if (method === "turn/started" && state.activeTurnId !== turn.id) {
+        state.activeTurnId = turn.id;
+        state.waitingForResponse = false;
+        respondingTurnId = null;
+      } else if (method === "turn/completed" && state.activeTurnId === turn.id) {
+        state.activeTurnId = null;
+        state.waitingForResponse = false;
+        respondingTurnId = null;
+      }
+    } else if (
+      (method === "turn/plan/updated" || method === "turn/diff/updated") &&
+      p.turnId
+    ) {
+      const turn = state.turns.find((t) => t.id === p.turnId) ?? {
+        id: p.turnId,
+        status: "inProgress",
+        items: [],
+      };
+      const change =
+        method === "turn/plan/updated"
+          ? { plan: { steps: p.plan, explanation: p.explanation } }
+          : { diff: p.diff, [activityOrder]: ++nextActivityOrder };
+      state.turns = replaceById(state.turns, { ...turn, ...change });
+    } else if (
+      method.startsWith("item/") &&
+      p.turnId &&
+      (p.itemId || p.item?.id)
+    ) {
+      const turn = state.turns.find((t) => t.id === p.turnId) ?? {
+        id: p.turnId,
+        status: "inProgress",
+        items: [],
+      };
+      const previous = turn.items.find((old) => old.id === (p.itemId ?? p.item?.id));
+      let item = updateItem(method, p, previous);
+      if (!item) return;
+      if (
+        state.waitingForResponse &&
+        p.turnId === state.activeTurnId &&
+        item.type === "agentMessage" &&
+        (method === "item/started" ||
+          (method === "item/agentMessage/delta" &&
+            typeof p.delta === "string" &&
+            p.delta.length > 0) ||
+          (method === "item/completed" && item.text))
+      ) {
+        state.waitingForResponse = false;
+        respondingTurnId = p.turnId;
+      }
+      if (isQuestionOutput(item)) {
+        item =
+          method === "item/completed"
+            ? safeQuestionItem(item, p.turnId)
+            : { ...item, output: undefined };
+      }
+      // Parallel tools can finish or stream output after a later row has appeared.
+      item[activityOrder] = ++nextActivityOrder;
+      state.turns = replaceById(state.turns, {
+        ...turn,
+        items: replaceById(turn.items, item),
+      });
+      if (item.type === "agentMessage" && !previous?.text && item.text)
+        onAgentMessage?.(id, turn.id, item.id);
+    } else if (method === "error" && !p.willRetry) {
+      if (
+        isStreamRetryError(
+          state.turns.find((turn) => turn.id === p.turnId),
+          p.error.message,
+        )
+      )
+        return;
+      state.error = p.error.message;
+    } else {
+      return;
+    }
+    changed();
+  }
+
+  function receive(data) {
+    const message = JSON.parse(data);
+    if (message.method && message.id !== undefined) {
+      if (
+        !filePreviewOnly &&
+        QUESTIONS.has(message.method) &&
+        message.params?.threadId &&
+        (message.method !== "item/tool/requestUserInput" ||
+          message.params.questions == null ||
+          validRequestQuestions(message.params.questions)) &&
+        (message.method !== ELICITATION_REQUEST ||
+          supportedElicitation(message.params)) &&
+        !state.sessionUnavailable &&
+        message.params.threadId === state.selectedId &&
+        (state.selectedId === state.mainId ||
+          state.thread?.id === state.selectedId)
+      ) {
+        if (message.method === "item/tool/requestUserInput") {
+          const question = observeQuestion(message, state.turns);
+          if (question) {
+            const previous = state.observedQuestions.find(
+              (q) =>
+                q.turnId === question.turnId && q.callId === question.callId,
+            );
+            if (
+              previous?.requestId === message.id &&
+              previous.status !== "pending"
+            )
+              return;
+            state.observedQuestions = [
+              ...state.observedQuestions.filter((q) => q !== previous),
+              { ...question, after: previous?.after ?? question.after },
+            ];
+          }
+        }
+        state.requests = replaceById(state.requests, message);
+        changed();
+      }
+    } else if (message.method) {
+      notify(message.method, message.params ?? {});
+    } else if (pending.has(message.id)) {
+      const waiter = pending.get(message.id);
+      waiter.cleanup?.();
+      pending.delete(message.id);
+      if (message.error)
+        waiter.reject(
+          Object.assign(new Error(message.error.message), {
+            code: message.error.code,
+            data: message.error.data,
+            connectionClosed:
+              message.error.code === -32000 &&
+              message.error.message ===
+                "The temporary side conversation disconnected.",
+          }),
+        );
+      else {
+        try {
+          waiter.applyResult?.(message.result);
+          waiter.resolve(message.result);
+        } catch (error) {
+          waiter.reject(error);
+        }
+      }
+    }
+  }
+
+  function disconnected(peer) {
+    if (peer !== socket) return;
+    if (state.connection === "connected") beforeDisconnect?.(state);
+    previousAttachedId = unavailableParent = null;
+    cancelOriginLookup();
+    stopDecisionCheck(true);
+    clearUnreadSearch();
+    unreadPages.clear();
+    unreadOnlyRows.clear();
+    unreadRows.clear();
+    decisionRows.clear();
+    for (const { threadId, id } of sendingQuestions.values())
+      rememberQuestion(unconfirmed, threadId, id);
+    sendingQuestions.clear();
+    socket = null;
+    syncHostProcessPolling();
+    recentArchive = null;
+    restoringArchives.clear();
+    childAgentVisit = null;
+    cancelSavedSearches();
+    closeArchived();
+    resetProjectNames();
+    clearGoal();
+    state.autoAnswer = null;
+    goalsUnsupported = false;
+    clearInterval(resourceTimer);
+    resourceTimer = undefined;
+    resourceJob = null;
+    resourcesUnsupported = false;
+    revertUnsupported = false;
+    directoryContinuationUnsupported = false;
+    acceptsListIds = true;
+    verifyLoadedMembership = false;
+    daemonVersion = null;
+    projectListing = null;
+    confirmedCatalogIds = null;
+    clearCatalogSearch(false);
+    filterPage = newFilterPage(filterPage.ids);
+    state.hostResources = null;
+    skillCatalogs.clear();
+    modelCatalogs.clear();
+    scopedModels = false;
+    permissionCatalog = null;
+    clearInterval(poll);
+    for (const waiter of pending.values()) {
+      waiter.cleanup?.();
+      const error = new Error(
+        "Connection closed before Codex confirmed the request.",
+      );
+      error.connectionClosed = true;
+      error.deliveryUnconfirmed = [
+        "turn/start",
+        "turn/steer",
+        "thread/queue/add",
+        "review/start",
+      ].includes(waiter.method);
+      waiter.reject(error);
+    }
+    pending.clear();
+    for (const id of temporaryDrafts.keys())
+      finishSideDraft(
+        id,
+        "recover",
+        "The connection closed before delivery was confirmed.",
+      );
+    receiptReads.clear();
+    catalogMarks.clear();
+    storedPages.clear();
+    forgetPreviews();
+    state.threads = state.threads.map((row) => ({
+      ...row,
+      readState: undefined,
+    }));
+    if (state.thread) state.thread = { ...state.thread, readState: undefined };
+    resetSideChats();
+    creating = null;
+    listing = null;
+    subscription = null;
+    if (!hasLoadedHistory(state.selectedId)) state.historyTurn = null;
+    state.connection = "disconnected";
+    state.temporarySideId = null;
+    state.hookRuns = state.hookRuns.filter((run) => run.status !== "running");
+    state.catalogStatus = "loading";
+    state.requests = [];
+    state.observedQuestions = [];
+    state.activeTurnId = null;
+    state.waitingForResponse = false;
+    respondingTurnId = null;
+    state.loadingThread = Boolean(state.selectedId) && running && !removed;
+    changed();
+    if (running) retry = setTimeout(dial, 2000);
+  }
+
+  function dial() {
+    state.connection = "connecting";
+    state.error = state.sessionUnavailable;
+    changed();
+    try {
+      socket = connect();
+    } catch (error) {
+      report(error);
+      disconnected(socket);
+      return;
+    }
+    const peer = socket;
+    peer.addEventListener("close", () => disconnected(peer));
+    peer.addEventListener("message", ({ data }) => {
+      if (peer === socket) receive(data);
+    });
+    peer.addEventListener("open", async () => {
+      try {
+        const initialized = await request("initialize", {
+          clientInfo: { name: "codex_agents_web", version: "1" },
+          capabilities: { experimentalApi: true, requiredHumanApproval: true },
+        });
+        if (peer !== socket) return;
+        // Earlier daemons silently ignore these request filters.
+        daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(
+          initialized?.userAgent ?? "",
+        );
+        scopedModels = daemonVersionAtLeast(daemonVersion, 169);
+        verifyLoadedMembership = daemonVersionAtLeast(daemonVersion, 171);
+        legacyReceiptPages = daemonVersion && !verifyLoadedMembership;
+        archivedRoot =
+          typeof initialized?.codexHome === "string"
+            ? `${initialized.codexHome.replaceAll("\\", "/").replace(/\/+$/, "")}/archived_sessions/`
+            : null;
+        peer.send(JSON.stringify({ method: "initialized" }));
+        state.connection = "connected";
+        onConnected?.();
+        subscribeFilePreview();
+        loadPreferences().catch(() => {});
+        changed();
+        const reportIfConnected = (error) => {
+          if (socket === peer) report(error);
+        };
+        if (state.mainId && !removed) {
+          const main = state.mainId;
+          const side = state.selectedId !== main ? state.selectedId : null;
+          openThread(main, side).catch(reportIfConnected);
+        }
+        if (filePreviewOnly) return;
+        const catalog = () => {
+          if (peer !== socket) return;
+          refresh().catch(reportIfConnected);
+          poll = setInterval(() => {
+            if (!globalThis.document?.hidden)
+              refresh(true).catch(reportIfConnected);
+          }, 4000);
+        };
+        syncHostResourcePolling();
+        // Queue the selected resume first. The catalog can still load if it takes a while.
+        if (!singleThreadId) queueMicrotask(catalog);
+      } catch (error) {
+        if (peer === socket) {
+          report(error);
+          peer.close();
+        }
+      }
+    });
+  }
+
+  function listSkills() {
+    const cwd = state.thread?.cwd;
+    if (!cwd || state.connection !== "connected")
+      return Promise.reject(
+        new Error("Open a connected session to list skills."),
+      );
+    if (!skillCatalogs.has(cwd)) {
+      const job = request("skills/list", { cwds: [cwd] })
+        .then(({ data }) => {
+          const entry =
+            data.find((entry) => entry.cwd === cwd) ??
+            (data.length === 1 ? data[0] : null);
+          return (entry?.skills ?? []).filter((skill) => skill.enabled);
+        })
+        .catch((error) => {
+          if (skillCatalogs.get(cwd) === job) skillCatalogs.delete(cwd);
+          throw error;
+        });
+      skillCatalogs.set(cwd, job);
+    }
+    return skillCatalogs.get(cwd);
+  }
+
+  function listModels() {
+    const provider = state.thread?.modelProvider || null;
+    if (provider && !scopedModels)
+      return Promise.reject(
+        new Error(
+          `Cannot verify the ${provider} model catalog on this daemon. Provider selection requires Codex 0.169.0 or later.`,
+        ),
+      );
+    if (!modelCatalogs.has(provider)) {
+      const job = loadModels(provider).catch((error) => {
+        if (modelCatalogs.get(provider) === job) modelCatalogs.delete(provider);
+        throw error;
+      });
+      modelCatalogs.set(provider, job);
+    }
+    return modelCatalogs.get(provider);
+  }
+
+  async function loadModels(provider) {
+    const models = [];
+    const cursors = new Set();
+    const peer = socket,
+      account = catalogAccount;
+    let cursor = null;
+    do {
+      const page = await request("model/list", {
+        cursor,
+        limit: 50,
+        ...(provider ? { modelProvider: provider } : {}),
+      });
+      if (peer !== socket || account !== catalogAccount)
+        throw new Error("The model catalog changed. Reopen the model picker.");
+      models.push(...page.data.filter((model) => !model.hidden));
+      cursor = page.nextCursor;
+      if (cursors.has(cursor))
+        throw new Error("Codex returned a repeated model cursor.");
+      cursors.add(cursor);
+    } while (cursor);
+    return models;
+  }
+
+  function writableThread() {
+    if (state.sessionUnavailable) throw new Error(state.sessionUnavailable);
+    if (
+      state.connection !== "connected" ||
+      state.loadingThread ||
+      !state.thread
+    )
+      throw new Error("Wait for the session to connect.");
+    if (state.thread.canAcceptDirectInput === false)
+      throw new Error("This session is read-only.");
+    return state.thread.id;
+  }
+
+  function canForkThroughTurn() {
+    const id = state.selectedId;
+    const mode = state.thread?.historyMode ?? "legacy";
+    // Paginated storage gained inclusive fork boundaries after legacy storage.
+    return (
+      (mode === "legacy" || mode === "paginated") &&
+      daemonVersionAtLeast(daemonVersion, mode === "paginated" ? 146 : 143) &&
+      !singleThreadId &&
+      !filePreviewOnly &&
+      state.mainId === id &&
+      subscription === id &&
+      historyAvailability(id) === "online" &&
+      state.thread.canAcceptDirectInput === true &&
+      visibleThread(state.thread) &&
+      !state.creatingSide &&
+      !reverting.has(id)
+    );
+  }
+
+  function directorySourceAttached(id) {
+    return Boolean(id && !singleThreadId && !filePreviewOnly && !directoryContinuationUnsupported &&
+      state.mainId === id && state.selectedId === id && subscription === id &&
+      !state.loadingThread && !state.sessionUnavailable && state.thread?.id === id &&
+      state.thread.canAcceptDirectInput === true && activeOriginSession(state.thread) &&
+      !state.thread.source?.subAgent && state.thread.threadSource !== "subagent" &&
+      historyAvailability(id) === "online");
+  }
+
+  function canContinueDirectory(id = state.selectedId) {
+    return directorySourceAttached(id) && state.thread.status?.type === "idle" &&
+      !state.activeTurnId && !state.creatingSide && !state.queued.length &&
+      !state.queueStartingId && !state.requests.length && !reverting.has(id) && !creating;
+  }
+
+  function directoryScope(id) {
+    if (!directorySourceAttached(id)) return null;
+    const visit = sessionVisit(id);
+    const sourceCwd = state.thread.cwd;
+    const current = () => visit() && directorySourceAttached(id) && state.thread.cwd === sourceCwd;
+    async function call(method, params) {
+      if (!current() || (method !== "status" && !canContinueDirectory(id)))
+        throw new Error("Return to the idle source session to continue.");
+      let reply;
+      try {
+        reply = await request(`web/sessionDirectory/${method}`, { threadId: id, ...params });
+      } catch (error) {
+        if (error.code === -32601 && current()) {
+          directoryContinuationUnsupported = true;
+          changed();
+          throw new Error("This host does not support continuing in another directory.");
+        }
+        throw error;
+      }
+      if (!current()) throw new Error("The source session changed. Reopen its directory request.");
+      return reply;
+    }
+    return {
+      current,
+      prepare: (directory) => call("preview", { directory }),
+      confirm: (operationId, trustDirectory) => call("confirm", { operationId, trustDirectory }),
+      status: (operationId) => call("status", { operationId }),
+      async open(replacement) {
+        if (!current() || openingOrigin || !replacement || replacement.sourceThreadId !== id ||
+            !uuid.test(replacement.threadId) || replacement.threadId === id ||
+            !replacement.cwd || !["fork", "start"].includes(replacement.mode)) return false;
+        const peer = socket;
+        const staged = {
+          kind: "continued", id: replacement.threadId, previous: id,
+          current, removed: false, opened: false, wasAttached: true,
+          destinationCwd: replacement.cwd,
+        };
+        openingOrigin = staged;
+        try {
+          await attach(staged.id, selection, peer, null, INITIAL_HISTORY, staged);
+          return staged.opened && state.selectedId === staged.id;
+        } finally {
+          if (openingOrigin === staged) openingOrigin = null;
+          if (!staged.opened && visit() && subscription === id)
+            await restoreOriginChild(id, peer, visit, true);
+        }
+      },
+    };
+  }
+
+  function canRevert() {
+    const thread = state.thread;
+    return Boolean(
+      thread?.id === state.selectedId &&
+        thread?.canAcceptDirectInput === true &&
+        thread.historyMode === "paginated" &&
+        !thread.ephemeral &&
+        activeSideStorage !== "temporary" &&
+        subscription === thread.id &&
+        state.connection === "connected" &&
+        !state.loadingThread &&
+        !state.creatingSide &&
+        !state.sessionUnavailable &&
+        ["idle", "systemError"].includes(thread.status?.type) &&
+        !state.activeTurnId &&
+        !state.queued.length &&
+        !state.queueStartingId &&
+        !state.requests.length &&
+        !reverting.has(thread.id) &&
+        !revertUnsupported &&
+        ["completed", "interrupted", "failed"].includes(
+          state.turns.at(-1)?.status,
+        ),
+    );
+  }
+
+  // Scope the confirmation to the same visit and the same observed end of history.
+  function checkpointScope() {
+    if (!canRevert()) return null;
+    const threadId = state.selectedId,
+      expectedLatestTurnId = state.turns.at(-1).id,
+      peer = socket,
+      account = catalogAccount,
+      visit = selection;
+    const current = () =>
+      peer === socket &&
+      account === catalogAccount &&
+      state.selectedId === threadId;
+    const valid = () =>
+      current() &&
+      visit === selection &&
+      canRevert() &&
+      state.turns.at(-1)?.id === expectedLatestTurnId;
+    return {
+      threadId,
+      valid,
+      async revert(beforeTurnId) {
+        const turn =
+          state.historyTurn?.id === beforeTurnId
+            ? state.historyTurn
+            : state.turns.find((t) => t.id === beforeTurnId);
+        if (!valid() || !checkpointPrompt(turn))
+          throw new Error(
+            "Session history changed. Choose a checkpoint again.",
+          );
+        reverting.add(threadId);
+        changed();
+        try {
+          const response = await request("web/thread/revert", {
+            threadId,
+            beforeTurnId,
+            expectedLatestTurnId,
+          });
+          if (
+            response?.threadId !== threadId ||
+            response.beforeTurnId !== beforeTurnId
+          )
+            throw new Error(
+              "Rollback was not confirmed. Check the session history.",
+            );
+          // The native notification also reloads history and can arrive before the response.
+          if (current() && visit === selection)
+            refreshRevertedHistory(threadId);
+          return account === catalogAccount;
+        } catch (error) {
+          if (error.code === -32601 && socket === peer)
+            revertUnsupported = true;
+          if (error.connectionClosed)
+            throw new Error(
+              "Connection lost during rollback. Check the session history after reconnecting.",
+            );
+          throw error;
+        } finally {
+          reverting.delete(threadId);
+          changed();
+        }
+      },
+    };
+  }
+
+  async function answerAsyncQuestion(threadId, turnId, questionItemId, answer) {
+    if (
+      writableThread() !== threadId ||
+      state.selectedId !== threadId ||
+      (threadId !== state.mainId && !activeSideStorage)
+    )
+      throw new Error("Open the session that asked this question.");
+    const active = state.activeTurnId;
+    if (active && active !== turnId)
+      throw new Error("Answer after the current turn.");
+    const turn = state.turns.find((t) => t.id === turnId);
+    const { sources } = questionProjection(state.turns);
+    const row = turn?.items
+      ?.flatMap((item) => sources.get(item) ?? [])
+      .find((q) => q.questionItemId === questionItemId);
+    const token = JSON.stringify([threadId, questionItemId]);
+    if (
+      !questionItemId ||
+      !row ||
+      sendingQuestions.has(token) ||
+      submissions.get(threadId)?.has(questionItemId) ||
+      unconfirmed.get(threadId)?.has(questionItemId)
+    )
+      throw new Error(
+        "This question has already been submitted or is no longer available.",
+      );
+    const text = asyncAnswerText(row, answer);
+    const delivery = { threadId, id: questionItemId };
+    sendingQuestions.set(token, delivery);
+    // Send literal user text. Suggestions that mention skills must not add tool bindings.
+    const params = {
+      threadId,
+      webQuestionTurnId: turnId,
+      input: [{ type: "text", text, text_elements: [] }],
+      clientUserMessageId: crypto.randomUUID(),
+    };
+    function accepted() {
+      if (sendingQuestions.get(token) !== delivery) return;
+      sendingQuestions.delete(token);
+      rememberQuestion(submissions, threadId, questionItemId);
+      updatePendingQuestions(threadId);
+      changed();
+    }
+    try {
+      return active
+        ? await request(
+            "turn/steer",
+            { ...params, expectedTurnId: active },
+            accepted,
+          )
+        : await request("turn/start", params, accepted);
+    } catch (error) {
+      if (
+        error.data?.reason === "asyncQuestionClaimed" &&
+        sendingQuestions.get(token) === delivery
+      ) {
+        rememberQuestion(unconfirmed, threadId, questionItemId);
+        updatePendingQuestions(threadId);
+        changed();
+      }
+      throw error;
+    } finally {
+      if (sendingQuestions.get(token) === delivery)
+        sendingQuestions.delete(token);
+    }
+  }
+
+  async function deliver(
+    text,
+    queue,
+    attachments = [],
+    clientUserMessageId = crypto.randomUUID(),
+    bindMentions = true,
+    plugins = [],
+  ) {
+    const threadId = writableThread();
+    const peer = socket,
+      account = catalogAccount,
+      generation = selection,
+      activeTurn = state.activeTurnId;
+    if (!text.trim() && !attachments.length)
+      throw new Error("Enter a message or add an attachment first.");
+    const parts = attachments.map((item) =>
+      typeof item === "string" ? { type: "image", url: item } : item,
+    );
+    const { elements, mentions } = pluginInput(text, plugins);
+    const skillText = plugins.length ? plugins.flatMap(b => b.start === null ? b.candidates : [b])
+      .sort((a, b) => b.start-a.start).reduce((value, r) =>
+        value.slice(0, r.start) + " ".repeat(r.end-r.start) + value.slice(r.end), text) : text;
+    const refs = bindMentions ? unboundSkills(skillText, parts) : [];
+    const skills = refs.length ? catalogSkills(refs, await listSkills()) : [];
+    if (
+      peer !== socket ||
+      account !== catalogAccount ||
+      generation !== selection ||
+      writableThread() !== threadId ||
+      activeTurn !== state.activeTurnId
+    )
+      throw new Error(
+        "The session changed before delivery. Check the current turn and send again.",
+      );
+    const params = {
+      threadId,
+      input: [
+        ...(text ? [{ type: "text", text, text_elements: elements }] : []),
+        ...mentions,
+        ...skills,
+        ...parts,
+      ],
+      clientUserMessageId,
+    };
+    if (queue) {
+      if (!activeTurn)
+        throw new Error("The turn finished. Use Send to start a turn.");
+      const temporary = activeSideStorage === "temporary";
+      const key = params.clientUserMessageId;
+      const draft = {
+        mainId: state.mainId,
+        sideId: threadId,
+        id: key,
+        text,
+        images: [...attachments],
+        plugins,
+      };
+      if (temporary) {
+        temporaryDrafts.set(key, draft);
+        onSideDraft({ ...draft, status: "queued" });
+      }
+      try {
+        return await request("thread/queue/add", params);
+      } catch (error) {
+        // A rejected add remains in the composer's draft. Loss of confirmation is recovered on disconnect.
+        if (temporary && peer === socket) {
+          finishSideDraft(key, error.connectionClosed ? "recover" : "settled");
+        }
+        throw error;
+      }
+    }
+    return state.activeTurnId
+      ? request("turn/steer", {
+          ...params,
+          expectedTurnId: state.activeTurnId,
+        })
+      : request("turn/start", params);
+  }
+
+  return {
+    state,
+    sessionVisit,
+    resolveThreadLink,
+    watchFilePreview,
+    refresh,
+    projectName,
+    loadProjectNames,
+    refreshQueue,
+    acknowledgeRead,
+    markCatalogRead,
+    answerAsyncQuestion,
+    goalScope,
+    setAutoAnswer,
+    refreshAccountRateLimits: quotas.refresh,
+    refreshHostResources,
+    syncHostResourcePolling,
+    loadPreferences,
+    catalogViewOwner: () => requestCatalogViews("owner", {}),
+    listCatalogViews: () => requestCatalogViews("list", {}),
+    saveCatalogView: (owner, view) =>
+      requestCatalogViews("save", { owner, view }),
+    removeCatalogView: (owner, view) =>
+      requestCatalogViews("remove", { owner, view }),
+    renameCatalogView: (owner, view, newName) =>
+      requestCatalogViews("rename", { owner, view, newName }),
+    async updatePreferences(patch) {
+      for (const [key, value] of Object.entries(patch)) {
+        if (
+          (key === "desktopFontSizes" || key === "mobileFontSizes") &&
+          !validFontSizes(value, true)
+        )
+          throw new Error(
+            `Text sizes must be whole numbers between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE} pixels.`,
+          );
+        if (
+          (key === "desktopKeepCurrentGroupCollapsed" ||
+            key === "mobileKeepCurrentGroupCollapsed") &&
+          typeof value !== "boolean"
+        )
+          throw new Error("Choose whether to keep the current activity group collapsed.");
+        if (
+          (key === "desktopPinTurnPrompt" || key === "mobilePinTurnPrompt") &&
+          typeof value !== "boolean"
+        )
+          throw new Error("Choose whether to pin the current prompt.");
+        if (key === "sessionColorStyle" && !sessionColorStyles.has(value))
+          throw new Error("Choose a marker or background for session colors.");
+        if (key === "sessionColors" && !validSessionColors(value, true))
+          throw new Error("Choose a valid session and color.");
+        if (
+          (key === "desktopViewerWrap" || key === "mobileViewerWrap") &&
+          typeof value !== "boolean"
+        )
+          throw new Error("Choose whether viewer lines should wrap.");
+        if (
+          (key === "desktopViewerFontSize" || key === "mobileViewerFontSize") &&
+          !validFontSize(value)
+        )
+          throw new Error(
+            `Viewer font size must be a whole number between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE} pixels.`,
+          );
+      }
+      if (Object.hasOwn(patch, "installationName"))
+        patch = {
+          ...patch,
+          installationName: installationTitle(patch.installationName),
+        };
+      if (Object.hasOwn(patch, "slackRecipients"))
+        patch = {
+          ...patch,
+          slackRecipients: slackRecipientList(patch.slackRecipients),
+        };
+      return request("web/preferences/update", patch, applyPreferences);
+    },
+    listProjectSessions,
+    findProjectSession,
+    closeProjectSessions() {
+      projectListing = null;
+    },
+    listArchived(cursor = null, limit = THREAD_PAGE, sortKey = "recency_at") {
+      return loadArchivePage({ cursor, limit, sortKey });
+    },
+    async searchArchivedMessages(
+      searchTerm,
+      cursor = null,
+      sortKey = "recency_at",
+    ) {
+      if (typeof searchTerm !== "string" || !searchTerm.trim())
+        throw new Error("Enter words to search saved messages.");
+      return loadArchivePage({ cursor, sortKey, searchTerm });
+    },
+    closeArchived,
+    cancelSavedSearches,
+    hasArchivedSession: (id) => archiveOrigins.has(id),
+    readArchivedPage,
+    restoreSession,
+    undoArchive,
+    get recentArchive() {
+      return recentArchive?.ready &&
+        (recentArchive.ids.size || recentArchive.restoring)
+        ? recentArchive
+        : null;
+    },
+    dismissArchive(archive) {
+      if (!archive || archive !== recentArchive || archive.restoring) return;
+      recentArchive = null;
+      changed();
+    },
+    savedSearchName(id) {
+      return savedSearchRenames?.get(id);
+    },
+    searchSessions(searchTerm, cursor = null, sortKey = "recency_at") {
+      savedSearchRenames ??= new Map();
+      return savedSearchPage({ cursor, sortKey, searchTerm }, false);
+    },
+    async listTmuxSessions() {
+      const { sessions } = await request("web/tmux/list", {});
+      return sessions;
+    },
+    async listBackgroundCommands(threadId, cursor = null, signal) {
+      const current = historyAccess(threadId);
+      const limit = 25;
+      const result = await request(
+        "thread/backgroundTerminals/list",
+        { threadId, cursor, limit },
+        undefined,
+        signal,
+      );
+      current();
+      if (
+        !Array.isArray(result?.data) ||
+        result.data.length > limit ||
+        (result.nextCursor != null &&
+          (typeof result.nextCursor !== "string" || !result.nextCursor)) ||
+        !result.data.every(
+          (row) =>
+            typeof row?.itemId === "string" &&
+            row.itemId &&
+            typeof row.processId === "string" &&
+            row.processId &&
+            typeof row.command === "string" &&
+            typeof row.cwd === "string",
+        )
+      )
+        throw new Error(
+          "The daemon returned an invalid background command list.",
+        );
+      return result;
+    },
+    async listWorktrees() {
+      const { worktrees } = await worktreeRequest("web/worktree/list");
+      if (
+        !Array.isArray(worktrees) ||
+        !worktrees.every(
+          (entry) =>
+            typeof entry?.path === "string" &&
+            (entry.branch === null || typeof entry.branch === "string"),
+        )
+      )
+        throw new Error("The host returned an invalid worktree list.");
+      return worktrees;
+    },
+    readWorktreeDiff(path, mode) {
+      return worktreeRequest("web/worktree/diff", { path, mode });
+    },
+    openInTmux,
+    runSessionBatch,
+    loadMoreThreads,
+    loadMoreCatalogThreads,
+    checkOlderDecisions,
+    stopDecisionCheck,
+    findOlderUnread,
+    stopUnreadSearch,
+    get unreadCoverage() {
+      return unreadCheck
+        ? { status: unreadCheck.status, checked: unreadCheck.checked.size }
+        : unreadReceiptsUnavailable
+          ? { status: "unavailable", checked: 0 }
+          : null;
+    },
+    decisionCoverage(global = false) {
+      const unfiltered =
+        global ||
+        (!catalogColor && !catalogDirectory && catalogDraftIds === null);
+      if (decisionCheck?.global === unfiltered)
+        return {
+          status: decisionCheck.status,
+          checked: decisionCheck.checked.size,
+        };
+      const incomplete = state.threads.some((row) => {
+        if (!global && catalogDirectory && catalogDirectory !== row.cwd)
+          return false;
+        if (!global && catalogColor) {
+          const color = state.preferences?.sessionColors?.[row.id];
+          if (!matchesSessionColor(catalogColor, color)) return false;
+        }
+        return details.get(row.id)?.failedDecisionRead;
+      });
+      return incomplete ? { status: "unreadable" } : null;
+    },
+    setCatalogFilter,
+    narrowCatalogSearch,
+    catalogSessionById,
+    catalogMessagePage,
+    readCatalogMessage,
+    catalogPendingQuestionKeys(row) {
+      const saved = details.get(row.id);
+      const sources = saved?.pendingSources ?? saved?.questionSources;
+      const keys = [];
+      if (!row.hasPendingAsyncQuestion || !sources || !canAcceptCatalogInput(row)) return keys;
+      const active = row.latestTurn?.status === "inProgress" && row.latestTurn.id;
+      const submitted = submissions.get(row.id);
+      const unknown = unconfirmed.get(row.id);
+      for (const source of sources.values()) {
+        if (!source || (active && active !== source.turnId)) continue;
+        for (const question of source.questions) {
+          if (!submitted?.has(question.id) && !unknown?.has(question.id))
+            keys.push({ id: question.id, title: question.title, turn: source.turnId });
+        }
+      }
+      return keys;
+    },
+    hasCatalogMembership,
+    get canVerifyCatalogIds() {
+      return verifyLoadedMembership && acceptsListIds;
+    },
+    canFindChildAgents,
+    beginChildAgents,
+    sessionOrigin,
+    catalogAgentParent,
+    openSessionOrigin,
+    findSessionById,
+    findSessionLink,
+    searchCatalogById,
+    searchCatalogLink,
+    searchCatalogTitles,
+    clearCatalogSearch,
+    get catalogSearch() {
+      return catalogSearch;
+    },
+    sessionInDirectory,
+    recentDirectoryRows,
+    get catalogPageLimit() {
+      return usesFilterPage() ? filterPage.limit : visible;
+    },
+    setCatalogPreviewPriority(ids) {
+      preferredPreviewIds = ids;
+    },
+    setFocusedPreview(id) {
+      focusedPreviewId = id;
+    },
+    get catalogPreviewsPending() {
+      return previewJobs.size > 0 || previewQueue.length > 0;
+    },
+    get hasMoreCatalogThreads() {
+      if (usesFilterPage()) return filterPage.status === "more";
+      return state.hasMoreThreads;
+    },
+    get catalogFilterStatus() {
+      return usesFilterPage() ? filterPage.status : null;
+    },
+    openThread,
+    openMain: () => openThread(state.mainId),
+    openSideChat: (id = null) => openSide("reuse", id),
+    createSideChat: (prompt = "", images = [], deliveryId) =>
+      openSide("new", null, prompt, images, false, deliveryId),
+    listSideChats,
+    checkSideAvailability,
+    archiveSideConversation,
+    loadOlderTurns,
+    get initialHistory() {
+      return initialHistory;
+    },
+    locateStart,
+    historyAvailability,
+    supportsIndexedHistory,
+    searchMessages,
+    locateTurn,
+    clearHistoryTurn() {
+      if (state.historyTurn) {
+        state.historyTurn = null;
+        changed();
+      }
+    },
+    createSession,
+    canContinueDirectory,
+    directoryScope,
+    canForkThroughTurn,
+    canRevert,
+    checkpointScope,
+    async forkSession(lastTurnId, threadId = state.selectedId) {
+      if (singleThreadId) throw new Error(fixedWindow);
+      const forkFrom = writableThread();
+      if (lastTurnId !== undefined) {
+        const turn =
+          state.historyTurn?.id === lastTurnId
+            ? state.historyTurn
+            : state.turns.find((item) => item.id === lastTurnId);
+        if (
+          threadId !== forkFrom ||
+          !canForkThroughTurn() ||
+          typeof lastTurnId !== "string" ||
+          !lastTurnId.trim() ||
+          turn?.status !== "completed"
+        )
+          throw new Error(
+            "Choose a completed turn in the open session to fork.",
+          );
+      }
+      return createSession(undefined, { forkFrom, lastTurnId });
+    },
+    renameSession,
+    setPinned,
+    movePinned,
+    pinnedEndpoints,
+    archiveSession,
+    start() {
+      if (!running) {
+        running = true;
+        dial();
+      }
+    },
+    retryConnection() {
+      if (!running || socket !== null || state.connection !== "disconnected") return;
+      clearTimeout(retry);
+      dial();
+    },
+    close() {
+      running = false;
+      clearTimeout(retry);
+      const peer = socket;
+      peer?.close();
+      disconnected(peer);
+    },
+    listSkills,
+    modelSelection() {
+      const threadId = writableThread(),
+        { modelProvider, model, serviceTier, cwd } = state.thread,
+        effort = sessionReasoningEffort(state.thread),
+        peer = socket,
+        visit = selection,
+        account = catalogAccount;
+      return () =>
+        state.connection === "connected" &&
+        socket === peer &&
+        !state.loadingThread &&
+        !state.sessionUnavailable &&
+        state.selectedId === threadId &&
+        state.thread?.canAcceptDirectInput !== false &&
+        state.thread?.modelProvider === modelProvider &&
+        state.thread?.model === model &&
+        state.thread?.serviceTier === serviceTier &&
+        state.thread?.cwd === cwd &&
+        sessionReasoningEffort(state.thread) === effort &&
+        selection === visit &&
+        account === catalogAccount;
+    },
+    listModels,
+    async serviceTierModes() {
+      const modes = await request("web/serviceTiers/read", {
+        threadId: writableThread(),
+      });
+      if (typeof modes?.fast !== "boolean" || typeof modes.ultrafast !== "boolean")
+        throw new Error("Could not read service tiers for this session.");
+      return modes;
+    },
+    async searchFiles(query) {
+      const threadId = writableThread();
+      const { files } = await request("web/threadFileSearch", {
+        threadId,
+        query,
+      });
+      return files;
+    },
+    permissionMode: (thread = state.thread) => currentPermissionMode(thread),
+    async listPermissionModes() {
+      const threadId = writableThread(),
+        generation = selection,
+        peer = socket,
+        cwd = state.thread.cwd;
+      permissionCatalog = null;
+      const { modes } = await request("web/permissionModes/list", { threadId });
+      if (
+        selection !== generation ||
+        peer !== socket ||
+        state.thread?.id !== threadId ||
+        state.thread.cwd !== cwd
+      )
+        throw new Error(
+          "The selected session changed while loading permissions.",
+        );
+      permissionCatalog = modes;
+      return modes;
+    },
+    async setPermissionMode(id, threadId) {
+      const generation = selection,
+        peer = socket,
+        before = permissionsRevision;
+      if (threadId !== writableThread())
+        throw new Error("The selected session changed.");
+      const choice = permissionCatalog?.find((mode) => mode.id === id);
+      if (!choice || choice.disabledReason)
+        throw new Error(
+          choice?.disabledReason || "Reload the available permission modes.",
+        );
+      await request("web/permissionModes/set", { threadId, id });
+      const current = () =>
+        selection === generation &&
+        socket === peer &&
+        state.thread?.id === threadId &&
+        !state.loadingThread;
+      if (!current()) throw new Error("The selected session changed.");
+      if (
+        permissionsRevision === before &&
+        currentPermissionMode(state.thread).id !== id
+      ) {
+        // The daemon can acknowledge the write before it publishes the settings notification.
+        const latest = await request("thread/resume", {
+          threadId,
+          excludeTurns: true,
+        });
+        if (!current() || latest.thread?.id !== threadId)
+          throw new Error("The selected session changed.");
+        if (permissionsRevision === before) {
+          state.thread = { ...state.thread, ...permissionSnapshot(latest) };
+          changed();
+        }
+      }
+      return currentPermissionMode(state.thread);
+    },
+    async setModel(model, effort, serviceTier) {
+      const threadId = writableThread(),
+        peer = socket,
+        account = catalogAccount,
+        generation = selection,
+        revision = settingsRevision;
+      await request("thread/settings/update", {
+        threadId,
+        model,
+        ...(effort ? { effort } : {}),
+        ...(serviceTier !== undefined && { serviceTier }),
+      });
+      if (
+        state.thread?.id === threadId &&
+        socket === peer &&
+        catalogAccount === account &&
+        selection === generation &&
+        settingsRevision === revision
+      ) {
+        applySettings({
+          model,
+          ...(serviceTier !== undefined && {
+            serviceTier: serviceTier ?? "default",
+          }),
+          reasoningEffort: effort ?? sessionReasoningEffort(state.thread),
+        });
+      }
+    },
+    async startReview(target) {
+      const threadId = writableThread();
+      if (state.activeTurnId || state.queued.length)
+        throw new Error(
+          "Finish the active turn and queued messages before starting a review.",
+        );
+      return request("review/start", { threadId, target });
+    },
+    async setMode(kind) {
+      const threadId = writableThread(),
+        account = catalogAccount,
+        generation = selection;
+      if (state.activeTurnId)
+        throw new Error(
+          "Wait for the current turn to finish before switching modes.",
+        );
+      const { data } = await request("collaborationMode/list", {});
+      const preset = data.find((entry) => entry.mode === kind);
+      if (!preset)
+        throw new Error(
+          `${kind === "plan" ? "Plan" : "Default"} mode is unavailable on this daemon.`,
+        );
+      if (
+        account !== catalogAccount ||
+        generation !== selection ||
+        writableThread() !== threadId ||
+        state.activeTurnId
+      )
+        throw new Error("Session changed before switching modes.");
+      const model = preset.model || state.thread.model;
+      if (!model)
+        throw new Error("The daemon did not return a model for this session.");
+      const collaborationMode = {
+        mode: kind,
+        settings: {
+          model,
+          reasoning_effort:
+            preset.reasoning_effort ?? state.thread.reasoningEffort ?? null,
+          developer_instructions: null,
+        },
+      };
+      const revision = settingsRevision;
+      await request("thread/settings/update", { threadId, collaborationMode });
+      if (
+        state.thread?.id === threadId &&
+        selection === generation &&
+        settingsRevision === revision
+      ) {
+        applySettings({
+          model,
+          collaborationMode,
+          reasoningEffort: collaborationMode.settings.reasoning_effort,
+        });
+      }
+    },
+    async compact() {
+      const threadId = writableThread();
+      if (state.activeTurnId)
+        throw new Error(
+          "Wait for the current turn to finish before compacting.",
+        );
+      return request("thread/compact/start", { threadId });
+    },
+    send: (text, attachments, id, plugins) => deliver(text, false, attachments, id, true, plugins),
+    queue: (text, attachments, id, plugins) => deliver(text, true, attachments, id, true, plugins),
+    async requestSlackShare(recipient, message, deliveryId) {
+      const [destination] = slackRecipientList([recipient]);
+      if (!destination) throw new Error("Choose a Slack recipient.");
+      if (typeof message !== "string" || !message.trim())
+        throw new Error("There is no text to share.");
+      const text = [
+        `Send to ${JSON.stringify(destination)} on Slack.`,
+        "Send only the message below, exactly as written. If the recipient is unclear or delivery fails, tell me here.",
+        "",
+        message,
+      ].join("\n");
+      const queue = Boolean(state.activeTurnId);
+      // Mentions in quoted content must not attach skills to the request.
+      await deliver(text, queue, [], deliveryId, false);
+      return queue ? "Slack request queued" : "Slack delivery requested";
+    },
+    moveQueued,
+    editQueued,
+    canEditQueued: () => daemonVersionAtLeast(daemonVersion, 170),
+    async removeQueued(
+      queuedSubmissionId,
+      expectedThreadId = state.selectedId,
+      beforeRemove,
+    ) {
+      const threadId = writableThread();
+      if (threadId !== expectedThreadId || threadId !== state.selectedId)
+        throw new Error(
+          "The selected session changed before removing the queued message.",
+        );
+      const row = state.queued.find((item) => item.id === queuedSubmissionId);
+      if (!row) return null;
+      // The daemon confirms removal with a boolean. A concurrent notification can remove this row first.
+      const input = row.input ?? row.content;
+      if (
+        !Array.isArray(input) ||
+        !input.length ||
+        input.some((part) => typeof part?.type !== "string")
+      )
+        throw new Error("The queued message has no restorable input.");
+      const peer = socket;
+      const generation = selection;
+      beforeRemove?.(input, temporaryDrafts.has(queuedSubmissionId));
+      const result = await request("thread/queue/delete", {
+        threadId,
+        queuedSubmissionId,
+      });
+      if (typeof result?.deleted !== "boolean") {
+        void refreshQueue(threadId);
+        const error = new Error(
+          "Codex did not confirm whether the queued message was removed.",
+        );
+        error.deliveryUnconfirmed = true;
+        throw error;
+      }
+      if (
+        result.deleted &&
+        temporaryDrafts.get(queuedSubmissionId)?.sideId === threadId
+      )
+        finishSideDraft(queuedSubmissionId, "settled");
+      if (
+        socket === peer &&
+        selection === generation &&
+        state.selectedId === threadId
+      ) {
+        state.queued = state.queued.filter(
+          (item) => item.id !== queuedSubmissionId,
+        );
+        changed();
+        void refreshQueue(threadId);
+      }
+      return result.deleted ? { threadId, queuedSubmissionId, input } : null;
+    },
+    async interrupt() {
+      const threadId = writableThread();
+      if (!state.activeTurnId)
+        throw new Error("The turn has already finished.");
+      return request("turn/interrupt", {
+        threadId,
+        turnId: state.activeTurnId,
+      });
+    },
+    async answer(id, result, expectedRequest) {
+      const pending = state.requests.find((request) => request.id === id);
+      if (!pending || (expectedRequest && pending !== expectedRequest))
+        throw new Error("This request has already closed.");
+      const threadId = writableThread();
+      if (threadId !== state.selectedId || threadId !== pending.params.threadId)
+        throw new Error("This request has already closed.");
+      if (socket?.readyState !== 1) throw new Error("Disconnected from Codex.");
+      socket.send(JSON.stringify({ id, result }));
+      if (pending.method === "item/tool/requestUserInput")
+        state.observedQuestions = state.observedQuestions.map((q) =>
+          q.requestId === id &&
+          q.turnId === pending.params.turnId &&
+          q.callId === pending.params.itemId &&
+          q.status === "pending"
+            ? submitQuestion(q, result)
+            : q,
+        );
+      state.requests = state.requests.filter((req) => req.id !== id);
+      changed();
+    },
+  };
+}

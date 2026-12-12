@@ -294,6 +294,7 @@ mod safety_recourse;
 mod server_version_notice;
 mod session_lifecycle;
 mod session_picker;
+mod session_tabs;
 mod side;
 mod side_focus;
 mod side_pane;
@@ -1199,7 +1200,7 @@ impl App {
         }
         if self.reconnect.offline
             && !transcript_owns_input
-            && self.chooser_focus() != Some(sidebar::PaneFocus::Sidebar)
+            && self.panel_focus() != Some(sidebar::PaneFocus::Sidebar)
             && !self.chat_widget.keymap_contexts().is_warnings()
             && !self
                 .chat_widget

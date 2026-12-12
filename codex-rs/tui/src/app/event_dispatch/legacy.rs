@@ -4,7 +4,6 @@
 //! Do new asynchronous work on a worker and deliver its result as an app event.
 
 use super::*;
-use crate::app::model_defaults::DefaultSave;
 
 impl App {
     #[rustfmt::skip]
@@ -977,8 +976,8 @@ impl App {
                     Box::pin(self.open_diff(tui, app_server, thread_id, cwd)).await?;
                 }
             }
-            AppEvent::SidebarDiffLoaded { request, text } => {
-                self.finish_sidebar_diff(tui, app_server.backend_id(), request, text).await;
+            AppEvent::SidebarDiffLoaded { request, result } => {
+                self.finish_sidebar_diff(tui, app_server.backend_id(), request, result).await;
             }
             AppEvent::PetDisabled => {
                 self.handle_pet_disabled(tui).await;
@@ -1308,21 +1307,8 @@ impl App {
                 }
             }
             AppEvent::ApplyModelSelection { model, effort } => {
-                if app_server.thread_params_mode().settings_owner()
-                    == ThreadSettingsOwner::Server
-                {
-                    self.select_session_model(
-                        app_server,
-                        model,
-                        effort,
-                        /*service_tier*/ None,
-                        ModelSelectionScope::CloudDefault,
-                    )
-                    .await;
-                } else {
-                    self.apply_default_model_selection(app_server, model, effort)
-                        .await;
-                }
+                self.request_follow_transcript();
+                self.apply_model_selection(app_server, model, effort, /*service_tier*/ None, /*save_default*/ true).await;
             }
             AppEvent::VoiceControl { thread_id, control } => {
                 if thread_id == self.chat_widget.thread_id() || self.voice_owner_thread_id().is_some() {
@@ -1478,21 +1464,6 @@ impl App {
                         format!("Model changed to {model} {effort} for this conversation"),
                         /*hint*/ None,
                     );
-                }
-            }
-            AppEvent::OpenPlanReasoningScopePrompt { model, effort } => {
-                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
-                    self.select_session_model(
-                        app_server,
-                        model,
-                        effort,
-                        /*service_tier*/ None,
-                        ModelSelectionScope::CloudDefault,
-                    )
-                    .await;
-                } else {
-                    self.chat_widget
-                        .open_plan_reasoning_scope_prompt(model, effort);
                 }
             }
             AppEvent::ApplyPermissionShortcut { thread_id, selection } => {
@@ -1659,14 +1630,7 @@ impl App {
             }
             AppEvent::SelectSessionModel { model, effort, service_tier } => {
                 self.request_follow_transcript();
-                self.select_session_model(
-                    app_server,
-                    model,
-                    effort,
-                    service_tier,
-                    ModelSelectionScope::Session,
-                )
-                .await;
+                self.apply_model_selection(app_server, model, effort, service_tier, /*save_default*/ false).await;
             }
             AppEvent::SaveQuickDial { slot, dial } => {
                 self.request_follow_transcript();
@@ -1848,35 +1812,6 @@ impl App {
                     self.chat_widget.add_error_message(format!(
                         "Failed to save rate limit reminder preference: {err}"
                     ));
-                }
-            }
-            AppEvent::PersistPlanModeReasoningEffort(effort) => {
-                self.request_follow_transcript();
-                let key_path = "plan_mode_reasoning_effort";
-                let edit = if let Some(effort) = &effort {
-                    crate::config_update::replace_config_value(
-                        key_path,
-                        serde_json::json!(effort.to_string()),
-                    )
-                } else {
-                    crate::config_update::clear_config_value(key_path)
-                };
-                match self.persist_model_defaults(
-                    app_server.request_handle(),
-                    vec![edit],
-                    "Plan mode reasoning effort",
-                ).await {
-                    Ok(DefaultSave::Saved) => self.config.plan_mode_reasoning_effort = effort,
-                    Ok(DefaultSave::SessionOnly) => self.chat_widget.add_info_message(
-                        "Plan mode reasoning changed for this session only".to_string(),
-                        /*hint*/ None,
-                    ),
-                    Err(err) => {
-                        tracing::error!(error = %err, "failed to persist plan mode reasoning effort");
-                        self.chat_widget.add_error_message(format!(
-                            "Failed to save Plan mode reasoning effort: {err}"
-                        ));
-                    }
                 }
             }
             AppEvent::PersistModelMigrationPromptAcknowledged {
@@ -2276,20 +2211,10 @@ impl App {
             AppEvent::StatusLineSetup {
                 items,
                 use_theme_colors,
+                row,
             } => {
-                let ids = items.iter().map(ToString::to_string).collect::<Vec<_>>();
-                let items_edit = crate::legacy_core::config::edit::status_line_items_edit(&ids);
-                let colors_edit =
-                    crate::legacy_core::config::edit::status_line_use_colors_edit(use_theme_colors);
-                let apply_result = ConfigEditsBuilder::for_config_path(self.local_settings.user_config_path.as_path())
-                    .with_edits([items_edit, colors_edit])
-                    .apply()
-                    .await;
-                match apply_result {
+                match self.save_status_line(items, use_theme_colors, row).await {
                     Ok(()) => {
-                        self.local_settings.tui.status_line = Some(ids.clone());
-                        self.local_settings.tui.status_line_use_colors = use_theme_colors;
-                        self.chat_widget.setup_status_line(items, use_theme_colors);
                         self.chat_widget.refresh_config_panel(/*notice*/ None);
                     }
                     Err(err) => {
