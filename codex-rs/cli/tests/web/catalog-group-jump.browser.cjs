@@ -307,15 +307,24 @@ async function verify(browser, phone, split = false) {
     assert(await waiting.evaluate((option, first) => option === first, original));
     await search.focus();
     assert(await search.evaluate((input) => input === document.activeElement));
+    const searchTop = (await search.boundingBox()).y;
     api.waiting(rows[1], null);
     await waiting.getByText("1 waiting", { exact: true }).waitFor();
     assert(await waiting.evaluate((option, first) => option === first, original));
     await search.fill("no such group");
     await picker.getByText("No matching groups.", { exact: true }).waitFor();
+    assert(
+      Math.abs((await search.boundingBox()).y - searchTop) < 1,
+      "Filtering down to an empty group list must keep the search field in place",
+    );
     await search.fill("");
     await waiting.getByText("1 waiting", { exact: true }).waitFor();
     api.waiting(rows[0], null);
     await picker.getByText("No groups need a response.", { exact: true }).waitFor();
+    assert(
+      Math.abs((await search.boundingBox()).y - searchTop) < 1,
+      "Resolving the last group must keep the search field in place",
+    );
     await onlyWaiting.press("Enter");
     assert((await options.count()) > 1);
     assert(await search.evaluate((input) => input === document.activeElement));
