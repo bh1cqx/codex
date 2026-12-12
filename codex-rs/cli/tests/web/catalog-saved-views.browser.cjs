@@ -878,14 +878,20 @@ async function keyboardNavigation(browser, width) {
         await expected.getAttribute("aria-current"),
         isCurrent ? "true" : null,
       );
-      assert(
-        await expected.evaluate((n) => {
-          const b = n.getBoundingClientRect();
-          return n.contains(
-            document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2),
-          );
-        }),
-      );
+      const visible = await expected.evaluate((button) => {
+        const bounds = button.getBoundingClientRect();
+        const list = button.closest(".saved-view-list").getBoundingClientRect();
+        const body = button.closest("#dialog-body").getBoundingClientRect();
+        return {
+          top: bounds.top >= Math.max(list.top, body.top) - 1,
+          bottom: bounds.bottom <= Math.min(list.bottom, body.bottom) + 1,
+          hit: button.contains(document.elementFromPoint(
+            bounds.x + bounds.width / 2, bounds.y + bounds.height / 2,
+          )),
+        };
+      });
+      assert.deepEqual(visible, { top: true, bottom: true, hit: true },
+        "Reopening Saved views should reveal the entire focused Apply button");
       await close();
     }
     await checkOpening(applied);
