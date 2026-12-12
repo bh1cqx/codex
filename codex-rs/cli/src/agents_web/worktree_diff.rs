@@ -1,0 +1,2055 @@
+//! Read-only comparison of registered checkouts belonging to the selected session's repository.
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::bail;
+use anyhow::ensure;
+use serde::Deserialize;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::path::Component;
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+const TIME_LIMIT: Duration = Duration::from_secs(12);
+const FILE_BYTES: usize = 1024 * 1024;
+const PATCH_BYTES: usize = 4 * FILE_BYTES;
+const METADATA_BYTES: usize = 32 * FILE_BYTES;
+const MAX_CHANGES: usize = 200;
+const MAX_HASHED_FILE: u64 = 32 * 1024 * 1024;
+const MAX_HASHED_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Mode {
+    #[default]
+    Branch,
+    Working,
+    Staged,
+    Unstaged,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Worktree {
+    pub(super) path: PathBuf,
+    pub(super) branch: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Review {
+    pub(super) root: PathBuf,
+    mode: Mode,
+    branch: Option<String>,
+    base_label: String,
+    base_oid: Option<String>,
+    head_oid: Option<String>,
+    diff: String,
+    source_files: Vec<String>,
+    warnings: Vec<String>,
+}
+
+struct Git {
+    program: PathBuf,
+    until: Instant,
+    excludes: Option<tempfile::NamedTempFile>,
+}
+impl Git {
+    fn new() -> Result<Self> {
+        // Only system-installed Git is used. Neither the current directory nor a
+        // session-provided PATH participates in executable or helper discovery.
+        let program = [
+            "/usr/bin/git",
+            "/bin/git",
+            "/usr/local/bin/git",
+            "/opt/homebrew/bin/git",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+        .context("A local Git installation is required for worktree review.")?;
+        Ok(Self {
+            program,
+            until: Instant::now() + TIME_LIMIT,
+            excludes: None,
+        })
+    }
+    fn remaining(&self) -> Result<Duration> {
+        self.until
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .context("Worktree review timed out.")
+    }
+    async fn run(
+        &self,
+        root: &Path,
+        argv: &[&str],
+        cap: usize,
+    ) -> Result<(std::process::ExitStatus, Vec<u8>)> {
+        let mut command = Command::new(&self.program);
+        command
+            .current_dir(root)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args([
+                "--no-pager",
+                "--no-replace-objects",
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.untrackedCache=false",
+                "-c",
+                "submodule.recurse=false",
+                "-c",
+                "core.alternateRefsCommand=",
+                "-c",
+                "core.useReplaceRefs=false",
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "gc.auto=0",
+            ]);
+        let mut excludes_arg = std::ffi::OsString::from("core.excludesFile=");
+        excludes_arg.push(
+            self.excludes
+                .as_ref()
+                .map(|file| file.path())
+                .unwrap_or_else(|| Path::new("/dev/null")),
+        );
+        command.arg("-c").arg(excludes_arg);
+        command
+            .arg("--work-tree")
+            .arg(root)
+            .arg("--git-dir")
+            .arg(root.join(".git"))
+            .args(argv);
+        self.output(command, cap).await
+    }
+
+    async fn output(
+        &self,
+        mut command: Command,
+        cap: usize,
+    ) -> Result<(std::process::ExitStatus, Vec<u8>)> {
+        let remaining = self.remaining()?;
+        let mut child = command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("Could not start Git to read the checkout.")?;
+        tokio::time::timeout(remaining, async {
+            let mut bytes = Vec::new();
+            child
+                .stdout
+                .take()
+                .context("Missing Git output.")?
+                .take((cap + 1) as u64)
+                .read_to_end(&mut bytes)
+                .await?;
+            ensure!(
+                bytes.len() <= cap,
+                "Checkout metadata exceeds the size limit for a browser review."
+            );
+            Ok((child.wait().await?, bytes))
+        })
+        .await
+        .context("Worktree review timed out.")?
+    }
+    async fn bytes(&self, root: &Path, args: &[&str], cap: usize) -> Result<Vec<u8>> {
+        let (status, out) = self.run(root, args, cap).await?;
+        ensure!(
+            status.success(),
+            "Could not read Git {} for this checkout.",
+            args[0]
+        );
+        Ok(out)
+    }
+    async fn optional(&self, root: &Path, args: &[&str]) -> Result<Option<String>> {
+        let (status, out) = self.run(root, args, 4096).await?;
+        if status.code() == Some(1) {
+            return Ok(None);
+        }
+        ensure!(
+            status.success(),
+            "Git could not resolve the checkout reference ({}).",
+            args[0]
+        );
+        let text = String::from_utf8(out).context("Git returned a non-UTF-8 reference.")?;
+        Ok(Some(text.trim_end_matches('\n').to_owned()))
+    }
+    async fn branch(&self, root: &Path) -> Result<Option<String>> {
+        let name = self
+            .optional(root, &["symbolic-ref", "--quiet", "HEAD"])
+            .await?;
+        Ok(name.map(|s| s.strip_prefix("refs/heads/").unwrap_or(&s).to_owned()))
+    }
+    async fn head(&self, root: &Path, branch: Option<&str>) -> Result<Option<String>> {
+        let id = self.oid(root, "HEAD").await?;
+        if id.is_none() {
+            let branch = branch.context("The detached checkout HEAD is unavailable.")?;
+            let (status, _) = self
+                .run(
+                    root,
+                    &[
+                        "show-ref",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/heads/{branch}"),
+                    ],
+                    128,
+                )
+                .await?;
+            ensure!(
+                status.code() == Some(1),
+                "The checkout HEAD object is unavailable."
+            );
+        }
+        Ok(id)
+    }
+    async fn oid(&self, root: &Path, name: &str) -> Result<Option<String>> {
+        let id = self
+            .optional(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    &format!("{name}^{{commit}}"),
+                ],
+            )
+            .await?;
+        if let Some(v) = &id {
+            ensure!(valid_oid(v), "Invalid commit identifier.");
+        }
+        Ok(id)
+    }
+}
+
+#[derive(Default)]
+struct IgnoreConfig {
+    home: Option<PathBuf>,
+    xdg: Option<PathBuf>,
+    global: Option<PathBuf>,
+}
+
+impl IgnoreConfig {
+    fn host() -> Self {
+        // These are service account locations, never supplied by the browser or session process.
+        let absolute = |key| {
+            std::env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        };
+        Self {
+            home: absolute("HOME"),
+            xdg: absolute("XDG_CONFIG_HOME"),
+            global: absolute("GIT_CONFIG_GLOBAL"),
+        }
+    }
+    fn xdg_dir(&self) -> Option<PathBuf> {
+        self.xdg
+            .clone()
+            .or_else(|| self.home.as_ref().map(|p| p.join(".config")))
+    }
+    async fn snapshot(&self, git: &Git, root: &Path) -> Result<Option<tempfile::NamedTempFile>> {
+        // Only this config-key lookup sees service account settings. Keep normal Git
+        // includeIf/tilde precedence without applying helpers or other global options to review commands.
+        let mut command = Command::new(&git.program);
+        command
+            .current_dir(root)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        for (key, value) in [
+            ("HOME", &self.home),
+            ("XDG_CONFIG_HOME", &self.xdg),
+            ("GIT_CONFIG_GLOBAL", &self.global),
+        ] {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+        command
+            .arg("--no-pager")
+            .arg("--git-dir")
+            .arg(root.join(".git"))
+            .arg("--work-tree")
+            .arg(root)
+            .args([
+                "config",
+                "--includes",
+                "--path",
+                "--show-scope",
+                "--null",
+                "--get",
+                "core.excludesFile",
+            ]);
+        let (status, value) = tokio::time::timeout(
+            git.remaining()?.min(Duration::from_secs(1)),
+            git.output(command, 8192),
+        )
+        .await
+        .context("Git ignore lookup timed out.")??;
+        let (path, allowed_root) = if status.code() == Some(1) {
+            let Some(dir) = self.xdg_dir() else {
+                return Ok(None);
+            };
+            (dir.join("git/ignore"), None)
+        } else {
+            ensure!(
+                status.success(),
+                "Git could not resolve the configured ignore file."
+            );
+            let mut fields = value.split(|b| *b == 0);
+            let scope = fields.next().context("Missing Git configuration scope.")?;
+            let raw = std::str::from_utf8(fields.next().context("Missing Git ignore path.")?)
+                .context("The Git ignore path is not UTF-8.")?;
+            ensure!(
+                fields.next() == Some(&[][..]) && fields.next().is_none(),
+                "Invalid Git ignore setting."
+            );
+            let restriction = match scope {
+                b"global" => None,
+                b"local" | b"worktree" => Some(root.to_owned()),
+                _ => bail!("Unrecognized Git ignore configuration scope."),
+            };
+            if raw.is_empty() || raw == "/dev/null" {
+                return Ok(None);
+            }
+            (root.join(raw), restriction)
+        };
+        bounded_copy(&path, FILE_BYTES, git.remaining()?, allowed_root).await
+    }
+}
+
+async fn bounded_copy(
+    path: &Path,
+    cap: usize,
+    timeout: Duration,
+    allowed_root: Option<PathBuf>,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    let path = path.to_owned();
+    let copy =
+        tokio::task::spawn_blocking(move || copy_regular(&path, cap, allowed_root.as_deref()));
+    tokio::time::timeout(timeout, copy)
+        .await
+        .context("Reading Git ignore configuration timed out.")??
+}
+
+fn copy_regular(
+    path: &Path,
+    cap: usize,
+    allowed_root: Option<&Path>,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    use std::io::Read;
+    use std::io::Write;
+    if let Some(root) = allowed_root {
+        ensure!(
+            path.starts_with(root) && !path.components().any(|c| c == Component::ParentDir),
+            "The repository's custom Git ignore file is outside its checkout."
+        );
+    }
+    let pinned = match path.canonicalize() {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => bail!("The configured Git ignore path could not be resolved."),
+    };
+    if let Some(root) = allowed_root {
+        ensure!(
+            pinned.starts_with(root),
+            "The repository's custom Git ignore file is outside its checkout."
+        );
+    }
+    // Reject special files before opening and verify the opened handle matches the selected file.
+    let meta = std::fs::symlink_metadata(&pinned)
+        .context("The configured Git ignore file could not be read.")?;
+    ensure!(
+        meta.is_file() && meta.len() <= cap as u64,
+        "The configured Git ignore file exceeds its size limit or is not a regular file."
+    );
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut source = options
+        .open(&pinned)
+        .context("The configured Git ignore file could not be read.")?;
+    let actual = source.metadata()?;
+    ensure!(
+        actual.is_file() && actual.len() <= cap as u64,
+        "The configured Git ignore file changed during review."
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            meta.dev() == actual.dev() && meta.ino() == actual.ino(),
+            "The configured Git ignore file changed during review."
+        );
+    }
+    let mut data = Vec::with_capacity(actual.len() as usize);
+    (&mut source).take(cap as u64 + 1).read_to_end(&mut data)?;
+    let after = source.metadata()?;
+    ensure!(
+        data.len() as u64 == actual.len()
+            && after.len() == actual.len()
+            && after.modified().ok() == actual.modified().ok(),
+        "The configured Git ignore file changed during review."
+    );
+    let mut copy = tempfile::NamedTempFile::new()?;
+    copy.write_all(&data)?;
+    Ok(Some(copy))
+}
+
+fn valid_oid(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+struct Checkouts {
+    current: PathBuf,
+    primary: PathBuf,
+    roots: Vec<PathBuf>,
+}
+fn discover(location: &Path) -> Result<Checkouts> {
+    ensure!(
+        location.is_absolute(),
+        "The session working directory must be absolute."
+    );
+    let dir = if location.is_file() {
+        location.parent().context("Missing session directory.")?
+    } else {
+        location
+    };
+    let here = dir
+        .canonicalize()
+        .context("The session working directory is unavailable.")?;
+    let id = codex_git_utils::repository_identity(&here)
+        .context("The session directory does not belong to a registered Git checkout.")?;
+    let mut current = here;
+    for _ in id.relative_cwd.components() {
+        current.pop();
+    }
+    let primary = id.primary_root.into_path_buf();
+    // Discover from the checkout root so a missing subdirectory in a sibling does not hide it.
+    let roots = codex_git_utils::linked_worktree_cwds(&current)
+        .context("Could not enumerate the repository's registered worktrees.")?;
+    Ok(Checkouts {
+        current,
+        primary,
+        roots,
+    })
+}
+
+async fn checkouts(location: &Path) -> Result<Checkouts> {
+    let path = location.to_owned();
+    tokio::task::spawn_blocking(move || discover(&path)).await?
+}
+
+fn registered_branches(data: &[u8]) -> Result<BTreeMap<PathBuf, Option<String>>> {
+    let mut entries = BTreeMap::new();
+    let mut path = None;
+    let mut branch = None;
+    for field in data.split(|b| *b == 0) {
+        if field.is_empty() {
+            if let Some(root) = path.take() {
+                entries.insert(root, branch.take());
+            }
+            continue;
+        }
+        if let Some(root) = field.strip_prefix(b"worktree ") {
+            path = std::str::from_utf8(root).ok().map(PathBuf::from);
+            branch = None;
+        }
+        if let Some(name) = field.strip_prefix(b"branch refs/heads/") {
+            branch = Some(
+                std::str::from_utf8(name)
+                    .context("A worktree branch is not valid UTF-8.")?
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(entries)
+}
+
+pub(super) async fn list(cwd: &Path) -> Result<Vec<Worktree>> {
+    ensure!(cfg!(unix), "Worktree review is available on Unix hosts.");
+    let git = Git::new()?;
+    let trees = tokio::time::timeout(git.remaining()?, checkouts(cwd))
+        .await
+        .context("Git worktree discovery timed out.")??;
+    let data = git
+        .bytes(
+            &trees.current,
+            &["worktree", "list", "--porcelain", "-z"],
+            METADATA_BYTES,
+        )
+        .await?;
+    let mut branches = registered_branches(&data)?;
+    Ok(trees
+        .roots
+        .into_iter()
+        .filter_map(|path| {
+            branches
+                .remove(&path)
+                .map(|branch| Worktree { path, branch })
+        })
+        .collect())
+}
+
+async fn baseline(
+    git: &Git,
+    trees: &Checkouts,
+    root: &Path,
+    head: Option<&str>,
+    mode: Mode,
+) -> Result<(Option<String>, String)> {
+    if mode == Mode::Unstaged {
+        return Ok((None, "Git index (unstaged and untracked changes)".into()));
+    }
+    let Some(head) = head else {
+        return Ok((None, "Empty tree (unborn HEAD)".into()));
+    };
+    if mode == Mode::Working {
+        return Ok((Some(head.into()), "HEAD (uncommitted changes)".into()));
+    }
+    if mode == Mode::Staged {
+        return Ok((Some(head.into()), "HEAD (staged changes)".into()));
+    }
+    let mut candidates = Vec::new();
+    let other = if root != trees.current {
+        Some((&trees.current, "session checkout"))
+    } else if root != trees.primary {
+        Some((&trees.primary, "primary checkout"))
+    } else {
+        None
+    };
+    if let Some((path, label)) = other
+        && let Some(oid) = git.oid(path, "HEAD").await?
+    {
+        let branch = git
+            .branch(path)
+            .await?
+            .unwrap_or_else(|| oid[..12].to_owned());
+        candidates.push((oid, format!("{label} {branch}")));
+    }
+    if other.is_none() || candidates.is_empty() {
+        // A default branch at HEAD is still the correct base for an already-merged checkout.
+        if let Some(name) = git
+            .optional(
+                root,
+                &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+            )
+            .await?
+            && let Some(oid) = git.oid(root, &name).await?
+        {
+            candidates.push((oid, name.trim_start_matches("refs/remotes/").to_owned()));
+        }
+        for name in ["main", "master"] {
+            if let Some(oid) = git.oid(root, &format!("refs/heads/{name}")).await? {
+                candidates.push((oid, name.into()));
+            }
+        }
+        if let Ok(Some(oid)) = git.oid(root, "@{upstream}").await {
+            candidates.push((oid, "local upstream reference".into()));
+        }
+    }
+    for (other, label) in candidates {
+        if let Some(base) = git.optional(root, &["merge-base", head, &other]).await?
+            && valid_oid(&base)
+        {
+            return Ok((Some(base), format!("Merge base with {label}")));
+        }
+    }
+    Ok((
+        Some(head.into()),
+        "HEAD (no comparison branch; uncommitted changes)".into(),
+    ))
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Entry {
+    mode: u32,
+    oid: String,
+}
+#[derive(Default)]
+struct Index {
+    entry: Option<Entry>,
+    skip: bool,
+    conflict: bool,
+    stamp: Option<Stamp>,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    mtime: (u32, u32),
+    ctime: (u32, u32),
+    size: u32,
+    ino: u32,
+    dev: u32,
+}
+
+fn parse_stamp(details: &[u8]) -> Option<Stamp> {
+    let s = std::str::from_utf8(details).ok()?;
+    let mut lines = s.lines();
+    let time = |s: &str| {
+        let (a, b) = s.split_once(':')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    };
+    let ctime = time(lines.next()?.strip_prefix("  ctime: ")?)?;
+    let mtime = time(lines.next()?.strip_prefix("  mtime: ")?)?;
+    let (dev, ino) = lines
+        .next()?
+        .strip_prefix("  dev: ")?
+        .split_once("\tino: ")?;
+    let _owners = lines.next()?;
+    let (size, _flags) = lines
+        .next()?
+        .strip_prefix("  size: ")?
+        .split_once("\tflags: ")?;
+    Some(Stamp {
+        ctime,
+        mtime,
+        size: size.parse().ok()?,
+        ino: ino.parse().ok()?,
+        dev: dev.parse().ok()?,
+    })
+}
+fn index_map(mut input: &[u8]) -> Result<BTreeMap<String, Index>> {
+    let mut out = BTreeMap::<String, Index>::new();
+    while !input.is_empty() {
+        let end = input
+            .iter()
+            .position(|c| *c == 0)
+            .context("Invalid Git index listing.")?;
+        let record = &input[..end];
+        input = &input[end + 1..];
+        let bytes = input
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .nth(4)
+            .map(|(i, _)| i + 1)
+            .context("Unsupported Git index stat format.")?;
+        let stamp = parse_stamp(&input[..bytes]);
+        // Git's CE_INTENT_TO_ADD entry reserves a name without staging an empty blob.
+        let flags = std::str::from_utf8(&input[..bytes])?
+            .lines()
+            .last()
+            .and_then(|line| line.split_once("\tflags: "))
+            .and_then(|(_, value)| u32::from_str_radix(value, 16).ok())
+            .context("Unsupported Git index flags.")?;
+        input = &input[bytes..];
+        let tab = record
+            .iter()
+            .position(|c| *c == b'\t')
+            .context("Invalid Git index path.")?;
+        let name = std::str::from_utf8(&record[tab + 1..])
+            .context("A checkout path is not valid UTF-8.")?
+            .to_owned();
+        valid_name(&name)?;
+        let mut meta = std::str::from_utf8(&record[..tab])?.split_whitespace();
+        let flag = meta.next().context("Missing index flags.")?;
+        let mode = u32::from_str_radix(meta.next().context("Missing index mode.")?, 8)?;
+        let oid = meta
+            .next()
+            .filter(|id| valid_oid(id))
+            .context("Invalid index object name.")?
+            .to_owned();
+        let stage = meta.next().context("Missing index stage.")?;
+        let entry = out.entry(name).or_default();
+        if stage == "0" {
+            if flags & (1 << 29) == 0 {
+                entry.entry = Some(Entry { mode, oid });
+            }
+            entry.skip = flag.eq_ignore_ascii_case("S");
+            entry.stamp = stamp;
+        } else {
+            entry.conflict = true;
+        }
+    }
+    Ok(out)
+}
+fn valid_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && Path::new(name)
+                .components()
+                .all(|c| matches!(c,Component::Normal(n) if !n.eq_ignore_ascii_case(".git"))),
+        "Invalid path in Git metadata."
+    );
+    Ok(())
+}
+fn tree_map(bytes: &[u8]) -> Result<BTreeMap<String, Entry>> {
+    let mut out = BTreeMap::new();
+    for record in bytes.split(|c| *c == 0).filter(|r| !r.is_empty()) {
+        let (meta, name) = std::str::from_utf8(record)
+            .context("A Git tree path is not valid UTF-8.")?
+            .split_once('\t')
+            .context("Invalid Git tree entry.")?;
+        valid_name(name)?;
+        let mut fields = meta.split_whitespace();
+        let mode = u32::from_str_radix(fields.next().context("Missing Git mode.")?, 8)?;
+        let kind = fields.next().context("Missing Git entry type.")?;
+        let oid = fields
+            .next()
+            .filter(|s| valid_oid(s))
+            .context("Invalid tree object name.")?;
+        ensure!(
+            matches!(kind, "blob" | "commit"),
+            "Unsupported Git tree entry."
+        );
+        out.insert(
+            name.to_owned(),
+            Entry {
+                mode,
+                oid: oid.to_owned(),
+            },
+        );
+    }
+    Ok(out)
+}
+
+#[derive(Clone)]
+enum Content {
+    Blob(String),
+    Raw(Vec<u8>),
+    Link(String),
+    Omitted(String),
+    Unverified,
+}
+#[derive(Clone)]
+struct FileVersion {
+    mode: u32,
+    content: Content,
+}
+fn from_entry(e: &Entry) -> FileVersion {
+    FileVersion {
+        mode: e.mode,
+        content: if e.mode == 0o160000 {
+            Content::Link(e.oid.clone())
+        } else {
+            Content::Blob(e.oid.clone())
+        },
+    }
+}
+
+#[cfg(unix)]
+mod live {
+    use super::*;
+    use rustix::fs::AtFlags;
+    use rustix::fs::FileType;
+    use rustix::fs::Mode as FsMode;
+    use rustix::fs::OFlags;
+    use rustix::fs::openat;
+    use rustix::fs::readlinkat;
+    use rustix::fs::statat;
+    use sha2::Digest;
+    use std::fs::File;
+    use std::io::ErrorKind;
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    type Fd = rustix::fd::OwnedFd;
+    const DIRECTORY: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+    // Git blob IDs include their byte length and a NUL-terminated object header.
+    // Keep only displayable bytes while hashing, and leave oversized uncertain
+    // entries out of the patch if either the per-file or per-review budget runs out.
+    fn hash_blob<D: Digest>(
+        file: &mut File,
+        length: u64,
+        until: Instant,
+    ) -> Result<(String, Vec<u8>)> {
+        let mut hash = D::new();
+        hash.update(format!("blob {length}\0").as_bytes());
+        let display = length <= FILE_BYTES as u64;
+        let mut bytes = Vec::with_capacity(if display { length as usize } else { 0 });
+        let mut buffer = [0u8; 32 * 1024];
+        let mut total = 0;
+        while total < length {
+            ensure!(Instant::now() < until, "Worktree review timed out.");
+            let need = (length - total).min(buffer.len() as u64) as usize;
+            let n = file.read(&mut buffer[..need])?;
+            ensure!(n > 0, "File changed during review.");
+            hash.update(&buffer[..n]);
+            if display {
+                bytes.extend_from_slice(&buffer[..n]);
+            }
+            total += n as u64;
+        }
+        let digest = hash.finalize();
+        let mut oid = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            use std::fmt::Write;
+            write!(&mut oid, "{byte:02x}")?;
+        }
+        Ok((oid, bytes))
+    }
+    pub(super) struct Root {
+        fd: Fd,
+    }
+    impl Root {
+        pub(super) fn open(path: &Path) -> Result<Self> {
+            Ok(Self {
+                fd: rustix::fs::open(path, DIRECTORY, FsMode::empty())?,
+            })
+        }
+        fn parent(&self, name: &Path) -> Result<Option<Fd>> {
+            let mut fd = rustix::io::dup(&self.fd)?;
+            for component in name
+                .parent()
+                .context("Missing parent directory.")?
+                .components()
+            {
+                let Component::Normal(dir) = component else {
+                    bail!("Invalid Git path.")
+                };
+                match openat(&fd, dir, DIRECTORY, FsMode::empty()) {
+                    Ok(child) => {
+                        if Self::nested(&child)? {
+                            bail!("Nested repository.");
+                        }
+                        fd = child;
+                    }
+                    Err(e)
+                        if matches!(
+                            e,
+                            rustix::io::Errno::NOENT
+                                | rustix::io::Errno::NOTDIR
+                                | rustix::io::Errno::LOOP
+                        ) =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(Some(fd))
+        }
+        fn nested(parent: &Fd) -> Result<bool> {
+            match statat(parent, ".git", AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => Ok(true),
+                Err(rustix::io::Errno::NOENT) => Ok(false),
+                Err(e) => Err(e.into()),
+            }
+        }
+        pub(super) fn version(
+            &self,
+            name: &str,
+            index: Option<&Index>,
+            base: Option<&Entry>,
+            remaining_hash: &mut u64,
+            until: Instant,
+        ) -> Result<Option<FileVersion>> {
+            let name = Path::new(name);
+            let Some(parent) = self.parent(name)? else {
+                return Ok(index
+                    .filter(|i| i.skip)
+                    .and_then(|i| i.entry.as_ref())
+                    .map(from_entry));
+            };
+            let leaf = name.file_name().context("Missing filename.")?;
+            let st = match statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(s) => s,
+                Err(rustix::io::Errno::NOENT) => {
+                    return Ok(index
+                        .filter(|i| i.skip)
+                        .and_then(|i| i.entry.as_ref())
+                        .map(from_entry));
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let kind = FileType::from_raw_mode(st.st_mode);
+            if kind == FileType::Directory {
+                return Ok(index
+                    .and_then(|i| i.entry.as_ref())
+                    .filter(|e| e.mode == 0o160000)
+                    .map(from_entry));
+            }
+            if kind == FileType::Symlink {
+                let data = readlinkat(&parent, leaf, Vec::new())?.into_bytes();
+                return Ok(Some(FileVersion {
+                    mode: 0o120000,
+                    content: Content::Raw(data),
+                }));
+            }
+            if kind != FileType::RegularFile {
+                return Ok(Some(FileVersion {
+                    mode: 0o100644,
+                    content: Content::Omitted("special file".into()),
+                }));
+            }
+            let mode = if st.st_mode & 0o100 == 0 {
+                0o100644
+            } else {
+                0o100755
+            };
+            // Git's index stores 32-bit stat fields, including nanoseconds. Equal stat data
+            // lets an unchanged tracked file reuse its index blob without reading its contents.
+            if let Some(index) = index
+                && let Some(entry) = &index.entry
+                && entry.mode == mode
+                && let Some(stamp) = &index.stamp
+            {
+                let live = Stamp {
+                    mtime: (st.st_mtime as u32, st.st_mtime_nsec as u32),
+                    ctime: (st.st_ctime as u32, st.st_ctime_nsec as u32),
+                    size: st.st_size as u32,
+                    ino: st.st_ino as u32,
+                    dev: st.st_dev as u32,
+                };
+                if stamp == &live && stamp.ctime.0 != 0 {
+                    return Ok(Some(from_entry(entry)));
+                }
+            }
+            let size = u64::try_from(st.st_size).context("Invalid file size.")?;
+            let omitted = || FileVersion {
+                mode,
+                content: Content::Omitted("file exceeds 1 MiB".into()),
+            };
+            if base.is_none() && size > FILE_BYTES as u64 {
+                return Ok(Some(omitted()));
+            }
+            if let Some(base) = base
+                && (size > MAX_HASHED_FILE || size > *remaining_hash)
+            {
+                return Ok(Some(if base.mode == mode {
+                    FileVersion {
+                        mode,
+                        content: Content::Unverified,
+                    }
+                } else {
+                    omitted()
+                }));
+            }
+            let mut file: File = openat(
+                &parent,
+                leaf,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                FsMode::empty(),
+            )?
+            .into();
+            let meta = file.metadata()?;
+            if !meta.is_file()
+                || meta.dev() != st.st_dev as u64
+                || meta.ino() != st.st_ino as u64
+                || meta.len() != size
+            {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    "File changed during review.",
+                )
+                .into());
+            }
+            let version = if let Some(base) = base {
+                *remaining_hash -= size;
+                let (oid, raw) = if base.oid.len() == 64 {
+                    hash_blob::<sha2::Sha256>(&mut file, size, until)?
+                } else {
+                    hash_blob::<sha1::Sha1>(&mut file, size, until)?
+                };
+                if oid == base.oid {
+                    FileVersion {
+                        mode,
+                        content: Content::Blob(oid),
+                    }
+                } else if size > FILE_BYTES as u64 {
+                    omitted()
+                } else {
+                    FileVersion {
+                        mode,
+                        content: Content::Raw(raw),
+                    }
+                }
+            } else {
+                let mut raw = Vec::with_capacity(size as usize);
+                (&mut file)
+                    .take((FILE_BYTES + 1) as u64)
+                    .read_to_end(&mut raw)?;
+                ensure!(raw.len() as u64 == size, "File changed during review.");
+                FileVersion {
+                    mode,
+                    content: Content::Raw(raw),
+                }
+            };
+            let after = file.metadata()?;
+            ensure!(
+                after.len() == size
+                    && after.mtime() == meta.mtime()
+                    && after.mtime_nsec() == meta.mtime_nsec()
+                    && after.ctime() == meta.ctime()
+                    && after.ctime_nsec() == meta.ctime_nsec(),
+                "File changed during review."
+            );
+            Ok(Some(version))
+        }
+    }
+}
+
+fn quoted(prefix: &str, name: &str) -> String {
+    let raw = format!("{prefix}/{name}");
+    if raw
+        .bytes()
+        .all(|c| c.is_ascii_graphic() && !matches!(c, b'"' | b'\\'))
+    {
+        return raw;
+    }
+    let mut out = String::from("\"");
+    for byte in raw.bytes() {
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b' '..=b'~' => out.push(byte as char),
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\{byte:03o}");
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+async fn contents(git: &Git, root: &Path, version: &FileVersion) -> Result<Option<Vec<u8>>> {
+    match &version.content {
+        Content::Raw(data) => Ok(Some(data.clone())),
+        Content::Link(id) => Ok(Some(format!("Subproject commit {id}\n").into_bytes())),
+        Content::Omitted(_) | Content::Unverified => Ok(None),
+        Content::Blob(id) => {
+            let size = git.bytes(root, &["cat-file", "-s", id], 128).await?;
+            let size = std::str::from_utf8(&size)?.trim().parse::<u64>()?;
+            if size > FILE_BYTES as u64 {
+                return Ok(None);
+            }
+            let data = git
+                .bytes(root, &["cat-file", "blob", id], FILE_BYTES)
+                .await?;
+            ensure!(
+                data.len() as u64 == size,
+                "Git blob size changed during review."
+            );
+            Ok(Some(data))
+        }
+    }
+}
+async fn patch(
+    git: &Git,
+    root: &Path,
+    name: &str,
+    old: Option<&Entry>,
+    new: Option<&FileVersion>,
+) -> Result<Option<(String, Option<String>)>> {
+    if let (Some(a), Some(b)) = (old, new)
+        && a.mode == b.mode
+        && matches!(&b.content,Content::Blob(id)|Content::Link(id) if id==&a.oid)
+    {
+        return Ok(None);
+    }
+    let old_data = if let Some(e) = old {
+        contents(git, root, &from_entry(e)).await?
+    } else {
+        Some(Vec::new())
+    };
+    let new_data = if let Some(e) = new {
+        contents(git, root, e).await?
+    } else {
+        Some(Vec::new())
+    };
+    if old.is_some()
+        && new.is_some()
+        && old.map(|e| e.mode) == new.map(|e| e.mode)
+        && old_data.is_some()
+        && old_data == new_data
+    {
+        return Ok(None);
+    }
+    if old.is_none() && new.is_none() {
+        return Ok(None);
+    }
+    let a = quoted("a", name);
+    let b = quoted("b", name);
+    let mut out = format!("diff --git {a} {b}\n");
+    match (old, new) {
+        (None, Some(n)) => out.push_str(&format!("new file mode {:06o}\n", n.mode)),
+        (Some(o), None) => out.push_str(&format!("deleted file mode {:06o}\n", o.mode)),
+        (Some(o), Some(n)) if o.mode != n.mode => out.push_str(&format!(
+            "old mode {:06o}\nnew mode {:06o}\n",
+            o.mode, n.mode
+        )),
+        _ => {}
+    }
+    let left = if old.is_some() { &a } else { "/dev/null" };
+    let right = if new.is_some() { &b } else { "/dev/null" };
+    let reason = if let Some(FileVersion {
+        content: Content::Omitted(reason),
+        ..
+    }) = new
+    {
+        Some(reason.as_str())
+    } else if old_data.is_none() || new_data.is_none() {
+        Some("large file omitted")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        out.push_str(&format!("File content omitted: {reason}.\n"));
+        return Ok(Some((out, Some(format!("{name}: {reason}.")))));
+    }
+    let old_data = old_data.context("Missing old data.")?;
+    let new_data = new_data.context("Missing new data.")?;
+    if old_data == new_data {
+        return Ok(Some((out, None)));
+    }
+    if old_data.contains(&0)
+        || new_data.contains(&0)
+        || std::str::from_utf8(&old_data).is_err()
+        || std::str::from_utf8(&new_data).is_err()
+    {
+        out.push_str(&format!("Binary files {left} and {right} differ\n"));
+        return Ok(Some((
+            out,
+            Some(format!("{name}: binary content omitted.")),
+        )));
+    }
+    let budget = git.remaining()?.min(Duration::from_millis(200));
+    let left = left.to_owned();
+    let right = right.to_owned();
+    let hunk = tokio::task::spawn_blocking(move || -> Result<String> {
+        let from = std::str::from_utf8(&old_data)?;
+        let to = std::str::from_utf8(&new_data)?;
+        let mut options = similar::TextDiff::configure();
+        options.timeout(budget);
+        let diff = options.diff_lines(from, to);
+        Ok(diff.unified_diff().header(&left, &right).to_string())
+    });
+    out.push_str(
+        &tokio::time::timeout(git.remaining()?, hunk)
+            .await
+            .context("Worktree review timed out.")???,
+    );
+    Ok(Some((out, None)))
+}
+
+fn push_warning(out: &mut Vec<String>, omitted: &mut usize, message: String) {
+    if out.len() < MAX_CHANGES {
+        out.push(message);
+    } else {
+        *omitted += 1;
+    }
+}
+
+pub(super) async fn read(cwd: &Path, target: &Path, mode: Mode) -> Result<Review> {
+    read_with_config(cwd, target, mode, IgnoreConfig::host()).await
+}
+async fn read_with_config(
+    cwd: &Path,
+    target: &Path,
+    mode: Mode,
+    config: IgnoreConfig,
+) -> Result<Review> {
+    ensure!(cfg!(unix), "Worktree review is available on Unix hosts.");
+    let mut git = Git::new()?;
+    let trees = tokio::time::timeout(git.remaining()?, checkouts(cwd))
+        .await
+        .context("Git worktree discovery timed out.")??;
+    ensure!(
+        target.is_absolute() && trees.roots.iter().any(|root| root == target),
+        "Choose a registered worktree of this session repository."
+    );
+    let branch = git.branch(target).await?;
+    let head = git.head(target, branch.as_deref()).await?;
+    let (base, label) = baseline(&git, &trees, target, head.as_deref(), mode).await?;
+    let mut review = Review {
+        root: target.to_owned(),
+        mode,
+        branch,
+        base_label: label,
+        base_oid: base.clone(),
+        head_oid: head,
+        diff: String::new(),
+        source_files: Vec::new(),
+        warnings: vec![],
+    };
+    #[cfg(unix)]
+    {
+        let base = if let Some(base) = base {
+            tree_map(
+                &git.bytes(target, &["ls-tree", "-r", "-z", &base], METADATA_BYTES)
+                    .await?,
+            )?
+        } else {
+            BTreeMap::new()
+        };
+        let index = index_map(
+            &git.bytes(
+                target,
+                &[
+                    "ls-files",
+                    "-v",
+                    "--stage",
+                    "--debug",
+                    "-z",
+                    "--no-recurse-submodules",
+                ],
+                METADATA_BYTES,
+            )
+            .await?,
+        )?;
+        // An unverifiable ignore file must not expose untracked paths. Tracked
+        // paths and the committed branch comparison can still be reviewed.
+        let untracked = if mode == Mode::Staged {
+            Vec::new()
+        } else {
+            match config.snapshot(&git, target).await {
+                Ok(excludes) => {
+                    git.excludes = excludes;
+                    git.bytes(
+                        target,
+                        &[
+                            "ls-files",
+                            "--others",
+                            "--exclude-standard",
+                            "--no-recurse-submodules",
+                            "-z",
+                        ],
+                        METADATA_BYTES,
+                    )
+                    .await?
+                }
+                Err(_) => {
+                    review.warnings.push("Untracked files were omitted because the Git ignore rules could not be verified.".into());
+                    Vec::new()
+                }
+            }
+        };
+        let mut names: BTreeSet<String> = base.keys().chain(index.keys()).cloned().collect();
+        let mut omitted_warnings = 0;
+        for raw in untracked.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let name =
+                std::str::from_utf8(raw).context("An untracked filename is not valid UTF-8.")?;
+            valid_name(name)?;
+            if name.ends_with('/') {
+                push_warning(
+                    &mut review.warnings,
+                    &mut omitted_warnings,
+                    format!("{name}: nested repository omitted."),
+                );
+            } else {
+                names.insert(name.to_owned());
+            }
+        }
+        if omitted_warnings > 0 {
+            review.warnings.push(format!(
+                "{omitted_warnings} additional nested repositories omitted."
+            ));
+        }
+        let selected = target.to_owned();
+        let until = git.until;
+        let scan = tokio::task::spawn_blocking(move || -> Result<_> {
+            let root = live::Root::open(&selected)?;
+            let mut changes = Vec::new();
+            let mut bytes = 0usize;
+            let mut warnings = Vec::new();
+            let mut skipped = 0usize;
+            let mut saw_gitlink = false;
+            let mut remaining_hash = MAX_HASHED_BYTES;
+            for name in names {
+                ensure!(Instant::now() < until, "Worktree review timed out.");
+                let idx = index.get(&name);
+                if idx.is_some_and(|i| i.conflict) {
+                    if matches!(mode, Mode::Staged | Mode::Unstaged) {
+                        push_warning(
+                            &mut warnings,
+                            &mut skipped,
+                            format!("{name}: unresolved index conflict; this entry was omitted."),
+                        );
+                        continue;
+                    }
+                    push_warning(
+                        &mut warnings,
+                        &mut skipped,
+                        format!(
+                            "{name}: unresolved index conflict; showing current working contents."
+                        ),
+                    );
+                }
+                if idx.is_some_and(|i| i.entry.as_ref().is_some_and(|e| e.mode == 0o160000)) {
+                    saw_gitlink = true;
+                }
+                let staged = idx.and_then(|i| i.entry.as_ref());
+                let old = if mode == Mode::Unstaged {
+                    staged
+                } else {
+                    base.get(&name)
+                };
+                let version = if mode == Mode::Staged {
+                    staged.map(from_entry)
+                } else {
+                    match root.version(&name, idx, old, &mut remaining_hash, until) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            push_warning(
+                                &mut warnings,
+                                &mut skipped,
+                                format!(
+                                    "{name}: could not read this entry consistently; refresh to retry."
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                };
+                if version
+                    .as_ref()
+                    .is_some_and(|v| matches!(v.content, Content::Unverified))
+                {
+                    push_warning(
+                        &mut warnings,
+                        &mut skipped,
+                        format!(
+                            "{name}: content verification exceeded its byte budget; this entry was omitted."
+                        ),
+                    );
+                    continue;
+                }
+                let same = match (old, version.as_ref()) {
+                    (None, None) => true,
+                    (Some(e), Some(v)) if e.mode == v.mode => {
+                        matches!(&v.content,Content::Blob(id)|Content::Link(id) if id==&e.oid)
+                    }
+                    _ => false,
+                };
+                if same {
+                    continue;
+                }
+                if let Some(FileVersion {
+                    content: Content::Raw(raw),
+                    ..
+                }) = &version
+                {
+                    bytes += raw.len();
+                }
+                if changes.len() >= 4096 || bytes > 32 * FILE_BYTES {
+                    warnings.push("Some files were omitted because the changed-file scan exceeded its size limit.".into());
+                    break;
+                }
+                changes.push((name, old.cloned(), version));
+            }
+            if saw_gitlink && mode != Mode::Staged {
+                warnings.push("Submodule working directories are not inspected; gitlink changes use the staged commit.".into());
+            }
+            if skipped > 0 {
+                warnings.push(format!("{skipped} additional warnings omitted."));
+            }
+            Ok((changes, warnings))
+        });
+        let (changes, warnings) = tokio::time::timeout(git.remaining()?, scan)
+            .await
+            .context("Worktree review timed out.")???;
+        review.warnings.extend(warnings);
+        let mut count = 0;
+        let mut omitted = 0;
+        for (name, old, new) in changes {
+            git.remaining()?;
+            let record = match patch(&git, target, &name, old.as_ref(), new.as_ref()).await {
+                Ok(record) => record,
+                Err(_) if matches!(mode, Mode::Staged | Mode::Unstaged) => {
+                    git.remaining()?;
+                    push_warning(
+                        &mut review.warnings,
+                        &mut omitted,
+                        format!("{name}: could not read the Git changes; this entry was omitted."),
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if let Some((record, warning)) = record {
+                if count >= MAX_CHANGES || review.diff.len() + record.len() > PATCH_BYTES {
+                    review.warnings.push(format!("Review truncated after {count} files (maximum {MAX_CHANGES} files or 4 MiB of patch text)."));
+                    break;
+                }
+                review.diff.push_str(&record);
+                if let Some(w) = warning {
+                    review.warnings.push(w);
+                } else if mode != Mode::Staged
+                    && new.is_some_and(|file| matches!(file.mode, 0o100644 | 0o100755))
+                {
+                    review.source_files.push(name);
+                }
+                count += 1;
+            }
+        }
+        if omitted > 0 {
+            review
+                .warnings
+                .push(format!("{omitted} additional warnings omitted."));
+        }
+    }
+    let verified = tokio::time::timeout(git.remaining()?, checkouts(cwd))
+        .await
+        .context("Git worktree discovery timed out.")??;
+    ensure!(
+        verified.primary == trees.primary && verified.roots.iter().any(|root| root == target),
+        "The worktree registration changed. Refresh the worktree list."
+    );
+    ensure!(
+        git.oid(target, "HEAD").await? == review.head_oid
+            && git.branch(target).await? == review.branch,
+        "The worktree HEAD changed during review. Refresh to see the current diff."
+    );
+    Ok(review)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    fn git(root: &Path, args: &[&str]) -> String {
+        let result = std::process::Command::new("/usr/bin/git")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .arg("-c")
+            .arg("user.name=Fixture")
+            .arg("-c")
+            .arg("user.email=example@example.invalid")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            result.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    }
+    fn init(root: &Path) {
+        fs::create_dir_all(root).unwrap();
+        git(root, &["init", "-q", "-b", "main"]);
+    }
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        main: PathBuf,
+        linked: PathBuf,
+        base: String,
+    }
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main repo");
+        let linked = dir.path().join("secondary checkout");
+        init(&main);
+        fs::write(main.join("report.txt"), "original\nshared\n").unwrap();
+        fs::write(main.join(".gitignore"), "*.ignored\n").unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-qm", "Initialize examples"]);
+        let base = git(&main, &["rev-parse", "HEAD"]);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                linked.to_str().unwrap(),
+            ],
+        );
+        Fixture {
+            _dir: dir,
+            main,
+            linked,
+            base,
+        }
+    }
+    #[tokio::test]
+    async fn linked_branch_review_keeps_committed_changes_and_compares_net_working_bytes()
+    -> Result<()> {
+        let f = fixture();
+        fs::write(f.linked.join("report.txt"), "committed\nshared\n").unwrap();
+        fs::write(f.linked.join("spaced file.txt"), "added on branch\n").unwrap();
+        git(&f.linked, &["add", "."]);
+        git(&f.linked, &["commit", "-qm", "Update report"]);
+        fs::create_dir(f.main.join("subdirectory")).unwrap();
+        fs::write(f.main.join("subdirectory/note"), "local").unwrap();
+        let location = f.main.join("subdirectory/note");
+        let options = list(&location).await?;
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].path, f.main);
+        assert_eq!(options[1].branch.as_deref(), Some("feature"));
+        let branch = read(&location, &f.linked, Mode::Branch).await?;
+        assert_eq!(branch.base_oid.as_deref(), Some(f.base.as_str()));
+        assert_eq!(
+            branch.head_oid.as_deref(),
+            Some(git(&f.linked, &["rev-parse", "HEAD"]).as_str())
+        );
+        assert!(branch.diff.contains("-original\n+committed\n"));
+        assert!(branch.diff.contains("\"b/spaced file.txt\""));
+        assert!(branch.warnings.is_empty());
+        assert_eq!(branch.source_files, ["report.txt", "spaced file.txt"]);
+        assert!(
+            read(&location, &f.linked, Mode::Working)
+                .await?
+                .diff
+                .is_empty()
+        );
+        fs::write(f.linked.join("report.txt"), "staged\nshared\n").unwrap();
+        git(&f.linked, &["add", "report.txt"]);
+        fs::write(f.linked.join("report.txt"), "working\nshared\n").unwrap();
+        fs::write(f.linked.join("new file"), "new\n").unwrap();
+        fs::write(f.linked.join("skip.ignored"), "ignored\n").unwrap();
+        fs::remove_file(f.linked.join("spaced file.txt")).unwrap();
+        let index = git(&f.linked, &["rev-parse", "--git-path", "index"]);
+        let path = f.linked.join(index);
+        let before = fs::read(&path)?;
+        let full = read(&location, &f.linked, Mode::Branch).await?;
+        let work = read(&location, &f.linked, Mode::Working).await?;
+        assert_eq!(fs::read(path)?, before);
+        assert!(full.diff.contains("-original\n+working\n"));
+        assert!(work.diff.contains("-committed\n+working\n"));
+        assert!(work.diff.contains("deleted file mode 100644"));
+        assert!(!full.diff.contains("spaced file"));
+        assert!(full.diff.contains("+new\n"));
+        assert!(!full.diff.contains("skip.ignored"));
+        assert!(!full.diff.contains("staged\n"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn staged_reversal_and_unstaged_additions_use_separate_snapshots() -> Result<()> {
+        let f = fixture();
+        let cwd = f.main.join("subdirectory");
+        fs::create_dir(&cwd)?;
+        fs::write(f.linked.join("report.txt"), "prepared\nshared\n")?;
+        git(&f.linked, &["add", "report.txt"]);
+        fs::write(f.linked.join("report.txt"), "original\nshared\n")?;
+        assert!(read(&cwd, &f.linked, Mode::Working).await?.diff.is_empty());
+        fs::write(f.linked.join("future notes.txt"), "intent only\n")?;
+        git(&f.linked, &["add", "-N", "future notes.txt"]);
+        fs::write(f.linked.join("local.txt"), "untracked\n")?;
+        fs::write(f.linked.join("private.ignored"), "ignored\n")?;
+        let path = f
+            .linked
+            .join(git(&f.linked, &["rev-parse", "--git-path", "index"]));
+        let original_index = fs::read(&path)?;
+        let staged = read(&cwd, &f.linked, Mode::Staged).await?;
+        assert_eq!(staged.mode, Mode::Staged);
+        assert_eq!(staged.base_oid.as_ref(), staged.head_oid.as_ref());
+        assert!(staged.diff.contains("-original\n+prepared\n"));
+        assert_eq!(staged.diff.matches("diff --git ").count(), 1);
+        assert!(staged.source_files.is_empty() && staged.warnings.is_empty());
+        let unstaged = read(&cwd, &f.linked, Mode::Unstaged).await?;
+        assert_eq!(unstaged.mode, Mode::Unstaged);
+        assert!(unstaged.base_oid.is_none());
+        assert!(unstaged.diff.contains("-prepared\n+original\n"));
+        assert!(
+            unstaged
+                .diff
+                .contains("--- /dev/null\n+++ \"b/future notes.txt\"")
+        );
+        assert!(unstaged.diff.contains("+untracked\n"));
+        assert_eq!(
+            unstaged.source_files,
+            ["future notes.txt", "local.txt", "report.txt"]
+        );
+        assert!(unstaged.warnings.is_empty());
+        assert_eq!(fs::read(path)?, original_index);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn split_comparisons_distinguish_real_empty_files_on_an_unborn_branch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        init(root);
+        fs::write(root.join("empty.txt"), "")?;
+        fs::write(root.join("reserved.txt"), "later")?;
+        git(root, &["add", "empty.txt"]);
+        git(root, &["add", "-N", "reserved.txt"]);
+        let staged = read(root, root, Mode::Staged).await?;
+        assert!(staged.head_oid.is_none());
+        assert!(
+            staged
+                .diff
+                .contains("a/empty.txt b/empty.txt\nnew file mode")
+        );
+        assert!(!staged.diff.contains("reserved"));
+        let unstaged = read(root, root, Mode::Unstaged).await?;
+        assert!(
+            unstaged
+                .diff
+                .contains("a/reserved.txt b/reserved.txt\nnew file mode")
+        );
+        assert!(!unstaged.diff.contains("empty.txt"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn split_comparisons_keep_complete_files_when_an_index_blob_is_missing() -> Result<()> {
+        let f = fixture();
+        fs::write(f.linked.join("report.txt"), "saved\n")?;
+        fs::write(f.linked.join("late.txt"), "unavailable staged blob\n")?;
+        git(&f.linked, &["add", "report.txt", "late.txt"]);
+        let missing = git(&f.linked, &["rev-parse", ":late.txt"]);
+        fs::remove_file(
+            f.main
+                .join(".git/objects")
+                .join(&missing[..2])
+                .join(&missing[2..]),
+        )?;
+        fs::write(f.linked.join("late.txt"), "subsequent change\n")?;
+        fs::write(f.linked.join("report.txt"), "working\n")?;
+        for (mode, expected) in [(Mode::Staged, "+saved\n"), (Mode::Unstaged, "+working\n")] {
+            let review = read(&f.main, &f.linked, mode).await?;
+            assert!(review.diff.contains(expected));
+            assert!(!review.diff.contains("late.txt"));
+            assert!(review.warnings.iter().any(|w| w.contains("late.txt")));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn split_comparisons_report_unmerged_paths_without_fabricating_a_deletion() -> Result<()>
+    {
+        let f = fixture();
+        git(&f.linked, &["checkout", "-qb", "other"]);
+        fs::write(f.linked.join("report.txt"), "theirs\n")?;
+        git(&f.linked, &["commit", "-qam", "Other report"]);
+        git(&f.linked, &["checkout", "-q", "feature"]);
+        fs::write(f.linked.join("report.txt"), "ours\n")?;
+        git(&f.linked, &["commit", "-qam", "Our report"]);
+        let merged = std::process::Command::new("git")
+            .current_dir(&f.linked)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "merge",
+                "--no-edit",
+                "other",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()?;
+        assert_eq!(merged.status.code(), Some(1));
+        fs::write(f.linked.join("normal.txt"), "staged\n")?;
+        git(&f.linked, &["add", "normal.txt"]);
+        fs::write(f.linked.join("normal.txt"), "disk\n")?;
+        for (mode, expected) in [(Mode::Staged, "+staged\n"), (Mode::Unstaged, "+disk\n")] {
+            let review = read(&f.main, &f.linked, mode).await?;
+            assert!(review.diff.contains(expected));
+            assert!(!review.diff.contains("report.txt"));
+            assert!(
+                review
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("unresolved index conflict"))
+            );
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn rejects_other_repositories_subdirectories_unregistered_roots_and_nested_links()
+    -> Result<()> {
+        let f = fixture();
+        let dir = f._dir.path().join("unrelated");
+        init(&dir);
+        let nested = f.linked.join("nested");
+        init(&nested);
+        let alias = f._dir.path().join("alias");
+        symlink(&f.linked, &alias)?;
+        let missing = f._dir.path().join("missing");
+        let file = f.linked.join("report.txt");
+        for wrong in [&dir, &nested, &alias, &missing, &file] {
+            assert!(
+                read(&f.main, wrong, Mode::Branch).await.is_err(),
+                "{wrong:?}"
+            );
+        }
+        let outsider = f._dir.path().join("outside");
+        fs::write(&outsider, "contents outside the checkout").unwrap();
+        symlink(&outsider, f.linked.join("symlink.txt"))?;
+        let change = read(&f.main, &f.linked, Mode::Working).await?;
+        assert!(change.diff.contains("new file mode 120000"));
+        assert!(!change.source_files.iter().any(|name| name == "symlink.txt"));
+        assert!(!change.diff.contains("contents outside the checkout"));
+        assert!(change.warnings.iter().any(|w| w.contains("nested")));
+        let current = read(&f.linked, &f.linked, Mode::Branch).await?;
+        assert!(current.base_label.contains("primary checkout"));
+        git(&f.linked, &["switch", "--detach", "--quiet"]);
+        assert!(
+            list(&f.main)
+                .await?
+                .iter()
+                .find(|w| w.path == f.linked)
+                .unwrap()
+                .branch
+                .is_none()
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn repository_filters_are_not_invoked_and_binary_large_and_empty_files_are_reported()
+    -> Result<()> {
+        let f = fixture();
+        fs::write(
+            f.linked.join(".gitattributes"),
+            "*.txt filter=sample diff=sample\n",
+        )
+        .unwrap();
+        git(&f.linked, &["config", "filter.sample.clean", "false"]);
+        git(&f.linked, &["config", "filter.sample.required", "true"]);
+        git(&f.linked, &["config", "diff.sample.textconv", "false"]);
+        git(&f.linked, &["config", "core.fsmonitor", "false"]);
+        fs::write(f.linked.join("report.txt"), "literal modified bytes\n").unwrap();
+        fs::write(f.linked.join("binary"), b"\x00abc").unwrap();
+        fs::write(f.linked.join("empty"), []).unwrap();
+        fs::write(f.linked.join("large"), vec![b'x'; FILE_BYTES + 1]).unwrap();
+        let view = read(&f.main, &f.linked, Mode::Working).await?;
+        assert!(view.diff.contains("+literal modified bytes"));
+        assert!(
+            view.diff
+                .contains("Binary files /dev/null and b/binary differ")
+        );
+        assert!(view.diff.contains("diff --git a/empty b/empty"));
+        assert!(view.warnings.iter().any(|s| s.contains("large")));
+        assert!(view.warnings.iter().any(|s| s.contains("binary")));
+        Ok(())
+    }
+    #[tokio::test]
+    async fn gitlinks_are_commit_entries_and_a_replaced_directory_never_opens_its_target()
+    -> Result<()> {
+        let f = fixture();
+        fs::create_dir(f.main.join("assets"))?;
+        fs::write(f.main.join("assets/example"), "old\n")?;
+        git(&f.main, &["add", "assets"]);
+        git(
+            &f.main,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{},module", f.base),
+            ],
+        );
+        git(
+            &f.main,
+            &["commit", "-qm", "Track an opaque submodule and asset"],
+        );
+        let updated = git(&f.main, &["rev-parse", "HEAD"]);
+        git(
+            &f.main,
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("160000,{updated},module"),
+            ],
+        );
+        fs::create_dir(f.main.join("module"))?;
+        let outside = f._dir.path().join("elsewhere");
+        fs::create_dir_all(&outside)?;
+        fs::write(outside.join("example"), "outside content\n")?;
+        fs::remove_dir_all(f.main.join("assets"))?;
+        symlink(&outside, f.main.join("assets"))?;
+        let view = read(&f.main, &f.main, Mode::Working).await?;
+        assert!(
+            view.diff
+                .contains(&format!("-Subproject commit {}", f.base))
+                && view.diff.contains(&format!("+Subproject commit {updated}"))
+        );
+        assert!(view.diff.contains("deleted file mode 100644"));
+        assert!(!view.diff.contains("outside content"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unborn_checkout_shows_visible_files_against_empty_tree_and_caps_the_response()
+    -> Result<()> {
+        let d = tempfile::tempdir().unwrap();
+        init(d.path());
+        fs::write(d.path().join("sample"), "one\n")?;
+        let view = read(d.path(), d.path(), Mode::Branch).await?;
+        assert!(view.base_oid.is_none() && view.head_oid.is_none());
+        assert!(view.base_label.contains("unborn"));
+        assert!(view.diff.contains("+one\n"));
+        for n in 0..250 {
+            fs::write(d.path().join(format!("file-{n}")), "new\n")?;
+        }
+        let big = read(d.path(), d.path(), Mode::Working).await?;
+        assert_eq!(big.diff.matches("diff --git ").count(), MAX_CHANGES);
+        assert!(big.warnings.iter().any(|s| s.contains("truncated")));
+        Ok(())
+    }
+    #[tokio::test]
+    async fn default_branch_with_equal_head_precedes_obsolete_fallback_branch() -> Result<()> {
+        let f = fixture();
+        git(&f.main, &["branch", "master"]);
+        fs::write(f.main.join("report.txt"), "already on the default branch\n")?;
+        git(&f.main, &["commit", "-qam", "Move default branch"]);
+        let head = git(&f.main, &["rev-parse", "HEAD"]);
+        git(&f.main, &["update-ref", "refs/remotes/origin/main", &head]);
+        git(
+            &f.main,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(&f.main, &["switch", "-q", "-c", "already-integrated"]);
+        let view = read(&f.main, &f.main, Mode::Branch).await?;
+        assert_eq!(view.base_oid.as_deref(), Some(head.as_str()));
+        assert!(view.diff.is_empty());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn identical_oversized_tracked_file_with_new_stat_data_stays_clean() -> Result<()> {
+        let f = fixture();
+        let data = vec![b'x'; FILE_BYTES + 1024];
+        let file = f.main.join("large");
+        fs::write(&file, &data)?;
+        git(&f.main, &["add", "large"]);
+        git(&f.main, &["commit", "-qm", "Add a large binary fixture"]);
+        fs::remove_file(&file)?;
+        fs::write(&file, &data)?;
+        assert!(git(&f.main, &["diff", "--name-only", "HEAD"]).is_empty());
+        fs::remove_file(&file)?;
+        fs::write(&file, &data)?;
+        let view = read(&f.main, &f.main, Mode::Working).await?;
+        assert!(
+            view.diff.is_empty() && view.warnings.is_empty(),
+            "identical bytes became a change"
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn sparse_file_above_hash_budget_is_omitted_without_claiming_content_changed()
+    -> Result<()> {
+        let f = fixture();
+        let file = f.main.join("sparse");
+        std::fs::File::create(&file)?.set_len(MAX_HASHED_FILE + 1)?;
+        git(&f.main, &["add", "sparse"]);
+        git(&f.main, &["commit", "-qm", "Record a sparse fixture"]);
+        std::fs::File::create(&file)?.set_len(MAX_HASHED_FILE + 1)?;
+        let result = read(&f.main, &f.main, Mode::Working).await?;
+        assert!(result.diff.is_empty());
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.contains("sparse") && w.contains("byte budget"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ordinary_metadata_churn_does_not_hide_an_unrelated_real_change() -> Result<()> {
+        let f = fixture();
+        let dir = f.main.join("pages");
+        fs::create_dir(&dir)?;
+        for i in 0..512 {
+            fs::write(
+                dir.join(format!("note-{i:04}")),
+                format!("fixture line {i}\n"),
+            )?;
+        }
+        git(&f.main, &["add", "pages"]);
+        git(&f.main, &["commit", "-qm", "Add a sample collection"]);
+        for i in 0..512 {
+            fs::write(
+                dir.join(format!("note-{i:04}")),
+                format!("fixture line {i}\n"),
+            )?;
+        }
+        fs::write(f.main.join("z-last"), "actual change\n")?;
+        let view = read(&f.main, &f.main, Mode::Working).await?;
+        assert_eq!(view.diff.matches("diff --git ").count(), 1);
+        assert!(view.diff.contains("z-last"));
+        assert!(view.warnings.is_empty());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn untracked_review_uses_frozen_host_exclusions_at_git_precedence() -> Result<()> {
+        let f = fixture();
+        let home = f._dir.path().join("owner-home");
+        let xdg = f._dir.path().join("config-home");
+        fs::create_dir_all(xdg.join("git"))?;
+        fs::create_dir_all(&home)?;
+        let settings = || IgnoreConfig {
+            home: Some(home.clone()),
+            xdg: Some(xdg.clone()),
+            global: None,
+        };
+        fs::write(xdg.join("git/ignore"), "*.private\n")?;
+        fs::write(f.main.join(".git/info/exclude"), "*.scratch\n")?;
+        fs::write(f.main.join(".gitignore"), "*.ignored\n!open.private\n")?;
+        for name in [
+            "hidden.private",
+            "open.private",
+            "local.ignored",
+            "temp.scratch",
+            "visible",
+            "hidden.custom",
+        ] {
+            fs::write(f.main.join(name), "sample\n")?;
+        }
+        let first = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        for name in ["hidden.private", "local.ignored", "temp.scratch"] {
+            assert!(!first.diff.contains(&format!("a/{name} ")));
+        }
+        for name in ["visible", "open.private", "hidden.custom"] {
+            assert!(first.diff.contains(&format!("a/{name} ")));
+        }
+        fs::write(
+            home.join(".gitconfig"),
+            "[core]\nexcludesFile = ~/custom ignore\n[diff]\nexternal = unused-command\n",
+        )?;
+        fs::write(home.join("custom ignore"), "*.custom\n")?;
+        let second = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!second.diff.contains("a/hidden.custom "));
+        assert!(second.diff.contains("a/hidden.private "));
+        assert!(second.diff.contains("a/visible "));
+        fs::write(home.join(".gitconfig"), "[include]\npath = settings\n")?;
+        fs::write(
+            home.join("settings"),
+            "[core]\nexcludesFile = ~/custom ignore\n",
+        )?;
+        let included = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!included.diff.contains("a/hidden.custom "));
+        fs::write(
+            home.join(".gitconfig"),
+            format!(
+                "[includeIf \"gitdir:{}\"]\npath=settings\n[includeIf \"gitdir:/some-other-checkout/\"]\npath=unrelated\n",
+                f.main.join(".git").display()
+            ),
+        )?;
+        fs::write(
+            home.join("unrelated"),
+            "[core]\nexcludesFile = /unused/file\n",
+        )?;
+        let conditional = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!conditional.diff.contains("a/hidden.custom "));
+        assert!(conditional.diff.contains("a/visible "));
+        fs::write(home.join("settings"), "[user]\nname=Fixture\n")?;
+        let simple = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!simple.diff.contains("a/hidden.private "));
+        assert!(simple.diff.contains("a/visible "));
+        git(&f.main, &["config", "core.excludesFile", ".local-rules"]);
+        fs::write(f.main.join(".local-rules"), "visible\n")?;
+        let local = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(!local.diff.contains("a/visible "));
+        assert!(local.diff.contains("a/hidden.custom "));
+        fs::write(f.main.join(".local-rules"), vec![b' '; FILE_BYTES + 1])?;
+        fs::write(f.main.join("report.txt"), "tracked revision\n")?;
+        let omitted = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+        assert!(omitted.diff.contains("+tracked revision"));
+        assert!(!omitted.diff.contains("a/visible "));
+        assert!(
+            omitted
+                .warnings
+                .iter()
+                .any(|s| s.starts_with("Untracked files were omitted"))
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn unsafe_local_ignore_paths_omit_untracked_files_and_keep_tracked_changes() -> Result<()>
+    {
+        let f = fixture();
+        let settings = || IgnoreConfig {
+            home: Some(f._dir.path().join("empty-home")),
+            ..Default::default()
+        };
+        fs::write(f.main.join("report.txt"), "tracked content\n")?;
+        fs::write(f.main.join("private-file"), "hidden\n")?;
+        let elsewhere = f._dir.path().join("external-rules");
+        fs::write(&elsewhere, "private-file\n")?;
+        symlink(&elsewhere, f.main.join("local-link"))?;
+        std::os::unix::net::UnixListener::bind(f.main.join("special-rules"))?;
+        for setting in ["local-link", "special-rules"] {
+            git(&f.main, &["config", "core.excludesFile", setting]);
+            let result = read_with_config(&f.main, &f.main, Mode::Working, settings()).await?;
+            assert!(result.diff.contains("+tracked content"));
+            assert!(!result.diff.contains("private-file"));
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|w| w.starts_with("Untracked files were omitted"))
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_large_registered_worktree_set_includes_late_entries_and_omits_prunable_paths()
+    -> Result<()> {
+        let f = fixture();
+        let admin = f.main.join(".git/worktrees");
+        for n in 0..260 {
+            let name = format!("fixture-{n:03}");
+            let checkout = f._dir.path().join(format!("new {n:03}"));
+            let metadata = admin.join(&name);
+            fs::create_dir(&checkout)?;
+            fs::create_dir(&metadata)?;
+            fs::write(
+                checkout.join(".git"),
+                format!("gitdir: {}\n", metadata.display()),
+            )?;
+            fs::write(
+                metadata.join("gitdir"),
+                format!("{}\n", checkout.join(".git").display()),
+            )?;
+            fs::write(metadata.join("commondir"), "../..\n")?;
+            fs::write(metadata.join("HEAD"), format!("ref: refs/heads/{name}\n"))?;
+            fs::write(
+                f.main.join(".git/refs/heads").join(name),
+                format!("{}\n", f.base),
+            )?;
+        }
+        fs::remove_dir_all(f._dir.path().join("new 100"))?;
+        let got = list(&f.main).await?;
+        assert_eq!(got.len(), 261);
+        assert_eq!(got[0].path, f.main);
+        assert!(
+            got.iter()
+                .any(|w| w.branch.as_deref() == Some("fixture-259"))
+        );
+        assert!(
+            !got.iter()
+                .any(|w| w.branch.as_deref() == Some("fixture-100"))
+        );
+        Ok(())
+    }
+}

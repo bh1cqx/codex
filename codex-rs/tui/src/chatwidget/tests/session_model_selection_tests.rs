@@ -3,12 +3,12 @@
 use super::*;
 
 #[tokio::test]
-async fn existing_thread_picker_saves_only_a_model_switch() {
+async fn existing_thread_picker_saves_a_model_switch_on_d() {
     let (mut chat, mut rx, _) = make_chatwidget_manual(Some("gpt-5.5")).await;
     handle_turn_started(&mut chat, "turn-1");
     chat.open_reasoning_popup(get_available_model(&chat, "gpt-5.5"));
     let popup = render_bottom_popup(&chat, /*width*/ 80);
-    insta::assert_snapshot!(popup.trim_end().lines().last().unwrap().trim(), @"enter session · esc back");
+    insta::assert_snapshot!(popup.trim_end().lines().last().unwrap().trim(), @"enter session only · d save as default · esc back");
     while rx.try_recv().is_ok() {}
     chat.handle_key_event(KeyCode::Down.into());
     chat.handle_key_event(KeyCode::Enter.into());
@@ -17,6 +17,11 @@ async fn existing_thread_picker_saves_only_a_model_switch() {
     chat.open_reasoning_popup(get_available_model(&chat, "gpt-5.6-terra"));
     while rx.try_recv().is_ok() {}
     chat.handle_key_event(KeyCode::Enter.into());
+    assert_matches!(rx.try_recv().unwrap(), AppEvent::SelectSessionModel { .. });
+
+    chat.open_reasoning_popup(get_available_model(&chat, "gpt-5.6-terra"));
+    while rx.try_recv().is_ok() {}
+    chat.handle_key_event(KeyCode::Char('d').into());
     assert_matches!(rx.try_recv().unwrap(), AppEvent::ApplyModelSelection { .. });
 }
 
@@ -92,17 +97,10 @@ async fn check_session_selection(alternate_provider: bool) {
             if picker == "single" {
                 assert_chatwidget_snapshot!("alternate_provider_model_picker", popup);
             }
-            chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
-        } else {
-            chat.handle_key_event(KeyEvent::from(KeyCode::Char('s')));
+            assert!(!popup.contains("save as default"), "{popup}");
         }
-        let mut selected = rx.try_recv().expect("session-only selection");
-        if let AppEvent::OpenReasoningPopup { model } = selected {
-            chat.open_reasoning_popup(model);
-            selected = std::iter::from_fn(|| rx.try_recv().ok())
-                .find(|event| !matches!(event, AppEvent::SettingsSelectionClosed))
-                .expect("single-effort selection");
-        }
+        chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+        let selected = rx.try_recv().expect("session-only selection");
         assert_matches!(selected, AppEvent::SelectSessionModel { model, effort: selected_effort, service_tier: None }
             if model == expected_model && selected_effort.as_ref() == Some(&effort));
         assert!(chat.bottom_pane.no_modal_or_popup_active(), "{picker}");
@@ -149,7 +147,7 @@ async fn session_model_selection_notifies_the_original_task_after_each_final_ast
             _ => unreachable!(),
         }
         while events.try_recv().is_ok() {}
-        chat.handle_key_event(KeyCode::Char('s').into());
+        chat.handle_key_event(KeyCode::Enter.into());
 
         assert_matches!(events.try_recv(), Ok(AppEvent::AstraSelectedFromModelPicker {
             thread_id: selected_thread,
@@ -238,19 +236,22 @@ async fn session_model_selection_hides_conflicting_shortcut() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(Some("gpt-5.5")).await;
     let mut config = codex_config::types::TuiKeymap::default();
     config.list.accept = Some(codex_config::types::KeybindingsSpec::One(
-        codex_config::types::KeybindingSpec("s".into()),
+        codex_config::types::KeybindingSpec("d".into()),
+    ));
+    config.approval.deny = Some(codex_config::types::KeybindingsSpec::One(
+        codex_config::types::KeybindingSpec("f12".into()),
     ));
     let keymap = RuntimeKeymap::from_config(&config).expect("valid list keymap");
     chat.bottom_pane.set_keymap_bindings(&keymap);
     let preset = get_available_model(&chat, "gpt-5.5");
     chat.open_reasoning_popup(preset);
     let popup = render_bottom_popup(&chat, /*width*/ 100);
-    assert!(!popup.contains("s session"), "{popup}");
+    assert!(!popup.contains("d save as default"), "{popup}");
     while rx.try_recv().is_ok() {}
-    chat.handle_key_event(KeyEvent::from(KeyCode::Char('s')));
+    chat.handle_key_event(KeyEvent::from(KeyCode::Char('d')));
     assert!(
         std::iter::from_fn(|| rx.try_recv().ok())
-            .any(|event| matches!(event, AppEvent::ApplyModelSelection { .. }))
+            .any(|event| matches!(event, AppEvent::SelectSessionModel { .. }))
     );
 }
 
