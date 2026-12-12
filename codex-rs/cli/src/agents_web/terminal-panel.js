@@ -65,6 +65,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     matchIndex = -1,
     matchCount = 0,
     resizeFrame,
+    revealFrame,
     drag;
   launch.disabled = !enabled;
   if (!enabled) return { show() {}, reset() {} };
@@ -172,8 +173,26 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     )
       term.scrollToLine(Math.max(0, row - Math.floor(rows / 2)));
   }
+  function fitKeepingViewport(session) {
+    const term = session.term;
+    const buffer = term.buffer.active;
+    const marker =
+      buffer.viewportY < buffer.baseY
+        ? term.registerMarker(buffer.viewportY - buffer.baseY - buffer.cursorY)
+        : null;
+    session.fit.fit();
+    if (!marker) return;
+    const top = Math.min(marker.line, buffer.baseY);
+    marker.dispose();
+    // Resizing can move the buffer's top row while the scrollbar still holds its
+    // old position. The first scroll can reconcile those positions before the
+    // next reaches the marker.
+    for (let pass = 0; pass < 2 && top >= 0 && buffer.viewportY !== top; pass++) {
+      term.scrollToLine(top);
+    }
+  }
   function fit() {
-    if (panel.hidden || !active?.fit) return;
+    if (panel.hidden || !active?.fit || revealFrame !== undefined) return;
     const term = active.term;
     const selection = search && term.getSelectionPosition();
     if (
@@ -181,7 +200,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
       term.getSelection().toLowerCase() === findQuery.value.toLowerCase()
     )
       fitAroundMatch(active, selection);
-    else active.fit.fit();
+    else fitKeepingViewport(active);
     const { cols, rows } = term;
     if (active.ready && (cols !== active.cols || rows !== active.rows)) {
       active.cols = cols;
@@ -194,8 +213,23 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     }
   }
   function scheduleFit() {
+    if (revealFrame !== undefined) return;
     cancelAnimationFrame(resizeFrame);
     resizeFrame = requestAnimationFrame(fit);
+  }
+  function fitAfterReveal(session) {
+    cancelAnimationFrame(resizeFrame);
+    cancelAnimationFrame(revealFrame);
+    revealFrame = undefined;
+    if (!session.term) return; // A new terminal is fitted when it opens.
+    // xterm resumes its hidden renderer after layout. Resizing sooner can leave
+    // scrollback at its old viewport height until the next manual resize.
+    revealFrame = requestAnimationFrame(() => {
+      revealFrame = requestAnimationFrame(() => {
+        revealFrame = undefined;
+        fit();
+      });
+    });
   }
   new ResizeObserver(scheduleFit).observe(screens);
   // Shell shortcuts belong to the terminal while its input has focus.
@@ -343,8 +377,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     tabs.value = String(session.number);
     tabs.title = session.option.textContent;
     updateHeader();
-    fit();
-    scheduleFit();
+    fitAfterReveal(session);
     if (focus && !panel.hidden) session.term?.focus();
   }
   function end(session, message) {
