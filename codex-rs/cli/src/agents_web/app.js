@@ -5106,10 +5106,12 @@ if (!sessionWindow && !diffWindow && !fileWindow) {
   const observer = new IntersectionObserver(
     (entries) => {
       const entry = entries.at(-1);
+      const { top, height } = entry.boundingClientRect;
+      // Offer the shortcut once the centers of the filter buttons scroll above the list.
       const hide =
-        entry.isIntersecting ||
         !entry.rootBounds ||
-        entry.boundingClientRect.bottom >= entry.rootBounds.top;
+        height === 0 ||
+        top + height / 2 >= entry.rootBounds.top;
       if (jump.hidden === hide) return;
       // Keep pressed targets, open menus and pending page navigation anchored.
       const followEnd =
@@ -5121,9 +5123,9 @@ if (!sessionWindow && !diffWindow && !fileWindow) {
       jump.hidden = hide;
       if (followEnd) catalog.scrollTop = catalog.scrollHeight;
     },
-    { root: catalog },
+    { root: catalog, threshold: 0.5 },
   );
-  observer.observe($("catalog-controls"));
+  observer.observe($("filters"));
   function backToFilters() {
     catalog.scrollTop = 0;
     activeCatalogFilter()?.focus({ preventScroll: true });

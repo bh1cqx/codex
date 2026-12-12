@@ -77,6 +77,28 @@ async function verify(browser, touch, largeText = false) {
     );
     assert(!(await jump.isVisible()));
     const hit = (control) => (touch ? control.tap() : control.click());
+    async function clipFilters(fraction) {
+      await catalog.evaluate((pane, fraction) => {
+        const bar = document.getElementById("filters").getBoundingClientRect();
+        pane.scrollTop +=
+          bar.top - pane.getBoundingClientRect().top + bar.height * fraction;
+      }, fraction);
+      await page.waitForFunction((fraction) => {
+        const top = document
+          .getElementById("catalog")
+          .getBoundingClientRect().top;
+        const bar = document.getElementById("filters").getBoundingClientRect();
+        return Math.abs(top - bar.top - bar.height * fraction) < 2;
+      }, fraction);
+    }
+    await clipFilters(0.25);
+    assert(!(await jump.isVisible()));
+    await clipFilters(0.75);
+    await jump.waitFor();
+    await hit(jump);
+    await page.waitForFunction(
+      () => document.getElementById("catalog").scrollTop === 0,
+    );
     async function goDown(fraction = 1) {
       await catalog.evaluate((node, fraction) => {
         node.scrollTop = node.scrollHeight * fraction;
