@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 pub(crate) use pid::PidBackend;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use pid::process_instance_id;
 pub(crate) use pid::wait_for_process_exit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
