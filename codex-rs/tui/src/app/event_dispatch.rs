@@ -134,6 +134,7 @@ impl App {
                     | AppEvent::ChooseStatuslineProvider { .. }
                     | AppEvent::CreateCustomStatusline { .. }
                     | AppEvent::StatuslinePicker { .. }
+                    | AppEvent::StatusLineRowSelected { .. }
                     | AppEvent::StatusLineSetupCancelled
                     | AppEvent::TerminalTitleSetup { .. }
                     | AppEvent::TerminalTitleSetupPreview { .. }
@@ -1678,11 +1679,16 @@ impl App {
                     Box::pin(self.open_diff(tui, app_server, thread_id, cwd)).await?;
                 }
             }
-            AppEvent::SidebarDiffLoaded { request, text } => {
-                self.finish_sidebar_diff(tui, app_server.backend_id(), request, text).await;
+            AppEvent::SidebarDiffLoaded { request, result } => {
+                self.finish_sidebar_diff(tui, app_server.backend_id(), request, result).await;
             }
-            AppEvent::DiffResult { thread_id, cwd, text } => {
-                if thread_id != self.chat_widget.thread_id() || &cwd != self.chat_widget.session_cwd() {
+            AppEvent::DiffResult { request, thread_id, cwd, text } => {
+                if self.sidebar().and_then(|pane| pane.pending_inline_diff) != Some(request)
+                    || thread_id != self.chat_widget.thread_id() || &cwd != self.chat_widget.session_cwd() {
+                    return Ok(AppRunControl::Continue);
+                }
+                self.sidebar_mut().pending_inline_diff = None;
+                if self.overlay.is_some() || self.chat_widget.has_active_view() {
                     return Ok(AppRunControl::Continue);
                 }
                 // Enter alternate screen using TUI helper and build pager lines
@@ -2648,21 +2654,8 @@ impl App {
                 }
             }
             AppEvent::ApplyModelSelection { model, effort } => {
-                if app_server.thread_params_mode().settings_owner()
-                    == ThreadSettingsOwner::Server
-                {
-                    self.select_session_model(
-                        app_server,
-                        model,
-                        effort,
-                        /*service_tier*/ None,
-                        ModelSelectionScope::CloudDefault,
-                    )
-                    .await;
-                } else {
-                    self.apply_default_model_selection(app_server, model, effort)
-                        .await;
-                }
+                self.request_follow_transcript();
+                self.apply_model_selection(app_server, model, effort, /*service_tier*/ None, /*save_default*/ true).await;
             }
             AppEvent::ScopedModelPicker { .. } | AppEvent::AstraSelectedFromModelPicker { .. } => unreachable!("picker event unwrapped"),
             AppEvent::BackgroundVoiceError { thread_id, message } => {
@@ -2952,21 +2945,6 @@ impl App {
                     );
                 }
             }
-            AppEvent::OpenPlanReasoningScopePrompt { model, effort } => {
-                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
-                    self.select_session_model(
-                        app_server,
-                        model,
-                        effort,
-                        /*service_tier*/ None,
-                        ModelSelectionScope::CloudDefault,
-                    )
-                    .await;
-                } else {
-                    self.chat_widget
-                        .open_plan_reasoning_scope_prompt(model, effort);
-                }
-            }
             AppEvent::OpenAllModelsPopup => {
                 self.chat_widget.open_all_models_popup();
             }
@@ -3193,14 +3171,7 @@ impl App {
             }
             AppEvent::SelectSessionModel { model, effort, service_tier } => {
                 self.request_follow_transcript();
-                self.select_session_model(
-                    app_server,
-                    model,
-                    effort,
-                    service_tier,
-                    ModelSelectionScope::Session,
-                )
-                .await;
+                self.apply_model_selection(app_server, model, effort, service_tier, /*save_default*/ false).await;
             }
             AppEvent::OpenQuickDialEditor { target, dial } => {
                 self.chat_widget.open_quick_dial_editor(target, dial);
@@ -3394,7 +3365,7 @@ impl App {
                 match self.persist_model_defaults(app_server.request_handle(), edits, "default service tier")
                     .await
                 {
-                    Ok(()) => {
+                    Ok(_) => {
                         let message = if let Some(service_tier) = service_tier {
                             format!("Service tier set to {service_tier}")
                         } else {
@@ -3558,33 +3529,6 @@ impl App {
                     );
                     self.chat_widget.add_error_message(format!(
                         "Failed to save rate limit reminder preference: {err}"
-                    ));
-                }
-            }
-            AppEvent::PersistPlanModeReasoningEffort(effort) => {
-                self.request_follow_transcript();
-                let key_path = "plan_mode_reasoning_effort";
-                let edit = if let Some(effort) = effort {
-                    crate::config_update::replace_config_value(
-                        key_path,
-                        serde_json::json!(effort.to_string()),
-                    )
-                } else {
-                    crate::config_update::clear_config_value(key_path)
-                };
-                if let Err(err) = self.persist_model_defaults(
-                    app_server.request_handle(),
-                    vec![edit],
-                    "Plan mode reasoning effort",
-                )
-                .await
-                {
-                    tracing::error!(
-                        error = %err,
-                        "failed to persist plan mode reasoning effort"
-                    );
-                    self.chat_widget.add_error_message(format!(
-                        "Failed to save Plan mode reasoning effort: {err}"
                     ));
                 }
             }
@@ -4276,20 +4220,10 @@ impl App {
             AppEvent::StatusLineSetup {
                 items,
                 use_theme_colors,
+                row,
             } => {
-                let ids = items.iter().map(ToString::to_string).collect::<Vec<_>>();
-                let items_edit = crate::legacy_core::config::edit::status_line_items_edit(&ids);
-                let colors_edit =
-                    crate::legacy_core::config::edit::status_line_use_colors_edit(use_theme_colors);
-                let apply_result = ConfigEditsBuilder::for_config_path(self.local_settings.user_config_path.as_path())
-                    .with_edits([items_edit, colors_edit])
-                    .apply()
-                    .await;
-                match apply_result {
+                match self.save_status_line(items, use_theme_colors, row).await {
                     Ok(()) => {
-                        self.local_settings.tui.status_line = Some(ids.clone());
-                        self.local_settings.tui.status_line_use_colors = use_theme_colors;
-                        self.chat_widget.setup_status_line(items, use_theme_colors);
                         self.chat_widget.refresh_config_panel(/*notice*/ None);
                     }
                     Err(err) => {
@@ -4300,6 +4234,9 @@ impl App {
                         self.chat_widget.report_config_save_error(message);
                     }
                 }
+            }
+            AppEvent::StatusLineRowSelected { row } => {
+                self.chat_widget.open_status_line_setup_row(Some(row));
             }
             AppEvent::StatusLineBranchUpdated { cwd, branch } => {
                 self.chat_widget.set_status_line_branch(cwd, branch);
@@ -4603,7 +4540,11 @@ impl App {
             }
         };
 
-        let save = if matches!(self.app_server_target, AppServerTarget::LocalDaemon { .. }) {
+        let key_path = format!("tui.keymap.{context}.{action}");
+        let fork_binding = codex_config::multiline::is_multiline_setting(&key_path);
+        let save = if !fork_binding
+            && matches!(self.app_server_target, AppServerTarget::LocalDaemon { .. })
+        {
             // Let the daemon validate shared config before writing: older daemons may
             // not understand bindings introduced by this TUI, including new defaults.
             app_server
@@ -4612,7 +4553,7 @@ impl App {
                     codex_app_server_protocol::ClientRequest::ConfigValueWrite {
                         request_id: app_server.next_request_id(),
                         params: codex_app_server_protocol::ConfigValueWriteParams {
-                            key_path: format!("tui.keymap.{context}.{action}"),
+                            key_path,
                             value: match bindings.as_slice() {
                                 [binding] => serde_json::json!(binding),
                                 bindings => serde_json::json!(bindings),
@@ -4632,10 +4573,7 @@ impl App {
             let edit = crate::legacy_core::config::edit::keymap_bindings_edit(
                 &context, &action, &bindings,
             );
-            ConfigEditsBuilder::for_config_path(self.local_settings.user_config_path.as_path())
-                .with_edits([edit])
-                .apply()
-                .await
+            self.save_keymap_edit(&context, &action, edit).await
         };
         match save {
             Ok(()) => {
@@ -4656,6 +4594,29 @@ impl App {
                     .report_config_save_error(format!("Failed to save shortcut: {err}"));
             }
         }
+    }
+
+    async fn save_keymap_edit(
+        &self,
+        context: &str,
+        action: &str,
+        edit: crate::legacy_core::config::edit::ConfigEdit,
+    ) -> anyhow::Result<()> {
+        let shared =
+            ConfigEditsBuilder::for_config_path(self.local_settings.user_config_path.as_path());
+        if codex_config::multiline::is_multiline_setting(&format!("tui.keymap.{context}.{action}"))
+            && let Some(path) = self
+                .loader_overrides
+                .multiline_config_path(&self.local_settings.codex_home)
+        {
+            let clear_legacy =
+                crate::legacy_core::config::edit::keymap_binding_clear_edit(context, action);
+            return ConfigEditsBuilder::for_config_path(path.as_path())
+                .with_edits([edit])
+                .apply_with(shared.with_edits([clear_legacy]))
+                .await;
+        }
+        shared.with_edits([edit]).apply().await
     }
 
     fn refresh_plugin_mentions_after_config_write(&mut self) {
@@ -4693,11 +4654,7 @@ impl App {
         };
 
         let edit = crate::legacy_core::config::edit::keymap_binding_clear_edit(&context, &action);
-        match ConfigEditsBuilder::for_config_path(self.local_settings.user_config_path.as_path())
-            .with_edits([edit])
-            .apply()
-            .await
-        {
+        match self.save_keymap_edit(&context, &action, edit).await {
             Ok(()) => {
                 self.cancel_pending_key_chord();
                 self.local_settings.tui.keymap = keymap_config.clone();

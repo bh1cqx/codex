@@ -39,6 +39,7 @@ pub(crate) fn model_display_name(model: &str) -> &str {
 #[derive(Debug, Clone)]
 pub(crate) struct ModelCatalog {
     pub(crate) backend: Option<BackendId>,
+    pub(crate) can_save_defaults: bool,
     pub(crate) provider_write: ProviderWrite,
     // None keeps Cloud and unsupported or unidentified server catalogs unscoped.
     provider: Option<String>,
@@ -54,6 +55,7 @@ impl ModelCatalog {
             models_by_provider: HashMap::from([(provider.clone(), models.into())]),
             provider,
             backend: None,
+            can_save_defaults: true,
             provider_write: ProviderWrite::default(),
             collaboration_modes: Vec::new(),
         }
@@ -106,9 +108,12 @@ impl ModelCatalog {
     pub(crate) fn for_backend(
         mut self,
         backend: BackendId,
+        mode: crate::ThreadParamsMode,
         writes: &mut HashMap<BackendId, ProviderWrite>,
     ) -> Self {
         self.backend = Some(backend);
+        self.can_save_defaults =
+            mode.settings_owner() == crate::app_server_session::ThreadSettingsOwner::Client;
         self.provider_write = writes.entry(backend).or_default().clone();
         self
     }

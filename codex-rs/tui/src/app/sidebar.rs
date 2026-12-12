@@ -100,6 +100,7 @@ pub(super) struct SidebarInputState {
 
 #[derive(Default)]
 pub(super) struct SidebarPane {
+    pub(super) pending_inline_diff: Option<uuid::Uuid>,
     pub(super) creation: Option<SideCreation>,
     pub(super) close: Option<super::sidebar_close::Confirmation>,
     pub(super) files: Option<super::sidebar_files::Files>,
@@ -173,10 +174,11 @@ impl SidebarPane {
         let selected = self.visible_content();
         let visible = visible && self.close.is_none();
         for (&id, doc) in &mut self.documents {
-            if (!visible || selected != Some(SidebarContent::Document(id)))
-                && let Some((view, _)) = doc.reader()
-            {
-                view.cancel_primary();
+            if !visible || selected != Some(SidebarContent::Document(id)) {
+                doc.pause_diff_refresh();
+                if let Some((view, _)) = doc.reader() {
+                    view.cancel_primary();
+                }
             }
         }
     }
