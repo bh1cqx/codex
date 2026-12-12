@@ -25,6 +25,8 @@ const LEGACY_RESUME_TOKEN_ENV: &str = "PROGRAM_RESUME_TOKEN";
 
 const APPLY_PATCH_ARG0: &str = "apply_patch";
 const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
+#[cfg(target_os = "linux")]
+pub const TERMINAL_SIZE_RELAY_ARG1: &str = "--codex-run-as-terminal-size-relay";
 const LOCK_FILENAME: &str = ".lock";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -109,6 +111,10 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
     }
 
     let argv1 = args.next().unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    if argv1 == TERMINAL_SIZE_RELAY_ARG1 {
+        codex_utils_pty::run_terminal_size_relay();
+    }
     if argv1 == codex_sandboxing::CODEX_WINDOWS_MXC_ARG1 {
         codex_sandboxing::run_windows_mxc_main();
     }
