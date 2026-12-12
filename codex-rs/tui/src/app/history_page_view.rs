@@ -38,7 +38,10 @@ impl App {
                 turn.item_payloads()
                     .map(move |item| (turn.id.as_str(), item))
             })
-            .filter(|(_, item)| matches!(item, ThreadItemPayload::UserMessage { .. }))
+            .filter(|(_, item)| {
+                matches!(item, ThreadItemPayload::UserMessage { .. })
+                    && !crate::stream_retry::is_carrier_item(item)
+            })
             .map(|(turn_id, item)| (hidden_item_ids.contains(&(turn_id, item.id())), item))
             .collect::<Vec<_>>();
         let projected_user_cells = thread_items_to_transcript_cells(

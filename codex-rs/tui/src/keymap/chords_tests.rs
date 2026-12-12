@@ -677,14 +677,13 @@ fn folder_reveal_chord_only_runs_in_the_sidebar_folder() {
     let runtime = RuntimeKeymap::from_config(&config).unwrap();
     let mut matcher = KeyChordMatcher::default();
     let prefix = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
-    assert!(matches!(
-        matcher.advance(
-            prefix,
-            &runtime.chords,
-            KeymapContextSet::new(KeymapContext::List)
-        ),
-        KeyChordMatch::PassThrough
-    ));
+    let list = KeymapContextSet::new(KeymapContext::List);
+    for context in [list, list.without_session_tabs()] {
+        assert!(matches!(
+            matcher.advance(prefix, &runtime.chords, context),
+            KeyChordMatch::PassThrough
+        ));
+    }
     let folder = KeymapContextSet::sidebar_folder();
     matcher.advance(prefix, &runtime.chords, folder);
     let KeyChordMatch::Completed(event) =
