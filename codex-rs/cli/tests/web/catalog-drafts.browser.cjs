@@ -450,7 +450,7 @@ async function previewDraft(browser, phone) {
     id, name: `Example ${i}`, cwd: "/sample", status: { type: "idle" }, updatedAt: 4 - i,
     canAcceptDirectInput: i === 0, historyMode: "paginated",
   });
-  const sessions = ids.slice(0, 2).map(session);
+  const sessions = ids.map(session);
   let peer, release, hold = false, resumes = 0, submissions = 0;
   const use = (button) => phone ? button.tap() : button.press("Enter");
   const primary = page.locator("#catalog-preview-open");
@@ -496,11 +496,30 @@ async function previewDraft(browser, phone) {
     assert.equal(await primary.textContent(), "Open session");
     await page.locator("#catalog-preview-close").click();
     const drafts = page.locator('#filters [data-filter="drafts"]');
-    if (await drafts.isVisible()) await use(drafts);
+    const direct = await drafts.isVisible();
+    await page.locator("#filters").evaluate((bar, type) => {
+      bar.addEventListener(
+        type,
+        () => {
+          window.draftFilterAtActivation = {
+            selected: bar.querySelector('[data-filter="drafts"]').getAttribute("aria-pressed"),
+            summaryVisible: !document.getElementById("catalog-search-summary").hidden,
+            rows: Array.from(document.querySelectorAll("#session-list .session-row"), row => row.dataset.threadId),
+          };
+        },
+        { once: true },
+      );
+    }, direct ? "click" : "change");
+    if (direct) await use(drafts);
     else await page.locator("#more-filters").selectOption("drafts");
+    assert.deepEqual(
+      await page.evaluate(() => window.draftFilterAtActivation),
+      { selected: "true", summaryVisible: true, rows: ids.slice(0, 2) },
+    );
     await use(page.locator("#select-sessions"));
     for (const id of ids.slice(0, 2)) await use(row(page, id));
     await use(page.locator("#selection-actions"));
+    await frames();
     await use(page.getByRole("menuitem", { name: "Preview selected sessions", exact: true }));
     await page.getByRole("dialog", { name: "Selected sessions" }).waitFor();
     assert.equal(await primary.textContent(), "Edit draft");
