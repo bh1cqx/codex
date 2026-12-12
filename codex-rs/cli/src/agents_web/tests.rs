@@ -1,0 +1,3274 @@
+use super::*;
+use anyhow::bail;
+use serde_json::Value;
+use std::net::SocketAddr;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Error;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const TEST_TOKEN: &str = "browser-capability-in-tests";
+
+#[tokio::test]
+async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
+    let css = static_asset("/style.css".parse()?, HeaderMap::new()).await;
+    let revision = css.headers()[UI_REVISION_HEADER].to_str()?;
+    assert_eq!(revision.len(), 64);
+    assert!(revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let meta = format!(r#"name="codex-web-revision" content="{revision}""#);
+    for location in ["/", "/?view=session", "/?view=diff", "/?view=file"] {
+        let response = static_asset(location.parse()?, HeaderMap::new()).await;
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        assert!(std::str::from_utf8(&bytes)?.contains(&meta));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn serves_javascript_modules_at_their_exact_paths() -> anyhow::Result<()> {
+    for (path, contents) in [
+        (
+            "/copy-markdown.js",
+            include_bytes!("copy-markdown.js").as_slice(),
+        ),
+        (
+            "/file-citations.js",
+            include_bytes!("file-citations.js").as_slice(),
+        ),
+        ("/diff-patch.js", include_bytes!("diff-patch.js").as_slice()),
+        ("/questions.js", include_bytes!("questions.js").as_slice()),
+        (
+            "/terminal-panel.js",
+            include_bytes!("terminal-panel.js").as_slice(),
+        ),
+        ("/xterm.js", include_bytes!("xterm.js").as_slice()),
+        ("/xterm-fit.js", include_bytes!("xterm-fit.js").as_slice()),
+        (
+            "/xterm-search.js",
+            include_bytes!("xterm-search.js").as_slice(),
+        ),
+        (
+            "/tool-syntax.js",
+            include_bytes!("tool-syntax.js").as_slice(),
+        ),
+    ] {
+        let response = static_asset(path.parse()?, HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        assert_eq!(bytes.as_ref(), contents);
+        assert_eq!(
+            static_asset(format!("{path}.map").parse()?, HeaderMap::new())
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn detached_windows_are_marked_before_scripts_load() -> anyhow::Result<()> {
+    for (url, session, diff) in [
+        ("/?thread=one", false, false),
+        ("/?view=other", false, false),
+        ("/?thread=one&diff=", false, false),
+        ("/?view=session", true, false),
+        (
+            "/?open=1&thread=one&diff=src%2Fa.rs&view=session",
+            true,
+            false,
+        ),
+        ("/?view=diff&thread=one&diff=", true, true),
+        (
+            "/?open=1&thread=one&diff=src%2Fa.rs&turn=t1&view=diff",
+            true,
+            true,
+        ),
+        ("/?view=diff", true, true),
+    ] {
+        let response = static_asset(url.parse()?, HeaderMap::new()).await;
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        let html = std::str::from_utf8(&bytes)?;
+        let root = html
+            .split_once("<html ")
+            .context("HTML root")?
+            .1
+            .split_once('>')
+            .context("HTML attributes")?
+            .0;
+        assert_eq!(
+            root.split_whitespace().any(|a| a == "data-session-window"),
+            session,
+            "{url}"
+        );
+        assert_eq!(
+            root.split_whitespace().any(|a| a == "data-diff-window"),
+            diff,
+            "{url}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn negotiates_gzip_and_identity_for_embedded_assets() {
+    use AssetEncoding::Gzip;
+    use AssetEncoding::Identity;
+
+    let cases: &[(&[&str], Option<AssetEncoding>)] = &[
+        (&[], Some(Identity)),
+        (&[""], Some(Identity)),
+        (&["br, deflate"], Some(Identity)),
+        (&["identity"], Some(Identity)),
+        (&["br, GZip"], Some(Gzip)),
+        (&["x-gzip"], Some(Gzip)),
+        (&["gzip;q=0.001"], Some(Gzip)),
+        (&["gzip;q=0.5, identity;q=0.8"], Some(Identity)),
+        (&["gzip;q=0.500", "identity;Q=0.5"], Some(Gzip)),
+        (&["gzip;q=1.000", "IDENTITY;q=0"], Some(Gzip)),
+        (&["gzip;q=0", "br, *;q=1"], Some(Identity)),
+        (&[" gzip ; Q=0.000, gzip "], Some(Identity)),
+        (&["gzip", "GZIP;q=0"], Some(Identity)),
+        (&["*;q=0", "gzip;q=0.3"], Some(Gzip)),
+        (&["*;q=0", "identity;q=1"], Some(Identity)),
+        (&["*", "gzip;q=0"], Some(Identity)),
+        (&["*, identity;q=0"], Some(Gzip)),
+        (&["*;q=0"], None),
+        (&["identity;q=0, gzip;q=0, br"], None),
+        (&["identity;q=0"], None),
+        (&["gzip;q=1.1", "identity"], Some(Identity)),
+        (&["gzip;q=0.1000, *;q=1"], Some(Identity)),
+    ];
+    for &(fields, expected) in cases {
+        let mut headers = HeaderMap::new();
+        for &field in fields {
+            headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static(field));
+        }
+        assert_eq!(asset_encoding(&headers), expected, "{fields:?}");
+    }
+}
+
+#[tokio::test]
+async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> {
+    use std::io::Read as _;
+
+    let asset = StaticAsset::new("Example static module");
+    assert!(asset.gzip.get().is_none());
+    assert!(matches!(
+        (asset.gzipped(), asset.gzipped()),
+        (Ok(first), Ok(next)) if std::ptr::eq(first, next)
+    ));
+
+    let mut gzip = HeaderMap::new();
+    gzip.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    let mut locations = vec![
+        "/",
+        "/?instant=one&view=session",
+        "/?view=diff",
+        "/?view=file",
+        "/?view=unrecognized",
+        "/?another=tab&view=session",
+        "/style.css",
+    ];
+    locations.extend(JS_MODULES.iter().map(|&(path, _)| path));
+    for location in locations {
+        let identity = static_asset(location.parse()?, HeaderMap::new()).await;
+        let compressed = static_asset(location.parse()?, gzip.clone()).await;
+        assert_eq!(identity.status(), StatusCode::OK);
+        assert_eq!(compressed.status(), StatusCode::OK);
+        assert_eq!(identity.headers()[header::VARY], "Accept-Encoding");
+        assert_eq!(compressed.headers()[header::VARY], "Accept-Encoding");
+        assert!(identity.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(
+            identity.headers()[header::CONTENT_TYPE],
+            compressed.headers()[header::CONTENT_TYPE]
+        );
+        let plain = axum::body::to_bytes(identity.into_body(), 1 << 20).await?;
+        let bytes = axum::body::to_bytes(compressed.into_body(), 1 << 20).await?;
+        assert!(bytes.len() < plain.len(), "{location}");
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(bytes.as_ref()).read_to_end(&mut decoded)?;
+        assert_eq!(decoded.as_slice(), plain.as_ref(), "{location}");
+    }
+    Ok(())
+}
+
+async fn start_web(socket: &Path) -> anyhow::Result<SocketAddr> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let app = routes(Arc::new(WebState::new(
+        socket,
+        addr.port(),
+        TEST_TOKEN,
+        Path::new("/workspace"),
+        socket.parent().context("test socket directory")?,
+    )?));
+    tokio::spawn(axum::serve(listener, app).into_future());
+    Ok(addr)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_disconnected_browser_finishes_rolling_back_its_incomplete_side_fork()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("side.sock");
+    let source = tokio::net::UnixListener::bind(&socket)?;
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let (reached, ready) = tokio::sync::oneshot::channel();
+    let (abandon, abandoned) = tokio::sync::oneshot::channel();
+    let home = dir.path().to_path_buf();
+    let fake = tokio::spawn(async move {
+        let (connection, _) = source.accept().await?;
+        let mut primary = tokio_tungstenite::accept_async(connection).await?;
+        let _primary = tokio::spawn(async move {
+            while let Some(Ok(DaemonMessage::Text(message))) = primary.next().await {
+                let q: Value = serde_json::from_str(&message)?;
+                let result = match q["method"].as_str() {
+                    Some("initialize") => json!({"codexHome":home}),
+                    Some("thread/resume") => {
+                        json!({"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true}})
+                    }
+                    _ => continue,
+                };
+                primary
+                    .send(DaemonMessage::text(
+                        json!({"id":q["id"],"result":result}).to_string(),
+                    ))
+                    .await?;
+            }
+            anyhow::Ok(())
+        });
+        let (connection, _) = source.accept().await?;
+        let mut side = tokio_tungstenite::accept_async(connection).await?;
+        let mut gate = Some((reached, abandoned));
+        while let Some(frame) = side.next().await {
+            let msg: Value = serde_json::from_str(&frame?.into_text()?)?;
+            let method = msg["method"].as_str().context("missing method")?;
+            let reply = match method {
+                "initialize" => json!({"result":{}}),
+                "initialized" => continue,
+                "thread/read" => {
+                    json!({"result":{"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true,"historyMode":"paginated"}}})
+                }
+                "experimentalFeature/list" => {
+                    json!({"result":{"data":[{"name":"tui_workspace","enabled":true}]}})
+                }
+                "thread/list" => {
+                    json!({"error":{"code":-32600,"message":"attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId"}})
+                }
+                "config/read" => json!({"result":{"config":{}}}),
+                "thread/fork" => {
+                    json!({"result":{"thread":{"id":child,"forkedFromId":parent,"attachedToThreadId":parent,"threadSource":"tui_side_chat","ephemeral":false}}})
+                }
+                "thread/inject_items" => {
+                    let (notify, released) = gate.take().context("repeated injection")?;
+                    notify.send(()).ok();
+                    released.await?;
+                    json!({"error":{"code":-32603,"message":"fixture injection failure"}})
+                }
+                "thread/delete" => {
+                    assert_eq!(msg["params"]["threadId"], child.to_string());
+                    return anyhow::Ok(());
+                }
+                method => bail!("unexpected side RPC {method}"),
+            };
+            let mut reply = reply;
+            reply["id"] = msg["id"].clone();
+            side.send(DaemonMessage::text(reply.to_string())).await?;
+        }
+        bail!("side socket closed before rollback");
+    });
+    let addr = start_web(&socket).await?;
+    let (mut tab, _) = connect_async(request(
+        addr,
+        &addr.to_string(),
+        &format!("http://{addr}"),
+        &format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}"),
+    )?)
+    .await?;
+    for (id, method, params) in [
+        (1, "initialize", json!({})),
+        (2, "thread/resume", json!({"threadId":parent})),
+    ] {
+        tab.send(DaemonMessage::text(
+            json!({"id":id,"method":method,"params":params}).to_string(),
+        ))
+        .await?;
+        let reply: Value =
+            serde_json::from_str(&tab.next().await.context("closed test tab")??.into_text()?)?;
+        assert_eq!(reply["id"], id);
+    }
+    tab.send(DaemonMessage::text(json!({"id":3,"method":"web/sideConversation/open","params":{"threadId":parent,"mode":"new"}}).to_string())).await?;
+    tokio::time::timeout(Duration::from_secs(3), ready).await??;
+    tab.close(None).await?;
+    // A completed close handshake proves the relay is gone before injection fails.
+    let _ = tokio::time::timeout(Duration::from_secs(3), tab.next()).await?;
+    abandon.send(()).ok();
+    tokio::time::timeout(Duration::from_secs(3), fake).await???;
+    Ok(())
+}
+
+fn request(
+    addr: SocketAddr,
+    host: &str,
+    origin: &str,
+    protocol: &str,
+) -> anyhow::Result<http::Request<()>> {
+    let mut req = format!("ws://{addr}/rpc").into_client_request()?;
+    req.headers_mut().insert(header::HOST, host.parse()?);
+    req.headers_mut().insert(header::ORIGIN, origin.parse()?);
+    req.headers_mut()
+        .insert(header::SEC_WEBSOCKET_PROTOCOL, protocol.parse()?);
+    Ok(req)
+}
+
+#[tokio::test]
+async fn upgrade_checks_host_origin_and_capability_before_contacting_the_daemon()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let addr = start_web(&temp.path().join("absent.sock")).await?;
+    let authority = addr.to_string();
+    let origin = format!("http://{authority}");
+    let good = format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}");
+    for (host, site, proof, expected) in [
+        (
+            "example.invalid",
+            origin.as_str(),
+            good.as_str(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            authority.as_str(),
+            "http://example.invalid",
+            good.as_str(),
+            StatusCode::FORBIDDEN,
+        ),
+        (&authority, "null", &good, StatusCode::FORBIDDEN),
+        (&authority, &origin, PROTOCOL, StatusCode::UNAUTHORIZED),
+        (
+            &authority,
+            &origin,
+            "codex-web, codex-token.incorrect",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (&authority, &origin, &good, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let Err(Error::Http(response)) = connect_async(request(addr, host, site, proof)?).await
+        else {
+            bail!("expected WebSocket handshake rejection")
+        };
+        assert_eq!(response.status(), expected);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("test.sock");
+    let source = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let authority = addr.to_string();
+    let fake = tokio::spawn(async move {
+        let (client, _) = source.accept().await?;
+        let mut daemon = tokio_tungstenite::accept_async(client).await?;
+        let text = daemon
+            .next()
+            .await
+            .context("browser closed")??
+            .into_text()?;
+        let request: Value = serde_json::from_str(&text)?;
+        assert_eq!(request["method"], "thread/list");
+        daemon
+            .send(DaemonMessage::text(r#"{"id":3,"result":{"data":[]}}"#))
+            .await?;
+        anyhow::Ok(())
+    });
+    let (mut tab, upgrade) = connect_async(request(
+        addr,
+        &authority,
+        &format!("http://{authority}"),
+        &format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}"),
+    )?)
+    .await?;
+    assert_eq!(upgrade.headers()[header::SEC_WEBSOCKET_PROTOCOL], PROTOCOL);
+    tab.send(DaemonMessage::text(
+        r#"{"id":3,"method":"thread/list","params":{}}"#,
+    ))
+    .await?;
+    let response = tokio::time::timeout(Duration::from_secs(5), tab.next())
+        .await?
+        .context("bridge closed")??
+        .into_text()?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&response)?,
+        json!({"id":3,"result":{"data":[]}})
+    );
+    fake.await??;
+    Ok(())
+}
+
+#[test]
+fn host_resource_reads_are_local_and_accept_only_the_sample_cursor() {
+    let mut tab = BrowserTab::default();
+    let read = |params| json!({"id":1,"method":"web/resources/read","params":params}).to_string();
+    assert!(matches!(
+        client_message(&read(json!({})), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::HostResources(_, None)))
+    ));
+    assert!(matches!(
+        client_message(&read(json!({"afterMs":42})), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::HostResources(_, Some(42))))
+    ));
+    for params in [
+        json!({"path":"/other"}),
+        json!({"afterMs":-1}),
+        json!({"afterMs":"42"}),
+    ] {
+        assert!(client_message(&read(params), &mut tab, "/fixture").is_err());
+    }
+}
+
+#[test]
+fn process_rankings_accept_only_bounded_sort_and_filter_inputs() {
+    let mut tab = BrowserTab::default();
+    let message =
+        |params| json!({"id":1,"method":"web/resources/processes","params":params}).to_string();
+    assert!(matches!(
+        client_message(&message(json!({})), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::Processes(_, processes::Sort::Cpu, q))) if q.is_empty()
+    ));
+    assert!(matches!(
+        client_message(&message(json!({"sort":"disk","query":"loader"})), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::Processes(_, processes::Sort::Disk, q))) if q == "loader"
+    ));
+    for value in [
+        json!({"sort":"other"}),
+        json!({"query":123}),
+        json!({"query":"a".repeat(129)}),
+        json!({"pid":5}),
+    ] {
+        assert!(client_message(&message(value), &mut tab, "/fixture").is_err());
+    }
+}
+
+#[test]
+fn thread_quotas_require_a_supporting_daemon_and_the_current_loaded_owner() -> anyhow::Result<()> {
+    let id = ThreadId::new().to_string();
+    let other = ThreadId::new().to_string();
+    let method = "account/rateLimits/read";
+    let call = |tab: &mut BrowserTab, n: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":n,"method":method,"params":params}).to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    let attach = |tab: &mut BrowserTab, n: i64, thread: Value| -> anyhow::Result<()> {
+        call(tab, n, "thread/resume", json!({"threadId":thread["id"]}))
+            .map_err(anyhow::Error::msg)?;
+        forward_daemon(&json!({"id":n,"result":{"thread":thread}}).to_string(), tab);
+        Ok(())
+    };
+    let mut tab = BrowserTab::default();
+    let scoped = json!({"threadId":id});
+    assert!(call(&mut tab, 1, method, json!({})).is_ok());
+    assert!(call(&mut tab, 1, method, scoped.clone()).is_err());
+    attach(
+        &mut tab,
+        2,
+        json!({"id":id,"cwd":"/fixture","canAcceptDirectInput":false}),
+    )?;
+    for old in [None, Some((0, 174, 0, true)), Some((0, 175, 0, false))] {
+        tab.daemon_release = old;
+        assert!(call(&mut tab, 3, method, scoped.clone()).is_err());
+    }
+    tab.daemon_release = Some((0, 175, 0, true));
+    let Some(BrowserRequest::Forward(wire)) =
+        call(&mut tab, 3, method, scoped.clone()).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a scoped usage read")
+    };
+    assert_eq!(serde_json::from_str::<Value>(&wire)?["params"], scoped);
+    for value in [
+        json!({"threadId":other}),
+        json!({"threadId":1}),
+        json!({"threadId":null}),
+        json!({"threadId":"anything"}),
+        json!({"threadId":id,"supportsLunaReserve":true}),
+        json!({"excludeResetCreditDetails":true}),
+    ] {
+        assert!(call(&mut tab, 4, method, value).is_err());
+    }
+    forward_daemon(
+        r#"{"method":"account/updated","params":{"reason":"workspaceRoutingReady"}}"#,
+        &mut tab,
+    );
+    assert!(call(&mut tab, 5, method, scoped.clone()).is_ok());
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    assert!(call(&mut tab, 6, method, scoped.clone()).is_err());
+    call(&mut tab, 7, "thread/resume", scoped.clone()).map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        r#"{"id":7,"error":{"code":-32600,"message":"Another writer"}}"#,
+        &mut tab,
+    );
+    call(&mut tab, 8, "thread/read", scoped.clone()).map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        &json!({"id":8,"result":{"thread":{"id":id,"cwd":"/fixture"}}}).to_string(),
+        &mut tab,
+    );
+    assert!(call(&mut tab, 9, method, scoped.clone()).is_err());
+    attach(
+        &mut tab,
+        10,
+        json!({"id":id,"cwd":"/fixture","attachedToThreadId":other,"threadSource":"tui_side_chat"}),
+    )?;
+    assert!(call(&mut tab, 11, method, scoped.clone()).is_ok());
+    attach(
+        &mut tab,
+        12,
+        json!({"id":id,"cwd":"/fixture","ephemeral":true}),
+    )?;
+    assert!(call(&mut tab, 13, method, scoped.clone()).is_err());
+    tab.temporary_owner = Some((id, other));
+    assert!(call(&mut tab, 14, method, scoped).is_ok());
+    Ok(())
+}
+
+#[test]
+fn account_header_can_read_quotas_without_enabling_billing_actions() -> anyhow::Result<()> {
+    for params in [
+        Value::Null,
+        json!({}),
+        json!({"supportsLunaReserve":true}),
+        json!(1),
+    ] {
+        let request = json!({"id":1,"method":"account/rateLimits/read","params":params});
+        let expected = params.is_null() || params == json!({});
+        assert_eq!(
+            allow_client_request(&serde_json::from_value(request)?),
+            expected
+        );
+    }
+    for method in [
+        "account/read",
+        "account/login/start",
+        "account/rateLimitResetCredits/consume",
+    ] {
+        let request = json!({"id":1,"method":method,"params":{}});
+        assert!(!allow_client_request(&serde_json::from_value(request)?));
+    }
+    Ok(())
+}
+
+#[test]
+fn bounded_forks_require_a_supported_daemon_and_the_current_writable_main_attachment() {
+    let parent = ThreadId::new().to_string();
+    let turn = "imported-turn-2";
+    let fork = |tab: &mut BrowserTab, params| {
+        client_message(
+            &json!({"id":3,"method":"thread/fork","params":params}).to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    let attached = |agent: &str, metadata: Value| {
+        let mut tab = BrowserTab::default();
+        client_message(
+            r#"{"id":1,"method":"initialize","params":{}}"#,
+            &mut tab,
+            "/fixture",
+        )
+        .unwrap();
+        forward_daemon(
+            &json!({"id":1,"result":{"userAgent":agent}}).to_string(),
+            &mut tab,
+        );
+        client_message(
+            &json!({"id":2,"method":"thread/resume","params":{"threadId":parent}}).to_string(),
+            &mut tab,
+            "/fixture",
+        )
+        .unwrap();
+        let mut thread =
+            json!({"id":parent,"cwd":"/fixture","ephemeral":false,"canAcceptDirectInput":true});
+        thread
+            .as_object_mut()
+            .unwrap()
+            .extend(metadata.as_object().unwrap().clone());
+        forward_daemon(
+            &json!({"id":2,"result":{"thread":thread}}).to_string(),
+            &mut tab,
+        );
+        tab
+    };
+    let params = json!({"threadId":parent,"lastTurnId":turn,"excludeTurns":true});
+    for (agent, allowed) in [
+        ("", false),
+        ("codex/development", false),
+        ("unversioned codex/0.174.0", false),
+        ("/0.174.0", false),
+        ("codex/0.142.5", false),
+        ("codex/0.143.0-alpha.1", false),
+        ("codex/0.143.0 (Linux)", true),
+        ("codex/0.170.0", true),
+    ] {
+        let mut tab = attached(agent, json!({}));
+        let result = fork(&mut tab, params.clone());
+        if allowed {
+            let Ok(Some(BrowserRequest::Forward(text))) = result else {
+                panic!("{agent}")
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap()["params"],
+                params
+            );
+            assert_eq!(tab.opening, Some(RequestId::Integer(3)));
+        } else {
+            assert!(result.is_err(), "{agent}");
+            assert!(tab.permission_thread(&parent).is_some(), "{agent}");
+        }
+    }
+    for metadata in [
+        json!({"canAcceptDirectInput":null}),
+        json!({"canAcceptDirectInput":false}),
+        json!({"ephemeral":true}),
+        json!({"attachedToThreadId":ThreadId::new()}),
+        json!({"threadSource":side::SOURCE}),
+        json!({"historyMode":"unknown"}),
+    ] {
+        assert!(fork(&mut attached("codex/0.174.0", metadata), params.clone()).is_err());
+    }
+    for (agent, mode, allowed) in [
+        ("codex/0.145.0", "legacy", true),
+        ("codex/0.145.0", "paginated", false),
+        ("codex/0.146.0-alpha.1", "paginated", false),
+        ("codex/0.146.0", "paginated", true),
+    ] {
+        assert_eq!(
+            fork(
+                &mut attached(agent, json!({"historyMode":mode})),
+                params.clone()
+            )
+            .is_ok(),
+            allowed,
+            "{agent} {mode}"
+        );
+    }
+    let mut tab = attached("codex/0.174.0", json!({}));
+    for (key, bad) in [
+        ("threadId", json!(ThreadId::new())),
+        ("threadId", json!("not-an-id")),
+        ("lastTurnId", Value::Null),
+        ("lastTurnId", json!(" ")),
+        ("lastTurnId", json!("t\n")),
+        ("lastTurnId", json!("é".repeat(257))),
+        ("excludeTurns", json!(1)),
+        ("beforeTurnId", json!(turn)),
+        ("deferGoalContinuation", json!(true)),
+    ] {
+        let mut altered = params.clone();
+        altered[key] = bad;
+        assert!(fork(&mut tab, altered).is_err(), "{key}");
+    }
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    assert!(fork(&mut tab, params.clone()).is_err());
+    client_message(
+        &json!({"id":7,"method":"thread/resume","params":{"threadId":parent}}).to_string(),
+        &mut tab,
+        "/fixture",
+    )
+    .unwrap();
+    assert!(fork(&mut tab, params.clone()).is_err());
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    forward_daemon(&json!({"id":7,"result":{"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true}}}).to_string(),&mut tab);
+    assert!(fork(&mut tab, params.clone()).is_err());
+    let mut tab = attached("codex/0.174.0", json!({}));
+    client_message(
+        &json!({"id":8,"method":"thread/unsubscribe","params":{"threadId":parent}}).to_string(),
+        &mut tab,
+        "/fixture",
+    )
+    .unwrap();
+    assert!(fork(&mut tab, params).is_err());
+    assert!(matches!(
+        fork(&mut tab, json!({"threadId":parent,"excludeTurns":true})),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+}
+
+#[test]
+fn opening_a_new_thread_tracks_only_the_requesting_account() -> anyhow::Result<()> {
+    for method in ["thread/start", "thread/fork"] {
+        for same_owner in [false, true] {
+            let mut tab = BrowserTab::default();
+            let params = if method == "thread/fork" {
+                json!({"threadId":"source", "excludeTurns":true})
+            } else {
+                json!({})
+            };
+            let request = json!({"id":9, "method":method, "params":params}).to_string();
+            assert!(matches!(
+                client_message(&request, &mut tab, "/fixture"),
+                Ok(Some(BrowserRequest::Forward(_)))
+            ));
+            let reason = if same_owner {
+                json!({"reason":"workspaceRoutingReady"})
+            } else {
+                json!({})
+            };
+            assert!(forward_daemon(
+                &json!({"method":"account/updated", "params":reason}).to_string(),
+                &mut tab
+            ));
+            assert!(forward_daemon(
+                r#"{"id":9,"result":{"thread":{"id":"created","cwd":"/fixture","canAcceptDirectInput":true}}}"#,
+                &mut tab
+            ));
+            assert_eq!(tab.permission_thread("created").is_some(), same_owner);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    tab.thread = Some(serde_json::from_value(
+        json!({"id":"selected","cwd":"/fixture"}),
+    )?);
+    for (method, params) in [
+        (
+            "thread/searchOccurrences",
+            json!({"threadId":"selected", "searchTerm":"result", "limit":20}),
+        ),
+        (
+            "thread/items/read",
+            json!({"threadId":"selected", "turnId":"turn", "itemIds":["item"]}),
+        ),
+    ] {
+        let request = |params: Value| json!({"id":1,"method":method,"params":params}).to_string();
+        assert!(matches!(
+            client_message(&request(params.clone()), &mut tab, "/fixture"),
+            Ok(Some(BrowserRequest::Forward(_)))
+        ));
+        let mut other = params.clone();
+        other["threadId"] = json!("other");
+        assert!(client_message(&request(other), &mut tab, "/fixture").is_err());
+        let mut extra = params;
+        extra["includeHidden"] = json!(true);
+        assert!(client_message(&request(extra), &mut tab, "/fixture").is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn background_commands_use_only_the_confirmed_owner_and_native_cursor() -> anyhow::Result<()> {
+    let owner = ThreadId::new().to_string();
+    let other = ThreadId::new().to_string();
+    let list = "thread/backgroundTerminals/list";
+    let call = |tab: &mut BrowserTab, id: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":id,"method":method,"params":params}).to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    let mut tab = BrowserTab::default();
+    let params = json!({"threadId":owner,"cursor":"opaque-31","limit":1});
+    assert!(call(&mut tab, 1, list, params.clone()).is_err());
+    call(&mut tab, 2, "thread/resume", json!({"threadId":owner})).map_err(anyhow::Error::msg)?;
+    assert!(call(&mut tab, 1, list, params.clone()).is_err());
+    // A writer-lease fallback confirms the selected session through metadata only.
+    forward_daemon(
+        r#"{"id":2,"error":{"code":-1,"message":"Writer leased"}}"#,
+        &mut tab,
+    );
+    call(
+        &mut tab,
+        3,
+        "thread/read",
+        json!({"threadId":owner,"includeTurns":false}),
+    )
+    .map_err(anyhow::Error::msg)?;
+    forward_daemon(&json!({"id":3,"result":{"thread":{"id":owner,"cwd":"/fixture","canAcceptDirectInput":false}}}).to_string(), &mut tab);
+    assert!(call(&mut tab, 1, list, json!({"threadId":other})).is_err());
+    for invalid in [
+        json!({"threadId":owner,"cwd":"/other"}),
+        json!({"threadId":owner,"cursor":3}),
+        json!({"threadId":owner,"cursor":""}),
+        json!({"threadId":owner,"limit":0}),
+        json!({"threadId":owner,"limit":101}),
+        json!({"threadId":owner,"processId":"12"}),
+    ] {
+        assert!(call(&mut tab, 4, list, invalid).is_err());
+    }
+    for method in [
+        "thread/backgroundTerminals/terminate",
+        "thread/backgroundTerminals/clean",
+    ] {
+        assert!(call(&mut tab, 5, method, json!({"threadId":owner})).is_err());
+    }
+    let Some(BrowserRequest::Forward(forward)) =
+        call(&mut tab, 6, list, params.clone()).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected native list")
+    };
+    let native: Value = serde_json::from_str(&forward)?;
+    assert_eq!(native["params"], params);
+    assert!(call(&mut tab, 6, list, params).is_err());
+    assert!(tab.terminal_response(r#"{"id":6,"result":{}}"#).is_none());
+    assert!(
+        client_message(
+            &json!({"id":native["id"],"method":"thread/queue/list","params":{"threadId":owner}})
+                .to_string(),
+            &mut tab,
+            "/fixture"
+        )
+        .is_err()
+    );
+    let entry = json!({"itemId":"call","processId":"12","command":"printf example","cwd":"/sample #1","osPid":null,"cpuPercent":null,"rssKb":null});
+    let mut extended = entry.clone();
+    extended["unrecognized"] = json!("private");
+    let response=tab.terminal_response(&json!({"id":native["id"],"result":{"data":[extended],"nextCursor":"opaque-32","other":"private"}}).to_string()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&response)?,
+        json!({"id":6,"result":{"data":[entry],"nextCursor":"opaque-32"}})
+    );
+    for (code, message, expected) in [
+        (-32601, "method not found", -32601),
+        (
+            -32600,
+            "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+            -32601,
+        ),
+        (
+            -32600,
+            "Invalid request: unknown variant `thread/backgroundTerminals/list`, expected another method",
+            -32601,
+        ),
+        (
+            -32600,
+            "Invalid request: unknown variant `other/method`",
+            -32600,
+        ),
+        (-32600, "Access denied", -32600),
+        (
+            -32602,
+            "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+            -32602,
+        ),
+    ] {
+        let Some(BrowserRequest::Forward(forward)) =
+            call(&mut tab, 7, list, json!({"threadId":owner})).map_err(anyhow::Error::msg)?
+        else {
+            bail!("expected native list")
+        };
+        let native: Value = serde_json::from_str(&forward)?;
+        assert_eq!(native["params"]["limit"], 100);
+        let safe = tab
+            .terminal_response(
+                &json!({"id":native["id"],"error":{"code":code,"message":message}}).to_string(),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&safe)?,
+            json!({"id":7,"error":{"code":expected,"message":"Background commands unavailable."}})
+        );
+    }
+    call(&mut tab, 8, "thread/resume", json!({"threadId":other})).map_err(anyhow::Error::msg)?;
+    forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+    forward_daemon(
+        &json!({"id":8,"result":{"thread":{"id":other,"cwd":"/fixture"}}}).to_string(),
+        &mut tab,
+    );
+    assert!(call(&mut tab, 9, list, json!({"threadId":other})).is_err());
+    Ok(())
+}
+
+#[test]
+fn background_commands_drop_stale_side_replies_even_after_reselection() -> anyhow::Result<()> {
+    let owner = ThreadId::new().to_string();
+    let side = ThreadId::new().to_string();
+    let req = |tab: &mut BrowserTab, id: i64, method: &str, tid: &str| {
+        client_message(
+            &json!({"id":id,"method":method,"params":{"threadId":tid}}).to_string(),
+            tab,
+            "/fixture",
+        )
+    };
+    let list = "thread/backgroundTerminals/list";
+    for temporary in [false, true] {
+        let mut tab = BrowserTab::default();
+        let select = |tab: &mut BrowserTab, seq| -> anyhow::Result<()> {
+            req(tab, seq, "thread/resume", &side).map_err(anyhow::Error::msg)?;
+            let child = if temporary {
+                tab.temporary_owner = Some((side.clone(), owner.clone()));
+                json!({"id":side,"cwd":"/fixture","ephemeral":true,"forkedFromId":owner})
+            } else {
+                json!({"id":side,"cwd":"/fixture","threadSource":side::SOURCE,"attachedToThreadId":owner})
+            };
+            forward_daemon(
+                &json!({"id":seq,"result":{"thread":child}}).to_string(),
+                tab,
+            );
+            Ok(())
+        };
+        select(&mut tab, 1)?;
+        assert!(req(&mut tab, 9, list, &owner).is_err());
+        req(&mut tab, 2, list, &side).map_err(anyhow::Error::msg)?;
+        req(&mut tab, 3, "thread/unsubscribe", &side).map_err(anyhow::Error::msg)?;
+        select(&mut tab, 4)?;
+        let old=tab.terminal_response(r#"{"id":"web-background-list:2","result":{"data":["stale command"],"nextCursor":null}}"#).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&old)?["error"]["code"],
+            -32602
+        );
+        assert!(!old.contains("stale command"));
+        req(&mut tab, 5, list, &side).map_err(anyhow::Error::msg)?;
+        forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+        assert!(req(&mut tab, 6, list, &side).is_err());
+        assert!(
+            tab.terminal_response(
+                r#"{"id":"web-background-list:5","result":{"data":[],"nextCursor":null}}"#
+            )
+            .unwrap()
+            .contains("selected session changed")
+        );
+        select(&mut tab, 7)?;
+        forward_daemon(
+            &json!({"method":"thread/archived","params":{"threadId":side}}).to_string(),
+            &mut tab,
+        );
+        assert!(req(&mut tab, 8, list, &side).is_err());
+        select(&mut tab, 9)?;
+        forward_daemon(
+            &json!({"method":"thread/deleted","params":{"threadId":owner}}).to_string(),
+            &mut tab,
+        );
+        assert!(req(&mut tab, 10, list, &side).is_err());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn temporary_side_routes_commands_and_only_forwards_visible_buffering() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("side.sock");
+    let daemon = tokio::net::UnixListener::bind(&socket)?;
+    let parent = ThreadId::new();
+    let child = ThreadId::new();
+    let list = "thread/backgroundTerminals/list";
+    let home = dir.path().to_owned();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (connection, _) = daemon.accept().await?;
+        let mut main = tokio_tungstenite::accept_async(connection).await?;
+        for (method, result) in [
+            ("initialize", json!({"codexHome":home})),
+            (
+                "thread/resume",
+                json!({"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true}}),
+            ),
+        ] {
+            let q: Value = serde_json::from_str(
+                &main
+                    .next()
+                    .await
+                    .context("main disconnected")??
+                    .into_text()?,
+            )?;
+            assert_eq!(q["method"], method);
+            main.send(DaemonMessage::text(
+                json!({"id":q["id"],"result":result}).to_string(),
+            ))
+            .await?;
+        }
+        let (connection, _) = daemon.accept().await?;
+        let mut side = tokio_tungstenite::accept_async(connection).await?;
+        let mut gate = Some(released);
+        while let Some(frame) = side.next().await {
+            let q: Value = serde_json::from_str(&frame?.into_text()?)?;
+            let method = q["method"].as_str().context("missing side method")?;
+            let result = match method {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "thread/read" => {
+                    json!({"thread":{"id":parent,"cwd":"/fixture","canAcceptDirectInput":true}})
+                }
+                "config/read" => json!({"config":{}}),
+                "thread/fork" => {
+                    assert_eq!(q["params"]["ephemeral"], true);
+                    json!({"thread":{"id":child,"cwd":"/fixture","forkedFromId":parent,"ephemeral":true}})
+                }
+                "thread/inject_items" => json!({}),
+                method if method == list => {
+                    assert_eq!(q["params"]["threadId"], child.to_string());
+                    assert_eq!(q["params"]["limit"], 1);
+                    match q["params"]["cursor"].as_str() {
+                        Some("11") => {
+                            for owner in [parent, child] {
+                                let show = json!({"method":"model/safetyBuffering/updated",
+                                    "params":{"threadId":owner,"turnId":"live","showBufferingUi":true}});
+                                side.send(DaemonMessage::text(show.to_string())).await?;
+                            }
+                        }
+                        Some("12") => {
+                            gate.take().context("repeat read")?.await?;
+                            let hide = json!({"method":"model/safetyBuffering/updated",
+                                "params":{"threadId":child,"turnId":"live","showBufferingUi":false}});
+                            side.send(DaemonMessage::text(hide.to_string())).await?;
+                            let status = json!({"method":"thread/status/changed",
+                                "params":{"threadId":child,"status":{"type":"idle"}}});
+                            side.send(DaemonMessage::text(status.to_string())).await?;
+                        }
+                        _ => bail!("unexpected native cursor"),
+                    }
+                    json!({"data":[{"itemId":"command","processId":"12","command":"fixture command","cwd":"/fixture"}],"nextCursor":"12"})
+                }
+                method => bail!("unexpected side RPC {method}"),
+            };
+            side.send(DaemonMessage::text(
+                json!({"id":q["id"],"result":result}).to_string(),
+            ))
+            .await?;
+            if gate.is_none() {
+                finished.await?;
+                return anyhow::Ok(());
+            }
+        }
+        bail!("side disconnected before listing commands")
+    });
+    let mut browser = tab(start_web(&socket).await?).await?;
+    for (id, method, params) in [
+        (1, "initialize", json!({})),
+        (2, "thread/resume", json!({"threadId":parent})),
+        (
+            3,
+            "web/sideConversation/open",
+            json!({"threadId":parent,"mode":"new"}),
+        ),
+        (4, "thread/resume", json!({"threadId":child})),
+        (5, list, json!({"threadId":child,"cursor":"11","limit":1})),
+        (6, list, json!({"threadId":child,"cursor":"12","limit":1})),
+        (7, "thread/unsubscribe", json!({"threadId":child})),
+    ] {
+        browser
+            .send(DaemonMessage::text(
+                json!({"id":id,"method":method,"params":params}).to_string(),
+            ))
+            .await?;
+        if id == 6 {
+            continue;
+        }
+        if id == 5 {
+            let live = next(&mut browser).await?;
+            assert_eq!(live["method"], "model/safetyBuffering/updated");
+            assert_eq!(live["params"]["threadId"], child.to_string());
+            assert_eq!(live["params"]["showBufferingUi"], true);
+        }
+        let reply = next(&mut browser).await?;
+        assert_eq!(reply["id"], id);
+        assert!(reply.get("error").is_none(), "{reply}");
+        if id == 3 {
+            assert_eq!(reply["result"]["storage"], "temporary")
+        }
+        if id == 5 {
+            assert_eq!(reply["result"]["data"][0]["command"], "fixture command");
+            assert_eq!(reply["result"]["nextCursor"], "12");
+        }
+    }
+    release.send(()).expect("pending native list");
+    let stale = next(&mut browser).await?;
+    assert_eq!(stale["id"], 6);
+    assert_eq!(stale["error"]["code"], -32602);
+    assert!(stale.get("result").is_none());
+    for (id, method) in [(8, "thread/resume"), (9, "thread/queue/list")] {
+        browser
+            .send(DaemonMessage::text(
+                json!({"id":id,"method":method,"params":{"threadId":child}}).to_string(),
+            ))
+            .await?;
+        assert_eq!(next(&mut browser).await?["id"], id);
+        if id == 8 {
+            let replay = next(&mut browser).await?;
+            assert_eq!(replay["method"], "thread/status/changed");
+            assert_eq!(replay["params"]["threadId"], child.to_string());
+        }
+    }
+    finish.send(()).expect("open native connections");
+    server.await??;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_reads_use_the_daemon_selected_directory_even_in_a_read_only_session()
+-> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let req = |tab: &mut BrowserTab, method: &str, params: Value| {
+        client_message(
+            &json!({"id":7,"method":method,"params":params}).to_string(),
+            tab,
+            "/service",
+        )
+    };
+    let list = "web/worktree/list";
+    let diff = "web/worktree/diff";
+    let params = json!({"threadId":"selected"});
+    assert!(req(&mut tab, list, params.clone()).is_err());
+    req(&mut tab, "thread/resume", params.clone()).map_err(anyhow::Error::msg)?;
+    assert!(req(&mut tab, list, params.clone()).is_err());
+    forward_daemon(
+        r#"{"id":7,"result":{"thread":{"id":"selected","cwd":"/fixture","canAcceptDirectInput":false}}}"#,
+        &mut tab,
+    );
+    let Some(BrowserRequest::Worktree(_, scope, WorktreeRead::List)) =
+        req(&mut tab, list, params.clone()).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a worktree list")
+    };
+    assert_eq!(scope.cwd, Path::new("/fixture"));
+    assert!(scope.matches_readable(&tab));
+    for (method, invalid) in [
+        (list, json!({"threadId":"other"})),
+        (list, json!({"threadId":"selected","cwd":"/other"})),
+        (
+            diff,
+            json!({"threadId":"selected","path":"relative","mode":"branch"}),
+        ),
+        (
+            diff,
+            json!({"threadId":"selected","path":"/fixture","mode":"arbitrary"}),
+        ),
+        (
+            diff,
+            json!({"threadId":"selected","path":"/fixture","mode":"branch","cwd":"/other"}),
+        ),
+    ] {
+        assert!(req(&mut tab, method, invalid).is_err());
+    }
+    for (name, expected) in [
+        ("working", worktree_diff::Mode::Working),
+        ("staged", worktree_diff::Mode::Staged),
+        ("unstaged", worktree_diff::Mode::Unstaged),
+    ] {
+        let selected = json!({"threadId":"selected","path":"/linked checkout","mode":name});
+        assert!(matches!(
+            req(&mut tab, diff, selected),
+            Ok(Some(BrowserRequest::Worktree(_, _, WorktreeRead::Diff(_, mode)))) if mode == expected
+        ));
+    }
+    forward_daemon(
+        r#"{"method":"thread/settings/updated","params":{"threadId":"selected","threadSettings":{"cwd":"/second"}}}"#,
+        &mut tab,
+    );
+    assert!(!scope.matches_readable(&tab));
+    req(&mut tab, "thread/resume", json!({"threadId":"new"})).map_err(anyhow::Error::msg)?;
+    assert!(req(&mut tab, list, params).is_err());
+    Ok(())
+}
+
+#[test]
+fn cancellation_targets_only_pending_saved_searches_from_this_connection() -> anyhow::Result<()> {
+    let mut owner = BrowserTab {
+        daemon_release: Some((0, 171, 0, true)),
+        ..Default::default()
+    };
+    let mut other = BrowserTab {
+        daemon_release: owner.daemon_release,
+        ..Default::default()
+    };
+    let search = |id: Value| {
+        json!({"id":id,"method":"thread/search","params":{"searchTerm":"sample","currentAccountOnly":true}}).to_string()
+    };
+    let cancel =
+        |method: &str, params: Value| json!({"id":9,"method":method,"params":params}).to_string();
+    let target = |id: Value| cancel("thread/search/cancel", json!({"requestId":id}));
+    let send = |tab: &mut BrowserTab, message: String| client_message(&message, tab, "/sample");
+    for id in [json!(3), json!("3")] {
+        assert!(matches!(
+            send(&mut owner, search(id)),
+            Ok(Some(BrowserRequest::Forward(_)))
+        ));
+    }
+    assert!(send(&mut other, target(json!(3))).is_err());
+    assert!(send(&mut owner, target(json!(9))).is_err());
+    assert!(send(&mut owner, search(json!(3))).is_err());
+    assert!(
+        send(
+            &mut owner,
+            r#"{"id":3,"method":"thread/list","params":{}}"#.to_string()
+        )
+        .is_err()
+    );
+    for params in [
+        json!({}),
+        json!({"requestId":null}),
+        json!({"requestId":3,"searchTerm":"other"}),
+    ] {
+        assert!(send(&mut owner, cancel("thread/search/cancel", params)).is_err());
+    }
+    assert!(
+        send(
+            &mut owner,
+            cancel("thread/search/stream/cancel", json!({"requestId":3}))
+        )
+        .is_err()
+    );
+    let Some(BrowserRequest::Forward(message)) =
+        send(&mut owner, target(json!(3))).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected native cancellation")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&message)?,
+        json!({"id":9,"method":"thread/search/cancel","params":{"requestId":3}})
+    );
+    assert!(browser_daemon_message(r#"{"id":9,"result":{}}"#, &mut owner, true).is_some());
+    assert!(forward_daemon(r#"{"id":3,"result":{}}"#, &mut owner));
+    assert!(send(&mut owner, target(json!(3))).is_ok());
+    assert!(
+        browser_daemon_message(
+            r#"{"id":3,"error":{"code":-32600,"message":"thread search cancelled"}}"#,
+            &mut owner,
+            true
+        )
+        .is_some()
+    );
+    assert!(send(&mut owner, target(json!(3))).is_err());
+    assert!(send(&mut owner, target(json!("3"))).is_ok());
+    assert!(
+        browser_daemon_message(
+            r#"{"id":"3","result":{"data":[],"nextCursor":null}}"#,
+            &mut owner,
+            true
+        )
+        .is_some()
+    );
+    assert!(send(&mut owner, target(json!("3"))).is_err());
+    for release in [None, Some((0, 170, 0, true)), Some((0, 171, 0, false))] {
+        let mut tab = BrowserTab {
+            daemon_release: release,
+            ..Default::default()
+        };
+        assert!(send(&mut tab, search(json!(3))).is_ok());
+        assert!(send(&mut tab, target(json!(3))).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn session_search_forwards_the_opaque_cursor_with_the_current_account_filter() -> anyhow::Result<()>
+{
+    let mut tab = BrowserTab::default();
+    let request = |p: Value| json!({"id":5,"method":"thread/search","params":p}).to_string();
+    let p = json!({"searchTerm":"garden","currentAccountOnly":true,"sourceKinds":["cli"],"limit":25,"sortKey":"recency_at","cursor":"next+/=25"});
+    let Some(BrowserRequest::Forward(message)) =
+        client_message(&request(p.clone()), &mut tab, "/workspace").map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a forwarded search")
+    };
+    assert_eq!(serde_json::from_str::<Value>(&message)?["params"], p);
+    for (name, value) in [
+        ("currentAccountOnly", json!(false)),
+        ("cursor", json!({"offset":25})),
+    ] {
+        let mut invalid = p.clone();
+        invalid[name] = value;
+        assert!(client_message(&request(invalid), &mut tab, "/workspace").is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn archived_session_search_requires_current_account_and_named_sources() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let request = |p: &Value| json!({"id":5,"method":"thread/search","params":p}).to_string();
+    let params = json!({
+        "archived": true,
+        "currentAccountOnly": true,
+        "sourceKinds": ["cli", "vscode", "exec", "appServer", "subAgent"],
+        "searchTerm": "garden",
+        "sortKey": "recency_at",
+        "limit": 25,
+        "cursor": "opaque+/=next"
+    });
+    let Some(BrowserRequest::Forward(wire)) =
+        client_message(&request(&params), &mut tab, "/workspace").map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a forwarded archived search")
+    };
+    assert_eq!(serde_json::from_str::<Value>(&wire)?["params"], params);
+    for (name, value) in [
+        ("currentAccountOnly", Value::Null),
+        ("currentAccountOnly", json!(false)),
+        ("sourceKinds", Value::Null),
+        ("sourceKinds", json!([])),
+        ("sourceKinds", json!(["cli", "unknown"])),
+        ("sourceKinds", json!("cli")),
+        ("archived", json!("true")),
+        ("includeAttachedThreads", json!(true)),
+    ] {
+        let mut invalid = params.clone();
+        invalid[name] = value;
+        assert!(client_message(&request(&invalid), &mut tab, "/workspace").is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn browser_actions_preserve_the_threads_permissions() {
+    let mut tab = BrowserTab::default();
+    for (method, params) in [
+        ("thread/delete", json!({"threadId":"sample"})),
+        (
+            "turn/start",
+            json!({"threadId":"sample","input":[],"approvalPolicy":"never"}),
+        ),
+        ("thread/resume", json!({"threadId":"sample","config":{}})),
+    ] {
+        let req = json!({"id":1,"method":method,"params":params}).to_string();
+        assert!(client_message(&req, &mut tab, "/workspace").is_err());
+    }
+    let prompt = r#"{"id":3,"method":"turn/steer","params":{"threadId":"t","expectedTurnId":"a","input":[{"type":"text","text":"hi"}]}}"#;
+    let preview = r#"{"id":4,"method":"thread/items/list","params":{"threadId":"t","turnId":"a","limit":16,"sortDirection":"desc","deferOutput":{"commandExecution":true,"mcpToolCall":true}}}"#;
+    for request in [prompt, preview] {
+        assert!(matches!(
+            client_message(request, &mut tab, "/workspace"),
+            Ok(Some(_))
+        ));
+    }
+}
+
+#[test]
+fn queue_reorder_requires_the_current_writable_session() -> anyhow::Result<()> {
+    let request = |thread: &str| {
+        json!({"id":12,"method":"thread/queue/reorder","params":{"threadId":thread,"queuedSubmissionIds":["c","b","a"]}}).to_string()
+    };
+    let mut tab = BrowserTab::default();
+    tab.thread = Some(serde_json::from_value(
+        json!({"id":"t","cwd":"/fixture", "canAcceptDirectInput":true}),
+    )?);
+    assert!(client_message(&request("t"), &mut tab, "/fixture").is_err());
+    tab.interactive_attachment = true;
+    assert!(client_message(&request("other"), &mut tab, "/fixture").is_err());
+    assert!(matches!(
+        client_message(&request("t"), &mut tab, "/fixture"),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+    tab.thread.as_mut().unwrap().direct_input = Some(false);
+    assert!(client_message(&request("t"), &mut tab, "/fixture").is_err());
+    Ok(())
+}
+
+#[test]
+fn only_outstanding_browser_approval_requests_can_be_answered() {
+    let mut tab = BrowserTab::default();
+    let approval =
+        r#"{"id":77,"method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}"#;
+    let answer = r#"{"id":77,"result":{"decision":"accept"}}"#;
+    assert!(matches!(
+        client_message(answer, &mut tab, "/workspace"),
+        Ok(None)
+    ));
+    assert!(!forward_daemon(
+        r#"{"id":77,"method":"account/chatgptAuthTokens/refresh"}"#,
+        &mut tab
+    ));
+    assert!(matches!(
+        client_message(answer, &mut tab, "/workspace"),
+        Ok(None)
+    ));
+    assert!(forward_daemon(approval, &mut tab));
+    assert!(matches!(
+        client_message(answer, &mut tab, "/workspace"),
+        Ok(Some(_))
+    ));
+    assert!(matches!(
+        client_message(answer, &mut tab, "/workspace"),
+        Ok(None)
+    ));
+    assert!(forward_daemon(approval, &mut tab));
+    assert!(forward_daemon(
+        r#"{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":77}}"#,
+        &mut tab
+    ));
+    assert!(matches!(
+        client_message(answer, &mut tab, "/workspace"),
+        Ok(None)
+    ));
+}
+
+#[test]
+fn new_threads_start_in_the_cli_working_directory() -> anyhow::Result<()> {
+    for (params, expected) in [
+        (json!({}), "/workspace"),
+        (json!({"cwd":null}), "/workspace"),
+        (json!({"cwd":"/selected"}), "/selected"),
+    ] {
+        let payload = json!({"id":11,"method":"thread/start","params":params}).to_string();
+        let mut tab = BrowserTab::default();
+        let BrowserRequest::Forward(text) = client_message(&payload, &mut tab, "/workspace")
+            .map_err(anyhow::Error::msg)?
+            .context("request dropped")?
+        else {
+            bail!("thread/start was not forwarded");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text)?["params"]["cwd"],
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn new_session_reasoning_summary_is_the_only_permitted_config_override() -> anyhow::Result<()> {
+    for value in ["auto", "concise", "detailed", "none"] {
+        let config = json!({"model_reasoning_summary": value});
+        let payload = json!({"id": 3, "method": "thread/start", "params": {"config": config}});
+        let mut tab = BrowserTab::default();
+        let Some(BrowserRequest::Forward(text)) =
+            client_message(&payload.to_string(), &mut tab, "/sample")
+                .map_err(anyhow::Error::msg)?
+        else {
+            bail!("expected session creation to reach the daemon");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text)?["params"],
+            json!({"cwd": "/sample", "config": config})
+        );
+    }
+    for config in [
+        json!(null),
+        json!([]),
+        json!({}),
+        json!({"model_reasoning_summary": null}),
+        json!({"model_reasoning_summary": "unknown"}),
+        json!({"model_reasoning_summary": ["auto"]}),
+        json!({"model_reasoning_summary": "auto", "model": "other"}),
+        json!({"model": "other"}),
+    ] {
+        let payload = json!({"id": 3, "method": "thread/start", "params": {"config": config}});
+        let mut tab = BrowserTab::default();
+        assert!(client_message(&payload.to_string(), &mut tab, "/sample").is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn serves_the_same_pinned_section_as_the_tui_and_limits_section_edits() -> anyhow::Result<()>
+{
+    let html = static_asset(http::Uri::from_static("/"), HeaderMap::new()).await;
+    let body = axum::body::to_bytes(html.into_body(), 1 << 20).await?;
+    assert!(
+        std::str::from_utf8(&body)?.contains(&format!("content=\"{PINNED_THREAD_SECTION_ID}\""))
+    );
+    for (params, allowed) in [
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID}),
+            true,
+        ),
+        (json!({"threadId":"a","sectionId":null}), true),
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID,"beforeThreadId":"b"}),
+            true,
+        ),
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID,"beforeThreadId":"a"}),
+            false,
+        ),
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID,"beforeThreadId":10}),
+            false,
+        ),
+        (
+            json!({"threadId":"a","sectionId":PINNED_THREAD_SECTION_ID,"beforeThreadId":""}),
+            false,
+        ),
+        (
+            json!({"threadId":"a","sectionId":"custom","beforeThreadId":"b"}),
+            false,
+        ),
+        (json!({"threadId":"a","sectionId":"custom"}), false),
+        (json!({"threadId":"a"}), false),
+        (
+            json!({"threadId":"a","sectionId":null,"beforeThreadId":"b"}),
+            false,
+        ),
+    ] {
+        let req = json!({"method":"thread/section/move", "id":1, "params":params});
+        assert_eq!(allow_client_request(&serde_json::from_value(req)?), allowed);
+    }
+    Ok(())
+}
+
+#[test]
+fn human_command_requires_one_listed_one_time_decision() {
+    let mut tab = BrowserTab::default();
+    let request = |command: &str, choices: Value| {
+        json!({"id":91,"method":"item/commandExecution/requestApproval","params":{"kind":"humanCommand","command":command,"availableDecisions":choices}}).to_string()
+    };
+    let answer = |decision: Value| json!({"id":91,"result":{"decision":decision}}).to_string();
+    let choices = json!(["accept", "decline", "cancel"]);
+    for decision in ["accept", "decline", "cancel"] {
+        assert!(forward_daemon(&request("pwd", choices.clone()), &mut tab));
+        for invalid in [
+            json!("acceptForSession"),
+            json!({"acceptWithExecpolicyAmendment":{"execpolicyAmendment":["pwd"]}}),
+            json!({"applyNetworkPolicyAmendment":{}}),
+        ] {
+            assert!(matches!(
+                client_message(&answer(invalid), &mut tab, "/workspace"),
+                Ok(None)
+            ));
+        }
+        assert!(matches!(
+            client_message(
+                r#"{"id":91,"result":{"decision":"accept","grant":true}}"#,
+                &mut tab,
+                "/workspace"
+            ),
+            Ok(None)
+        ));
+        assert!(matches!(
+            client_message(&answer(json!(decision)), &mut tab, "/workspace"),
+            Ok(Some(_))
+        ));
+        assert!(matches!(
+            client_message(&answer(json!(decision)), &mut tab, "/workspace"),
+            Ok(None)
+        ));
+    }
+    for (command, offers) in [("", choices), ("pwd", json!(["decline"]))] {
+        assert!(forward_daemon(&request(command, offers), &mut tab));
+        assert!(matches!(
+            client_message(&answer(json!("accept")), &mut tab, "/workspace"),
+            Ok(None)
+        ));
+        assert!(matches!(
+            client_message(&answer(json!("decline")), &mut tab, "/workspace"),
+            Ok(Some(_))
+        ));
+    }
+}
+
+#[test]
+fn composer_commands_only_allow_catalog_reads_compaction_and_model_settings() -> anyhow::Result<()>
+{
+    for (method, params, allowed) in [
+        ("skills/list", json!({"cwds":["/work"]}), true),
+        ("skills/list", json!({"forceReload":true}), false),
+        ("skills/config/write", json!({"path":"/tmp/skill"}), false),
+        ("model/list", json!({"limit":50,"cursor":null}), true),
+        (
+            "model/list",
+            json!({"limit":50,"cursor":"next","modelProvider":"sample"}),
+            true,
+        ),
+        ("model/list", json!({"modelProvider":null}), true),
+        ("model/list", json!({"modelProvider":{}}), false),
+        ("model/list", json!({"modelProvider":"  "}), false),
+        ("model/list", json!({"modelProvider":"a\nb"}), false),
+        (
+            "model/list",
+            json!({"modelProvider":"sample","baseUrl":"https://example.org"}),
+            false,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","model":"m","effort":"high"}),
+            true,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","serviceTier":null}),
+            true,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","model":"m","serviceTier":"priority"}),
+            true,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","serviceTier":{}}),
+            false,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","serviceTier":""}),
+            false,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","approvalPolicy":"never"}),
+            false,
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"t","sandboxPolicy":{"type":"dangerFullAccess"}}),
+            false,
+        ),
+        ("thread/compact/start", json!({"threadId":"t"}), true),
+        (
+            "thread/shellCommand",
+            json!({"threadId":"t","command":"pwd"}),
+            false,
+        ),
+    ] {
+        let req = json!({"method":method,"id":1,"params":params});
+        assert_eq!(allow_client_request(&serde_json::from_value(req)?), allowed);
+    }
+    Ok(())
+}
+
+#[test]
+fn service_tier_discovery_uses_thread_feature_flags_and_legacy_shared_switch() -> anyhow::Result<()>
+{
+    let fast = json!({"name":"fast_mode","enabled":true});
+    let fast_off = json!({"name":"fast_mode","enabled":false});
+    let ultra = json!({"name":"ultrafast_mode","enabled":true});
+    let ultra_off = json!({"name":"ultrafast_mode","enabled":false});
+    for (features, expected) in [
+        (vec![fast.clone()], json!({"fast":true,"ultrafast":true})),
+        (
+            vec![fast_off.clone()],
+            json!({"fast":false,"ultrafast":false}),
+        ),
+        (
+            vec![fast, ultra_off],
+            json!({"fast":true,"ultrafast":false}),
+        ),
+        (
+            vec![fast_off, ultra],
+            json!({"fast":false,"ultrafast":true}),
+        ),
+        (
+            vec![json!({"name":"other","enabled":true})],
+            json!({"fast":false,"ultrafast":false}),
+        ),
+    ] {
+        assert_eq!(service_tier_flags(&features)?, expected);
+    }
+    assert!(service_tier_flags(&[json!({"name":"fast_mode","enabled":"false"})]).is_err());
+    Ok(())
+}
+
+#[test]
+fn service_tier_reads_and_writes_require_the_selected_writable_thread() {
+    let mut tab = BrowserTab {
+        daemon_release: Some((0, 133, 0, true)),
+        ..Default::default()
+    };
+    let request = |tab: &mut BrowserTab, method, params| {
+        client_message(
+            &json!({"id":1,"method":method,"params":params}).to_string(),
+            tab,
+            "/project",
+        )
+    };
+    for writable in [false, true] {
+        assert!(request(&mut tab, "thread/resume", json!({"threadId":"one"})).is_ok());
+        forward_daemon(&json!({"id":1,"result":{"thread":{"id":"one","cwd":"/project","canAcceptDirectInput":writable}}}).to_string(), &mut tab);
+        for (id, allowed) in [("one", writable), ("two", false)] {
+            assert_eq!(
+                request(&mut tab, "web/serviceTiers/read", json!({"threadId":id})).is_ok(),
+                allowed
+            );
+            assert_eq!(
+                request(
+                    &mut tab,
+                    "thread/settings/update",
+                    json!({"threadId":id,"serviceTier":null})
+                )
+                .is_ok(),
+                allowed
+            );
+        }
+        assert!(
+            request(
+                &mut tab,
+                "web/serviceTiers/read",
+                json!({"threadId":"one","cwd":"/other"})
+            )
+            .is_err()
+        );
+    }
+    tab.daemon_release = Some((0, 132, 0, true));
+    assert!(request(&mut tab, "web/serviceTiers/read", json!({"threadId":"one"})).is_err());
+}
+
+#[test]
+fn web_plan_mode_preserves_native_developer_instructions() -> anyhow::Result<()> {
+    let mut req = json!({"method":"thread/settings/update","id":1,"params":{"threadId":"t","collaborationMode":{"mode":"plan","settings":{"model":"current","reasoning_effort":"high","developer_instructions":null}}}});
+    assert!(allow_client_request(&serde_json::from_value(req.clone())?));
+    req["params"]["collaborationMode"]["settings"]["developer_instructions"] = json!("custom");
+    assert!(!allow_client_request(&serde_json::from_value(req)?));
+    Ok(())
+}
+
+#[test]
+fn file_mentions_search_only_the_daemon_confirmed_directory() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let temp = tempfile::tempdir()?;
+    let repo = temp.path().join("repo");
+    let sub = repo.join("sub");
+    let send =
+        |tab: &mut BrowserTab, id: i64, method: &str, params: Value| -> anyhow::Result<Value> {
+            let text = json!({"id":id,"method":method,"params":params}).to_string();
+            let Some(BrowserRequest::Forward(message)) =
+                client_message(&text, tab, "/work").map_err(anyhow::Error::msg)?
+            else {
+                bail!("request was not forwarded");
+            };
+            Ok(serde_json::from_str(&message)?)
+        };
+    let mention = json!({"threadId":"one","query":"notes"});
+    send(&mut tab, 1, "thread/resume", json!({"threadId":"one"}))?;
+    assert!(forward_daemon(
+        r#"{"id":9,"result":{"thread":{"id":"one","cwd":"/other"}}}"#,
+        &mut tab
+    ));
+    assert!(send(&mut tab, 2, "web/threadFileSearch", mention.clone()).is_err());
+    assert!(forward_daemon(
+        &json!({"id":1,"result":{"thread":{"id":"one","cwd":repo}}}).to_string(),
+        &mut tab
+    ));
+    let result = send(&mut tab, 2, "web/threadFileSearch", mention.clone())?;
+    assert_eq!(result["method"], "fuzzyFileSearch");
+    assert_eq!(result["params"]["roots"], json!([repo]));
+    assert_eq!(result["params"]["query"], "notes");
+    let again = send(&mut tab, 3, "web/threadFileSearch", mention.clone())?;
+    assert!(result["params"]["cancellationToken"].is_string());
+    assert_eq!(
+        result["params"]["cancellationToken"],
+        again["params"]["cancellationToken"]
+    );
+    for (method, params) in [
+        ("fuzzyFileSearch", json!({"roots":["/"],"query":"notes"})),
+        (
+            "web/threadFileSearch",
+            json!({"threadId":"one","query":"notes","roots":["/"]}),
+        ),
+        (
+            "web/threadFileSearch",
+            json!({"threadId":"one","query":"a".repeat(257)}),
+        ),
+        (
+            "web/threadFileSearch",
+            json!({"threadId":"two","query":"notes"}),
+        ),
+    ] {
+        assert!(send(&mut tab, 4, method, params).is_err());
+    }
+    assert!(forward_daemon(
+        &json!({"method":"thread/settings/updated","params":{"threadId":"one","threadSettings":{"cwd":sub}}}).to_string(),
+        &mut tab
+    ));
+    let current = send(&mut tab, 4, "web/threadFileSearch", mention.clone())?;
+    assert_eq!(current["params"]["roots"], json!([sub]));
+    send(&mut tab, 5, "thread/unsubscribe", json!({"threadId":"one"}))?;
+    assert!(send(&mut tab, 6, "web/threadFileSearch", mention).is_err());
+    Ok(())
+}
+
+#[test]
+fn restores_only_the_attached_threads_latest_recorded_usage() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let id = ThreadId::new();
+    let other = ThreadId::new();
+    let filename = format!("rollout-2026-12-02T00-00-00-{id}.jsonl");
+    let parent = home
+        .path()
+        .join(codex_rollout::SESSIONS_SUBDIR)
+        .join("2026/12/02");
+    std::fs::create_dir_all(&parent)?;
+    let path = parent.join(&filename);
+    let record = |last: i64, total: i64, window: i64| {
+        let usage = |n: i64| json!({"input_tokens":n,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"total_tokens":n});
+        json!({"timestamp":"2026-12-02T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":usage(last),"total_token_usage":usage(total),"model_context_window":window},"rate_limits":null}}).to_string()
+    };
+    let marker = json!({"timestamp":"t","type":"turn_context","payload":{"model":"current","cwd":parent,"approval_policy":"on-request","sandbox_policy":{"type":"read-only"}}});
+    let large_tool_output = "z".repeat(9 * 1024 * 1024);
+    let content = format!(
+        "{marker}\n{}\n{}\n{}\n{{\"toolOutput\":\"{large_tool_output}\"}}\n{{",
+        record(521, 6100, 4000),
+        record(409, 9000, 4096),
+        r#"{"timestamp":"t","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":null}}"#
+    );
+    std::fs::write(&path, &content)?;
+    let outside = home.path().join(&filename);
+    std::fs::write(&outside, &content)?;
+    assert!(context::saved_usage(home.path(), &outside, id, None, || false).is_none());
+    assert!(context::saved_usage(home.path(), &path, other, None, || false).is_none());
+    let mut tab = BrowserTab::default();
+    let read =
+        |tab: &mut BrowserTab, request: Value| client_message(&request.to_string(), tab, "/work");
+    let context_request = |thread: ThreadId| json!({"method":"web/threadContext","id":4,"params":{"threadId":thread}});
+    assert!(read(&mut tab, context_request(id)).is_err());
+    read(&mut tab, json!({"id":1,"method":"initialize","params":{}}))
+        .map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        &json!({"id":1,"result":{"codexHome":home.path()}}).to_string(),
+        &mut tab,
+    );
+    read(
+        &mut tab,
+        json!({"id":2,"method":"thread/resume","params":{"threadId":id}}),
+    )
+    .map_err(anyhow::Error::msg)?;
+    // A read-only session can return metadata through thread/read after resume fails.
+    forward_daemon(
+        &json!({"id":2,"error":{"code":-1,"message":"Session is read-only"}}).to_string(),
+        &mut tab,
+    );
+    read(
+        &mut tab,
+        json!({"id":3,"method":"thread/read","params":{"threadId":id}}),
+    )
+    .map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        &json!({"id":3,"result":{"thread":{"id":id,"cwd":"/work","path":path,"model":"current"}}})
+            .to_string(),
+        &mut tab,
+    );
+    assert!(read(&mut tab, context_request(other)).is_err());
+    assert!(
+        read(
+            &mut tab,
+            json!({"id":4,"method":"web/threadContext","params":{"threadId":id,"path":outside}})
+        )
+        .is_err()
+    );
+    let Some(BrowserRequest::ThreadContext(superseded)) =
+        read(&mut tab, context_request(id)).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected pending snapshot");
+    };
+    let Some(BrowserRequest::ThreadContext(latest)) =
+        read(&mut tab, context_request(id)).map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected replacement snapshot");
+    };
+    assert!(superseded.cancel.is_closed());
+    assert!(!latest.cancel.is_closed());
+    for compressed in [false, true] {
+        if compressed {
+            std::fs::write(
+                path.with_extension("jsonl.zst"),
+                zstd::encode_all(content.as_bytes(), 1)?,
+            )?;
+            std::fs::remove_file(&path)?;
+        }
+        let Some(BrowserRequest::ThreadContext(request)) =
+            read(&mut tab, context_request(id)).map_err(anyhow::Error::msg)?
+        else {
+            bail!("expected usage read");
+        };
+        assert!(
+            context::saved_usage(home.path(), &path, id, Some("different"), || false).is_none()
+        );
+        assert!(context::saved_usage(home.path(), &path, id, None, || true).is_none());
+        let snapshot: Value = serde_json::from_str(&request.response())?;
+        let usage = &snapshot["result"]["tokenUsage"];
+        assert_eq!(usage["total"]["totalTokens"], 9000);
+        assert_eq!(usage["last"]["totalTokens"], 409);
+        assert_eq!(usage["modelContextWindow"], 4096);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn tab(
+    addr: SocketAddr,
+) -> anyhow::Result<WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
+    let host = addr.to_string();
+    Ok(connect_async(request(
+        addr,
+        &host,
+        &format!("http://{host}"),
+        &format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}"),
+    )?)
+    .await?
+    .0)
+}
+
+#[cfg(unix)]
+async fn next<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    peer: &mut WebSocketStream<S>,
+) -> anyhow::Result<Value> {
+    let response = tokio::time::timeout(Duration::from_secs(3), peer.next())
+        .await?
+        .context("closed tab")??;
+    Ok(serde_json::from_str(&response.into_text()?)?)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_terminal_uses_a_dedicated_daemon_connection_and_closes_on_account_change()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("terminal.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let (mut browser, mut daemon) = tokio::try_join!(tab(addr), async {
+        let (stream, _) = listener.accept().await?;
+        anyhow::Ok(tokio_tungstenite::accept_async(stream).await?)
+    })?;
+    let wire = |msg: Value| DaemonMessage::text(msg.to_string());
+    browser
+        .send(wire(
+            json!({"id":1,"method":"web/terminal/open","params":{"rows":24,"cols":90}}),
+        ))
+        .await?;
+    let init = next(&mut daemon).await?;
+    assert_eq!(init["method"], "initialize");
+    daemon
+        .send(wire(json!({"id":init["id"],"result":{}})))
+        .await?;
+    assert_eq!(next(&mut daemon).await?["method"], "initialized");
+    let launch = next(&mut daemon).await?;
+    assert_eq!(launch["method"], "command/exec");
+    assert_eq!(launch["params"]["cwd"], "/workspace");
+    assert!(!launch["params"]["command"].as_array().unwrap().is_empty());
+    assert!(Path::new(launch["params"]["env"]["SHELL"].as_str().unwrap()).is_absolute());
+    let size = next(&mut daemon).await?;
+    assert_eq!(size["params"]["size"], json!({"rows":24,"cols":90}));
+    daemon
+        .send(wire(
+            json!({"method":"thread/name/updated","params":{"threadName":"Another conversation"}}),
+        ))
+        .await?;
+    daemon.send(wire(json!({"method":"command/exec/outputDelta","params":{"processId":launch["params"]["processId"],"deltaBase64":"YSBi"}}))).await?;
+    assert_eq!(
+        next(&mut browser).await?,
+        json!({"method":"web/terminal/output","params":{"data":"YSBi"}})
+    );
+    daemon
+        .send(wire(json!({"id":size["id"],"result":{}})))
+        .await?;
+    assert_eq!(next(&mut browser).await?["result"]["cwd"], "/workspace");
+    browser
+        .send(wire(
+            json!({"method":"web/terminal/ack","params":{"bytes":4}}),
+        ))
+        .await?;
+    browser
+        .send(wire(
+            json!({"id":2,"method":"web/terminal/write","params":{"data":"YQ=="}}),
+        ))
+        .await?;
+    let input = next(&mut daemon).await?;
+    assert_eq!(
+        input,
+        json!({"id":2,"method":"command/exec/write","params":{"processId":launch["params"]["processId"],"deltaBase64":"YQ=="}})
+    );
+    daemon.send(wire(json!({"id":2,"result":{}}))).await?;
+    assert_eq!(next(&mut browser).await?, json!({"id":2,"result":{}}));
+    daemon
+        .send(wire(json!({"method":"account/updated","params":{}})))
+        .await?;
+    assert_eq!(
+        next(&mut browser).await?["method"],
+        "web/terminal/accountChanged"
+    );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), daemon.next()).await?,
+        Some(Ok(DaemonMessage::Close(_))) | None
+    ));
+    Ok(())
+}
+
+#[test]
+fn terminal_open_is_a_first_message_and_the_browser_cannot_supply_launch_options() {
+    let open =
+        |params: Value| json!({"id":1,"method":"web/terminal/open","params":params}).to_string();
+    let size = json!({"rows":24,"cols":80});
+    let mut browser = BrowserTab::default();
+    assert!(matches!(
+        client_message(&open(size.clone()), &mut browser, "/workspace"),
+        Ok(Some(BrowserRequest::WorkspaceTerminal(_)))
+    ));
+    assert!(client_message(&open(size.clone()), &mut browser, "/workspace").is_err());
+    for extra in [
+        "command",
+        "cwd",
+        "env",
+        "permissionProfile",
+        "sandboxPolicy",
+    ] {
+        let mut params = size.clone();
+        params[extra] = json!("custom");
+        assert!(client_message(&open(params), &mut BrowserTab::default(), "/workspace").is_err());
+    }
+}
+
+#[test]
+fn project_start_requires_an_exact_id_and_preserves_the_ordinary_start_contract()
+-> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let request = |method, params| json!({"id":7,"method":method,"params":params}).to_string();
+    for params in [
+        json!({"projectId":null}),
+        json!({"projectId":""}),
+        json!({"projectId":" "}),
+        json!({"projectId":"line\nbreak"}),
+        json!({"projectId":17}),
+        json!({"projectId":"p".repeat(257)}),
+        json!({"projectId":"p","config":{"unexpected":true}}),
+        json!({"projectId":"p","ephemeral":true}),
+    ] {
+        assert!(client_message(&request("thread/start", params), &mut tab, "/work").is_err());
+    }
+    assert!(
+        client_message(
+            &request("thread/fork", json!({"threadId":"t","projectId":"p"})),
+            &mut tab,
+            "/work"
+        )
+        .is_err()
+    );
+    for method in [
+        "project/list",
+        "project/read",
+        "project/create",
+        "project/delete",
+    ] {
+        assert!(
+            client_message(
+                &request(method, json!({"projectId":"p"})),
+                &mut tab,
+                "/work"
+            )
+            .is_err()
+        );
+    }
+    let Some(BrowserRequest::ProjectStart(start)) = client_message(
+        &request("thread/start", json!({"projectId":"exact-id"})),
+        &mut tab,
+        "/work",
+    )
+    .map_err(anyhow::Error::msg)?
+    else {
+        bail!("expected a project visibility check");
+    };
+    assert_eq!(
+        start.params,
+        Some(json!({"projectId":"exact-id","cwd":"/work"}))
+    );
+    assert!(tab.opening.is_none());
+    assert!(matches!(
+        client_message(&request("thread/start", json!({})), &mut tab, "/work"),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_start_verifies_each_attempt_and_cancels_changed_authority() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("catalog.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let (browser, primary) = tokio::join!(tab(addr), async {
+        Ok::<_, anyhow::Error>(tokio_tungstenite::accept_async(listener.accept().await?.0).await?)
+    });
+    let mut browser = browser?;
+    let mut primary = primary?;
+    browser
+        .send(DaemonMessage::text(
+            r#"{"id":1,"method":"initialize","params":{}}"#,
+        ))
+        .await?;
+    let _ = primary.next().await.context("initialize browser")??;
+    let init = json!({"id":1,"result":{"userAgent":"codex/0.174.0"}});
+    primary.send(DaemonMessage::text(init.to_string())).await?;
+    assert_eq!(next(&mut browser).await?, init);
+    let member = ThreadId::new();
+    let params =
+        json!({"projectId":"p","cwd":"/choice","config":{"model_reasoning_summary":"concise"}});
+    for (attempt, action) in [
+        "empty",
+        "account/updated",
+        "thread/project/updated",
+        "project/changed",
+        "thread/archived",
+        "thread/deleted",
+        "retry",
+        "wrong project",
+        "ok",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = attempt + 2;
+        let start = json!({"id":id,"method":"thread/start","params":params});
+        browser.send(DaemonMessage::text(start.to_string())).await?;
+        let mut reader = tokio_tungstenite::accept_async(
+            tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await??
+                .0,
+        )
+        .await?;
+        let _ = reader.next().await.context("initialize reader")??;
+        reader.send(DaemonMessage::text(init.to_string())).await?;
+        let _ = reader.next().await.context("initialized")??;
+        let req: Value = serde_json::from_str(
+            reader
+                .next()
+                .await
+                .context("first membership page")??
+                .to_text()?,
+        )?;
+        assert_eq!(req["method"], "thread/list");
+        assert_eq!(req["params"]["projectId"], "p");
+        assert_eq!(req["params"]["currentAccountOnly"], true);
+        assert_eq!(req["params"]["archived"], false);
+        assert_eq!(req["params"]["useStateDbOnly"], true);
+        let side_or_foreign = json!([{"id":member,"projectId":"p","ephemeral":true},{"id":member,"projectId":"p","ephemeral":false,"attachedToThreadId":member},{"id":member,"projectId":"other","ephemeral":false}]);
+        let data = if action == "empty" {
+            side_or_foreign
+        } else {
+            json!([{"id":member,"projectId":"p","ephemeral":false}])
+        };
+        reader
+            .send(DaemonMessage::text(
+                json!({"id":req["id"],"result":{"data":data,"nextCursor":null}}).to_string(),
+            ))
+            .await?;
+        let req: Value =
+            serde_json::from_str(reader.next().await.context("verify project")??.to_text()?)?;
+        if action == "empty" {
+            assert_eq!(req["method"], "thread/list");
+            assert_eq!(req["params"]["sourceKinds"], json!([]));
+            reader
+                .send(DaemonMessage::text(
+                    json!({"id":req["id"],"result":{"data":[],"nextCursor":null}}).to_string(),
+                ))
+                .await?;
+        } else {
+            assert_eq!(req["method"], "project/read");
+            assert_eq!(req["params"], json!({"projectId":"p"}));
+            if action.contains('/') {
+                let note = json!({"method":action,"params":{"reason":"login","threadId":member,"projectId":"p","changeType":"updated"}});
+                primary.send(DaemonMessage::text(note.to_string())).await?;
+                assert_eq!(next(&mut browser).await?, note);
+            } else if action == "retry" {
+                reader.send(DaemonMessage::text(json!({"id":req["id"],"error":{"code":-32000,"message":"Transient lookup error"}}).to_string())).await?;
+            } else {
+                let project = if action == "ok" { "p" } else { "another" };
+                reader.send(DaemonMessage::text(json!({"id":req["id"],"result":{"project":{"id":project,"name":"Same name"}}}).to_string())).await?;
+            }
+        }
+        if action == "ok" {
+            let forwarded: Value = serde_json::from_str(
+                primary
+                    .next()
+                    .await
+                    .context("authorized original start")??
+                    .to_text()?,
+            )?;
+            assert_eq!(forwarded, start);
+            let reply = json!({"id":id,"result":{"thread":{"id":member,"projectId":"p"}}});
+            primary.send(DaemonMessage::text(reply.to_string())).await?;
+            assert_eq!(next(&mut browser).await?, reply);
+        } else {
+            let denied = next(&mut browser).await?;
+            assert_eq!(denied["id"], id);
+            assert!(denied.get("error").is_some());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), primary.next())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_names_cancel_outdated_reads_and_accept_the_next_lookup() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("projects.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let member = ThreadId::new();
+    let notices = [
+        json!({"method":"account/updated","params":{"reason":"login"}}),
+        json!({"method":"project/changed","params":{"projectId":"p","changeType":"updated"}}),
+        json!({"method":"thread/project/updated","params":{"threadId":member,"projectId":null}}),
+        json!({"method":"thread/archived","params":{"threadId":member}}),
+        json!({"method":"project/changed","params":{"projectId":"p","changeType":"deleted"}}),
+    ];
+    let changes = notices.clone();
+    let (detached, closing) = tokio::sync::oneshot::channel();
+    let fake = tokio::spawn(async move {
+        let mut primary = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+        let _ = primary.next().await.context("initialize tab")??;
+        let init = json!({"id":1,"result":{"userAgent":"codex/0.174.0"}});
+        primary.send(DaemonMessage::text(init.to_string())).await?;
+        for step in 0..changes.len() + 2 {
+            let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+            let _ = peer.next().await.context("initialize lookup")??;
+            peer.send(DaemonMessage::text(init.to_string())).await?;
+            let _ = peer.next().await.context("initialized")??;
+            let req: Value = serde_json::from_str(peer.next().await.context("list")??.to_text()?)?;
+            assert_eq!(req["method"], "thread/list");
+            let row = json!({"id":member,"ephemeral":false,"projectId":"p"});
+            let page = json!({"id":req["id"],"result":{"data":[row],"nextCursor":null}});
+            peer.send(DaemonMessage::text(page.to_string())).await?;
+            let req: Value =
+                serde_json::from_str(peer.next().await.context("project")??.to_text()?)?;
+            assert_eq!(req["method"], "project/read");
+            if let Some(note) = changes.get(step) {
+                primary.send(DaemonMessage::text(note.to_string())).await?;
+                assert!(!matches!(
+                    peer.next().await,
+                    Some(Ok(DaemonMessage::Text(_)))
+                ));
+            } else if step == changes.len() {
+                let reply =
+                    json!({"id":req["id"],"result":{"project":{"id":"p","name":"Current"}}});
+                peer.send(DaemonMessage::text(reply.to_string())).await?;
+            } else {
+                detached.send(()).expect("open browser");
+                assert!(!matches!(
+                    peer.next().await,
+                    Some(Ok(DaemonMessage::Text(_)))
+                ));
+                break;
+            }
+        }
+        anyhow::Ok(())
+    });
+    let mut browser = tab(addr).await?;
+    browser
+        .send(DaemonMessage::text(
+            r#"{"id":1,"method":"initialize","params":{}}"#,
+        ))
+        .await?;
+    assert_eq!(
+        next(&mut browser).await?["result"]["userAgent"],
+        "codex/0.174.0"
+    );
+    let read = |id| {
+        DaemonMessage::text(
+            json!({"id":id,"method":"web/catalog/projectNames","params":{"projectIds":["p"]}})
+                .to_string(),
+        )
+    };
+    for (i, note) in notices.iter().enumerate() {
+        let id = 2 + i;
+        browser.send(read(id)).await?;
+        assert_eq!(&next(&mut browser).await?, note);
+        let stale = next(&mut browser).await?;
+        assert_eq!(stale["id"], id);
+        assert_eq!(stale["error"]["code"], -32000);
+        assert!(stale.get("result").is_none());
+    }
+    browser.send(read(10)).await?;
+    assert_eq!(
+        next(&mut browser).await?,
+        json!({"id":10,"result":{"names":{"p":"Current"}}})
+    );
+    browser.send(read(11)).await?;
+    tokio::time::timeout(Duration::from_secs(5), closing).await??;
+    browser.close(None).await?;
+    tokio::time::timeout(Duration::from_secs(5), fake).await???;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn catalog_views_reopen_for_another_account_during_a_pending_lookup() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_owned();
+    let path = home.join("test.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let changed = json!({"method":"account/updated","params":{"reason":"login"}});
+    let notice = changed.clone();
+    let daemon = tokio::spawn(async move {
+        let mut primary = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+        let _ = primary.next().await.context("initialization")??;
+        primary
+            .send(DaemonMessage::text(
+                json!({"id":1,"result":{"codexHome":home}}).to_string(),
+            ))
+            .await?;
+        let mut pending = Vec::new();
+        for step in 0..3 {
+            let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
+            let request: Value =
+                serde_json::from_str(peer.next().await.context("initialize")??.to_text()?)?;
+            assert_eq!(request["method"], "initialize");
+            peer.send(DaemonMessage::text(
+                json!({"id": request["id"],"result":{}}).to_string(),
+            ))
+            .await?;
+            let _ = peer.next().await.context("initialized")??;
+            let request: Value =
+                serde_json::from_str(peer.next().await.context("account")??.to_text()?)?;
+            assert_eq!(request["method"], "account/read");
+            if step == 0 {
+                // Leave the first account read unanswered across the switch.
+                pending.push(peer);
+                primary
+                    .send(DaemonMessage::text(notice.to_string()))
+                    .await?;
+            } else {
+                let result = json!({"account":{"type":"chatgpt"},"userId":"member","workspaceRouting":{"chatgptAccountId":"new"}});
+                peer.send(DaemonMessage::text(
+                    json!({"id":request["id"],"result":result}).to_string(),
+                ))
+                .await?;
+            }
+        }
+        let _ = primary.next().await;
+        anyhow::Ok(())
+    });
+    let mut browser = tab(addr).await?;
+    let request =
+        |id, method| DaemonMessage::text(json!({"id":id,"method":method,"params":{}}).to_string());
+    browser.send(request(1, "initialize")).await?;
+    assert!(next(&mut browser).await?["result"]["codexHome"].is_string());
+    browser.send(request(2, "web/catalogViews/list")).await?;
+    assert_eq!(next(&mut browser).await?, changed);
+    browser.send(request(3, "web/catalogViews/list")).await?;
+    let cancelled = next(&mut browser).await?;
+    assert_eq!(cancelled["id"], 2);
+    assert_eq!(
+        cancelled["error"]["message"],
+        catalog_views::ACCOUNT_CHANGED
+    );
+    let expected = format!("{:x}", Sha256::digest(br#"["chatgpt","member","new"]"#));
+    assert_eq!(
+        next(&mut browser).await?,
+        json!({"id":3,"result":{"owner":expected,"views":[]}})
+    );
+    browser.send(request(4, "web/catalogViews/owner")).await?;
+    assert_eq!(
+        next(&mut browser).await?,
+        json!({"id":4,"result":{"owner":expected,"accountPrincipal":true}})
+    );
+    browser.close(None).await?;
+    daemon.await??;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_appearance_reaches_two_authenticated_tabs_and_survives_a_new_service()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("test.sock");
+    let source = tokio::net::UnixListener::bind(&path)?;
+    let fake = tokio::spawn(async move {
+        // Preferences are bridge-local. Keep the three daemon connections open without handling RPCs.
+        let mut peers = Vec::new();
+        for _ in 0..3 {
+            let (client, _) = source.accept().await?;
+            peers.push(tokio_tungstenite::accept_async(client).await?);
+        }
+        std::future::pending::<()>().await;
+        anyhow::Ok(())
+    });
+    let addr = start_web(&path).await?;
+    let mut one = tab(addr).await?;
+    let mut two = tab(addr).await?;
+    let get = r#"{"id":1,"method":"web/preferences/get","params":{}}"#;
+    let saved = json!({"installationName":"Studio","sessionColorStyle":"background","sessionColors":{"00000000-0000-4000-8000-000000000001":"teal"},"colorScheme":"system","palette":"github-dimmed","activityGroups":"collapsed","mobileActivityGroups":"expanded","sessionListWidth":400,"copyFormat":"markdown","diffLayout":"split","diffWrap":true,"desktopViewerWrap":false,"desktopViewerFontSize":24,"mobileViewerFontSize":11,"desktopFontSizes":{"prompt":17,"reply":23},"mobileFontSizes":{"other":14},"desktopHeader":{"effort":false},"mobileHeader":{"usageWeekly":false}});
+    two.send(DaemonMessage::text(get)).await?;
+    assert_eq!(
+        next(&mut two).await?["result"],
+        json!({"colorScheme":"system","palette":"github","activityGroups":"auto"})
+    );
+    one.send(DaemonMessage::text(
+        r#"{"id":2,"method":"web/preferences/update","params":{"installationName":" Studio ","sessionColorStyle":"background","sessionColors":{"00000000-0000-4000-8000-000000000001":"teal"},"palette":"github-dimmed","desktopActivityGroups":"collapsed","mobileActivityGroups":"expanded","sessionListWidth":400,"copyFormat":"markdown","diffLayout":"split","diffWrap":true,"desktopViewerWrap":false,"desktopViewerFontSize":24,"mobileViewerFontSize":11,"desktopFontSizes":{"prompt":17,"reply":23},"mobileFontSizes":{"other":14},"desktopHeader":{"effort":false},"mobileHeader":{"usageWeekly":false}}}"#,
+    ))
+    .await?;
+    assert_eq!(next(&mut one).await?, json!({"id":2,"result":saved}));
+    let note = json!({"method":"web/preferences/changed","params":saved});
+    assert_eq!(next(&mut one).await?, note);
+    assert_eq!(next(&mut two).await?, note);
+    one.send(DaemonMessage::text(
+        r#"{"id":3,"method":"web/preferences/update","params":{"palette":null}}"#,
+    ))
+    .await?;
+    assert_eq!(next(&mut one).await?["error"]["code"], -32602);
+    one.send(DaemonMessage::text(
+        r#"{"id":3,"method":"web/preferences/update","params":{"installationName":"bad\nname"}}"#,
+    ))
+    .await?;
+    let rejected = next(&mut one).await?;
+    assert_eq!(rejected["error"]["code"], -32602);
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("one line of up to 64")
+    );
+    let mut another = tab(start_web(&path).await?).await?;
+    another.send(DaemonMessage::text(get)).await?;
+    assert_eq!(next(&mut another).await?["result"], saved);
+    let auto = json!({"colorScheme":"system","palette":"github-dimmed","activityGroups":"collapsed","diffWrap":false,"desktopViewerFontSize":24,"mobileViewerFontSize":11,"desktopFontSizes":{"reply":23}});
+    two.send(DaemonMessage::text(
+        r#"{"id":4,"method":"web/preferences/update","params":{"installationName":"","sessionColorStyle":"marker","sessionColors":{"00000000-0000-4000-8000-000000000001":null},"activityGroups":"collapsed","sessionListWidth":null,"copyFormat":"raw","diffLayout":"auto","diffWrap":false,"desktopFontSizes":{"prompt":null},"mobileFontSizes":{"other":null},"desktopHeader":{"effort":true},"mobileHeader":{"usageWeekly":true}}}"#,
+    ))
+    .await?;
+    assert_eq!(next(&mut two).await?, json!({"id":4,"result":auto}));
+    let changed = json!({"method":"web/preferences/changed","params":auto});
+    assert_eq!(next(&mut two).await?, changed);
+    assert_eq!(next(&mut one).await?, changed);
+    another.send(DaemonMessage::text(get)).await?;
+    assert_eq!(next(&mut another).await?["result"], auto);
+    fake.abort();
+    Ok(())
+}
+
+#[test]
+fn permission_discovery_and_write_require_the_same_live_interactive_attachment()
+-> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut tab = BrowserTab::default();
+    let req = |tab: &mut BrowserTab, id: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":id,"method":method,"params":params}).to_string(),
+            tab,
+            "/work",
+        )
+    };
+    let open = |tab: &mut BrowserTab,
+                id: i64,
+                method: &str,
+                thread: &str,
+                writable: bool|
+     -> anyhow::Result<()> {
+        req(tab, id, method, json!({"threadId":thread})).map_err(anyhow::Error::msg)?;
+        forward_daemon(&json!({"id":id,"result":{"thread":{"id":thread,"cwd":home.path(),"canAcceptDirectInput":writable}}}).to_string(),tab);
+        Ok(())
+    };
+    let set = |tab: &mut BrowserTab, id: &str, mode: &str| {
+        req(
+            tab,
+            13,
+            "web/permissionModes/set",
+            json!({"threadId":id,"id": mode}),
+        )
+    };
+    let catalog = || {
+        vec![
+            codex_app_server_protocol::PermissionProfileSummary {
+                id: ":workspace".into(),
+                description: None,
+                allowed: true,
+            },
+            codex_app_server_protocol::PermissionProfileSummary {
+                id: "repo-ro".into(),
+                description: Some("Example".into()),
+                allowed: true,
+            },
+            codex_app_server_protocol::PermissionProfileSummary {
+                id: ":danger-full-access".into(),
+                description: None,
+                allowed: false,
+            },
+        ]
+    };
+    let route = |tab: &BrowserTab, req: BrowserRequest| -> PermissionRoute {
+        let BrowserRequest::PermissionModes(id, scope, request) = req else {
+            panic!("expected permission mode request")
+        };
+        PermissionReply {
+            id,
+            scope,
+            request,
+            modes: Ok(permission_modes(
+                catalog(),
+                &PermissionLimits::default(),
+                false,
+            )),
+        }
+        .route(tab)
+    };
+    assert!(set(&mut tab, "one", ":workspace").is_err());
+    open(&mut tab, 1, "thread/resume", "one", true)?;
+    for (mode, expected) in [
+        (
+            ":workspace",
+            json!({"threadId":"one","permissions":":workspace","approvalPolicy":"on-request","approvalsReviewer":"user"}),
+        ),
+        ("repo-ro", json!({"threadId":"one","permissions":"repo-ro"})),
+    ] {
+        let request = set(&mut tab, "one", mode)
+            .map_err(anyhow::Error::msg)?
+            .unwrap();
+        let PermissionRoute::Daemon(message) = route(&tab, request) else {
+            bail!("expected a settings write")
+        };
+        let actual: Value = serde_json::from_str(&message)?;
+        assert_eq!(actual["method"], "thread/settings/update");
+        assert_eq!(actual["params"], expected);
+    }
+    for id in [
+        "unlisted",
+        " :workspace",
+        ":approve-for-me",
+        ":danger-full-access",
+    ] {
+        let request = set(&mut tab, "one", id)
+            .map_err(anyhow::Error::msg)?
+            .unwrap();
+        let PermissionRoute::Browser(message) = route(&tab, request) else {
+            bail!("unchecked profile forwarded")
+        };
+        assert!(message.get("error").is_some());
+    }
+    for (method, params) in [
+        (
+            "web/permissionModes/set",
+            json!({"threadId":"one","id":":workspace","approvalPolicy":"never"}),
+        ),
+        (
+            "thread/settings/update",
+            json!({"threadId":"one","permissions":":workspace"}),
+        ),
+        (
+            "web/permissionModes/list",
+            json!({"threadId":"one","cwd":"/elsewhere"}),
+        ),
+        ("configRequirements/read", json!({})),
+        ("experimentalFeature/list", json!({"threadId":"one"})),
+    ] {
+        assert!(req(&mut tab, 10, method, params).is_err());
+    }
+    let pending = set(&mut tab, "one", ":workspace")
+        .map_err(anyhow::Error::msg)?
+        .unwrap();
+    req(&mut tab, 2, "thread/resume", json!({"threadId":"two"})).map_err(anyhow::Error::msg)?;
+    assert!(set(&mut tab, "one", ":workspace").is_err());
+    assert!(set(&mut tab, "two", ":workspace").is_err());
+    assert!(matches!(route(&tab, pending), PermissionRoute::Browser(_)));
+    forward_daemon(
+        r#"{"id":2,"error":{"code":-1,"message":"writer unavailable"}}"#,
+        &mut tab,
+    );
+    open(&mut tab, 3, "thread/read", "two", true)?;
+    assert!(set(&mut tab, "two", ":workspace").is_err());
+    open(&mut tab, 4, "thread/resume", "two", false)?;
+    assert!(set(&mut tab, "two", ":workspace").is_err());
+    open(&mut tab, 5, "thread/resume", "two", true)?;
+    let pending = set(&mut tab, "two", ":workspace")
+        .map_err(anyhow::Error::msg)?
+        .unwrap();
+    forward_daemon(&json!({"method":"thread/settings/updated","params":{"threadId":"two","threadSettings":{"cwd":home.path().join("other")}}}).to_string(),&mut tab);
+    assert!(matches!(route(&tab, pending), PermissionRoute::Browser(_)));
+    Ok(())
+}
+
+#[test]
+fn manual_read_state_requires_one_matching_eligible_row_and_the_displayed_revision()
+-> anyhow::Result<()> {
+    let id = ThreadId::new().to_string();
+    let other = ThreadId::new().to_string();
+    let read = json!({"firstUnread":null,"revision":"seen"});
+    let unread = json!({"firstUnread":{"type":"threadStart"},"revision":"changed"});
+    let row = json!({"id":id,"ephemeral":false,"attachedToThreadId":null});
+    let params = json!({"threadId":id,"expectedRevision":"seen","operation":{"type":"unread"}});
+    let parse = |params: Value| {
+        let result = client_message(
+            &json!({"id":3,"method":"web/catalog/readState/update","params":params}).to_string(),
+            &mut BrowserTab::default(),
+            "/fixture",
+        );
+        match result {
+            Ok(Some(BrowserRequest::CatalogMark(mark))) => Some(mark),
+            _ => None,
+        }
+    };
+    for bad in [
+        json!({"threadId":"invalid"}),
+        json!({"expectedRevision":""}),
+        json!({"unexpected":true}),
+        json!({"operation":{"type":"other"}}),
+        json!({"operation":{"type":"unread","extra":true}}),
+    ] {
+        let mut input = params.clone();
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        assert!(parse(input).is_none());
+    }
+    let mark = parse(params.clone()).context("valid catalog action")?;
+    for bad in [
+        json!({"data":[],"readStates":{&id:read}}),
+        json!({"data":[row,{"id":other}],"readStates":{&id:read}}),
+        json!({"data":[{"id":other,"ephemeral":false}],"readStates":{&id:read}}),
+        json!({"data":[row],"readStates":{&other:read}}),
+        json!({"data":[row],"readStates":null}),
+        json!({"data":[{"id":id,"ephemeral":true}],"readStates":{&id:read}}),
+        json!({"data":[{"id":id,"ephemeral":false,"attachedToThreadId":other}],"readStates":{&id:read}}),
+    ] {
+        assert!(mark.receipt_from_page(&bad).is_none());
+    }
+    let snapshot = |r: &Value| {
+        mark.receipt_from_page(&json!({"data":[row],"readStates":{&id:r}}))
+            .context("valid receipt")
+    };
+    let message = mark.update(snapshot(&read)).map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&message)?,
+        json!({"id":3,"method":"thread/readState/update","params":params})
+    );
+    let conflict = mark.update(snapshot(&unread)).expect_err("stale revision");
+    assert_eq!(
+        serde_json::from_str::<Value>(&conflict)?["error"]["data"],
+        json!({"reason":"readStateConflict","readState":unread})
+    );
+    let mut clear = params.clone();
+    clear["operation"] = json!({"type":"read"});
+    clear["expectedRevision"] = json!("changed");
+    let clear = parse(clear).context("valid read")?;
+    assert!(clear.update(snapshot(&unread)).is_ok());
+    assert!(mark.update(Err(anyhow::anyhow!("Unavailable"))).is_err());
+    Ok(())
+}
+
+#[test]
+fn read_receipts_require_the_selected_view_and_its_observed_revision() -> anyhow::Result<()> {
+    let req = |tab: &mut BrowserTab, id: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":id,"method":method,"params":params}).to_string(),
+            tab,
+            "/work",
+        )
+    };
+    let receipt =
+        |rev: &str| json!({"firstUnread":{"type":"turn","turnId":"result"},"revision":rev});
+    let params = |thread: &str, rev: &str| json!({"threadId":thread,"operation":{"type":"read"},"expectedRevision":rev});
+    let reply = |tab: &mut BrowserTab, id: i64, thread: &str, rev: &str| {
+        forward_daemon(&json!({"id":id,"result":{"thread":{"id":thread,"cwd":"/work"},"readState":receipt(rev)}}).to_string(),tab);
+    };
+    let push = |tab: &mut BrowserTab, thread: &str, rev: &str| {
+        forward_daemon(&json!({"method":"thread/readState/changed","params":{"threadId":thread,"readState":receipt(rev)}}).to_string(),tab);
+    };
+    let update = "thread/readState/update";
+    let mut tab = BrowserTab::default();
+    req(&mut tab, 1, "thread/read", json!({"threadId":"a"})).map_err(anyhow::Error::msg)?;
+    reply(&mut tab, 1, "a", "v1");
+    assert!(req(&mut tab, 2, update, params("a", "v1")).is_err());
+    req(&mut tab, 3, "thread/resume", json!({"threadId":"a"})).map_err(anyhow::Error::msg)?;
+    reply(&mut tab, 3, "a", "v1");
+    req(&mut tab, 4, "thread/read", json!({"threadId":"a"})).map_err(anyhow::Error::msg)?;
+    push(&mut tab, "a", "v2");
+    reply(&mut tab, 4, "a", "v1");
+    for malformed in [
+        params("other", "v2"),
+        params("a", ""),
+        json!({"threadId":"a","operation":{"type":"unread"},"expectedRevision":"v2"}),
+        json!({"threadId":"a","operation":{"type":"read","extra":true},"expectedRevision":"v2"}),
+        json!({"threadId":"a","operation":{"type":"read"},"expectedRevision":"v2","extra":true}),
+    ] {
+        assert!(req(&mut tab, 5, update, malformed).is_err());
+    }
+    let Err(stale) = req(&mut tab, 6, update, params("a", "v1")) else {
+        bail!("forwarded stale receipt")
+    };
+    let error: Value = serde_json::from_str(&stale)?;
+    assert_eq!(
+        error["error"]["data"],
+        json!({"reason":"readStateConflict","readState":receipt("v2")})
+    );
+    assert!(matches!(
+        req(&mut tab, 7, update, params("a", "v2")),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+    req(&mut tab, 8, "thread/resume", json!({"threadId":"b"})).map_err(anyhow::Error::msg)?;
+    assert!(req(&mut tab, 9, update, params("a", "v2")).is_err());
+    forward_daemon(
+        r#"{"id":8,"error":{"code":-1,"message":"writer unavailable"}}"#,
+        &mut tab,
+    );
+    req(&mut tab, 10, "thread/read", json!({"threadId":"b"})).map_err(anyhow::Error::msg)?;
+    reply(&mut tab, 10, "b", "frozen");
+    push(&mut tab, "b", "unseen");
+    assert!(req(&mut tab, 11, update, params("b", "unseen")).is_err());
+    assert!(matches!(
+        req(&mut tab, 12, update, params("b", "frozen")),
+        Ok(Some(BrowserRequest::Forward(_)))
+    ));
+    forward_daemon(
+        r#"{"method":"thread/archived","params":{"threadId":"b"}}"#,
+        &mut tab,
+    );
+    assert!(req(&mut tab, 13, update, params("b", "frozen")).is_err());
+    Ok(())
+}
+
+#[test]
+fn permission_catalog_preserves_managed_constraints_and_guardian_selection() -> anyhow::Result<()> {
+    let catalog = || {
+        [
+            ":workspace",
+            ":danger-full-access",
+            ":read-only",
+            "local-demo",
+        ]
+        .map(|id| codex_app_server_protocol::PermissionProfileSummary {
+            id: id.into(),
+            description: None,
+            allowed: true,
+        })
+        .to_vec()
+    };
+    let limits: PermissionLimits = serde_json::from_value(
+        json!({"allowedPermissionProfiles":{":workspace":true,":read-only":true,":danger-full-access":true,"local-demo":false},"allowedApprovalsReviewers":["user"],"allowedApprovalPolicies":["on-request"],"allowedSandboxModes":["workspace-write","read-only"]}),
+    )?;
+    let rows = permission_modes(catalog(), &limits, true);
+    assert_eq!(
+        rows.iter()
+            .filter(|m| m.disabled_reason.is_none())
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        [":workspace", ":read-only"]
+    );
+    assert!(
+        rows.iter()
+            .any(|m| m.id == ":danger-full-access" && m.requires_confirmation)
+    );
+    assert!(
+        rows.iter()
+            .any(|m| m.id == "local-demo" && m.disabled_reason.is_some())
+    );
+    assert!(
+        permission_modes(catalog(), &PermissionLimits::default(), false)
+            .iter()
+            .all(|m| m.id != ":approve-for-me")
+    );
+    assert_eq!(
+        mode_settings(":approve-for-me"),
+        (":workspace", Some("on-request"), Some("auto_review"))
+    );
+    Ok(())
+}
+
+#[test]
+fn url_elicitations_accept_only_the_owning_attachment_and_plain_actions() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let attach = |tab: &mut BrowserTab, thread: &str, writable: bool| -> anyhow::Result<()> {
+        client_message(
+            &json!({"id":1,"method":"thread/resume","params":{"threadId":thread}}).to_string(),
+            tab,
+            "/work",
+        )
+        .map_err(anyhow::Error::msg)?;
+        assert!(forward_daemon(&json!({"id":1,"result":{"thread":{"id":thread,"cwd":"/work","canAcceptDirectInput":writable}}}).to_string(),tab));
+        Ok(())
+    };
+    let mut params = json!({"threadId":"one","turnId":null,"serverName":"sample","environmentId":null,"mode":"url","message":"Finish the setup.","url":"https://example.org/join?code=sample","elicitationId":"setup"});
+    let offer = |tab: &mut BrowserTab, p: &Value| {
+        forward_daemon(
+            &json!({"id":82,"method":"mcpServer/elicitation/request","params":p}).to_string(),
+            tab,
+        )
+    };
+    let reply = |tab: &mut BrowserTab, r: Value| {
+        matches!(
+            client_message(&json!({"id":82,"result":r}).to_string(), tab, "/work"),
+            Ok(Some(_))
+        )
+    };
+    let answer = |action: &str| json!({"action":action,"content":null,"_meta":null});
+    assert!(!offer(&mut tab, &params));
+    attach(&mut tab, "other", true)?;
+    assert!(!offer(&mut tab, &params));
+    attach(&mut tab, "one", false)?;
+    assert!(!offer(&mut tab, &params));
+    attach(&mut tab, "one", true)?;
+    for mode in [
+        "form",
+        "openai/form",
+        "openaiForm",
+        "openai/userVerification",
+    ] {
+        let mut foreign = params.clone();
+        foreign["mode"] = json!(mode);
+        foreign["title"] = json!("Synthetic validation");
+        foreign["description"] = json!("Proof required");
+        foreign["challenge"] = json!("sample");
+        foreign["requestedSchema"] = json!({"type":"object","properties":{}});
+        assert!(!offer(&mut tab, &foreign));
+        assert!(!reply(&mut tab, answer("accept")));
+    }
+    for action in ["accept", "decline", "cancel"] {
+        assert!(offer(&mut tab, &params));
+        for invalid in [
+            json!({"action":"accept","content":{"code":"1234"}}),
+            json!({"action":"accept","_meta":{"proof":"x"}}),
+            json!({"action":"accept","extra":null}),
+            json!({"decision":"accept"}),
+            answer("approve"),
+        ] {
+            assert!(!reply(&mut tab, invalid));
+        }
+        assert!(reply(&mut tab, answer(action)));
+        assert!(!reply(&mut tab, answer(action)));
+    }
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
+        &json!({"method":"serverRequest/resolved","params":{"threadId":"other","requestId":82}})
+            .to_string(),
+        &mut tab
+    ));
+    assert!(reply(&mut tab, answer("decline")));
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
+        &json!({"method":"serverRequest/resolved","params":{"threadId":"one","requestId":82}})
+            .to_string(),
+        &mut tab
+    ));
+    assert!(!reply(&mut tab, answer("accept")));
+    assert!(offer(&mut tab, &params));
+    attach(&mut tab, "other", true)?;
+    assert!(!reply(&mut tab, answer("accept")));
+    attach(&mut tab, "one", true)?;
+    assert!(!reply(&mut tab, answer("accept")));
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
+        r#"{"method":"account/updated","params":{"reason":"workspaceRoutingReady"}}"#,
+        &mut tab
+    ));
+    assert!(reply(&mut tab, answer("cancel")));
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
+        r#"{"method":"account/updated","params":{}}"#,
+        &mut tab
+    ));
+    assert!(!reply(&mut tab, answer("accept")));
+    params["serverName"] = json!("codex_apps");
+    assert!(!offer(&mut tab, &params));
+    params["serverName"] = json!("sample");
+    params["turnId"] = json!("correlated-turn");
+    for link in [
+        "http://example.org",
+        "javascript:alert(1)",
+        "https://name:pass@example.org",
+        "https://exam\nple.org",
+        "relative",
+    ] {
+        params["url"] = json!(link);
+        assert!(offer(&mut tab, &params));
+        assert!(!reply(&mut tab, answer("accept")));
+        assert!(reply(&mut tab, answer("cancel")));
+    }
+    Ok(())
+}
+
+#[test]
+fn mcp_forms_validate_the_offered_fields_and_preserve_integer_digits() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    client_message(
+        r#"{"id":1,"method":"thread/resume","params":{"threadId":"one"}}"#,
+        &mut tab,
+        "/project",
+    )
+    .map_err(anyhow::Error::msg)?;
+    assert!(forward_daemon(
+        r#"{"id":1,"result":{"thread":{"id":"one","cwd":"/project","canAcceptDirectInput":true}}}"#,
+        &mut tab
+    ));
+    let mut params = json!({"threadId":"one","serverName":"sample","mode":"form","message":"Choose report settings.","requestedSchema":{
+        "type":"object","required":["revision","format"],"properties":{
+            "revision":{"type":"integer","minimum":9007199254740992.0},
+            "format":{"type":"string","oneOf":[{"const":"full","title":"Full report"}]},
+            "percent":{"type":"number","minimum":0.125,"maximum":99.5},
+            "enabled":{"type":"boolean"},"note":{"type":"string","maxLength":1},
+            "labels":{"type":"array","items":{"type":"string","enum":["one","two"]},"maxItems":1}
+        }
+    }});
+    let offer = |tab: &mut BrowserTab, p: &Value| {
+        forward_daemon(
+            &json!({"id":82,"method":"mcpServer/elicitation/request","params":p}).to_string(),
+            tab,
+        )
+    };
+    let send = |tab: &mut BrowserTab, result: Value| {
+        client_message(
+            &json!({"id":82,"result":result}).to_string(),
+            tab,
+            "/project",
+        )
+        .unwrap()
+    };
+    assert!(offer(&mut tab, &params));
+    let required = json!({"revision":"9007199254740993","format":"full"});
+    for (key, value) in [
+        ("revision", json!("9007199254740991")),
+        ("revision", json!("18446744073709551616")),
+        ("revision", json!("9.5")),
+        ("format", json!("Full report")),
+        ("percent", json!("101")),
+        ("percent", json!("NaN")),
+        ("enabled", json!("false")),
+        ("labels", json!(["one", "two"])),
+        ("labels", json!(["three"])),
+        ("note", json!("ab")),
+        ("other", json!(1)),
+    ] {
+        let mut content = required.clone();
+        content[key] = value;
+        assert!(send(&mut tab, json!({"action":"accept","content":content})).is_none());
+    }
+    for result in [
+        json!({"action":"accept","content":{"revision":"9007199254740993"}}),
+        json!({"action":"accept","_meta":{"extra":true},"content":required}),
+        json!({"action":"decline","content":required}),
+    ] {
+        assert!(send(&mut tab, result).is_none());
+    }
+    let Some(BrowserRequest::Forward(message)) = send(
+        &mut tab,
+        json!({"action":"accept","content":{"revision":"9007199254740993","format":"full","enabled":false,"percent":"0.25","note":"🌿","labels":["one"]}}),
+    ) else {
+        anyhow::bail!("form response was dropped")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&message)?["result"]["content"],
+        json!({"revision":9007199254740993_u64,"format":"full","enabled":false,"percent":0.25,"note":"🌿","labels":["one"]})
+    );
+    assert!(send(&mut tab, json!({"action":"cancel"})).is_none());
+    for (number, lower, upper) in [
+        ("9007199254740993", "9007199254740992", "9007199254740994"),
+        (
+            "-9007199254740993",
+            "-9007199254740994",
+            "-9007199254740992",
+        ),
+        (
+            "18446744073709551615",
+            "18446744073709551614",
+            "18446744073709551616",
+        ),
+        (
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "-9223372036854775807",
+        ),
+    ] {
+        let exact = serde_json::from_str::<Value>(number)?;
+        let schema = json!({"type":"integer","minimum":exact,"maximum":exact,"default":exact});
+        params["requestedSchema"]["properties"]["revision"] = schema;
+        let frame =
+            json!({"id":82,"method":"mcpServer/elicitation/request","params":params}).to_string();
+        let offered = browser_daemon_message(&frame, &mut tab, true).expect("attached form");
+        let form: Value = serde_json::from_str(&offered)?;
+        let revision = &form["params"]["requestedSchema"]["properties"]["revision"];
+        for key in ["default", "minimum", "maximum"] {
+            assert_eq!(revision[key], number);
+        }
+        let reply = |value| json!({"action":"accept","content":{"revision":value,"format":"full"}});
+        for invalid in [lower, upper] {
+            assert!(send(&mut tab, reply(invalid)).is_none());
+        }
+        let Some(BrowserRequest::Forward(wire)) = send(&mut tab, reply(number)) else {
+            anyhow::bail!("exact form integer was rejected");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&wire)?["result"]["content"]["revision"],
+            exact
+        );
+    }
+    assert!(offer(&mut tab, &params));
+    assert!(forward_daemon(
+        r#"{"method":"serverRequest/resolved","params":{"threadId":"one","requestId":82}}"#,
+        &mut tab
+    ));
+    assert!(send(&mut tab, json!({"action":"accept","content":required})).is_none());
+    params["_meta"] = json!({"codex_approval_kind":"mcp_tool_call"});
+    assert!(!offer(&mut tab, &params));
+    params["_meta"] = Value::Null;
+    params["requestedSchema"]["required"] = json!(["missing"]);
+    assert!(!offer(&mut tab, &params));
+    Ok(())
+}
+
+#[test]
+fn session_goals_read_only_the_confirmed_owner_and_redact_superseded_results() -> anyhow::Result<()>
+{
+    let mut tab = BrowserTab::default();
+    let rpc = |tab: &mut BrowserTab, id: i64, method: &str, params: Value| {
+        client_message(
+            &json!({"id":id,"method":method,"params":params}).to_string(),
+            tab,
+            "/project",
+        )
+    };
+    let attach = |tab: &mut BrowserTab, owner: &str| -> anyhow::Result<()> {
+        rpc(tab, 1, "thread/resume", json!({"threadId":owner})).map_err(anyhow::Error::msg)?;
+        assert!(forward_daemon(&json!({"id":1,"result":{"thread":{"id":owner,"cwd":"/project","canAcceptDirectInput":true}}}).to_string(),tab));
+        Ok(())
+    };
+    let sample = |owner: &str| json!({"threadId":owner,"objective":"Restore the sample workspace","status":"active","tokenBudget":null,"tokensUsed":0,"timeUsedSeconds":0,"createdAt":1,"updatedAt":1});
+    let update = |owner: &str, nested: &str| {
+        json!({"method":"thread/goal/updated","params":{"threadId":owner,"turnId":null,"goal":sample(nested)}}).to_string()
+    };
+    let clear = |owner: &str| {
+        json!({"method":"thread/goal/cleared","params":{"threadId":owner}}).to_string()
+    };
+    assert!(rpc(&mut tab, 2, "thread/goal/get", json!({"threadId":"one"})).is_err());
+    assert!(!forward_daemon(&update("one", "one"), &mut tab));
+    attach(&mut tab, "one")?;
+    for method in ["thread/goal/set", "thread/goal/clear"] {
+        assert!(rpc(&mut tab, 2, method, json!({"threadId":"one"})).is_err());
+    }
+    for params in [
+        json!({"threadId":"two"}),
+        json!({"threadId":"one","objective":"foo"}),
+        json!({}),
+    ] {
+        assert!(rpc(&mut tab, 2, "thread/goal/get", params).is_err());
+    }
+    let get = |tab: &mut BrowserTab, id: i64, owner: &str| {
+        rpc(tab, id, "thread/goal/get", json!({"threadId":owner})).map_err(anyhow::Error::msg)
+    };
+    let response = |tab: &mut BrowserTab, id: i64, g: Value| -> anyhow::Result<Value> {
+        Ok(serde_json::from_str(
+            &tab.goal_response(&json!({"id":id,"result":{"goal":g}}).to_string())
+                .context("reply")?,
+        )?)
+    };
+    assert!(get(&mut tab, 2, "one")?.is_some());
+    assert!(get(&mut tab, 3, "one").is_err());
+    assert!(forward_daemon(&update("one", "one"), &mut tab));
+    assert!(forward_daemon(&clear("one"), &mut tab));
+    assert!(!forward_daemon(&clear("two"), &mut tab));
+    assert!(!forward_daemon(&update("two", "two"), &mut tab));
+    assert!(!forward_daemon(&update("one", "two"), &mut tab));
+    assert_eq!(
+        response(&mut tab, 2, sample("one"))?["result"]["goal"],
+        sample("one")
+    );
+    let safe = 9_007_199_254_740_991_i64;
+    for (budget, used, browser_budget, browser_used) in [
+        (safe, safe, json!(safe), json!(safe)),
+        (safe + 1, 0, json!("9007199254740992"), json!(0)),
+        (1, safe + 2, json!(1), json!("9007199254740993")),
+        (
+            i64::MAX,
+            i64::MAX,
+            json!(i64::MAX.to_string()),
+            json!(i64::MAX.to_string()),
+        ),
+    ] {
+        get(&mut tab, 2, "one")?;
+        let mut goal = sample("one");
+        goal["tokenBudget"] = json!(budget);
+        goal["tokensUsed"] = json!(used);
+        let read = response(&mut tab, 2, goal.clone())?;
+        assert_eq!(read["result"]["goal"]["tokenBudget"], browser_budget);
+        assert_eq!(read["result"]["goal"]["tokensUsed"], browser_used);
+        let update = json!({
+            "method":"thread/goal/updated",
+            "params":{"threadId":"one","turnId":"turn","goal":goal}
+        });
+        let wire = update.to_string();
+        let forwarded = browser_daemon_message(&wire, &mut tab, true).context("goal update")?;
+        let mut expected = update;
+        expected["params"]["goal"]["tokenBudget"] = browser_budget;
+        expected["params"]["goal"]["tokensUsed"] = browser_used;
+        assert_eq!(serde_json::from_str::<Value>(&forwarded)?, expected);
+    }
+    get(&mut tab, 3, "one")?;
+    let foreign = response(&mut tab, 3, sample("two"))?;
+    assert!(foreign.get("result").is_none());
+    assert_eq!(foreign["error"]["code"], -32603);
+    get(&mut tab, 4, "one")?;
+    attach(&mut tab, "two")?;
+    assert_eq!(
+        response(&mut tab, 4, sample("one"))?["result"],
+        json!({"goal":null})
+    );
+    assert!(get(&mut tab, 5, "two")?.is_some());
+    assert!(forward_daemon(
+        r#"{"method":"account/updated","params":{}}"#,
+        &mut tab
+    ));
+    assert!(!forward_daemon(&update("two", "two"), &mut tab));
+    assert_eq!(
+        response(&mut tab, 5, sample("two"))?["result"]["goal"],
+        Value::Null
+    );
+    get(&mut tab, 6, "two")?;
+    assert!(
+        tab.goal_response(r#"{"id":6,"error":{"code":-32601,"message":"private text"}}"#)
+            .is_some_and(|r| r.contains("-32601") && !r.contains("private text"))
+    );
+    get(&mut tab, 7, "two")?;
+    assert_eq!(
+        response(&mut tab, 7, Value::Null)?["result"],
+        json!({"goal":null,"canManage":false})
+    );
+    get(&mut tab, 8, "two")?;
+    let malformed = tab
+        .goal_response(r#"{"id":8,"result":{}}"#)
+        .context("reply")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&malformed)?["error"]["code"],
+        -32603
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_goal_creation_preserves_the_first_objective() -> anyhow::Result<()> {
+    check_two_goal_creators("fixture/0.174.0", false).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn goal_changes_on_older_daemons_find_the_session_in_account_scoped_pages()
+-> anyhow::Result<()> {
+    check_two_goal_creators("fixture/0.170.0", true).await
+}
+
+#[cfg(unix)]
+async fn check_two_goal_creators(agent: &'static str, paged: bool) -> anyhow::Result<()> {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("goals.sock");
+    let native = tokio::net::UnixListener::bind(&socket)?;
+    let thread = ThreadId::new();
+    let submitted = Arc::new(tokio::sync::Notify::new());
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let writes = Arc::new(AtomicUsize::new(0));
+    let serve = {
+        let submitted = Arc::clone(&submitted);
+        let finish = Arc::clone(&finish);
+        let writes = Arc::clone(&writes);
+        tokio::spawn(async move {
+            while let Ok((client, _)) = native.accept().await {
+                let submitted = Arc::clone(&submitted);
+                let finish = Arc::clone(&finish);
+                let writes = Arc::clone(&writes);
+                tokio::spawn(async move {
+                    let mut peer = tokio_tungstenite::accept_async(client).await?;
+                    let goal = json!({"threadId":thread,"objective":"First goal","status":"active","tokenBudget":null,"createdAt":2,"updatedAt":2,"tokensUsed":0,"timeUsedSeconds":0});
+                    while let Some(Ok(DaemonMessage::Text(text))) = peer.next().await {
+                        let request: Value = serde_json::from_str(&text)?;
+                        let p = &request["params"];
+                        let result = match request["method"].as_str() {
+                            Some("initialize") => json!({"userAgent":agent}),
+                            Some("initialized") => continue,
+                            Some("thread/resume") => {
+                                json!({"thread":{"id":thread,"cwd":"/fixture","canAcceptDirectInput":true,"ephemeral":false}})
+                            }
+                            Some("thread/list") if paged => {
+                                assert_eq!(p["currentAccountOnly"], true);
+                                assert!(p.get("includedThreadIds").is_none());
+                                assert_eq!(p["cwd"], "/fixture");
+                                if p["cursor"].is_null() {
+                                    json!({"data":[{"id":ThreadId::new()}],"nextCursor":"more"})
+                                } else {
+                                    assert_eq!(p["cursor"], "more");
+                                    json!({"data":[{"id":thread}],"nextCursor":null})
+                                }
+                            }
+                            Some("thread/list") => {
+                                assert_eq!(p["currentAccountOnly"], true);
+                                assert_eq!(p["includedThreadIds"], json!([thread]));
+                                json!({"data":[{"id":thread}],"nextCursor":null})
+                            }
+                            Some("thread/goal/get") => {
+                                json!({"goal":if writes.load(Ordering::SeqCst)==0{Value::Null}else{goal.clone()}})
+                            }
+                            Some("thread/goal/set") => {
+                                assert_eq!(
+                                    p,
+                                    &json!({"threadId":thread,"status":"active","origin":"user","objective":"First goal"})
+                                );
+                                submitted.notify_one();
+                                finish.notified().await;
+                                writes.fetch_add(1, Ordering::SeqCst);
+                                json!({"goal":goal})
+                            }
+                            _ => anyhow::bail!("unexpected request"),
+                        };
+                        peer.send(DaemonMessage::text(
+                            json!({"id":request["id"],"result":result}).to_string(),
+                        ))
+                        .await?;
+                    }
+                    anyhow::Ok(())
+                });
+            }
+        })
+    };
+    let addr = start_web(&socket).await?;
+    let mut one = tab(addr).await?;
+    let mut two = tab(addr).await?;
+    let req = |id: i32, method: &str, params: Value| {
+        DaemonMessage::text(json!({"id":id,"method":method,"params":params}).to_string())
+    };
+    for client in [&mut one, &mut two] {
+        client.send(req(0, "initialize", json!({}))).await?;
+        assert_eq!(next(client).await?["id"], 0);
+        client
+            .send(req(1, "thread/resume", json!({"threadId":thread})))
+            .await?;
+        assert_eq!(
+            next(client).await?["result"]["thread"]["id"],
+            thread.to_string()
+        );
+        client
+            .send(req(2, "thread/goal/get", json!({"threadId":thread})))
+            .await?;
+        assert_eq!(
+            next(client).await?["result"],
+            json!({"goal":null,"canManage":true})
+        );
+    }
+    let create = |id, objective| {
+        req(
+            id,
+            "web/goal/change",
+            json!({"threadId":thread,"action":"create","objective":objective}),
+        )
+    };
+    one.send(create(3, "First goal")).await?;
+    tokio::time::timeout(Duration::from_secs(3), submitted.notified()).await?;
+    two.send(create(4, "Second goal")).await?;
+    assert_eq!(
+        next(&mut two).await?["error"]["message"],
+        "A goal change is already in progress."
+    );
+    finish.notify_one();
+    assert_eq!(
+        next(&mut one).await?["result"]["goal"]["objective"],
+        "First goal"
+    );
+    two.send(create(5, "Second goal")).await?;
+    assert_eq!(
+        next(&mut two).await?["error"]["message"],
+        goal_actions::CHANGED
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+    serve.abort();
+    Ok(())
+}
