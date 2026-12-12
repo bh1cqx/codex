@@ -198,10 +198,19 @@ impl ThreadView {
         );
         let active_key = chat_widget.active_cell_transcript_key();
         let detailed = view.is_detailed();
+        let answers_only = view.is_answers_only();
         let search_changed = view.sync_search_live_tail(transcript_width, active_key, |width| {
-            chat_widget.active_cell_transcript_hyperlink_lines(width)
+            if answers_only {
+                chat_widget.active_conversation_lines(width)
+            } else {
+                chat_widget.active_cell_transcript_hyperlink_lines(width)
+            }
         });
-        let changed = if detailed {
+        let changed = if answers_only {
+            view.sync_live_tail(transcript_width, active_key, |width| {
+                chat_widget.active_conversation_lines(width)
+            })
+        } else if detailed {
             view.sync_live_tail(transcript_width, active_key, |width| {
                 chat_widget.active_cell_transcript_hyperlink_lines(width)
             })
@@ -430,6 +439,7 @@ impl App {
             &frames,
         );
         self.conversation_frame.sidebar = layout;
+        self.refresh_visible_diff(&frames, std::time::Instant::now());
         self.conversation_frame.chat_strip = strip;
         self.conversation_frame.restore_header = restore_header.map(|areas| areas[0]);
         self.conversation_frame.sidebar_input =
@@ -933,6 +943,7 @@ impl App {
         conversation_inset: Option<Rect>,
         frames: &tui::FrameRequester,
     ) -> PreparedConversation {
+        self.prepare_session_tabs();
         self.conversation_frame.inset = conversation_inset;
         self.conversation_frame.sidebar = None;
         self.conversation_frame.chat_strip = None;
@@ -1089,6 +1100,25 @@ impl App {
             composer_gap: composer_gap.as_ref(),
             ..options(view.has_active_interaction())
         });
+        let header = chat_widget.status_header_renderable(unfocused);
+        let available_header_height = area
+            .height
+            .saturating_sub(bottom.desired_height(area.width));
+        let header_height = header
+            .desired_height(area.width)
+            .min(available_header_height);
+        let header_area = Rect::new(area.x, area.y, area.width, header_height);
+        let tabs = &mut self.agents_overview.tabs;
+        let tabs_height = tabs
+            .height(area.width)
+            .min(available_header_height.saturating_sub(header_height));
+        let tabs_area = Rect::new(area.x, area.y + header_height, area.width, tabs_height);
+        let area = Rect::new(
+            area.x,
+            area.y + header_height + tabs_height,
+            area.width,
+            area.height - header_height - tabs_height,
+        );
         let measure_bottom = |bottom: &dyn Renderable| {
             if agents_overview_present {
                 area.height
@@ -1112,7 +1142,9 @@ impl App {
             rows_above_composer.saturating_sub(u16::from(composer_gap.is_none())),
         );
         chat_widget.rendered_selection.borrow_mut().areas.clear();
-        ratatui::widgets::Clear.render(area, frame.buffer);
+        ratatui::widgets::Clear.render(prepared.area, frame.buffer);
+        header.render(header_area, frame.buffer);
+        tabs.render(tabs_area, frame.buffer);
         let mut completion_tip_area = view.render_with_turn_tip_space(
             transcript_area,
             frame.buffer,
@@ -1727,6 +1759,7 @@ impl App {
             && keymap_action_ids().any(|action| {
                 action.context != KeymapContext::Pager
                     && !matches!(action.action, "find_transcript" | "focus_activity")
+                    && !action.is_conversation_navigation()
                     && self.active_keymap_contexts().contains_action(action)
                     && !(empty_enter_returns_to_latest
                         && action.context == KeymapContext::Composer
@@ -1761,6 +1794,20 @@ impl App {
         let thread_view = self.thread_views.current_mut();
         let was_select_mode = thread_view.transcript_view.is_select_mode();
         let select_exit_key = Self::transcript_select_exit_key(event);
+        if let TuiEvent::Key(key) = event
+            && thread_view
+                .transcript_view
+                .handle_conversation_key(*key, &thread_view.transcript_cells)
+                .is_some()
+        {
+            if was_select_mode {
+                self.backtrack.pending_select_exit_key = None;
+                self.backtrack.select_exit_key = select_exit_key;
+            }
+            self.request_owned_history(tui, app_server);
+            tui.frame_requester().schedule_frame();
+            return Ok(true);
+        }
         let action = match event {
             TuiEvent::Key(_) if let Some(rows) = chat_scroll => {
                 thread_view.scroll_transcript(rows);
