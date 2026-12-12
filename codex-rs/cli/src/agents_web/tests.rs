@@ -950,7 +950,8 @@ fn background_commands_drop_stale_side_replies_even_after_reselection() -> anyho
 
 #[cfg(unix)]
 #[tokio::test]
-async fn temporary_side_routes_commands_and_only_forwards_visible_buffering() -> anyhow::Result<()> {
+async fn temporary_side_routes_commands_and_only_forwards_visible_buffering() -> anyhow::Result<()>
+{
     let dir = tempfile::tempdir()?;
     let socket = dir.path().join("side.sock");
     let daemon = tokio::net::UnixListener::bind(&socket)?;
