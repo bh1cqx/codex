@@ -205,7 +205,11 @@ async fn routing_refresh_restores_new_thread_defaults_only_for_the_bootstrap_pro
             continue;
         }
         let catalog = ModelCatalog::new(models.clone(), Some(selected.into()))
-            .for_backend(session.backend_id(), &mut Default::default());
+            .for_backend(
+                session.backend_id(),
+                session.thread_params_mode(),
+                &mut Default::default(),
+            );
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         session.fetch_models(
             Uuid::new_v4(),
