@@ -22,7 +22,6 @@ pub(super) fn group_turn_items<'a>(
     // An empty last page can also reveal leading itemless notices.
     let leading = items.is_empty() || first.is_some_and(|key| offsets.get(&key) == Some(&1));
     let mut end = leading.then_some(0);
-    let mut start = 0;
     let mut groups = Vec::new();
     for turn in turns {
         if let Some(last) = turn.items.last() {
@@ -32,10 +31,16 @@ pub(super) fn group_turn_items<'a>(
         {
             continue;
         }
-        if let Some(end) = end.filter(|end| *end >= start) {
-            groups.push((start..end, Some(turn)));
-            start = end;
+        if let Some(end) = end {
+            groups.push((0..end, Some(turn)));
         }
+    }
+    // Stable ties keep itemless interruptions after the turn they follow.
+    groups.sort_by_key(|(range, _)| range.end);
+    let mut start = 0;
+    for (range, _) in &mut groups {
+        range.start = start;
+        start = range.end;
     }
     if start < items.len() {
         groups.push((start..items.len(), None));

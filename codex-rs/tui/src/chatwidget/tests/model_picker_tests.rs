@@ -135,7 +135,7 @@ async fn model_picker_keeps_choices_session_only_until_the_new_source_is_verifie
     let definition = chat.config.model_providers.get(&id);
     catalogs.insert(Some(id), vec![preset.clone()], definition);
     Arc::make_mut(&mut chat.model_catalog).set_models(vec![preset]);
-    assert!(!chat.provider_requires_session_selection());
+    assert!(!chat.model_selection_is_session_only());
 }
 
 #[tokio::test]

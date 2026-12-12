@@ -113,6 +113,7 @@ pub(super) async fn load_config_layers_internal(
             &managed_config_path,
             /*log_missing_as_info*/ false,
             options,
+            std::convert::identity,
         )
         .await?
         .map(|loaded| MangedConfigFromFile {
@@ -151,6 +152,7 @@ pub(super) async fn read_config_from_path(
     path: &AbsolutePathBuf,
     log_missing_as_info: bool,
     options: LayerOptions,
+    project: impl FnOnce(TomlValue) -> TomlValue,
 ) -> io::Result<Option<TomlValue>> {
     let path_uri = PathUri::from_abs_path(path);
     match fs
@@ -159,6 +161,7 @@ pub(super) async fn read_config_from_path(
     {
         Ok(contents) => match toml::from_str::<TomlValue>(&contents) {
             Ok(value) => {
+                let value = project(value);
                 if options.strict_config {
                     let base_dir = path.as_path().parent().ok_or_else(|| {
                         io::Error::new(

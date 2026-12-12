@@ -1,9 +1,10 @@
-//! Shared composer and live-history composition for inline and owned transcript surfaces.
+//! Shared status header, composer, and live-history composition for transcript surfaces.
 
 use super::read_only::BlockedThreadView;
 use super::transcript::ActiveCellLayoutCache;
 use super::transcript::ActiveCellLayoutCacheKey;
 use super::*;
+use crate::bottom_pane::StatusLineFocus;
 use crate::keymap::KeymapContext;
 use crate::line_truncation::span_width;
 use crate::line_truncation::truncate_line_with_ellipsis_if_overflow;
@@ -13,9 +14,50 @@ use crate::wrapping::RtOptions;
 use crate::wrapping::adaptive_wrap_lines;
 use crate::wrapping::word_wrap_lines;
 use ratatui::buffer::CellWidth;
+use ratatui::style::Color;
 use ratatui::text::Span;
 use ratatui::widgets::Block;
 use std::cell::Cell;
+
+struct StatusHeader<'a> {
+    content: &'a crate::bottom_pane::StatusLine,
+    unfocused: bool,
+}
+
+impl Renderable for StatusHeader<'_> {
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        let header_area = Rect {
+            height: area.height.min(1),
+            ..area
+        };
+        let content_area = header_area.inset(Insets::tlbr(
+            /*top*/ 0,
+            /*left*/ crate::ui_consts::LIVE_PREFIX_COLS,
+            /*bottom*/ 0,
+            /*right*/ 0,
+        ));
+        let focus = if self.unfocused {
+            StatusLineFocus::Unfocused
+        } else {
+            StatusLineFocus::Focused
+        };
+        self.content.render(content_area, buf, focus);
+        let surface = crate::style::status_header_style();
+        for position in header_area.positions() {
+            let cell = &mut buf[position];
+            let preferred = match cell.fg {
+                Color::Reset => surface.fg.unwrap_or(Color::Reset),
+                foreground => foreground,
+            };
+            let foreground = crate::style::readable_color_on(preferred, surface.bg);
+            cell.set_style(surface.fg(foreground));
+        }
+    }
+
+    fn desired_height(&self, width: u16) -> u16 {
+        u16::from(width > crate::ui_consts::LIVE_PREFIX_COLS)
+    }
+}
 
 struct NewBackendControl<'a>(Line<'a>, Option<(usize, String)>);
 
@@ -341,6 +383,9 @@ impl ChatWidget {
 
         let active_cell_right_reserve = self.ambient_pet_wrap_reserved_cols();
         let mut flex = FlexRenderable::new();
+        if let Some(header) = self.status_header_renderable(/*unfocused*/ false) {
+            flex.push(/*flex*/ 1, RenderableItem::Owned(Box::new(header)));
+        }
         for cell in live_mcp_rows.chain(self.transcript.active_cell.as_deref()) {
             let row = TranscriptAreaRenderable {
                 bidi_layout: self.bidi_layout,
@@ -387,10 +432,14 @@ impl ChatWidget {
         RenderableItem::Owned(Box::new(flex))
     }
 
-    /// Returns the composer, footer, and active modal without the live transcript above it.
-    ///
-    /// Both transcript surfaces use this composition so read-only notices and cursor placement
-    /// remain consistent. Owned transcripts reserve their shared hint row above the composer.
+    pub(crate) fn status_header_renderable(&self, unfocused: bool) -> Option<impl Renderable + '_> {
+        self.status_header
+            .as_ref()
+            .filter(|_| !self.bottom_pane.has_active_view())
+            .map(|content| StatusHeader { content, unfocused })
+    }
+
+    /// Returns the composer, footer, and active modal without transcript or status header.
     pub(crate) fn bottom_pane_renderable<'a>(
         &'a self,
         options: crate::bottom_pane::ComposerRenderOptions<'a>,

@@ -121,6 +121,15 @@ pub(crate) fn history_prompt_style() -> Style {
     painted_prompt_style(best_color(blend(foreground, background, alpha)))
 }
 
+pub(crate) fn status_header_style() -> Style {
+    let surface = history_prompt_style();
+    let Some(background) = background_rgb(surface.bg) else {
+        return surface;
+    };
+    let alpha = if is_light(background) { 0.25 } else { 0.85 };
+    surface.bg(best_color(blend((95, 0, 135), background, alpha)))
+}
+
 // These grays are exact entries in the xterm extended palette and have 8.4:1 contrast.
 // On terminals with only theme-defined colors, use the terminal's own foreground and background.
 fn history_prompt_fallback(level: StdoutColorLevel) -> Style {
@@ -234,6 +243,22 @@ pub(crate) fn secondary_text_style() -> Style {
         .fg(readable_color_on(preferred, /*background*/ None))
         .not_dim()
         .not_bold()
+}
+
+pub(crate) fn answer_gutter_style() -> Style {
+    let background = default_bg();
+    let preferred = if background.is_some_and(is_light) {
+        (0, 112, 100)
+    } else {
+        (88, 214, 191)
+    };
+    Style::default()
+        .fg(contrast::foreground(
+            preferred,
+            background,
+            effective_stdout_color_level(),
+        ))
+        .bold()
 }
 
 /// Bring a focusable surface closer to the terminal background while keeping its text readable.

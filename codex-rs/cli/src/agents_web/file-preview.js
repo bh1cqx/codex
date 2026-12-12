@@ -1,0 +1,1548 @@
+import { highlightToolText } from "./tool-syntax.js";
+import { installFindSelection, installViewerDisplay, revealViewerRange } from "./viewer-display.js";
+import {
+  isCompositionKey,
+  placeContextMenu,
+  sessionSearchPattern,
+} from "./navigation.js";
+
+const languages = {
+  md: ["Markdown", "markdown"],
+  markdown: ["Markdown", "markdown"],
+  mdown: ["Markdown", "markdown"],
+  rs: ["Rust", "rust"],
+  js: ["JavaScript", "javascript"],
+  jsx: ["JSX", "javascript"],
+  cjs: ["JavaScript", "javascript"],
+  mjs: ["JavaScript", "javascript"],
+  ts: ["TypeScript", "typescript"],
+  tsx: ["TSX", "typescript"],
+  cts: ["TypeScript", "typescript"],
+  mts: ["TypeScript", "typescript"],
+  json: ["JSON", "json"],
+  jsonl: ["JSON lines", "json"],
+  ipynb: ["Notebook JSON", "json"],
+  py: ["Python", "python"],
+  pyi: ["Python", "python"],
+  sh: ["Shell", "sh"],
+  bash: ["Shell", "sh"],
+  zsh: ["Shell", "sh"],
+  yaml: ["YAML", "yaml"],
+  yml: ["YAML", "yaml"],
+  toml: ["TOML", "toml"],
+  java: ["Java", "java"],
+  go: ["Go", "go"],
+  c: ["C", "c"],
+  h: ["C header", "c"],
+  cpp: ["C++", "cpp"],
+  cc: ["C++", "cpp"],
+  hpp: ["C++", "cpp"],
+  css: ["CSS", "css"],
+  html: ["HTML", "html"],
+  htm: ["HTML", "html"],
+  xml: ["XML", "html"],
+  svg: ["SVG source", "html"],
+  diff: ["Diff", "diff"],
+  patch: ["Patch", "diff"],
+};
+
+export function previewLanguage(name) {
+  const ext = name.toLowerCase().split(".").at(-1);
+  return Object.hasOwn(languages, ext) ? languages[ext] : ["Plain text", ""];
+}
+
+function displayPath(path) {
+  return /^[a-z]:[/\\]/i.test(path) ? path.replaceAll("\\", "/") : path;
+}
+
+export function previewParent(path) {
+  const value = displayPath(path);
+  const root = value.match(/^(?:[a-z]:)?\//i)?.[0];
+  if (!root) return null;
+  const clean = value.replace(/\/+$/, "");
+  if (clean.length < root.length) return null;
+  const boundary = clean.lastIndexOf("/");
+  return boundary < root.length ? root : clean.slice(0, boundary);
+}
+
+function childTarget(target, path) {
+  const child = { ...target, path };
+  delete child.line;
+  delete child.endLine;
+  delete child.lineHash;
+  delete child.anchor;
+  delete child.column;
+  return child;
+}
+
+function node(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+function folderIcon() {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  el.setAttribute("class", "icon");
+  el.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(el.namespaceURI, "use");
+  use.setAttribute("href", "#folder");
+  el.append(use);
+  return el;
+}
+
+export function previewLineSpan(text, line, endLine = line) {
+  if (!Number.isSafeInteger(line) || line < 1) return null;
+  let start = 0;
+  for (let n = 1; n < line; n++) {
+    const next = text.indexOf("\n", start);
+    if (next < 0) return null;
+    start = next + 1;
+  }
+  const last = Number.isSafeInteger(endLine) ? Math.max(line, endLine) : line;
+  let end = start;
+  for (let n = line; n <= last; n++) {
+    end = text.indexOf("\n", end);
+    if (end < 0) return { start, end: text.length, endLine: n };
+    if (n < last) end++;
+  }
+  return { start, end, endLine: last };
+}
+
+export async function previewLineHash(text) {
+  const bytes = new TextEncoder().encode(text);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+export async function verifiedPreviewLineSpan(
+  data,
+  { line, endLine = line, lineHash },
+) {
+  if (
+    data.kind !== "text" ||
+    typeof lineHash !== "string" ||
+    !/^[0-9a-f]{64}$/.test(lineHash) ||
+    !Number.isSafeInteger(endLine) ||
+    endLine < line
+  )
+    return null;
+  const { text } = data;
+  const span = previewLineSpan(text, line, endLine);
+  if (
+    !span ||
+    span.endLine !== endLine ||
+    span.start === text.length ||
+    (data.truncated && span.end === text.length)
+  )
+    return null;
+  // Offsets include a final CR on a CRLF line, but omit its LF.
+  const end =
+    text[span.end] === "\n" && text[span.end - 1] === "\r"
+      ? span.end - 1
+      : span.end;
+  const selected = text.slice(span.start, end).replaceAll("\r\n", "\n");
+  return (await previewLineHash(selected)) === lineHash ? span : null;
+}
+
+const diffSelectionNotice =
+  "Could not verify the selected lines. Refresh the diff.";
+
+function markLines(code, offsets, line) {
+  const mark = node("span", "preview-line-target");
+  mark.dataset.lineTarget = String(line);
+  const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let pos = 0;
+  while (walker.nextNode()) {
+    const text = walker.currentNode;
+    const next = pos + text.length;
+    if (pos <= offsets.start && offsets.start < next)
+      range.setStart(text, offsets.start - pos);
+    if (
+      pos <= offsets.end &&
+      offsets.end <= next &&
+      offsets.start < offsets.end
+    ) {
+      range.setEnd(text, offsets.end - pos);
+      mark.append(range.extractContents());
+      range.insertNode(mark);
+      return mark;
+    }
+    if (
+      offsets.start === offsets.end &&
+      pos <= offsets.start &&
+      offsets.start <= next
+    ) {
+      range.setStart(text, offsets.start - pos);
+      range.collapse(true);
+      range.insertNode(mark);
+      return mark;
+    }
+    pos = next;
+  }
+  code.append(mark);
+  return mark;
+}
+
+function previewHeadings(root) {
+  const headings = [];
+  const parents = [];
+  const counts = new Map();
+  const used = new Set();
+  const suffix = new Map();
+  for (const heading of root.querySelectorAll(
+    "[data-markdown-level],h1,h2,h3,h4,h5,h6",
+  )) {
+    const title = heading.textContent.trim();
+    const base = title
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\p{M}_\s-]/gu, "")
+      .replace(/\s/g, "-");
+    let slug = base;
+    if (used.has(slug)) {
+      let i = suffix.get(base) ?? 1;
+      while (used.has(slug)) slug = `${base}-${i++}`;
+      suffix.set(base, i);
+    }
+    used.add(slug);
+    const level = Number(
+      heading.dataset.markdownLevel || heading.tagName.slice(1),
+    );
+    parents.length = level - 1;
+    parents.push(title);
+    const ancestors = parents.slice(0, -1).filter(Boolean).reverse();
+    const context = ancestors.length ? ` — ${ancestors.join(" ‹ ")}` : "";
+    const label = title + context;
+    const occurrence = (counts.get(label) || 0) + 1;
+    counts.set(label, occurrence);
+    headings.push({
+      // The empty slug needs a nonempty value in the preview URL.
+      anchor: slug || "#",
+      label,
+      title,
+      context,
+      occurrence,
+      node: heading,
+    });
+  }
+  for (const item of headings) item.count = counts.get(item.label);
+  return headings;
+}
+
+function samePreview(a, b) {
+  return (
+    ["kind", "name", "path", "size", "truncated", "text", "dataUrl"].every(
+      (key) => a[key] === b[key],
+    ) &&
+    (a.kind !== "directory" ||
+      (a.entries.length === b.entries.length &&
+        a.entries.every(
+          (entry, i) =>
+            entry?.name === b.entries[i]?.name &&
+            entry?.kind === b.entries[i]?.kind,
+        )))
+  );
+}
+
+// Preserve inline formatting boundaries but keep separate paragraphs, cells and code blocks apart.
+function previewSearchText(pane) {
+  const parts = [];
+  let text = "",
+    previousBlock;
+  const walker = document.createTreeWalker(
+    pane,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode(node) {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        return node.matches(
+          "button, [hidden], [aria-hidden=true], .code-header, .worktree-diff-link, .markdown-image-display, .preview-entries small",
+        )
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_SKIP;
+      },
+    },
+  );
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (!node.length) continue;
+    const block = node.parentElement.closest(
+      "p, blockquote, li, pre, th, td, h1, h2, h3, h4, h5, h6",
+    );
+    if (block !== previousBlock && parts.length) text += "\n";
+    parts.push({ node, start: text.length });
+    text += node.data;
+    previousBlock = block;
+  }
+  return { text, parts };
+}
+
+export function caretAt(x, y) {
+  const point = document.caretPositionFromPoint?.(x, y);
+  // Text control caret offsets index the value. DOM ranges index their child nodes.
+  if (!point || point.offsetNode instanceof HTMLInputElement || point.offsetNode instanceof HTMLTextAreaElement)
+    return document.caretRangeFromPoint?.(x, y);
+  const range = new Range();
+  range.setStart(point.offsetNode, point.offset);
+  range.collapse(true);
+  return range;
+}
+
+const nestedScroller = ".rich :is(pre, table, .table-scroll)";
+
+function visibleReadingRange(pane, scrolledBlock) {
+  const viewport = pane.getBoundingClientRect();
+  let left = viewport.left,
+    right = viewport.right,
+    top = viewport.top,
+    bottom = viewport.bottom;
+  let region = pane;
+  if (scrolledBlock && pane.contains(scrolledBlock)) {
+    const block = scrolledBlock.getBoundingClientRect();
+    if (
+      block.bottom > top &&
+      block.top < bottom &&
+      block.right > left &&
+      block.left < right
+    ) {
+      region = scrolledBlock;
+      left = Math.max(left, block.left);
+      right = Math.min(right, block.right);
+      top = Math.max(top, block.top);
+      bottom = Math.min(bottom, block.bottom);
+    }
+  }
+  const x = left + Math.min(28, (right - left) / 2),
+    y = top + Math.min(24, (bottom - top) / 2);
+  let range = caretAt(x, y);
+  let cell = document.elementFromPoint(x, y)?.closest(".rich th, .rich td");
+  if (cell && pane.contains(cell)) {
+    const row = cell.parentElement;
+    const bounds = row.getBoundingClientRect();
+    // Prefer the first complete row when the preceding one is clipped.
+    if (bounds.top < viewport.top && bounds.bottom < viewport.bottom) {
+      cell =
+        document.elementFromPoint(x, bounds.bottom + 2)?.closest("th, td") ??
+        cell;
+    }
+    const rect = cell.getBoundingClientRect();
+    range = caretAt(
+      Math.max(rect.left, viewport.left) + 4,
+      Math.max(rect.top, viewport.top) + 6,
+    );
+  }
+  const visible = (candidate) => {
+    if (
+      candidate?.startContainer.nodeType !== Node.TEXT_NODE ||
+      !region.contains(candidate.startContainer)
+    )
+      return false;
+    const glyph = candidate.getBoundingClientRect();
+    return (
+      glyph.height > 0 && glyph.bottom > top && glyph.top < bottom &&
+      glyph.left >= left && glyph.left < right
+    );
+  };
+  if (visible(range)) return range;
+  // A blank source line can report a caret without any rendered height.
+  const step = Math.max(1, parseFloat(getComputedStyle(region).fontSize));
+  for (let scanY = y + step; scanY < bottom; scanY += step) {
+    const nearby = caretAt(x, scanY);
+    if (visible(nearby)) return nearby;
+  }
+  for (let scanY = y - step; scanY > top; scanY -= step) {
+    const nearby = caretAt(x, scanY);
+    if (visible(nearby)) return nearby;
+  }
+}
+
+function placeReadingPoint(range, element, offset) {
+  const glyph = range.getBoundingClientRect();
+  if (!glyph.height) return;
+  const box = element.getBoundingClientRect();
+  const dx = glyph.left - box.left - offset.x;
+  const dy = glyph.top - box.top - offset.y;
+  if (Math.abs(dx) >= 1 && element.scrollWidth > element.clientWidth)
+    element.scrollLeft += dx;
+  if (Math.abs(dy) >= 1 && element.scrollHeight > element.clientHeight)
+    element.scrollTop += dy;
+}
+
+// Wrap changes the layout but leaves the text nodes in place.
+export function wrapReadingPlace(pane, match, scrolledBlock) {
+  const viewport = pane.getBoundingClientRect();
+  if (!viewport.width || !viewport.height) return;
+  const selection = document.getSelection();
+  let range;
+  for (const candidate of [
+    !selection?.isCollapsed && selection?.getRangeAt(0),
+    match,
+  ]) {
+    if (!candidate || !pane.contains(candidate.startContainer)) continue;
+    const start = candidate.cloneRange();
+    start.collapse(true);
+    const rect = start.getBoundingClientRect();
+    if (
+      rect.height &&
+      start.startContainer.parentElement?.contains(
+        document.elementFromPoint(rect.left + 1, rect.top + rect.height / 2),
+      )
+    ) {
+      range = start;
+      break;
+    }
+  }
+  range ??= visibleReadingRange(pane, scrolledBlock);
+  if (
+    !range ||
+    range.startContainer.nodeType !== Node.TEXT_NODE ||
+    !pane.contains(range.startContainer)
+  )
+    return;
+  const caret = range.cloneRange();
+  caret.collapse(true);
+  const point = caret.getBoundingClientRect();
+  if (!point.height) return;
+  const positions = [];
+  for (let el = caret.startContainer.parentElement; el; el = el.parentElement) {
+    if (el === pane || el.matches(nestedScroller)) {
+      const rect = el.getBoundingClientRect();
+      positions.push({
+        el,
+        x: point.left - rect.left,
+        y: point.top - rect.top,
+      });
+    }
+    if (el === pane) break;
+  }
+  return () => {
+    if (!pane.contains(caret.startContainer)) return;
+    for (const position of positions)
+      placeReadingPoint(caret, position.el, position);
+  };
+}
+
+// Locate a saved offset after edits using unchanged text or a unique surrounding passage.
+function updatedTextOffset(text, next, index) {
+  if (next.startsWith(text)) return index;
+  if (next.endsWith(text) || (index < text.length && next.endsWith(text.slice(index))))
+    return index + next.length - text.length;
+  if (index && next.startsWith(text.slice(0, index))) return index;
+  const from = Math.max(0, index - 32);
+  const quote = text.slice(from, index + 32);
+  const match = next.indexOf(quote);
+  if (quote && match >= 0 && next.indexOf(quote, match + 1) < 0)
+    return match + index - from;
+}
+
+// The same text can move to a different node when Markdown or syntax colors change.
+function readingPlace(pane, keepInteraction = true, scrolledBlock) {
+  const left = pane.scrollLeft,
+    top = pane.scrollTop,
+    text = pane.textContent,
+    rect = pane.getBoundingClientRect();
+  function bookmark(node, offset) {
+    if (!node || !pane.contains(node)) return null;
+    const range = document.createRange();
+    range.setStart(pane, 0);
+    range.setEnd(node, offset);
+    return {
+      index: range.toString().length,
+      atEnd: offset > 0 && offset === (node.length ?? node.childNodes.length),
+    };
+  }
+  let visible, paneOffset, blockOffset;
+  if (top || left || scrolledBlock) {
+    const range = visibleReadingRange(pane, scrolledBlock);
+    const glyph = range?.getBoundingClientRect();
+    if (glyph?.height) {
+      visible = bookmark(range.startContainer, range.startOffset);
+      paneOffset = { x: glyph.left - rect.left, y: glyph.top - rect.top };
+      if (scrolledBlock?.contains(range.startContainer)) {
+        const block = scrolledBlock.getBoundingClientRect();
+        blockOffset = { x: glyph.left - block.left, y: glyph.top - block.top };
+      }
+    }
+  }
+  const selection = keepInteraction && document.getSelection();
+  const anchor =
+    selection &&
+    !selection.isCollapsed &&
+    bookmark(selection.anchorNode, selection.anchorOffset);
+  const focus = anchor && bookmark(selection.focusNode, selection.focusOffset);
+  const active =
+    keepInteraction &&
+    pane.contains(document.activeElement) &&
+    document.activeElement;
+  const blocks = pane.querySelectorAll(nestedScroller),
+    blockCount = blocks.length;
+  const scrollers = [];
+  blocks.forEach((el, index) => {
+    if (el.scrollLeft || el.scrollTop || el === scrolledBlock)
+      scrollers.push({
+        start: bookmark(el, 0),
+        selector: el.matches(".table-scroll") ? ".table-scroll" : el.localName,
+        index,
+        left: el.scrollLeft,
+        top: el.scrollTop,
+        reading: el === scrolledBlock,
+      });
+  });
+  return (recordScroll) => {
+    const next = pane.textContent;
+    function locate(point) {
+      if (!point) return;
+      let i = updatedTextOffset(text, next, point.index);
+      if (i === undefined) return;
+      const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
+      let last;
+      while (walker.nextNode()) {
+        last = walker.currentNode;
+        if (i < last.length || (i === last.length && point.atEnd))
+          return [last, i];
+        i -= last.length;
+      }
+      if (last && i === 0) return [last, last.length];
+    }
+    if (active && !active.isConnected) {
+      const href = active.closest("a[href]")?.href;
+      const link =
+        href &&
+        [...pane.querySelectorAll("a[href]")].find((a) => a.href === href);
+      (link || pane).focus({ preventScroll: true });
+    }
+    if (anchor && focus) {
+      const a = locate(anchor),
+        b = locate(focus);
+      if (a && b) selection.setBaseAndExtent(...a, ...b);
+    }
+    const nextBlocks = scrollers.length && pane.querySelectorAll(nestedScroller);
+    let readingBlock;
+    for (const { start, selector, index, left, top, reading } of scrollers) {
+      const block =
+        locate(start)?.[0].parentElement.closest(selector) ??
+        (nextBlocks.length === blockCount ? nextBlocks[index] : null);
+      if (block?.matches(selector)) {
+        block.scroll(left, top);
+        recordScroll(block);
+        if (reading) readingBlock = block;
+      }
+    }
+    pane.scroll(left, top);
+    const point = locate(visible);
+    if (point) {
+      const range = document.createRange();
+      range.setStart(...point);
+      range.collapse(true);
+      if (blockOffset && readingBlock?.contains(point[0])) {
+        placeReadingPoint(range, readingBlock, blockOffset);
+        recordScroll(readingBlock);
+      }
+      placeReadingPoint(range, pane, paneOffset);
+    }
+    recordScroll(pane);
+    return readingBlock;
+  };
+}
+
+function byteSize(size) {
+  if (!Number.isFinite(size) || size < 0) return "";
+  if (size < 1024) return `${size} ${size === 1 ? "byte" : "bytes"}`;
+  if (size < 1024 ** 2) return `${(size / 1024).toFixed(1)} KiB`;
+  return `${(size / 1024 ** 2).toFixed(1)} MiB`;
+}
+
+export function rasterMime(header) {
+  if (header.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (header.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (/^GIF8[79]a/.test(header)) return "image/gif";
+  if (header.startsWith("RIFF") && header.slice(8, 12) === "WEBP")
+    return "image/webp";
+  return null;
+}
+
+// Limit inline raster data to 4 MiB before base64 expansion.
+export function rasterUrl(value) {
+  if (
+    typeof value !== "string" ||
+    value.length > Math.ceil((4 * 1024 ** 2) / 3) * 4 + 32
+  )
+    return null;
+  if (
+    !/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(
+      value,
+    )
+  )
+    return null;
+  const start = value.indexOf(",") + 1;
+  const length = value.length - start;
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  if (length < 16 || length % 4 || (length / 4) * 3 - padding > 4 * 1024 ** 2)
+    return null;
+  const mime = rasterMime(atob(value.slice(start, start + 16)));
+  return mime && value.startsWith(`data:${mime};`) ? value : null;
+}
+
+let activeInlineImage;
+
+// Only a reader's explicit toggle starts a local-file request.
+export function inlineImagePreview(link, alt, read) {
+  const ref = node("span", "markdown-image");
+  const toggle = node("button", "markdown-image-toggle");
+  toggle.type = "button";
+  const label = (open) => {
+    const action = open ? "Hide" : "Show";
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-label", `${action} image: ${alt || link.title}`);
+    toggle.title = `${action} image`;
+    toggle.textContent = `${action} image`;
+  };
+  label(false);
+  ref.append(link, toggle);
+  toggle.onclick = async () => {
+    const current = activeInlineImage?.ref === ref;
+    activeInlineImage?.close();
+    if (current) return;
+    const job = new AbortController();
+    const display = node("span", "markdown-image-display", "Loading image…");
+    display.setAttribute("role", "status");
+    const owner =
+      ref.closest("#messages, #file-preview-content") ?? document.body;
+    const observer = new MutationObserver(() => {
+      if (!ref.isConnected) close();
+    });
+    function close() {
+      job.abort();
+      observer.disconnect();
+      display.remove();
+      label(false);
+      activeInlineImage = null;
+    }
+    activeInlineImage = { ref, close };
+    observer.observe(owner, { childList: true, subtree: true });
+    label(true);
+    ref.append(display);
+    try {
+      const data = await read(
+        { path: link.dataset.localPath },
+        { signal: job.signal },
+      );
+      if (job.signal.aborted || !ref.isConnected) return;
+      const url = data.kind === "image" && rasterUrl(data.dataUrl);
+      if (!url) throw new Error("Inline preview unavailable for this file.");
+      const image = node("img");
+      image.alt = alt;
+      image.decoding = "async";
+      image.onerror = () => {
+        display.textContent = "Could not display this image.";
+      };
+      display.replaceChildren(image);
+      image.src = url;
+    } catch (error) {
+      if (!job.signal.aborted && ref.isConnected)
+        display.textContent = error?.message || "Could not load this image.";
+    }
+  };
+  return ref;
+}
+
+export function installFilePreview({
+  read,
+  watch,
+  download,
+  copyPath,
+  copyLink,
+  navigate,
+  hrefFor,
+  onClose,
+  onPopOut,
+  canReviewWorktree,
+  onReviewWorktree,
+  renderMarkdown,
+  updateMarkdownChildren,
+  reportError,
+  getPreferences = () => null,
+  detached = false,
+}) {
+  const $ = (id) =>
+    document.getElementById(`file-preview${id ? "-" + id : ""}`);
+  const panel = $(""),
+    pane = $("content"),
+    menu = $("menu");
+  let current, controller, source, mode, refresh, resume;
+  let alternatePosition;
+  // Scrolling the outer pane returns the reading point to the visible document.
+  let scrolledBlock;
+  // Restored offsets dispatch scroll events after the new Markdown nodes are mounted.
+  const restoredScroll = new WeakMap();
+  pane.addEventListener(
+    "scroll",
+    ({ target }) => {
+      const restored = restoredScroll.get(target);
+      if (restored) {
+        restoredScroll.delete(target);
+        if (target.scrollLeft === restored.left && target.scrollTop === restored.top)
+          return;
+      }
+      scrolledBlock =
+        target !== pane && target.matches(nestedScroller) ? target : null;
+    },
+    { capture: true, passive: true },
+  );
+  const wrap = $("wrap");
+  wrap.addEventListener("mousedown", (event) => {
+    const selection = document.getSelection();
+    if (
+      event.button === 0 &&
+      selection &&
+      !selection.isCollapsed &&
+      pane.contains(selection.anchorNode) &&
+      pane.contains(selection.focusNode)
+    ) {
+      event.preventDefault();
+      wrap.focus({ preventScroll: true });
+    }
+  });
+  const display = installViewerDisplay(panel, wrap, getPreferences, () => {
+    if (source?.kind === "text")
+      return wrapReadingPlace(
+        pane,
+        CSS.highlights?.get("file-preview-find")?.values().next().value,
+        scrolledBlock,
+      );
+  });
+  let opener, fileMenu;
+
+  const goTo = $("goto"),
+    lineForm = $("line-form"),
+    lineInput = $("line-input"),
+    headingSelect = $("heading-select"),
+    goMode = $("goto-mode");
+  let headings = [];
+  const find = $("find"),
+    findForm = $("find-form"),
+    query = $("query");
+  const readFindSelection = installFindSelection(pane, find);
+  let searchBody,
+    offsets = [],
+    matchIndex = 0;
+
+  function paintFind(reveal) {
+    const total = offsets.length;
+    const where = source?.truncated ? " in preview" : "";
+    $("find-count").textContent = query.value
+      ? (total ? `${matchIndex + 1} of ${total}` : "No matches") + where
+      : "";
+    $("prev").disabled = $("next").disabled = !total;
+    if (!total) {
+      CSS.highlights?.delete("file-preview-find");
+      return;
+    }
+    const start = offsets[matchIndex],
+      end = start + query.value.length;
+    const first = searchBody.parts.findLast((p) => p.start <= start);
+    const last = searchBody.parts.findLast((p) => p.start < end);
+    const range = new Range();
+    range.setStart(first.node, start - first.start);
+    range.setEnd(last.node, end - last.start);
+    if (CSS.highlights)
+      CSS.highlights.set("file-preview-find", new Highlight(range));
+    if (reveal) revealViewerRange(range, pane);
+  }
+
+  function searchPreview(reveal, previousText, previousOffset) {
+    offsets = [];
+    if (query.value) {
+      searchBody ??= previewSearchText(pane);
+      const pattern = sessionSearchPattern(query.value, { global: true });
+      for (const match of searchBody.text.matchAll(pattern))
+        offsets.push(match.index);
+      if (previousOffset !== undefined) {
+        const index = offsets.indexOf(updatedTextOffset(previousText, searchBody.text, previousOffset));
+        if (index >= 0) matchIndex = index;
+      }
+    }
+    matchIndex = Math.max(0, Math.min(matchIndex, offsets.length - 1));
+    paintFind(reveal);
+  }
+
+  function setFind(open, restoreFocus = false, selection) {
+    if (!open && findForm.hidden) return;
+    findForm.hidden = !open;
+    find.setAttribute("aria-expanded", String(open));
+    if (open) {
+      setLineForm(false);
+      if (selection) {
+        const { text, range } = selection;
+        searchBody ??= previewSearchText(pane);
+        const part = searchBody.parts.find(({ node }) => node === range.startContainer);
+        const at = part && part.start + range.startOffset;
+        if (at !== undefined && searchBody.text.startsWith(text, at)) {
+          query.value = text;
+          matchIndex = 0;
+          searchPreview(false, searchBody.text, at);
+        }
+      }
+      query.focus();
+      query.select();
+      $("prev").disabled = $("next").disabled = !offsets.length;
+    } else {
+      searchBody = null;
+      query.value = "";
+      searchPreview(false);
+      if (restoreFocus) find.focus({ preventScroll: true });
+    }
+  }
+  function hideFind() {
+    find.hidden = true;
+    setFind(false);
+  }
+  function keepPreviewFocus() {
+    const active = document.activeElement;
+    if (
+      panel.open &&
+      (active === document.body ||
+        (panel.contains(active) && !active.getClientRects().length))
+    )
+      pane.focus({ preventScroll: true });
+  }
+  function stepFind(delta) {
+    if (!offsets.length) return;
+    matchIndex = (matchIndex + delta + offsets.length) % offsets.length;
+    paintFind(true);
+  }
+  find.onclick = (event) => setFind(findForm.hidden, false,
+    findForm.hidden ? readFindSelection(event.detail > 0) : undefined);
+  $("find-close").onclick = () => setFind(false, true);
+  query.oninput = () => {
+    matchIndex = 0;
+    searchPreview(true);
+  };
+  query.onkeydown = (event) => {
+    if (event.key !== "Enter" || isCompositionKey(event)) return;
+    event.preventDefault();
+    stepFind(event.shiftKey ? -1 : 1);
+  };
+  $("prev").onclick = () => stepFind(-1);
+  findForm.onsubmit = (event) => {
+    event.preventDefault();
+    stepFind(1);
+  };
+
+  function lineMode(isLine) {
+    $("line-label").hidden = lineInput.hidden = !isLine;
+    $("heading-label").hidden = headingSelect.hidden = isLine;
+    $("goto-line").setAttribute("aria-pressed", String(isLine));
+    $("goto-heading").setAttribute("aria-pressed", String(!isLine));
+    $("line-submit").disabled = !isLine && !headingSelect.value;
+    $("line-error").textContent = "";
+    lineInput.removeAttribute("aria-invalid");
+    if (isLine) {
+      lineInput.focus();
+      lineInput.select();
+    } else headingSelect.focus();
+  }
+  function fillHeadings(selected) {
+    const options = document.createDocumentFragment();
+    options.append(new Option("Choose a heading", ""));
+    for (const item of headings) {
+      const optionText =
+        item.count > 1
+          ? `${item.title} (${item.occurrence} of ${item.count})${item.context}`
+          : item.label;
+      options.append(new Option(optionText, item.anchor));
+    }
+    headingSelect.replaceChildren(options);
+    headingSelect.value = selected?.anchor ?? "";
+    $("line-submit").disabled = !headingSelect.hidden && !selected;
+  }
+  function setLineForm(open, restoreFocus = false, numeric = true) {
+    lineForm.hidden = !open;
+    goTo.setAttribute("aria-expanded", String(open));
+    $("line-error").textContent = "";
+    lineInput.removeAttribute("aria-invalid");
+    if (open) {
+      setFind(false);
+      lineInput.value = current?.line
+        ? [current.line, current.endLine].filter(Boolean).join("–")
+        : "";
+      goMode.hidden = !headings.length;
+      if (headings.length)
+        fillHeadings(headings.find((h) => h.anchor === current?.anchor));
+      lineMode(numeric || !headings.length);
+    } else if (restoreFocus) goTo.focus({ preventScroll: true });
+  }
+  goTo.onclick = () => setLineForm(lineForm.hidden, false, false);
+  $("goto-line").onclick = () => lineMode(true);
+  $("goto-heading").onclick = () => lineMode(false);
+  headingSelect.onchange = () => {
+    $("line-submit").disabled = !headingSelect.value;
+    $("line-error").textContent = "";
+  };
+  $("line-cancel").onclick = () => setLineForm(false, true);
+  lineForm.onsubmit = (event) => {
+    event.preventDefault();
+    if (source?.kind !== "text") return;
+    if (!headingSelect.hidden) {
+      const entry = headings.find((h) => h.anchor === headingSelect.value);
+      if (!entry) return;
+      setLineForm(false, true);
+      if (current.anchor === entry.anchor) {
+        entry.node.scrollIntoView({ block: "center", inline: "nearest" });
+      } else
+        navigate({
+          ...childTarget(current, current.path),
+          anchor: entry.anchor,
+        });
+      return;
+    }
+    const match = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(lineInput.value.trim());
+    const line = Number(match?.[1]),
+      end = Number(match?.[2] ?? line);
+    let error = "";
+    if (
+      !Number.isSafeInteger(line) ||
+      !Number.isSafeInteger(end) ||
+      line < 1 ||
+      end < line
+    )
+      error = "Enter a line or an ascending range.";
+    else if (!previewLineSpan(source.text, end))
+      error = `Line ${end} is outside this preview.`;
+    if (error) {
+      $("line-error").textContent = error;
+      lineInput.setAttribute("aria-invalid", "true");
+      lineInput.focus();
+      return;
+    }
+    const target = { ...childTarget(current, current.path), line };
+    if (end > line) target.endLine = end;
+    setLineForm(false, true);
+    alternatePosition = null;
+    mode = "source";
+    if (
+      current.lineHash === undefined &&
+      current.line === line &&
+      current.endLine === target.endLine
+    )
+      render();
+    else navigate(target);
+  };
+  document.addEventListener("keydown", (event) => {
+    if (
+      panel.open &&
+      (event.target === document.body || panel.contains(event.target)) &&
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "f" &&
+      !find.hidden &&
+      !isCompositionKey(event)
+    ) {
+      event.preventDefault();
+      setFind(true, false, findForm.hidden ? readFindSelection(false) : undefined);
+    }
+  });
+  panel.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      !findForm.hidden &&
+      !isCompositionKey(event)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      setFind(false, true);
+      return;
+    }
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "g" &&
+      !goTo.hidden &&
+      !isCompositionKey(event)
+    ) {
+      event.preventDefault();
+      setLineForm(true);
+    }
+  });
+  function notice(text = "") {
+    $("notice").textContent = text;
+    $("notice").hidden = !text;
+  }
+  function problem(text = "", retry = false) {
+    $("error").textContent = text;
+    $("problem").hidden = !text;
+    $("retry").hidden = !retry;
+  }
+  function closeMenu(restore = false) {
+    if (!fileMenu) return;
+    const { anchor, observer, visibility } = fileMenu;
+    fileMenu = null;
+    observer.disconnect();
+    visibility.disconnect();
+    menu.hidden = true;
+    if (restore && anchor.isConnected) anchor.focus({ preventScroll: true });
+  }
+  function currentMenuAnchor() {
+    if (!fileMenu) return null;
+    const { anchor, href, path, route } = fileMenu;
+    if (
+      anchor.isConnected &&
+      anchor.href === href &&
+      anchor.dataset.localPath === path &&
+      location.href === route &&
+      (anchor.closest("dialog[open]") || document.body) ===
+        menu.parentElement &&
+      anchor.getClientRects().length
+    )
+      return anchor;
+    closeMenu();
+    return null;
+  }
+  function fitMenu() {
+    const anchor = currentMenuAnchor();
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    fileMenu.rect = rect;
+    const offset = fileMenu.offset;
+    placeContextMenu(menu, {
+      x: rect.left + (offset ? Math.min(offset.x, rect.width) : 0),
+      y: rect.top + (offset ? Math.min(offset.y, rect.height) : rect.height),
+    });
+  }
+  async function startDownload(target) {
+    try {
+      await download(target);
+    } catch (error) {
+      const message = error?.message || "Download failed.";
+      if (panel.open && [current?.path, source?.path].includes(target.path))
+        problem(message);
+      else reportError?.(new Error(message));
+    }
+  }
+  function linkTo(anchor, target) {
+    anchor.href = hrefFor(target);
+    anchor.dataset.localPath = target.path;
+    anchor.onclick = (event) => {
+      if (
+        event.defaultPrevented ||
+        event.button ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      )
+        return;
+      event.preventDefault();
+      navigate(target);
+    };
+  }
+  function showLocation(target) {
+    $("path").textContent = $("path").title = target.path;
+    const parent = previewParent(target.path);
+    $("up").hidden = !parent;
+    if (parent) linkTo($("up"), childTarget(target, parent));
+  }
+  function sourceTarget() {
+    // Keep the route stable when the host expands ~ to its local home.
+    const path = source?.path;
+    return typeof path === "string" && path
+      ? { ...current, path: displayPath(path) }
+      : current;
+  }
+  $("copy").onclick = () => {
+    if (current) void copyPath(sourceTarget().path);
+  };
+  $("copy-link").hidden = !copyLink;
+  $("copy-link").onclick = () => {
+    const target = current;
+    if (target) void copyLink(target, () => current === target && panel.open);
+  };
+  menu.querySelector('[data-action="copy-link"]').hidden = !copyLink;
+  function syncWorktree() {
+    const directory = source?.kind === "directory" && sourceTarget();
+    $("worktree").hidden = !directory || !canReviewWorktree?.(directory.path);
+  }
+  $("worktree").onclick = () => {
+    const target = sourceTarget();
+    if (source?.kind === "directory" && canReviewWorktree?.(target.path))
+      onReviewWorktree?.(target.path);
+  };
+  function directory(data, target) {
+    const list = node("ul", "preview-entries");
+    for (const entry of data.entries) {
+      if (
+        !entry?.name ||
+        entry.name === "." ||
+        entry.name === ".." ||
+        entry.name.includes("/")
+      )
+        continue;
+      const interactive = ["directory", "file", "symlink"].includes(entry.kind);
+      const row = node("li");
+      const entryEl = interactive ? node("a") : node("span", "preview-special");
+      if (interactive)
+        linkTo(
+          entryEl,
+          childTarget(
+            target,
+            `${target.path.replace(/\/+$/, "")}/${entry.name}`,
+          ),
+        );
+      if (entry.kind === "directory") entryEl.append(folderIcon());
+      entryEl.append(node("bdi", "", entry.name));
+      const kind =
+        {
+          file: "File",
+          directory: "Folder",
+          symlink: "Symbolic link",
+          other: "Special file",
+        }[entry.kind] || "Special file";
+      entryEl.append(node("small", "", kind));
+      row.append(entryEl);
+      list.append(row);
+    }
+    return list.childElementCount
+      ? list
+      : node("p", "preview-empty", "This folder is empty.");
+  }
+  function render(restore, revealMatch = !restore) {
+    if (!source || !current) return;
+    const position = current;
+    const previousHeading =
+      !lineForm.hidden &&
+      headings.find((h) => h.anchor === headingSelect.value);
+    const data = source;
+    const target = sourceTarget();
+    syncWorktree();
+    showLocation(target);
+    const [name, syntax] = previewLanguage(data.name);
+    const markdown = data.kind === "text" && syntax === "markdown";
+    if ((data.kind === "text" && data.text) ||
+        (data.kind === "directory" && data.entries.length)) {
+      const label = data.kind === "directory" ? "Find in folder" : "Find in file";
+      if (find.title !== label) {
+        find.title = query.placeholder = label;
+        for (const control of [find, findForm, query]) control.setAttribute("aria-label", label);
+      }
+      find.hidden = false;
+    } else hideFind();
+    goTo.hidden = data.kind !== "text" || !data.text;
+    if (goTo.hidden && !lineForm.hidden) setLineForm(false);
+    const notes = [];
+    if (data.truncated)
+      notes.push(
+        data.kind === "directory"
+          ? `Showing ${data.entries.length} entries. Download the folder for the full listing.`
+          : "Showing the beginning of this file. Download the file to read it all.",
+      );
+    $("modes").hidden = !markdown;
+    $("source").setAttribute("aria-pressed", String(mode === "source"));
+    $("rendered").setAttribute("aria-pressed", String(mode === "rendered"));
+    $("download").hidden = false;
+    $("download").title = $("download-label").textContent =
+      data.kind === "directory" ? "Download folder" : "Download file";
+    const type =
+      data.kind === "directory"
+        ? "Folder"
+        : data.kind === "binary" || data.kind === "image"
+          ? data.kind === "image"
+            ? "Image"
+            : "Binary file"
+          : name;
+    const detail =
+      data.kind === "directory"
+        ? `${data.entries.length}${data.truncated ? "+" : ""} ${data.entries.length === 1 && !data.truncated ? "entry" : "entries"}`
+        : byteSize(data.size);
+    $("meta").textContent = [type, detail].filter(Boolean).join(" · ");
+    let body, destination, sourceCode;
+    function markSource(code, span) {
+      const label =
+        span.endLine === position.line
+          ? `Line ${position.line}`
+          : `Lines ${position.line}–${span.endLine}`;
+      $("meta").append(" ", node("span", "preview-line-label", label));
+      return markLines(code, span, position.line);
+    }
+    if (data.kind === "directory") body = directory(data, target);
+    else if (data.kind === "binary" || data.kind === "image") {
+      body = node(
+        "p",
+        "preview-empty",
+        "Download this file to open it in a compatible application.",
+      );
+      const url = data.kind === "image" && rasterUrl(data.dataUrl);
+      if (url) {
+        const fallback = body;
+        const image = node("img", "preview-image");
+        image.alt = data.name;
+        image.decoding = "async";
+        image.onerror = () => image.replaceWith(fallback);
+        image.src = url;
+        body = image;
+      }
+    } else if (markdown && mode === "rendered") {
+      body = renderMarkdown(data.text, target);
+      if (!data.text) body = node("p", "preview-empty", "This file is empty.");
+    } else {
+      body = node("pre", "preview-source");
+      const code = node("code");
+      sourceCode = code;
+      body.append(code);
+      highlightToolText(code, data.text, syntax, { filePreview: true });
+      if (current.line && current.lineHash === undefined) {
+        const span = previewLineSpan(data.text, current.line, current.endLine);
+        if (span) destination = markSource(code, span);
+        else notes.push(`Line ${current.line} is outside this preview.`);
+      }
+      if (!data.text && !destination)
+        body = node("p", "preview-empty", "This file is empty.");
+    }
+    const previous = pane.firstElementChild;
+    if (
+      restore &&
+      updateMarkdownChildren &&
+      previous?.matches(".rich") &&
+      body.matches(".rich")
+    )
+      updateMarkdownChildren(previous, body);
+    else pane.replaceChildren(body);
+    headings = markdown && mode === "rendered" ? previewHeadings(pane) : [];
+    if (markdown && mode === "rendered" && current.anchor) {
+      const anchor = current.anchor.replace(/^#/, "").toLowerCase() || "#";
+      destination = headings.find(
+        (h) => h.anchor === anchor || h.node.id === current.anchor,
+      )?.node;
+      if (!destination)
+        notes.push("The linked heading is outside this preview.");
+    }
+    const goLabel = headings.length ? "Go to line or heading" : "Go to line";
+    goTo.setAttribute("aria-label", goLabel);
+    goTo.title = goLabel;
+    goTo.querySelector(".line-shortcut-label").textContent = headings.length
+      ? "Go to…"
+      : "Go to line";
+    if (!lineForm.hidden) {
+      goMode.hidden = !headings.length;
+      if (headings.length) {
+        const selected =
+          previousHeading &&
+          headings.find(
+            (h) =>
+              h.label === previousHeading.label &&
+              h.count === previousHeading.count &&
+              (h.count === 1 || h.node === previousHeading.node),
+          );
+        fillHeadings(selected);
+        if (previousHeading && !selected)
+          $("line-error").textContent =
+            "Headings changed. Choose a heading again.";
+      } else if (!headingSelect.hidden) lineMode(true);
+    }
+    notice(notes.join(" "));
+    if (restore) {
+      scrolledBlock = restore((el) => {
+        restoredScroll.set(el, { left: el.scrollLeft, top: el.scrollTop });
+      });
+    } else {
+      pane.scroll(0, 0);
+      destination?.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+    keepPreviewFocus();
+    const refreshFind = () => {
+      const previousText = searchBody?.text;
+      const previousOffset = !revealMatch ? offsets[matchIndex] : undefined;
+      searchBody = null;
+      if (!findForm.hidden) searchPreview(revealMatch, previousText, previousOffset);
+    };
+    if (position.lineHash !== undefined) {
+      const shown = pane.firstElementChild;
+      return verifiedPreviewLineSpan(data, position)
+        .catch(() => null)
+        .then((span) => {
+          if (
+            current !== position ||
+            source !== data ||
+            pane.firstElementChild !== shown
+          )
+            return;
+          if (!span) notice([...notes, diffSelectionNotice].join(" "));
+          else if (sourceCode?.isConnected) {
+            const mark = markSource(sourceCode, span);
+            if (!restore)
+              mark.scrollIntoView({ block: "center", inline: "nearest" });
+          }
+          refreshFind();
+        });
+    }
+    refreshFind();
+  }
+  async function show(target, force = false) {
+    const sameFile =
+      current?.path === target.path &&
+      current?.threadId === target.threadId &&
+      (current?.lineHash !== undefined) === (target.lineHash !== undefined);
+    const changedPosition =
+      current?.line !== target.line ||
+      current?.endLine !== target.endLine ||
+      current?.lineHash !== target.lineHash ||
+      current?.anchor !== target.anchor;
+    if (panel.open && sameFile) {
+      let rendered;
+      if (changedPosition) {
+        alternatePosition = null;
+        setFind(false);
+        setLineForm(false);
+        current = { ...target };
+        if (target.line) mode = "source";
+        else if (target.anchor) mode = "rendered";
+        resume = null;
+        rendered = render();
+      }
+      if (force) return refresh();
+      return rendered;
+    }
+    controller?.abort();
+    const job = new AbortController();
+    controller = job;
+    setLineForm(false);
+    headings = [];
+    headingSelect.replaceChildren();
+    goTo.hidden = true;
+    closeMenu();
+    current = { ...target };
+    alternatePosition = null;
+    scrolledBlock = null;
+    source = resume = null;
+    hideFind();
+    mode = target.line ? "source" : "rendered";
+    syncWorktree();
+    const name = target.path.replace(/\/+$/, "").split("/").at(-1) || "/";
+    $("title").textContent = name;
+    showLocation(target);
+    $("popout").hidden = detached || !onPopOut;
+    $("modes").hidden = $("download").hidden = true;
+    $("meta").textContent = "";
+    pane.replaceChildren();
+    pane.setAttribute("aria-busy", "true");
+    problem();
+    notice("Loading preview…");
+    if (!panel.open) {
+      opener = document.activeElement;
+      display.sync();
+      panel.showModal();
+      $("close").focus({ preventScroll: true });
+    } else keepPreviewFocus();
+    let reading = false,
+      pending = false;
+    async function reread() {
+      if (job.signal.aborted || !panel.open) return;
+      if (reading) {
+        pending = true;
+        return;
+      }
+      reading = true;
+      try {
+        const data = await read(target, { signal: job.signal });
+        if (job.signal.aborted || !panel.open) return;
+        if (
+          !data ||
+          typeof data.name !== "string" ||
+          !["text", "binary", "image", "directory"].includes(data.kind) ||
+          (data.kind === "text" && typeof data.text !== "string") ||
+          (data.kind === "directory" && !Array.isArray(data.entries))
+        )
+          throw new Error("The host returned an invalid preview.");
+        if (!source || !samePreview(source, data)) {
+          const restore = source ? readingPlace(pane, true, scrolledBlock) : resume;
+          source = data;
+          problem();
+          resume = null;
+          await render(restore);
+        }
+      } catch (error) {
+        if (job.signal.aborted || !panel.open || pending) return;
+        if (source) resume = readingPlace(pane, false, scrolledBlock);
+        source = null;
+        hideFind();
+        headings = [];
+        headingSelect.replaceChildren();
+        notice(current.lineHash === undefined ? "" : diffSelectionNotice);
+        setLineForm(false);
+        syncWorktree();
+        $("modes").hidden = $("download").hidden = goTo.hidden = true;
+        $("meta").textContent = "";
+        pane.replaceChildren();
+        problem(error?.message || "Could not open this file.", true);
+        keepPreviewFocus();
+      } finally {
+        reading = false;
+        if (!job.signal.aborted && panel.open) {
+          pane.removeAttribute("aria-busy");
+          if (pending) {
+            pending = false;
+            void reread();
+          }
+        }
+      }
+    }
+    refresh = reread;
+    const firstRead = refresh();
+    const stop = watch?.(target, refresh);
+    if (stop) job.signal.addEventListener("abort", stop, { once: true });
+    return firstRead;
+  }
+  function close() {
+    controller?.abort();
+    setFind(false);
+    setLineForm(false);
+    closeMenu();
+    scrolledBlock = null;
+    display.reset();
+    current = source = controller = refresh = resume = alternatePosition = null;
+    headings = [];
+    headingSelect.replaceChildren();
+    syncWorktree();
+    pane.replaceChildren();
+    pane.removeAttribute("aria-busy");
+    if (panel.open) panel.close();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+    opener = null;
+  }
+  function openMenu(event, target, anchor = event.target) {
+    event.preventDefault();
+    closeMenu();
+    (anchor.closest("dialog[open]") || document.body).append(menu);
+    const rect = anchor.getBoundingClientRect();
+    const offset =
+      event.clientX || event.clientY
+        ? {
+            x: Math.max(0, event.clientX - rect.left),
+            y: Math.max(0, event.clientY - rect.top),
+          }
+        : null;
+    const observer = new MutationObserver(currentMenuAnchor);
+    const visibility = new IntersectionObserver((entries) => {
+      if (fileMenu?.visibility === visibility && !entries.at(-1).isIntersecting)
+        closeMenu();
+    });
+    fileMenu = {
+      anchor,
+      href: anchor.href,
+      path: anchor.dataset.localPath,
+      route: location.href,
+      target: { ...target },
+      offset,
+      observer,
+      visibility,
+    };
+    observer.observe(anchor, {
+      attributes: true,
+      attributeFilter: ["href", "data-local-path"],
+    });
+    observer.observe(
+      anchor.closest(
+        "#history, #file-preview-content, #session-work-context, dialog",
+      ) || document.body,
+      { childList: true, subtree: true },
+    );
+    visibility.observe(anchor);
+    menu.hidden = false;
+    fitMenu();
+    menu.querySelector("button").focus({ preventScroll: true });
+  }
+  menu.onclick = async (event) => {
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    if (!action || !currentMenuAnchor()) return;
+    const { target, anchor, href, route } = fileMenu;
+    closeMenu(true);
+    if (action === "open") navigate(target);
+    else if (action === "download") await startDownload(target);
+    else if (action === "copy") await copyPath(target.path);
+    else if (action === "copy-link")
+      await copyLink(target, () =>
+        anchor.isConnected && anchor.href === href && location.href === route,
+      );
+  };
+  menu.onkeydown = (event) => {
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const choices = [...menu.querySelectorAll("button:not([hidden])")];
+    const i = choices.indexOf(document.activeElement);
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? choices.length - 1
+          : (i + choices.length + (event.key === "ArrowDown" ? 1 : -1)) %
+            choices.length;
+    choices[next].focus();
+  };
+  document.addEventListener("pointerdown", (event) => {
+    if (!menu.hidden && !menu.contains(event.target)) closeMenu();
+  });
+  document.addEventListener("focusin", (event) => {
+    if (fileMenu && !menu.contains(event.target)) closeMenu();
+  });
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (!fileMenu || !event.target.contains(fileMenu.anchor)) return;
+      const rect = fileMenu.anchor.getBoundingClientRect();
+      if (
+        Math.abs(rect.top - fileMenu.rect.top) >= 1 ||
+        Math.abs(rect.left - fileMenu.rect.left) >= 1
+      )
+        closeMenu();
+    },
+    true,
+  );
+  window.addEventListener("popstate", () => {
+    currentMenuAnchor();
+    if (panel.open) requestAnimationFrame(keepPreviewFocus);
+  });
+  window.addEventListener("resize", fitMenu);
+  window.visualViewport?.addEventListener("resize", fitMenu);
+  window.visualViewport?.addEventListener("scroll", fitMenu);
+  $("close").onclick = onClose;
+  panel.addEventListener("close", () => {
+    if (!panel.open && current) close();
+  });
+  panel.oncancel = (e) => {
+    e.preventDefault();
+    if (!menu.hidden) closeMenu(true);
+    else if (!findForm.hidden) setFind(false, true);
+    else if (!lineForm.hidden) setLineForm(false, true);
+    else onClose();
+  };
+  $("retry").onclick = () => {
+    if (current) void show(current, true);
+  };
+  function switchMode(nextMode) {
+    if (!source || mode === nextMode) return;
+    const restore = alternatePosition;
+    alternatePosition = readingPlace(pane, false, scrolledBlock);
+    mode = nextMode;
+    render(restore, true);
+  }
+  $("source").onclick = () => switchMode("source");
+  $("rendered").onclick = () => switchMode("rendered");
+  $("download").onclick = () => {
+    if (current) void startDownload(sourceTarget());
+  };
+  $("popout").onclick = () => {
+    if (current && !detached) onPopOut?.(current);
+  };
+  return { show, close, openMenu, closeMenu, syncDisplay: display.sync, syncWorktree };
+}
