@@ -37,7 +37,7 @@ function terminalName(value) {
   return line.match(/^.{0,80}/u)[0].trimEnd();
 }
 
-export function installWorkspaceTerminal({ enabled, connect }) {
+export function installWorkspaceTerminal({ enabled, connect, beforeOpen }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
     launch = byId("toggle-workspace-terminal");
@@ -58,6 +58,7 @@ export function installWorkspaceTerminal({ enabled, connect }) {
   let active,
     renaming,
     previousFocus,
+    restoreOnHide,
     sequence = 0,
     modules,
     searchModule,
@@ -651,6 +652,8 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     if (nameDialog.open) nameDialog.close();
     closeFind();
     panel.hidden = true;
+    restoreOnHide?.();
+    restoreOnHide = undefined;
     launch.setAttribute("aria-expanded", "false");
     const target =
       previousFocus?.isConnected &&
@@ -664,7 +667,10 @@ export function installWorkspaceTerminal({ enabled, connect }) {
   }
   function show(opener = document.activeElement) {
     if (!enabled) return;
-    if (panel.hidden) previousFocus = opener;
+    if (panel.hidden) {
+      previousFocus = opener;
+      restoreOnHide = beforeOpen?.();
+    }
     panel.hidden = false;
     launch.setAttribute("aria-expanded", "true");
     sizePanel();
