@@ -12,6 +12,7 @@ use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SessionSource;
+use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadListResponse;
@@ -20,6 +21,7 @@ use codex_app_server_protocol::ThreadSourceKind;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SubAgentSource;
 use codex_state::PINNED_THREAD_SECTION_ID;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::PoisonError;
@@ -41,72 +43,206 @@ fn listed_threads(page: ThreadListResponse) -> impl Iterator<Item = (Thread, boo
     })
 }
 
+fn pin_query(archived: bool, source_kinds: Vec<ThreadSourceKind>) -> ThreadListParams {
+    ThreadListParams {
+        include_attached_threads: false,
+        current_account_only: true,
+        included_thread_ids: None,
+        excluded_thread_ids: None,
+        originators: None,
+        cursor: None,
+        limit: Some(100),
+        attached_to_thread_id: None,
+        sort_key: Some(ThreadSortKey::SectionPosition),
+        sort_direction: Some(SortDirection::Asc),
+        model_providers: Some(Vec::new()),
+        source_kinds: Some(source_kinds),
+        archived: Some(archived),
+        section_id: Some(Some(PINNED_THREAD_SECTION_ID.to_string())),
+        project_id: None,
+        parent_thread_id: None,
+        ancestor_thread_id: None,
+        cwd: None,
+        use_state_db_only: true,
+        search_term: None,
+    }
+}
+
+async fn pin_page(
+    handle: &AppServerRequestHandle,
+    params: ThreadListParams,
+) -> Result<ThreadListResponse, TypedRequestError> {
+    handle
+        .request_typed(ClientRequest::ThreadList {
+            request_id: RequestId::String(Uuid::new_v4().to_string()),
+            params,
+        })
+        .await
+}
+
+async fn all_pins(
+    handle: &AppServerRequestHandle,
+    mut query: ThreadListParams,
+    cloud: bool,
+) -> Result<Option<Vec<(Thread, bool)>>, String> {
+    let mut rows = Vec::new();
+    let mut cursors = HashSet::new();
+    let mut ids = HashSet::new();
+    loop {
+        let page = match pin_page(handle, query.clone()).await {
+            Ok(page) => page,
+            Err(TypedRequestError::Server { source, .. })
+                if matches!(source.code, -32602..=-32600)
+                    || (query.archived == Some(true)
+                        && source.code == -32603
+                        && source.message.ends_with(NO_STATE_DB)) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let cursor = page.next_cursor.clone();
+        for (thread, unread) in listed_threads(page) {
+            if supports_pinning(&thread, cloud) {
+                if !ids.insert(thread.id.clone()) {
+                    return Err("Pinned sessions changed during pagination.".into());
+                }
+                rows.push((thread, unread));
+            }
+        }
+        let Some(cursor) = cursor else {
+            return Ok(Some(rows));
+        };
+        if !cursors.insert(cursor.clone()) {
+            return Err("Repeated pinned sessions cursor.".into());
+        }
+        query.cursor = Some(cursor);
+    }
+}
+
 pub(crate) async fn list_pinned_threads(
     handle: &AppServerRequestHandle,
     archived: bool,
 ) -> Result<Option<Vec<(Thread, bool)>>, String> {
-    let mut threads = Vec::new();
-    let cloud = matches!(handle, AppServerRequestHandle::Cloud(_));
-    // Hosted discovery filters by originator and has no separate Exec/AppServer source.
-    let other = (!cloud).then(|| vec![ThreadSourceKind::Exec, ThreadSourceKind::AppServer]);
-    for source_kinds in std::iter::once(Vec::new()).chain(other) {
-        let mut cursor = None;
-        let mut seen_cursors = HashSet::new();
-        loop {
-            let result = handle
-                .request_typed::<ThreadListResponse>(ClientRequest::ThreadList {
-                    request_id: RequestId::String(Uuid::new_v4().to_string()),
-                    params: ThreadListParams {
-                        include_attached_threads: false,
-                        current_account_only: true,
-                        included_thread_ids: None,
-                        excluded_thread_ids: None,
-                        originators: discovery_originators(handle),
-                        cursor: cursor.clone(),
-                        limit: Some(100),
-                        attached_to_thread_id: None,
-                        sort_key: Some(ThreadSortKey::SectionPosition),
-                        sort_direction: None,
-                        model_providers: Some(Vec::new()),
-                        source_kinds: Some(source_kinds.clone()),
-                        archived: Some(archived),
-                        section_id: Some(Some(PINNED_THREAD_SECTION_ID.to_string())),
-                        project_id: None,
-                        parent_thread_id: None,
-                        ancestor_thread_id: None,
-                        cwd: None,
-                        use_state_db_only: true,
-                        search_term: None,
-                    },
-                })
-                .await;
-            match result {
-                Ok(page) => {
-                    let next_cursor = page.next_cursor.clone();
-                    threads.extend(
-                        listed_threads(page).filter(|(thread, _)| supports_pinning(thread, cloud)),
-                    );
-                    let Some(next_cursor) = next_cursor else {
-                        break;
-                    };
-                    if !seen_cursors.insert(next_cursor.clone()) {
-                        return Err("Pinned history returned a repeated cursor".to_string());
-                    }
-                    cursor = Some(next_cursor);
-                }
-                Err(TypedRequestError::Server { source, .. })
-                    if matches!(source.code, -32602..=-32600)
-                        || (archived
-                            && source.code == -32603
-                            && source.message.ends_with(NO_STATE_DB)) =>
-                {
-                    return Ok(None);
-                }
-                Err(error) => return Err(error.to_string()),
-            }
+    if let Some(originators) = discovery_originators(handle) {
+        // Cloud lists its eligible originators in a single section order.
+        let query = ThreadListParams {
+            originators: Some(originators),
+            ..pin_query(archived, Vec::new())
+        };
+        return all_pins(handle, query, /*cloud*/ true).await;
+    }
+    list_local_pinned_threads(handle, archived).await
+}
+
+pub(super) async fn list_local_pinned_threads(
+    handle: &AppServerRequestHandle,
+    archived: bool,
+) -> Result<Option<Vec<(Thread, bool)>>, String> {
+    let standard_query = pin_query(
+        archived,
+        vec![
+            ThreadSourceKind::Cli,
+            ThreadSourceKind::VsCode,
+            ThreadSourceKind::Exec,
+            ThreadSourceKind::AppServer,
+            ThreadSourceKind::SubAgent,
+        ],
+    );
+    let legacy_query = pin_query(archived, Vec::new());
+    let Some(standard) = all_pins(handle, standard_query.clone(), /*cloud*/ false).await? else {
+        return Ok(None);
+    };
+    let Some(legacy) = all_pins(handle, legacy_query.clone(), /*cloud*/ false).await? else {
+        return Ok(None);
+    };
+    let standard_ids: HashSet<_> = standard
+        .iter()
+        .map(|(thread, _)| thread.id.as_str())
+        .collect();
+    let legacy_ids: HashSet<_> = legacy
+        .iter()
+        .map(|(thread, _)| thread.id.as_str())
+        .collect();
+    let unstable = "Pinned sessions changed or their section order is unavailable.";
+    if !standard
+        .iter()
+        .map(|(t, _)| t.id.as_str())
+        .filter(|id| legacy_ids.contains(id))
+        .eq(legacy
+            .iter()
+            .map(|(t, _)| t.id.as_str())
+            .filter(|id| standard_ids.contains(id)))
+    {
+        return Err(unstable.into());
+    }
+    if legacy_ids.is_subset(&standard_ids) {
+        return Ok(Some(standard));
+    }
+    if standard_ids.is_subset(&legacy_ids) {
+        return Ok(Some(legacy));
+    }
+    // The daemon has no source-kind selector for older Atlas/ChatGPT sessions. Its reverse
+    // cursor can find the preceding ordinary pin without interpreting section positions.
+    let mut after: HashMap<Option<String>, Vec<(Thread, bool)>> = HashMap::new();
+    let interactive = legacy.iter().map(|(t, _)| t.id.clone()).collect::<Vec<_>>();
+    for row in legacy
+        .into_iter()
+        .filter(|(thread, _)| !standard_ids.contains(thread.id.as_str()))
+    {
+        if !matches!(row.0.source, SessionSource::Custom(_)) {
+            return Err(unstable.into());
+        }
+        let target = pin_page(
+            handle,
+            ThreadListParams {
+                included_thread_ids: Some(vec![row.0.id.clone()]),
+                limit: Some(1),
+                ..legacy_query.clone()
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        if !matches!(target.data.as_slice(),[t] if t.id==row.0.id) {
+            return Err(unstable.into());
+        }
+        let cursor = target.backwards_cursor.ok_or(unstable)?;
+        let previous = pin_page(
+            handle,
+            ThreadListParams {
+                cursor: Some(cursor),
+                sort_direction: Some(SortDirection::Desc),
+                limit: Some(1),
+                ..standard_query.clone()
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        let predecessor = match previous.data.as_slice() {
+            [] if previous.next_cursor.is_none() => None,
+            [t] if standard_ids.contains(t.id.as_str()) => Some(t.id.clone()),
+            _ => return Err(unstable.into()),
+        };
+        after.entry(predecessor).or_default().push(row);
+    }
+    let mut ordered = after.remove(&None).unwrap_or_default();
+    for row in standard {
+        let following = after.remove(&Some(row.0.id.clone()));
+        ordered.push(row);
+        if let Some(following) = following {
+            ordered.extend(following);
         }
     }
-    Ok(Some(threads))
+    let ids: HashSet<_> = interactive.iter().collect();
+    if !ordered
+        .iter()
+        .map(|(t, _)| &t.id)
+        .filter(|id| ids.contains(id))
+        .eq(interactive.iter())
+    {
+        return Err(unstable.into());
+    }
+    Ok(Some(ordered))
 }
 
 pub(super) fn is_visible_in_agents_overview(thread: &Thread) -> bool {
@@ -123,19 +259,24 @@ pub(super) fn is_overview_root(thread: &Thread) -> bool {
 }
 
 pub(super) fn supports_pinning(thread: &Thread, cloud: bool) -> bool {
-    if !is_overview_root(thread) {
+    if !is_visible_in_agents_overview(thread) {
         return false;
     }
     let source = &thread.source;
     if cloud {
-        return !matches!(source, SessionSource::SubAgent(_))
+        return is_overview_root(thread)
+            && !matches!(source, SessionSource::SubAgent(_))
             && thread.originator.as_deref().is_some_and(|origin| {
                 crate::app_server_session::CLOUD_ORIGINATORS.contains(&origin)
             });
     }
     matches!(
         source,
-        SessionSource::Cli | SessionSource::VsCode | SessionSource::Exec | SessionSource::AppServer
+        SessionSource::Cli
+            | SessionSource::VsCode
+            | SessionSource::Exec
+            | SessionSource::AppServer
+            | SessionSource::SubAgent(_)
     ) || matches!(source, SessionSource::Custom(source) if matches!(source.as_str(), "atlas" | "chatgpt"))
 }
 

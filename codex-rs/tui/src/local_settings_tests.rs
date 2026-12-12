@@ -17,8 +17,21 @@ async fn launch_screen_mode_survives_configuration_reload() -> anyhow::Result<()
     use codex_config::types::AltScreenMode;
 
     let home = AbsolutePathBuf::current_dir()?;
-    let layers = ConfigLayerStack::default();
+    let layers = ConfigLayerStack::default().with_session_config(toml::from_str(
+        r#"[tui]
+status_header = ["model-with-reasoning", "git-branch"]
+status_line_rows = [["current-dir"]]
+"#,
+    )?)?;
     let mut initial = LocalSettings::from_layers(&home, &layers)?;
+    assert_eq!(
+        initial.tui.status_header,
+        Some(vec!["model-with-reasoning".into(), "git-branch".into()]),
+    );
+    assert_eq!(
+        initial.tui.status_line_rows,
+        Some(vec![vec!["current-dir".into()]])
+    );
     initial.tui.fullscreen_transcript = true;
     initial.tui.copy_on_select = CopyOnSelect::Always;
     initial.tui.copy_on_select_clear_selection = true;
