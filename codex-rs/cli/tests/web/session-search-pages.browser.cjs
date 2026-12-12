@@ -460,8 +460,26 @@ async function verifySort(browser, phone) {
     await search.fill("report");
     await ordering(["A", "B", "C", "D", "Undated"]);
     await firstTimestamp(15);
+    const viewport = page.viewportSize();
+    if (phone) await page.setViewportSize({ ...viewport, height: 360 });
+    await search.focus();
+    const inputPosition = async () => {
+      const bounds = await box.boundingBox();
+      assert(
+        bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height + 1,
+        "The session switcher must fit the current viewport",
+      );
+      return (await search.boundingBox()).y;
+    };
+    const searchTop = await inputPosition();
     await search.fill(a.id);
     await results.first().getByText(`Exact ID · ${a.id}`).waitFor();
+    assert(
+      Math.abs((await inputPosition()) - searchTop) < 1,
+      "Narrowing the session search must keep the input in place",
+    );
+    assert(await search.evaluate((input) => document.activeElement === input));
+    if (phone) await page.setViewportSize(viewport);
     a.recencyAt = stamp(21);
     await refresh();
     await firstTimestamp(21);
