@@ -58,6 +58,61 @@ pub enum ThreadStartSource {
 
 // === Threads, Turns, and Items ===
 // Thread APIs
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum ThreadDirectoryAction {
+    Preview,
+    Trust,
+    Continue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export_to = "v2/")]
+pub struct ThreadDirectoryParams {
+    pub thread_id: String,
+    pub directory: String,
+    pub action: ThreadDirectoryAction,
+    #[ts(optional = nullable)]
+    pub expected_revision: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadDirectoryPreview {
+    pub thread_id: String,
+    pub source_cwd: String,
+    pub destination_cwd: String,
+    pub trust_root: String,
+    pub trust: String,
+    pub mode: String,
+    pub permissions: ThreadDirectoryPermissions,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadDirectoryPermissions {
+    pub profile: String,
+    pub profile_id: Option<String>,
+    pub approval_policy: AskForApproval,
+    pub approvals_reviewer: ApprovalsReviewer,
+    pub workspace_roots: Vec<String>,
+    pub network_access: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
+#[serde(untagged)]
+#[ts(export_to = "v2/")]
+pub enum ThreadDirectoryResponse {
+    Preview(ThreadDirectoryPreview),
+    Started(#[schemars(schema_with = "ThreadStartResponse::json_schema")] ThreadStartResponse),
+    Forked(#[schemars(schema_with = "ThreadForkResponse::json_schema")] ThreadForkResponse),
+}
+
 #[derive(
     Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema, TS, ExperimentalApi,
 )]
@@ -1078,6 +1133,9 @@ pub struct ThreadQueueListParams {
 #[ts(export_to = "v2/")]
 pub struct ThreadQueueListResponse {
     pub data: Vec<QueuedSubmission>,
+    /// Whether updates can atomically require the original queued input.
+    #[serde(default)]
+    pub supports_expected_input: bool,
     /// Opaque cursor for the next page, or `null` when no submissions remain.
     pub next_cursor: Option<String>,
 }
@@ -1089,6 +1147,10 @@ pub struct ThreadQueueUpdateParams {
     pub thread_id: String,
     pub queued_submission_id: String,
     pub input: Vec<UserInput>,
+    /// If supplied, update only while the stored input still matches these parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub expected_input: Option<Vec<UserInput>>,
     /// Non-empty metadata replaces the input's metadata; omission or an empty map preserves it.
     #[ts(optional = nullable)]
     pub responsesapi_client_metadata: Option<HashMap<String, String>>,
@@ -1720,6 +1782,11 @@ pub enum SortDirection {
 #[ts(export_to = "v2/")]
 pub struct ThreadListResponse {
     pub data: Vec<Thread>,
+    /// Millisecond creation times keyed by thread ID, for merging creation-ordered pages.
+    #[experimental("thread/list.creationTimesMs")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub creation_times_ms: Option<HashMap<String, i64>>,
     /// Local receipts for eligible threads on this page, keyed by thread ID.
     /// Null means durable read state is unavailable; an absent key means that row is ineligible.
     #[experimental("thread/list.readStates")]
