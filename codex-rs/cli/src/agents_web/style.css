@@ -8188,6 +8188,9 @@ dialog h2 {
   .appbar .account-usage strong {
     font-family: var(--mono);
   }
+  .appbar .account-usage:has(#usage-spend:not([hidden])) {
+    min-height: 44px;
+  }
   .appbar .account-usage ~ .connection {
     margin-left: auto;
   }

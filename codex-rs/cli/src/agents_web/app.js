@@ -13422,6 +13422,7 @@ const quotaFields = [
 ];
 const headerFields = [
   ...quotaFields,
+  { key: "usageSpend", name: "Account spend", node: $("usage-spend") },
   { key: "resources", name: "Host resources", node: $("host-resources") },
   {
     key: "activity",
@@ -13458,36 +13459,50 @@ const resourceMonitor = installResourceMonitor($("host-resources"), (body) => {
 let lastHeaderProfile,
   lastHeaderRates,
   lastHeaderDevice,
-  visibleQuotas = [];
+  visibleQuotas = [],
+  visibleSpendFacts = [];
 function hostResourcesVisible() {
   if (lastHeaderProfile?.resources && (state?.preferences || state?.preferencesError)) return true;
   return $("dialog").open && Boolean(
     $("resource-overview")?.matches(":not([hidden])") || $("header-preferences")?.matches("[open]:not([hidden])")
   );
 }
+function quotaResetTime(seconds) {
+  if (seconds == null) return null;
+  const resets = new Date(seconds * 1000);
+  if (Number.isNaN(resets.getTime())) return null;
+  const year = new Date(Date.now()).getFullYear();
+  return resets.toLocaleString(undefined, {
+    ...quotaResetFields,
+    ...(resets.getFullYear() !== year && { year: "numeric" }),
+  });
+}
+function spendFacts(bucket) {
+  const spend = bucket?.individualLimit;
+  if (!spend) return [];
+  const amount = (value) => spend.unit === "usd" ? `USD ${value}` : `${value} credits`;
+  const cap = spend.limit === "unlimited" ? "Unlimited"
+    : amount(spend.limit) + (bucket.spendControlReached ? " · Cap reached" : "");
+  return [
+    ["Account spend", amount(spend.used)],
+    ["Spend cap", cap],
+    ["Spend resets", quotaResetTime(spend.resetsAt)],
+  ];
+}
 function accountQuotas(rates) {
   const windows = [rates?.primary, rates?.secondary];
-  const year = new Date(Date.now()).getFullYear();
   return quotaFields.flatMap(({ key, name, minutes }) => {
     // The native status line recognizes durations within five percent of the named window.
     const value = windows.find(
       (w) => w && Math.abs(w.windowDurationMins - minutes) <= minutes * 0.05,
     );
     if (!value) return [];
-    const resets =
-      value.resetsAt == null ? null : new Date(value.resetsAt * 1000);
     return [
       {
         key,
         name,
         remaining: `${Math.round(100 - value.usedPercent)}%`,
-        reset:
-          resets && !Number.isNaN(resets.getTime())
-            ? resets.toLocaleString(undefined, {
-                ...quotaResetFields,
-                ...(resets.getFullYear() !== year && { year: "numeric" }),
-              })
-            : null,
+        reset: quotaResetTime(value.resetsAt),
       },
     ];
   });
@@ -13536,7 +13551,7 @@ function renderHeader(preferences) {
   lastHeaderRates = rates;
   lastHeaderDevice = phone;
   for (const { key, node, minutes } of headerFields)
-    if (!minutes && key !== "resources") node.hidden = !profile[key];
+    if (!minutes && key !== "resources" && key !== "usageSpend") node.hidden = !profile[key];
   $("session-runtime").hidden = !(
     profile.model ||
     profile.effort ||
@@ -13548,16 +13563,19 @@ function renderHeader(preferences) {
   );
 
   visibleQuotas = accountQuotas(rates).filter(({ key }) => profile[key]);
+  visibleSpendFacts = profile.usageSpend ? spendFacts(rates) : [];
   for (const { key, node } of quotaFields) {
     const quota = visibleQuotas.find((q) => q.key === key);
     node.hidden = !quota;
     if (quota) node.querySelector("strong").textContent = quota.remaining;
   }
   const button = $("account-usage");
-  button.hidden = !visibleQuotas.length;
-  const summary = visibleQuotas
-    .map((q) => `${q.name} ${q.remaining} left`)
-    .join(", ");
+  button.querySelector(".usage-left").hidden = !visibleQuotas.length;
+  $("usage-spend").hidden = !visibleSpendFacts.length;
+  button.hidden = !visibleQuotas.length && !visibleSpendFacts.length;
+  const labels = visibleQuotas.map((q) => `${q.name} ${q.remaining} left`);
+  if (visibleSpendFacts.length) labels.push("Account spend");
+  const summary = labels.join(", ");
   button.setAttribute(
     "aria-label",
     ["Codex usage", summary].filter(Boolean).join(", "),
@@ -13568,14 +13586,14 @@ function usageFacts() {
   return visibleQuotas.flatMap(({ name, remaining, reset }) => [
     [name, `${remaining} remaining`],
     ["Resets", reset],
-  ]);
+  ]).concat(visibleSpendFacts);
 }
 $("account-usage").onclick = () => {
-  if (!visibleQuotas.length) return;
+  if ($("account-usage").hidden) return;
   const body = showFacts("Codex usage", usageFacts());
   let previous = visibleQuotas;
   refreshDialog = () => {
-    if (!visibleQuotas.length) return $("dialog").close();
+    if ($("account-usage").hidden) return $("dialog").close();
     if (previous !== visibleQuotas) {
       body.replaceChildren(factRows(usageFacts()));
       previous = visibleQuotas;
@@ -13889,15 +13907,20 @@ function statusQuotaFacts() {
     used.add(label);
     labels.set(id, label);
   }
-  return buckets.flatMap((bucket) =>
-    accountQuotas(bucket).map((window) => [
+  return buckets.flatMap((bucket) => [
+    ...accountQuotas(bucket).map((window) => [
       bucket.limitId === "codex"
         ? `Account ${window.name.toLowerCase()}`
         : `${labels.get(bucket.limitId)} · ${window.name}`,
       `${window.remaining} remaining${window.reset ? ` · Resets ${window.reset}` : ""}`,
       JSON.stringify([bucket.limitId, window.key]),
     ]),
-  );
+    ...spendFacts(bucket).map(([name, value]) => [
+      labels.has(bucket.limitId) ? `${labels.get(bucket.limitId)} · ${name}` : name,
+      value,
+      JSON.stringify([bucket.limitId, name]),
+    ]),
+  ]);
 }
 
 function workspaceRootFacts(thread) {

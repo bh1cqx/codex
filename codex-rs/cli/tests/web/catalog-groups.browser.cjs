@@ -1085,7 +1085,7 @@ async function verifyRowDirectories(browser, split) {
   ]) {
     thread.name =
       "Reconcile the weekly invoice exports for regional warehouses";
-    thread.cwd = `/work/checkouts/customer-billing/${checkout}/service`;
+    thread.cwd = `/demo/checkouts/customer-billing/${checkout}/service`;
     thread.updatedAt = Date.UTC(2025, 8, 25) / 1000;
   }
   waiting.status = { type: "active", activeFlags: ["waitingOnUserInput"] };

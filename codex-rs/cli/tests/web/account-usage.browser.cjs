@@ -364,6 +364,51 @@ async function noQuota(browser) {
     await other.ctx.close();
   }
 }
+async function spendReport(browser, width) {
+  const individualLimit = {
+    unit: "usd", used: "12.345678900", limit: "12.35",
+    remainingPercent: 0, resetsAt: 1780624800,
+  };
+  const host = source({ ...main, primary: null, secondary: null, individualLimit, spendControlReached: false });
+  const { ctx, page } = await open(browser, width, "catalog", host);
+  const button = control(page);
+  const touch = width <= 760;
+  const activate = async (node) => {
+    if (touch) return node.tap();
+    await node.focus();
+    await node.press("Enter");
+  };
+  try {
+    await page.locator("#usage-spend").waitFor();
+    assert.equal((await button.innerText()).trim(), "Spend");
+    if (touch) assert((await button.boundingBox()).height >= 44);
+    await activate(button);
+    const usage = page.getByRole("dialog", { name: "Codex usage", exact: true });
+    await usage.getByText("USD 12.345678900", { exact: true }).waitFor();
+    await usage.getByText("USD 12.35", { exact: true }).waitFor();
+    assert(!(await usage.innerText()).includes("Cap reached"));
+    host.push({ individualLimit: { ...individualLimit, limit: "0.00" }, spendControlReached: true });
+    await usage.getByText("USD 0.00 · Cap reached", { exact: true }).waitFor();
+    const precise = "18446744073709551615.000000001";
+    host.push({ individualLimit: { ...individualLimit, used: precise, limit: "unlimited", remainingPercent: 100 } });
+    await usage.getByText("Unlimited", { exact: true }).waitFor();
+    const amount = usage.getByText(`USD ${precise}`, { exact: true });
+    assert(await amount.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+    assert(!/100%|Cap reached/.test(await usage.innerText()));
+    await activate(usage.getByRole("button", { name: "Close", exact: true }));
+    await preference(page, touch ? "Mobile" : "Desktop", ["Account spend"], false);
+    await page.locator("#account-usage").waitFor({ state: "hidden" });
+    await activate(page.locator(`.session-row[data-thread-id="${threadId}"]`));
+    const composer = page.locator("#message");
+    await composer.fill("/status");
+    await composer.press("Enter");
+    const report = page.getByRole("dialog", { name: "Session status", exact: true });
+    await report.getByText(`USD ${precise}`, { exact: true }).waitFor();
+    await report.getByText("Unlimited", { exact: true }).waitFor();
+  } finally {
+    await ctx.close();
+  }
+}
 async function scopedHeader(browser, width) {
   const ids = [threadId, "00000000-0000-4000-8000-000000000002"];
   const topics = ids.map((id, i) => ({ ...thread, id, name: `Provider ${i + 1}`, modelProvider: i ? "gateway" : "openai" }));
@@ -441,7 +486,10 @@ if (require.main === module)
         await checkWidth(b, w, kind);
       await mixedDevices(b);
       await noQuota(b);
-      for (const width of [320, 1280]) await scopedHeader(b, width);
+      for (const width of [320, 1280]) {
+        await scopedHeader(b, width);
+        await spendReport(b, width);
+      }
     } finally {
       await b.close();
     }

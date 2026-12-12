@@ -50,6 +50,7 @@ function validFontSizes(sizes, allowReset = false) {
 export const DEFAULT_HEADER = Object.freeze({
   usage5h: true,
   usageWeekly: true,
+  usageSpend: true,
   resources: true,
   activity: true,
   connection: true,
@@ -1090,6 +1091,17 @@ function quotaWindow(window, previous, now) {
   };
 }
 
+function quotaSpend(value, now) {
+  const decimal = (amount) => typeof amount === "string" && /^\d+(?:\.\d+)?$/u.test(amount);
+  const { used, limit, unit = "credit", resetsAt } = value ?? {};
+  if (!decimal(used) || !(limit === "unlimited" || decimal(limit)) ||
+      !(unit === "credit" || unit === "usd") || !Number.isSafeInteger(resetsAt)) return null;
+  return {
+    unit, used, limit, resetsAt,
+    expires: Math.min(now + QUOTA_FRESH_MS, resetsAt * 1000),
+  };
+}
+
 function accountQuotas(request, publish) {
   // undefined selects the account-wide read. null suspends quota reads for this view.
   let scope = null,
@@ -1127,6 +1139,12 @@ function accountQuotas(request, publish) {
           ? (previous?.[key] ?? null)
           : quotaWindow(value[key], previous?.[key], now);
     }
+    bucket.individualLimit = value.individualLimit == null
+      ? previous?.individualLimit : quotaSpend(value.individualLimit, now);
+    bucket.spendControlReached = previous?.spendControlReached ?? null;
+    if (Object.hasOwn(value, "spendControlReached"))
+      bucket.spendControlReached = typeof value.spendControlReached === "boolean"
+        ? value.spendControlReached : null;
     target.set(id, bucket);
   }
 
@@ -1150,7 +1168,16 @@ function accountQuotas(request, publish) {
           snapshot[key] = value;
         } else bucket[key] = null;
       }
-      if (snapshot.primary || snapshot.secondary) snapshots.push(snapshot);
+      if (bucket.individualLimit?.expires > now) {
+        const { expires, ...spend } = bucket.individualLimit;
+        earliest = Math.min(earliest, expires);
+        snapshot.individualLimit = spend;
+        snapshot.spendControlReached = bucket.spendControlReached;
+      } else {
+        bucket.individualLimit = null;
+        bucket.spendControlReached = null;
+      }
+      if (snapshot.primary || snapshot.secondary || snapshot.individualLimit) snapshots.push(snapshot);
       else buckets.delete(id);
     }
     snapshots.sort(
@@ -1196,8 +1223,6 @@ function accountQuotas(request, publish) {
         const fresh = new Map(),
           now = Date.now();
         const single = result?.rateLimits;
-        // The scoped read names the serving provider's primary bucket, even for custom IDs.
-        if (scope) primaryId = single?.limitId ?? "codex";
         if (single) record(fresh, single, single.limitId ?? "codex", now);
         for (const [key, bucket] of Object.entries(
           result?.rateLimitsByLimitId ?? {},
@@ -1209,12 +1234,15 @@ function accountQuotas(request, publish) {
         }
         // Replay only fields received after the read started; untouched windows keep their age.
         for (const [id, patch] of updates) {
-          record(fresh, { limitName: patch.limitName }, id, now);
-          for (const key of ["primary", "secondary"]) {
+          record(fresh, patch.metadata, id, now);
+          for (const key of ["primary", "secondary", "individualLimit"]) {
             const update = patch[key];
             if (update) record(fresh, { [key]: update.value }, id, update.at);
           }
         }
+        const id = single?.limitId ?? "codex";
+        // The catalog normally shows account windows. A default provider can instead report only spend.
+        primaryId = scope || fresh.get(id)?.individualLimit ? id : "codex";
         buckets = fresh;
         show();
       })
@@ -1245,9 +1273,12 @@ function accountQuotas(request, publish) {
     if (typeof id !== "string" || !id || !value) return;
     const now = Date.now();
     if (rolling) {
-      const patch = rolling.get(id) ?? {};
+      const patch = rolling.get(id) ?? { metadata: {} };
       if (typeof value.limitName === "string")
-        patch.limitName = value.limitName;
+        patch.metadata.limitName = value.limitName;
+      patch.metadata.spendControlReached = value.spendControlReached ?? null;
+      if (value.individualLimit != null)
+        patch.individualLimit = { value: value.individualLimit, at: now };
       for (const key of ["primary", "secondary"]) {
         const window = value[key];
         if (window != null) {
@@ -1265,7 +1296,7 @@ function accountQuotas(request, publish) {
       }
       rolling.set(id, patch);
     }
-    record(buckets, value, id, now);
+    record(buckets, { ...value, spendControlReached: value.spendControlReached ?? null }, id, now);
     show();
   }
   return { select, refresh, update };

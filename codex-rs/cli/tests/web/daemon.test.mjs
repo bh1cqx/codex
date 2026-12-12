@@ -1083,6 +1083,57 @@ async function threadQuotaFixture(t, version = "0.175.0") {
   return { ...fixtureState, reads, resumes, select };
 }
 
+test("spend-only reads keep exact decimals and account updates received during the read", async (t) => {
+  const now = 1_800_000_000;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: now * 1000 });
+  const { client, peer, reads } = await threadQuotaFixture(t);
+  const base = { unit: "usd", used: "0.00", limit: "12.35", resetsAt: now + 2 };
+  const current = { ...base, used: "12.345678900", remainingPercent: 0 };
+  const push = (patch) => peer.notify("account/rateLimits/updated", {
+    rateLimits: { limitId: "shared", ...patch },
+  });
+  const read = client.refreshAccountRateLimits();
+  push({ individualLimit: current, spendControlReached: false });
+  peer.respond(reads[0], {
+    rateLimits: { limitId: "shared", individualLimit: base, spendControlReached: true },
+  });
+  await read;
+  const snapshot = () => client.state.rateLimits;
+  assert.deepEqual(snapshot().individualLimit, { ...base, used: "12.345678900" });
+  assert.equal(snapshot().spendControlReached, false);
+  push({ spendControlReached: true });
+  assert.equal(snapshot().spendControlReached, true);
+  push({ primary: quota(20, 300, now + 300) });
+  assert.equal(snapshot().spendControlReached, null);
+  assert.equal(snapshot().individualLimit.used, "12.345678900");
+  t.mock.timers.tick(2001);
+  assert.equal(snapshot().individualLimit, undefined);
+  assert.equal(snapshot().primary.usedPercent, 20);
+});
+
+test("provider spend follows the selected session and rejects malformed amounts or units", async (t) => {
+  const { client, peer, reads, select } = await threadQuotaFixture(t);
+  const future = Math.floor(Date.now() / 1000) + 3600;
+  const limit = { used: "9007199254740993.001", limit: "unlimited", resetsAt: future };
+  await select(projectRow(1).id, "primary");
+  await select(projectRow(2).id, "secondary");
+  const read = client.refreshAccountRateLimits();
+  peer.respond(reads[1], { rateLimits: { limitId: "primary", individualLimit: limit } });
+  peer.notify("account/rateLimits/updated", { rateLimits: { individualLimit: limit } });
+  assert.equal(client.state.rateLimits, null);
+  peer.respond(reads[2], {
+    rateLimits: { limitId: "secondary", individualLimit: limit },
+    rateLimitsByLimitId: {
+      bad: { individualLimit: { ...limit, used: -5 } },
+      unknown: { individualLimit: { ...limit, unit: "other" } },
+      empty: { individualLimit: { ...limit, limit: "" } },
+    },
+  });
+  await read;
+  assert.deepEqual(client.state.accountRateLimits.map((bucket) => bucket.limitId), ["secondary"]);
+  assert.deepEqual(client.state.rateLimits.individualLimit, { ...limit, unit: "credit" });
+});
+
 test("scoped usage follows the loaded thread and provider and drops stale quota frames", async (t) => {
   const { client, peer, reads, select } = await threadQuotaFixture(t);
   const a = projectRow(1).id, b = projectRow(2).id;
@@ -2286,6 +2337,7 @@ test("normalizes each device's sparse header settings and rejects invalid notifi
       "activity",
       "usage5h",
       "usageWeekly",
+      "usageSpend",
       "resources",
       "connection",
       "status",

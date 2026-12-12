@@ -220,6 +220,7 @@ fn width_patch<'de, D: serde::Deserializer<'de>>(
 enum HeaderItem {
     Usage5h,
     UsageWeekly,
+    UsageSpend,
     Resources,
     Activity,
     Connection,
@@ -1796,6 +1797,7 @@ mod tests {
         let keys = [
             "usage5h",
             "usageWeekly",
+            "usageSpend",
             "activity",
             "connection",
             "status",
