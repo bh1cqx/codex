@@ -1,4 +1,4 @@
-import { focusCatalogBoundary, isCompositionKey } from "./navigation.js";
+import { focusCatalogBoundary, isCompositionKey, scrollByPage } from "./navigation.js";
 
 const pinDragThreshold = 6;
 const horizontalSwipe = (dx, dy) => Math.abs(dx) >= 1.5 * Math.abs(dy);
@@ -187,14 +187,28 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
     setSelection(visibleIds);
     if (!selected.has(anchor)) anchor = selected.values().next().value ?? null;
   }
+  function rangeIds(first, last) {
+    const start = index.get(first).position, end = index.get(last).position;
+    return visibleIds.slice(Math.min(start, end), Math.max(start, end) + 1);
+  }
+  function rangeBetweenSelected() {
+    const ids = [...selected].filter(visibleRow);
+    if (ids.length < 2) return [];
+    const members = rangeIds(ids[0], ids.at(-1)).filter(visibleRow);
+    return members.length > ids.length ? members : [];
+  }
+  function selectRange(expected) {
+    const members = rangeBetweenSelected();
+    if (
+      !members.length || members.length !== expected?.length ||
+      members.some((id, i) => id !== expected[i])
+    ) return false;
+    setSelection(members);
+    return true;
+  }
   function range(target, additive, fallback) {
     if (!visibleRow(anchor)) anchor = fallback;
-    const start = index.get(anchor).position,
-      end = index.get(target).position;
-    const ids = visibleIds.slice(
-      Math.min(start, end),
-      Math.max(start, end) + 1,
-    );
+    const ids = rangeIds(anchor, target);
     setSelection(additive ? new Set([...selected, ...ids]) : ids);
   }
   function activate(event, id, currentRow = event.currentTarget) {
@@ -250,6 +264,7 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
       visibleRow(row.dataset.threadId) !== row
     )
       return;
+    const paging = event.key === "PageUp" || event.key === "PageDown";
     if (event.key === "Escape" && (selected.size || mode)) clear();
     else if (
       (event.ctrlKey || event.metaKey) &&
@@ -259,10 +274,20 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
       selectAll();
     else if (
       event.shiftKey &&
-      ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)
+      (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key) ||
+        (paging && !event.ctrlKey && !event.metaKey))
     ) {
-      const step = event.key === "ArrowUp" || event.key === "End" ? -1 : 1;
-      let start = index.get(row.dataset.threadId).position + step;
+      const step = ["ArrowUp", "PageUp", "End"].includes(event.key) ? -1 : 1;
+      const position = index.get(row.dataset.threadId).position;
+      let start = position + step;
+      if (paging) {
+        const pane = list.closest("#catalog") ?? document.scrollingElement;
+        const toolbar = pane.querySelector("#session-selection-bar");
+        start = scrollByPage(
+          pane, position, step, (i) => visibleRow(visibleIds[i])?.closest("li"),
+          pane.clientHeight - (toolbar?.offsetHeight ?? 0),
+        );
+      }
       if (event.key === "Home") start = 0;
       if (event.key === "End") start = visibleIds.length - 1;
       let next = row;
@@ -291,6 +316,8 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
     sync,
     clear,
     selectAll,
+    rangeBetweenSelected,
+    selectRange,
     restore(ids, explicitMode) {
       const surviving = ids.filter(visibleRow);
       if (!surviving.length) return;
