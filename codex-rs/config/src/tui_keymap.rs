@@ -191,6 +191,12 @@ pub struct TuiGlobalKeymap {
     pub find_transcript: Option<KeybindingsSpec>,
     /// Enter keyboard selection mode for the transcript.
     pub select_transcript: Option<KeybindingsSpec>,
+    /// Jump to the previous final or partial answer.
+    pub previous_answer: Option<KeybindingsSpec>,
+    /// Jump to the next final or partial answer.
+    pub next_answer: Option<KeybindingsSpec>,
+    /// Toggle prompts and answers without tool activity or progress messages.
+    pub toggle_answers_only: Option<KeybindingsSpec>,
     /// Focus activity groups in the owned transcript to inspect their details.
     pub focus_activity: Option<KeybindingsSpec>,
     /// Open the external editor for the current draft.
@@ -223,6 +229,14 @@ pub struct TuiChatKeymap {
     pub scroll_up: Option<KeybindingsSpec>,
     /// Scroll the fullscreen chat down by one row.
     pub scroll_down: Option<KeybindingsSpec>,
+    /// Switch to the previous pinned session tab.
+    pub session_tab_previous: Option<KeybindingsSpec>,
+    /// Switch to the next pinned session tab.
+    pub session_tab_next: Option<KeybindingsSpec>,
+    /// Return to the last viewed session.
+    pub session_tab_last: Option<KeybindingsSpec>,
+    /// Pin or unpin the current session.
+    pub toggle_session_pin: Option<KeybindingsSpec>,
     /// Open saved prompts and slash commands.
     pub open_presets: Option<KeybindingsSpec>,
     /// Start or stop a voice conversation.
