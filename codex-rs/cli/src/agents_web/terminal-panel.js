@@ -114,7 +114,9 @@ export function installWorkspaceTerminal({ enabled, connect }) {
     directory.title = active?.cwd ? `Starting directory: ${active.cwd}` : "";
     status.textContent = active?.status ?? "";
     findButton.disabled = !active?.term;
-    byId("terminal-touch-keys").inert = !active?.ready;
+    const touchKeys = byId("terminal-touch-keys");
+    touchKeys.inert = !active?.ready;
+    touchKeys.hidden = Boolean(active?.finished);
     byId("terminal-control-key").setAttribute(
       "aria-pressed",
       String(Boolean(active?.control)),
