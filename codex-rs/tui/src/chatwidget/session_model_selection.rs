@@ -6,21 +6,11 @@ use crate::bottom_pane::SelectionSecondaryAction;
 use crate::keymap::ListAction;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
 
-pub(super) enum PickerScope {
-    Default,
-    Session,
-    PlanPrompt,
-}
-
 /// A final Astra selection whose model transition must be checked while the app applies it.
 #[derive(Debug)]
 pub(crate) enum AstraModelPickerAction {
-    UpdateModel,
     ApplyModelSelection {
         effort: Option<ReasoningEffortConfig>,
-    },
-    ApplyAdvancedReasoning {
-        effort: ReasoningEffortConfig,
     },
     SelectSessionModel {
         effort: Option<ReasoningEffortConfig>,
@@ -42,11 +32,7 @@ impl AstraModelPickerAction {
 
     pub(crate) fn into_app_event(self, model: String) -> AppEvent {
         match self {
-            Self::UpdateModel => AppEvent::UpdateModel(model),
             Self::ApplyModelSelection { effort } => AppEvent::ApplyModelSelection { model, effort },
-            Self::ApplyAdvancedReasoning { effort } => {
-                AppEvent::ApplyAdvancedReasoning { model, effort }
-            }
             Self::SelectSessionModel {
                 effort,
                 service_tier,
@@ -60,69 +46,81 @@ impl AstraModelPickerAction {
 }
 
 impl ChatWidget {
-    pub(super) fn provider_requires_session_selection(&self) -> bool {
-        !self.model_catalog.is_default_provider()
+    pub(super) fn model_selection_is_session_only(&self) -> bool {
+        !self.model_catalog.can_save_defaults
+            || !self.model_catalog.is_default_provider()
             || (self.model_catalog.provider().is_none()
                 && self.thread_params_mode != crate::ThreadParamsMode::Cloud)
     }
 
-    pub(super) fn picker_scope(
-        &self,
-        model: &str,
-        effort: Option<&ReasoningEffortConfig>,
-    ) -> PickerScope {
-        if self.provider_requires_session_selection() {
-            return PickerScope::Session;
-        }
-        if self.thread_params_mode != crate::ThreadParamsMode::Cloud
-            && effort != Some(&ReasoningEffortConfig::Ultra)
-            && self.should_prompt_plan_mode_reasoning_scope(model, effort.cloned())
-        {
-            return PickerScope::PlanPrompt;
-        }
-        // Like Desktop, an effort edit on an existing thread leaves the default alone.
-        let started =
-            self.turn_lifecycle.has_turn_history || self.turn_lifecycle.is_running_or_admitted();
-        if started && self.selected_model_and_effort().0 == model {
-            PickerScope::Session
-        } else {
-            PickerScope::Default
-        }
-    }
-
-    pub(super) fn session_model_shortcut(
-        &self,
-        model: String,
-        effort: Option<ReasoningEffortConfig>,
-    ) -> Option<SelectionSecondaryAction> {
-        // Reserve selections are already session-only.
-        if model == LUNA_RESERVE_MODEL {
-            return None;
-        }
-        let key = key_hint::plain(KeyCode::Char('s'));
+    pub(super) fn model_choice(&self, model: &str, effort: ReasoningEffortConfig) -> SelectionItem {
+        let thread_id = self.thread_id();
+        let sparkle_thread = self.sparkle_thread_for_picker_action(model);
+        let action = |save_default: bool| -> SelectionAction {
+            let scoped = self.scope_model_picker_event();
+            let model = model.to_owned();
+            let effort = effort.clone();
+            let warning = self.ultra_reasoning_concurrency_warning(&effort);
+            Box::new(move |tx| {
+                let effort = Some(effort.clone());
+                let event = if model == LUNA_RESERVE_MODEL {
+                    let Some(thread_id) = thread_id else { return };
+                    AppEvent::UpdateLunaReserveReasoning { thread_id, effort }
+                } else {
+                    let action = if save_default {
+                        AstraModelPickerAction::ApplyModelSelection { effort }
+                    } else {
+                        AstraModelPickerAction::SelectSessionModel {
+                            effort,
+                            service_tier: None,
+                        }
+                    };
+                    action.into_picker_event(sparkle_thread, model.clone())
+                };
+                tx.send(scoped(event));
+                if let Some(warning) = warning.clone() {
+                    tx.send(scoped(AppEvent::InsertHistoryCell(Box::new(
+                        history_cell::new_warning_event(warning),
+                    ))));
+                }
+            })
+        };
+        let can_save = model != LUNA_RESERVE_MODEL && !self.model_selection_is_session_only();
         let keymap = self.bottom_pane.list_keymap();
-        let scope = self.picker_scope(&model, effort.as_ref());
+        let save_key = key_hint::plain(KeyCode::Char('d'));
         let mut hints = Vec::new();
         if let Some(accept) = keymap.primary_hint(ListAction::Accept) {
-            let label = match scope {
-                PickerScope::Session => " session",
-                PickerScope::PlanPrompt => " scope · ",
-                PickerScope::Default if effort == Some(ReasoningEffortConfig::Ultra) => " apply · ",
-                PickerScope::Default => " default · ",
-            };
-            hints.extend([accept.into(), label.dim()]);
+            hints.extend([
+                accept.into(),
+                if can_save {
+                    " session only · "
+                } else {
+                    " session"
+                }
+                .dim(),
+            ]);
         }
-        if !matches!(scope, PickerScope::Session) || hints.is_empty() {
-            hints.extend([key.into(), " session".dim()]);
+        if can_save {
+            hints.extend([save_key.into(), " save as default".dim()]);
         }
         if let Some(cancel) = keymap.primary_hint(ListAction::Cancel) {
-            hints.extend([" · ".dim(), cancel.into(), " back".dim()]);
+            if !hints.is_empty() {
+                hints.push(" · ".dim());
+            }
+            hints.extend([cancel.into(), " back".dim()]);
         }
-        Some(SelectionSecondaryAction {
-            key,
-            footer_hint: hints.into(),
-            action: self.select_session_model_action(model, effort),
-        })
+        let footer_hint: Line<'static> = hints.into();
+        SelectionItem {
+            actions: vec![action(false)],
+            footer_hint: (!can_save).then(|| footer_hint.clone()),
+            secondary_action: can_save.then(|| SelectionSecondaryAction {
+                key: save_key,
+                footer_hint,
+                action: action(true),
+            }),
+            dismiss_on_select: true,
+            ..Default::default()
+        }
     }
 
     pub(super) fn select_session_model_action(

@@ -159,6 +159,7 @@ impl ProviderCatalogs {
 #[derive(Debug, Clone)]
 pub(crate) struct ModelCatalog {
     pub(crate) backend: Option<BackendId>,
+    pub(crate) can_save_defaults: bool,
     pub(crate) provider_write: ProviderWrite,
     provider: Option<String>,
     pub(crate) catalogs: ProviderCatalogs,
@@ -182,6 +183,7 @@ impl ModelCatalog {
             retained_for_routing: false,
             provider,
             backend: None,
+            can_save_defaults: true,
             provider_write: ProviderWrite::default(),
             collaboration_modes: Vec::new(),
         }
@@ -304,9 +306,12 @@ impl ModelCatalog {
     pub(crate) fn for_backend(
         mut self,
         backend: BackendId,
+        mode: crate::ThreadParamsMode,
         writes: &mut HashMap<BackendId, ProviderWrite>,
     ) -> Self {
         self.backend = Some(backend);
+        self.can_save_defaults =
+            mode.settings_owner() == crate::app_server_session::ThreadSettingsOwner::Client;
         self.provider_write = writes.entry(backend).or_default().clone();
         self
     }

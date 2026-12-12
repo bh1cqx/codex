@@ -58,7 +58,7 @@ async fn diff_result_matches_the_server_session_thread_and_cwd() -> Result<()> {
     use codex_utils_path_uri::LegacyAppPathString;
     use codex_utils_path_uri::PathUri;
 
-    let mut app = make_test_app().await;
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let (client, _commands, _events) =
         codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
     let mut server = AppServerSession::new(
@@ -73,11 +73,23 @@ async fn diff_result_matches_the_server_session_thread_and_cwd() -> Result<()> {
     session.cwd = cwd.clone();
     let thread_id = Some(session.thread_id);
     app.configure_test_session(session);
+    app.chat_widget
+        .dispatch_command(crate::slash_command::SlashCommand::Diff);
+    let (owner, requested_cwd) = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            AppEvent::OpenDiff { thread_id, cwd } => Some((thread_id, cwd)),
+            _ => None,
+        })
+        .expect("/diff uses the session workspace");
+    assert_eq!((owner, &requested_cwd), (thread_id, &cwd));
+    let request = uuid::Uuid::new_v4();
+    app.sidebar_mut().pending_inline_diff = Some(request);
     for (thread_id, cwd) in [
         (thread_id, app.config.cwd.clone().into()),
         (Some(ThreadId::new()), cwd.clone()),
     ] {
         let stale = AppEvent::DiffResult {
+            request,
             thread_id,
             cwd,
             text: "old diff".into(),
@@ -87,6 +99,7 @@ async fn diff_result_matches_the_server_session_thread_and_cwd() -> Result<()> {
     }
 
     let current = AppEvent::DiffResult {
+        request,
         thread_id,
         cwd,
         text: "current diff".into(),
@@ -3892,7 +3905,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
             .iter()
             .flat_map(|cell| cell.display_lines(/*width*/ 80))
             .map(|line| line.to_string())
-            .filter(|line| line.starts_with("• ") && line.contains("response"))
+            .filter(|line| line.starts_with(['•', '·', '▌']) && line.contains("response"))
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -3927,7 +3940,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
         assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
         if thread_id == other {
             assert_snapshot!(rendered_responses(&app), @"
-            • Commentary response
+            · Commentary response
             • Partial response
             ");
             assert!(rendered_transcript(&app).contains("::git-st"));
@@ -4033,7 +4046,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
                 Some("Canonical final response")
             );
             assert_snapshot!(&live_responses, @"
-            • Commentary response
+            · Commentary response
             • Earlier final response
             • Canonical final response
             ");
@@ -10460,6 +10473,7 @@ async fn change_directory_scenario() -> Result<()> {
     let plugins = plugin_mentions(current.clone(), plugin_refresh);
     let superseded_plugins = plugin_mentions(trusted.clone(), uuid::Uuid::new_v4());
     let diff = AppEvent::DiffResult {
+        request: uuid::Uuid::new_v4(),
         thread_id: Some(original),
         cwd: current.clone().abs().into(),
         text: "stale diff".to_string(),
