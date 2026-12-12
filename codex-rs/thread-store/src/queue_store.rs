@@ -42,6 +42,25 @@ pub trait QueueStore: Send + Sync {
         payload: String,
     ) -> ThreadStoreFuture<'_, Option<QueuedUserSubmissionRecord>>;
 
+    fn supports_expected_input(&self) -> bool {
+        false
+    }
+
+    /// Replace this item only if its exact persisted payload still matches.
+    fn update_if_matches(
+        &self,
+        _thread_id: ThreadId,
+        _item_id: String,
+        _payload: String,
+        _expected_payload: String,
+    ) -> ThreadStoreFuture<'_, Option<QueuedUserSubmissionRecord>> {
+        Box::pin(async {
+            Err(ThreadStoreError::InvalidRequest {
+                message: "conditional queue updates are unavailable".to_string(),
+            })
+        })
+    }
+
     fn delete(&self, thread_id: ThreadId, item_id: String) -> ThreadStoreFuture<'_, bool>;
 
     /// Atomically replace queue order with every current item ID exactly once.
@@ -132,6 +151,24 @@ impl QueueStore for LocalQueueStore {
         payload: String,
     ) -> ThreadStoreFuture<'_, Option<QueuedUserSubmissionRecord>> {
         queue_future(async move { self.queue().update(thread_id, &item_id, &payload).await })
+    }
+
+    fn supports_expected_input(&self) -> bool {
+        true
+    }
+
+    fn update_if_matches(
+        &self,
+        thread_id: ThreadId,
+        item_id: String,
+        payload: String,
+        expected_payload: String,
+    ) -> ThreadStoreFuture<'_, Option<QueuedUserSubmissionRecord>> {
+        queue_future(async move {
+            self.queue()
+                .update_if_matches(thread_id, &item_id, &payload, Some(&expected_payload))
+                .await
+        })
     }
 
     fn delete(&self, thread_id: ThreadId, item_id: String) -> ThreadStoreFuture<'_, bool> {

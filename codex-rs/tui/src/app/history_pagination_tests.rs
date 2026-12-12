@@ -117,6 +117,87 @@ async fn owned_paged_yank_only_copies_for_the_focused_thread() -> Result<()> {
 }
 
 #[tokio::test]
+async fn answers_only_paging_preserves_interleaved_turn_items() {
+    let mut app = make_test_app().await;
+    let thread_view = app.thread_views.current_mut();
+    thread_view.transcript_cells = vec![
+        user_cell("recent prompt"),
+        Arc::new(crate::history_cell::PlainHistoryCell::new(
+            (0..40)
+                .map(|index| format!("tool output {index}").into())
+                .collect(),
+        )),
+    ];
+    thread_view.transcript_view.history = TranscriptHistoryState::Partial;
+    let area = ratatui::layout::Rect::new(0, 0, 80, 8);
+    thread_view.transcript_view.render(
+        area,
+        &mut ratatui::buffer::Buffer::empty(area),
+        &thread_view.transcript_cells,
+    );
+    assert!(!thread_view.transcript_needs_history());
+    thread_view.transcript_view.handle_key(
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('a'),
+            crossterm::event::KeyModifiers::ALT,
+        ),
+        &thread_view.transcript_cells,
+    );
+    assert!(thread_view.transcript_view.is_answers_only());
+    assert!(thread_view.transcript_needs_history());
+
+    let items = (0..69)
+        .map(|index| ThreadItemPayload::UserMessage {
+            id: format!("item-{index}"),
+            client_id: None,
+            content: vec![UserInput::Text {
+                text: format!("prompt-{index}"),
+                text_elements: Vec::new(),
+            }],
+        })
+        .collect::<Vec<_>>();
+    let mut parent = turn("parent", TurnStatus::Completed, &[]);
+    parent.items = items
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 65)
+        .map(|(_, item)| ThreadItem::untimed(item.clone()))
+        .collect();
+    let mut follow_up = turn("follow-up", TurnStatus::Completed, &[]);
+    follow_up.root_turn_id = Some(parent.id.clone());
+    follow_up.items = vec![ThreadItem::untimed(items[65].clone())];
+    let cwd = app.config.cwd.clone();
+    let (cells, _) = app.project_older_history_cells(
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let turn = if index == 65 { &follow_up } else { &parent };
+                (turn.id.clone(), item)
+            })
+            .collect(),
+        &[parent, follow_up],
+        &HashSet::new(),
+        ThreadId::new(),
+        &cwd,
+        RawReasoningVisibility::Hidden,
+        /*relocate_split_images*/ false,
+        /*preloaded*/ false,
+    );
+    let prompts = cells
+        .iter()
+        .filter_map(|cell| cell.as_any().downcast_ref::<UserHistoryCell>())
+        .map(|cell| cell.message.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        prompts,
+        (0..69)
+            .map(|index| format!("prompt-{index}"))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
 async fn fork_lineage_stays_before_repeated_older_history_pages() {
     let mut app = make_test_app().await;
     app.transcript_cells = vec![
@@ -228,6 +309,103 @@ async fn resume_places_interruption_before_searches_split_across_pages() {
 }
 
 #[tokio::test]
+async fn stream_retry_defers_unloaded_errors_and_projects_the_original_error_once() {
+    let (mut app, mut events, _) = crate::app::tests::make_test_app_with_channels().await;
+    let id = "6240cce9-31cd-4f1c-8e04-aef801c07914";
+    let eof = "stream disconnected before completion: stream closed before response.completed";
+    let mut original = turn("original", TurnStatus::Failed, &[]);
+    original.error = Some(codex_app_server_protocol::TurnError {
+        message: eof.to_owned(),
+        codex_error_info: None,
+        additional_details: None,
+        misalignment: None,
+    });
+    original.items_view = TurnItemsView::NotLoaded;
+    let mut retry = original.clone();
+    retry.id = "recovery".to_string();
+    app.chat_widget.replay_thread_turns(
+        vec![original.clone(), retry.clone()],
+        ReplayKind::ResumeInitialMessages,
+    );
+    let mut rows = vec![];
+    while let Ok(event) = events.try_recv() {
+        if let AppEvent::InsertHistoryCell(cell) = event {
+            rows.extend(
+                cell.transcript_lines(160)
+                    .into_iter()
+                    .map(|line| line.to_string()),
+            );
+        }
+    }
+    assert!(rows.iter().all(|line| !line.contains(eof)));
+    let user = |text: String| {
+        ThreadItem::untimed(ThreadItemPayload::UserMessage {
+            id: "message".to_owned(),
+            client_id: Some(id.to_owned()),
+            content: vec![UserInput::Text {
+                text,
+                text_elements: vec![],
+            }],
+        })
+    };
+    original.items = vec![user("User instruction.".to_owned())];
+    retry.items = vec![user(format!(
+        "[Codex stream retry {id}]\nStop unless the local recovery hook admits this retry."
+    ))];
+    let admission = format!(
+        "Recovery admission for {id}. Continue the original unfinished request from this thread using its saved scope and permissions. Verify the outcome of any earlier action before repeating it. Honor all newer user instructions and pending human decisions."
+    );
+    let hook = |text: &str| codex_app_server_protocol::HookPromptFragment {
+        text: text.to_owned(),
+        hook_run_id: "hook".to_owned(),
+    };
+    original
+        .items
+        .push(ThreadItem::untimed(ThreadItemPayload::HookPrompt {
+            id: "other-hook".to_owned(),
+            fragments: vec![hook(&admission)],
+        }));
+    retry
+        .items
+        .push(ThreadItem::untimed(ThreadItemPayload::HookPrompt {
+            id: "recovery-hook".to_owned(),
+            fragments: vec![hook(&admission), hook("Unrelated hook output.")],
+        }));
+    for turn in [&mut original, &mut retry] {
+        turn.items_view = TurnItemsView::Summary;
+    }
+    let turns = [original, retry];
+    let page = turns
+        .iter()
+        .flat_map(|t| t.item_payloads().map(|item| (t.id.clone(), item.clone())))
+        .collect();
+    let cwd = app.config.cwd.clone();
+    let (cells, _) = app.project_older_history_cells(
+        page,
+        &turns,
+        &HashSet::new(),
+        ThreadId::new(),
+        &cwd,
+        RawReasoningVisibility::Hidden,
+        false,
+        /*preloaded*/ false,
+    );
+    for cell in cells {
+        rows.extend(
+            cell.transcript_lines(160)
+                .into_iter()
+                .map(|line| line.to_string()),
+        );
+    }
+    let text = rows.join("\n");
+    assert_eq!(text.matches(eof).count(), 1);
+    assert!(text.contains("User instruction."));
+    assert!(!text.contains("Codex stream retry"));
+    assert_eq!(text.matches("Recovery admission for").count(), 1);
+    assert!(text.contains("Unrelated hook output."));
+}
+
+#[tokio::test]
 async fn generated_image_from_an_older_page_follows_its_answer() {
     let (mut app, _, _) = crate::app::tests::make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
@@ -300,7 +478,7 @@ async fn generated_image_from_an_older_page_follows_its_answer() {
         assert_eq!(
             rows,
             [
-                "• Here is the drawing.",
+                "▌ Here is the drawing.",
                 "  Generated image",
                 if completed {
                     "  Worked for 2s"
