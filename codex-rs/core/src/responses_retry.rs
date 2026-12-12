@@ -34,11 +34,18 @@ const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_POST_TURN_REMOTE_COMPACTION_RETRIES: u64 = 2;
 
+pub(crate) fn is_early_stream_close(error: &CodexErr) -> bool {
+    matches!(error.details(), CodexErrorDetails::Stream(reason) if reason == "stream closed before response.completed")
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ResponsesStreamRequest {
     Sampling,
     LocalCompaction(CompactionPhase),
-    RemoteCompactionV2(CompactionPhase),
+    RemoteCompactionV2 {
+        phase: CompactionPhase,
+        retry_early_close: bool,
+    },
 }
 
 pub(crate) fn terminal_error_event(err: &CodexErr, message_prefix: Option<String>) -> ErrorEvent {
@@ -96,6 +103,40 @@ impl Default for ResponsesStreamRetryState {
     }
 }
 
+impl ResponsesStreamRetryState {
+    async fn wait_for_reconnect(&mut self, delay: Duration, operation: RetryOperation) {
+        self.connection_retries = self.connection_retries.saturating_add(1);
+        codex_client::record_retry!(self.connection_retries, delay, operation);
+        tokio::time::sleep(delay).await;
+        self.connection_retry_delay = self
+            .connection_retry_delay
+            .saturating_mul(2)
+            .min(MAX_CONNECTION_RETRY_DELAY);
+    }
+
+    pub(crate) async fn wait_after_early_close(
+        &mut self,
+        error: &CodexErr,
+        max_retries: u64,
+        operation: RetryOperation,
+        client: &mut ModelClientSession,
+        session: &Session,
+        turn: &TurnContext,
+    ) {
+        if self.connection_retries >= max_retries
+            && session.services.model_client.responses_websocket_enabled()
+        {
+            client.try_switch_fallback_transport(&turn.session_telemetry, error);
+        }
+        let delay = error
+            .retry_after()
+            .map(|advice| advice.deadline().saturating_duration_since(Instant::now()))
+            .unwrap_or_default()
+            .max(self.connection_retry_delay);
+        self.wait_for_reconnect(delay, operation).await;
+    }
+}
+
 /// Server retry advice retained after stream retries are exhausted. The turn ID
 /// prevents a reused Guardian session from applying advice from an earlier review.
 pub(crate) struct ExhaustedResponseRetry {
@@ -136,7 +177,7 @@ pub(crate) async fn handle_response_stream_error(
         ResponsesStreamRequest::LocalCompaction(phase) => {
             (RetryOperation::LocalCompaction, Some(phase))
         }
-        ResponsesStreamRequest::RemoteCompactionV2(phase) => {
+        ResponsesStreamRequest::RemoteCompactionV2 { phase, .. } => {
             (RetryOperation::RemoteCompactionV2, Some(phase))
         }
     };
@@ -147,6 +188,29 @@ pub(crate) async fn handle_response_stream_error(
     let retry_after = err.retry_after();
 
     let post_turn = matches!(phase, Some(CompactionPhase::PostTurn));
+    if !post_turn
+        && is_early_stream_close(&err)
+        && !matches!(
+            request,
+            ResponsesStreamRequest::RemoteCompactionV2 {
+                retry_early_close: false,
+                ..
+            }
+        )
+    {
+        retry_state
+            .wait_after_early_close(
+                &err,
+                turn_context.provider.info().stream_max_retries(),
+                operation,
+                client_session,
+                sess,
+                turn_context,
+            )
+            .await;
+        return Ok(());
+    }
+
     if turn_context
         .config
         .features
@@ -165,17 +229,12 @@ pub(crate) async fn handle_response_stream_error(
         );
         sess.notify_stream_error(turn_context, "Reconnecting... waiting for network", err)
             .await;
-        retry_state.connection_retries = retry_state.connection_retries.saturating_add(1);
-        codex_client::record_retry!(retry_state.connection_retries, retry_delay, operation);
-        tokio::time::sleep(retry_delay).await;
-        retry_state.connection_retry_delay = retry_delay
-            .saturating_mul(2)
-            .min(MAX_CONNECTION_RETRY_DELAY);
+        retry_state.wait_for_reconnect(retry_delay, operation).await;
         return Ok(());
     }
 
     let mut max_retries = turn_context.provider.info().stream_max_retries();
-    if post_turn && matches!(request, ResponsesStreamRequest::RemoteCompactionV2(_)) {
+    if post_turn && matches!(request, ResponsesStreamRequest::RemoteCompactionV2 { .. }) {
         max_retries = max_retries.min(MAX_POST_TURN_REMOTE_COMPACTION_RETRIES);
     }
     let requires_http_fallback = err.requires_http_fallback();

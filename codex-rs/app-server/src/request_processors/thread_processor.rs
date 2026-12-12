@@ -7,6 +7,9 @@ mod daemon_snapshot;
 #[path = "realtime_history.rs"]
 mod realtime_history;
 
+#[path = "directory_continuation.rs"]
+mod directory_continuation;
+
 mod resume_permit;
 mod workspace_switching;
 use resume_permit::ResumePermit;
@@ -671,6 +674,7 @@ impl ThreadRequestProcessor {
             app_server_client_version,
             client_mcp_extensions,
             request_context,
+            None,
         )
         .await
         .map(|()| None)
@@ -725,6 +729,7 @@ impl ThreadRequestProcessor {
             app_server_client_name,
             app_server_client_version,
             client_mcp_extensions,
+            None,
         ))
         .await
         .map(|()| None)
@@ -1419,6 +1424,7 @@ impl ThreadRequestProcessor {
         app_server_client_version: Option<String>,
         client_mcp_extensions: ClientMcpExtensions,
         request_context: RequestContext,
+        directory_config: Option<Config>,
     ) -> Result<(), JSONRPCErrorError> {
         let ThreadStartParams {
             use_search_mcp,
@@ -1534,6 +1540,7 @@ impl ThreadRequestProcessor {
         let initial_config_warnings = Arc::clone(&self.initial_config_warnings);
         let outgoing = Arc::clone(&listener_task_context.outgoing);
         let error_request_id = request_id.clone();
+        let directory_creator = directory_continuation::identity(&self.auth_manager);
         let thread_start_task = async move {
             if let Err(error) = Self::thread_start_task(
                 listener_task_context,
@@ -1560,6 +1567,8 @@ impl ThreadRequestProcessor {
                 experimental_raw_events,
                 request_trace,
                 initial_config_warnings,
+                directory_config,
+                directory_creator,
             )
             .await
             {
@@ -1652,13 +1661,21 @@ impl ThreadRequestProcessor {
         experimental_raw_events: bool,
         request_trace: Option<W3cTraceContext>,
         initial_config_warnings: Arc<Vec<ConfigWarningNotification>>,
+        directory_config: Option<Config>,
+        directory_creator: String,
     ) -> Result<(), JSONRPCErrorError> {
         let thread_start_started_at = std::time::Instant::now();
         let requested_cwd = typesafe_overrides.cwd.clone();
-        let mut config = config_manager
-            .load_with_overrides(config_overrides.clone(), typesafe_overrides.clone())
-            .await
-            .map_err(|err| config_load_error(&err))?;
+        let directory_expected = directory_config
+            .as_ref()
+            .map(directory_continuation::Expected::capture);
+        let mut config = match directory_config {
+            Some(config) => config,
+            None => config_manager
+                .load_with_overrides(config_overrides.clone(), typesafe_overrides.clone())
+                .await
+                .map_err(|err| config_load_error(&err))?,
+        };
         if config.ephemeral && daybreak_enabled.is_some() {
             return Err(invalid_request(
                 "daybreakEnabled is not supported for ephemeral threads",
@@ -1873,6 +1890,13 @@ impl ThreadRequestProcessor {
                 });
             }
         };
+        listener_task_context
+            .thread_state_manager
+            .thread_state(thread_id)
+            .await
+            .lock()
+            .await
+            .directory_creator = Some((request_id.connection_id, directory_creator));
         let session_telemetry = thread.session_telemetry();
         session_telemetry.record_startup_phase(
             "thread_start_create_thread",
@@ -1897,6 +1921,42 @@ impl ThreadRequestProcessor {
                 otel.name = "app_server.thread_start.config_snapshot",
             ))
             .await;
+        if let Some(expected) = directory_expected {
+            expected.verify(&config_snapshot)?;
+            // The requesting tab resumes this empty replacement after the helper disconnects.
+            thread_store
+                .as_any()
+                .downcast_ref::<LocalThreadStore>()
+                .ok_or_else(|| {
+                    invalid_request("Continuing an empty session requires local history storage.")
+                })?
+                .retain_empty_session(thread_id)
+                .await
+                .map_err(|e| {
+                    internal_error(format!(
+                        "Could not save the new session and its first history page: {e}"
+                    ))
+                })?;
+            let saved = thread_store
+                .read_thread(StoreReadThreadParams {
+                    thread_id,
+                    include_archived: false,
+                    include_history: false,
+                })
+                .await
+                .map_err(|e| internal_error(format!("Could not verify the saved session: {e}")))?;
+            if saved.thread_id != thread_id
+                || saved
+                    .rollout_path
+                    .as_deref()
+                    .is_none_or(|path| !path.is_file())
+                || saved.forked_from_id.is_some()
+            {
+                return Err(internal_error(
+                    "The new session has no resumable history file.",
+                ));
+            }
+        }
         let mut thread = build_thread_from_loaded_snapshot(&thread, &config_snapshot)?;
         thread.project_id = project_id.clone();
         thread.daybreak_enabled = daybreak_enabled;
@@ -3117,6 +3177,19 @@ impl ThreadRequestProcessor {
         let backwards_cursor = stored_threads.first().and_then(|thread| {
             thread_backwards_cursor_for_sort_key(thread, store_sort_key, sort_direction)
         });
+        let creation_times_ms = (store_sort_key == StoreThreadSortKey::CreatedAt
+            && !stored_threads.is_empty())
+        .then(|| {
+            stored_threads
+                .iter()
+                .map(|thread| {
+                    (
+                        thread.thread_id.to_string(),
+                        thread.created_at.timestamp_millis(),
+                    )
+                })
+                .collect()
+        });
         let mut data = Vec::with_capacity(stored_threads.len());
         let fallback_provider = self.config.model_provider_id.clone();
 
@@ -3139,6 +3212,7 @@ impl ThreadRequestProcessor {
         let read_states = super::thread_read_state::snapshots(self.state_db.as_ref(), &data).await;
         Ok(ThreadListResponse {
             data,
+            creation_times_ms,
             read_states,
             next_cursor,
             backwards_cursor,
@@ -5646,7 +5720,11 @@ impl ThreadRequestProcessor {
         app_server_client_name: Option<String>,
         app_server_client_version: Option<String>,
         client_mcp_extensions: ClientMcpExtensions,
+        directory_config: Option<Config>,
     ) -> Result<(), JSONRPCErrorError> {
+        let directory_expected = directory_config
+            .as_ref()
+            .map(directory_continuation::Expected::capture);
         if params.experimental_disable_prediction_mcp && !params.experimental_prediction_mode {
             return Err(invalid_request(
                 "`experimentalDisablePredictionMcp` requires `experimentalPredictionMode: true`",
@@ -5998,7 +6076,12 @@ impl ThreadRequestProcessor {
             );
         }
         let (inherited_options, inherited_settings) = inherited_fork.unzip();
-        let options = if let Some(options) = inherited_options {
+        let options = if let Some(config) = directory_config {
+            StartThreadOptions {
+                client_mcp_extensions,
+                ..StartThreadOptions::new(config)
+            }
+        } else if let Some(options) = inherited_options {
             *options
         } else {
             // Derive a Config using the same logic as new conversation, honoring overrides if provided.
@@ -6215,6 +6298,9 @@ impl ThreadRequestProcessor {
         );
 
         let config_snapshot = forked_thread.config_snapshot().await;
+        if let Some(expected) = directory_expected {
+            expected.verify(&config_snapshot)?;
+        }
 
         // Persistent forks materialize their own rollout immediately. Ephemeral forks stay
         // pathless, so their visible history is projected before the source history is consumed.
