@@ -142,7 +142,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   }
 
   function labelSession(session) {
-    const name = session.customName || session.reportedTitle;
+    const name = session.customName || session.reportedTitle || session.directoryName;
     const title = name
       ? `${name} · ${session.number}`
       : `${session.number} · ${session.shell || "Terminal"}`;
@@ -834,6 +834,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     } else if (frame.id === 1) {
       session.shell = terminalName(frame.result.shell ?? "");
       session.cwd = frame.result.cwd;
+      if (session.threadId && session.cwd) {
+        session.directoryName = terminalName(session.cwd.split("/").filter(Boolean).at(-1) || "/");
+      }
       labelSession(session);
       session.ready = true;
       session.status = "";
@@ -865,7 +868,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       reset();
     }
   }
-  async function create(splitWith) {
+  async function create(splitWith, threadId = splitWith?.threadId) {
     const number = ++sequence;
     const host = document.createElement("div");
     host.className = "terminal-screen";
@@ -888,6 +891,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const option = new Option(`${number} · Terminal`, String(number));
     const session = {
       number,
+      threadId,
       host,
       caption,
       latest,
@@ -972,7 +976,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
         send(session, {
           id: 1,
           method: "web/terminal/open",
-          params: { rows: term.rows, cols: term.cols },
+          params: { rows: term.rows, cols: term.cols, ...(threadId && { threadId }) },
         });
       };
       socket.onmessage = (event) => {
@@ -1033,7 +1037,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   }
   function show(
     opener = document.activeElement,
-    { newShell = false, split = false, single = false, maximize = false, latest = false } = {},
+    { newShell = false, threadId, split = false, single = false, maximize = false, latest = false } = {},
   ) {
     if (!enabled) return;
     if (panel.hidden || workspaceControl(opener)) returnFocusTarget = opener;
@@ -1046,7 +1050,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       collapsedPanes = panes;
       panes = undefined;
     }
-    if (newShell || !active) void create();
+    if (newShell || threadId || !active) void create(undefined, threadId);
     else select(active);
     if (split) showPair();
     if (latest) jumpToLatest(active);
@@ -1245,7 +1249,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     true,
   );
   activateOnEnterRelease(launch, () => toggle(launch));
-  bindEnterRelease(document.querySelector('#thread-actions-menu [data-action="workspace-terminal"]'));
+  for (const item of document.querySelectorAll('#thread-actions-menu [aria-controls="workspace-terminal"]')) {
+    bindEnterRelease(item);
+  }
   tabs.onchange = () => {
     const next = sessions.get(Number(tabs.value));
     if (next) select(next);
