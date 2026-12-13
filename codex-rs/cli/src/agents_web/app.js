@@ -2868,6 +2868,11 @@ function terminalDirectoryId(thread) {
 function selectedTerminalDirectoryId() {
   return terminalDirectoryId(sideSelected() ? state.mainThread : state.thread);
 }
+function selectedSessionTerminalId() {
+  const thread = sideSelected() ? state.mainThread : state?.thread;
+  if (accountResetting || !thread || thread.archived) return null;
+  return workspaceTerminal.hasSessionTerminal(thread.id) ? thread.id : null;
+}
 function selectedTerminalPair(snapshot) {
   const directories = snapshot?.terminalDirectories;
   if (!directories || snapshot.account !== state.catalogAccount || catalogOwner !== state.catalogAccount) return;
@@ -3270,6 +3275,7 @@ function actionsFor(id) {
   if (state.connection !== "connected")
     return [...directory, ...links, copy];
   const parent = listed && client.catalogAgentParent(id);
+  const listedTerminal = listed && !accountResetting && !thread.archived && client.hasCatalogMembership(id);
   return [
     ...(canEditDraft(id)
       ? [{ key: "edit-draft", label: "Edit draft", icon: "edit-name" }]
@@ -3307,7 +3313,11 @@ function actionsFor(id) {
     ...(thread.cwd
       ? [{ key: "create", label: "New session here…", icon: "folder" }]
       : []),
-    ...(listed && client.hasCatalogMembership(id) && terminalDirectoryId(thread)
+    ...(listedTerminal && workspaceTerminal.hasSessionTerminal(id)
+      ? [{ key: "session-terminal", label: "Show session terminal", icon: "terminal",
+           revision: { account: state.catalogAccount } }]
+      : []),
+    ...(listedTerminal && terminalDirectoryId(thread)
       ? [{ key: "terminal-here", label: "New terminal here", icon: "terminal",
            revision: { account: state.catalogAccount, cwd: thread.cwd } }]
       : []),
@@ -3439,6 +3449,10 @@ async function runRowAction(id, key, revision) {
     return openSessionOrigin(id, "parent", revision.parent, true).catch(showError);
   }
   if (key === "child-agents") return findChildAgents(id);
+  if (key === "session-terminal") {
+    if (revision?.account === state.catalogAccount) workspaceTerminal.show(document.activeElement, { existingFor: id });
+    return;
+  }
   if (key === "terminal-here") {
     if (revision?.account === state.catalogAccount && revision.cwd === thread.cwd) {
       workspaceTerminal.show(document.activeElement, { threadId: id });
@@ -12967,7 +12981,7 @@ const commands = [
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
-  ["terminal", "Open the terminal. Use /terminal here for this session’s directory, /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest."],
+  ["terminal", "Open the terminal. Use /terminal session for this session’s existing shell, /terminal here for a fresh one in its directory, /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest."],
   ["new", "Start a session in this working directory"],
   ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
@@ -14725,13 +14739,18 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       return showSessionStatus();
     case "terminal": {
       const action = args.toLowerCase();
+      if (action === "session") {
+        const id = selectedSessionTerminalId();
+        if (!id) throw new Error("This session has no terminal open in this tab.");
+        return workspaceTerminal.show($("message"), { existingFor: id });
+      }
       if (action === "here") {
         const threadId = selectedTerminalDirectoryId();
         if (!threadId) throw new Error("This session’s working directory is unavailable.");
         return workspaceTerminal.show($("message"), { threadId });
       }
       if (action && !["new", "split", "single", "maximize", "latest"].includes(action))
-        throw new Error("Use /terminal, /terminal here, /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest.");
+        throw new Error("Use /terminal, /terminal session, /terminal here, /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest.");
       return workspaceTerminal.show($("message"), {
         newShell: action === "new",
         split: action === "split",
@@ -18853,6 +18872,7 @@ const syncHeaderActions = installHeaderActions({
   sessionWindow,
   terminalEnabled,
   canOpenTerminalHere: selectedTerminalDirectoryId,
+  canShowSessionTerminal: selectedSessionTerminalId,
   run(item, thread) {
     const action = item.dataset.action;
     if (action === "turn-outline") return showTurnOutline();
@@ -18874,6 +18894,9 @@ const syncHeaderActions = installHeaderActions({
       openPreferences();
     } else if (action === "workspace-terminal") {
       workspaceTerminal.show($("thread-actions"));
+    } else if (action === "session-terminal") {
+      const id = selectedSessionTerminalId();
+      if (id) workspaceTerminal.show($("thread-actions"), { existingFor: id });
     } else if (action === "terminal-here") {
       const threadId = selectedTerminalDirectoryId();
       if (threadId) workspaceTerminal.show($("thread-actions"), { threadId });
