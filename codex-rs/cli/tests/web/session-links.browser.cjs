@@ -91,6 +91,7 @@ async function check(browser, touch) {
       [
         "Copy session link",
         "Turn outline",
+        "Terminal",
         "Background commands",
         "Roll back session…",
       ],
