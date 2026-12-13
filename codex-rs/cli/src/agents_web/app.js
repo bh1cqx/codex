@@ -2868,6 +2868,19 @@ function terminalDirectoryId(thread) {
 function selectedTerminalDirectoryId() {
   return terminalDirectoryId(sideSelected() ? state.mainThread : state.thread);
 }
+function selectedTerminalPair(snapshot) {
+  const directories = snapshot?.terminalDirectories;
+  if (!directories || snapshot.account !== state.catalogAccount || catalogOwner !== state.catalogAccount) return;
+  const ids = sessionSelection.selectedIds;
+  if (ids.length !== 2) return;
+  const pair = [];
+  for (const { id, cwd } of directories) {
+    const row = client.catalogSessionById(id);
+    if (!ids.includes(id) || !terminalDirectoryId(row) || row.cwd !== cwd) return;
+    pair.push({ threadId: id, name: threadTitle(row) });
+  }
+  return pair;
+}
 function canEditDraft(id) {
   const owner = state.thread?.id === id ? state.thread : sessionById(id);
   return (
@@ -4409,6 +4422,7 @@ const rowMenu = installRowMenu($("session-list"), {
     return {
       reads,
       range: sessionSelection.rangeBetweenSelected(),
+      terminalDirectories: ids.size === 2 ? Array.from(ids, id => ({ id, cwd: sessionById(id)?.cwd })) : null,
       scope: catalogReturnScope(),
       account: state.catalogAccount,
     };
@@ -4437,6 +4451,9 @@ const rowMenu = installRowMenu($("session-list"), {
       ...(catalogOwner === state.catalogAccount && threads.some((thread) => client.hasCatalogMembership(thread.id))
         ? [{ key: "preview-selected", label: "Preview selected sessions", icon: "thought" }]
         : []),
+      ...(selectedTerminalPair(snapshot)
+        ? [{ key: "split-terminals", label: "Open split terminals", icon: "terminal" }]
+        : []),
       ...rangeActions,
       ...copyLinksActions,
       { key: "archive", label: "Archive", icon: "archive-box" },
@@ -4460,6 +4477,14 @@ const rowMenu = installRowMenu($("session-list"), {
       if (ids.length < 2 || batchPending) return;
       const available = ids.filter(client.hasCatalogMembership);
       return openCatalogPreview(available.includes(id) ? id : available[0], available);
+    }
+    if (key === "split-terminals") {
+      if (batchPending) return;
+      if (frame) renderCatalog();
+      const pair = selectedTerminalPair(snapshot);
+      if (pair) workspaceTerminal.show(document.activeElement, { terminalPair: pair });
+      else rowFeedback("The selected sessions changed. Open Actions again.");
+      return;
     }
     if (snapshot && (key === "mark-read" || key === "mark-unread"))
       return runBatch(ids, key, batchNames(ids), { receipts: snapshot.reads });
