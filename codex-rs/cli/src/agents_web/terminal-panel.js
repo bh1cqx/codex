@@ -771,7 +771,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     }
     if (layoutChanged && !panel.hidden) sizePanel();
   }
-  function select(session, focus = true) {
+  function select(session, focus = true, replacePane = active) {
     if (scrollGesture?.session !== session) scrollGesture = undefined;
     if (selectionContact?.session !== session) selectionContact = undefined;
     if (previousTap?.session !== session) previousTap = undefined;
@@ -779,9 +779,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       closeFind();
       session.lastSelected = ++selectionOrder;
     }
-    // The active slot still belongs to the pair while its companion is hidden.
+    // A collapsed pair still remembers both slots.
     const pair = panes ?? collapsedPanes;
-    if (pair && !pair.includes(session)) pair[pair.indexOf(active)] = session;
+    if (pair && !pair.includes(session)) pair[pair.indexOf(replacePane)] = session;
     active = session;
     layoutPanes();
     tabs.value = String(session.number);
@@ -1084,7 +1084,13 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     launch.setAttribute("aria-expanded", "true");
     if (maximize && !panel.hasAttribute("data-maximized")) setMaximized(true);
     else sizePanel();
-    if (existing) return select(existing);
+    if (existing) {
+      const pair = panes ?? collapsedPanes;
+      const matchingPane = active?.threadId === existingFor
+        ? active
+        : pair?.find(pane => pane.threadId === existingFor);
+      return select(existing, true, matchingPane);
+    }
     if (terminalPair) {
       // Build both slots in list order before either shell connects.
       const [first, second] = terminalPair;
