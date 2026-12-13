@@ -196,6 +196,13 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     session.socket.send(JSON.stringify(message));
     return true;
   }
+  function revealSelectedRow(term) {
+    const row = term.getSelectionPosition()?.start.y;
+    const top = term.buffer.active.viewportY;
+    if (row !== undefined && (row < top || row >= top + term.rows)) {
+      term.scrollToLine(Math.max(0, row - Math.floor(term.rows / 2)));
+    }
+  }
   function fitAroundSelection(session, { start, end }) {
     const term = session.term,
       buffer = term.buffer.active;
@@ -244,14 +251,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
           searchOutput(Math.sign(steps));
       }
     }
-    const row = term.getSelectionPosition()?.start.y;
     updateCopyButton();
     if (!isSearchMatch || !wasVisible) term.scrollToLine(resizedViewport);
-    else if (
-      row !== undefined &&
-      (row < buffer.viewportY || row >= buffer.viewportY + rows)
-    )
-      term.scrollToLine(Math.max(0, row - Math.floor(rows / 2)));
+    else revealSelectedRow(term);
   }
   function fitKeepingViewport(session) {
     const term = session.term;
@@ -488,8 +490,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       decorations: searchDecorations,
       incremental: direction === 0,
     };
-    if (direction < 0) search.findPrevious(findQuery.value, options);
-    else search.findNext(findQuery.value, options);
+    const found = direction < 0
+      ? search.findPrevious(findQuery.value, options)
+      : search.findNext(findQuery.value, options);
+    // Opening Find can resize the buffer before the scrollbar has caught up.
+    if (found) revealSelectedRow(active.term);
     updateCopyButton();
   }
   function closeFind(focus = false) {
