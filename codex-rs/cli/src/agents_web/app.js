@@ -225,6 +225,7 @@ const workspaceTerminal = installWorkspaceTerminal({
   beforeOpen: keepCatalogSessionVisible,
   copyText,
   addToDraft: addTerminalSelection,
+  openSession: openTerminalConversation,
 });
 function previewWithoutHistory(params) {
   return (
@@ -2872,6 +2873,28 @@ function selectedSessionTerminalId() {
   const thread = sideSelected() ? state.mainThread : state?.thread;
   if (accountResetting || !thread || thread.archived) return null;
   return workspaceTerminal.hasSessionTerminal(thread.id) ? thread.id : null;
+}
+async function openTerminalConversation(id, terminalCurrent) {
+  if (!accountResetting && state.selectedId === id && !state.thread?.archived && !state.sessionUnavailable &&
+      client.historyAvailability(id) !== "unavailable") {
+    workspaceTerminal.restoreDock();
+    $("conversation-title").focus({ preventScroll: true });
+    return;
+  }
+  if (accountResetting || state.connection !== "connected") throw new Error("Reconnect to open this session.");
+  if (sessionWindow) {
+    if (singleThreadId !== id || state.mainThread?.id !== id || state.mainThread.archived || state.sessionUnavailable)
+      throw new Error("The terminal’s session is unavailable.");
+  } else {
+    if (!client.canVerifyCatalogIds) throw new Error("The connected daemon cannot verify this saved session.");
+    const visit = client.sessionVisit(state.selectedId);
+    const current = () => terminalCurrent() && visit() && !accountResetting;
+    const result = await client.findSessionById(id, "", current, true).catch(() => null);
+    if (!current()) return;
+    if (result?.status !== "done") throw new Error("Could not verify this saved session. Try again.");
+    if (result.thread?.id !== id) throw new Error("The terminal’s session is no longer in the saved session list.");
+  }
+  return openThread(id);
 }
 function selectedTerminalPair(snapshot) {
   const directories = snapshot?.terminalDirectories;
