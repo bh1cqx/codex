@@ -11,6 +11,8 @@ use super::daemon_rpc;
 use super::rpc_error;
 use super::workspace_routing_ready;
 use anyhow::Context;
+use axum::extract::ws::CloseFrame;
+use axum::extract::ws::close_code;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use codex_protocol::ThreadId;
@@ -187,6 +189,50 @@ async fn event(browser: &mut WebSocket, value: Value) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn finish_browser(browser: &mut WebSocket, mut outstanding: usize) -> anyhow::Result<()> {
+    // The process has exited. Dropping TCP with acknowledgements still arriving can
+    // reset the connection and discard its last output and exit notification.
+    let grace = Duration::from_secs(30);
+    let mut deadline = tokio::time::Instant::now() + grace;
+    while outstanding > 0 {
+        let Ok(frame) = tokio::time::timeout_at(deadline, browser.recv()).await else {
+            break;
+        };
+        match frame.transpose()? {
+            Some(BrowserMessage::Text(text)) => {
+                let before = outstanding;
+                // Queued input belongs to the finished process. Only acknowledgements
+                // advance the drain, including those from a background terminal pane.
+                let _ = control(&text, &mut outstanding)?;
+                if outstanding < before {
+                    deadline = tokio::time::Instant::now() + grace;
+                }
+            }
+            Some(BrowserMessage::Close(_)) => {
+                browser.flush().await?;
+                return Ok(());
+            }
+            None => return Ok(()),
+            _ => {}
+        }
+    }
+    browser
+        .send(BrowserMessage::Close(Some(CloseFrame {
+            code: close_code::NORMAL,
+            reason: Default::default(),
+        })))
+        .await?;
+    let _ = tokio::time::timeout(grace, async {
+        while let Some(Ok(frame)) = browser.recv().await {
+            if matches!(frame, BrowserMessage::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+    Ok(())
+}
+
 pub(super) async fn serve(
     mut browser: WebSocket,
     mut daemon: WebSocketStream<UnixStream>,
@@ -302,7 +348,8 @@ pub(super) async fn serve(
                     } else {
                         event(&mut browser, json!({"method":"web/terminal/exit","params":{"exitCode":msg["result"]["exitCode"],"message":msg["error"]["message"]}})).await?;
                     }
-                    break;
+                    let _ = daemon.close(None).await;
+                    return finish_browser(&mut browser, in_flight).await;
                 } else if msg["id"] == READY && !ready && directory_request.is_none() {
                     if let Some(message) = msg["error"]["message"].as_str() {
                         browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, message))).await?;
