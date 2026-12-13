@@ -1406,6 +1406,7 @@ export function installHeaderActions({
   canBrowseWorking,
   sessionWindow,
   terminalEnabled,
+  canOpenTerminalHere,
   linkOnly,
   run,
   colorOptions,
@@ -1435,6 +1436,10 @@ export function installHeaderActions({
       const action = item.dataset.action;
       if (action === "workspace-terminal") {
         item.hidden = !thread || !terminalEnabled;
+        continue;
+      }
+      if (action === "terminal-here") {
+        item.hidden = !thread || !canOpenTerminalHere?.();
         continue;
       }
       if (action === "preferences") {
