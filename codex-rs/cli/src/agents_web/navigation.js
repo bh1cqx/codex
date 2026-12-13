@@ -1403,6 +1403,7 @@ export function installHeaderActions({
   canChangeDirectory,
   canRevert,
   canShowOutline,
+  canBrowseWorking,
   sessionWindow,
   linkOnly,
   run,
@@ -1454,6 +1455,10 @@ export function installHeaderActions({
       }
       if (action === "turn-outline") {
         item.hidden = !thread || !canShowOutline();
+        continue;
+      }
+      if (action === "working-sessions") {
+        item.hidden = !thread || sessionWindow || linkOnly() || !canBrowseWorking(thread);
         continue;
       }
       if (action === "revert") {
@@ -5671,6 +5676,7 @@ export function installNavigator({
       else dialog.close();
     },
     showTurnOutline: () => show("outline"),
+    showWorkingSessions: () => show("sessions", "working"),
     recallPrompt: () => show("recall"),
     showProjectSessions: (id) => {
       if (id && client.state.threads.some((thread) => thread.projectId === id))
