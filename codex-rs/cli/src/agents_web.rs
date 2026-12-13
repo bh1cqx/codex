@@ -2033,7 +2033,7 @@ fn client_message(
                     rpc_error(
                         Some(&req.id),
                         -32602,
-                        "Expected positive terminal rows and columns.",
+                        "Expected positive terminal rows and columns and an optional saved session ID.",
                     )
                 });
         }
