@@ -2,6 +2,14 @@ const assert = require("node:assert/strict");
 const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
+async function repeatAfterFocus(page, key, destination) {
+  await page.keyboard.down(key);
+  await expect(destination).toBeFocused();
+  await page.keyboard.down(key);
+  await page.keyboard.down(key);
+  await page.keyboard.up(key);
+}
+
 async function verify(browser, touch) {
   const page = await browser.newPage({
     viewport: { width: touch ? 390 : 1280, height: 780 }, isMobile: touch, hasTouch: touch,
@@ -107,6 +115,65 @@ async function verify(browser, touch) {
     await expect(field(1)).toBeFocused();
     await expect(draft).toHaveValue("Unsent message");
     assert.deepEqual(writes(), expected);
+
+    for (const entry of ["composer", "send", "picker"]) {
+      await field(1).press("Control+Backquote");
+      await expect(panel).toBeHidden();
+      await draft.fill("/terminal");
+      const picker = page.locator("#composer-picker");
+      if (entry === "picker") await expect(picker).toBeVisible();
+      else if (await picker.isVisible()) await draft.press("Escape");
+      if (entry === "send") await page.locator("#send").focus();
+      const withControl = touch && entry === "composer";
+      if (withControl) await page.keyboard.down("Control");
+      await repeatAfterFocus(page, "Enter", field(1));
+      if (withControl) await page.keyboard.up("Control");
+      await expect(draft).toHaveValue("");
+      await page.keyboard.press("x");
+      expected[0] += "x";
+      await expect.poll(writes).toEqual(expected);
+    }
+
+    await hit(find);
+    await repeatAfterFocus(page, "Escape", field(1));
+    await page.keyboard.press("Escape");
+    expected[0] += "\x1b";
+    await expect.poll(writes).toEqual(expected);
+
+    await field(1).press("Control+Shift+Backquote");
+    await expect(field(4)).toBeFocused();
+    expected.push("");
+    await tab.selectOption("1");
+    await tab.focus();
+    await repeatAfterFocus(page, "End", field(4));
+    await page.keyboard.down("ArrowDown");
+    await page.keyboard.down("ArrowDown");
+    await page.keyboard.up("ArrowDown");
+    expected[3] += "\x1b[B\x1b[B";
+    await expect.poll(writes).toEqual(expected);
+
+    // A printable key held in one shell must start a new press in the next.
+    await tab.selectOption("1");
+    await page.keyboard.down("z");
+    await tab.selectOption("4");
+    await expect(field(4)).toBeFocused();
+    await page.keyboard.down("b");
+    await page.keyboard.down("z");
+    await page.keyboard.down("b");
+    await page.keyboard.up("z");
+    await page.keyboard.up("b");
+    await page.keyboard.press("z");
+    expected[0] += "z";
+    expected[3] += "bbz";
+    await expect.poll(writes).toEqual(expected);
+
+    await page.keyboard.down("ArrowRight");
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await page.keyboard.down("ArrowRight");
+    await page.keyboard.up("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    expected[3] += "\x1b[C\x1b[C";
+    await expect.poll(writes).toEqual(expected);
     assert.deepEqual(turns, []);
   } finally { await page.close(); }
 }
