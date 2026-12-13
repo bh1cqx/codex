@@ -197,7 +197,9 @@ Choose **Check older sessions** in Needs you or the decision inbox to look for u
 
 When an MCP server asks for form input, the conversation and decision inbox show the server name, required fields, and available choices. When several requests are pending, the picker shows the environment beside each server that supplies one. Enter numbers directly, including long integer IDs, then choose **Submit**. **Decline** and **Cancel** discard the form values.
 
-While the inbox is open, you can leave a partially answered question and return to the same request with your choices, text, and place in the form. A secret answer must be entered again when you return. Closing the inbox or disconnecting clears these temporary answers.
+While the inbox is open, you can leave a partially answered question or form to review another session. Returning to the pending request restores your edits. A question with several pages also remembers your place. A secret answer must be entered again when you return. Closing the inbox or disconnecting clears these temporary answers.
+
+When Codex proposes a settings change, the form shows the current and proposed values. Edit the reasoning effort or subagent limit offered by the session, choose **Apply for this session** or **Keep current settings**, and select **Submit**. **Apply and save as defaults** is available when the daemon can save preferences.
 
 A dot beside a session title means the daemon has an unread result. Viewing the end of the latest result in a focused conversation marks it read for the browser and TUI. From the session list, choose **Mark as read** to clear the dot or **Mark as unread** to flag a conversation to revisit. These actions are available when the daemon supplies a read receipt for the session. The **Unread** filter reflects changes from other windows and the TUI.
 
