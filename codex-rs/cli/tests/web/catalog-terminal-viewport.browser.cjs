@@ -38,6 +38,14 @@ async function check(browser, width, height, touch) {
           row.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
       }).map(row => row.dataset.threadId);
     });
+    const canReach = target => target.evaluate(row => {
+      const pane = row.closest("#catalog").getBoundingClientRect(), box = row.getBoundingClientRect();
+      const y = (Math.max(pane.top, box.top) + Math.min(pane.bottom, box.bottom)) / 2;
+      const fits = box.height <= pane.height
+        ? box.top >= pane.top - 1 && box.bottom <= pane.bottom + 1
+        : Math.abs(box.top - pane.top) <= 1;
+      return fits && row.contains(document.elementFromPoint(box.left + box.width / 2, y));
+    });
     const frames = () => page.evaluate(async () => {
       for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
     });
@@ -63,6 +71,38 @@ async function check(browser, width, height, touch) {
     await expect.poll(scroll).toBe(0);
     await expect(launch).toBeFocused();
 
+    // The row that opened the terminal can be far below the first visible row.
+    const target = rows.nth(15);
+    const opener = touch ? catalog.locator(`#session-entry-${ids[15]} .row-more`) : target;
+    await opener.focus();
+    // Leave part of the focused row visible on touch, as after a short swipe.
+    await target.evaluate((row, inset) => {
+      const pane = row.closest("#catalog");
+      pane.scrollTop += row.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom + inset;
+    }, touch ? -8 : 4);
+    await frames();
+    const returnScroll = await scroll();
+    await page.keyboard.press("Control+Backquote");
+    await expect(panel.locator(".xterm-helper-textarea")).toBeFocused();
+    await expect.poll(() => canReach(target)).toBe(true);
+    await divider.press("End");
+    await expect.poll(() => canReach(target)).toBe(true);
+    await close();
+    await expect(opener).toBeFocused();
+    await expect.poll(async () => Math.abs(await scroll() - returnScroll)).toBeLessThanOrEqual(1);
+    await open();
+    await divider.dblclick();
+    await close();
+    // A reader can scroll away from the focused row before opening the dock.
+    await target.focus();
+    await catalog.evaluate(el => el.scrollTop = 0);
+    await frames();
+    assert(!(await canReach(target)));
+    await page.keyboard.press("Control+Backquote");
+    await expect.poll(async () => (await visible()).includes(initial[0])).toBe(true);
+    await close();
+    await expect.poll(scroll).toBe(0);
+
     // Several toggles can land before a pending resize observation is delivered.
     await launch.evaluate(button => { button.click(); button.click(); });
     await expect(panel).toBeHidden();
@@ -71,14 +111,7 @@ async function check(browser, width, height, touch) {
 
     await open();
     await divider.press("End");
-    await expect.poll(() => rows.first().evaluate(row => {
-      const pane = row.closest("#catalog").getBoundingClientRect(), box = row.getBoundingClientRect();
-      const y = (Math.max(pane.top, box.top) + Math.min(pane.bottom, box.bottom)) / 2;
-      const fits = box.height <= pane.height
-        ? box.top >= pane.top && box.bottom <= pane.bottom
-        : Math.abs(box.top - pane.top) <= 1;
-      return fits && row.contains(document.elementFromPoint(box.left + box.width / 2, y));
-    })).toBe(true);
+    await expect.poll(() => canReach(rows.first())).toBe(true);
     await divider.press("Home");
     await frames();
     await expect.poll(async () => (await visible()).includes(initial[0])).toBe(true);
@@ -122,6 +155,7 @@ async function check(browser, width, height, touch) {
       assert(adjusted > 0);
       await rows.first().evaluate(row => row.focus({ preventScroll: true }));
       await close();
+      await expect(rows.first()).toBeFocused();
       assert(Math.abs(await scroll() - adjusted) <= 1);
       await catalog.evaluate(el => el.scrollTop = 0);
     }
@@ -129,8 +163,29 @@ async function check(browser, width, height, touch) {
     await open();
     await query.fill("Fixture 3");
     await expect(rows.first()).toContainText("Fixture 3");
+    await query.evaluate(el => el.setSelectionRange(8, 9));
     await close();
-    await expect(query).toHaveValue("Fixture 3");
+    await expect(query).toBeFocused();
+    await page.keyboard.insertText("4");
+    await expect(query).toHaveValue("Fixture 4");
+    for (const hide of [panel.locator("#terminal-hide"), launch]) {
+      await open();
+      await hit(query);
+      await query.fill("Fixture 4");
+      await query.evaluate(el => el.setSelectionRange(8, 9));
+      await hit(hide);
+      await expect(query).toBeFocused();
+      await page.keyboard.insertText("3");
+      await expect(query).toHaveValue("Fixture 3");
+    }
+    await open();
+    await hit(query);
+    await query.evaluate(el => el.setSelectionRange(8, 9));
+    await panel.locator(".xterm-helper-textarea").focus();
+    await close();
+    await expect(query).toBeFocused();
+    await page.keyboard.insertText("4");
+    await expect(query).toHaveValue("Fixture 4");
     if (height === 360) {
       await query.fill("");
       const returning = catalog.locator(`.session-row[data-thread-id="${ids[10]}"]`);
@@ -144,6 +199,26 @@ async function check(browser, width, height, touch) {
       await expect(returning).toBeFocused();
       await expect.poll(async () => (await visible()).includes(ids[10])).toBe(true);
     }
+    if (await panel.isVisible()) await close();
+    await query.fill("");
+    await page.locator("#grouping").selectOption("directory");
+    const group = catalog.locator(".group-toggle").first();
+    await group.press("Control+Backquote");
+    await expect(panel).toBeVisible();
+    await divider.press("End");
+    await expect.poll(() => canReach(group)).toBe(true);
+    await close();
+    await expect(group).toBeFocused();
+    await hit(rows.first());
+    const composer = page.locator("#message");
+    await page.locator("#conversation-title").press("Control+Backquote");
+    await divider.press("Home");
+    await composer.fill("review draft");
+    await composer.evaluate(el => el.setSelectionRange(7, 12));
+    await close();
+    await expect(composer).toBeFocused();
+    await page.keyboard.insertText("change");
+    await expect(composer).toHaveValue("review change");
     assert.equal(opened, 1);
     assert.equal(writes, 0);
   } finally {
