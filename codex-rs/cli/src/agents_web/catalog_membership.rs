@@ -110,13 +110,8 @@ pub(super) fn account_lookup(initialized: &Value) -> AccountLookup {
     }
 }
 
-async fn indexed_page(
-    peer: &mut DaemonRpc,
-    ids: &[ThreadId],
-    sources: &[&str],
-    current: bool,
-) -> anyhow::Result<Value> {
-    let params = json!({
+pub(super) fn indexed_params(ids: &[ThreadId], sources: &[&str], current: bool) -> Value {
+    json!({
         "includedThreadIds": ids,
         "sourceKinds": sources,
         "modelProviders": [],
@@ -124,8 +119,17 @@ async fn indexed_page(
         "archived": false,
         "useStateDbOnly": true,
         "limit": ids.len(),
-    });
-    peer.call("thread/list", params).await
+    })
+}
+
+async fn indexed_page(
+    peer: &mut DaemonRpc,
+    ids: &[ThreadId],
+    sources: &[&str],
+    current: bool,
+) -> anyhow::Result<Value> {
+    peer.call("thread/list", indexed_params(ids, sources, current))
+        .await
 }
 
 async fn indexed_ids(
@@ -144,14 +148,19 @@ pub(super) async fn has_main(peer: &mut DaemonRpc, id: ThreadId) -> anyhow::Resu
     );
     for sources in [&["cli", "vscode", "exec", "appServer", "subAgent"][..], &[]] {
         let page = indexed_page(peer, &[id], sources, true).await?;
-        if listed_ids(&page, &[id])?.contains(&id) {
-            let row = &page["data"][0];
+        if let Some(row) = indexed_row(&page, id)? {
             return Ok(row["ephemeral"] == false
                 && row["attachedToThreadId"].is_null()
                 && row["archived"] != true);
         }
     }
     Ok(false)
+}
+
+pub(super) fn indexed_row(page: &Value, id: ThreadId) -> anyhow::Result<Option<&Value>> {
+    Ok(listed_ids(page, &[id])?
+        .contains(&id)
+        .then(|| &page["data"][0]))
 }
 
 fn listed_ids(page: &Value, ids: &[ThreadId]) -> anyhow::Result<HashSet<ThreadId>> {
