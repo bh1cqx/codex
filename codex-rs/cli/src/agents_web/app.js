@@ -2900,16 +2900,22 @@ async function openTerminalConversation(id, terminalCurrent) {
   }
   return openThread(id);
 }
-function selectedTerminalPair(snapshot) {
-  const directories = snapshot?.terminalDirectories;
-  if (!directories || snapshot.account !== state.catalogAccount || catalogOwner !== state.catalogAccount) return;
+function selectedTerminalPair(snapshot, reuse = false) {
+  const targets = snapshot?.terminalSessions;
+  if (!targets || accountResetting || snapshot.account !== state.catalogAccount || catalogOwner !== state.catalogAccount) return;
+  if (reuse && !targets.some(target => target.existing)) return;
   const ids = sessionSelection.selectedIds;
   if (ids.length !== 2) return;
   const pair = [];
-  for (const { id, cwd } of directories) {
-    const row = client.catalogSessionById(id);
-    if (!ids.includes(id) || !terminalDirectoryId(row) || row.cwd !== cwd) return;
-    pair.push({ threadId: id, name: threadTitle(row) });
+  for (const { id, cwd, existing } of targets) {
+    const row = state.connection === "connected" ? client.catalogSessionById(id) : sessionById(id);
+    if (!ids.includes(id) || !row || row.archived) return;
+    if (reuse && workspaceTerminal.hasSessionTerminal(id) !== existing) return;
+    if (reuse && existing) pair.push({ threadId: id, reuse: true });
+    else {
+      if (!terminalDirectoryId(row) || row.cwd !== cwd) return;
+      pair.push({ threadId: id, name: threadTitle(row) });
+    }
   }
   return pair;
 }
@@ -4463,7 +4469,9 @@ const rowMenu = installRowMenu($("session-list"), {
     return {
       reads,
       range: sessionSelection.rangeBetweenSelected(),
-      terminalDirectories: ids.size === 2 ? Array.from(ids, id => ({ id, cwd: sessionById(id)?.cwd })) : null,
+      terminalSessions: ids.size === 2 ? Array.from(ids, id => ({
+        id, cwd: sessionById(id)?.cwd, existing: workspaceTerminal.hasSessionTerminal(id),
+      })) : null,
       scope: catalogReturnScope(),
       account: state.catalogAccount,
     };
@@ -4475,7 +4483,13 @@ const rowMenu = installRowMenu($("session-list"), {
     const rangeActions = range?.length
       ? [{ key: "select-range", label: `Select range (${range.length} sessions)`, icon: "plan-list" }]
       : [];
-    if (state.connection !== "connected") return [...rangeActions, ...copyLinksActions];
+    const reusable = selectedTerminalPair(snapshot, true);
+    const reuseActions = reusable ? [{
+      key: "reuse-split-terminals",
+      label: reusable.every(slot => slot.reuse) ? "Show existing terminals" : "Open missing terminal in split",
+      icon: "terminal",
+    }] : [];
+    if (state.connection !== "connected") return [...reuseActions, ...rangeActions, ...copyLinksActions];
     const selected = new Set(sessionSelection.selectedIds);
     const threads = state.threads.filter((thread) => selected.has(thread.id));
     const observed = threads.map((t) => snapshot?.reads.get(t.id)).filter(Boolean);
@@ -4492,6 +4506,7 @@ const rowMenu = installRowMenu($("session-list"), {
       ...(catalogOwner === state.catalogAccount && threads.some((thread) => client.hasCatalogMembership(thread.id))
         ? [{ key: "preview-selected", label: "Preview selected sessions", icon: "thought" }]
         : []),
+      ...reuseActions,
       ...(selectedTerminalPair(snapshot)
         ? [{ key: "split-terminals", label: "Open split terminals", icon: "terminal" }]
         : []),
@@ -4519,10 +4534,10 @@ const rowMenu = installRowMenu($("session-list"), {
       const available = ids.filter(client.hasCatalogMembership);
       return openCatalogPreview(available.includes(id) ? id : available[0], available);
     }
-    if (key === "split-terminals") {
+    if (key === "split-terminals" || key === "reuse-split-terminals") {
       if (batchPending) return;
       if (frame) renderCatalog();
-      const pair = selectedTerminalPair(snapshot);
+      const pair = selectedTerminalPair(snapshot, key === "reuse-split-terminals");
       if (pair) workspaceTerminal.show(document.activeElement, { terminalPair: pair });
       else rowFeedback("The selected sessions changed. Open Actions again.");
       return;
