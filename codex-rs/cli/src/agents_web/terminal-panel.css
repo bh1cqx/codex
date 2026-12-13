@@ -128,15 +128,23 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   font-size: 12px;
   white-space: nowrap;
 }
-#composer > #terminal-add-draft {
+#draft-edit-actions #terminal-add-draft {
   justify-self: start;
   min-height: 28px;
   border: 1px solid var(--line);
   border-radius: 4px;
   background: var(--surface);
 }
+#draft-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+#draft-edit-actions:not(:has(> button:not([hidden]))) { display: none; }
 @media (pointer: coarse) {
-  #composer > #terminal-add-draft { min-height: 44px; }
+  #draft-edit-actions .composer-undo,
+  #draft-edit-actions #terminal-add-draft { min-height: 44px; }
 }
 .terminal-toolbar button:is(:hover, :focus-visible),
 #terminal-find button:is(:hover, :focus-visible),
