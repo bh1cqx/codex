@@ -325,6 +325,7 @@ const client = createAgentClient({
   onHostProcesses: (snapshot, error) => resourceMonitor.updateProcesses(snapshot, error),
   initialSideId: launchSide,
   onSideDraft: recordDraftDelivery,
+  onRequestResolved: (owner, requestId) => decisionInbox.forgetRequest(owner, requestId),
   onCommandCompleted: (id, item) => backgroundCommandView?.complete(id, item),
   onAgentMessage(id, turn, item) {
     if (id === state?.selectedId && id === renderedThread && !followingLatest &&
@@ -372,6 +373,7 @@ const client = createAgentClient({
   pinnedSectionId: document.querySelector('meta[name="codex-pinned-section"]')
     .content,
   beforeDisconnect(current) {
+    decisionInbox.clearDrafts();
     clearedCatalogFilters = null;
     if (!followingLatest && !pendingReading && !pendingTurnLink && !openingUnread &&
         readingOwner?.saved && !readingOwner.temporary && readingOwner.id === current.selectedId) {
@@ -9830,6 +9832,7 @@ function requestCard(request, allowed, draft) {
       return elicitationForm(
         request.params,
         (result) => allowed() && client.answer(request.id, result, request),
+        draft,
       );
     return renderUrlRequest(request, allowed);
   }
