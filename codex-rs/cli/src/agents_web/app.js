@@ -12918,7 +12918,7 @@ const commands = [
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
-  ["terminal", "Open the terminal. Use /terminal new, /terminal split, /terminal single, or /terminal maximize."],
+  ["terminal", "Open the terminal. Use /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest."],
   ["new", "Start a session in this working directory"],
   ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
@@ -14675,13 +14675,14 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       return showSessionStatus();
     case "terminal": {
       const action = args.toLowerCase();
-      if (action && !["new", "split", "single", "maximize"].includes(action))
-        throw new Error("Use /terminal, /terminal new, /terminal split, /terminal single, or /terminal maximize.");
+      if (action && !["new", "split", "single", "maximize", "latest"].includes(action))
+        throw new Error("Use /terminal, /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest.");
       return workspaceTerminal.show($("message"), {
         newShell: action === "new",
         split: action === "split",
         single: action === "single",
         maximize: action === "maximize",
+        latest: action === "latest",
       });
     }
     case "ps":
