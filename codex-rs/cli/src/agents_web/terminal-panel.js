@@ -95,6 +95,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   const nameDialog = byId("terminal-name-dialog"),
     nameInput = byId("terminal-name");
   const findBar = byId("terminal-find"),
+    findActions = byId("terminal-find-actions"),
     findButton = byId("terminal-find-toggle"),
     findQuery = byId("terminal-find-query"),
     findCount = byId("terminal-find-count"),
@@ -242,9 +243,13 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const control = session.latest;
     const focused = document.activeElement === control;
     if (!panes && session === active) {
-      const next = !findBar.hidden && !maximizeButton.getClientRects().length ? findClose : maximizeButton;
-      if (control.nextElementSibling === next) return;
-      next.before(control);
+      if (!findBar.hidden && !maximizeButton.getClientRects().length) {
+        if (control.parentElement === findActions) return;
+        findActions.append(control);
+      } else {
+        if (control.nextElementSibling === maximizeButton) return;
+        maximizeButton.before(control);
+      }
     } else {
       if (control.parentElement === session.caption.parentElement) return;
       session.caption.after(control);
@@ -286,24 +291,26 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       let previous = status;
       // A separate touch-height row would cover shell output in a short dock.
       if (shortTouch.matches && (stacked.matches || !findBar.hidden))
-        previous = findOnly ? findClose : maximizeButton;
+        previous = findOnly ? findNext : maximizeButton;
       placeAfter(relaunchButton, previous);
     }
     if (!sessionButton.hidden) {
       let previous = tabs;
-      if (findOnly) previous = relaunchButton.hidden ? findClose : relaunchButton;
+      if (findOnly) previous = relaunchButton.hidden ? findNext : relaunchButton;
       placeAfter(sessionButton, previous);
     }
   }
   panel.addEventListener("focusout", ({ target, relatedTarget }) => {
-    if ((target !== sessionButton && target !== relaunchButton) || relatedTarget ||
+    const movingLatest = !panes && target === active?.latest;
+    if ((target !== sessionButton && target !== relaunchButton && !movingLatest) || relatedTarget ||
         panel.hidden || target.hidden || target.getClientRects().length) return;
     // A media query can hide the focused toolbar before the resize handler
     // moves its controls into Find.
     const owner = active;
     queueMicrotask(() => {
       if (owner !== active || panel.hidden || target.hidden || document.activeElement !== document.body) return;
-      placeSessionControls();
+      if (movingLatest) placeLatest(owner);
+      else placeSessionControls();
       if (target.getClientRects().length) target.focus({ preventScroll: true });
     });
   });
