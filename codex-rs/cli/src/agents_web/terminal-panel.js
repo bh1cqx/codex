@@ -60,7 +60,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   const sessions = new Map();
   let active,
     panes,
-    paneShare = 50,
+    collapsedPanes,
+    paneShares = { columns: 50, rows: 50 },
     paneDrag,
     renaming,
     previousFocus,
@@ -582,6 +583,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   );
 
   function layoutPanes() {
+    const layoutChanged = screens.hasAttribute("data-split") !== Boolean(panes);
     for (const entry of sessions.values()) {
       const slot = panes?.indexOf(entry) ?? -1;
       entry.host.hidden = panes ? slot < 0 : entry !== active;
@@ -593,8 +595,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     screens.toggleAttribute("data-split", Boolean(panes));
     paneDivider.hidden = !panes;
     splitButton.setAttribute("aria-pressed", String(Boolean(panes)));
-    splitButton.title = panes ? "Return to one terminal" :
-      sessions.size === 1 ? "Open a second shell in a split view" : "Show two terminals";
+    if (panes) splitButton.title = "Show the focused terminal alone";
+    else if (collapsedPanes) splitButton.title = "Restore both terminal panes";
+    else splitButton.title = sessions.size === 1 ? "Open a second shell in a split view" : "Show two terminals";
     if (panes) {
       paneDivider.setAttribute("aria-controls", panes.map(pane => pane.host.id).join(" "));
       sizePanes();
@@ -602,14 +605,16 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       paneDivider.removeAttribute("aria-controls");
       paneDrag = undefined;
     }
+    if (layoutChanged && !panel.hidden) sizePanel();
   }
   function select(session, focus = true) {
     if (scrollGesture?.session !== session) scrollGesture = undefined;
     if (selectionContact?.session !== session) selectionContact = undefined;
     if (previousTap?.session !== session) previousTap = undefined;
     if (active !== session) closeFind();
-    // Selecting a hidden terminal replaces the focused pane and leaves its neighbor running.
-    if (panes && !panes.includes(session)) panes[panes.indexOf(active)] = session;
+    // The active slot still belongs to the pair while its companion is hidden.
+    const pair = panes ?? collapsedPanes;
+    if (pair && !pair.includes(session)) pair[pair.indexOf(active)] = session;
     active = session;
     layoutPanes();
     tabs.value = String(session.number);
@@ -654,8 +659,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
-    const partner = panes?.includes(session) ? panes.find(pane => pane !== session) : null;
-    if (partner) panes = undefined;
+    const pair = panes ?? collapsedPanes;
+    const partner = pair?.includes(session) ? pair.find(pane => pane !== session) : null;
+    if (partner) {
+      panes = undefined;
+      collapsedPanes = undefined;
+    }
     if (renaming === session && nameDialog.open) nameDialog.close();
     if (active === session) closeFind();
     session.socket?.close();
@@ -842,7 +851,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
           : byId("message");
     target.focus({ preventScroll: true });
   }
-  function show(opener = document.activeElement, { newShell = false, split = false } = {}) {
+  function show(opener = document.activeElement, { newShell = false, split = false, single = false } = {}) {
     if (!enabled) return;
     if (panel.hidden) {
       previousFocus = opener;
@@ -851,6 +860,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     panel.hidden = false;
     launch.setAttribute("aria-expanded", "true");
     sizePanel();
+    if (single && panes) {
+      collapsedPanes = panes;
+      panes = undefined;
+    }
     if (newShell || !active) void create();
     else select(active);
     if (split) showPair();
@@ -863,7 +876,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     hide();
     active = null;
     panes = undefined;
-    paneShare = 50;
+    collapsedPanes = undefined;
+    paneShares = { columns: 50, rows: 50 };
     for (const session of sessions.values()) remove(session);
     layoutPanes();
     updateHeader();
@@ -898,8 +912,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const minPixels = vertical ? 96 : panes[0].caption.offsetHeight + 40;
     const minimum = Math.min(50, Math.ceil(100 * minPixels / extent));
     const clamp = value => Math.max(minimum, Math.min(100 - minimum, Math.round(value)));
-    if (preferred !== undefined) paneShare = clamp(preferred);
-    const percent = clamp(paneShare);
+    const axis = vertical ? "columns" : "rows";
+    if (preferred !== undefined) paneShares[axis] = clamp(preferred);
+    const percent = clamp(paneShares[axis]);
     screens.style.setProperty("--pane-first", percent + "fr");
     screens.style.setProperty("--pane-second", (100 - percent) + "fr");
     paneDivider.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
@@ -938,6 +953,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   };
   function showPair() {
     if (!active || panes) return;
+    if (collapsedPanes) {
+      panes = collapsedPanes;
+      collapsedPanes = undefined;
+      select(active);
+      return;
+    }
     const others = [...sessions.values()].reverse().filter(session => session !== active);
     const other = others.find(session => !session.finished) ?? others[0];
     if (other) {
@@ -946,10 +967,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     } else void create(active);
   }
   splitButton.onclick = () => {
-    if (panes) {
-      panes = undefined;
-      select(active);
-    } else showPair();
+    if (panes) show(document.activeElement, { single: true });
+    else showPair();
   };
   divider.onpointerdown = (e) => {
     if (e.button !== 0 || drag) return;
