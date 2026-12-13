@@ -57,7 +57,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     findQuery = byId("terminal-find-query"),
     findCount = byId("terminal-find-count"),
     findPrev = byId("terminal-find-prev"),
-    findNext = byId("terminal-find-next");
+    findNext = byId("terminal-find-next"),
+    findClose = byId("terminal-find-close");
   const sessions = new Map();
   let active,
     panes,
@@ -89,7 +90,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       : `${session.number} · ${session.shell || "Terminal"}`;
     const label = session.finished ? `${title} (closed)` : title;
     if (session.option.textContent !== label) session.option.textContent = label;
-    if (session.caption.textContent !== label) session.caption.textContent = label;
+    if (session.caption.textContent !== label) {
+      session.caption.textContent = label;
+      session.latest.setAttribute("aria-label", "Jump to latest output in " + label);
+    }
     if (session === active) tabs.title = label;
   }
   function rename() {
@@ -138,6 +142,41 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     return true;
   }
   copyButton.onclick = copySelection;
+  function placeLatest(session) {
+    const control = session.latest;
+    const focused = document.activeElement === control;
+    if (!panes && session === active) {
+      const next = !findBar.hidden && !maximizeButton.getClientRects().length ? findClose : maximizeButton;
+      if (control.nextElementSibling === next) return;
+      next.before(control);
+    } else {
+      if (control.parentElement === session.caption.parentElement) return;
+      session.caption.after(control);
+    }
+    if (focused && !panel.hidden && !session.host.hidden && !control.hidden) control.focus({ preventScroll: true });
+  }
+  function updateLatest(session) {
+    if (sessions.get(session.number) !== session) return;
+    const buffer = session.term?.buffer.active;
+    const hidden = buffer?.type !== "normal" || buffer.viewportY >= buffer.baseY;
+    if (session.latest.hidden === hidden) return;
+    const focused = document.activeElement === session.latest;
+    session.latest.hidden = hidden;
+    if (hidden && focused && !panel.hidden && !session.host.hidden) {
+      // An output reset can remove the control while a navigation key is held.
+      const target = session === active && !findBar.hidden ? findQuery : tabs;
+      target.focus({ preventScroll: true });
+    }
+  }
+  function jumpToLatest(session) {
+    if (!session || sessions.get(session.number) !== session || panel.hidden || session.host.hidden ||
+        session.term?.buffer.active.type !== "normal") return;
+    const focused = document.activeElement === session.latest;
+    session.term.scrollToBottom();
+    updateLatest(session);
+    if (focused && session !== active) session.caption.focus({ preventScroll: true });
+    else if (focused && findBar.hidden) session.term.focus();
+  }
   function updateHeader() {
     directory.textContent = active?.cwd ?? "";
     directory.title = active?.cwd ? `Starting directory: ${active.cwd}` : "";
@@ -238,6 +277,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const selection = term.getSelectionPosition();
     if (selection) fitAroundSelection(session, selection);
     else fitKeepingViewport(session);
+    updateLatest(session);
     const { cols, rows } = term;
     if (session.ready && (cols !== session.cols || rows !== session.rows)) {
       session.cols = cols;
@@ -379,11 +419,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   }
   const selectionEvents = { capture: true, passive: true };
   screens.addEventListener("focusin", event => {
+    if (event.target.closest(".terminal-latest")) return;
     const session = sessionAt(event.target);
     if (session && session !== active && event.target !== session.caption) select(session, false);
   });
   screens.addEventListener("click", event => {
-    if (!panes || event.button !== 0) return;
+    if (!panes || event.button !== 0 || event.target.closest(".terminal-latest")) return;
     // Touch browsers can retarget a click to a control in the neighboring pane.
     const tap = selectionContact;
     const session = tap?.released && event.isTrusted && event.timeStamp - tap.time <= 600 && panes.includes(tap.session)
@@ -454,6 +495,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   function closeFind(focus = false) {
     if (findBar.hidden) return;
     findBar.hidden = true;
+    if (active) placeLatest(active);
     findButton.setAttribute("aria-expanded", "false");
     search?.dispose();
     search = null;
@@ -474,6 +516,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const selected = session.term.getSelection();
     findQuery.value = /[\r\n]/.test(selected) ? "" : selected;
     findBar.hidden = false;
+    placeLatest(session);
     findButton.setAttribute("aria-expanded", "true");
     findPrev.disabled = findNext.disabled = true;
     // Fit the reduced viewport before scrolling to the first result.
@@ -526,7 +569,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     event.preventDefault();
     searchOutput(1);
   };
-  byId("terminal-find-close").onclick = () => closeFind(true);
+  findClose.onclick = () => closeFind(true);
   findBar.onkeydown = (event) => {
     event.stopPropagation();
     if (event.isComposing || event.keyCode === 229) return;
@@ -592,6 +635,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       else entry.host.dataset.pane = slot === 0 ? "first" : "second";
       entry.host.toggleAttribute("data-active", entry === active);
       entry.caption.setAttribute("aria-pressed", String(entry === active));
+      placeLatest(entry);
     }
     screens.toggleAttribute("data-split", Boolean(panes));
     paneDivider.hidden = !panes;
@@ -671,6 +715,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     session.socket?.close();
     session.term?.dispose();
     session.queue.length = 0;
+    session.latest.remove();
     session.host.remove();
     session.option.remove();
     if (active === session) {
@@ -701,6 +746,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       const data = frame.params.data;
       const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
       session.term.write(bytes, () => {
+        updateLatest(session);
         send(session, {
           method: "web/terminal/ack",
           params: { bytes: data.length },
@@ -730,19 +776,46 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     caption.dir = "auto";
     caption.id = host.id + "-name";
     surface.className = "terminal-emulator";
+    surface.id = host.id + "-output";
+    const heading = document.createElement("div");
+    heading.className = "terminal-pane-heading";
+    const latest = byId("terminal-latest-control").content.firstElementChild.cloneNode(true);
+    latest.setAttribute("aria-controls", surface.id);
+    heading.append(caption, latest);
     host.setAttribute("role", "group");
     host.setAttribute("aria-labelledby", caption.id);
-    host.append(caption, surface);
+    host.append(heading, surface);
     const option = new Option(`${number} · Terminal`, String(number));
     const session = {
       number,
       host,
       caption,
+      latest,
       option,
       request: 1,
       queue: [],
       writes: new Set(),
       status: "Starting terminal…",
+    };
+    // Reading another pane's output leaves typing and Find with their current owner.
+    latest.onpointerdown = event => {
+      if (event.isPrimary && event.button === 0) event.preventDefault();
+    };
+    latest.onclick = () => jumpToLatest(session);
+    // Wait for Enter to be released before returning focus to shell input.
+    let enterPressed = false;
+    latest.onkeydown = event => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      if (!event.repeat) enterPressed = !event.isComposing && event.keyCode !== 229 &&
+        !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    };
+    latest.onblur = () => { enterPressed = false; };
+    latest.onkeyup = event => {
+      if (event.key !== "Enter" || !enterPressed) return;
+      enterPressed = false;
+      event.preventDefault();
+      jumpToLatest(session);
     };
     sessions.set(number, session);
     screens.append(host);
@@ -773,6 +846,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       session.fit = new FitAddon();
       term.loadAddon(session.fit);
       term.onSelectionChange(updateCopyButton);
+      term.onScroll(() => updateLatest(session));
       term.onTitleChange((title) => {
         session.reportedTitle = terminalName(title);
         if (!session.customName) labelSession(session);
@@ -866,7 +940,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
           : byId("message");
     target.focus({ preventScroll: true });
   }
-  function show(opener = document.activeElement, { newShell = false, split = false, single = false, maximize = false } = {}) {
+  function show(
+    opener = document.activeElement,
+    { newShell = false, split = false, single = false, maximize = false, latest = false } = {},
+  ) {
     if (!enabled) return;
     if (panel.hidden || workspaceControl(opener)) returnFocusTarget = opener;
     if (panel.hidden) restoreOnHide = beforeOpen?.();
@@ -881,6 +958,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (newShell || !active) void create();
     else select(active);
     if (split) showPair();
+    if (latest) jumpToLatest(active);
   }
   function toggle(opener) {
     if (panel.hidden) show(opener);
@@ -912,6 +990,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       "aria-valuenow",
       String(Math.round(dock.getBoundingClientRect().height)),
     );
+    if (active && !panes && !findBar.hidden) placeLatest(active);
     scheduleFit();
   }
   function setMaximized(maximized) {
