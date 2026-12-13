@@ -1,4 +1,4 @@
-//! One authenticated browser connection owns one interactive shell in the console workspace.
+//! An authenticated browser connection owns one interactive shell under the daemon's permissions.
 use super::BrowserMessage;
 use super::DaemonMessage;
 use super::JSONRPCRequest;
@@ -6,38 +6,56 @@ use super::RequestId;
 use super::UnixStream;
 use super::WebSocket;
 use super::WebSocketStream;
+use super::catalog_membership;
 use super::daemon_rpc;
 use super::rpc_error;
 use super::workspace_routing_ready;
 use anyhow::Context;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use codex_protocol::ThreadId;
 use futures::SinkExt;
 use futures::StreamExt;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
+use std::borrow::Cow;
 use std::path::Path;
 use std::time::Duration;
 
 const PROCESS: &str = "workspace-terminal";
 const START: &str = "terminal-process";
 const READY: &str = "terminal-ready";
+const DIRECTORY: &str = "terminal-session-directory";
 const OUTPUT_WINDOW: usize = 256 * 1024;
 const MAX_INPUT: usize = 64 * 1024;
 
 pub(super) struct Open {
     id: RequestId,
     size: Size,
+    thread_id: Option<ThreadId>,
 }
 
 impl Open {
     pub(super) fn parse(request: &JSONRPCRequest) -> Option<Self> {
-        let size: Size = serde_json::from_value(request.params.clone()?).ok()?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Params {
+            rows: u16,
+            cols: u16,
+            thread_id: Option<ThreadId>,
+        }
+        let Params {
+            rows,
+            cols,
+            thread_id,
+        } = serde_json::from_value(request.params.clone()?).ok()?;
+        let size = Size { rows, cols };
         size.valid().then(|| Self {
             id: request.id.clone(),
             size,
+            thread_id,
         })
     }
 }
@@ -84,6 +102,34 @@ fn launch(shell: &Path, cwd: &str, size: Size) -> Value {
         "size": size, "disableTimeout": true, "disableOutputCap": true,
         "env": {"TERM":"xterm-256color", "COLORTERM":"truecolor", "SHELL":shell}
     }})
+}
+
+async fn start_shell(
+    daemon: &mut WebSocketStream<UnixStream>,
+    shell: &Path,
+    cwd: &str,
+    size: Size,
+) -> anyhow::Result<()> {
+    daemon
+        .send(DaemonMessage::text(launch(shell, cwd, size).to_string()))
+        .await?;
+    // On this connection a successful resize means even a silent shell can accept input.
+    daemon.send(DaemonMessage::text(json!({"id":READY,"method":"command/exec/resize","params":{"processId":PROCESS,"size":size}}).to_string())).await?;
+    Ok(())
+}
+
+fn session_directory(reply: &Value, thread: ThreadId) -> Option<&str> {
+    if !reply["error"].is_null() {
+        return None;
+    }
+    let row = catalog_membership::indexed_row(reply.get("result")?, thread).ok()??;
+    if row["ephemeral"] != false || row["archived"] == true || !row["attachedToThreadId"].is_null()
+    {
+        return None;
+    }
+    row["cwd"]
+        .as_str()
+        .filter(|cwd| Path::new(cwd).is_absolute() && !cwd.contains('\0'))
 }
 
 #[derive(Deserialize)]
@@ -147,14 +193,23 @@ pub(super) async fn serve(
     cwd: &str,
     open: Open,
 ) -> anyhow::Result<()> {
-    let Open { id, size } = open;
-    let init = json!({"clientInfo":{"name":"codex_web_terminal","version":env!("CARGO_PKG_VERSION")},"capabilities":{}});
+    let Open {
+        id,
+        size,
+        thread_id,
+    } = open;
+    let capabilities = if thread_id.is_some() {
+        json!({"experimentalApi":true})
+    } else {
+        json!({})
+    };
+    let init = json!({"clientInfo":{"name":"codex_web_terminal","version":env!("CARGO_PKG_VERSION")},"capabilities":capabilities});
     let initialized = tokio::time::timeout(
         Duration::from_secs(10),
         daemon_rpc(&mut daemon, 0, "initialize", Some(init)),
     )
     .await;
-    if !matches!(initialized, Ok(Ok(_))) {
+    let Ok(Ok(initialized)) = initialized else {
         browser
             .send(BrowserMessage::text(rpc_error(
                 Some(&id),
@@ -163,23 +218,49 @@ pub(super) async fn serve(
             )))
             .await?;
         return Ok(());
-    }
+    };
     let shell = codex_core::shell::default_user_shell();
     daemon
         .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
         .await?;
-    daemon
-        .send(DaemonMessage::text(
-            launch(shell.executable(), cwd, size).to_string(),
-        ))
-        .await?;
-    // Process controls are serialized with launch for this connection and process ID.
-    // A resize acknowledgement proves that stdin is ready, even for a silent shell.
-    daemon.send(DaemonMessage::text(json!({"id":READY,"method":"command/exec/resize","params":{"processId":PROCESS,"size":size}}).to_string())).await?;
+    let mut cwd = Cow::Borrowed(cwd);
+    let mut directory_request = thread_id;
+    if let Some(thread) = directory_request {
+        if catalog_membership::account_lookup(&initialized)
+            != catalog_membership::AccountLookup::Indexed
+        {
+            browser
+                .send(BrowserMessage::text(rpc_error(
+                    Some(&id),
+                    -32000,
+                    "This daemon cannot verify a session working directory.",
+                )))
+                .await?;
+            return Ok(());
+        }
+        let params = catalog_membership::indexed_params(
+            &[thread],
+            &["cli", "vscode", "exec", "appServer", "subAgent", "unknown"],
+            true,
+        );
+        daemon
+            .send(DaemonMessage::text(
+                json!({"id":DIRECTORY,"method":"thread/list","params":params}).to_string(),
+            ))
+            .await?;
+    } else {
+        start_shell(&mut daemon, shell.executable(), &cwd, size).await?;
+    }
+    let lookup_timeout = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(lookup_timeout);
     let mut ready = false;
     let mut in_flight = 0;
     loop {
         tokio::select! {
+            _ = &mut lookup_timeout, if directory_request.is_some() => {
+                browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "The session directory lookup timed out."))).await?;
+                break;
+            }
             frame = browser.recv() => match frame.transpose()? {
                 Some(BrowserMessage::Text(text)) => {
                     if let Some(message) = control(&text, &mut in_flight)? {
@@ -200,7 +281,7 @@ pub(super) async fn serve(
                 let msg: Value = serde_json::from_str(&text)?;
                 if let Some(method) = msg["method"].as_str() {
                     let params = &msg["params"];
-                    if method == "command/exec/outputDelta" && params["processId"] == PROCESS {
+                    if method == "command/exec/outputDelta" && directory_request.is_none() && params["processId"] == PROCESS {
                         let data = params["deltaBase64"].as_str().context("Invalid terminal output")?;
                         in_flight += data.len();
                         event(&mut browser, json!({"method":"web/terminal/output","params":{"data":data}})).await?;
@@ -208,14 +289,21 @@ pub(super) async fn serve(
                         event(&mut browser, json!({"method":"web/terminal/accountChanged"})).await?;
                         break;
                     }
-                } else if msg["id"] == START {
+                } else if msg["id"] == DIRECTORY && let Some(thread) = directory_request.take() {
+                    let Some(directory) = session_directory(&msg, thread) else {
+                        browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "The session working directory is unavailable."))).await?;
+                        break;
+                    };
+                    cwd = Cow::Owned(directory.to_owned());
+                    start_shell(&mut daemon, shell.executable(), &cwd, size).await?;
+                } else if msg["id"] == START && directory_request.is_none() {
                     if !ready && let Some(message) = msg["error"]["message"].as_str() {
                         browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, message))).await?;
                     } else {
                         event(&mut browser, json!({"method":"web/terminal/exit","params":{"exitCode":msg["result"]["exitCode"],"message":msg["error"]["message"]}})).await?;
                     }
                     break;
-                } else if msg["id"] == READY && !ready {
+                } else if msg["id"] == READY && !ready && directory_request.is_none() {
                     if let Some(message) = msg["error"]["message"].as_str() {
                         browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, message))).await?;
                         break;
@@ -236,6 +324,34 @@ pub(super) async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_directories_require_one_confirmed_saved_row() {
+        let id = ThreadId::new();
+        let row = json!({"id":id,"cwd":"/example/project","ephemeral":false});
+        let page = |row| json!({"result":{"data":[row],"nextCursor":null}});
+        assert_eq!(
+            session_directory(&page(row.clone()), id),
+            Some("/example/project")
+        );
+        for (field, value) in [
+            ("id", json!(ThreadId::new())),
+            ("cwd", json!("relative")),
+            ("archived", json!(true)),
+            ("ephemeral", json!(true)),
+            ("attachedToThreadId", json!(ThreadId::new())),
+        ] {
+            let mut changed = row.clone();
+            changed[field] = value;
+            assert!(session_directory(&page(changed), id).is_none());
+        }
+        assert!(
+            session_directory(&json!({"result":{"data":[row],"nextCursor":"more"}}), id).is_none()
+        );
+        let mut failed = page(row);
+        failed["error"] = json!({"code":-32000,"message":"Unavailable"});
+        assert!(session_directory(&failed, id).is_none());
+    }
 
     #[test]
     fn launch_uses_the_console_directory_and_daemon_permissions() {
