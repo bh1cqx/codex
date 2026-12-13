@@ -59,6 +59,15 @@ async function verify(browser, width, height, touch) {
     const rows = n => pane(n).locator(".xterm-rows");
     const field = n => pane(n).locator(".xterm-helper-textarea");
     const caption = n => pane(n).locator(".terminal-pane-name");
+    const heightMatchesPanel = () => expect.poll(() => panel.evaluate(el =>
+      Number(el.querySelector("#terminal-divider").getAttribute("aria-valuenow")) === Math.round(el.getBoundingClientRect().height)
+    )).toBe(true);
+    async function expectPair(first, second, focused) {
+      await expect(pane(first)).toHaveAttribute("data-pane", "first");
+      await expect(pane(second)).toHaveAttribute("data-pane", "second");
+      await expect(tabs).toHaveValue(String(focused));
+      await expect(field(focused)).toBeFocused();
+    }
     await hit(toggle);
     await expect(rows(1)).toContainText("leftword output");
     await expect(split).toHaveAttribute("aria-pressed", "false");
@@ -67,6 +76,7 @@ async function verify(browser, width, height, touch) {
     await expect(split).toHaveAttribute("aria-pressed", "true"); await expect(field(2)).toBeFocused();
     await expect(pane(1)).toBeVisible(); await expect(pane(2)).toBeVisible();
     await expect(divider).toHaveAttribute("aria-valuenow", "50");
+    await heightMatchesPanel();
     const stacked = width < 560;
     await expect(divider).toHaveAttribute("aria-orientation", stacked ? "horizontal" : "vertical");
     const a = await pane(1).boundingBox(), b = await pane(2).boundingBox();
@@ -159,36 +169,69 @@ async function verify(browser, width, height, touch) {
 
     await hit(panel.getByRole("button", { name:"Hide terminal panel" })); await expect(panel).toBeHidden();
     await hit(toggle); await expect(pane(1)).toBeVisible(); await expect(pane(2)).toBeVisible();
+    await divider.press(stacked ? "ArrowDown" : "ArrowRight");
+    const originalShare = await divider.getAttribute("aria-valuenow");
+    assert(Number(originalShare) > 50);
+    await hit(caption(2));
+    const priorWrites = shells.map(shell => shell.writes.join(""));
     await hit(split); await expect(split).toHaveAttribute("aria-pressed","false");
-    await expect(pane(1)).toBeVisible(); await expect(pane(2)).toBeHidden();
+    await expect(split).toHaveAttribute("title", "Restore both terminal panes");
+    await expect(pane(2)).toBeVisible(); await expect(pane(1)).toBeHidden();
+    await heightMatchesPanel();
     assert(shells.every(s => !s.closed));
-    await hit(split); await expect(pane(1)).toBeVisible(); await expect(pane(3)).toBeVisible();
+    await hit(split); await expectPair(1, 2, 2);
+    await expect(divider).toHaveAttribute("aria-valuenow", originalShare);
+    await hit(split); await tabs.selectOption("1"); await hit(split);
+    await expectPair(1, 2, 1);
+    await hit(caption(2)); await hit(split); await tabs.selectOption("3"); await hit(split);
+    await expectPair(1, 3, 3);
     assert.equal(shells.length,3);
-    if (!stacked) {
-      await page.setViewportSize({ width:390,height:780 });
-      await expect(divider).toHaveAttribute("aria-orientation","horizontal");
-      await expect.poll(async () => (await pane(3).boundingBox()).y >= (await pane(1).boundingBox()).y + (await pane(1).boundingBox()).height).toBe(true);
-    }
+    assert.deepEqual(shells.map(shell => shell.writes.join("")), priorWrites);
+    const rotated = stacked ? { width:900, height:560 } : { width:390, height:780 };
+    await page.setViewportSize(rotated);
+    await expect(divider).toHaveAttribute("aria-orientation", stacked ? "vertical" : "horizontal");
+    await expect(divider).toHaveAttribute("aria-valuenow", "50");
+    await divider.press(stacked ? "ArrowLeft" : "ArrowUp");
+    await expect(divider).toHaveAttribute("aria-valuenow", "45");
+    await page.setViewportSize({ width, height });
+    await expect(divider).toHaveAttribute("aria-valuenow", originalShare);
+    await page.setViewportSize(rotated); await expect(divider).toHaveAttribute("aria-valuenow", "45");
+    await divider.dblclick(); await expect(divider).toHaveAttribute("aria-valuenow", "50");
+    await page.setViewportSize({ width, height }); await expect(divider).toHaveAttribute("aria-valuenow", originalShare);
+    if (touch) await hit(split);
     await hit(panel.getByRole("button", { name:"Close terminal", exact:true }));
     await expect(pane(3)).toHaveCount(0); await expect(divider).toBeHidden();
     await expect(tabs).toHaveValue("1"); await expect(field(1)).toBeFocused();
     await hit(split); await expect(pane(2)).toBeVisible();
+    await hit(split);
     shells[0].peer.send(JSON.stringify({method:"web/terminal/exit",params:{exitCode:7}}));
+    await expect(tabs.locator("option").first()).toContainText("(closed)");
+    await hit(split); await expectPair(1, 2, 2);
     await expect(caption(1)).toContainText("(closed)"); await expect(tabs).toHaveValue("2");
+    await hit(split);
     shells[1].peer.send(JSON.stringify({method:"web/terminal/accountChanged"}));
     await expect(panel).toBeHidden(); await expect(panel.locator(".terminal-screen")).toHaveCount(0);
     await hit(page.locator(".session-row").first());
     const composer = page.locator("#message");
-    const submitSplit = async () => {
-      await composer.fill("/terminal split");
+    const terminalCommand = async view => {
+      if (touch) await composer.tap();
+      await composer.fill("/terminal " + view);
       if (touch) await page.locator("#send").tap(); else await composer.press("Enter");
     };
-    await submitSplit();
+    await terminalCommand("single");
+    await expect(panel.locator(".terminal-screen:not([hidden])")).toHaveCount(1);
+    await expect.poll(() => shells.length).toBe(4);
+    await terminalCommand("split");
     await expect(panel.locator(".terminal-screen:not([hidden])")).toHaveCount(2);
     await expect.poll(() => shells.length).toBe(5);
     await expect(composer).toHaveValue("");
+    await expect(divider).toHaveAttribute("aria-valuenow", "50");
+    await terminalCommand("single");
+    await expect(panel.locator(".terminal-screen:not([hidden])")).toHaveCount(1);
+    await terminalCommand("single"); await expect(tabs.locator("option")).toHaveCount(2);
+    await terminalCommand("split"); await expectPair(4, 5, 5);
     await hit(panel.getByRole("button", {name: "Hide terminal panel"}));
-    await submitSplit(); await expect(divider).toBeVisible();
+    await terminalCommand("split"); await expect(divider).toBeVisible();
     await expect(tabs.locator("option")).toHaveCount(2);
     assert.equal(shells.length, 5);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth-innerWidth),0);
