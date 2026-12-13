@@ -15,6 +15,16 @@ async function check(browser, { touch, hidePanel, reading }) {
     isMobile: touch,
     hasTouch: touch,
   });
+  const delayedPaint = !touch && !hidePanel;
+  if (delayedPaint) {
+    // A busy browser may have no idle time to repaint a background shell.
+    await page.addInitScript(() => {
+      window.requestIdleCallback = callback => setTimeout(
+        () => callback({ didTimeout: false, timeRemaining: () => 10 }), 500,
+      );
+      window.cancelIdleCallback = clearTimeout;
+    });
+  }
   const shells = [];
   const hit = (control) => (touch ? control.tap() : control.click());
   const notify = (peer, method, params) =>
@@ -73,6 +83,20 @@ async function check(browser, { touch, hidePanel, reading }) {
       anchor = await topLine.textContent();
       assert.match(anchor, /reading line/);
     }
+    const surface = active.locator(".xterm-screen");
+    if (delayedPaint) {
+      // Keep the renderer outside the viewport while its terminal is resized.
+      await surface.evaluate(screen => new Promise(resolve => {
+        const observer = new IntersectionObserver(entries => {
+          if (!entries.at(-1).isIntersecting) {
+            observer.disconnect();
+            resolve();
+          }
+        });
+        observer.observe(screen);
+        screen.style.transform = "translateX(-200vw)";
+      }));
+    }
     if (hidePanel) {
       await hit(panel.getByRole("button", { name: "Hide terminal panel" }));
       await expect(panel).toBeHidden();
@@ -92,14 +116,27 @@ async function check(browser, { touch, hidePanel, reading }) {
       "Shell exited with code 7.",
     );
 
+    if (delayedPaint) {
+      await page.evaluate(async () => {
+        for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+      });
+      await surface.evaluate(screen => screen.style.removeProperty("transform"));
+    }
+
     async function expectPosition() {
       // Inspect the viewport after the renderer has resumed and painted its resize.
       await page.evaluate(async () => {
         for (let i = 0; i < 3; i++)
           await new Promise((resolve) => requestAnimationFrame(resolve));
       });
-      if (reading) await expect(topLine).toHaveText(anchor);
-      else await expect(display).toContainText("Final result");
+      const latest = panel.locator('.terminal-latest[aria-controls="terminal-pane-1-output"]');
+      if (reading) {
+        await expect(topLine).toHaveText(anchor);
+        await expect(latest).toBeVisible();
+      } else {
+        await expect(display).toContainText("Final result");
+        await expect(latest).toBeHidden();
+      }
     }
     await expectPosition();
     if (!hidePanel) {
