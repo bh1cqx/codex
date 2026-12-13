@@ -546,7 +546,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     tabs.title = session.option.textContent;
     updateHeader();
     fitAfterReveal(session);
-    if (focus && !panel.hidden) session.term?.focus();
+    if (focus && !panel.hidden) {
+      if (session.term) session.term.focus();
+      else status.focus({ preventScroll: true });
+    }
   }
   function end(session, message) {
     session.finished = true;
@@ -685,7 +688,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       if (session === active && !panel.hidden) {
         updateHeader();
         fit();
-        term.focus();
+        if (document.activeElement === status) term.focus();
       }
       term.onData((text) => {
         if (session.control) {
@@ -756,7 +759,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
           : byId("message");
     target.focus({ preventScroll: true });
   }
-  function show(opener = document.activeElement) {
+  function show(opener = document.activeElement, { newShell = false } = {}) {
     if (!enabled) return;
     if (panel.hidden) {
       previousFocus = opener;
@@ -765,8 +768,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     panel.hidden = false;
     launch.setAttribute("aria-expanded", "true");
     sizePanel();
-    if (active) select(active);
-    else void create();
+    if (newShell || !active) void create();
+    else select(active);
   }
   function toggle(opener) {
     if (panel.hidden) show(opener);
@@ -837,21 +840,23 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   document.addEventListener(
     "keydown",
     (e) => {
+      const backquote = e.code === "Backquote" || e.key === "`" ||
+        (e.shiftKey && e.key === "~" && (!e.code || e.code === "Unidentified"));
       if (
-        !enabled ||
-        e.isComposing ||
+        !backquote || !e.ctrlKey ||
+        e.isComposing || e.keyCode === 229 || e.key === "Dead" ||
         e.defaultPrevented ||
         e.altKey ||
         e.metaKey ||
-        e.shiftKey ||
-        !e.ctrlKey ||
-        (e.code !== "Backquote" && e.key !== "`") ||
+        e.getModifierState("AltGraph") ||
         document.querySelector("dialog[open]")
       )
         return;
       e.preventDefault();
       e.stopPropagation();
-      if (!e.repeat) toggle(document.activeElement);
+      if (e.repeat) return;
+      if (e.shiftKey) show(document.activeElement, { newShell: true });
+      else toggle(document.activeElement);
     },
     true,
   );
