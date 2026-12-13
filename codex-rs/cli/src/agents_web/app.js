@@ -1,4 +1,4 @@
-import { installWorkspaceTerminal } from "./terminal-panel.js";
+import { activateOnEnterRelease, installWorkspaceTerminal } from "./terminal-panel.js";
 import {
   activityOrder,
   itemLifecycle,
@@ -12876,7 +12876,7 @@ function writeDraft(id, text, bindings, selection) {
     draftScope.claim();
     rememberReconnectOwner(id);
   }
-  if (recallEdit && id === selected) clearRecallEdit();
+  if (composerEdit && id === selected) clearComposerEdit();
   const hadDraft = hasDraft(id);
   const showExcerpt = filter === "drafts" || catalogMatch;
   const previous = readDraft(id);
@@ -12986,8 +12986,8 @@ const sideCommands = new Set([
   "status",
 ]);
 const messageBox = $("message");
-const undoRecall = $("undo-recall");
-let recallEdit;
+const undoComposerEdit = $("undo-recall");
+let composerEdit;
 let pluginEditSelection;
 
 function readComposerSelection() {
@@ -13017,7 +13017,7 @@ function restorePrompt(id, text, opening, plugins = []) {
     return;
   }
   const visit = client.sessionVisit(id, { allowOffline: true });
-  applyRecallEdit({ visit, before, text, plugins }, false);
+  applyComposerEdit({ available: () => visit() && recallWritable(id), before, text, plugins, action: "recall" }, false);
 }
 function recallWritable(id) {
   const available = client.historyAvailability(id);
@@ -13029,11 +13029,11 @@ function recallWritable(id) {
     !sending.has(id)
   );
 }
-function clearRecallEdit() {
-  recallEdit = null;
-  undoRecall.hidden = true;
+function clearComposerEdit() {
+  composerEdit = null;
+  undoComposerEdit.hidden = true;
 }
-function applyRecallEdit(edit, undo) {
+function applyComposerEdit(edit, undo) {
   const { before, text } = edit;
   messageBox.value = undo ? before.text : text;
   messageBox.focus({ preventScroll: true });
@@ -13042,25 +13042,26 @@ function applyRecallEdit(edit, undo) {
   else messageBox.setSelectionRange(text.length, text.length);
   writeDraft(selected, messageBox.value, undo ? before.plugins : edit.plugins);
   messageBox.dispatchEvent(new Event("input"));
-  edit.undone = undo;
-  recallEdit = edit;
-  undoRecall.textContent = undo ? "Redo recall" : "Undo recall";
-  undoRecall.hidden = false;
+  rememberComposerEdit(edit, undo);
 }
-function stepRecallEdit(undo) {
-  if (!recallEdit || recallEdit.undone === undo) return false;
+function rememberComposerEdit(edit, undo) {
+  composerEdit = { ...edit, undone: undo };
+  undoComposerEdit.textContent = (undo ? "Redo " : "Undo ") + edit.action;
+  undoComposerEdit.hidden = false;
+}
+function stepComposerEdit(undo) {
+  if (!composerEdit || composerEdit.undone === undo) return false;
   if (
-    !recallEdit.visit() ||
-    !recallWritable(selected) ||
-    messageBox.value !== (undo ? recallEdit.text : recallEdit.before.text)
+    !composerEdit.available() ||
+    messageBox.value !== (undo ? composerEdit.text : composerEdit.before.text)
   ) {
-    clearRecallEdit();
+    clearComposerEdit();
     return false;
   }
-  applyRecallEdit(recallEdit, undo);
+  applyComposerEdit(composerEdit, undo);
   return true;
 }
-undoRecall.onclick = () => stepRecallEdit(!recallEdit?.undone);
+activateOnEnterRelease(undoComposerEdit, () => stepComposerEdit(!composerEdit?.undone), () => composerEdit);
 messageBox.addEventListener("beforeinput", (event) => {
   pluginEditSelection = draftPlugins(selected, messageBox.value).length ? {
     id: selected, text: messageBox.value, start: messageBox.selectionStart, end: messageBox.selectionEnd,
@@ -13077,7 +13078,7 @@ messageBox.addEventListener("beforeinput", (event) => {
     return;
   const undo = event.inputType === "historyUndo";
   if (
-    recallEdit &&
+    composerEdit &&
     (undo || event.inputType === "historyRedo") &&
     stepComposerHistory(event.target, undo)
   )
@@ -14753,7 +14754,7 @@ function stepComposerHistory(target, undo) {
     return true;
   }
   return (
-    (target === messageBox || target === undoRecall) && stepRecallEdit(undo)
+    (target === messageBox || target === undoComposerEdit) && stepComposerEdit(undo)
   );
 }
 $("composer").addEventListener("keydown", (event) => {
@@ -15109,7 +15110,17 @@ function terminalDraftTarget(writable = state && canCompose()) {
 function addTerminalSelection(id, text) {
   if (!id || id !== terminalDraftTarget()) return;
   try {
+    const before = readComposerSelection();
+    const visit = client.sessionVisit(id);
     appendToDraft(id, fencedMarkdown(text.replace(/\r\n?/g, "\n"), "text"), [], MAX_WEB_FRAME_BYTES);
+    if (canUndoAttachment()) removedAttachment.keyboard = false;
+    rememberComposerEdit({
+      action: "added output",
+      available: () => visit() && terminalDraftTarget() === id,
+      before,
+      text: messageBox.value,
+      plugins: draftPlugins(id, messageBox.value),
+    }, false);
     workspaceTerminal.restoreDock();
     focusDraftEnd();
     messageBox.scrollIntoView({ block: "nearest" });
@@ -15154,8 +15165,7 @@ function composerState() {
   $("message").disabled =
     readOnly || !state.selectedId || (sideSelected() && !state.thread);
   messageBox.readOnly = draftScope.pending || sending.get(state.selectedId) === "retained";
-  if (recallEdit && (!recallEdit.visit() || !recallWritable(selected)))
-    clearRecallEdit();
+  if (composerEdit && !composerEdit.available()) clearComposerEdit();
   messageBox.placeholder = sideSelected()
     ? "Message side conversation…"
     : "Message Codex…";
@@ -15360,7 +15370,7 @@ $("composer").onsubmit = async (event) => {
   const queue = event.submitter === $("queue-message");
   if (!canCompose() || $("send").disabled || (queue && $("queue-message").disabled))
     return;
-  if (recallEdit) clearRecallEdit();
+  if (composerEdit) clearComposerEdit();
   const id = state.selectedId;
   const text = messageBox.value;
   const command =
