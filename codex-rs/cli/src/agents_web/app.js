@@ -558,6 +558,7 @@ function threadTitle(thread, fallback = "Untitled session") {
     thread?.name || thread?.preview?.trim() || thread?.agentNickname || fallback
   );
 }
+const responseWaitLabel = "Waiting for a response";
 function status(thread, selected = thread?.id && state?.thread?.id === thread.id) {
   const reported = selected ? state.thread.status : thread?.status;
   const active = selected && state.activeTurnId;
@@ -585,7 +586,8 @@ function status(thread, selected = thread?.id && state?.thread?.id === thread.id
     requests.some((r) => r.method === "item/tool/requestUserInput")
   )
     return ["input", "Needs input"];
-  if (active || reported?.type === "active") return ["working", "Working"];
+  if (active || reported?.type === "active")
+    return ["working", active && state.waitingForResponse ? responseWaitLabel : "Working"];
   switch (reported?.type) {
     case "idle":
       return ["idle", "Idle"];
@@ -637,6 +639,7 @@ function decisionTimeLabel(timing, earliest) {
   return `${timing.label} ${localTimeLabel(date)}${timing.at === earliest ? " · Earliest known" : ""}`;
 }
 function catalogStatusText(thread, [key, label] = catalogStatus(thread)) {
+  if (label === responseWaitLabel) return `Working · ${label}`;
   const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
   if (!wake) return label;
   const scheduled = scheduledStatus(wake);
@@ -644,15 +647,13 @@ function catalogStatusText(thread, [key, label] = catalogStatus(thread)) {
 }
 function pill(thread, previous, [key, label] = status(thread), match) {
   const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
-  if (
-    !wake &&
-    previous?.dataset.status === key &&
-    previous.statusMatch === match &&
-    !previous.classList.contains("scheduled")
-  )
-    return previous;
-  const node = el("span", "pill", label);
+  const reuse = !wake && previous?.dataset.status === key && !previous.classList.contains("scheduled");
+  if (reuse && previous.statusLabel === label && previous.statusMatch === match) return previous;
+  const node = reuse ? previous : el("span", "pill");
+  node.textContent = label;
   node.dataset.status = key;
+  node.toggleAttribute("data-response-wait", label === responseWaitLabel);
+  node.statusLabel = label;
   node.statusMatch = match;
   if (wake) {
     node.classList.add("scheduled");
@@ -4529,6 +4530,7 @@ const {
   checkSearchOwner,
   refreshFinderDates,
   showTurnOutline,
+  showWorkingSessions,
 } = installNavigator({
   canShowOutline,
   catalogQueryText,
@@ -7362,7 +7364,8 @@ function renderCatalog(calendarChanged = false) {
     !phoneHeader.matches &&
     !$("workspace").classList.contains("reading");
   const colors = state.preferences?.sessionColors;
-  const selectedStatus = state.thread ? status(state.thread)[0] : null;
+  const selectedRuntime = state.thread ? status(state.thread) : null;
+  const selectedStatus = selectedRuntime?.[0];
   const selectedTiming = filter === "attention" && pendingDecisionTime(state.thread, state);
   const active =
     state.activeTurnId &&
@@ -7387,7 +7390,7 @@ function renderCatalog(calendarChanged = false) {
     state.catalogStatus,
     state.mainId,
     state.selectedId,
-    selectedStatus,
+    selectedRuntime,
     selectedTiming?.at,
     selectedTiming?.label,
     filter === "attention" && calendarStart,
@@ -7428,7 +7431,7 @@ function renderCatalog(calendarChanged = false) {
     }
     if (ownedFocus) $("catalog-title").focus({ preventScroll: true });
   }
-  refreshScopedSessions(selectedStatus, calendarChanged);
+  refreshScopedSessions(selectedRuntime?.[1], calendarChanged);
   catalogOwner = state.catalogAccount;
   catalogThreads = threads;
   catalogOptions = options;
@@ -15057,7 +15060,7 @@ function renderTurnStatus() {
     {
       approval: "Waiting for approval",
       input: "Waiting for your input",
-      working: state?.waitingForResponse ? "Waiting for a response" : "Working",
+      working: state?.waitingForResponse ? responseWaitLabel : "Working",
     }[kind] ?? "";
   const bar = $("turn-status");
   bar.hidden = !label;
@@ -18752,6 +18755,7 @@ const syncHeaderActions = installHeaderActions({
   getGoalLabel: () =>
     client.goalScope() && (state.goal ? "Manage goal" : "Create goal…"),
   canShowOutline,
+  canBrowseWorking: thread => status(thread)[0] === "working",
   canChangeDirectory: directoryActionAvailable,
   canRevert: () =>
     client.canRevert() &&
@@ -18767,6 +18771,7 @@ const syncHeaderActions = installHeaderActions({
   run(item, thread) {
     const action = item.dataset.action;
     if (action === "turn-outline") return showTurnOutline();
+    if (action === "working-sessions") return showWorkingSessions();
     if (action === "copy-link") {
       void copySessionLink(
         state.mainId ?? thread.id,

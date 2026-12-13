@@ -2150,6 +2150,9 @@ kbd {
   width: 6px;
   height: 6px;
 }
+.pill[data-response-wait] {
+  white-space: normal;
+}
 .pill[data-status="working"],
 #turn-status[data-status="working"] #turn-state-label {
   color: var(--status-badge-ink);
@@ -8367,6 +8370,25 @@ dialog h2 {
   }
   #conversation #thread-status .pill:not([data-status="working"])::before {
     display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  #conversation #thread-status .pill[data-response-wait] {
+    max-inline-size: 6.2em;
+    line-height: 1.1;
+    white-space: normal;
+  }
+}
+@media (max-width: 370px) {
+  #conversation #thread-status .pill[data-response-wait] {
+    display: block;
+    max-inline-size: 4.8em;
+    text-align: center;
+  }
+  #conversation #thread-status .pill[data-response-wait]::before {
+    display: inline-block;
+    margin-inline-end: 2px;
   }
 }
 
