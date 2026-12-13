@@ -33,6 +33,16 @@ def vendor(tarball, module, target, notice, digest):
                 raise ValueError('Review terminal stylesheet adapters for this release')
             source = source.replace('createElement("style")', 'createElement("xterm-stylesheet")')
             source = source.replace(color, 'const i=e.indexOf(":");t.style.setProperty(e.slice(0,i),e.slice(i+1))')
+            # A shortcut can move focus before this textarea receives the matching keyup.
+            blur = '_handleTextAreaBlur(){'
+            if source.count(blur) != 1:
+                raise ValueError('Review terminal key tracking on blur for this release')
+            reset_keys = (
+                'this._keyDownSeen=false;'
+                'this._keyDownHandled=false;'
+                'this._keyPressHandled=false;'
+            )
+            source = source.replace(blur, blur + reset_keys)
             (ASSETS/'xterm.css').write_bytes(archive.extractfile('package/css/xterm.css').read())
         if module == 'addon-search':
             # A redraw or an alternate-buffer switch may leave the cursor in the same cell.
