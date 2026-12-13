@@ -95,6 +95,7 @@
   background: var(--selected);
 }
 #terminal-control-key[aria-pressed="true"],
+#terminal-split[aria-pressed="true"],
 #terminal-find-toggle[aria-expanded="true"] {
   background: var(--selected);
   color: var(--accent);
@@ -166,9 +167,89 @@
   position: absolute;
   inset: 4px 6px 3px 10px;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
-.terminal-screen > .xterm {
+.terminal-emulator {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.terminal-emulator > .xterm {
   height: 100%;
+}
+.terminal-pane-name {
+  display: none;
+}
+#terminal-screens[data-split] {
+  display: grid;
+  grid-template: "first divider second" minmax(0, 1fr) /
+    minmax(0, var(--pane-first, 1fr)) var(--pane-grip, 8px) minmax(0, var(--pane-second, 1fr));
+}
+#terminal-screens[data-split] .terminal-screen {
+  position: relative;
+  inset: auto;
+  min-height: 0;
+  min-width: 0;
+  padding: 1px 5px 3px;
+}
+.terminal-screen[data-pane="first"] { grid-area: first; }
+.terminal-screen[data-pane="second"] { grid-area: second; }
+#terminal-screens[data-split] .terminal-pane-name {
+  display: block;
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-height: 24px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 0;
+  background: var(--canvas);
+  text-align: start;
+  font: 12px/1.4 var(--mono);
+  color: var(--muted);
+  border-bottom: 2px solid var(--line);
+}
+#terminal-screens[data-split] .terminal-screen[data-active] .terminal-pane-name {
+  color: var(--ink);
+  font-weight: 600;
+  border-color: var(--accent);
+}
+#terminal-pane-divider {
+  grid-area: divider;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  cursor: col-resize;
+  background: var(--surface);
+  border-inline: 1px solid var(--line);
+}
+#terminal-pane-divider::after {
+  content: "";
+  width: 2px;
+  height: 1rem;
+  border-radius: 2px;
+  background: var(--muted);
+}
+#terminal-pane-divider:is(:hover, :focus-visible) {
+  background: var(--selected);
+  outline-offset: -2px;
+}
+@media (max-width: 559px) {
+  #workspace-terminal:has(#terminal-screens[data-split]) {
+    --terminal-height: 48dvh;
+  }
+  #terminal-screens[data-split] {
+    grid-template: "first" minmax(0, var(--pane-first, 1fr)) "divider" var(--pane-grip, 8px)
+      "second" minmax(0, var(--pane-second, 1fr)) / minmax(0, 1fr);
+  }
+  #terminal-pane-divider {
+    cursor: row-resize;
+    border-inline: 0;
+    border-block: 1px solid var(--line);
+  }
+  #terminal-pane-divider::after { width: 1rem; height: 2px; }
 }
 #terminal-screens .xterm-viewport {
   background-color: var(--canvas);
@@ -178,6 +259,12 @@ xterm-stylesheet,
   display: none;
 }
 @media (pointer: coarse) {
+  #terminal-screens[data-split] {
+    --pane-grip: 14px;
+  }
+  #terminal-screens[data-split] .terminal-pane-name {
+    min-height: 44px;
+  }
   #workspace-terminal {
     /* Allow extra terminal rows when the session pane has room. */
     --terminal-height: max(32dvh, min(14rem, calc(100dvh - 15rem)));
@@ -218,6 +305,12 @@ xterm-stylesheet,
     font: 13px/1 var(--mono);
   }
 }
+@media (pointer: coarse) and (max-height: 480px) {
+  #terminal-screens[data-split] .terminal-pane-name { min-height: 26px; }
+}
+@media (max-width: 559px) and (max-height: 480px) {
+  #workspace-terminal:has(#terminal-screens[data-split]) { --terminal-height: max(70dvh, 18rem); }
+}
 @media (pointer: coarse) and (max-width: 559px) and (max-height: 420px) {
   #workspace-terminal:has(#terminal-find:not([hidden])) .terminal-toolbar {
     display: none;
@@ -231,7 +324,7 @@ xterm-stylesheet,
       "divider divider" auto
       "toolbar input" auto
       "status status" auto
-      "screen screen" minmax(0, 1fr) / minmax(18.5rem, 1fr) minmax(0, 1fr);
+      "screen screen" minmax(0, 1fr) / minmax(20rem, 1fr) minmax(0, 1fr);
   }
   #terminal-divider {
     grid-area: divider;
@@ -265,7 +358,7 @@ xterm-stylesheet,
     align-self: center;
   }
 }
-@media (max-width: 420px), (pointer: coarse) and (min-width: 560px) and (max-height: 480px) {
+@media (max-width: 420px), (pointer: coarse) and (max-width: 480px), (pointer: coarse) and (min-width: 560px) and (max-height: 480px) {
   .terminal-toolbar {
     gap: 0;
     padding-inline: 4px;
