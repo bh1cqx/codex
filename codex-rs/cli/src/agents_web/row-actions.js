@@ -560,6 +560,7 @@ export function installSessionSwipes(
     let action;
     if (button === row) action = "open";
     else if (button.matches(".row-more")) action = "menu";
+    else if (button.matches(".row-terminal")) action = "terminal";
     else if (button.matches(".row-pin"))
       action = button.getAttribute("aria-pressed") === "true" ? "unpin" : "pin";
     if (action) return `${account()}/${row.dataset.threadId}/${action}`;
