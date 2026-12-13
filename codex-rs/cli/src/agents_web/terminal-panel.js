@@ -110,6 +110,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     returnFocusTarget,
     restoreOnHide,
     sequence = 0,
+    selectionOrder = 0,
     modules,
     searchModule,
     search,
@@ -122,7 +123,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     previousTap,
     drag;
   launch.disabled = !enabled;
-  if (!enabled) return { show() {}, reset() {}, restoreDock() {}, setDraftTarget() {} };
+  if (!enabled) return { show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, hasSessionTerminal: () => false };
 
   // A console command or selector can move focus while its key is still down.
   // Let xterm repeat keys that were pressed in the focused shell.
@@ -774,7 +775,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (scrollGesture?.session !== session) scrollGesture = undefined;
     if (selectionContact?.session !== session) selectionContact = undefined;
     if (previousTap?.session !== session) previousTap = undefined;
-    if (active !== session) closeFind();
+    if (active !== session) {
+      closeFind();
+      session.lastSelected = ++selectionOrder;
+    }
     // The active slot still belongs to the pair while its companion is hidden.
     const pair = panes ?? collapsedPanes;
     if (pair && !pair.includes(session)) pair[pair.indexOf(active)] = session;
@@ -1056,17 +1060,31 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
           : byId("message");
     target.focus({ preventScroll: true });
   }
+  function sessionTerminal(threadId) {
+    if (!threadId) return;
+    let running, closed;
+    for (const session of sessions.values()) {
+      if (session.threadId !== threadId) continue;
+      if (session.finished) {
+        if (!closed || session.lastSelected > closed.lastSelected) closed = session;
+      } else if (!running || session.lastSelected > running.lastSelected) running = session;
+    }
+    return running ?? closed;
+  }
   function show(
     opener = document.activeElement,
-    { newShell = false, threadId, terminalPair, split = false, single = false, maximize = false, latest = false } = {},
+    { newShell = false, threadId, existingFor, terminalPair, split = false, single = false, maximize = false, latest = false } = {},
   ) {
     if (!enabled) return;
+    const existing = existingFor && sessionTerminal(existingFor);
+    if (existingFor !== undefined && !existing) return;
     if (panel.hidden || workspaceControl(opener)) returnFocusTarget = opener;
     if (panel.hidden) restoreOnHide = beforeOpen?.();
     panel.hidden = false;
     launch.setAttribute("aria-expanded", "true");
     if (maximize && !panel.hasAttribute("data-maximized")) setMaximized(true);
     else sizePanel();
+    if (existing) return select(existing);
     if (terminalPair) {
       // Build both slots in list order before either shell connects.
       const [first, second] = terminalPair;
@@ -1313,5 +1331,5 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     }
     active.term.focus();
   };
-  return { show, reset, restoreDock, setDraftTarget };
+  return { show, reset, restoreDock, setDraftTarget, hasSessionTerminal: id => Boolean(sessionTerminal(id)) };
 }

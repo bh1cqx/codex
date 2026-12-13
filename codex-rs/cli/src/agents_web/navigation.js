@@ -1407,6 +1407,7 @@ export function installHeaderActions({
   sessionWindow,
   terminalEnabled,
   canOpenTerminalHere,
+  canShowSessionTerminal,
   linkOnly,
   run,
   colorOptions,
@@ -1440,6 +1441,10 @@ export function installHeaderActions({
       }
       if (action === "terminal-here") {
         item.hidden = !thread || !canOpenTerminalHere?.();
+        continue;
+      }
+      if (action === "session-terminal") {
+        item.hidden = !thread || !canShowSessionTerminal?.();
         continue;
       }
       if (action === "preferences") {
