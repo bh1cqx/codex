@@ -1470,6 +1470,10 @@
           <div class="terminal-shell-controls">
             <h2 id="workspace-terminal-title">Terminal</h2>
             <select id="terminal-tabs" aria-label="Active terminal" aria-keyshortcuts="F2"></select>
+            <button id="terminal-open-session" type="button" aria-label="Open session for this terminal"
+              title="Open this terminal’s saved conversation" aria-controls="conversation" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#side-chat-icon"/></svg><span>Open session</span>
+            </button>
             <button id="terminal-rename" type="button" aria-label="Rename terminal" title="Rename terminal (F2 in the switcher)"
               aria-haspopup="dialog" aria-controls="terminal-name-dialog">
               <svg class="icon" aria-hidden="true"><use href="#edit-name"/></svg>
