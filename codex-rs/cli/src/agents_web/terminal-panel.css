@@ -207,7 +207,7 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 .terminal-emulator > .xterm {
   height: 100%;
 }
-.terminal-pane-name {
+.terminal-pane-heading {
   display: none;
 }
 #terminal-screens[data-split] {
@@ -224,9 +224,16 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 }
 .terminal-screen[data-pane="first"] { grid-area: first; }
 .terminal-screen[data-pane="second"] { grid-area: second; }
+#terminal-screens[data-split] .terminal-pane-heading {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  container-type: inline-size;
+}
 #terminal-screens[data-split] .terminal-pane-name {
   display: block;
-  flex: none;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -244,6 +251,41 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   color: var(--ink);
   font-weight: 600;
   border-color: var(--accent);
+}
+.terminal-toolbar .terminal-latest,
+#terminal-find .terminal-latest,
+.terminal-pane-heading .terminal-latest {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding-inline: 5px;
+  color: var(--accent);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.terminal-pane-heading .terminal-latest {
+  border-bottom: 2px solid var(--line);
+  background: var(--surface);
+}
+.terminal-screen[data-active] .terminal-pane-heading .terminal-latest {
+  border-bottom-color: var(--accent);
+}
+.terminal-latest .icon {
+  width: 14px;
+  height: 14px;
+}
+@container (max-width: 150px) {
+  .terminal-pane-heading .terminal-latest span { display: none; }
+}
+@media (max-width: 559px), (pointer: coarse) and (max-height: 480px) {
+  :is(.terminal-toolbar, #terminal-find) .terminal-latest .icon { display: none; }
+  #terminal-find-count {
+    max-inline-size: 4em;
+    white-space: normal;
+    text-align: center;
+  }
 }
 #terminal-pane-divider {
   grid-area: divider;
@@ -294,6 +336,7 @@ xterm-stylesheet,
   #terminal-screens[data-split] .terminal-pane-name {
     min-height: 44px;
   }
+  .terminal-pane-heading .terminal-latest { min-width: 44px; }
   #terminal-dock {
     /* Allow extra terminal rows when the session pane has room. */
     --terminal-height: max(32dvh, min(14rem, calc(100dvh - 15rem)));
@@ -354,6 +397,9 @@ xterm-stylesheet,
       "toolbar input" auto
       "status status" auto
       "screen screen" minmax(0, 1fr) / minmax(20rem, 1fr) minmax(0, 1fr);
+  }
+  #workspace-terminal:has(#terminal-find:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   #terminal-divider {
     grid-area: divider;
