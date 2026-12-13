@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium, webkit } = require("playwright");
+const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const first = "00000000-0000-4000-8000-000000000001";
@@ -75,6 +75,7 @@ async function run(browser, mobile) {
   try {
     const p = await ctx.newPage();
     let socket;
+    const routing = [];
     const rows = [first, second].map((id, n) => ({
       id,
       name: `Status fixture ${n + 1}`,
@@ -95,11 +96,14 @@ async function run(browser, mobile) {
     ]);
     await fixture([first, second], ({ peer, id, method, params }) => {
       socket = peer;
+      if (["thread/resume", "thread/unsubscribe", "turn/start", "turn/steer", "turn/interrupt", "thread/queue/add"].includes(method))
+        routing.push(method);
       const thread = rows.find((r) => r.id === params?.threadId);
       let result;
       if (method === "thread/list")
         result = {
-          data: params.sectionId || params.sourceKinds?.length ? [] : rows,
+          data: params.sectionId || params.sourceKinds?.length ? [] :
+            rows.filter(r => !params.searchTerm || r.name.toLowerCase().includes(params.searchTerm.toLowerCase())),
           nextCursor: null,
         };
       else if (method === "thread/resume")
@@ -188,6 +192,67 @@ async function run(browser, mobile) {
     await composer.fill("Unsent status fixture");
     buffering(first, turn.id, true);
     await expectLabel(waiting);
+    await expect(header).toHaveText(waiting);
+    if (!mobile) await expect(badge).toHaveText(waiting);
+    const stableHeader = await header.elementHandle();
+    const attached = routing.length;
+    const hit = control => mobile ? control.tap() : control.click();
+    await hit(p.locator("#thread-actions"));
+    await hit(p.getByRole("menuitem", { name: "Working sessions", exact: true }));
+    const finder = p.locator("#navigator[open]");
+    const finderQuery = finder.getByRole("combobox");
+    const found = finder.locator(`#navigator-session-${first}`);
+    await expect(found.locator(".pill")).toHaveText(waiting);
+    await finderQuery.fill("response");
+    await expect(found).toBeVisible();
+    buffering(first, turn.id, false);
+    await expect(found).toHaveCount(0);
+    await expect(finderQuery).toBeFocused();
+    await expect(finderQuery).toHaveValue("response");
+    buffering(first, turn.id, true);
+    await expect(found.locator(".pill")).toHaveText(waiting);
+    await finderQuery.fill("working");
+    await expect(found).toBeVisible();
+    await finderQuery.press("Escape");
+    await expect(finder).toBeHidden();
+    await expect(p.locator("#thread-actions")).toBeFocused();
+    assert.equal(routing.length, attached);
+    assert(await header.evaluate((el, previous) => el === previous, stableHeader));
+    await stableHeader.dispose();
+    if (mobile) {
+      assert(await header.evaluate(el => {
+        const range = new Range();
+        range.selectNodeContents(el);
+        const text = range.getBoundingClientRect(), b = el.getBoundingClientRect();
+        const actions = document.getElementById("thread-actions"), a = actions.getBoundingClientRect();
+        return text.left >= b.left - 1 && text.right <= b.right + 1 &&
+          text.top >= b.top - 1 && text.bottom <= b.bottom + 1 &&
+          el.closest(".conversation-nav").getBoundingClientRect().height <= a.height + 1 &&
+          a.right <= innerWidth && actions.contains(document.elementFromPoint(a.x + a.width / 2, a.y + a.height / 2));
+      }), "The full wait label and session actions fit in one navigation row on a small screen");
+    } else {
+      await row.press("p");
+      const preview = p.locator("#catalog-preview");
+      const previewStatus = preview.locator("#catalog-preview-runtime .pill");
+      await expect(previewStatus).toHaveText(waiting);
+      buffering(first, turn.id, false);
+      await expect(previewStatus).toHaveText("Working");
+      buffering(first, turn.id, true);
+      await expect(previewStatus).toHaveText(waiting);
+      await p.keyboard.press("Escape");
+      await expect(preview).toBeHidden();
+      const search = p.locator("#query");
+      await search.fill("response");
+      await expect(badge.locator("mark")).toHaveText("response");
+      buffering(first, turn.id, false);
+      await expect(row).toHaveCount(0);
+      await expect(search).toBeFocused();
+      buffering(first, turn.id, true);
+      await expect(badge.locator("mark")).toHaveText("response");
+      await search.fill("working");
+      await expect(badge).toHaveText(waiting);
+      await search.fill("");
+    }
     assert.equal(await label.getAttribute("role"), "status");
     assert.equal(await elapsed.textContent(), "Turn elapsed 2m 10s");
     assert.equal(await messages.innerText(), originalText);
@@ -209,8 +274,10 @@ async function run(browser, mobile) {
     buffering(first, "older-turn", false);
     status(first, active(["waitingOnApproval"]));
     await expectLabel("Waiting for approval");
+    await expect(header).toHaveText("Approval");
     status(first, active(["waitingOnUserInput"]));
     await expectLabel("Waiting for your input");
+    await expect(header).toHaveText("Needs input");
     status(first, active());
     await expectLabel(waiting);
     assert.deepEqual(await p.evaluate(() => window.responseLabelChanges), [

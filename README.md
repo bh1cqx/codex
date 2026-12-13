@@ -207,6 +207,8 @@ While a turn is active, the line above the composer shows **Working**, **Waiting
 
 In the desktop split view, drag the divider to resize the session list. Releasing it saves the width on the host. Double-click the divider to restore the automatic width. With the divider focused, use the left and right arrow keys to resize or Enter to reset. Press Escape to cancel a drag.
 
+When the app server reports a response wait, the open conversation, its session row, and the session finder show **Waiting for a response**. The session stays in **Working**. In the main console, choose **Session actions → Working sessions** to browse active sessions while keeping the conversation attached. Search for **response** to find its waiting row. Returning to the full session list detaches from the turn, and the row follows the daemon’s general activity status.
+
 On a wide desktop, **Working** and **Needs you** open a searchable list of the matching loaded sessions. The counts and results update as sessions change state. **Find a session** searches across sessions. To hide the activity counts, turn off **Session activity** under **Preferences → Header → Desktop**.
 
 When the conversation has room, the side panel shows the current turn’s reported plan and the files from the most recent loaded turn with edits. Select a filename to preview its current contents or the diff button next to it to review that turn’s edits. The **Files** shortcut beside the draft inserts a workspace path at the cursor. In a writable main session, the adjacent model button opens the model and effort picker.
