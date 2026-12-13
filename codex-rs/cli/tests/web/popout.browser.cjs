@@ -138,6 +138,7 @@ async function verify(b) {
       "Rename",
       "Copy session link",
       "Turn outline",
+      "Terminal",
       "Background commands",
       "Preferences…",
     ]);
