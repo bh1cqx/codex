@@ -96,6 +96,17 @@ async function journey(browser, width) {
     };
     const listen = (frame) => {
       const { method, params, id } = frame;
+      if (method === "web/terminal/open") {
+        frame.peer.send(JSON.stringify({ id, result: { shell: "sh", cwd: "/project" } }));
+        frame.peer.send(JSON.stringify({ method: "web/terminal/output", params: {
+          data: Buffer.from("Terminal example\r\n$ ").toString("base64"),
+        } }));
+        return true;
+      }
+      if (["web/terminal/write", "web/terminal/resize", "web/terminal/ack"].includes(method)) {
+        frame.peer.send(JSON.stringify({ id, result: {} }));
+        return true;
+      }
       peer = frame.peer;
       requests.push(method);
       let result;
@@ -211,6 +222,19 @@ async function journey(browser, width) {
     await p.getByRole("button", { name: "Undo recall", exact: true }).click();
     assert.equal(await editor.inputValue(), "Prior unbound text @notes");
     await p.getByRole("button", { name: "Redo recall", exact: true }).click();
+    // Restoring the original text must also restore which @notes was bound.
+    const beforeTransfer = sends.length;
+    await editor.press("Control+Backquote");
+    await p.locator("#terminal-find-toggle").click();
+    await p.locator("#terminal-find-query").fill("Terminal example");
+    await p.getByRole("button", { name: "Add terminal selection to draft", exact: true }).click();
+    await editor.press("Control+z");
+    assert.equal(await editor.inputValue(), twice);
+    await editor.press("Control+Shift+z");
+    assert((await editor.inputValue()).endsWith("Terminal example\n" + "`".repeat(3)));
+    await p.getByRole("button", { name: "Undo added output", exact: true }).click();
+    assert.equal(sends.length, beforeTransfer);
+    await editor.press("Control+Backquote");
     await editor.press("End");
     await editor.pressSequentially(" today");
     check((await submit()).input, twice + " today", [a], [["@notes", 1]]);
