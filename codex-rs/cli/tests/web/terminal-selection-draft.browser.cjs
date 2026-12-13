@@ -57,6 +57,7 @@ async function check(browser, { width, height, touch, popout }) {
     const hit = button => touch ? button.tap() : button.click();
     const panel = page.locator("#workspace-terminal"), add = page.locator("#terminal-add-draft");
     const chat = page.locator("#message"), query = panel.getByRole("searchbox");
+    const edit = page.locator("#undo-recall");
     const rows = n => panel.locator("#terminal-pane-" + n + " .xterm-rows");
     const field = n => panel.locator("#terminal-pane-" + n + " .xterm-helper-textarea");
     const search = async text => {
@@ -81,6 +82,7 @@ async function check(browser, { width, height, touch, popout }) {
       threadId: main, turn: { id: "running", status: "inProgress", items: [] },
     } });
     await expect(page.locator("#send-label")).toHaveText("Steer");
+    await chat.evaluate(el => el.setSelectionRange(2, 9, "backward"));
     if (popout && touch) {
       await hit(page.locator("#thread-actions"));
       await hit(page.getByRole("menuitem", { name: "Terminal", exact: true }));
@@ -97,6 +99,8 @@ async function check(browser, { width, height, touch, popout }) {
     await expect(properHome.locator("#terminal-add-draft")).toBeVisible();
     const bounds = await add.boundingBox();
     if (touch) assert(bounds.height >= 44 && bounds.width >= 44);
+    const priorRange = await chat.evaluate(el => [el.selectionStart, el.selectionEnd, el.selectionDirection]);
+    await expect(edit).toBeHidden();
     await add.focus();
     send(shells[0].peer, { method: "web/terminal/output", params: {
       data: Buffer.from("\r\nAnother " + token + "\r\n").toString("base64"),
@@ -114,6 +118,43 @@ async function check(browser, { width, height, touch, popout }) {
     await expect(query).toHaveValue(token);
     await expect(page.locator("#attachments")).toContainText("sample.png");
     assert.deepEqual(await chat.evaluate(e => [e.selectionStart, e.selectionEnd]), [expected.length, expected.length]);
+    assert.equal(shells[0].writes.join(""), writes);
+    assert.deepEqual(modelRequests, []);
+
+    await expect(edit).toHaveText("Undo added output");
+    if (touch) await hit(edit);
+    else await chat.press("Control+z");
+    await expect(chat).toHaveValue("Investigate this check.");
+    assert.deepEqual(await chat.evaluate(el => [el.selectionStart, el.selectionEnd, el.selectionDirection]), priorRange);
+    await expect(edit).toHaveText("Redo added output");
+    await expect(page.locator("#attachments")).toContainText("sample.png");
+    // A held Return on the redo button never reaches the composer.
+    await edit.focus();
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await expect(chat).toHaveValue("Investigate this check.");
+    await expect(edit).toBeFocused();
+    await page.keyboard.up("Enter");
+    await expect(chat).toHaveValue(expected);
+    await expect(chat).toBeFocused();
+    await expect(edit).toHaveText("Undo added output");
+    if (!touch) {
+      await chat.press("Meta+z");
+      await expect(chat).toHaveValue("Investigate this check.");
+      await chat.press("Meta+Shift+z");
+      await expect(chat).toHaveValue(expected);
+      await chat.press("Control+z");
+      await chat.press("Control+y");
+      await expect(chat).toHaveValue(expected);
+    } else {
+      const historyInput = type => chat.evaluate((el, inputType) => !el.dispatchEvent(
+        new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true }),
+      ), type);
+      assert(await historyInput("historyUndo"));
+      await expect(chat).toHaveValue("Investigate this check.");
+      assert(await historyInput("historyRedo"));
+      await expect(chat).toHaveValue(expected);
+    }
     assert.equal(shells[0].writes.join(""), writes);
     assert.deepEqual(modelRequests, []);
 
@@ -158,6 +199,7 @@ async function check(browser, { width, height, touch, popout }) {
     assert.deepEqual(modelRequests, []);
     if (popout) {
       // A press that began in the parent cannot append to a different draft on release.
+      await edit.dispatchEvent("pointerdown", { button: 0, isPrimary: true, pointerType: "mouse" });
       await add.dispatchEvent("pointerdown", { button: 0, isPrimary: true, pointerType: "mouse" });
       await page.evaluate(({ main, side }) => {
         history.pushState(null, "", "?view=session&thread=" + main + "&side=" + side);
@@ -165,10 +207,13 @@ async function check(browser, { width, height, touch, popout }) {
       }, { main, side });
       await expect(page.getByRole("button", { name: "Back to main", exact: true })).toBeVisible();
       await expect(chat).toHaveValue("");
+      await expect(edit).toBeHidden();
       await chat.fill("Side note.");
       await add.dispatchEvent("click", { detail: 1 });
       await expect(chat).toHaveValue("Side note.");
       await hit(add);
+      await expect(chat).toHaveValue("Side note.\n\n" + fenced(secondLine));
+      await edit.dispatchEvent("click", { detail: 1 });
       await expect(chat).toHaveValue("Side note.\n\n" + fenced(secondLine));
       await hit(page.getByRole("button", { name: "Back to main", exact: true }));
       await expect(chat).toHaveValue(expected);
@@ -180,6 +225,7 @@ async function check(browser, { width, height, touch, popout }) {
       await visit(other);
       await expect(chat).toBeDisabled();
       await expect(add).toBeHidden();
+      await expect(edit).toBeHidden();
       await add.evaluate(button => button.click());
       await visit(main);
       await expect(chat).toHaveValue(expected);
@@ -197,6 +243,18 @@ async function check(browser, { width, height, touch, popout }) {
     await expect(chat).toHaveValue(expected);
     await expect(chat).toBeFocused();
     assert.deepEqual(shells[1].writes, []);
+    const beforeLast = expected.slice(0, -("\n\n" + fenced("Second shell")).length);
+    await chat.press("Control+z");
+    await expect(chat).toHaveValue(beforeLast);
+    await chat.press("Control+Shift+z");
+    await expect(chat).toHaveValue(expected);
+    await hit(page.getByRole("button", { name: "Remove sample.png" }));
+    await hit(add);
+    await chat.press("Control+z");
+    await expect(chat).toHaveValue(expected);
+    await expect(page.locator("#attachments")).toBeHidden();
+    await hit(page.getByRole("button", { name: "Undo removal" }));
+    await expect(page.locator("#attachments")).toContainText("sample.png");
     if (!touch) {
       // Test the full frame limit without laying out a 16 MiB line of text.
       await chat.evaluate(e => { e.hidden = true; e.value = "x".repeat(16 * 1024 * 1024 - 1); });
@@ -205,6 +263,10 @@ async function check(browser, { width, height, touch, popout }) {
       assert.equal(await chat.evaluate(e => e.value.length), 16 * 1024 * 1024 - 1);
       await chat.evaluate((e, original) => { e.value = original; e.hidden = false; }, expected);
     }
+    await chat.fill("A later edit");
+    await expect(edit).toBeHidden();
+    await edit.evaluate(button => button.click());
+    await expect(chat).toHaveValue("A later edit");
     assert.equal(shells[0].writes.join(""), writes);
     assert.deepEqual(modelRequests, []);
     assert.deepEqual(errors, []);
