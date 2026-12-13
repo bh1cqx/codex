@@ -47,6 +47,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   const directory = byId("terminal-directory"),
     status = byId("terminal-status");
   const copyButton = byId("terminal-copy");
+  const dock = byId("terminal-dock"), maximizeButton = byId("terminal-maximize");
   const splitButton = byId("terminal-split"), paneDivider = byId("terminal-pane-divider");
   const stacked = matchMedia("(max-width: 559px)");
   const nameDialog = byId("terminal-name-dialog"),
@@ -79,7 +80,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     previousTap,
     drag;
   launch.disabled = !enabled;
-  if (!enabled) return { show() {}, reset() {} };
+  if (!enabled) return { show() {}, reset() {}, restoreDock() {} };
 
   function labelSession(session) {
     const name = session.customName || session.reportedTitle;
@@ -834,11 +835,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   function outsideTerminal(element) {
     return element && element !== document.body && element !== launch && !panel.contains(element);
   }
+  function workspaceControl(element) {
+    return outsideTerminal(element) && !element.closest('dialog, [role="menu"], [popover]');
+  }
   document.addEventListener("focusin", ({ target }) => {
-    if (
-      !panel.hidden && outsideTerminal(target) &&
-      !target.closest('dialog, [role="menu"], [popover]')
-    ) returnFocusTarget = target;
+    if (!panel.hidden && workspaceControl(target)) returnFocusTarget = target;
   });
   function hide() {
     if (panel.hidden) return;
@@ -846,6 +847,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     resetTouchSelection();
     if (nameDialog.open) nameDialog.close();
     closeFind();
+    restoreDock();
     // Restore the list before the expanding viewport clamps its scroll position.
     restoreOnHide?.();
     restoreOnHide = undefined;
@@ -856,6 +858,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const target =
       returnFocusTarget?.isConnected &&
       returnFocusTarget !== document.body &&
+      !returnFocusTarget.matches(":disabled") && !returnFocusTarget.closest("[inert]") &&
       returnFocusTarget.getClientRects().length
         ? returnFocusTarget
         : launch.getClientRects().length
@@ -863,15 +866,14 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
           : byId("message");
     target.focus({ preventScroll: true });
   }
-  function show(opener = document.activeElement, { newShell = false, split = false, single = false } = {}) {
+  function show(opener = document.activeElement, { newShell = false, split = false, single = false, maximize = false } = {}) {
     if (!enabled) return;
-    if (panel.hidden) {
-      returnFocusTarget = opener;
-      restoreOnHide = beforeOpen?.();
-    }
+    if (panel.hidden || workspaceControl(opener)) returnFocusTarget = opener;
+    if (panel.hidden) restoreOnHide = beforeOpen?.();
     panel.hidden = false;
     launch.setAttribute("aria-expanded", "true");
-    sizePanel();
+    if (maximize && !panel.hasAttribute("data-maximized")) setMaximized(true);
+    else sizePanel();
     if (single && panes) {
       collapsedPanes = panes;
       panes = undefined;
@@ -899,7 +901,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const max = Math.floor(available * 0.75),
       min = Math.min(150, max);
     if (height !== undefined) {
-      panel.style.setProperty(
+      dock.style.setProperty(
         "--terminal-height",
         `${Math.round(Math.max(min, Math.min(max, height)))}px`,
       );
@@ -908,10 +910,30 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     divider.setAttribute("aria-valuemax", String(max));
     divider.setAttribute(
       "aria-valuenow",
-      String(Math.round(panel.getBoundingClientRect().height)),
+      String(Math.round(dock.getBoundingClientRect().height)),
     );
     scheduleFit();
   }
+  function setMaximized(maximized) {
+    const hadButtonFocus = document.activeElement === maximizeButton;
+    drag = null;
+    panel.toggleAttribute("data-maximized", maximized);
+    divider.hidden = maximized;
+    const action = maximized ? "Restore terminal panel" : "Maximize terminal panel";
+    maximizeButton.title = action;
+    maximizeButton.setAttribute("aria-label", action);
+    maximizeButton.querySelector("use").setAttribute("href", maximized ? "#restore-panel" : "#maximize-panel");
+    sizePanel();
+    if (hadButtonFocus && !maximizeButton.getClientRects().length && !findBar.hidden)
+      findQuery.focus({ preventScroll: true });
+  }
+  function restoreDock() {
+    if (panel.hasAttribute("data-maximized")) setMaximized(false);
+  }
+  maximizeButton.onclick = () => setMaximized(!panel.hasAttribute("data-maximized"));
+  maximizeButton.onkeydown = event => {
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+  };
   function paneExtent() {
     return stacked.matches ? screens.clientHeight - paneDivider.offsetHeight : screens.clientWidth - paneDivider.offsetWidth;
   }
@@ -1001,10 +1023,18 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (drag?.pointer === e.pointerId) drag = null;
   };
   divider.ondblclick = () => {
-    panel.style.removeProperty("--terminal-height");
+    dock.style.removeProperty("--terminal-height");
     sizePanel();
   };
   divider.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      if (!e.repeat) {
+        setMaximized(true);
+        maximizeButton.focus({ preventScroll: true });
+      }
+      return;
+    }
     const height = panel.getBoundingClientRect().height;
     const next = {
       ArrowUp: height + 28,
@@ -1069,5 +1099,5 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     }
     active.term.focus();
   };
-  return { show, reset };
+  return { show, reset, restoreDock };
 }
