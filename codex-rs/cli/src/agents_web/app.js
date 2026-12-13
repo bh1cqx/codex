@@ -12901,7 +12901,7 @@ const commands = [
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
-  ["terminal", "Open the terminal, use /terminal new for another shell, or /terminal split for two panes"],
+  ["terminal", "Open the terminal. Use /terminal new, /terminal split, or /terminal single."],
   ["new", "Start a session in this working directory"],
   ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
@@ -14658,9 +14658,13 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       return showSessionStatus();
     case "terminal": {
       const action = args.toLowerCase();
-      if (action && action !== "new" && action !== "split")
-        throw new Error("Use /terminal to open the panel, /terminal new to start a shell, or /terminal split to show two panes.");
-      return workspaceTerminal.show($("message"), { newShell: action === "new", split: action === "split" });
+      if (action && !["new", "split", "single"].includes(action))
+        throw new Error("Use /terminal, /terminal new, /terminal split, or /terminal single.");
+      return workspaceTerminal.show($("message"), {
+        newShell: action === "new",
+        split: action === "split",
+        single: action === "single",
+      });
     }
     case "ps":
       return showBackgroundCommands();
