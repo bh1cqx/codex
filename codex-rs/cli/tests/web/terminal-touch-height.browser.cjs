@@ -79,10 +79,40 @@ async function check(browser, width, height, touch) {
     await hit(panel.getByRole("button", { name: "Find in terminal" }));
     const query = panel.getByRole("searchbox");
     await query.fill("Log line 25");
-    await expect(panel.locator("#terminal-find-count")).toHaveText("1 of 1");
+    const count = panel.locator("#terminal-find-count");
+    await expect(count).toHaveText("1 of 1");
     await expect(rows).toContainText("Log line 25");
-    await expect.poll(rowCount).toBeGreaterThanOrEqual(3);
-    if (narrowShort) await expect(panel.locator(".terminal-toolbar")).toBeHidden();
+    await expect.poll(() => rows.locator(":scope > div").evaluateAll(lines => {
+      if (!lines.length) return 0;
+      const bounds = lines[0].closest(".terminal-emulator").getBoundingClientRect();
+      return lines.filter(line => {
+        const r = line.getBoundingClientRect();
+        return r.top >= bounds.top - 0.5 && r.bottom <= bounds.bottom + 0.5;
+      }).length;
+    })).toBeGreaterThanOrEqual(3);
+    const actions = panel.getByRole("group", { name: "Terminal search actions" });
+    if (narrowShort) {
+      await expect(panel.locator(".terminal-toolbar")).toBeHidden();
+      const close = panel.getByRole("button", { name: "Close terminal search" });
+      const fixedControls = () => Promise.all([query, count, close].map(control => control.boundingBox()));
+      const before = await fixedControls();
+      assert(before[0].width >= 60);
+      assert.equal(await count.evaluate(el => {
+        const range = document.createRange(); range.selectNodeContents(el);
+        return range.getClientRects().length;
+      }), 1);
+      await actions.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+      await expect.poll(() => actions.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+      assert.deepEqual(await fixedControls(), before);
+      await expect(close).toBeInViewport();
+      await query.focus();
+      await page.keyboard.press("Tab");
+      await expect(actions.getByRole("button", { name: "Previous match" })).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(actions.getByRole("button", { name: "Next match" })).toBeFocused();
+    } else {
+      assert(await actions.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    }
     await query.press("Escape");
     await expect(panel.locator(".terminal-toolbar")).toBeVisible();
     await hit(panel.getByRole("button", { name: "New terminal" }));

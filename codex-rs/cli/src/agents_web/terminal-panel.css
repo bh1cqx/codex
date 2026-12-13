@@ -185,12 +185,10 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   min-height: 28px;
 }
 #terminal-result > #terminal-relaunch { margin-inline-end: 6px; }
-:is(.terminal-toolbar, #terminal-find) > #terminal-relaunch { padding-inline: 5px; }
+:is(.terminal-toolbar, #terminal-find-actions) > #terminal-relaunch { padding-inline: 5px; }
 #terminal-open-session { padding-inline: 5px; white-space: nowrap; }
 .terminal-toolbar #terminal-open-session .icon,
 #terminal-find #terminal-open-session span { display: none; }
-#terminal-find:has(> #terminal-open-session:not([hidden])) { overflow-x: auto; }
-#terminal-find:has(> #terminal-open-session:not([hidden])) #terminal-find-query { min-width: 5ch; }
 #terminal-find {
   display: flex;
   flex: none;
@@ -199,6 +197,14 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   padding: 2px 8px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
+}
+#terminal-find-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: inherit;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 #terminal-find-query {
   flex: 1;
@@ -217,6 +223,7 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   line-height: 1;
 }
 #terminal-find-count {
+  flex: none;
   white-space: nowrap;
   color: var(--muted);
   font-size: 13px;
@@ -326,11 +333,7 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 }
 @media (max-width: 559px), (pointer: coarse) and (max-height: 480px) {
   :is(.terminal-toolbar, #terminal-find) .terminal-latest .icon { display: none; }
-  #terminal-find-count {
-    max-inline-size: 4em;
-    white-space: normal;
-    text-align: center;
-  }
+  #terminal-find-query { flex: 1 0 calc(7ch + 16px); }
 }
 #terminal-pane-divider {
   grid-area: divider;
@@ -375,6 +378,7 @@ xterm-stylesheet,
   display: none;
 }
 @media (pointer: coarse) {
+  #terminal-find-actions { scrollbar-width: none; }
   #terminal-screens[data-split] {
     --pane-grip: 14px;
   }
