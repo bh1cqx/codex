@@ -37,7 +37,30 @@ function terminalName(value) {
   return line.match(/^.{0,80}/u)[0].trimEnd();
 }
 
-export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyText }) {
+// Enter activates a button on keydown. Moving focus to a text field before
+// keyup would deliver held-key repeats to the shell or composer.
+function activateOnRelease(button, activate, owner = () => button) {
+  let pressed;
+  button.onclick = activate;
+  button.onkeydown = event => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (event.repeat) return;
+    const plain = !event.isComposing && event.keyCode !== 229 &&
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    pressed = plain ? owner() : null;
+  };
+  button.onblur = () => { pressed = null; };
+  button.onkeyup = event => {
+    if (event.key !== "Enter" || !pressed) return;
+    const current = pressed === owner();
+    pressed = null;
+    event.preventDefault();
+    if (current) activate();
+  };
+}
+
+export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyText, addToDraft }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
     launch = byId("toggle-workspace-terminal");
@@ -47,6 +70,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   const directory = byId("terminal-directory"),
     status = byId("terminal-status");
   const copyButton = byId("terminal-copy");
+  const draftButton = byId("terminal-add-draft");
+  const compactDock = matchMedia("(max-width: 559px), (pointer: coarse) and (max-height: 480px)");
+  let draftTarget = null;
   const dock = byId("terminal-dock"), maximizeButton = byId("terminal-maximize");
   const splitButton = byId("terminal-split"), paneDivider = byId("terminal-pane-divider");
   const stacked = matchMedia("(max-width: 559px)");
@@ -81,7 +107,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     previousTap,
     drag;
   launch.disabled = !enabled;
-  if (!enabled) return { show() {}, reset() {}, restoreDock() {} };
+  if (!enabled) return { show() {}, reset() {}, restoreDock() {}, setDraftTarget() {} };
 
   function labelSession(session) {
     const name = session.customName || session.reportedTitle;
@@ -125,9 +151,49 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (!nameDialog.open) renaming = null;
   };
 
-  function updateCopyButton() {
-    copyButton.hidden = !active?.term?.hasSelection();
+  function updateSelectionActions() {
+    const selected = Boolean(active?.term?.hasSelection());
+    copyButton.hidden = !selected;
+    const focused = document.activeElement === draftButton;
+    draftButton.hidden = !selected || !draftTarget || !addToDraft || panel.hidden;
+    if (draftButton.hidden) {
+      if (focused && !panel.hidden) (findBar.hidden ? tabs : findQuery).focus({ preventScroll: true });
+      return;
+    }
+    // A docked phone can use its entire toolbar for Find. Keep the action with
+    // the draft there, and with shell controls when the panel fills the window.
+    const besideDraft = compactDock.matches && !panel.hasAttribute("data-maximized");
+    if (besideDraft) {
+      const message = byId("message");
+      if (draftButton.nextElementSibling === message) return;
+      message.before(draftButton);
+    } else {
+      const controls = copyButton.parentElement;
+      if (controls.nextElementSibling === draftButton) return;
+      controls.after(draftButton);
+    }
+    draftButton.querySelector("span").textContent = besideDraft ? "Add terminal selection" : "Add to draft";
+    if (focused) draftButton.focus({ preventScroll: true });
   }
+  function setDraftTarget(id) {
+    if (id === draftTarget) return;
+    draftTarget = id;
+    updateSelectionActions();
+  }
+  const draftOwner = () => draftTarget && active ? draftTarget + "/" + active.number : null;
+  let pointerOwner;
+  draftButton.onpointerdown = event => {
+    if (event.isPrimary && event.button === 0) pointerOwner = draftOwner();
+  };
+  draftButton.onpointercancel = () => { pointerOwner = null; };
+  activateOnRelease(draftButton, event => {
+    const changed = event?.detail > 0 && pointerOwner && pointerOwner !== draftOwner();
+    pointerOwner = null;
+    if (changed || !draftTarget || panel.hidden) return;
+    const text = active?.term?.getSelection();
+    if (text) addToDraft(draftTarget, text);
+  }, draftOwner);
+  compactDock.addEventListener("change", updateSelectionActions);
   function copySelection() {
     const session = active;
     const text = session?.term?.getSelection();
@@ -182,7 +248,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     directory.title = active?.cwd ? `Starting directory: ${active.cwd}` : "";
     status.textContent = active?.status ?? "";
     findButton.disabled = !active?.term;
-    updateCopyButton();
+    updateSelectionActions();
     const touchKeys = byId("terminal-touch-keys");
     touchKeys.inert = !active?.ready;
     touchKeys.hidden = Boolean(active?.finished);
@@ -251,7 +317,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
           searchOutput(Math.sign(steps));
       }
     }
-    updateCopyButton();
+    updateSelectionActions();
     if (!isSearchMatch || !wasVisible) term.scrollToLine(resizedViewport);
     else revealSelectedRow(term);
   }
@@ -495,7 +561,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       : search.findNext(findQuery.value, options);
     // Opening Find can resize the buffer before the scrollbar has caught up.
     if (found) revealSelectedRow(active.term);
-    updateCopyButton();
+    updateSelectionActions();
   }
   function closeFind(focus = false) {
     if (findBar.hidden) return;
@@ -508,7 +574,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     matchCount = 0;
     if (findQuery.value) active?.term?.clearSelection();
     findQuery.value = findCount.textContent = "";
-    if (focus) active?.term?.focus();
+    if (focus) {
+      // Finish the resize before a new drag selection starts on the exposed rows.
+      fit();
+      active?.term?.focus();
+    }
   }
   async function openFind() {
     const session = active;
@@ -806,22 +876,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     latest.onpointerdown = event => {
       if (event.isPrimary && event.button === 0) event.preventDefault();
     };
-    latest.onclick = () => jumpToLatest(session);
-    // Wait for Enter to be released before returning focus to shell input.
-    let enterPressed = false;
-    latest.onkeydown = event => {
-      if (event.key !== "Enter") return;
-      event.preventDefault();
-      if (!event.repeat) enterPressed = !event.isComposing && event.keyCode !== 229 &&
-        !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-    };
-    latest.onblur = () => { enterPressed = false; };
-    latest.onkeyup = event => {
-      if (event.key !== "Enter" || !enterPressed) return;
-      enterPressed = false;
-      event.preventDefault();
-      jumpToLatest(session);
-    };
+    activateOnRelease(latest, () => jumpToLatest(session));
     sessions.set(number, session);
     screens.append(host);
     tabs.add(option);
@@ -850,7 +905,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       }));
       session.fit = new FitAddon();
       term.loadAddon(session.fit);
-      term.onSelectionChange(updateCopyButton);
+      // Find briefly clears and restores its match during a live refresh. Read
+      // the completed selection before hiding or moving a focused action.
+      term.onSelectionChange(() => queueMicrotask(updateSelectionActions));
       term.onScroll(() => updateLatest(session));
       term.onTitleChange((title) => {
         session.reportedTitle = terminalName(title);
@@ -931,6 +988,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     restoreOnHide?.();
     restoreOnHide = undefined;
     panel.hidden = true;
+    updateSelectionActions();
     launch.setAttribute("aria-expanded", "false");
     const focused = document.activeElement;
     if (outsideTerminal(focused) && focused.getClientRects().length) return;
@@ -1002,6 +1060,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const hadButtonFocus = document.activeElement === maximizeButton;
     drag = null;
     panel.toggleAttribute("data-maximized", maximized);
+    updateSelectionActions();
     divider.hidden = maximized;
     const action = maximized ? "Restore terminal panel" : "Maximize terminal panel";
     maximizeButton.title = action;
@@ -1183,5 +1242,5 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     }
     active.term.focus();
   };
-  return { show, reset, restoreDock };
+  return { show, reset, restoreDock, setDraftTarget };
 }
