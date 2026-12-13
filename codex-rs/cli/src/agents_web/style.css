@@ -1252,7 +1252,32 @@ kbd {
   background-color: color-mix(in srgb, var(--working-badge) 8%, var(--surface));
 }
 #session-list .session-row {
-  padding-inline-end: 36px;
+  padding-inline-end: calc(36px + var(--row-terminal-space, 0px));
+}
+.session-entry[data-terminal-state] { --row-terminal-space: var(--row-pin-size); }
+.row-terminal {
+  position: absolute;
+  inset-inline-end: 36px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: var(--row-pin-size);
+  height: var(--row-pin-size);
+  padding: 0;
+  border-radius: 5px;
+  color: var(--accent);
+}
+.row-terminal:is(:hover, :focus-visible) { background: var(--selected); }
+.session-entry[data-terminal-state="closed"] .row-terminal { color: var(--muted); }
+.session-entry[data-terminal-state="closed"] .row-terminal::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: calc(50% - 9px);
+  top: calc(50% - 8px);
+  width: 5px;
+  height: 5px;
+  border: 1px solid currentColor;
 }
 .column-labels {
   padding-inline-end: 36px;
@@ -1630,8 +1655,9 @@ kbd {
 }
 @media (pointer: coarse) {
   #session-list .session-row {
-    padding-inline-end: 44px;
+    padding-inline-end: calc(44px + var(--row-terminal-space, 0px));
   }
+  .row-terminal { inset-inline-end: 44px; }
   .row-more {
     width: 44px;
     height: 44px;
@@ -2386,6 +2412,7 @@ kbd {
     align-content: center;
     min-height: var(--row-pin-size);
     margin-inline: var(--row-pin-size);
+    margin-inline-end: calc(var(--row-pin-size) + var(--row-terminal-space, 0px));
   }
   .reading .row-title > bdi {
     order: -1;
@@ -2405,7 +2432,7 @@ kbd {
     white-space: normal;
     overflow-wrap: anywhere;
   }
-  .reading :is(.row-pin, .row-more) {
+  .reading :is(.row-pin, .row-more, .row-terminal) {
     top: 5px;
     transform: none;
   }
@@ -4912,6 +4939,7 @@ approval-command[data-wrap] code {
       flex-basis: 100%;
       min-height: var(--row-pin-size);
       margin-inline: var(--row-pin-size);
+      margin-inline-end: calc(var(--row-pin-size) + var(--row-terminal-space, 0px));
     }
     & .row-title > bdi {
       display: -webkit-box;
@@ -4945,7 +4973,7 @@ approval-command[data-wrap] code {
       order: 2;
       flex-basis: 100%;
     }
-    & :is(.row-pin, .row-more) {
+    & :is(.row-pin, .row-more, .row-terminal) {
       top: 5px;
       transform: none;
     }

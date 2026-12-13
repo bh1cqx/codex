@@ -73,7 +73,7 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
   bindEnterRelease(button, owner, activate);
 }
 
-export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyText, addToDraft, openSession }) {
+export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyText, addToDraft, openSession, onSessionStateChange }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
     launch = byId("toggle-workspace-terminal");
@@ -103,6 +103,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     findNext = byId("terminal-find-next"),
     findClose = byId("terminal-find-close");
   const sessions = new Map();
+  const sessionStates = new Map();
   let active,
     sessionLookup,
     panes,
@@ -126,7 +127,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     previousTap,
     drag;
   launch.disabled = !enabled;
-  if (!enabled) return { show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, hasSessionTerminal: () => false };
+  if (!enabled) return {
+    show() {}, reset() {}, restoreDock() {}, setDraftTarget() {},
+    hasSessionTerminal: () => false, sessionTerminalState: () => undefined,
+  };
 
   // A console command or selector can move focus while its key is still down.
   // Let xterm repeat keys that were pressed in the focused shell.
@@ -867,6 +871,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     session.status = message;
     if (session.term) session.term.options.disableStdin = true;
     labelSession(session);
+    updateSessionState(session.threadId);
     if (active === session) updateHeader();
   }
   function flush(session) {
@@ -892,6 +897,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
+    updateSessionState(session.threadId);
     const pair = panes ?? collapsedPanes;
     const partner = pair?.includes(session) ? pair.find(pane => pane !== session) : null;
     if (partner) {
@@ -1002,6 +1008,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     labelSession(session);
     if (splitWith) panes = [splitWith, session];
     select(session);
+    updateSessionState(threadId);
     void connectSession(session, surface);
     return session;
   }
@@ -1116,12 +1123,13 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     launch.setAttribute("aria-expanded", "false");
     const focused = document.activeElement;
     if (outsideTerminal(focused) && focused.getClientRects().length) return;
+    const previous = typeof returnFocusTarget === "function" ? returnFocusTarget() : returnFocusTarget;
     const target =
-      returnFocusTarget?.isConnected &&
-      returnFocusTarget !== document.body &&
-      !returnFocusTarget.matches(":disabled") && !returnFocusTarget.closest("[inert]") &&
-      returnFocusTarget.getClientRects().length
-        ? returnFocusTarget
+      previous?.isConnected &&
+      previous !== document.body &&
+      !previous.matches(":disabled") && !previous.closest("[inert]") &&
+      previous.getClientRects().length
+        ? previous
         : launch.getClientRects().length
           ? launch
           : byId("message");
@@ -1138,14 +1146,23 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     }
     return running ?? closed;
   }
+  function updateSessionState(threadId) {
+    if (!threadId) return;
+    const terminal = sessionTerminal(threadId);
+    const next = terminal && (terminal.finished ? "closed" : "open");
+    if (sessionStates.get(threadId) === next) return;
+    if (next) sessionStates.set(threadId, next);
+    else sessionStates.delete(threadId);
+    onSessionStateChange?.();
+  }
   function show(
     opener = document.activeElement,
-    { newShell = false, threadId, existingFor, terminalPair, split = false, single = false, maximize = false, latest = false } = {},
+    { newShell = false, threadId, existingFor, terminalPair, split = false, single = false, maximize = false, latest = false, returnFocus } = {},
   ) {
     if (!enabled) return;
     const existing = existingFor && sessionTerminal(existingFor);
     if (existingFor !== undefined && !existing) return;
-    if (panel.hidden || workspaceControl(opener)) returnFocusTarget = opener;
+    if (panel.hidden || workspaceControl(opener)) returnFocusTarget = returnFocus ?? opener;
     if (panel.hidden) restoreOnHide = beforeOpen?.();
     panel.hidden = false;
     launch.setAttribute("aria-expanded", "true");
@@ -1405,5 +1422,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     }
     active.term.focus();
   };
-  return { show, reset, restoreDock, setDraftTarget, hasSessionTerminal: id => Boolean(sessionTerminal(id)) };
+  return {
+    show, reset, restoreDock, setDraftTarget,
+    hasSessionTerminal: id => sessionStates.has(id),
+    sessionTerminalState: id => sessionStates.get(id),
+  };
 }
