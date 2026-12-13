@@ -6,20 +6,37 @@
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
-#workspace-terminal {
-  display: flex;
+#terminal-dock {
+  /* Keep the session list at its docked size while the panel fills the window. */
   flex: none;
-  flex-direction: column;
   height: clamp(150px, var(--terminal-height, 32dvh), 75dvh);
   max-height: 75dvh;
+}
+#terminal-dock:has(> [hidden]) { display: none; }
+#workspace-terminal {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
   min-height: 0;
   padding-bottom: env(safe-area-inset-bottom);
   background: var(--canvas);
   color: var(--ink);
 }
 /* The composer can be taller than the space above a docked terminal. */
-body:has(> #workspace-terminal:not([hidden])) #conversation {
+body:has(#workspace-terminal:not([hidden])) #conversation {
   overflow-y: auto;
+}
+#workspace-terminal[data-maximized] {
+  position: fixed;
+  inset: 0;
+  z-index: 7;
+  height: auto;
+  padding-block-start: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, #reconnect-review) {
+  visibility: hidden;
 }
 #terminal-divider {
   flex: none;
@@ -40,6 +57,14 @@ body:has(> #workspace-terminal:not([hidden])) #conversation {
   padding: 0 10px 4px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
+}
+.terminal-shell-controls {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: inherit;
+  overflow-x: auto;
 }
 .terminal-toolbar h2 {
   margin: 0 4px 0 0;
@@ -241,7 +266,7 @@ body:has(> #workspace-terminal:not([hidden])) #conversation {
   outline-offset: -2px;
 }
 @media (max-width: 559px) {
-  #workspace-terminal:has(#terminal-screens[data-split]) {
+  #terminal-dock:has(#terminal-screens[data-split]) {
     --terminal-height: 48dvh;
   }
   #terminal-screens[data-split] {
@@ -269,7 +294,7 @@ xterm-stylesheet,
   #terminal-screens[data-split] .terminal-pane-name {
     min-height: 44px;
   }
-  #workspace-terminal {
+  #terminal-dock {
     /* Allow extra terminal rows when the session pane has room. */
     --terminal-height: max(32dvh, min(14rem, calc(100dvh - 15rem)));
   }
@@ -313,10 +338,10 @@ xterm-stylesheet,
   #terminal-screens[data-split] .terminal-pane-name { min-height: 26px; }
 }
 @media (max-width: 559px) and (max-height: 480px) {
-  #workspace-terminal:has(#terminal-screens[data-split]) { --terminal-height: max(70dvh, 18rem); }
+  #terminal-dock:has(#terminal-screens[data-split]) { --terminal-height: max(70dvh, 18rem); }
 }
 @media (pointer: coarse) and (max-width: 559px) and (max-height: 420px) {
-  #workspace-terminal:has(#terminal-find:not([hidden])) .terminal-toolbar {
+  #workspace-terminal:not([data-maximized]):has(#terminal-find:not([hidden])) .terminal-toolbar {
     display: none;
   }
 }
@@ -366,7 +391,6 @@ xterm-stylesheet,
   .terminal-toolbar {
     gap: 0;
     padding-inline: 4px;
-    overflow-x: auto;
   }
   .terminal-toolbar h2 {
     position: absolute;
