@@ -82,6 +82,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     divider = byId("terminal-divider");
   const directory = byId("terminal-directory"),
     status = byId("terminal-status");
+  const relaunchButton = byId("terminal-relaunch");
   const copyButton = byId("terminal-copy");
   const draftButton = byId("terminal-add-draft");
   const compactDock = matchMedia("(max-width: 559px), (pointer: coarse) and (max-height: 480px)");
@@ -89,6 +90,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   const dock = byId("terminal-dock"), maximizeButton = byId("terminal-maximize");
   const splitButton = byId("terminal-split"), paneDivider = byId("terminal-pane-divider");
   const stacked = matchMedia("(max-width: 559px)");
+  const shortTouch = matchMedia("(pointer: coarse) and (max-height: 480px)");
   const nameDialog = byId("terminal-name-dialog"),
     nameInput = byId("terminal-name");
   const findBar = byId("terminal-find"),
@@ -268,10 +270,24 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (focused && session !== active) session.caption.focus({ preventScroll: true });
     else if (focused && findBar.hidden) session.term.focus();
   }
+  function placeRelaunch() {
+    if (relaunchButton.hidden || panel.hidden) return;
+    let previous = status;
+    // A separate touch-height row would cover shell output in a short dock.
+    if (shortTouch.matches && (stacked.matches || !findBar.hidden)) {
+      previous = maximizeButton.getClientRects().length ? maximizeButton : findClose;
+    }
+    if (relaunchButton.previousElementSibling === previous) return;
+    const focused = document.activeElement === relaunchButton;
+    previous.after(relaunchButton);
+    if (focused) relaunchButton.focus({ preventScroll: true });
+  }
   function updateHeader() {
     directory.textContent = active?.cwd ?? "";
     directory.title = active?.cwd ? `Starting directory: ${active.cwd}` : "";
     status.textContent = active?.status ?? "";
+    relaunchButton.hidden = !active?.finished;
+    placeRelaunch();
     findButton.disabled = !active?.term;
     updateSelectionActions();
     const touchKeys = byId("terminal-touch-keys");
@@ -591,6 +607,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   function closeFind(focus = false) {
     if (findBar.hidden) return;
     findBar.hidden = true;
+    placeRelaunch();
     if (active) placeLatest(active);
     findButton.setAttribute("aria-expanded", "false");
     search?.dispose();
@@ -616,6 +633,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const selected = session.term.getSelection();
     findQuery.value = /[\r\n]/.test(selected) ? "" : selected;
     findBar.hidden = false;
+    placeRelaunch();
     placeLatest(session);
     findButton.setAttribute("aria-expanded", "true");
     findPrev.disabled = findNext.disabled = true;
@@ -995,10 +1013,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       };
       socket.onclose = () => {
         if (!sessions.has(number) || session.finished) return;
-        end(
-          session,
-          "Terminal disconnected. Open a new terminal to start another shell.",
-        );
+        end(session, "Terminal disconnected.");
       };
     } catch (error) {
       if (sessions.has(number))
@@ -1101,6 +1116,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       String(Math.round(dock.getBoundingClientRect().height)),
     );
     if (active && !panes && !findBar.hidden) placeLatest(active);
+    placeRelaunch();
     scheduleFit();
   }
   function setMaximized(maximized) {
@@ -1272,6 +1288,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (next) select(next);
   };
   activateOnEnterRelease(byId("terminal-new"), () => void create());
+  activateOnEnterRelease(relaunchButton, () => {
+    if (active?.finished && !panel.hidden) create(undefined, active.threadId, active.customName);
+  }, () => active);
   activateOnEnterRelease(byId("terminal-hide"), hide);
   activateOnEnterRelease(byId("terminal-kill"), () => {
     if (active) remove(active);
