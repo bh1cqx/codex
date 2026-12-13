@@ -83,6 +83,13 @@ async function verify(browser, touch, popout, legacy = false, sideWindow = false
       await hit(page.locator("#thread-actions"));
       await hit(page.getByRole("menuitem", { name: "Show session terminal" })); await ready(2, folders[owner]);
       assert.deepEqual(shells.map(s => s.owner), [ids[owner], ids[owner], undefined]);
+      const visits = resumed.length;
+      await hit(panel.getByRole("button", { name: "Open session for this terminal" }));
+      await expect(page.locator("#conversation-title")).toBeFocused();
+      await expect.poll(() => new URL(page.url()).searchParams.get("side")).toBeNull();
+      assert.equal(new URL(page.url()).searchParams.get("thread"), ids[owner]);
+      assert.deepEqual(resumed.slice(visits), sideWindow ? [ids[owner]] : []);
+      await expect(tabs).toHaveValue("2");
     } else {
       await row(0).locator(".session-row").focus();
       await page.keyboard.press("Control+Backquote"); await ready(1, "/console");
