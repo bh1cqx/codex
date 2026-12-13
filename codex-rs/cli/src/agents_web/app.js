@@ -226,6 +226,10 @@ const workspaceTerminal = installWorkspaceTerminal({
   copyText,
   addToDraft: addTerminalSelection,
   openSession: openTerminalConversation,
+  onSessionStateChange() {
+    catalogOptions = null;
+    schedule();
+  },
 });
 function previewWithoutHistory(params) {
   return (
@@ -5391,7 +5395,7 @@ function reconcile(container, entries) {
       const focused = document.activeElement;
       const keepFocus =
         focused?.matches(
-          ".row-pin, .row-more, .session-row, .group-row button, .group-select input",
+          ".row-pin, .row-more, .row-terminal, .session-row, .group-row button, .group-select input",
         ) && record.node.contains(focused);
       container.insertBefore(record.node, next);
       if (keepFocus && document.activeElement !== focused)
@@ -5686,6 +5690,52 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   face.append(row, pin, more);
   li.append(face);
   return li;
+}
+function catalogTerminalState(thread) {
+  if (!thread || thread.archived || accountResetting || catalogOwner !== state.catalogAccount) return;
+  const terminal = workspaceTerminal.sessionTerminalState(thread.id);
+  if (terminal && (state.connection !== "connected" || client.hasCatalogMembership(thread.id))) return terminal;
+}
+function updateRowTerminal(entry, thread, title) {
+  const terminal = catalogTerminalState(thread);
+  let control = entry.terminalShortcut;
+  if (!terminal) {
+    if (!control) return;
+    if (document.activeElement === control) entry.querySelector(".session-row").focus({ preventScroll: true });
+    control.remove();
+    entry.terminalShortcut = null;
+    delete entry.dataset.terminalState;
+    return;
+  }
+  if (!control) {
+    const { id } = thread, account = state.catalogAccount;
+    control = el("button", "row-terminal");
+    control.type = "button";
+    control.setAttribute("aria-controls", "workspace-terminal");
+    control.append(icon("terminal"));
+    const current = () => {
+      if (account !== state.catalogAccount || !control.isConnected ||
+          control.closest("[hidden], [inert]") || !control.getClientRects().length) return null;
+      return catalogTerminalState(sessionById(id)) ? control : null;
+    };
+    const returnFocus = () => {
+      if (account !== state.catalogAccount) return;
+      const live = $(`session-entry-${id}`);
+      return live?.terminalShortcut ?? live?.querySelector(".session-row");
+    };
+    activateOnEnterRelease(control, () => {
+      const row = entry.querySelector(".session-row");
+      if (current() && currentCatalogResult(row) === row) workspaceTerminal.show(control, { existingFor: id, returnFocus });
+    }, current);
+    entry.querySelector(".row-more").before(control);
+    entry.terminalShortcut = control;
+  }
+  if (entry.dataset.terminalState !== terminal) entry.dataset.terminalState = terminal;
+  const label = (terminal === "closed" ? "Show closed terminal for " : "Show terminal for ") + title;
+  if (control.title !== label) {
+    control.title = label;
+    control.setAttribute("aria-label", label);
+  }
 }
 function updateCatalogRowSearch(node, thread, search) {
   const {
@@ -7726,6 +7776,7 @@ function renderCatalog(calendarChanged = false) {
             visibilityChanged = true;
           }
           const face = node.firstElementChild;
+          updateRowTerminal(node, thread, search.title);
           if (face.dataset.color !== color) {
             let marker = face.querySelector(".row-title > .session-color-swatch");
             if (color) {
@@ -7832,11 +7883,7 @@ function renderCatalog(calendarChanged = false) {
   const menuTrigger = rowMenu.focusedTrigger;
   const trigger = menuTrigger || focused;
   const entry = trigger?.closest(".session-entry");
-  const control = trigger?.matches(".row-more")
-    ? ".row-more"
-    : trigger?.matches(".row-pin")
-      ? ".row-pin"
-      : ".session-row";
+  const control = [".row-more", ".row-pin", ".row-terminal"].find(selector => trigger?.matches(selector)) ?? ".session-row";
   const focusedId = entry?.querySelector(".session-row")?.dataset.threadId;
   const followFocus =
     focusedId &&
