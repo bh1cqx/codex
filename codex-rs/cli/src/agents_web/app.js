@@ -12901,7 +12901,7 @@ const commands = [
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
-  ["terminal", "Open the workspace terminal"],
+  ["terminal", "Open the workspace terminal or use /terminal new for another shell"],
   ["new", "Start a session in this working directory"],
   ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
@@ -14565,6 +14565,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       "goal",
       "review",
       "plan",
+      "terminal",
     ].includes(name)
   )
     throw new Error(`/${name} does not take arguments.`);
@@ -14656,7 +14657,9 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     case "status":
       return showSessionStatus();
     case "terminal":
-      return workspaceTerminal.show($("message"));
+      if (args && args.toLowerCase() !== "new")
+        throw new Error("Use /terminal to open the panel or /terminal new to start a shell.");
+      return workspaceTerminal.show($("message"), { newShell: Boolean(args) });
     case "ps":
       return showBackgroundCommands();
     case "copy": {
