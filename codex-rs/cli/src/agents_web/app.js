@@ -1103,6 +1103,7 @@ function openThread(id, push = true, side = null, turn = null) {
   pendingLinkedTab?.finish();
   rowMenu.dismissPending(false);
   if (sessionWindow && (!singleThreadId || id !== singleThreadId)) return;
+  workspaceTerminal.restoreDock();
   pendingCatalogReturn = null;
   if (!sessionWindow && id && state?.mainId !== id) {
     catalogReturn = push
@@ -7090,7 +7091,8 @@ function keepCatalogSessionVisible() {
     (!keepFocused && (box.top < pane.top - 1 || box.bottom > pane.bottom + 1))
   ) return;
   const originalY = box.top - pane.top;
-  const contentTop = originalScroll + originalY;
+  const originalWidth = catalog.clientWidth;
+  let lastWidth = originalWidth, contentTop = originalScroll + originalY;
   const visit = state?.selectedId, account = state?.catalogAccount;
   const scope = catalogReturnScope();
   const interaction = new AbortController();
@@ -7100,14 +7102,20 @@ function keepCatalogSessionVisible() {
     interaction.abort();
     resize.disconnect();
   }
-  function ownsPosition() {
+  function ownsPosition(reflow = false) {
     return !interaction.signal.aborted && catalog.contains(row) && catalogIsShown() &&
       state?.selectedId === visit && state?.catalogAccount === account && catalogReturnScope() === scope &&
-      catalog.clientHeight > 0 && row.offsetHeight > 0 && Math.abs(catalog.scrollTop - lastScroll) <= 1 &&
-      Math.abs(catalogRowTop(row, catalog) - contentTop) <= 1;
+      catalog.clientHeight > 0 && row.offsetHeight > 0 && (reflow ||
+        (Math.abs(catalog.scrollTop - lastScroll) <= 1 && Math.abs(catalogRowTop(row, catalog) - contentTop) <= 1));
   }
   function reveal() {
-    if (!ownsPosition()) return stop();
+    // Rows can wrap to different heights when a phone rotates with the panel open.
+    const reflow = catalog.clientWidth !== lastWidth;
+    if (!ownsPosition(reflow)) return stop();
+    if (reflow) {
+      lastWidth = catalog.clientWidth;
+      contentTop = catalogRowTop(row, catalog);
+    }
     // The row's original position is clamped to the space left above the terminal.
     positionCatalogRow(row, originalY);
     lastScroll = catalog.scrollTop;
@@ -7117,7 +7125,7 @@ function keepCatalogSessionVisible() {
     catalog.addEventListener(type, stop, events);
   resize.observe(catalog);
   return () => {
-    const restore = lastScroll !== originalScroll && ownsPosition();
+    const restore = catalog.clientWidth === originalWidth && lastScroll !== originalScroll && ownsPosition();
     stop();
     if (restore) catalog.scrollTop = originalScroll;
   };
@@ -12907,7 +12915,7 @@ const commands = [
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
-  ["terminal", "Open the terminal. Use /terminal new, /terminal split, or /terminal single."],
+  ["terminal", "Open the terminal. Use /terminal new, /terminal split, /terminal single, or /terminal maximize."],
   ["new", "Start a session in this working directory"],
   ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
@@ -14664,12 +14672,13 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       return showSessionStatus();
     case "terminal": {
       const action = args.toLowerCase();
-      if (action && !["new", "split", "single"].includes(action))
-        throw new Error("Use /terminal, /terminal new, /terminal split, or /terminal single.");
+      if (action && !["new", "split", "single", "maximize"].includes(action))
+        throw new Error("Use /terminal, /terminal new, /terminal split, /terminal single, or /terminal maximize.");
       return workspaceTerminal.show($("message"), {
         newShell: action === "new",
         split: action === "split",
         single: action === "single",
+        maximize: action === "maximize",
       });
     }
     case "ps":
