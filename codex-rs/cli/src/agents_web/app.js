@@ -7070,20 +7070,26 @@ function catalogScrollAnchor() {
 function keepCatalogSessionVisible() {
   const catalog = $("catalog");
   const focused = document.activeElement;
+  const focusedEntry = focused?.closest("#session-list > li");
   if (
     !catalog.clientHeight || !catalogIsShown() ||
-    (catalog.contains(focused) && !focused.closest(".session-entry"))
+    (catalog.contains(focused) && !focusedEntry)
   ) return;
   const originalScroll = catalog.scrollTop;
-  const entry = originalScroll
-    ? catalogScrollAnchor()?.row
-    : $("session-list").firstElementChild;
-  const row = visibleSession(entry, "nextElementSibling");
+  const focusedRow = focusedEntry?.querySelector(".session-row, .group-toggle");
+  const keepFocused = focusedRow && catalogControlInView(focusedRow);
+  const row = keepFocused ? focusedRow : visibleSession(
+    originalScroll ? catalogScrollAnchor()?.row : $("session-list").firstElementChild,
+    "nextElementSibling",
+  );
   if (!row) return;
   const pane = catalog.getBoundingClientRect();
-  const first = row.getBoundingClientRect();
-  if (!first.height || first.top < pane.top - 1 || first.bottom > pane.bottom + 1) return;
-  const originalY = first.top - pane.top;
+  const box = row.getBoundingClientRect();
+  if (
+    !box.height ||
+    (!keepFocused && (box.top < pane.top - 1 || box.bottom > pane.bottom + 1))
+  ) return;
+  const originalY = box.top - pane.top;
   const contentTop = originalScroll + originalY;
   const visit = state?.selectedId, account = state?.catalogAccount;
   const scope = catalogReturnScope();
