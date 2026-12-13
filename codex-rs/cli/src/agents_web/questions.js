@@ -576,10 +576,10 @@ function formField(key, field, required) {
     return raw === "" ? undefined : raw;
   }
   input.oninput = () => input.setCustomValidity("");
-  return { key, row, read };
+  return { key, row, input, read, privateValue: field.writeOnly === true || field.format === "password" };
 }
 
-export function elicitationForm(p, send) {
+export function elicitationForm(p, send, draft) {
   const form = element("form", "request question-card mcp-form");
   const title = `Questions from ${p.serverName}`;
   form.setAttribute("aria-label", title);
@@ -597,12 +597,11 @@ export function elicitationForm(p, send) {
   const fields = Object.entries(p.requestedSchema.properties).map(
     ([key, field]) => formField(key, field, required.has(key)),
   );
-  const values = () =>
-    [...form.querySelectorAll(".answer-field")].map((input) =>
-      input.multiple
-        ? [...input.selectedOptions].map((option) => option.value)
-        : input.value,
-    );
+  const values = () => fields.map(({ input }) =>
+    input.multiple
+      ? [...input.selectedOptions].map(option => option.value)
+      : input.value,
+  );
   const actions = element("div", "actions question-card-actions");
   const error = element("p", "question-card-error");
   error.setAttribute("role", "alert");
@@ -612,8 +611,10 @@ export function elicitationForm(p, send) {
     sending = true;
     for (const b of actions.children) b.disabled = true;
     try {
-      await send({ action, content, _meta: null });
+      const delivered = await send({ action, content, _meta: null });
+      if (delivered === false) return;
       form.removeAttribute("data-unsent-response");
+      if (draft) delete draft.values;
     } catch (e) {
       error.textContent = e.message || "Could not send the response.";
     } finally {
@@ -647,11 +648,25 @@ export function elicitationForm(p, send) {
   for (const field of fields) body.append(field.row);
   form.append(body, error, actions);
   const original = JSON.stringify(values());
-  form.oninput = () =>
-    form.toggleAttribute(
-      "data-unsent-response",
-      JSON.stringify(values()) !== original,
-    );
+  if (draft?.values) {
+    for (const [i, { input }] of fields.entries()) {
+      const saved = draft.values[i];
+      if (saved === undefined) continue;
+      if (input.multiple) {
+        for (const option of input.options) option.selected = saved.includes(option.value);
+      } else input.value = saved;
+    }
+  }
+  function trackEdits() {
+    const current = values();
+    const changed = JSON.stringify(current) !== original;
+    form.toggleAttribute("data-unsent-response", changed);
+    if (!draft) return;
+    if (changed) draft.values = current.map((value, i) => fields[i].privateValue ? undefined : value);
+    else delete draft.values;
+  }
+  form.oninput = form.onchange = trackEdits;
+  if (draft?.values) trackEdits();
   return form;
 }
 
@@ -966,6 +981,7 @@ export function installDecisionInbox({
     visited = new Set();
   let projectionInputs, projected, fetchCheckpoint, cardEvidence;
   const edits = new Map();
+  const formKey = (threadId, requestId) => JSON.stringify(["form", threadId, requestId]);
   let inScope, direct;
   let draftOwner, pickerItems, pressed, releaseTimer;
   const titleFor = (row) => threadTitle(row);
@@ -1467,10 +1483,16 @@ export function installDecisionInbox({
           );
         };
         let draft;
-        if (
-          current.kind === "input" &&
-          current.request?.method !== ELICITATION_REQUEST
-        ) {
+        if (current.request?.method === ELICITATION_REQUEST && current.request.params.mode === "form") {
+          // Resuming the thread replays the pending request as a new object.
+          const key = formKey(id, current.request.id);
+          const params = JSON.stringify(current.request.params);
+          draft = edits.get(key);
+          if (draft?.params !== params) {
+            draft = { params };
+            edits.set(key, draft);
+          }
+        } else if (current.kind === "input" && current.request?.method !== ELICITATION_REQUEST) {
           const key = JSON.stringify([
             id,
             current.turnId,
@@ -1697,5 +1719,9 @@ export function installDecisionInbox({
     e.preventDefault();
     close();
   };
-  return { open, close, sync };
+  return {
+    open, close, sync,
+    forgetRequest: (threadId, requestId) => edits.delete(formKey(threadId, requestId)),
+    clearDrafts: () => edits.clear(),
+  };
 }
