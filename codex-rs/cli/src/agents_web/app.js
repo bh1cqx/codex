@@ -218,11 +218,13 @@ document.documentElement.toggleAttribute("data-file-window", fileWindow);
 const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const connectConsole = () => new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]);
+const terminalEnabled = Boolean(token) && !diffWindow && !fileWindow;
 const workspaceTerminal = installWorkspaceTerminal({
-  enabled: Boolean(token) && !diffWindow && !fileWindow,
+  enabled: terminalEnabled,
   connect: connectConsole,
   beforeOpen: keepCatalogSessionVisible,
   copyText,
+  addToDraft: addTerminalSelection,
 });
 function previewWithoutHistory(params) {
   return (
@@ -15098,10 +15100,28 @@ function canCompose() {
     state.thread.canAcceptDirectInput !== false
   );
 }
+function terminalDraftTarget(writable = state && canCompose()) {
+  const id = state?.selectedId;
+  if (!writable || !id || state.sessionUnavailable || state.thread?.id !== id ||
+      selected !== id || sending.has(id)) return null;
+  return id;
+}
+function addTerminalSelection(id, text) {
+  if (!id || id !== terminalDraftTarget()) return;
+  try {
+    appendToDraft(id, fencedMarkdown(text.replace(/\r\n?/g, "\n"), "text"), [], MAX_WEB_FRAME_BYTES);
+    workspaceTerminal.restoreDock();
+    focusDraftEnd();
+    messageBox.scrollIntoView({ block: "nearest" });
+  } catch (error) {
+    showError(error);
+  }
+}
 function renderDraftActions(
   writable = canCompose(),
   images = attachmentsFor(state.selectedId),
 ) {
+  workspaceTerminal.setDraftTarget(terminalDraftTarget(writable));
   const text = messageBox.value;
   const disabled =
     !writable ||
@@ -18772,6 +18792,7 @@ const syncHeaderActions = installHeaderActions({
       : null,
   linkOnly: sideSelected,
   sessionWindow,
+  terminalEnabled,
   run(item, thread) {
     const action = item.dataset.action;
     if (action === "turn-outline") return showTurnOutline();
