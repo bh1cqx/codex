@@ -8,6 +8,8 @@ The files under `codex-rs/cli/src/agents_web` omit source map trailers. In `lib/
 
 The search addon invalidates its cached lines on `onWriteParsed`. This covers in-place redraws and switches between the shell and an editor's alternate buffer, even when the cursor stays in the same cell.
 
+The terminal clears its keydown and keypress flags when its input loses focus. A shortcut can move focus to another shell before keyup. Clearing the flags lets the original shell accept text from an input method or software keyboard when focus returns.
+
 | Package | npm tarball integrity |
 | --- | --- |
 | `@xterm/xterm@6.0.0` | `sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==` |
