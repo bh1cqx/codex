@@ -1991,6 +1991,105 @@ async fn workspace_terminal_uses_a_dedicated_daemon_connection_and_closes_on_acc
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_exit_finishes_the_browser_output_and_close_handshake() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("terminal.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let wire = |msg: Value| DaemonMessage::text(msg.to_string());
+    for case in ["empty", "acknowledged", "user closed"] {
+        let (mut browser, mut daemon) = tokio::try_join!(tab(addr), async {
+            let (stream, _) = listener.accept().await?;
+            anyhow::Ok(tokio_tungstenite::accept_async(stream).await?)
+        })?;
+        browser
+            .send(wire(
+                json!({"id":1,"method":"web/terminal/open","params":{"rows":24,"cols":80}}),
+            ))
+            .await?;
+        let init = next(&mut daemon).await?;
+        daemon
+            .send(wire(json!({"id":init["id"],"result":{}})))
+            .await?;
+        assert_eq!(next(&mut daemon).await?["method"], "initialized");
+        let launch = next(&mut daemon).await?;
+        let size = next(&mut daemon).await?;
+        daemon
+            .send(wire(json!({"id":size["id"],"result":{}})))
+            .await?;
+        assert_eq!(next(&mut browser).await?["id"], 1);
+        if case != "empty" {
+            for data in ["YSBi", "Y2Rl"] {
+                daemon
+                    .send(wire(json!({"method":"command/exec/outputDelta","params":{
+                        "processId":launch["params"]["processId"],"deltaBase64":data
+                    }})))
+                    .await?;
+            }
+        }
+        daemon
+            .send(wire(json!({"id":launch["id"],"result":{"exitCode":7}})))
+            .await?;
+        if case != "empty" {
+            for data in ["YSBi", "Y2Rl"] {
+                assert_eq!(
+                    next(&mut browser).await?,
+                    json!({"method":"web/terminal/output","params":{"data":data}})
+                );
+            }
+        }
+        let exit = next(&mut browser).await?;
+        assert_eq!(exit["method"], "web/terminal/exit");
+        assert_eq!(exit["params"]["exitCode"], 7);
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(3), daemon.next()).await?,
+            Some(Ok(DaemonMessage::Close(_))) | None
+        ));
+        if case != "empty" {
+            // A resize already in flight after process exit does not acknowledge output.
+            browser
+                .send(wire(
+                    json!({"id":2,"method":"web/terminal/resize","params":{"rows":30,"cols":90}}),
+                ))
+                .await?;
+            browser
+                .send(wire(
+                    json!({"method":"web/terminal/ack","params":{"bytes":4}}),
+                ))
+                .await?;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(40), browser.next())
+                    .await
+                    .is_err()
+            );
+            if case == "user closed" {
+                browser.close(None).await?;
+                assert!(matches!(
+                    tokio::time::timeout(Duration::from_secs(3), browser.next()).await?,
+                    Some(Ok(DaemonMessage::Close(_)))
+                ));
+                continue;
+            }
+            browser
+                .send(wire(
+                    json!({"method":"web/terminal/ack","params":{"bytes":4}}),
+                ))
+                .await?;
+        }
+        let close = tokio::time::timeout(Duration::from_secs(3), browser.next())
+            .await?
+            .context("missing close")??;
+        let DaemonMessage::Close(Some(frame)) = close else {
+            anyhow::bail!("expected a normal browser close");
+        };
+        assert_eq!(u16::from(frame.code), 1000);
+        browser.flush().await?;
+    }
+    Ok(())
+}
+
 #[test]
 fn terminal_open_is_a_first_message_and_the_browser_cannot_supply_launch_options() {
     let open =
