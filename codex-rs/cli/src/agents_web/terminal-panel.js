@@ -64,7 +64,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     paneShares = { columns: 50, rows: 50 },
     paneDrag,
     renaming,
-    previousFocus,
+    returnFocusTarget,
     restoreOnHide,
     sequence = 0,
     modules,
@@ -831,21 +831,33 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     }
   }
 
+  function outsideTerminal(element) {
+    return element && element !== document.body && element !== launch && !panel.contains(element);
+  }
+  document.addEventListener("focusin", ({ target }) => {
+    if (
+      !panel.hidden && outsideTerminal(target) &&
+      !target.closest('dialog, [role="menu"], [popover]')
+    ) returnFocusTarget = target;
+  });
   function hide() {
     if (panel.hidden) return;
     scrollGesture = undefined;
     resetTouchSelection();
     if (nameDialog.open) nameDialog.close();
     closeFind();
-    panel.hidden = true;
+    // Restore the list before the expanding viewport clamps its scroll position.
     restoreOnHide?.();
     restoreOnHide = undefined;
+    panel.hidden = true;
     launch.setAttribute("aria-expanded", "false");
+    const focused = document.activeElement;
+    if (outsideTerminal(focused) && focused.getClientRects().length) return;
     const target =
-      previousFocus?.isConnected &&
-      previousFocus !== document.body &&
-      previousFocus.getClientRects().length
-        ? previousFocus
+      returnFocusTarget?.isConnected &&
+      returnFocusTarget !== document.body &&
+      returnFocusTarget.getClientRects().length
+        ? returnFocusTarget
         : launch.getClientRects().length
           ? launch
           : byId("message");
@@ -854,7 +866,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   function show(opener = document.activeElement, { newShell = false, split = false, single = false } = {}) {
     if (!enabled) return;
     if (panel.hidden) {
-      previousFocus = opener;
+      returnFocusTarget = opener;
       restoreOnHide = beforeOpen?.();
     }
     panel.hidden = false;
