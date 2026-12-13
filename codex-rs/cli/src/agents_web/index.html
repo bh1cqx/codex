@@ -1515,7 +1515,11 @@
             ×
           </button>
         </form>
-        <p id="terminal-status" role="status" aria-live="polite" tabindex="-1"></p>
+        <div id="terminal-result">
+          <p id="terminal-status" role="status" aria-live="polite" tabindex="-1"></p>
+          <button id="terminal-relaunch" type="button" class="secondary" aria-label="Relaunch terminal"
+            title="Start a fresh shell and keep the closed terminal’s output" hidden>Relaunch</button>
+        </div>
         <template id="terminal-latest-control">
           <button type="button" class="terminal-latest" title="Jump to latest output" hidden>
             <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 20h14"/></svg><span>Latest</span>
