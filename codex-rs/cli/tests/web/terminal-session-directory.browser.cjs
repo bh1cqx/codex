@@ -78,6 +78,11 @@ async function verify(browser, touch, popout, legacy = false, sideWindow = false
       await expect(draft).toHaveValue("");
       await hit(panel.locator("#terminal-split")); await ready(2, folders[owner]);
       assert.deepEqual(shells.map(s => s.owner), [ids[owner], ids[owner]]);
+      await hit(panel.locator("#terminal-new")); await ready(3, "/console");
+      await hit(panel.locator("#terminal-hide"));
+      await hit(page.locator("#thread-actions"));
+      await hit(page.getByRole("menuitem", { name: "Show session terminal" })); await ready(2, folders[owner]);
+      assert.deepEqual(shells.map(s => s.owner), [ids[owner], ids[owner], undefined]);
     } else {
       await row(0).locator(".session-row").focus();
       await page.keyboard.press("Control+Backquote"); await ready(1, "/console");
