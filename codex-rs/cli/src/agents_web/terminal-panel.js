@@ -868,7 +868,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       reset();
     }
   }
-  async function create(splitWith, threadId = splitWith?.threadId) {
+  function create(splitWith, threadId = splitWith?.threadId, name = "") {
     const number = ++sequence;
     const host = document.createElement("div");
     host.className = "terminal-screen";
@@ -892,6 +892,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const session = {
       number,
       threadId,
+      customName: terminalName(name),
       host,
       caption,
       latest,
@@ -913,6 +914,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     labelSession(session);
     if (splitWith) panes = [splitWith, session];
     select(session);
+    void connectSession(session, surface);
+    return session;
+  }
+  async function connectSession(session, surface) {
+    const { number, threadId } = session;
     try {
       modules ??= Promise.all([
         import("./xterm.js"),
@@ -1037,7 +1043,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   }
   function show(
     opener = document.activeElement,
-    { newShell = false, threadId, split = false, single = false, maximize = false, latest = false } = {},
+    { newShell = false, threadId, terminalPair, split = false, single = false, maximize = false, latest = false } = {},
   ) {
     if (!enabled) return;
     if (panel.hidden || workspaceControl(opener)) returnFocusTarget = opener;
@@ -1046,6 +1052,15 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     launch.setAttribute("aria-expanded", "true");
     if (maximize && !panel.hasAttribute("data-maximized")) setMaximized(true);
     else sizePanel();
+    if (terminalPair) {
+      // Build both slots in list order before either shell connects.
+      const [first, second] = terminalPair;
+      collapsedPanes = panes = undefined;
+      const firstPane = create(undefined, first.threadId, first.name);
+      create(firstPane, second.threadId, second.name);
+      select(firstPane);
+      return;
+    }
     if (single && panes) {
       collapsedPanes = panes;
       panes = undefined;
