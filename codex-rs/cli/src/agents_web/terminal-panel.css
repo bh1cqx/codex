@@ -186,6 +186,11 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 }
 #terminal-result > #terminal-relaunch { margin-inline-end: 6px; }
 :is(.terminal-toolbar, #terminal-find) > #terminal-relaunch { padding-inline: 5px; }
+#terminal-open-session { padding-inline: 5px; white-space: nowrap; }
+.terminal-toolbar #terminal-open-session .icon,
+#terminal-find #terminal-open-session span { display: none; }
+#terminal-find:has(> #terminal-open-session:not([hidden])) { overflow-x: auto; }
+#terminal-find:has(> #terminal-open-session:not([hidden])) #terminal-find-query { min-width: 5ch; }
 #terminal-find {
   display: flex;
   flex: none;
