@@ -2013,6 +2013,116 @@ fn terminal_open_is_a_first_message_and_the_browser_cannot_supply_launch_options
         params[extra] = json!("custom");
         assert!(client_message(&open(params), &mut BrowserTab::default(), "/workspace").is_err());
     }
+    assert!(
+        client_message(
+            &open(json!({"rows":24,"cols":80,"threadId":"invalid"})),
+            &mut BrowserTab::default(),
+            "/workspace",
+        )
+        .is_err()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_terminal_uses_the_current_catalog_directory_before_starting() -> anyhow::Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("terminal.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let id = ThreadId::new();
+    let wire = |msg: Value| DaemonMessage::text(msg.to_string());
+    for case in ["found", "gone", "account changed", "older daemon"] {
+        let (mut browser, mut daemon) = tokio::try_join!(tab(addr), async {
+            let (stream, _) = listener.accept().await?;
+            anyhow::Ok(tokio_tungstenite::accept_async(stream).await?)
+        })?;
+        browser.send(wire(json!({"id":1,"method":"web/terminal/open","params":{"rows":24,"cols":90,"threadId":id}}))).await?;
+        let init = next(&mut daemon).await?;
+        assert_eq!(init["params"]["capabilities"]["experimentalApi"], true);
+        let version = if case == "older daemon" {
+            "codex/0.169.0"
+        } else {
+            "codex/0.177.4"
+        };
+        daemon
+            .send(wire(
+                json!({"id":init["id"],"result":{"userAgent":version}}),
+            ))
+            .await?;
+        assert_eq!(next(&mut daemon).await?["method"], "initialized");
+        if case == "older daemon" {
+            assert!(
+                next(&mut browser).await?["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("cannot verify")
+            );
+            continue;
+        }
+        let lookup = next(&mut daemon).await?;
+        assert_eq!(lookup["method"], "thread/list");
+        let params = &lookup["params"];
+        assert_eq!(params["includedThreadIds"], json!([id]));
+        assert_eq!(params["currentAccountOnly"], true);
+        assert_eq!(params["archived"], false);
+        assert_eq!(params["limit"], 1);
+        assert_eq!(params["useStateDbOnly"], true);
+        if case == "account changed" {
+            daemon
+                .send(wire(json!({"method":"account/updated","params":{}})))
+                .await?;
+            assert_eq!(
+                next(&mut browser).await?["method"],
+                "web/terminal/accountChanged"
+            );
+        } else {
+            daemon
+                .send(wire(
+                    json!({"method":"account/updated","params":{"reason":"workspaceRoutingReady"}}),
+                ))
+                .await?;
+            let rows = if case == "found" {
+                json!([{"id":id,"cwd":"/example/Review files","ephemeral":false}])
+            } else {
+                json!([])
+            };
+            daemon
+                .send(wire(
+                    json!({"id":lookup["id"],"result":{"data":rows,"nextCursor":null}}),
+                ))
+                .await?;
+            if case == "found" {
+                let launch = next(&mut daemon).await?;
+                assert_eq!(launch["method"], "command/exec");
+                assert_eq!(launch["params"]["cwd"], "/example/Review files");
+                assert!(launch["params"].get("permissionProfile").is_none());
+                assert!(launch["params"].get("sandboxPolicy").is_none());
+                let size = next(&mut daemon).await?;
+                daemon
+                    .send(wire(json!({"id":size["id"],"result":{}})))
+                    .await?;
+                assert_eq!(
+                    next(&mut browser).await?["result"]["cwd"],
+                    "/example/Review files"
+                );
+                browser.close(None).await?;
+            } else {
+                assert!(
+                    next(&mut browser).await?["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("unavailable")
+                );
+            }
+        }
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(3), daemon.next()).await?,
+            Some(Ok(DaemonMessage::Close(_))) | None
+        ));
+    }
+    Ok(())
 }
 
 #[test]
