@@ -43,6 +43,13 @@ def vendor(tarball, module, target, notice, digest):
                 'this._keyPressHandled=false;'
             )
             source = source.replace(blur, blur + reset_keys)
+            # A hidden renderer can still report the canvas height from before a resize.
+            # The scrollbar and scrollback must both use the current number of rows.
+            viewport_height = 'height:this._renderService.dimensions.css.canvas.height,scrollHeight:'
+            if source.count(viewport_height) != 1:
+                raise ValueError('Review terminal viewport dimensions for this release')
+            source = source.replace(viewport_height,
+                                    'height:this._renderService.dimensions.css.cell.height*this._bufferService.rows,scrollHeight:')
             (ASSETS/'xterm.css').write_bytes(archive.extractfile('package/css/xterm.css').read())
         if module == 'addon-search':
             # A redraw or an alternate-buffer switch may leave the cursor in the same cell.
