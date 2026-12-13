@@ -46,10 +46,23 @@ async function check(browser, viewport, touch) {
     const settle = () => page.evaluate(async () => {
       for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
     });
-    const earlier = async (n, line, keepFind = false) => {
-      if (await find.isHidden()) await hit(panel.locator("#terminal-find-toggle"));
+    const earlier = async (n, line, keepFind = false, pasteOnOpen = false) => {
       const text = `Log ${n} line ${line}`;
-      await query.fill(text);
+      const toggle = panel.locator("#terminal-find-toggle");
+      if (pasteOnOpen) {
+        // Paste into Find before the resized scrollbar has painted.
+        await toggle.evaluate((button, value) => {
+          button.addEventListener("click", () => queueMicrotask(() => {
+            const input = document.querySelector("#terminal-find input");
+            input.value = value;
+            input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: value }));
+          }), { once: true });
+        }, text);
+        await hit(toggle);
+      } else {
+        if (await find.isHidden()) await hit(toggle);
+        await query.fill(text);
+      }
       await expect(panel.locator("#terminal-find-count")).toHaveText("1 of 1");
       await expect(rows(n)).toContainText(text);
       if (!keepFind) await query.press("Escape");
@@ -89,7 +102,7 @@ async function check(browser, viewport, touch) {
     await expect(rows(1)).toContainText("Following first shell");
     await expect(field(1)).toBeFocused();
     assert.deepEqual(shells[0].writes, []);
-    await earlier(1, 53);
+    await earlier(1, 53, false, true);
     await hit(panel.locator("#terminal-split"));
     await expect(rows(2)).toContainText("Tail of shell 2");
     await expect(tabs).toHaveValue("2");
