@@ -1324,6 +1324,7 @@ export function createAgentClient({
   onHostProcesses = () => {},
   onSideDraft = () => {},
   onQueueSnapshot = () => {},
+  onRequestResolved,
   observeCatalogMessage,
   observeCatalogFailure,
   onSideArchived = () => {},
@@ -8433,6 +8434,7 @@ export function createAgentClient({
       return;
     }
     const id = p.threadId;
+    if (id && method === "serverRequest/resolved") onRequestResolved?.(id, p.requestId);
     if (id && (method === "thread/archived" || method === "thread/deleted")) {
       if (
         childAgentVisit?.current() &&
