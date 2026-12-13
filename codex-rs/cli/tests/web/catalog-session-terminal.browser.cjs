@@ -55,12 +55,20 @@ async function verify(browser, touch) {
     await hit(panel.locator("#terminal-split"));
     await expect(field(2)).toBeFocused();
     await tabs.selectOption("1"); await expect(field(1)).toBeFocused();
+    await expect(pane(1)).toHaveAttribute("data-pane", "second");
+    await expect(pane(3)).toHaveAttribute("data-pane", "first");
     await tabs.selectOption("2"); await expect(field(2)).toBeFocused();
+    if (touch) await hit(panel.locator("#terminal-split"));
     await hit(panel.locator("#terminal-hide"));
     await rowMenu(0); await useMenu(show(menu));
     await expect(field(1)).toBeFocused();
-    await expect(pane(1)).toHaveAttribute("data-pane", "second");
-    await expect(pane(3)).toHaveAttribute("data-pane", "first");
+    if (touch) {
+      await expect(panel.locator("#terminal-split")).toHaveAttribute("aria-pressed", "false");
+      await hit(panel.locator("#terminal-split"));
+    }
+    await expect(pane(1)).toHaveAttribute("data-pane", "first");
+    await expect(pane(2)).toHaveAttribute("data-pane", "second");
+    await expect(pane(3)).toBeHidden();
     await expect(pane(1).locator(".xterm-rows")).toContainText("Retained output 1");
     await page.keyboard.insertText("1");
     await expect.poll(() => shells.map(s => s.input.join(""))).toEqual(["a1", "b", "c"]);
@@ -74,6 +82,8 @@ async function verify(browser, touch) {
     await draft.fill("Unsent draft");
     await hit(page.locator("#thread-actions")); await useMenu(show(header));
     await expect(field(2)).toBeFocused(); await expect(draft).toHaveValue("Unsent draft");
+    await expect(pane(1)).toHaveAttribute("data-pane", "first");
+    await expect(pane(2)).toHaveAttribute("data-pane", "second");
     await hit(panel.locator("#terminal-hide"));
     await expect(page.locator("#thread-actions")).toBeFocused();
     await draft.fill("/terminal session"); await hit(page.locator("#send"));
