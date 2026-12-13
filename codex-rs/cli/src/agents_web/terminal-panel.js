@@ -962,7 +962,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       reset();
     }
   }
-  function create(splitWith, threadId = splitWith?.threadId, name = "") {
+  function addSession(threadId, name = "") {
     const number = ++sequence;
     const host = document.createElement("div");
     host.className = "terminal-screen";
@@ -986,6 +986,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const session = {
       number,
       threadId,
+      lastSelected: ++selectionOrder,
       customName: terminalName(name),
       host,
       caption,
@@ -1006,10 +1007,14 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     screens.append(host);
     tabs.add(option);
     labelSession(session);
-    if (splitWith) panes = [splitWith, session];
-    select(session);
     updateSessionState(threadId);
     void connectSession(session, surface);
+    return session;
+  }
+  function create(splitWith, threadId = splitWith?.threadId, name = "") {
+    const session = addSession(threadId, name);
+    if (splitWith) panes = [splitWith, session];
+    select(session);
     return session;
   }
   async function connectSession(session, surface) {
@@ -1162,6 +1167,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (!enabled) return;
     const existing = existingFor && sessionTerminal(existingFor);
     if (existingFor !== undefined && !existing) return;
+    const retained = terminalPair?.map(slot => slot.reuse ? sessionTerminal(slot.threadId) : null);
+    if (terminalPair?.some((slot, i) => slot.reuse && !retained[i])) return;
     if (panel.hidden || workspaceControl(opener)) returnFocusTarget = returnFocus ?? opener;
     if (panel.hidden) restoreOnHide = beforeOpen?.();
     panel.hidden = false;
@@ -1176,12 +1183,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       return select(existing, true, matchingPane);
     }
     if (terminalPair) {
-      // Build both slots in list order before either shell connects.
-      const [first, second] = terminalPair;
-      collapsedPanes = panes = undefined;
-      const firstPane = create(undefined, first.threadId, first.name);
-      create(firstPane, second.threadId, second.name);
-      select(firstPane);
+      // Assign both slots before selecting one. Keeping the active terminal
+      // selected preserves its Find match when its companion changes.
+      collapsedPanes = undefined;
+      panes = terminalPair.map((slot, i) => retained[i] ?? addSession(slot.threadId, slot.name));
+      select(panes.includes(active) ? active : panes[0]);
       return;
     }
     if (single && panes) {
