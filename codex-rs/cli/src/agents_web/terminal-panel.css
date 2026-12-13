@@ -17,6 +17,10 @@
   background: var(--canvas);
   color: var(--ink);
 }
+/* The composer can be taller than the space above a docked terminal. */
+body:has(> #workspace-terminal:not([hidden])) #conversation {
+  overflow-y: auto;
+}
 #terminal-divider {
   flex: none;
   height: 8px;
