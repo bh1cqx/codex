@@ -122,6 +122,25 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   launch.disabled = !enabled;
   if (!enabled) return { show() {}, reset() {}, restoreDock() {}, setDraftTarget() {} };
 
+  // A console command or selector can move focus while its key is still down.
+  // Let xterm repeat keys that were pressed in the focused shell.
+  const pressedKeys = new Set();
+  const clearPressedKeys = () => pressedKeys.clear();
+  window.addEventListener("blur", clearPressedKeys);
+  function acceptTerminalKey(event) {
+    const key = event.code && event.code !== "Unidentified"
+      ? event.code : `${event.location}:${event.key}`;
+    if (event.type === "keyup") pressedKeys.delete(key);
+    if (event.type !== "keydown") return true;
+    if (!event.repeat) {
+      pressedKeys.add(key);
+      return true;
+    }
+    if (pressedKeys.has(key) || event.isComposing || event.keyCode === 229) return true;
+    event.preventDefault();
+    return false;
+  }
+
   function labelSession(session) {
     const name = session.customName || session.reportedTitle;
     const title = name
@@ -921,6 +940,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
         if (!session.customName) labelSession(session);
       });
       term.open(surface);
+      term.attachCustomKeyEventHandler(acceptTerminalKey);
+      term.textarea.addEventListener("focus", clearPressedKeys);
       if (!session.host.hidden && !panel.hidden) {
         if (session === active) updateHeader();
         fit();
