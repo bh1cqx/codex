@@ -39,9 +39,17 @@ function terminalName(value) {
 
 // Enter activates a button on keydown. Moving focus to a text field before
 // keyup would deliver held-key repeats to the shell or composer.
-function activateOnRelease(button, activate, owner = () => button) {
-  let pressed;
-  button.onclick = activate;
+export function activateOnEnterRelease(button, activate, owner = () => button) {
+  let pressed, pointerOwner;
+  button.addEventListener("pointerdown", event => {
+    if (event.isPrimary && event.button === 0) pointerOwner = owner();
+  });
+  button.addEventListener("pointercancel", () => { pointerOwner = null; });
+  button.onclick = event => {
+    const changed = event.detail > 0 && pointerOwner && pointerOwner !== owner();
+    pointerOwner = null;
+    if (!changed) activate();
+  };
   button.onkeydown = event => {
     if (event.key !== "Enter") return;
     event.preventDefault();
@@ -164,9 +172,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     // the draft there, and with shell controls when the panel fills the window.
     const besideDraft = compactDock.matches && !panel.hasAttribute("data-maximized");
     if (besideDraft) {
-      const message = byId("message");
-      if (draftButton.nextElementSibling === message) return;
-      message.before(draftButton);
+      const actions = byId("draft-edit-actions");
+      if (draftButton.parentElement === actions) return;
+      actions.append(draftButton);
     } else {
       const controls = copyButton.parentElement;
       if (controls.nextElementSibling === draftButton) return;
@@ -181,15 +189,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     updateSelectionActions();
   }
   const draftOwner = () => draftTarget && active ? draftTarget + "/" + active.number : null;
-  let pointerOwner;
-  draftButton.onpointerdown = event => {
-    if (event.isPrimary && event.button === 0) pointerOwner = draftOwner();
-  };
-  draftButton.onpointercancel = () => { pointerOwner = null; };
-  activateOnRelease(draftButton, event => {
-    const changed = event?.detail > 0 && pointerOwner && pointerOwner !== draftOwner();
-    pointerOwner = null;
-    if (changed || !draftTarget || panel.hidden) return;
+  activateOnEnterRelease(draftButton, () => {
+    if (!draftTarget || panel.hidden) return;
     const text = active?.term?.getSelection();
     if (text) addToDraft(draftTarget, text);
   }, draftOwner);
@@ -876,7 +877,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     latest.onpointerdown = event => {
       if (event.isPrimary && event.button === 0) event.preventDefault();
     };
-    activateOnRelease(latest, () => jumpToLatest(session));
+    activateOnEnterRelease(latest, () => jumpToLatest(session));
     sessions.set(number, session);
     screens.append(host);
     tabs.add(option);
