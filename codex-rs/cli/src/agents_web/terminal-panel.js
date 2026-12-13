@@ -47,6 +47,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   const directory = byId("terminal-directory"),
     status = byId("terminal-status");
   const copyButton = byId("terminal-copy");
+  const splitButton = byId("terminal-split"), paneDivider = byId("terminal-pane-divider");
+  const stacked = matchMedia("(max-width: 559px)");
   const nameDialog = byId("terminal-name-dialog"),
     nameInput = byId("terminal-name");
   const findBar = byId("terminal-find"),
@@ -57,6 +59,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     findNext = byId("terminal-find-next");
   const sessions = new Map();
   let active,
+    panes,
+    paneShare = 50,
+    paneDrag,
     renaming,
     previousFocus,
     restoreOnHide,
@@ -82,6 +87,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       : `${session.number} · ${session.shell || "Terminal"}`;
     const label = session.finished ? `${title} (closed)` : title;
     if (session.option.textContent !== label) session.option.textContent = label;
+    if (session.caption.textContent !== label) session.caption.textContent = label;
     if (session === active) tabs.title = label;
   }
   function rename() {
@@ -155,7 +161,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const proposed = session.fit.proposeDimensions();
     if (proposed?.cols === term.cols && proposed.rows === term.rows) return;
     const text = term.getSelection();
-    const isSearchMatch = search && text.toLowerCase() === findQuery.value.toLowerCase();
+    const isSearchMatch = session === active && search && text.toLowerCase() === findQuery.value.toLowerCase();
     const priorCols = term.cols,
       priorRows = term.rows;
     const wasVisible =
@@ -224,22 +230,27 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       term.scrollToLine(top);
     }
   }
-  function fit() {
-    if (panel.hidden || !active?.fit || revealFrame !== undefined) return;
-    const term = active.term;
+  function fitSession(session) {
+    if (!session?.fit) return;
+    const term = session.term;
     const selection = term.getSelectionPosition();
-    if (selection) fitAroundSelection(active, selection);
-    else fitKeepingViewport(active);
+    if (selection) fitAroundSelection(session, selection);
+    else fitKeepingViewport(session);
     const { cols, rows } = term;
-    if (active.ready && (cols !== active.cols || rows !== active.rows)) {
-      active.cols = cols;
-      active.rows = rows;
-      send(active, {
-        id: ++active.request,
+    if (session.ready && (cols !== session.cols || rows !== session.rows)) {
+      session.cols = cols;
+      session.rows = rows;
+      send(session, {
+        id: ++session.request,
         method: "web/terminal/resize",
         params: { cols, rows },
       });
     }
+  }
+  function fit() {
+    if (panel.hidden || revealFrame !== undefined) return;
+    if (panes) panes.forEach(fitSession);
+    else fitSession(active);
   }
   function scheduleFit() {
     if (revealFrame !== undefined) return;
@@ -250,7 +261,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     cancelAnimationFrame(resizeFrame);
     cancelAnimationFrame(revealFrame);
     revealFrame = undefined;
-    if (!session.term) return; // A new terminal is fitted when it opens.
+    if (!session.term && !panes?.some(pane => pane.term)) return;
     // xterm resumes its hidden renderer after layout. Resizing sooner can leave
     // scrollback at its old viewport height until the next manual resize.
     revealFrame = requestAnimationFrame(() => {
@@ -260,7 +271,15 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       });
     });
   }
-  new ResizeObserver(scheduleFit).observe(screens);
+  new ResizeObserver(() => {
+    if (panes) sizePanes();
+    else scheduleFit();
+  }).observe(screens);
+  function sessionAt(target) {
+    if (!panes) return active;
+    const container = target?.closest?.(".terminal-screen");
+    return panes.find(pane => pane.host === container);
+  }
   function canScrollHistory(session) {
     const term = session?.term;
     if (
@@ -271,7 +290,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     ) return false;
     if (
       term.hasSelection() &&
-      (!search || term.getSelection().toLowerCase() !== findQuery.value.toLowerCase())
+      (session !== active || !search || term.getSelection().toLowerCase() !== findQuery.value.toLowerCase())
     ) return false;
     const selected = document.getSelection();
     return !selected || selected.isCollapsed ||
@@ -281,20 +300,23 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     scrollGesture = undefined;
     if (
       event.defaultPrevented || event.touches.length !== 1 ||
-      event.target.closest?.(".scrollbar") || !canScrollHistory(active)
+      event.target.closest?.(".scrollbar")
     ) return;
     const point = event.touches[0];
+    const session = sessionAt(document.elementFromPoint(point.clientX, point.clientY));
+    if (!canScrollHistory(session)) return;
     // Touch hit testing can retarget a swipe to the container while Find is focused.
-    const bounds = active.host.querySelector(".xterm-screen").getBoundingClientRect();
+    const bounds = session.host.querySelector(".xterm-screen").getBoundingClientRect();
     if (
       point.clientX < bounds.left || point.clientX >= bounds.right ||
       point.clientY < bounds.top || point.clientY >= bounds.bottom
     ) return;
     scrollGesture = {
       id: point.identifier,
+      session,
       startX: point.clientX,
       lastY: point.clientY,
-      rowHeight: bounds.height / active.term.rows,
+      rowHeight: bounds.height / session.term.rows,
       scrolling: false,
     };
   }, { passive: true });
@@ -304,7 +326,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const point = event.touches[0];
     if (
       event.touches.length !== 1 || point.identifier !== gesture.id ||
-      !event.cancelable || event.defaultPrevented || !canScrollHistory(active)
+      !event.cancelable || event.defaultPrevented || gesture.session.host.hidden || !canScrollHistory(gesture.session)
     ) {
       scrollGesture = undefined;
       return;
@@ -319,7 +341,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       }
       gesture.scrolling = true;
     }
-    const buffer = active.term.buffer.active;
+    const buffer = gesture.session.term.buffer.active;
     if ((dy > 0 && buffer.viewportY === 0) || (dy < 0 && buffer.viewportY === buffer.baseY)) {
       gesture.lastY = point.clientY;
       return;
@@ -329,7 +351,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (lines) {
       // Carry the unused fraction of a row into the next move.
       gesture.lastY -= lines * gesture.rowHeight;
-      active.term.scrollLines(lines);
+      gesture.session.term.scrollLines(lines);
     }
   }, { passive: false });
   const endScrollGesture = () => { scrollGesture = undefined; };
@@ -342,11 +364,35 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   function withinTapDistance(tap, x, y) {
     return Math.hypot(x - tap.x, y - tap.y) <= 8;
   }
+  function atCursor(term, screen, point) {
+    const buffer = term.buffer.active;
+    const bounds = screen.getBoundingClientRect();
+    const row = Math.floor((point.y - bounds.top) * term.rows / bounds.height);
+    const cursorLine = buffer.baseY + buffer.cursorY;
+    if (row !== cursorLine - buffer.viewportY) return false;
+    const column = Math.floor((point.x - bounds.left) * term.cols / bounds.width);
+    const cursor = Math.min(buffer.cursorX, term.cols - 1);
+    const width = buffer.getLine(cursorLine)?.getCell(cursor)?.getWidth() || 1;
+    return column >= cursor && column < cursor + width;
+  }
   const selectionEvents = { capture: true, passive: true };
+  screens.addEventListener("focusin", event => {
+    const session = sessionAt(event.target);
+    if (session && session !== active && event.target !== session.caption) select(session, false);
+  });
+  screens.addEventListener("click", event => {
+    if (!panes || event.button !== 0) return;
+    // Touch browsers can retarget a click to a control in the neighboring pane.
+    const tap = selectionContact;
+    const session = tap?.released && event.isTrusted && event.timeStamp - tap.time <= 600 && panes.includes(tap.session)
+      ? tap.session : sessionAt(event.target);
+    if (session && (session !== active || event.target === session.caption)) select(session);
+  }, true);
   screens.addEventListener("pointerdown", (event) => {
     if (event.pointerType !== "touch" || !event.isPrimary) return resetTouchSelection();
     selectionContact = {
-      id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp, session: active,
+      id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp,
+      session: sessionAt(document.elementFromPoint(event.clientX, event.clientY)),
     };
   }, selectionEvents);
   screens.addEventListener("pointermove", (event) => {
@@ -371,10 +417,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || term.modes.mouseTrackingMode !== "none" ||
       event.target.closest?.(".scrollbar") || active.host.querySelector(".composition-view.active")
     ) return;
-    const input = term.textarea.getBoundingClientRect();
-    if (tap.x >= input.left && tap.x < input.right && tap.y >= input.top && tap.y < input.bottom) return;
     const screen = document.elementFromPoint(tap.x, tap.y)?.closest(".xterm-screen");
-    if (!screen || !active.host.contains(screen)) return;
+    // After a resize the helper textarea can still overlap output on the previous row.
+    if (!screen || !active.host.contains(screen) || atCursor(term, screen, tap)) return;
     const nativeDouble = event.detail === 2;
     if (nativeDouble && event.target !== term.textarea && screen.contains(event.target)) return;
     if (!prior || prior.session !== active || !withinTapDistance(prior, tap.x, tap.y) ||
@@ -505,7 +550,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
         event.preventDefault();
         event.stopPropagation();
         void openFind();
-      } else if (key === "c" && event.ctrlKey && screens.contains(event.target) && copySelection()) {
+      } else if (key === "c" && event.ctrlKey && event.target.closest?.(".terminal-emulator") && copySelection()) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -536,12 +581,37 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     updateTheme,
   );
 
+  function layoutPanes() {
+    for (const entry of sessions.values()) {
+      const slot = panes?.indexOf(entry) ?? -1;
+      entry.host.hidden = panes ? slot < 0 : entry !== active;
+      if (slot < 0) delete entry.host.dataset.pane;
+      else entry.host.dataset.pane = slot === 0 ? "first" : "second";
+      entry.host.toggleAttribute("data-active", entry === active);
+      entry.caption.setAttribute("aria-pressed", String(entry === active));
+    }
+    screens.toggleAttribute("data-split", Boolean(panes));
+    paneDivider.hidden = !panes;
+    splitButton.setAttribute("aria-pressed", String(Boolean(panes)));
+    splitButton.title = panes ? "Return to one terminal" :
+      sessions.size === 1 ? "Open a second shell in a split view" : "Show two terminals";
+    if (panes) {
+      paneDivider.setAttribute("aria-controls", panes.map(pane => pane.host.id).join(" "));
+      sizePanes();
+    } else {
+      paneDivider.removeAttribute("aria-controls");
+      paneDrag = undefined;
+    }
+  }
   function select(session, focus = true) {
-    scrollGesture = undefined;
-    resetTouchSelection();
+    if (scrollGesture?.session !== session) scrollGesture = undefined;
+    if (selectionContact?.session !== session) selectionContact = undefined;
+    if (previousTap?.session !== session) previousTap = undefined;
     if (active !== session) closeFind();
+    // Selecting a hidden terminal replaces the focused pane and leaves its neighbor running.
+    if (panes && !panes.includes(session)) panes[panes.indexOf(active)] = session;
     active = session;
-    for (const entry of sessions.values()) entry.host.hidden = entry !== active;
+    layoutPanes();
     tabs.value = String(session.number);
     tabs.title = session.option.textContent;
     updateHeader();
@@ -584,6 +654,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
+    const partner = panes?.includes(session) ? panes.find(pane => pane !== session) : null;
+    if (partner) panes = undefined;
     if (renaming === session && nameDialog.open) nameDialog.close();
     if (active === session) closeFind();
     session.socket?.close();
@@ -593,10 +665,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     session.option.remove();
     if (active === session) {
       active = null;
-      const last = [...sessions.values()].at(-1);
+      const last = partner ?? [...sessions.values()].at(-1);
       if (last) select(last);
       else hide();
-    }
+    } else if (partner && active) select(active, false);
   }
   function message(session, text) {
     if (!sessions.has(session.number) || session.finished) return;
@@ -611,10 +683,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       session.ready = true;
       session.status = "";
       flush(session);
-      if (session === active) {
-        updateHeader();
-        fit();
-      }
+      if (session === active) updateHeader();
+      if (!session.host.hidden) fit();
     } else if (session.writes.delete(frame.id)) {
       flush(session);
     } else if (frame.method === "web/terminal/output") {
@@ -639,14 +709,25 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       reset();
     }
   }
-  async function create() {
+  async function create(splitWith) {
     const number = ++sequence;
     const host = document.createElement("div");
     host.className = "terminal-screen";
+    host.id = "terminal-pane-" + number;
+    const caption = document.createElement("button"), surface = document.createElement("div");
+    caption.type = "button";
+    caption.className = "terminal-pane-name";
+    caption.dir = "auto";
+    caption.id = host.id + "-name";
+    surface.className = "terminal-emulator";
+    host.setAttribute("role", "group");
+    host.setAttribute("aria-labelledby", caption.id);
+    host.append(caption, surface);
     const option = new Option(`${number} · Terminal`, String(number));
     const session = {
       number,
       host,
+      caption,
       option,
       request: 1,
       queue: [],
@@ -656,6 +737,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     sessions.set(number, session);
     screens.append(host);
     tabs.add(option);
+    labelSession(session);
+    if (splitWith) panes = [splitWith, session];
     select(session);
     try {
       modules ??= Promise.all([
@@ -684,11 +767,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
         session.reportedTitle = terminalName(title);
         if (!session.customName) labelSession(session);
       });
-      term.open(host);
-      if (session === active && !panel.hidden) {
-        updateHeader();
+      term.open(surface);
+      if (!session.host.hidden && !panel.hidden) {
+        if (session === active) updateHeader();
         fit();
-        if (document.activeElement === status) term.focus();
+        if (session === active && document.activeElement === status) term.focus();
       }
       term.onData((text) => {
         if (session.control) {
@@ -759,7 +842,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
           : byId("message");
     target.focus({ preventScroll: true });
   }
-  function show(opener = document.activeElement, { newShell = false } = {}) {
+  function show(opener = document.activeElement, { newShell = false, split = false } = {}) {
     if (!enabled) return;
     if (panel.hidden) {
       previousFocus = opener;
@@ -770,6 +853,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     sizePanel();
     if (newShell || !active) void create();
     else select(active);
+    if (split) showPair();
   }
   function toggle(opener) {
     if (panel.hidden) show(opener);
@@ -778,7 +862,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   function reset() {
     hide();
     active = null;
+    panes = undefined;
+    paneShare = 50;
     for (const session of sessions.values()) remove(session);
+    layoutPanes();
     updateHeader();
   }
   function sizePanel(height) {
@@ -799,6 +886,71 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     );
     scheduleFit();
   }
+  function paneExtent() {
+    return stacked.matches ? screens.clientHeight - paneDivider.offsetHeight : screens.clientWidth - paneDivider.offsetWidth;
+  }
+  function sizePanes(preferred) {
+    if (!panes || panel.hidden) return;
+    const vertical = !stacked.matches;
+    if (paneDrag && paneDrag.stacked !== stacked.matches) paneDrag = undefined;
+    const extent = paneExtent();
+    if (extent <= 0) return;
+    const minPixels = vertical ? 96 : panes[0].caption.offsetHeight + 40;
+    const minimum = Math.min(50, Math.ceil(100 * minPixels / extent));
+    const clamp = value => Math.max(minimum, Math.min(100 - minimum, Math.round(value)));
+    if (preferred !== undefined) paneShare = clamp(preferred);
+    const percent = clamp(paneShare);
+    screens.style.setProperty("--pane-first", percent + "fr");
+    screens.style.setProperty("--pane-second", (100 - percent) + "fr");
+    paneDivider.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
+    paneDivider.setAttribute("aria-valuemin", String(minimum));
+    paneDivider.setAttribute("aria-valuemax", String(100 - minimum));
+    paneDivider.setAttribute("aria-valuenow", String(percent));
+    paneDivider.setAttribute("aria-valuetext", percent + "% for the first terminal");
+    scheduleFit();
+  }
+  paneDivider.onpointerdown = event => {
+    if (event.button !== 0 || !event.isPrimary || paneDrag || !panes) return;
+    event.preventDefault();
+    paneDivider.focus({ preventScroll: true });
+    paneDivider.setPointerCapture(event.pointerId);
+    paneDrag = { id: event.pointerId, stacked: stacked.matches, x: event.clientX, y: event.clientY,
+      share: Number(paneDivider.getAttribute("aria-valuenow")) };
+  };
+  paneDivider.onpointermove = event => {
+    if (paneDrag?.id !== event.pointerId || paneDrag.stacked !== stacked.matches) return;
+    const extent = paneExtent();
+    const delta = stacked.matches ? event.clientY - paneDrag.y : event.clientX - paneDrag.x;
+    if (extent > 0) sizePanes(paneDrag.share + 100 * delta / extent);
+  };
+  paneDivider.onpointercancel = paneDivider.onlostpointercapture = () => { paneDrag = undefined; };
+  paneDivider.ondblclick = () => sizePanes(50);
+  paneDivider.onkeydown = event => {
+    if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const value = Number(paneDivider.getAttribute("aria-valuenow"));
+    const next = { Home: 0, End: 100,
+      [stacked.matches ? "ArrowUp" : "ArrowLeft"]: value - 5,
+      [stacked.matches ? "ArrowDown" : "ArrowRight"]: value + 5 }[event.key];
+    if (next !== undefined) {
+      event.preventDefault();
+      sizePanes(next);
+    }
+  };
+  function showPair() {
+    if (!active || panes) return;
+    const others = [...sessions.values()].reverse().filter(session => session !== active);
+    const other = others.find(session => !session.finished) ?? others[0];
+    if (other) {
+      panes = [active, other];
+      select(other);
+    } else void create(active);
+  }
+  splitButton.onclick = () => {
+    if (panes) {
+      panes = undefined;
+      select(active);
+    } else showPair();
+  };
   divider.onpointerdown = (e) => {
     if (e.button !== 0 || drag) return;
     e.preventDefault();
