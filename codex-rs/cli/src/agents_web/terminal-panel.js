@@ -39,8 +39,28 @@ function terminalName(value) {
 
 // Enter activates a button on keydown. Moving focus to a text field before
 // keyup would deliver held-key repeats to the shell or composer.
+function bindEnterRelease(button, owner = () => button, activate = () => button.click()) {
+  let pressed;
+  button.addEventListener("keydown", event => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (event.repeat) return;
+    const plain = !event.isComposing && event.keyCode !== 229 &&
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    pressed = plain ? owner() : null;
+  });
+  button.addEventListener("blur", () => { pressed = null; });
+  button.addEventListener("keyup", event => {
+    if (event.key !== "Enter" || !pressed) return;
+    const current = pressed === owner();
+    pressed = null;
+    event.preventDefault();
+    if (current) activate();
+  });
+}
+
 export function activateOnEnterRelease(button, activate, owner = () => button) {
-  let pressed, pointerOwner;
+  let pointerOwner;
   button.addEventListener("pointerdown", event => {
     if (event.isPrimary && event.button === 0) pointerOwner = owner();
   });
@@ -50,22 +70,7 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
     pointerOwner = null;
     if (!changed) activate();
   };
-  button.onkeydown = event => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    if (event.repeat) return;
-    const plain = !event.isComposing && event.keyCode !== 229 &&
-      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-    pressed = plain ? owner() : null;
-  };
-  button.onblur = () => { pressed = null; };
-  button.onkeyup = event => {
-    if (event.key !== "Enter" || !pressed) return;
-    const current = pressed === owner();
-    pressed = null;
-    event.preventDefault();
-    if (current) activate();
-  };
+  bindEnterRelease(button, owner, activate);
 }
 
 export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyText, addToDraft }) {
@@ -635,17 +640,17 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       }
     }
   }
-  findButton.onclick = () => {
+  activateOnEnterRelease(findButton, () => {
     if (findBar.hidden) void openFind();
     else closeFind(true);
-  };
+  }, () => active);
   findQuery.oninput = () => searchOutput();
   findPrev.onclick = () => searchOutput(-1);
   findBar.onsubmit = (event) => {
     event.preventDefault();
     searchOutput(1);
   };
-  findClose.onclick = () => closeFind(true);
+  activateOnEnterRelease(findClose, () => closeFind(true), () => active);
   findBar.onkeydown = (event) => {
     event.stopPropagation();
     if (event.isComposing || event.keyCode === 229) return;
@@ -877,6 +882,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     latest.onpointerdown = event => {
       if (event.isPrimary && event.button === 0) event.preventDefault();
     };
+    bindEnterRelease(caption, () => panes?.includes(session) && session);
     activateOnEnterRelease(latest, () => jumpToLatest(session));
     sessions.set(number, session);
     screens.append(host);
@@ -1144,10 +1150,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       select(other);
     } else void create(active);
   }
-  splitButton.onclick = () => {
+  activateOnEnterRelease(splitButton, () => {
     if (panes) show(document.activeElement, { single: true });
     else showPair();
-  };
+  }, () => active);
   divider.onpointerdown = (e) => {
     if (e.button !== 0 || drag) return;
     e.preventDefault();
@@ -1217,17 +1223,20 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     },
     true,
   );
-  launch.onclick = () => toggle(launch);
+  activateOnEnterRelease(launch, () => toggle(launch));
+  bindEnterRelease(document.querySelector('#thread-actions-menu [data-action="workspace-terminal"]'));
   tabs.onchange = () => {
     const next = sessions.get(Number(tabs.value));
     if (next) select(next);
   };
-  byId("terminal-new").onclick = () => void create();
-  byId("terminal-hide").onclick = hide;
-  byId("terminal-kill").onclick = () => {
+  activateOnEnterRelease(byId("terminal-new"), () => void create());
+  activateOnEnterRelease(byId("terminal-hide"), hide);
+  activateOnEnterRelease(byId("terminal-kill"), () => {
     if (active) remove(active);
-  };
-  byId("terminal-touch-keys").onclick = (e) => {
+  }, () => active);
+  const touchKeys = byId("terminal-touch-keys");
+  for (const button of touchKeys.querySelectorAll("button")) bindEnterRelease(button, () => active);
+  touchKeys.onclick = (e) => {
     const key = e.target.closest("button")?.dataset.key;
     if (!active?.ready || !key) return;
     if (key === "control") {
