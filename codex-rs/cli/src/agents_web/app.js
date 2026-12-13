@@ -2859,6 +2859,15 @@ function sessionById(id) {
     (state?.thread?.id === id ? state.thread : null)
   );
 }
+function terminalDirectoryId(thread) {
+  return terminalEnabled && state?.connection === "connected" && client.canVerifyCatalogIds &&
+    !accountResetting && thread?.cwd && !thread.archived &&
+    !thread.ephemeral && !thread.attachedToThreadId && sessionIdPattern.test(thread.id)
+    ? thread.id : null;
+}
+function selectedTerminalDirectoryId() {
+  return terminalDirectoryId(sideSelected() ? state.mainThread : state.thread);
+}
 function canEditDraft(id) {
   const owner = state.thread?.id === id ? state.thread : sessionById(id);
   return (
@@ -3285,6 +3294,10 @@ function actionsFor(id) {
     ...(thread.cwd
       ? [{ key: "create", label: "New session here…", icon: "folder" }]
       : []),
+    ...(listed && client.hasCatalogMembership(id) && terminalDirectoryId(thread)
+      ? [{ key: "terminal-here", label: "New terminal here", icon: "terminal",
+           revision: { account: state.catalogAccount, cwd: thread.cwd } }]
+      : []),
     ...links,
     copy,
     { key: "archive", label: "Archive", icon: "archive-box" },
@@ -3413,6 +3426,12 @@ async function runRowAction(id, key, revision) {
     return openSessionOrigin(id, "parent", revision.parent, true).catch(showError);
   }
   if (key === "child-agents") return findChildAgents(id);
+  if (key === "terminal-here") {
+    if (revision?.account === state.catalogAccount && revision.cwd === thread.cwd) {
+      workspaceTerminal.show(document.activeElement, { threadId: id });
+    }
+    return;
+  }
   if (key === "open-tab") {
     const url = sessionUrl(id);
     url.searchParams.set("view", "session");
@@ -12923,7 +12942,7 @@ const commands = [
   ["mention", "Mention a file from this workspace"],
   ["diff", "Show all file changes recorded in this session"],
   ["ps", "List this session’s running background commands"],
-  ["terminal", "Open the terminal. Use /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest."],
+  ["terminal", "Open the terminal. Use /terminal here for this session’s directory, /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest."],
   ["new", "Start a session in this working directory"],
   ["cd", "Continue in another directory"],
   ["resume", "Open a saved session by name or ID"],
@@ -14681,8 +14700,13 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
       return showSessionStatus();
     case "terminal": {
       const action = args.toLowerCase();
+      if (action === "here") {
+        const threadId = selectedTerminalDirectoryId();
+        if (!threadId) throw new Error("This session’s working directory is unavailable.");
+        return workspaceTerminal.show($("message"), { threadId });
+      }
       if (action && !["new", "split", "single", "maximize", "latest"].includes(action))
-        throw new Error("Use /terminal, /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest.");
+        throw new Error("Use /terminal, /terminal here, /terminal new, /terminal split, /terminal single, /terminal maximize, or /terminal latest.");
       return workspaceTerminal.show($("message"), {
         newShell: action === "new",
         split: action === "split",
@@ -18803,6 +18827,7 @@ const syncHeaderActions = installHeaderActions({
   linkOnly: sideSelected,
   sessionWindow,
   terminalEnabled,
+  canOpenTerminalHere: selectedTerminalDirectoryId,
   run(item, thread) {
     const action = item.dataset.action;
     if (action === "turn-outline") return showTurnOutline();
@@ -18824,6 +18849,9 @@ const syncHeaderActions = installHeaderActions({
       openPreferences();
     } else if (action === "workspace-terminal") {
       workspaceTerminal.show($("thread-actions"));
+    } else if (action === "terminal-here") {
+      const threadId = selectedTerminalDirectoryId();
+      if (threadId) workspaceTerminal.show($("thread-actions"), { threadId });
     } else if (action === "background-commands") {
       showBackgroundCommands();
     } else if (action === "change-directory") {
