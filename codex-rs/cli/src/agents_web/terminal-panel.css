@@ -163,8 +163,14 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 #terminal-hide .icon {
   transform: rotate(90deg);
 }
-#terminal-status {
+#terminal-result {
+  display: flex;
   flex: none;
+  align-items: center;
+  min-width: 0;
+}
+#terminal-status {
+  min-width: 0;
   margin: 0;
   padding: 2px 12px;
   color: var(--muted);
@@ -174,6 +180,12 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 #terminal-status:empty {
   display: none;
 }
+#terminal-relaunch {
+  flex: none;
+  min-height: 28px;
+}
+#terminal-result > #terminal-relaunch { margin-inline-end: 6px; }
+:is(.terminal-toolbar, #terminal-find) > #terminal-relaunch { padding-inline: 5px; }
 #terminal-find {
   display: flex;
   flex: none;
@@ -382,6 +394,7 @@ xterm-stylesheet,
   }
   .terminal-toolbar button,
   #terminal-tabs,
+  #terminal-relaunch,
   #terminal-find button {
     min-height: 44px;
     min-width: 44px;
@@ -450,13 +463,13 @@ xterm-stylesheet,
     border-bottom: 1px solid var(--line);
     background: var(--surface);
   }
-  #terminal-status {
+  #terminal-result {
     grid-area: status;
   }
   #terminal-screens {
     grid-area: screen;
   }
-  #workspace-terminal:has(#terminal-touch-keys[hidden]):has(#terminal-find[hidden]) #terminal-status {
+  #workspace-terminal:has(#terminal-touch-keys[hidden]):has(#terminal-find[hidden]) #terminal-result {
     grid-area: input;
     align-self: center;
   }
