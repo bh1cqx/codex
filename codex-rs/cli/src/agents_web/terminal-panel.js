@@ -73,7 +73,7 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
   bindEnterRelease(button, owner, activate);
 }
 
-export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyText, addToDraft }) {
+export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyText, addToDraft, openSession }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
     launch = byId("toggle-workspace-terminal");
@@ -83,6 +83,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   const directory = byId("terminal-directory"),
     status = byId("terminal-status");
   const relaunchButton = byId("terminal-relaunch");
+  const sessionButton = byId("terminal-open-session");
   const copyButton = byId("terminal-copy");
   const draftButton = byId("terminal-add-draft");
   const compactDock = matchMedia("(max-width: 559px), (pointer: coarse) and (max-height: 480px)");
@@ -102,6 +103,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     findClose = byId("terminal-find-close");
   const sessions = new Map();
   let active,
+    sessionLookup,
     panes,
     collapsedPanes,
     paneShares = { columns: 50, rows: 50 },
@@ -271,24 +273,80 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (focused && session !== active) session.caption.focus({ preventScroll: true });
     else if (focused && findBar.hidden) session.term.focus();
   }
-  function placeRelaunch() {
-    if (relaunchButton.hidden || panel.hidden) return;
-    let previous = status;
-    // A separate touch-height row would cover shell output in a short dock.
-    if (shortTouch.matches && (stacked.matches || !findBar.hidden)) {
-      previous = maximizeButton.getClientRects().length ? maximizeButton : findClose;
+  function placeAfter(control, previous) {
+    if (control.previousElementSibling === previous) return;
+    const focused = document.activeElement === control;
+    previous.after(control);
+    if (focused) control.focus({ preventScroll: true });
+  }
+  function placeSessionControls() {
+    if (panel.hidden || (relaunchButton.hidden && sessionButton.hidden)) return;
+    const findOnly = !findBar.hidden && !maximizeButton.getClientRects().length;
+    if (!relaunchButton.hidden) {
+      let previous = status;
+      // A separate touch-height row would cover shell output in a short dock.
+      if (shortTouch.matches && (stacked.matches || !findBar.hidden))
+        previous = findOnly ? findClose : maximizeButton;
+      placeAfter(relaunchButton, previous);
     }
-    if (relaunchButton.previousElementSibling === previous) return;
-    const focused = document.activeElement === relaunchButton;
-    previous.after(relaunchButton);
-    if (focused) relaunchButton.focus({ preventScroll: true });
+    if (!sessionButton.hidden) {
+      let previous = tabs;
+      if (findOnly) previous = relaunchButton.hidden ? findClose : relaunchButton;
+      placeAfter(sessionButton, previous);
+    }
+  }
+  panel.addEventListener("focusout", ({ target, relatedTarget }) => {
+    if ((target !== sessionButton && target !== relaunchButton) || relatedTarget ||
+        panel.hidden || target.hidden || target.getClientRects().length) return;
+    // A media query can hide the focused toolbar before the resize handler
+    // moves its controls into Find.
+    const owner = active;
+    queueMicrotask(() => {
+      if (owner !== active || panel.hidden || target.hidden || document.activeElement !== document.body) return;
+      placeSessionControls();
+      if (target.getClientRects().length) target.focus({ preventScroll: true });
+    });
+  });
+  function cancelSessionLookup() {
+    if (!sessionLookup) return;
+    sessionLookup.abort();
+    sessionLookup = null;
+    sessionButton.removeAttribute("aria-busy");
+    sessionButton.querySelector("span").textContent = "Open session";
+  }
+  async function openTerminalSession() {
+    const session = active;
+    if (!session?.threadId || !openSession || panel.hidden || sessionLookup) return;
+    const lookup = sessionLookup = new AbortController();
+    const current = () => !lookup.signal.aborted;
+    // A delayed lookup must not take focus after the user resumes typing or
+    // chooses another control.
+    const leave = event => {
+      if (!sessionButton.contains(event.target)) cancelSessionLookup();
+    };
+    for (const type of ["pointerdown", "keydown", "input"])
+      document.addEventListener(type, leave, { capture: true, signal: lookup.signal });
+    sessionButton.setAttribute("aria-busy", "true");
+    sessionButton.querySelector("span").textContent = "Opening…";
+    status.textContent = session.status;
+    try {
+      await openSession(session.threadId, current);
+    } catch (error) {
+      if (current()) {
+        const message = error.message || "Could not open the session.";
+        status.textContent = [session.status, message].filter(Boolean).join(" ");
+      }
+    } finally {
+      if (current()) cancelSessionLookup();
+    }
   }
   function updateHeader() {
     directory.textContent = active?.cwd ?? "";
     directory.title = active?.cwd ? `Starting directory: ${active.cwd}` : "";
     status.textContent = active?.status ?? "";
     relaunchButton.hidden = !active?.finished;
-    placeRelaunch();
+    sessionButton.hidden = !active?.threadId || !openSession;
+    placeSessionControls();
     findButton.disabled = !active?.term;
     updateSelectionActions();
     const touchKeys = byId("terminal-touch-keys");
@@ -608,7 +666,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   function closeFind(focus = false) {
     if (findBar.hidden) return;
     findBar.hidden = true;
-    placeRelaunch();
+    placeSessionControls();
     if (active) placeLatest(active);
     findButton.setAttribute("aria-expanded", "false");
     search?.dispose();
@@ -634,7 +692,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     const selected = session.term.getSelection();
     findQuery.value = /[\r\n]/.test(selected) ? "" : selected;
     findBar.hidden = false;
-    placeRelaunch();
+    placeSessionControls();
     placeLatest(session);
     findButton.setAttribute("aria-expanded", "true");
     findPrev.disabled = findNext.disabled = true;
@@ -776,6 +834,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (selectionContact?.session !== session) selectionContact = undefined;
     if (previousTap?.session !== session) previousTap = undefined;
     if (active !== session) {
+      cancelSessionLookup();
       closeFind();
       session.lastSelected = ++selectionOrder;
     }
@@ -1036,6 +1095,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   });
   function hide() {
     if (panel.hidden) return;
+    cancelSessionLookup();
     scrollGesture = undefined;
     resetTouchSelection();
     if (nameDialog.open) nameDialog.close();
@@ -1140,7 +1200,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
       String(Math.round(dock.getBoundingClientRect().height)),
     );
     if (active && !panes && !findBar.hidden) placeLatest(active);
-    placeRelaunch();
+    placeSessionControls();
     scheduleFit();
   }
   function setMaximized(maximized) {
@@ -1312,6 +1372,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (next) select(next);
   };
   activateOnEnterRelease(byId("terminal-new"), () => void create());
+  activateOnEnterRelease(sessionButton, () => void openTerminalSession(), () => active);
   activateOnEnterRelease(relaunchButton, () => {
     if (active?.finished && !panel.hidden) create(undefined, active.threadId, active.customName);
   }, () => active);
