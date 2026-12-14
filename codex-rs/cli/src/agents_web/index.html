@@ -1575,9 +1575,13 @@
       <textarea id="terminal-output-text" class="answer-field" aria-describedby="terminal-output-hint"
         readonly autofocus spellcheck="false"></textarea>
       <p id="terminal-output-hint" role="status" hidden></p>
+      <p id="terminal-output-draft-error" class="dialog-error" role="alert" hidden></p>
       <div class="actions">
         <button id="terminal-output-range" type="button" class="secondary" aria-pressed="false">Select lines</button>
         <button id="terminal-output-copy" type="button" class="primary"><span>Copy all</span><span>Copy selection</span></button>
+        <button id="terminal-output-add-draft" type="button" class="secondary" aria-controls="message" hidden disabled>
+          <span>Add to draft</span><span><bdi></bdi><small hidden></small></span>
+        </button>
         <button id="terminal-output-close" type="button" class="secondary">Close</button>
       </div>
     </dialog>
