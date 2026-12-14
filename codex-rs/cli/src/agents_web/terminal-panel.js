@@ -37,6 +37,36 @@ function terminalName(value) {
   return line.match(/^.{0,80}/u)[0].trimEnd();
 }
 
+function terminalOutputSnapshot(term) {
+  const buffer = term.buffer.active, selection = term.getSelectionPosition();
+  const cursorLine = buffer.baseY + buffer.cursorY;
+  const parts = [];
+  // xterm reports columns in cells. Textarea positions count UTF-16 code units.
+  const textOffset = (line, text, x) => Math.min(text.length, line.translateToString(false, 0, x).length);
+  let length = 0, used = 0, viewport = 0, start, end;
+  for (let y = 0; y < buffer.length; y++) {
+    const line = buffer.getLine(y);
+    if (y && !line.isWrapped) {
+      parts.push("\n");
+      length++;
+    }
+    const text = line.translateToString(true);
+    if (y === buffer.viewportY) viewport = length;
+    if (selection?.start.y === y) start = length + textOffset(line, text, selection.start.x);
+    if (selection?.end.y === y) end = length + textOffset(line, text, selection.end.x);
+    parts.push(text);
+    length += text.length;
+    if (text || y <= cursorLine) used = length;
+  }
+  const text = parts.join("").slice(0, used);
+  // A rectangular terminal selection can skip cells between its endpoints.
+  if (start !== undefined && end > start && end <= used &&
+      text.slice(start, end).replaceAll("\u00a0", " ") === term.getSelection().replaceAll("\r\n", "\n"))
+    return { text, start, end };
+  const caret = buffer.viewportY === buffer.baseY ? used : Math.min(viewport, used);
+  return { text, start: caret, end: caret };
+}
+
 // Enter activates a button on keydown. Moving focus to a text field before
 // keyup would deliver held-key repeats to the shell or composer.
 function bindEnterRelease(button, owner = () => button, activate = () => button.click()) {
@@ -73,6 +103,141 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
   bindEnterRelease(button, owner, activate);
 }
 
+function installOutputReader(readButton, currentSession, copyText) {
+  const outputDialog = document.getElementById("terminal-output-dialog");
+  const outputName = document.getElementById("terminal-output-name");
+  const outputField = document.getElementById("terminal-output-text");
+  const outputCopy = document.getElementById("terminal-output-copy");
+  const outputRange = document.getElementById("terminal-output-range");
+  const outputHint = document.getElementById("terminal-output-hint");
+  let reading;
+  function updateOutputCopy() {
+    outputCopy.toggleAttribute("data-selection", Boolean(reading?.range) || outputField.selectionStart !== outputField.selectionEnd);
+    outputCopy.disabled = !outputField.value || Boolean(reading?.range);
+  }
+  function setLineSelectionMode(selecting, restore = false) {
+    if (selecting) {
+      reading.range = {
+        start: outputField.selectionStart, end: outputField.selectionEnd,
+        direction: outputField.selectionDirection, top: outputField.scrollTop,
+      };
+    } else {
+      const saved = reading.range;
+      if (restore && saved) {
+        outputField.setSelectionRange(saved.start, saved.end, saved.direction);
+        outputField.scrollTop = saved.top;
+      }
+      reading.range = undefined;
+    }
+    outputRange.setAttribute("aria-pressed", String(selecting));
+    outputHint.hidden = !selecting;
+    outputHint.textContent = selecting ? "Choose the first line, or use the arrow keys and press Enter." : "";
+    updateOutputCopy();
+  }
+  function chooseOutputLine() {
+    const range = reading?.range;
+    if (!range) return;
+    const text = outputField.value, caret = outputField.selectionStart;
+    const start = caret ? text.lastIndexOf("\n", caret - 1) + 1 : 0;
+    const newline = text.indexOf("\n", caret);
+    const end = newline === -1 ? text.length : newline;
+    const first = range.firstLine;
+    if (!first) {
+      range.firstLine = { start, end };
+      outputHint.textContent = "Choose the last line, or use the arrow keys and press Enter.";
+      return;
+    }
+    let from = Math.min(first.start, start), to = Math.max(first.end, end);
+    // A blank line consists of its newline. The last blank line follows one.
+    if (from === to) {
+      if (to < text.length) to++;
+      else if (from) from--;
+    }
+    outputField.setSelectionRange(from, to, start < first.start ? "backward" : "forward");
+    setLineSelectionMode(false);
+  }
+  function closeOutput() {
+    reading = undefined;
+    outputField.value = "";
+    outputName.textContent = "";
+    if (outputDialog.open) outputDialog.close();
+  }
+  function positionOutput(text, start, end) {
+    let top = 0;
+    if (start > 0 && start < text.length) {
+      // Measure the soft-wrapped prefix at the field's current width.
+      outputField.value = text.slice(0, start);
+      if (outputField.scrollHeight > outputField.clientHeight) top = outputField.scrollHeight - outputField.clientHeight / 2;
+    }
+    outputField.value = text;
+    outputField.setSelectionRange(start, end);
+    outputField.scrollTop = start === text.length ? outputField.scrollHeight : top;
+  }
+  function readOutput() {
+    const session = currentSession();
+    if (!session?.term || outputDialog.open) return;
+    const { text, start, end } = terminalOutputSnapshot(session.term);
+    reading = { session };
+    setLineSelectionMode(false);
+    outputRange.disabled = !text;
+    outputName.textContent = session.caption.textContent;
+    outputDialog.showModal();
+    outputField.focus({ preventScroll: true });
+    positionOutput(text, start, end);
+    updateOutputCopy();
+  }
+  activateOnEnterRelease(readButton, readOutput, currentSession);
+  activateOnEnterRelease(document.getElementById("terminal-output-close"), closeOutput, () => reading);
+  activateOnEnterRelease(outputRange, () => {
+    if (!reading) return;
+    setLineSelectionMode(!reading.range, true);
+    outputField.focus({ preventScroll: true });
+  }, () => reading);
+  outputField.addEventListener("click", chooseOutputLine);
+  outputField.addEventListener("keydown", event => {
+    if (!reading?.range || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey) return;
+    if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (!event.repeat) chooseOutputLine();
+      return;
+    }
+    // Read-only fields can scroll on arrow keys without moving the native caret.
+    const text = outputField.value, caret = outputField.selectionStart;
+    let next;
+    if (event.key === "Home" || (event.metaKey && event.key === "ArrowUp")) next = 0;
+    else if (event.key === "End" || (event.metaKey && event.key === "ArrowDown")) next = text.length;
+    else if (event.key === "ArrowUp") {
+      const previous = text.lastIndexOf("\n", Math.max(0, caret - 1));
+      next = previous > 0 ? text.lastIndexOf("\n", previous - 1) + 1 : 0;
+    } else if (event.key === "ArrowDown") {
+      const newline = text.indexOf("\n", caret);
+      next = newline < 0 ? text.length : newline + 1;
+    } else return;
+    event.preventDefault();
+    positionOutput(text, next, next);
+  });
+  outputDialog.addEventListener("cancel", event => {
+    if (!reading?.range) return;
+    event.preventDefault();
+    setLineSelectionMode(false, true);
+  });
+  outputDialog.onclose = () => { if (!outputDialog.open) closeOutput(); };
+  outputField.onselect = updateOutputCopy;
+  document.addEventListener("selectionchange", () => { if (outputDialog.open) updateOutputCopy(); });
+  outputCopy.onclick = () => {
+    if (!reading || reading.range || !outputDialog.open) return;
+    const owner = reading, start = outputField.selectionStart, end = outputField.selectionEnd;
+    const selected = start !== end;
+    const text = selected ? outputField.value.slice(start, end) : outputField.value;
+    if (text) void copyText(text, selected ? "Terminal selection copied" : "Terminal output copied",
+      "Copy terminal output", true, () => outputDialog.open && reading === owner && !reading.range &&
+        outputField.selectionStart === start && outputField.selectionEnd === end);
+  };
+  return session => {
+    if (reading && (!session || reading.session === session)) closeOutput();
+  };
+}
+
 export function installWorkspaceTerminal({ enabled, connect, beforeOpen, captureReturnFocus, copyText, addToDraft, openSession, onSessionStateChange }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
@@ -88,6 +253,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   const pasteDialog = byId("terminal-paste-dialog"), pasteField = byId("terminal-paste-text");
   const pasteSubmit = byId("terminal-paste-submit");
   const copyButton = byId("terminal-copy");
+  const readButton = byId("terminal-read-output");
   const draftButton = byId("terminal-add-draft");
   const compactDock = matchMedia("(max-width: 559px), (pointer: coarse) and (max-height: 480px)");
   let draftTarget = null;
@@ -136,6 +302,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {},
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionIdsWithTerminals,
   };
+  const closeOutput = installOutputReader(readButton, () => active, copyText);
   const splitOptions = document.createElement("optgroup");
   const otherOptions = document.createElement("optgroup");
   otherOptions.label = "Other terminals";
@@ -370,7 +537,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     if (focused) control.focus({ preventScroll: true });
   }
   function placeSessionControls() {
-    if (panel.hidden || (relaunchButton.hidden && sessionButton.hidden)) return;
+    if (panel.hidden) return;
     const findOnly = !findBar.hidden && !maximizeButton.getClientRects().length;
     if (!relaunchButton.hidden) {
       let previous = status;
@@ -384,10 +551,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       if (findOnly) previous = relaunchButton.hidden ? findNext : relaunchButton;
       placeAfter(sessionButton, previous);
     }
+    if (!findOnly) placeAfter(readButton, findButton);
+    else if (readButton.parentElement !== findActions) placeAfter(readButton, findActions.lastElementChild);
   }
   panel.addEventListener("focusout", ({ target, relatedTarget }) => {
     const movingLatest = !panes && target === active?.latest;
-    if ((target !== sessionButton && target !== relaunchButton && !movingLatest) || relatedTarget ||
+    if ((target !== sessionButton && target !== relaunchButton && target !== readButton && !movingLatest) || relatedTarget ||
         panel.hidden || target.hidden || target.getClientRects().length) return;
     // A media query can hide the focused toolbar before the resize handler
     // moves its controls into Find.
@@ -440,6 +609,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     sessionButton.hidden = !active?.threadId || !openSession;
     placeSessionControls();
     findButton.disabled = !active?.term;
+    readButton.disabled = !active?.term;
     updateSelectionActions();
     pasteButton.disabled = !active?.ready;
     touchKeys.inert = !active?.ready;
@@ -948,6 +1118,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     if (previousTap?.session !== session) previousTap = undefined;
     if (active !== session) {
       cancelPaste();
+      closeOutput();
       cancelSessionLookup();
       closeFind();
       session.lastSelected = ++selectionOrder;
@@ -1001,6 +1172,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
+    closeOutput(session);
     updateSessionState(session.threadId);
     const pair = panes ?? collapsedPanes;
     const partner = pair?.includes(session) ? pair.find(pane => pane !== session) : null;
@@ -1220,6 +1392,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   });
   function hide() {
     if (panel.hidden) return;
+    closeOutput();
     cancelPaste();
     cancelSessionLookup();
     scrollGesture = undefined;

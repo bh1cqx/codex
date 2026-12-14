@@ -1494,6 +1494,8 @@
               aria-expanded="false" aria-controls="terminal-find" disabled>
               <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
             </button>
+            <button id="terminal-read-output" type="button" aria-label="Read terminal output"
+              aria-haspopup="dialog" aria-controls="terminal-output-dialog" title="Read and copy terminal output" disabled>Read output</button>
             <button id="terminal-new" type="button" aria-label="New terminal" title="New terminal (Ctrl+Shift+`)"
               aria-keyshortcuts="Control+Shift+`">+</button>
             <button id="terminal-split" type="button" aria-label="Split terminal view" title="Show two terminals"
@@ -1566,6 +1568,18 @@
           <button id="terminal-paste-submit" type="submit" class="primary" disabled>Paste</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="terminal-output-dialog" aria-labelledby="terminal-output-title">
+      <h2 id="terminal-output-title">Terminal output</h2>
+      <label for="terminal-output-text">Output from <bdi id="terminal-output-name"></bdi></label>
+      <textarea id="terminal-output-text" class="answer-field" aria-describedby="terminal-output-hint"
+        readonly autofocus spellcheck="false"></textarea>
+      <p id="terminal-output-hint" role="status" hidden></p>
+      <div class="actions">
+        <button id="terminal-output-range" type="button" class="secondary" aria-pressed="false">Select lines</button>
+        <button id="terminal-output-copy" type="button" class="primary"><span>Copy all</span><span>Copy selection</span></button>
+        <button id="terminal-output-close" type="button" class="secondary">Close</button>
+      </div>
     </dialog>
     <dialog id="terminal-name-dialog" aria-labelledby="terminal-name-title">
       <form>
