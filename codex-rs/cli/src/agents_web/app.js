@@ -114,6 +114,7 @@ import {
   sessionSearchFields,
   sessionQuestion,
   sessionSearchPattern,
+  exactTerminalNumber,
   pastedSessionLink,
   linkedSessionLabels,
   sessionLinkStatus,
@@ -4968,7 +4969,37 @@ function setCatalogQuery(value) {
   $("query").value = value;
 }
 const catalogQueryInput = $("query");
+const ordinaryQueryHint = catalogQueryInput.title;
+let numberedTerminalPress;
+function numberedTerminalControl(read) {
+  if (!isTerminalFilter(filter)) return null;
+  const number = exactTerminalNumber(catalogQueryText());
+  if (number === null) return null;
+  const action = read ? "read" : "show";
+  const control = $("session-list").querySelector(
+    `.session-entry:not([hidden]) .row-terminal-matches [data-terminal-match="${action}-${number}"]`,
+  );
+  return control?.openFromQuery && control.getClientRects().length ? control : null;
+}
+catalogQueryInput.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.altKey || event.ctrlKey || event.metaKey || isCompositionKey(event) ||
+      !isTerminalFilter(filter) || exactTerminalNumber(catalogQueryText()) === null) return;
+  const control = numberedTerminalControl(event.shiftKey);
+  // The catalog's normal Enter action expands a folded result group.
+  if (!control && !event.shiftKey && $("session-list").querySelector('.group-toggle[aria-expanded="false"]')) return;
+  event.preventDefault();
+  if (!event.repeat) numberedTerminalPress = { control, read: event.shiftKey };
+});
+catalogQueryInput.addEventListener("keyup", event => {
+  if (event.key !== "Enter" || !numberedTerminalPress) return;
+  const { control, read } = numberedTerminalPress;
+  numberedTerminalPress = undefined;
+  event.preventDefault();
+  if (control && !isCompositionKey(event) && control === numberedTerminalControl(read)) control.openFromQuery();
+});
+catalogQueryInput.addEventListener("blur", () => { numberedTerminalPress = undefined; });
 catalogQueryInput.addEventListener("compositionstart", () => {
+  numberedTerminalPress = undefined;
   catalogCompositionStart = catalogQueryInput.value;
 });
 catalogQueryInput.addEventListener("compositionend", () => {
@@ -5861,7 +5892,11 @@ function renderTerminalChoices(group, entry, id, title, query, match, terminals,
       const show = el("button", "terminal-match-show"), label = el("bdi");
       const text = el("span", "terminal-match-label");
       const programMatch = match && item.program && !match.test(item.name) && match.test(item.program);
-      markCatalogMatch(label, item.label, match);
+      const number = isTerminalFilter(scope) && exactTerminalNumber(query);
+      if (number === item.number) {
+        const start = item.numberOffset, digits = String(number);
+        appendSearchMatch(label, [item.label.slice(0, start), digits, item.label.slice(start + digits.length)]);
+      } else markCatalogMatch(label, item.label, match);
       text.append(label);
       if (programMatch) {
         const program = el("small"), programName = el("bdi");
@@ -5885,18 +5920,21 @@ function renderTerminalChoices(group, entry, id, title, query, match, terminals,
         control.setAttribute("aria-label", name + item.label + (programMatch ? " · Program " + item.program : "") + " for " + title);
         control.setAttribute("aria-controls", target);
         control.title = control.getAttribute("aria-label");
-        activateOnEnterRelease(control, () => activate(open), current);
+        activateOnEnterRelease(control, () => activate(() => open(control)), current);
+        if (number === item.number && (action === "show" || action === "read"))
+          control.openFromQuery = () => activate(() => open(catalogQueryInput));
         result.append(control);
       }
-      bind(show, "show", "Show terminal ", "workspace-terminal", () => {
-        workspaceTerminal.show(show, { existingFor: id, terminalMatch: item, bellId: marked ? item.bellId : undefined });
+      bind(show, "show", "Show terminal ", "workspace-terminal", opener => {
+        workspaceTerminal.show(opener, { existingFor: id, terminalMatch: item, bellId: marked ? item.bellId : undefined });
       });
       if (item.readable) {
         const read = el("button", "terminal-match-read", "Read");
         read.setAttribute("aria-haspopup", "dialog");
-        bind(read, "read", "Read terminal output from ", "terminal-output-dialog", () => {
+        bind(read, "read", "Read terminal output from ", "terminal-output-dialog", opener => {
           workspaceTerminal.readSessionOutput(id, {
-            terminalMatch: item, bellId: marked ? item.bellId : undefined, ownerTitle: title, returnFocus: captureTerminalCatalogFocus(read),
+            terminalMatch: item, bellId: marked ? item.bellId : undefined, ownerTitle: title,
+            returnFocus: opener === catalogQueryInput ? () => catalogQueryInput : captureTerminalCatalogFocus(opener),
           });
         });
       }
@@ -7610,8 +7648,8 @@ function isTerminalFilter(value) {
 }
 function localCatalogFilterIds() {
   if (filter === "drafts") return catalogDraftIds();
-  if (filter === "terminals") return workspaceTerminal.sessionIdsWithTerminals;
-  if (filter === "ringing") return workspaceTerminal.sessionIdsWithBells;
+  if (isTerminalFilter(filter))
+    return workspaceTerminal.catalogOwnerIds(filter === "ringing", exactTerminalNumber(catalogQueryText()));
   return null;
 }
 function matchesStatusFilter(group, unread, draft, failed, terminal, ringing) {
@@ -7774,6 +7812,14 @@ function renderCatalog(calendarChanged = false) {
     checkClearedDrafts = false;
   }
   const query = catalogQueryText().trim();
+  const terminalScope = isTerminalFilter(filter);
+  const terminalNumber = terminalScope ? exactTerminalNumber(query) : null;
+  catalogQueryInput.placeholder = terminalScope ? "Terminal name or #number" : "Search";
+  if (terminalNumber === null) catalogQueryInput.removeAttribute("aria-keyshortcuts");
+  else catalogQueryInput.setAttribute("aria-keyshortcuts", "Enter Shift+Enter");
+  catalogQueryInput.title = terminalScope
+    ? "Search by terminal name, program, or #number. Enter shows a numbered terminal. Shift+Enter reads its output."
+    : ordinaryQueryHint;
   const revealedOwner = revealedDecision && client.catalogSessionById(revealedDecision.id);
   if (revealedDecision &&
       (revealedDecision.account !== state.catalogAccount || revealedDecision.scope !== catalogReturnScope() ||
@@ -7894,7 +7940,7 @@ function renderCatalog(calendarChanged = false) {
   catalogThreads = threads;
   catalogOptions = options;
   catalogColors = colors;
-  if (grouping === "project" || (query && !link && !exactId))
+  if (grouping === "project" || (query && !link && !exactId && terminalNumber === null))
     void client.loadProjectNames();
   const previewHeading = $("session-preview-heading");
   const headingText = filter === "drafts" ? "Unsent draft" : "Preview";
@@ -7924,7 +7970,7 @@ function renderCatalog(calendarChanged = false) {
       pendingDirectoryFilter = "";
     }
   }
-  const match = catalogMatch;
+  const match = terminalNumber === null ? catalogMatch : null;
   const terminalGroups = catalogShown && (isTerminalFilter(filter) || browsedTerminalOwners.size)
     ? workspaceTerminal.terminalsByOwner(false) : null;
   const counts = {
@@ -8032,7 +8078,10 @@ function renderCatalog(calendarChanged = false) {
     const shells = terminalGroups && catalogTerminalState(thread) ? terminalGroups.get(thread.id) : undefined;
     const ringingShells = filter === "ringing" ? shells?.filter(item => item.bellId !== undefined) : undefined;
     const searchableShells = isTerminalFilter(filter) && !exactId ? ringingShells ?? shells : undefined;
-    const matchingShells = match ? searchableShells?.filter(item => match.test(item.name) || match.test(item.program)) : undefined;
+    const matchingShells = terminalNumber !== null
+      ? searchableShells?.filter(item => item.number === terminalNumber)
+      : match ? searchableShells?.filter(item => match.test(item.name) || match.test(item.program)) : undefined;
+    if (terminalNumber !== null && !matchingShells?.length) continue;
     const visibleShells = matchingShells?.length ? matchingShells : ringingShells;
     if (
       match &&
@@ -8123,7 +8172,7 @@ function renderCatalog(calendarChanged = false) {
           const face = node.firstElementChild;
           updateRowTerminal(node, thread, search.title);
           updateRowTerminalMatches(node, thread, search.title, query, match, visibleShells);
-          updateOwnerTerminalList(node, thread, search.title, query, match, shells, visibleShells);
+          updateOwnerTerminalList(node, thread, search.title, query, match, terminalNumber === null ? shells : undefined, visibleShells);
           if (face.dataset.color !== color) {
             let marker = face.querySelector(".row-title > .session-color-swatch");
             if (color) {
