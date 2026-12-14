@@ -145,7 +145,7 @@ Opening a session loads its latest turn first. You can reply or steer as soon as
 
 Choose **Failed** in the session list to see sessions whose latest turn failed, including those currently showing **Error**. Search for text shown under **Failure reason** in the list or in **Find a session**. Starting a retry removes the previous failure from the filter and search results.
 
-Spawned agents appear under the session that created them. Choose the agent count below a session to expand its branch. Each branch starts collapsed, including nested agents. Searching for an agent reveals the matching branch.
+Spawned agents appear under the session that created them. Choose the agent count below a session to expand its branch. Each branch starts collapsed, including nested agents. From a session row, press **Right Arrow** to expand its branch and again to focus its first child. **Left Arrow** collapses an open branch or moves from a child to its parent’s agent count. Searching for an agent reveals the matching branch.
 
 The session list shows **Last active**. Hover over a time to see the exact local date and time. **New session** lists recent directories by the last activity in each one.
 
