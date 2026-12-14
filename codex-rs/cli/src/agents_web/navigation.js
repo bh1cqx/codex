@@ -630,6 +630,15 @@ function showMenuChoice(menu, item) {
   else if (choice.top < top) menu.scrollTop -= top - choice.top;
 }
 
+export function downloadTextFile(text, filename, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function installSelectionCopy({
   getFormat,
   feedback,
@@ -1028,7 +1037,7 @@ function sessionColorsMenu({ current, apply }, targets, dismiss, place) {
   return { group, sync };
 }
 
-function installMenuKeys(menu, dismiss) {
+export function installMenuKeys(menu, dismiss) {
   let prefix = "";
   let lastTyped = 0;
   menu.addEventListener("keydown", (event) => {
