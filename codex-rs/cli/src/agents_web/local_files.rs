@@ -408,10 +408,13 @@ pub(super) async fn directories(
         .into_iter()
         .map(|name| json!({"path": path.join(&name), "name": name}))
         .collect();
-    Ok(
-        Json(json!({"path": path, "parent": path.parent(), "directories": folders}))
-            .into_response(),
-    )
+    Ok(Json(json!({
+        "path": path,
+        "parent": path.parent(),
+        "root": path.ancestors().last(),
+        "directories": folders,
+    }))
+    .into_response())
 }
 
 pub(super) async fn preview(
