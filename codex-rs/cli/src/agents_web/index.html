@@ -1680,6 +1680,18 @@
       <p id="terminal-folder-unavailable" hidden>Folder unavailable</p>
       <div class="actions"><button type="button" class="secondary" id="terminal-folders-close">Close</button></div>
     </dialog>
+    <dialog id="terminal-pair-dialog" aria-labelledby="terminal-pair-title" aria-describedby="terminal-pair-owner">
+      <h2 id="terminal-pair-title">Choose terminals for a split</h2>
+      <p><bdi id="terminal-pair-owner"></bdi></p>
+      <label>First pane<select id="terminal-pair-first" class="answer-field"></select></label>
+      <label>Second pane<select id="terminal-pair-second" class="answer-field"></select></label>
+      <p id="terminal-pair-status" role="status" hidden></p>
+      <div class="actions">
+        <button type="button" class="secondary" id="terminal-pair-swap" disabled>Swap choices</button>
+        <button type="button" class="secondary" id="terminal-pair-cancel">Cancel</button>
+        <button type="button" class="primary" id="terminal-pair-apply" aria-controls="terminal-screens" disabled>Show split</button>
+      </div>
+    </dialog>
     <dialog id="terminal-name-dialog" aria-labelledby="terminal-name-title">
       <form>
         <h2 id="terminal-name-title">Rename terminal</h2>
