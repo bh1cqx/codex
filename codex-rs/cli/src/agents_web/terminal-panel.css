@@ -873,6 +873,40 @@ xterm-stylesheet,
   :is(.session-terminals-toggle, .session-terminal-pair) { min-height: 44px; }
 }
 
+#terminal-switch-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(32rem, calc(100% - 16px));
+  max-height: calc(100dvh - 12px);
+  overflow: hidden;
+}
+.terminal-switch-heading { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; }
+.terminal-switch-heading h2, #terminal-switch-empty { margin: 0; }
+#terminal-switch-close { min-width: 32px; min-height: 32px; font-size: 20px; }
+#terminal-switch-query { flex: none; width: 100%; }
+#terminal-switch-results { min-height: 0; max-height: 22rem; overflow: auto; overscroll-behavior: contain; }
+#terminal-switch-results button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+#terminal-switch-results button[aria-selected="true"] { border-color: var(--accent); background: var(--selected); }
+#terminal-switch-results button:hover { background: var(--selected); }
+#terminal-switch-results small, #terminal-switch-empty { color: var(--muted); }
+@media (pointer: coarse) {
+  #terminal-switch-dialog :is(input, button) { min-height: 44px; }
+  #terminal-switch-query { font-size: 16px; }
+}
+@media (max-height: 420px) {
+  #terminal-switch-dialog[open] { gap: 4px; padding: 8px 12px; }
+}
+
 #terminal-pair-dialog[open] {
   display: grid;
   gap: 8px;
