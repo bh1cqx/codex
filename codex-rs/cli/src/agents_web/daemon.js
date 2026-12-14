@@ -141,6 +141,7 @@ const NAMED_SOURCES = ["cli", "vscode", ...SOURCES[1]];
 const PINS_CHANGED =
   "Pinned sessions changed. Refresh their order and try again.";
 export const THREAD_PAGE = 25;
+const AGENT_INDEX_PAGE = 100;
 const CATALOG_READ_TIMEOUT_MS = 30_000;
 const CATALOG_PAGE_TTL_MS = 60_000;
 const METADATA_READ_CONCURRENCY = 8;
@@ -711,6 +712,35 @@ function readReceipt(value) {
         position.turnId))
   )
     return value;
+}
+
+export function recordedAgentParent(thread) {
+  const spawn = thread.source?.subAgent?.thread_spawn;
+  if (thread.threadSource != null && thread.threadSource !== "subagent")
+    return null;
+  if (spawn == null) {
+    if (thread.source != null || thread.threadSource !== "subagent") return null;
+  } else if (typeof spawn !== "object" || Array.isArray(spawn)) return null;
+  const nested = spawn?.parent_thread_id;
+  if (
+    thread.parentThreadId != null &&
+    nested != null &&
+    thread.parentThreadId !== nested
+  )
+    return null;
+  const id = thread.parentThreadId ?? nested;
+  return id && id === exactSessionId(id) && id !== thread.id ? id : null;
+}
+
+export function spawnedSessionParent(thread) {
+  if (!thread || thread.ephemeral || thread.archived || thread.attachedToThreadId || thread.forkedFromId) return null;
+  // Older catalog rows can carry just the protocol's dedicated subagent parent ID.
+  if ((thread.source == null || thread.source === "subAgent") &&
+      (thread.threadSource == null || thread.threadSource === "subagent")) {
+    const parent = exactSessionId(thread.parentThreadId);
+    return parent && parent !== thread.id ? parent : null;
+  }
+  return recordedAgentParent(thread);
 }
 
 export function canAcceptCatalogInput(thread) {
@@ -1470,6 +1500,7 @@ export function createAgentClient({
   let visible = THREAD_PAGE;
   let catalogCreationOrder = null;
   let listing, catalogPeer, sessionBatch;
+  let catalogAgents;
   const projectNames = new Map();
   let projectLookup, projectListing;
   let recentArchive;
@@ -4326,6 +4357,98 @@ export function createAgentClient({
     return page;
   }
 
+  // Discover older children without making the first catalog page wait for every agent.
+  async function discoverCatalogAgents(peer) {
+    if (!daemonVersionAtLeast(daemonVersion, 168) || state.connection !== "connected") return;
+    const account = catalogAccount, prior = catalogAgents;
+    const same = prior?.peer === peer && prior.account === account;
+    if (same && (prior.loading || Date.now() < prior.expires)) return;
+    const scan = catalogAgents = { peer, account, loading: true, expires: 0,
+      rows: same ? prior.rows : new Map(), removed: new Set() };
+    const current = () => catalogAgents === scan && socket === peer && catalogAccount === account;
+    const rows = new Map(), cursors = new Set();
+    let cursor;
+    try {
+      do {
+        const page = await request("thread/list", { sourceKinds: ["subAgentThreadSpawn"], modelProviders: [],
+          currentAccountOnly: true, archived: false, useStateDbOnly: true, limit: AGENT_INDEX_PAGE,
+          ...(cursor && { cursor }) });
+        if (!current() || !Array.isArray(page?.data) || page.data.length > AGENT_INDEX_PAGE) return;
+        for (const row of page.data) {
+          if (!row?.id || row.id !== exactSessionId(row.id) || !activeOriginSession(row) || !spawnedSessionParent(row)) continue;
+          if (!scan.removed.has(row.id)) rows.set(row.id, { ...row, readState: readReceipt(page.readStates?.[row.id]) });
+        }
+        cursor = page.nextCursor;
+        if (cursor != null && (typeof cursor !== "string" || !cursor || cursors.has(cursor))) return;
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+      for (const id of scan.removed) rows.delete(id);
+      const previous = scan.rows;
+      scan.rows = rows;
+      // An unrelated agent discovered on another page does not change this catalog view.
+      const known = new Set(state.threads.map(row => row.id));
+      const changedFamily = [...previous, ...rows].some(([id, row]) =>
+        (known.has(id) || known.has(spawnedSessionParent(row))) &&
+        (previous.get(id)?.updatedAt !== rows.get(id)?.updatedAt ||
+          spawnedSessionParent(previous.get(id)) !== spawnedSessionParent(rows.get(id))));
+      if (changedFamily) {
+        await listing?.promise;
+        if (current()) void refresh(true).catch(report);
+      }
+    } catch {
+      // Ordinary catalog pages also carry spawn links on older hosts.
+    } finally {
+      scan.loading = false;
+      scan.expires = Date.now() + CATALOG_PAGE_TTL_MS;
+    }
+  }
+
+  async function includeCatalogFamilies(candidates, stored, listed, fresh, peer, current) {
+    const index = catalogAgents?.peer === peer && catalogAgents.account === catalogAccount ? catalogAgents.rows : null;
+    const known = new Map(index);
+    for (const [id, row] of stored) known.set(id, row);
+    const families = new Map();
+    for (const row of known.values()) {
+      const parent = spawnedSessionParent(row);
+      if (!parent) continue;
+      if (!families.has(parent)) families.set(parent, []);
+      families.get(parent).push(row);
+    }
+    const attempted = new Set();
+    let frontier = [...candidates.values()];
+    function add(row, next) {
+      if (!row || candidates.has(row.id) || !activeOriginSession(row) || !row.status?.type) return;
+      candidates.set(row.id, row);
+      listed.add(row.id);
+      fresh.add(row.id);
+      next.push(row);
+    }
+    while (frontier.length) {
+      const next = [], missing = new Set();
+      for (const row of frontier) {
+        for (const child of families.get(row.id) || []) add(child, next);
+        const parent = spawnedSessionParent(row);
+        if (!parent || candidates.has(parent) || attempted.has(parent)) continue;
+        if (known.has(parent)) add(known.get(parent), next);
+        else if (acceptsListIds && daemonVersionAtLeast(daemonVersion, 168)) missing.add(parent);
+        attempted.add(parent);
+      }
+      const ids = [...missing];
+      for (let i = 0; i < ids.length; i += THREAD_LIST_ID_LIMIT) {
+        let wanted = ids.slice(i, i + THREAD_LIST_ID_LIMIT);
+        for (const kinds of [NAMED_SOURCES, SOURCES[0]]) {
+          if (!wanted.length || !current()) break;
+          const page = await listIdPage(wanted, peer, kinds);
+          if (!page || !current()) break;
+          for (const row of page.data) add({ ...row, readState: readReceipt(page.readStates?.[row.id]) }, next);
+          wanted = wanted.filter(id => !candidates.has(id));
+        }
+      }
+      if (!current()) return;
+      frontier = next;
+    }
+  }
+
   async function listLoadedMetadata(
     ids,
     peer,
@@ -4598,23 +4721,6 @@ export function createAgentClient({
     openingOrigin = null;
   }
 
-  function recordedAgentParent(thread) {
-    const spawn = thread.source?.subAgent?.thread_spawn;
-    if (thread.threadSource != null && thread.threadSource !== "subagent")
-      return null;
-    if (spawn == null) {
-      if (thread.source != null || thread.threadSource !== "subagent") return null;
-    } else if (typeof spawn !== "object" || Array.isArray(spawn)) return null;
-    const nested = spawn?.parent_thread_id;
-    if (
-      thread.parentThreadId != null &&
-      nested != null &&
-      thread.parentThreadId !== nested
-    )
-      return null;
-    const id = thread.parentThreadId ?? nested;
-    return id && id === exactSessionId(id) && id !== thread.id ? id : null;
-  }
 
   function catalogAgentParent(child) {
     if (
@@ -5801,6 +5907,7 @@ export function createAgentClient({
       return Promise.resolve();
     }
     if (listing) return listing.promise;
+    if (!recentOnly && catalogAgents) catalogAgents.expires = 0;
     const reuseOlder = recentOnly && !historyChanged;
     historyChanged = false;
     const batch = {
@@ -5956,6 +6063,8 @@ export function createAgentClient({
           );
           if (!current()) return;
         }
+        await includeCatalogFamilies(candidates, stored, listed, fresh, peer, currentListing);
+        if (!currentListing() || batch.filterPage !== filterPage) return;
         const rows = new Map();
         unreadReceiptsUnavailable = pages.some((page) => page.missingReceipts);
         for (const row of batch.created.values()) candidates.set(row.id, row);
@@ -6074,6 +6183,7 @@ export function createAgentClient({
         previewQueue = state.threads.filter(needsPreview);
         changed();
         loadPreviews();
+        void discoverCatalogAgents(peer);
       })
       .catch((error) => {
         if (!currentListing()) return;
@@ -8463,6 +8573,8 @@ export function createAgentClient({
     const id = p.threadId;
     if (id && method === "serverRequest/resolved") onRequestResolved?.(id, p.requestId);
     if (id && (method === "thread/archived" || method === "thread/deleted")) {
+      catalogAgents?.removed.add(id);
+      catalogAgents?.rows.delete(id);
       if (
         childAgentVisit?.current() &&
         (childAgentVisit.loading || childAgentVisit.rows.has(id))
