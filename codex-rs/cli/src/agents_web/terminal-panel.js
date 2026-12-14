@@ -831,7 +831,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   if (!enabled) return {
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {},
     canReadSessionOutput: () => false, sessionBell: () => undefined, sessionFolderNumber: () => undefined, showSessionFolders() {},
-    hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionIdsWithTerminals,
+    hasSessionTerminal: () => false, sessionTerminalState: () => undefined, matchingTerminals: () => new Map(), sessionIdsWithTerminals,
   };
   const files = openFile && installTerminalFileOpener(openFile);
   const folders = installTerminalFolders(folderButton, () => active, copyText);
@@ -874,6 +874,14 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       session.latest.setAttribute("aria-label", "Jump to latest output in " + label);
     }
     if (session === active) tabs.title = label;
+    if (session.threadId) {
+      const readable = Boolean(session.term), program = session.reportedTitle || "";
+      const previous = session.catalogLabel;
+      if (!previous || previous.label !== label || previous.program !== program || previous.readable !== readable) {
+        session.catalogLabel = { number: session.number, name: name || session.shell || "Terminal", label, program, readable };
+        onSessionStateChange?.("labels");
+      }
+    }
     folders.update(session);
     if (nextBell()?.number === session.number) bellButton.title = "Show " + label;
   }
@@ -1903,6 +1911,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function remove(session) {
     if (!sessions.delete(session.number)) return;
+    if (session.threadId) onSessionStateChange?.("labels");
     folders.close(session);
     clearBell(session);
     outputReader.close(session);
@@ -2062,10 +2071,13 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       });
       term.onBell(() => ring(session));
       term.onTitleChange((title) => {
-        session.reportedTitle = terminalName(title);
-        if (!session.customName) labelSession(session);
+        const name = terminalName(title);
+        if (session.reportedTitle === name) return;
+        session.reportedTitle = name;
+        labelSession(session);
       });
       term.open(surface);
+      labelSession(session);
       if (threadId) onSessionStateChange?.();
       surface.addEventListener("paste", () => clearPasteModifier(session), true);
       term.attachCustomKeyEventHandler(acceptTerminalKey);
@@ -2176,6 +2188,21 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     }
     return running ?? closed;
   }
+  function matchingTerminals(pattern) {
+    const owners = new Map();
+    for (const session of sessions.values()) {
+      const item = session.catalogLabel;
+      if (!item || !(pattern.test(item.name) || pattern.test(item.program))) continue;
+      const matches = owners.get(session.threadId);
+      if (matches) matches.push(item);
+      else owners.set(session.threadId, [item]);
+    }
+    return owners;
+  }
+  function exactTerminal(threadId, item) {
+    const session = sessions.get(item.number);
+    return session?.threadId === threadId && session?.catalogLabel === item ? session : undefined;
+  }
   function updateSessionState(threadId) {
     if (!threadId) return;
     const terminal = sessionTerminal(threadId);
@@ -2189,12 +2216,13 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function show(
     opener = document.activeElement,
-    { newShell = false, threadId, existingFor, bellId, terminalPair, split = false, single = false, maximize = false, latest = false, returnFocus } = {},
+    { newShell = false, threadId, existingFor, bellId, terminalMatch, terminalPair, split = false, single = false, maximize = false, latest = false, returnFocus } = {},
   ) {
     if (!enabled) return;
     const bell = bellId === undefined ? null : nextBell(existingFor);
     if (bellId !== undefined && bell?.id !== bellId) return;
-    const existing = bell ? sessions.get(bell.number) : existingFor && sessionTerminal(existingFor);
+    const existing = terminalMatch ? exactTerminal(existingFor, terminalMatch)
+      : bell ? sessions.get(bell.number) : existingFor && sessionTerminal(existingFor);
     if (existingFor !== undefined && !existing) return;
     const retained = terminalPair?.map(slot => slot.reuse ? sessionTerminal(slot.threadId) : null);
     if (terminalPair?.some((slot, i) => slot.reuse && !retained[i])) return;
@@ -2468,11 +2496,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     active.term.focus();
   };
   return {
-    show, reset, restoreDock, setDraftTarget,
+    show, reset, restoreDock, setDraftTarget, matchingTerminals,
     canReadSessionOutput: id => Boolean(sessionTerminal(id, { withOutput: true })),
     readSessionOutput(id, options) {
       if (options?.bellId === undefined) {
-        outputReader.open(sessionTerminal(id, { withOutput: true }), options);
+        const session = options?.terminalMatch ? exactTerminal(id, options.terminalMatch) : sessionTerminal(id, { withOutput: true });
+        outputReader.open(session, options);
         return;
       }
       const bell = nextBell(id);
