@@ -853,7 +853,7 @@ xterm-stylesheet,
 
 
 .session-terminals-browser { padding: 0 14px 6px; background: var(--surface); }
-.session-terminals-toggle {
+:is(.session-terminals-toggle, .session-terminal-pair) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -864,12 +864,35 @@ xterm-stylesheet,
   background: transparent;
   font-size: var(--other-font-size, 13px);
 }
-.session-terminals-toggle:is(:hover, :focus-visible) { background: var(--selected); }
+:is(.session-terminals-toggle, .session-terminal-pair):is(:hover, :focus-visible) { background: var(--selected); }
+.session-terminal-pair { margin-inline-start: 4px; }
 .session-terminals-toggle .icon { width: 12px; height: 12px; }
 .session-terminals-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
 .session-terminals-browser .row-terminal-matches { padding: 4px 0 2px; }
 @media (pointer: coarse) {
-  .session-terminals-toggle { min-height: 44px; }
+  :is(.session-terminals-toggle, .session-terminal-pair) { min-height: 44px; }
+}
+
+#terminal-pair-dialog[open] {
+  display: grid;
+  gap: 8px;
+  width: min(32rem, calc(100% - 16px));
+  max-height: calc(100dvh - 12px);
+  overflow: auto;
+}
+#terminal-pair-dialog :is(h2, p, .actions) { margin: 0; }
+#terminal-pair-dialog p { max-height: 3.8em; overflow: auto; color: var(--muted); overflow-wrap: anywhere; }
+#terminal-pair-dialog label { display: grid; gap: 4px; min-width: 0; }
+#terminal-pair-dialog select { width: 100%; min-width: 0; }
+#terminal-pair-dialog .actions { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
+#terminal-pair-dialog .actions button { min-width: 0; padding-inline: 8px; white-space: normal; }
+#terminal-pair-swap { justify-self: start; max-width: 100%; }
+@media (pointer: coarse) {
+  #terminal-pair-dialog :is(select, button) { min-height: 44px; }
+  #terminal-pair-dialog select { font-size: 16px; }
+}
+@media (max-height: 420px) {
+  #terminal-pair-dialog[open] { gap: 4px; padding: 8px 12px; }
 }
 
 @media (pointer: coarse) {
