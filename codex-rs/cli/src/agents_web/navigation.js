@@ -1208,8 +1208,8 @@ export function installStatusFilters() {
   observer.observe(space);
   observer.observe(buttons[0]);
   phone.addEventListener("change", fit);
-  function sync(filter, draftAvailable, counts, draftHint) {
-    const next = JSON.stringify([filter, draftAvailable, counts, draftHint]);
+  function sync(filter, draftAvailable, counts, draftHint, hasTerminals) {
+    const next = JSON.stringify([filter, draftAvailable, counts, draftHint, hasTerminals]);
     if (signature === next) return;
     let refit = signature === undefined || active !== filter;
     signature = next;
@@ -1218,6 +1218,7 @@ export function installStatusFilters() {
     eligible = buttons.filter(
       ({ dataset: { filter: key } }) =>
         (key !== "drafts" || draftAvailable) &&
+        (key !== "terminals" || hasTerminals || key === active) &&
         (key !== "failed" || counts.failed > 0 || key === active),
     );
     for (const [index, button] of buttons.entries()) {
