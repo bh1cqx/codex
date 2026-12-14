@@ -2380,6 +2380,51 @@ export function sessionSearchPattern(query, { global = false } = {}) {
     : null;
 }
 
+export function literalSearchRanges(text, query) {
+  const starts = [], ends = [];
+  if (!query || query.length > 2 * text.length) return { starts, ends };
+  if (query.length <= 2048) {
+    for (const match of text.matchAll(sessionSearchPattern(query, { global: true }))) {
+      starts.push(match.index);
+      ends.push(match.index + match[0].length);
+    }
+    return { starts, ends };
+  }
+  // A selected wrapped line can exceed the engine's regexp size limit. Use
+  // the same Unicode case equivalence one character at a time for long terms.
+  const chars = Array.from(query), patterns = new Map();
+  function equal(a, b) {
+    if (a === b) return true;
+    let pattern = patterns.get(a);
+    if (!pattern) { pattern = sessionSearchPattern(a); patterns.set(a, pattern); }
+    return pattern.test(b);
+  }
+  const prefix = new Uint32Array(chars.length);
+  let length = 0;
+  for (let i = 1; i < chars.length; i++) {
+    while (length && !equal(chars[length], chars[i])) length = prefix[length - 1];
+    if (equal(chars[length], chars[i])) length++;
+    prefix[i] = length;
+  }
+  // Retain the input's UTF-16 positions for the last query-length characters.
+  const positions = new Uint32Array(chars.length);
+  let slot = 0, offset = 0;
+  length = 0;
+  for (const ch of text) {
+    positions[slot] = offset;
+    slot = (slot + 1) % chars.length;
+    offset += ch.length;
+    while (length && !equal(chars[length], ch)) length = prefix[length - 1];
+    if (equal(chars[length], ch)) length++;
+    if (length === chars.length) {
+      starts.push(positions[slot]);
+      ends.push(offset);
+      length = 0;
+    }
+  }
+  return { starts, ends };
+}
+
 export function* pendingSessionQuestions(thread, state) {
   if (!canAcceptCatalogInput(thread)) return;
   const live = state.selectedId === thread.id && state.activeQuestionTitles;
