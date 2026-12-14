@@ -302,10 +302,12 @@ function setSwitcherChildren(parent, children) {
     parent.replaceChildren(...children);
 }
 
-function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal) {
+function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, readTerminal) {
   const trigger = document.getElementById("terminal-switch"), dialog = document.getElementById("terminal-switch-dialog");
   const query = document.getElementById("terminal-switch-query"), list = document.getElementById("terminal-switch-results");
   const empty = document.getElementById("terminal-switch-empty");
+  const title = document.getElementById("terminal-switch-title");
+  const showMode = document.getElementById("terminal-switch-show-mode"), readMode = document.getElementById("terminal-switch-read-mode");
   let view, pressed, escapePress, composing = false;
 
   function close(restore = false) {
@@ -325,8 +327,25 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal) {
       target?.focus({ preventScroll: true });
     }
   }
-  function choose(session) {
+  function choose(session, read = view?.read) {
     if (!view || !session || sessions.get(session.number) !== session || !view.matches.includes(session)) return;
+    if (read) {
+      if (!session.term) return;
+      const visit = view, text = query.value;
+      const caret = [query.selectionStart, query.selectionEnd, query.selectionDirection];
+      highlight(session, true);
+      query.focus({ preventScroll: true });
+      readTerminal(session, {
+        parentDialog: dialog,
+        returnFocus() {
+          if (view !== visit || !dialog.open) return;
+          if (query.value === text) query.setSelectionRange(...caret);
+          return query;
+        },
+        closeParent() { if (view === visit) close(); },
+      });
+      return;
+    }
     const { opener } = view;
     close();
     showTerminal(session, opener);
@@ -340,8 +359,8 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal) {
       query.removeAttribute("aria-activedescendant");
       return;
     }
-    if (!view.target || view.target.session !== session || view.target.query !== query.value)
-      view.target = { session, query: query.value };
+    if (!view.target || view.target.session !== session || view.target.query !== query.value || view.target.read !== view.read)
+      view.target = { session, query: query.value, read: view.read };
     if (row.getAttribute("aria-selected") !== "true") row.setAttribute("aria-selected", "true");
     if (query.getAttribute("aria-activedescendant") !== row.id) query.setAttribute("aria-activedescendant", row.id);
     if (reveal) row.scrollIntoView({ block: "nearest" });
@@ -364,7 +383,8 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal) {
       activateOnEnterRelease(row, () => { if (current()) choose(session); }, current);
       view.rows.set(session, row);
     }
-    if (row.action?.query !== query.value) row.action = { query: query.value };
+    if (!row.action || row.action.query !== query.value || row.action.read !== view.read)
+      row.action = { query: query.value, read: view.read };
     const details = ["Terminal " + session.number, session.threadId ? "Session terminal" : "Standalone"];
     if (session.finished) details.push("Closed");
     if (session === currentSession()) details.push("Current");
@@ -385,7 +405,7 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal) {
     const matches = [], rows = [];
     for (const option of tabs.options) {
       const session = sessions.get(Number(option.value));
-      if (!session) continue;
+      if (!session || (view.read && !session.term)) continue;
       const name = session.customName || session.reportedTitle || session.directoryName || session.shell || "Terminal";
       const program = session.reportedTitle || session.shell || "";
       if (exact ? session.number !== Number(exact[1]) :
@@ -402,10 +422,18 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal) {
     highlight(selected, reveal || selected !== view.selected);
     empty.hidden = matches.length > 0;
   }
-  function open(opener, initial = "") {
+  function setMode(read) {
+    view.read = read;
+    title.textContent = read ? "Read terminal output" : "Switch terminal";
+    showMode.setAttribute("aria-pressed", String(!read));
+    readMode.setAttribute("aria-pressed", String(read));
+    empty.textContent = read ? "No matching terminal output" : "No matching terminals";
+  }
+  function open(opener, initial = "", read = false) {
     if (view) return true;
     if (!sessions.size || document.querySelector("dialog[open]")) return false;
     view = { opener, previousFocus: document.activeElement, rows: new Map(), matches: [], selected: currentSession() };
+    setMode(read);
     query.value = initial;
     dialog.showModal();
     update(true);
@@ -417,13 +445,13 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal) {
   query.addEventListener("compositionend", () => { composing = false; if (view) update(true); });
   query.onblur = () => { pressed = undefined; };
   query.onkeydown = event => {
-    if (!view || composing || isCompositionKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (!view || composing || isCompositionKey(event) || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "Enter") {
       event.preventDefault();
-      if (!event.repeat) pressed = view.target;
+      if (!event.repeat) pressed = { choice: view.target, read: view.read || event.shiftKey };
       return;
     }
-    if (!view.matches.length || !["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(event.key)) return;
+    if (event.shiftKey || !view.matches.length || !["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(event.key)) return;
     event.preventDefault();
     const index = view.matches.indexOf(view.selected);
     const step = event.key.endsWith("Down") ? 1 : -1;
@@ -432,12 +460,20 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal) {
   };
   query.onkeyup = event => {
     if (event.key !== "Enter") return;
-    const target = pressed;
+    const press = pressed;
     pressed = undefined;
-    if (!target || composing || isCompositionKey(event) || view?.target !== target) return;
+    if (!press?.choice || composing || isCompositionKey(event) || view?.target !== press.choice) return;
     event.preventDefault();
-    choose(target.session);
+    choose(press.choice.session, press.read);
   };
+  for (const button of [showMode, readMode]) {
+    activateOnEnterRelease(button, () => {
+      if (!view) return;
+      setMode(button === readMode);
+      update(true);
+      query.focus({ preventScroll: true });
+    }, () => view);
+  }
   activateOnEnterRelease(trigger, () => open(trigger), currentSession);
   activateOnEnterRelease(document.getElementById("terminal-switch-close"), () => dialog.close(), () => view);
   dialog.addEventListener("keydown", event => {
@@ -1002,7 +1038,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     selectOutputLines(range.firstLine, line, false);
   }
   function closeOutput(restoreFocus = false) {
-    const returnFocus = reading?.returnFocus;
+    const returnFocus = reading?.returnFocus, parentDialog = reading?.parentDialog;
     find.close();
     if (reading?.range) setLineSelectionMode(false);
     if (reading) files?.close(reading.session);
@@ -1013,9 +1049,11 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     if (outputDialog.open) outputDialog.close();
     updateDraft();
     // A catalog refresh can remove the row that opened the native dialog.
-    if (restoreFocus && returnFocus && !document.querySelector("dialog[open]") &&
-        (document.activeElement === document.body || outputDialog.contains(document.activeElement)))
-      returnFocus()?.focus({ preventScroll: true });
+    const focused = document.activeElement;
+    const canRestore = parentDialog?.open
+      ? focused === document.body || parentDialog.contains(focused)
+      : !document.querySelector("dialog[open]") && (focused === document.body || outputDialog.contains(focused));
+    if (restoreFocus && returnFocus && canRestore) returnFocus()?.focus({ preventScroll: true });
   }
   function positionOutput(text, start, end, direction) {
     let top = 0;
@@ -1028,12 +1066,12 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     outputField.setSelectionRange(start, end, direction);
     outputField.scrollTop = start === text.length ? outputField.scrollHeight : top;
   }
-  function readOutput(session, { ownerTitle, returnFocus, bellRow } = {}) {
+  function readOutput(session, { ownerTitle, returnFocus, bellRow, parentDialog, closeParent } = {}) {
     if (!session?.term || outputDialog.open) return;
     const { text, start, end, folders } = terminalOutputSnapshot(session, bellRow);
     const lines = [0];
     for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines.push(at + 1);
-    reading = { session, returnFocus, ownerTitle, folders, lines };
+    reading = { session, returnFocus, ownerTitle, folders, lines, parentDialog, closeParent };
     setLineSelectionMode(false);
     outputRange.disabled = !text;
     find.toggle.disabled = !text;
@@ -1056,7 +1094,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     if (!action) return;
     const owner = reading;
     addToDraft(action.target.id, outputField.value.slice(action.start, action.end), {
-      beforeFocus: () => closeOutput(),
+      beforeFocus: () => { closeOutput(); owner.closeParent?.(); },
       onError(error) {
         if (reading !== owner || !outputDialog.open) return;
         reading.failedAction = action;
@@ -1205,7 +1243,6 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   const files = openFile && installTerminalFileOpener(openFile);
   const folders = installTerminalFolders(folderButton, () => active, copyText);
   const actions = installTerminalActions(panel, () => active, placeSessionControls);
-  const switcher = installTerminalSwitcher(sessions, tabs, () => active, (session, opener) => show(opener, { pickedTerminal: session }));
   const pairChooser = installSessionTerminalPair(ownedTerminals, preferredOwnerPair, (chosen, options) => {
     if (chosen.some(session => !session.catalogLabel || sessions.get(session.number) !== session)) return;
     const opener = options.returnFocus?.() ?? options.opener;
@@ -1217,6 +1254,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   const outputReader = installOutputReader(readButton, {
     currentSession: () => active, currentDraft: () => draftTarget, copyText, addToDraft, files,
   });
+  const switcher = installTerminalSwitcher(sessions, tabs, () => active,
+    (session, opener) => show(opener, { pickedTerminal: session }), outputReader.open);
   const splitOptions = document.createElement("optgroup");
   const otherOptions = document.createElement("optgroup");
   otherOptions.label = "Other terminals";
