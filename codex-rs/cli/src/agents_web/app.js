@@ -3271,6 +3271,18 @@ function catalogReadAction(receipt) {
     revision: receipt.revision,
   };
 }
+function terminalPairLabel(count) {
+  return count === 2 ? "Show both terminals in a split" : "Choose terminals for a split";
+}
+function openCatalogTerminalPair(id, key, opener) {
+  const thread = sessionById(id);
+  if (!catalogTerminalState(thread)) return;
+  const row = $(`session-entry-${id}`)?.querySelector(".session-row");
+  workspaceTerminal.chooseSessionPair(id, key, {
+    opener, ownerTitle: threadTitle(thread),
+    returnFocus: captureTerminalCatalogFocus(opener) ?? captureTerminalCatalogFocus(row),
+  });
+}
 function actionsFor(id) {
   const thread = sessionById(id);
   if (!thread) return [];
@@ -3282,9 +3294,14 @@ function actionsFor(id) {
     ? [{ key: "terminal-output", label: "Read terminal output", icon: "wrap-lines", dialog: "terminal-output-dialog",
          revision: { account: state.catalogAccount } }]
     : [];
-  if (listed && catalogTerminalState(thread) && workspaceTerminal.sessionTerminalCount(id) > 1)
+  const shellCount = listed && catalogTerminalState(thread) ? workspaceTerminal.sessionTerminalCount(id) : 0;
+  if (shellCount > 1) {
     terminalOutput.push({ key: "browse-terminals", label: "Browse session terminals", icon: "terminal",
       revision: { account: state.catalogAccount } });
+    terminalOutput.push({ key: "pair-session-terminals", label: terminalPairLabel(shellCount), icon: "terminal",
+      dialog: shellCount > 2 ? "terminal-pair-dialog" : undefined,
+      revision: { account: state.catalogAccount, pair: workspaceTerminal.sessionPairKey(id) } });
+  }
   const singleTerminal = listed && catalogTerminalState(thread) && workspaceTerminal.singleTerminalNumber(id);
   if (singleTerminal) terminalOutput.push({ key: "rename-terminal", label: "Rename terminal", icon: "edit-name",
     dialog: "terminal-name-dialog", revision: { account: state.catalogAccount, number: singleTerminal } });
@@ -3520,6 +3537,10 @@ async function runRowAction(id, key, revision) {
       else if (key === "terminal-folders") workspaceTerminal.showSessionFolders(id, revision.number, options);
       else workspaceTerminal.readSessionOutput(id, { ...options, bellId: revision.bellId });
     }
+    return;
+  }
+  if (key === "pair-session-terminals") {
+    if (revision?.account === state.catalogAccount) openCatalogTerminalPair(id, revision.pair, document.activeElement);
     return;
   }
   if (key === "browse-terminals") {
@@ -5914,12 +5935,14 @@ function updateOwnerTerminalList(entry, thread, title, query, match, shells, vis
   if (!browser) {
     browser = entry.terminalBrowser = el("div", "session-terminals-browser");
     const toggle = el("button", "session-terminals-toggle"), group = el("div", "row-terminal-matches");
+    const pair = el("button", "session-terminal-pair");
+    pair.type = "button";
     toggle.type = "button";
     toggle.append(icon("chevron"), el("span"));
     group.id = "owner-terminals-" + id;
     group.setAttribute("role", "group");
     toggle.setAttribute("aria-controls", group.id);
-    browser.append(toggle, group);
+    browser.append(toggle, pair, group);
     entry.append(browser);
     const account = state.catalogAccount;
     const current = () => {
@@ -5929,6 +5952,11 @@ function updateOwnerTerminalList(entry, thread, title, query, match, shells, vis
           browser.query !== catalogQueryText().trim()) return null;
       return browser.action;
     };
+    const pairKey = () => current()?.open && !pair.hidden ? workspaceTerminal.sessionPairKey(id) : undefined;
+    activateOnEnterRelease(pair, () => {
+      const key = pairKey(), row = entry.querySelector(".session-row");
+      if (key && currentCatalogResult(row) === row) openCatalogTerminalPair(id, key, pair);
+    }, pairKey);
     function toggleList() {
       const action = current(), row = entry.querySelector(".session-row");
       if (!action || currentCatalogResult(row) !== row || action !== current()) return;
@@ -5948,6 +5976,13 @@ function updateOwnerTerminalList(entry, thread, title, query, match, shells, vis
     };
   }
   const toggle = browser.firstElementChild, group = browser.lastElementChild;
+  const pair = toggle.nextElementSibling, pairLabel = terminalPairLabel(shells.length);
+  pair.hidden = !expanded;
+  if (pair.textContent !== pairLabel) pair.textContent = pairLabel;
+  pair.setAttribute("aria-label", pairLabel + " · " + title);
+  pair.setAttribute("aria-controls", shells.length === 2 ? "workspace-terminal" : "terminal-pair-dialog");
+  if (shells.length > 2) pair.setAttribute("aria-haspopup", "dialog");
+  else pair.removeAttribute("aria-haspopup");
   const count = others.length;
   const label = count + (visible?.length ? " other terminal" : " terminal") + (count === 1 ? "" : "s");
   if (toggle.lastChild.textContent !== label) toggle.lastChild.textContent = label;
@@ -6834,6 +6869,7 @@ function catalogFocusTarget(list, order, id, control = ".session-row") {
 
 function catalogRowControl(opener) {
   if (opener?.matches(".session-terminals-toggle")) return ".session-terminals-toggle";
+  if (opener?.matches(".session-terminal-pair")) return ".session-terminal-pair";
   const terminal = opener?.dataset.terminalMatch;
   if (terminal) return `[data-terminal-match="${CSS.escape(terminal)}"]`;
   return [".row-terminal", ".row-more", ".row-pin", ".session-row"].find(key => opener?.matches(key));
