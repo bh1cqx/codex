@@ -73,7 +73,7 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
   bindEnterRelease(button, owner, activate);
 }
 
-export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyText, addToDraft, openSession, onSessionStateChange }) {
+export function installWorkspaceTerminal({ enabled, connect, beforeOpen, captureReturnFocus, copyText, addToDraft, openSession, onSessionStateChange }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
     launch = byId("toggle-workspace-terminal");
@@ -1062,7 +1062,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
             : "Shell exited."),
       );
     } else if (frame.method === "web/terminal/accountChanged") {
-      reset();
+      reset({ restoreFocus: false });
     }
   }
   function addSession(threadId, name = "") {
@@ -1213,8 +1213,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   function workspaceControl(element) {
     return outsideTerminal(element) && !element.closest('dialog, [role="menu"], [popover]');
   }
+  const focusTargetFor = element => captureReturnFocus?.(element) ?? element;
   document.addEventListener("focusin", ({ target }) => {
-    if (!panel.hidden && workspaceControl(target)) returnFocusTarget = target;
+    if (!panel.hidden && workspaceControl(target)) returnFocusTarget = focusTargetFor(target);
   });
   function hide() {
     if (panel.hidden) return;
@@ -1232,8 +1233,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     updateSelectionActions();
     launch.setAttribute("aria-expanded", "false");
     const focused = document.activeElement;
+    const saved = returnFocusTarget;
+    returnFocusTarget = undefined;
     if (outsideTerminal(focused) && focused.getClientRects().length) return;
-    const previous = typeof returnFocusTarget === "function" ? returnFocusTarget() : returnFocusTarget;
+    const previous = typeof saved === "function" ? saved() : saved;
     const target =
       previous?.isConnected &&
       previous !== document.body &&
@@ -1276,7 +1279,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (existingFor !== undefined && !existing) return;
     const retained = terminalPair?.map(slot => slot.reuse ? sessionTerminal(slot.threadId) : null);
     if (terminalPair?.some((slot, i) => slot.reuse && !retained[i])) return;
-    if (panel.hidden || workspaceControl(opener)) returnFocusTarget = returnFocus ?? opener;
+    if (panel.hidden || workspaceControl(opener)) returnFocusTarget = returnFocus ?? focusTargetFor(opener);
     if (panel.hidden) restoreOnHide = beforeOpen?.();
     panel.hidden = false;
     launch.setAttribute("aria-expanded", "true");
@@ -1310,7 +1313,8 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (panel.hidden) show(opener);
     else hide();
   }
-  function reset() {
+  function reset({ restoreFocus = true } = {}) {
+    if (!restoreFocus) returnFocusTarget = undefined;
     hide();
     active = null;
     panes = undefined;
@@ -1476,7 +1480,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   window.addEventListener("resize", () => {
     if (!panel.hidden) sizePanel();
   });
-  window.addEventListener("pagehide", reset);
+  window.addEventListener("pagehide", () => reset());
   document.addEventListener(
     "keydown",
     (e) => {
