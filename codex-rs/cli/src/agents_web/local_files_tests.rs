@@ -396,3 +396,82 @@ async fn pseudo_files_and_magic_paths_are_unavailable() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn working_directory_picker_uses_the_session_hosts_listing() -> anyhow::Result<()> {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let fixture = Fixture::new().await?;
+    let listener = tokio::net::UnixListener::bind(&fixture.state.socket)?;
+    let cwd = fixture.home.path().to_owned();
+    let expected = cwd.clone();
+    let daemon = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await?;
+        let mut peer = tokio_tungstenite::accept_async(socket).await?;
+        while let Some(frame) = peer.next().await {
+            let request: Value = serde_json::from_str(frame?.to_text()?)?;
+            let id = &request["id"];
+            match request["method"].as_str() {
+                Some("initialize") => {
+                    peer.send(Message::text(json!({"id":id,"result":{}}).to_string()))
+                        .await?
+                }
+                Some("initialized") => {}
+                Some("fs/readDirectory") => {
+                    assert_eq!(request["params"], json!({"path":expected}));
+                    let entries = json!([
+                        {"fileName":"unseen folder","isDirectory":true,"isFile":false},
+                        {"fileName":"notes.txt","isDirectory":false,"isFile":true},
+                        {"fileName":".settings","isDirectory":true,"isFile":false}
+                    ]);
+                    peer.send(Message::text(
+                        json!({"id":id,"result":{"entries":entries}}).to_string(),
+                    ))
+                    .await?;
+                    break;
+                }
+                method => panic!("unexpected request {method:?}"),
+            }
+        }
+        anyhow::Ok(())
+    });
+    let url = format!("{}/local-file/directories", fixture.origin);
+    let request = || {
+        fixture
+            .client
+            .post(&url)
+            .header(header::ORIGIN, &fixture.origin)
+    };
+    assert_eq!(
+        request().json(&json!({})).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request()
+            .bearer_auth(TOKEN)
+            .json(&json!({"path":"relative"}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let listing: Value = request()
+        .bearer_auth(TOKEN)
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    daemon.await??;
+    assert_eq!(
+        listing,
+        json!({
+            "path":cwd, "parent":cwd.parent(),
+            "directories":[{"name":".settings","path":cwd.join(".settings")},{"name":"unseen folder","path":cwd.join("unseen folder")}]
+        })
+    );
+    Ok(())
+}

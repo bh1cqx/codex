@@ -305,6 +305,7 @@ fn routes(state: Arc<WebState>) -> Router {
     Router::new()
         .route("/rpc", get(upgrade))
         .route("/local-file/preview", post(local_files::preview))
+        .route("/local-file/directories", post(local_files::directories))
         .route("/local-file/download", post(local_files::prepare))
         .route("/local-file/download/{ticket}", get(local_files::download))
         .fallback(get(static_asset))
@@ -346,6 +347,10 @@ const JS_MODULES: &[(&str, &str)] = &[
         include_str!("agents_web/viewer-display.js"),
     ),
     ("/navigation.js", include_str!("agents_web/navigation.js")),
+    (
+        "/directory-picker.js",
+        include_str!("agents_web/directory-picker.js"),
+    ),
     ("/row-actions.js", include_str!("agents_web/row-actions.js")),
     ("/diff.js", include_str!("agents_web/diff.js")),
     ("/diff-panel.js", include_str!("agents_web/diff-panel.js")),
