@@ -240,7 +240,7 @@ export function terminalFileAt(text, offset) {
 }
 
 export function terminalReportedDirectory(value, fileHost) {
-  if (typeof value !== "string" || value.length > MAX_TERMINAL_FILE_REFERENCE_LENGTH || !/^file:\/\//i.test(value) || /[?#\\\u0000-\u001f\u007f]/.test(value) ||
+  if (typeof value !== "string" || value.length > MAX_TERMINAL_FILE_REFERENCE_LENGTH || !/^file:\/\/[^/]*\//i.test(value) || /[?#\\\u0000-\u001f\u007f]/.test(value) ||
       /%(?:2f|5c)/i.test(value)) return null;
   try {
     const url = new URL(value);
