@@ -687,3 +687,46 @@ xterm-stylesheet,
     clip-path: inset(50%);
   }
 }
+.row-terminal-matches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px 8px;
+  background: var(--surface);
+}
+.row-terminal-match {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.row-terminal-match button {
+  margin: 0;
+  padding: 4px 8px;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+}
+.row-terminal-match button:is(:hover, :focus-visible) { background: var(--selected); }
+.row-terminal-match .terminal-match-show {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink);
+  text-align: start;
+}
+.terminal-match-show .icon { flex: none; color: var(--accent); }
+.terminal-match-label { min-width: 0; overflow-wrap: anywhere; }
+.terminal-match-label small { display: block; color: var(--muted); }
+.row-terminal-match .terminal-match-read { flex: none; border-inline-start: 1px solid var(--line); }
+.catalog:has(.row-terminal-matches) { container: terminal-results / size; }
+@container terminal-results (max-height: 10rem) {
+  /* An open dock can leave barely one row of space. Keep both shortcuts reachable below the results. */
+  .catalog-jump-slot { position: static; }
+}
+@media (pointer: coarse) {
+  .row-terminal-match button { min-height: 44px; min-width: 44px; }
+}
