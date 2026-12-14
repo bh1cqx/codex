@@ -131,6 +131,9 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {},
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined,
   };
+  const splitOptions = document.createElement("optgroup");
+  const otherOptions = document.createElement("optgroup");
+  otherOptions.label = "Other terminals";
 
   // A console command or selector can move focus while its key is still down.
   // Let xterm repeat keys that were pressed in the focused shell.
@@ -814,8 +817,28 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     updateTheme,
   );
 
+  function setSwitcherChildren(parent, children) {
+    if (parent.childElementCount !== children.length ||
+        children.some((child, index) => parent.children[index] !== child))
+      parent.replaceChildren(...children);
+  }
+  function updateSwitcher() {
+    const pair = panes ?? collapsedPanes;
+    if (!pair) {
+      if (splitOptions.parentElement === tabs)
+        tabs.replaceChildren(...Array.from(sessions.values(), session => session.option));
+      return;
+    }
+    const label = panes ? "Split panes" : "Saved split";
+    if (splitOptions.label !== label) splitOptions.label = label;
+    const others = Array.from(sessions.values()).filter(session => !pair.includes(session));
+    setSwitcherChildren(splitOptions, pair.map(session => session.option));
+    setSwitcherChildren(otherOptions, others.map(session => session.option));
+    setSwitcherChildren(tabs, others.length ? [splitOptions, otherOptions] : [splitOptions]);
+  }
   function layoutPanes() {
     const layoutChanged = screens.hasAttribute("data-split") !== Boolean(panes);
+    updateSwitcher();
     for (const entry of sessions.values()) {
       const slot = panes?.indexOf(entry) ?? -1;
       entry.host.hidden = panes ? slot < 0 : entry !== active;
