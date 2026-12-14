@@ -125,6 +125,39 @@ async function check(browser, touch) {
       assert.equal(await manual.evaluate(el => el.selectionEnd), "Résumé on screen\nagain".length);
       await hit(dialog.getByRole("button", { name: "Close" }));
     }
+    await page.evaluate(() => { window.denyCopy = false; });
+    async function copyLine(lineRow, expected) {
+      const { x, y } = await cellPoint(lineRow, 2);
+      if (touch) {
+        for (let tap = 0; tap < 3; tap++) await page.touchscreen.tap(x, y);
+      } else {
+        await page.mouse.click(x, y, { clickCount: 3 });
+      }
+      await expect(copy).toBeVisible();
+      await hit(copy);
+      await expect.poll(() => page.evaluate(() => window.copied.at(-1))).toBe(expected);
+    }
+    await copyLine(row, "Résumé on screen");
+
+    await tab.selectOption("2");
+    await hit(panel.getByRole("button", { name: "Maximize terminal panel" }));
+    const longLine = "Build started " + "checking files ".repeat(12) + "and finished";
+    shells[1]({ method: "web/terminal/output", params: {
+      data: Buffer.from("\r\n" + longLine + "\r\nReady\r\n$ ").toString("base64"),
+    } });
+    const startRow = rows.locator(":scope > div").filter({ hasText: "Build started" });
+    await expect(startRow).toBeVisible();
+    await expect(startRow).not.toContainText("and finished");
+    await copyLine(startRow, longLine);
+    if (touch) {
+      const cell = await cellPoint(startRow, 2);
+      await page.touchscreen.tap(cell.x, cell.y);
+      await page.touchscreen.tap(cell.x, cell.y);
+      await hit(copy);
+      await expect.poll(() => page.evaluate(() => window.copied.at(-1))).toBe("Build");
+      await page.touchscreen.tap(cell.x, cell.y);
+      await expect(copy).toBeHidden();
+    }
     assert.deepEqual(writes, ["\x03"]);
   } finally { await page.close(); }
 }
