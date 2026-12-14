@@ -1,5 +1,5 @@
 import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileAt, terminalFileReference, terminalReportedDirectory } from "./diff.js";
-import { downloadTextFile, exactTerminalNumber, installMenuKeys, isCompositionKey, literalSearchRanges, placeContextMenu, scrollByPage } from "./navigation.js";
+import { downloadTextFile, exactTerminalNumber, installDialogMenu, isCompositionKey, literalSearchRanges, placeContextMenu, scrollByPage } from "./navigation.js";
 
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
@@ -200,44 +200,6 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
   bindEnterRelease(button, owner, activate);
 }
 
-function installTerminalMenu(trigger, menu, owner, initialChoice) {
-  const dialog = trigger.closest("dialog");
-  function place() {
-    if (menu.hidden) return;
-    const box = trigger.getBoundingClientRect();
-    placeContextMenu(menu, { x: box.right, y: box.bottom + 4, endAligned: true });
-  }
-  const resize = new ResizeObserver(place);
-  function close(restore = false) {
-    if (menu.hidden) return false;
-    resize.disconnect();
-    window.visualViewport?.removeEventListener("resize", place);
-    if (menu.matches(":popover-open")) menu.hidePopover();
-    menu.hidden = true;
-    trigger.setAttribute("aria-expanded", "false");
-    if (restore) trigger.focus({ preventScroll: true });
-    return true;
-  }
-  const resetKeys = installMenuKeys(menu, close);
-  activateOnEnterRelease(trigger, () => {
-    if (close(true) || !dialog.open || !owner()) return;
-    resetKeys();
-    menu.hidden = false;
-    menu.showPopover();
-    place();
-    resize.observe(dialog);
-    window.visualViewport?.addEventListener("resize", place);
-    trigger.setAttribute("aria-expanded", "true");
-    initialChoice().focus({ preventScroll: true });
-  }, owner);
-  function dismissOutside(event) {
-    if (!trigger.parentElement.contains(event.target)) close();
-  }
-  dialog.addEventListener("pointerdown", dismissOutside);
-  dialog.addEventListener("focusin", dismissOutside);
-  return close;
-}
-
 function installTerminalActions(panel, currentSession, placeControls) {
   const slot = document.getElementById("terminal-controls-slot");
   const group = slot.firstElementChild, tabs = document.getElementById("terminal-tabs");
@@ -350,8 +312,10 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
   const stateMenu = document.getElementById("terminal-switch-states");
   const choices = [...stateMenu.querySelectorAll("[data-state]")];
   let view, pressed, escapePress, composing = false;
-  const closeStates = installTerminalMenu(stateButton, stateMenu, () => view,
-    () => stateMenu.querySelector('[aria-checked="true"]'));
+  const closeStates = installDialogMenu(stateButton, stateMenu, {
+    activate: activateOnEnterRelease, owner: () => view,
+    first: () => stateMenu.querySelector('[aria-checked="true"]'),
+  });
 
   function setState(choice) {
     view.state = choice.dataset.state;
@@ -1004,7 +968,9 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     }
     if (focused && !action && outputDialog.open) outputField.focus({ preventScroll: true });
   }
-  const closeDownloads = installTerminalMenu(download, menu, () => reading, () => allOutput);
+  const closeDownloads = installDialogMenu(download, menu, {
+    activate: activateOnEnterRelease, owner: () => reading, first: () => allOutput,
+  });
   function downloadOwner() { return !menu.hidden && outputDialog.open && reading; }
   function selectedDownload() {
     const action = downloadOwner() && copyAction();
