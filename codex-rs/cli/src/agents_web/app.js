@@ -3273,6 +3273,10 @@ function actionsFor(id) {
   const links = [copyLinkAction];
   const listed =
     catalogOwner === state.catalogAccount && state.threads.includes(thread);
+  const terminalOutput = listed && catalogTerminalState(thread) && workspaceTerminal.canReadSessionOutput(id)
+    ? [{ key: "terminal-output", label: "Read terminal output", icon: "wrap-lines", dialog: "terminal-output-dialog",
+         revision: { account: state.catalogAccount } }]
+    : [];
   if (canPreviewCatalogSession(id))
     links.unshift({ key: "preview", label: "Preview session", icon: "thought" });
   if (canReviewDecision(thread))
@@ -3307,7 +3311,7 @@ function actionsFor(id) {
         ]
       : [];
   if (state.connection !== "connected")
-    return [...directory, ...links, copy];
+    return [...terminalOutput, ...directory, ...links, copy];
   const parent = listed && client.catalogAgentParent(id);
   const listedTerminal = listed && !accountResetting && !thread.archived && client.hasCatalogMembership(id);
   return [
@@ -3351,6 +3355,7 @@ function actionsFor(id) {
       ? [{ key: "session-terminal", label: "Show session terminal", icon: "terminal",
            revision: { account: state.catalogAccount } }]
       : []),
+    ...terminalOutput,
     ...(listedTerminal && terminalDirectoryId(thread)
       ? [{ key: "terminal-here", label: "New terminal here", icon: "terminal",
            revision: { account: state.catalogAccount, cwd: thread.cwd } }]
@@ -3483,6 +3488,16 @@ async function runRowAction(id, key, revision) {
     return openSessionOrigin(id, "parent", revision.parent, true).catch(showError);
   }
   if (key === "child-agents") return findChildAgents(id);
+  if (key === "terminal-output") {
+    if (revision?.account === state.catalogAccount) {
+      const row = $(`session-entry-${id}`)?.querySelector(".session-row");
+      workspaceTerminal.readSessionOutput(id, {
+        ownerTitle: threadTitle(thread),
+        returnFocus: captureTerminalCatalogFocus(document.activeElement) ?? captureTerminalCatalogFocus(row),
+      });
+    }
+    return;
+  }
   if (key === "session-terminal") {
     if (revision?.account === state.catalogAccount) workspaceTerminal.show(document.activeElement, { existingFor: id });
     return;
