@@ -107,6 +107,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     findClose = byId("terminal-find-close");
   const sessions = new Map();
   const sessionStates = new Map();
+  let sessionIdsWithTerminals = [];
   let active,
     sessionLookup,
     pendingPaste,
@@ -133,7 +134,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
   launch.disabled = !enabled;
   if (!enabled) return {
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {},
-    hasSessionTerminal: () => false, sessionTerminalState: () => undefined,
+    hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionIdsWithTerminals,
   };
   const splitOptions = document.createElement("optgroup");
   const otherOptions = document.createElement("optgroup");
@@ -1259,9 +1260,11 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     if (!threadId) return;
     const terminal = sessionTerminal(threadId);
     const next = terminal && (terminal.finished ? "closed" : "open");
-    if (sessionStates.get(threadId) === next) return;
+    const previous = sessionStates.get(threadId);
+    if (previous === next) return;
     if (next) sessionStates.set(threadId, next);
     else sessionStates.delete(threadId);
+    if (!previous || !next) sessionIdsWithTerminals = [...sessionStates.keys()];
     onSessionStateChange?.();
   }
   function show(
@@ -1535,5 +1538,6 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, copyTex
     show, reset, restoreDock, setDraftTarget,
     hasSessionTerminal: id => sessionStates.has(id),
     sessionTerminalState: id => sessionStates.get(id),
+    get sessionIdsWithTerminals() { return sessionIdsWithTerminals; },
   };
 }
