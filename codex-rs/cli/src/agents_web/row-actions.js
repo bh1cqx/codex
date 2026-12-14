@@ -108,7 +108,7 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
     visibleIds = [];
     const retained = new Set();
     let group;
-    for (const entry of list.children) {
+    for (const entry of list.querySelectorAll(".group-row, .session-entry")) {
       if (entry.classList.contains("group-row")) {
         const label = entry.querySelector(".group-select");
         group = null;

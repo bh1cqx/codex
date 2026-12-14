@@ -14,6 +14,11 @@ const spawn = (parentId) => ({
 });
 const menuLabel = "Open parent session";
 
+async function expandChild(page, missingParent = false) {
+  for (const id of missingParent ? [parent] : [root, parent])
+    await page.locator(`button[aria-controls="session-agent-children-${id}"]`).click();
+}
+
 function host({ readOnly, conflict, unavailable, holdInitialPage, version = "0.174.0" }) {
   const sessions = [child, root, lookalike, parent].map((threadId, i) => ({
     id: threadId,
@@ -119,6 +124,7 @@ async function check(
   try {
     await api.setup(page);
     await page.goto(`${origin}/#token=test`);
+    await expandChild(page, unavailable);
     const row = page.locator(`.session-row[data-thread-id="${child}"]`);
     if (phone) await row.tap();
     else await row.click();
@@ -272,6 +278,7 @@ async function fromCatalog(browser, phone) {
       await action.waitFor();
     }
     const activate = () => phone ? action.tap() : action.press("Enter");
+    await expandChild(page);
     await menu();
     await activate();
     await page.waitForURL((url) => url.searchParams.get("thread") === parent);
