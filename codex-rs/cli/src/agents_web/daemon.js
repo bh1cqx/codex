@@ -2700,25 +2700,39 @@ export function createAgentClient({
           ? savedViewCapability
           : undefined;
       const terminalView = params.view?.filter === "terminals";
+      const ringingView = params.view?.filter === "ringing";
+      if (ringingView && known && !known.ringing)
+        throw new Error("This host cannot save Ringing views.");
       if (terminalView && known && !known.terminals)
         throw new Error("This host cannot save Terminals views.");
-      const includeTerminals = known?.terminals || terminalView;
+      const includeRinging = known?.ringing || ringingView;
+      const includeTerminals = known?.terminals || terminalView || includeRinging;
       if (known?.enabled || includeTerminals || (action === "list" && !known)) {
         try {
           const extended = { ...params, includeNoColor: true };
-          let result = await request(method, includeTerminals ? { ...extended, includeTerminals: true } : extended);
+          if (includeTerminals) extended.includeTerminals = true;
+          if (includeRinging) extended.includeRinging = true;
+          let result = await request(method, extended);
           if (action === "list" && !includeTerminals && result?.supportsTerminalViews === true) {
             if (!current()) throw new Error("The session catalog changed. Reopen Saved views.");
-            result = await request(method, { ...extended, includeTerminals: true });
+            extended.includeTerminals = true;
+            result = await request(method, extended);
+          }
+          if (action === "list" && extended.includeTerminals && !includeRinging && result?.supportsRingingTerminalViews === true) {
+            if (!current()) throw new Error("The session catalog changed. Reopen Saved views.");
+            result = await request(method, { ...extended, includeRinging: true });
           }
           if (current()) {
             savedViewCapability = {
               peer, account, enabled: result?.supportsNoColor === true,
               terminals: result?.supportsTerminalViews === true,
+              ringing: result?.supportsRingingTerminalViews === true,
             };
           }
           return result;
         } catch (error) {
+          if (ringingView && [-32601, -32602].includes(error.code) && current())
+            throw new Error("This host cannot save Ringing views.");
           if (action !== "list" || ![-32601, -32602].includes(error.code) || !current())
             throw error;
           savedViewCapability = { peer, account, enabled: false };
