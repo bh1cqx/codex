@@ -1584,15 +1584,34 @@
         <h2 id="terminal-output-title">Terminal output</h2>
         <button id="terminal-output-file" type="button" class="secondary" aria-haspopup="dialog"
           aria-controls="file-preview terminal-file-dialog" hidden>Open file</button>
+        <button id="terminal-output-find-toggle" type="button" class="secondary" aria-label="Find in terminal output"
+          aria-expanded="false" aria-controls="terminal-output-find" aria-keyshortcuts="Control+f Meta+f"
+          title="Find in terminal output (Ctrl+F or ⌘F)">Find</button>
       </div>
+      <form id="terminal-output-find" role="search" aria-label="Search terminal output" hidden>
+        <div class="terminal-output-search-controls">
+          <input id="terminal-output-query" class="answer-field" type="search" aria-label="Find text in terminal output"
+            aria-describedby="terminal-output-find-count" placeholder="Find in output" autocomplete="off" spellcheck="false"/>
+          <button id="terminal-output-prev" class="secondary" type="button" aria-label="Previous output match"
+            title="Previous match (Shift+Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#arrow-up"/></svg></button>
+          <button id="terminal-output-next" class="secondary" type="button" aria-label="Next output match"
+            title="Next match (Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#arrow-down"/></svg></button>
+        </div>
+        <div id="terminal-output-result" hidden>
+          <output id="terminal-output-find-count" for="terminal-output-query" aria-live="polite" aria-atomic="true"></output>
+          <span class="terminal-output-excerpt">
+            <span class="terminal-output-prefix" dir="rtl"><bdi id="terminal-output-before"></bdi></span><mark id="terminal-output-word" dir="auto"></mark><bdi id="terminal-output-after"></bdi>
+          </span>
+        </div>
+      </form>
       <label for="terminal-output-text">Output from <bdi id="terminal-output-name"></bdi></label>
       <textarea id="terminal-output-text" class="answer-field" aria-describedby="terminal-output-hint"
         readonly autofocus spellcheck="false"></textarea>
       <p id="terminal-output-hint" role="status" hidden></p>
       <p id="terminal-output-draft-error" class="dialog-error" role="alert" hidden></p>
       <div class="actions">
-        <button id="terminal-output-range" type="button" class="secondary" aria-pressed="false">Select lines</button>
-        <button id="terminal-output-copy" type="button" class="primary"><span>Copy all</span><span>Copy selection</span></button>
+        <button id="terminal-output-range" type="button" class="secondary" aria-pressed="false" aria-label="Select lines"><span class="terminal-output-wide-label">Select </span>lines</button>
+        <button id="terminal-output-copy" type="button" class="primary"><span>Copy all</span><span>Copy<span class="terminal-output-wide-label"> selection</span></span></button>
         <button id="terminal-output-add-draft" type="button" class="secondary" aria-controls="message" hidden disabled>
           <span>Add to draft</span><span><bdi></bdi><small hidden></small></span>
         </button>

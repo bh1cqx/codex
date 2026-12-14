@@ -136,8 +136,19 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   min-height: 44px;
   margin-bottom: 6px;
 }
-.terminal-output-heading h2 { margin: 0; }
+.terminal-output-heading h2 { margin: 0; margin-inline-end: auto; }
 .terminal-output-heading button { flex: none; }
+#terminal-output-find { flex: none; margin-bottom: 6px; }
+.terminal-output-search-controls, #terminal-output-result { display: flex; align-items: center; gap: 4px; }
+#terminal-output-query { flex: 1; min-width: 0; width: auto; margin: 0; }
+.terminal-output-search-controls button { flex: none; min-width: 32px; }
+#terminal-output-find-toggle[aria-expanded="true"] { border-color: var(--focus); }
+#terminal-output-result { min-height: 1.5em; gap: 8px; margin-top: 2px; }
+#terminal-output-find-count { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.terminal-output-excerpt { display: flex; flex: 1; align-items: baseline; min-width: 0; overflow: hidden; font: 12px/1.4 var(--mono); }
+.terminal-output-excerpt > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.terminal-output-prefix { flex: 0 1 auto; max-width: 28%; text-align: left; }
+#terminal-output-word { flex: none; max-width: 100%; color: var(--attention); background: var(--attention-bg); }
 #terminal-output-dialog[open] {
   display: flex;
   flex-direction: column;
@@ -190,8 +201,32 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 #terminal-output-copy[data-selection] > :first-child { visibility: hidden; }
 #terminal-output-hint { margin-top: 6px; color: var(--muted); }
 #terminal-output-range[aria-pressed="true"] { border-color: var(--focus); }
+@media (max-height: 420px) {
+  #terminal-output-dialog[open]:has(#terminal-output-find:not([hidden])) {
+    width: min(52rem, calc(100% - 8px));
+    height: min(42rem, calc(100dvh - 8px));
+    max-height: calc(100dvh - 8px);
+    padding: 6px 8px;
+  }
+  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) .terminal-output-heading,
+  #terminal-output-find { margin-bottom: 2px; }
+  #terminal-output-result { min-height: 18px; }
+  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) label {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) .actions { flex-wrap: nowrap; gap: 3px; margin-top: 4px; }
+  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) .actions button { min-width: 44px; padding-inline: 4px; }
+  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) .terminal-output-wide-label { display: none; }
+  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) #terminal-output-range { text-transform: capitalize; }
+  #terminal-output-dialog:has(#terminal-output-find:not([hidden])) #terminal-output-add-draft { min-width: 0; overflow: hidden; }
+}
 @media (pointer: coarse) {
   #terminal-output-text { font-size: 16px; }
+  #terminal-output-query { min-height: 44px; font-size: 16px; }
+  .terminal-output-search-controls button { min-width: 44px; }
   :is(#terminal-output-dialog, #terminal-file-dialog) button { min-height: 44px; }
 }
 #terminal-folders {
