@@ -109,6 +109,12 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
   display: block;
   overflow-wrap: anywhere;
 }
+#terminal-output-dialog label:has(#terminal-output-name[title]) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 #terminal-output-text {
   flex: 1;
   min-height: 44px;
