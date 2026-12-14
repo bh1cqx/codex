@@ -878,6 +878,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   let draftTarget = null;
   const dock = byId("terminal-dock"), maximizeButton = byId("terminal-maximize");
   const splitButton = byId("terminal-split"), paneDivider = byId("terminal-pane-divider");
+  const swapButton = byId("terminal-swap");
   const stacked = matchMedia("(max-width: 559px)");
   const shortTouch = matchMedia("(pointer: coarse) and (max-height: 480px)");
   const nameDialog = byId("terminal-name-dialog"),
@@ -2006,6 +2007,13 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     }
     screens.toggleAttribute("data-split", Boolean(panes));
     paneDivider.hidden = !panes;
+    swapButton.hidden = !panes && !collapsedPanes;
+    const swapLabel = panes ? "Swap terminal panes" : "Swap saved split panes";
+    if (swapButton.title !== swapLabel) {
+      swapButton.setAttribute("aria-label", swapLabel);
+      swapButton.title = swapLabel;
+      swapButton.textContent = panes ? "Swap panes" : swapLabel;
+    }
     splitButton.setAttribute("aria-pressed", String(Boolean(panes)));
     if (panes) splitButton.title = "Show the focused terminal alone";
     else if (collapsedPanes) splitButton.title = "Restore both terminal panes";
@@ -2398,9 +2406,10 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   }
   function show(
     opener = document.activeElement,
-    { newShell = false, threadId, existingFor, bellId, terminalMatch, terminalPair, split = false, newSplit = false, single = false, maximize = false, latest = false, returnFocus } = {},
+    { newShell = false, threadId, existingFor, bellId, terminalMatch, terminalPair, split = false, newSplit = false, swap = false, single = false, maximize = false, latest = false, returnFocus } = {},
   ) {
     if (!enabled) return;
+    if (swap && !panes && !collapsedPanes) return false;
     const bell = bellId === undefined ? null : terminalMatch ? bells.get(terminalMatch.number) : nextBell(existingFor);
     if (bellId !== undefined && bell?.id !== bellId) return;
     const existing = terminalMatch ? exactTerminal(existingFor, terminalMatch)
@@ -2414,6 +2423,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     launch.setAttribute("aria-expanded", "true");
     if (maximize && !panel.hasAttribute("data-maximized")) setMaximized(true);
     else sizePanel();
+    if (swap) return swapPanes(true);
     if (existing) {
       const pair = panes ?? collapsedPanes;
       const owner = existing.threadId;
@@ -2534,6 +2544,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     paneDivider.setAttribute("aria-valuetext", percent + "% for the first terminal");
     scheduleFit();
   }
+  stacked.addEventListener("change", () => sizePanes());
   paneDivider.onpointerdown = event => {
     if (event.button !== 0 || !event.isPrimary || paneDrag || !panes) return;
     event.preventDefault();
@@ -2561,6 +2572,29 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       sizePanes(next);
     }
   };
+  function swapTarget() {
+    const pair = panes ?? collapsedPanes;
+    return pair && `${panes ? "open" : "saved"}-${pair[0].number}-${pair[1].number}`;
+  }
+  function swapPanes(focus = false) {
+    const pair = panes ?? collapsedPanes;
+    if (!pair) return false;
+    const swapped = [pair[1], pair[0]];
+    if (panes) panes = swapped;
+    else collapsedPanes = swapped;
+    paneDrag = undefined;
+    // Keep each terminal's preferred width and height when it moves to the other slot.
+    paneShares = { columns: 100 - paneShares.columns, rows: 100 - paneShares.rows };
+    if (actions.open) actions.close(true);
+    select(active, focus && findBar.hidden);
+    if (focus && !findBar.hidden) findQuery.focus({ preventScroll: true });
+    return true;
+  }
+  swapButton.onpointerdown = event => {
+    if (event.isPrimary && event.button === 0) event.preventDefault();
+  };
+  activateOnEnterRelease(swapButton, () => swapPanes(), swapTarget);
+  bindEnterRelease(paneDivider, swapTarget, () => swapPanes());
   function showPair() {
     if (!active || panes) return;
     if (collapsedPanes) {
