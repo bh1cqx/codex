@@ -1608,9 +1608,19 @@
       <textarea id="terminal-output-text" class="answer-field" aria-describedby="terminal-output-hint"
         readonly autofocus spellcheck="false"></textarea>
       <p id="terminal-output-hint" role="status" hidden></p>
+      <form id="terminal-output-numbers" aria-label="Select numbered output lines" hidden>
+        <label>From<input id="terminal-output-from" class="answer-field" type="number" inputmode="numeric"
+          min="1" step="1" aria-label="From line number" aria-describedby="terminal-output-bounds" required/></label>
+        <label>Through<input id="terminal-output-through" class="answer-field" type="number" inputmode="numeric"
+          min="1" step="1" aria-label="Through line number (optional)" aria-describedby="terminal-output-bounds" placeholder="Optional"/></label>
+        <button id="terminal-output-go" class="secondary" type="submit" disabled>Go</button>
+        <span id="terminal-output-bounds"></span>
+      </form>
       <p id="terminal-output-draft-error" class="dialog-error" role="alert" hidden></p>
       <div class="actions">
-        <button id="terminal-output-range" type="button" class="secondary" aria-pressed="false" aria-label="Select lines"><span class="terminal-output-wide-label">Select </span>lines</button>
+        <button id="terminal-output-range" type="button" class="secondary" aria-pressed="false" aria-label="Select lines"
+          aria-keyshortcuts="Control+g Meta+g" aria-controls="terminal-output-numbers"
+          title="Select lines by position or number (Ctrl+G or ⌘G)"><span class="terminal-output-wide-label">Select </span>lines</button>
         <button id="terminal-output-copy" type="button" class="primary"><span>Copy all</span><span>Copy<span class="terminal-output-wide-label"> selection</span></span></button>
         <button id="terminal-output-add-draft" type="button" class="secondary" aria-controls="message" hidden disabled>
           <span>Add to draft</span><span><bdi></bdi><small hidden></small></span>
