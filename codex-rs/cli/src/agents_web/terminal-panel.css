@@ -246,9 +246,9 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 }
 .terminal-output-heading h2 { margin: 0; margin-inline-end: auto; }
 .terminal-output-heading button { flex: none; }
-.terminal-output-download { position: relative; flex: none; }
+.terminal-output-download, .terminal-switch-state { flex: none; }
 #terminal-output-download { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
-#terminal-output-download-menu { position: absolute; inset-inline-end: 0; top: calc(100% + 4px); }
+#terminal-output-download-menu, #terminal-switch-states { inset: auto; margin: 0; }
 @media (max-width: 520px) {
   .terminal-output-heading { gap: 4px; }
   .terminal-output-heading > button, #terminal-output-download { min-width: 44px; padding-inline: 4px; }
@@ -890,6 +890,10 @@ xterm-stylesheet,
   overflow: hidden;
 }
 .terminal-switch-heading { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; }
+.terminal-switch-controls { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+#terminal-switch-state { display: flex; align-items: center; justify-content: space-between; gap: 3px; }
+#terminal-switch-state .icon { width: 12px; height: 12px; transform: rotate(90deg); }
+#terminal-switch-states [aria-checked="true"] { color: var(--accent); background: var(--selected); }
 .terminal-switch-modes { display: flex; flex: none; align-self: start; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; }
 .terminal-switch-modes button { padding: 4px 10px; border-radius: 4px; }
 .terminal-switch-modes [aria-pressed="true"] { color: var(--accent); background: var(--selected); }
