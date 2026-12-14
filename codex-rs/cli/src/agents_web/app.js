@@ -229,7 +229,7 @@ const workspaceTerminal = installWorkspaceTerminal({
   openFile,
   openSession: openTerminalConversation,
   onSessionStateChange(change) {
-    if (change === "labels" && (filter !== "terminals" || !catalogQueryText().trim())) return;
+    if (change === "labels" && filter !== "ringing" && (filter !== "terminals" || !catalogQueryText().trim())) return;
     catalogOptions = null;
     schedule();
   },
@@ -5001,6 +5001,7 @@ catalogLookup.onclick = async () => {
             : hasDraft(thread.id),
           hasFailedLastTurn(thread, key),
           workspaceTerminal.hasSessionTerminal(thread.id),
+          workspaceTerminal.sessionBell(thread.id) !== undefined,
         )
       );
     });
@@ -5794,16 +5795,16 @@ function updateRowTerminalMatches(entry, thread, title, query, match, terminals)
     group.setAttribute("role", "group");
     entry.append(group);
   }
-  group.setAttribute("aria-label", "Matching terminals for " + title);
-  const id = thread.id, account = state.catalogAccount;
+  group.setAttribute("aria-label", (filter === "ringing" ? "Ringing terminals for " : "Matching terminals for ") + title);
+  const id = thread.id, account = state.catalogAccount, scope = filter;
   reconcile(group, terminals.map(item => ({
     key: item.number,
-    version: [item, query, title],
+    version: [item, query, title, scope],
     build() {
       const result = el("div", "row-terminal-match");
       const show = el("button", "terminal-match-show"), label = el("bdi");
       const text = el("span", "terminal-match-label");
-      const programMatch = item.program && !match.test(item.name) && match.test(item.program);
+      const programMatch = match && item.program && !match.test(item.name) && match.test(item.program);
       markCatalogMatch(label, item.label, match);
       text.append(label);
       if (programMatch) {
@@ -5814,7 +5815,7 @@ function updateRowTerminalMatches(entry, thread, title, query, match, terminals)
       }
       show.append(icon("terminal"), text);
       const current = () => {
-        if (filter !== "terminals" || catalogQueryText().trim() !== query || state.catalogAccount !== account ||
+        if (filter !== scope || catalogQueryText().trim() !== query || state.catalogAccount !== account ||
             !result.isConnected || result.closest("[hidden], [inert]") || !result.getClientRects().length) return null;
         return catalogTerminalState(sessionById(id)) && item;
       };
@@ -5831,14 +5832,14 @@ function updateRowTerminalMatches(entry, thread, title, query, match, terminals)
         result.append(control);
       }
       bind(show, "show", "Show terminal ", "workspace-terminal", () => {
-        workspaceTerminal.show(show, { existingFor: id, terminalMatch: item });
+        workspaceTerminal.show(show, { existingFor: id, terminalMatch: item, bellId: scope === "ringing" ? item.bellId : undefined });
       });
       if (item.readable) {
         const read = el("button", "terminal-match-read", "Read");
         read.setAttribute("aria-haspopup", "dialog");
         bind(read, "read", "Read terminal output from ", "terminal-output-dialog", () => {
           workspaceTerminal.readSessionOutput(id, {
-            terminalMatch: item, ownerTitle: title, returnFocus: captureTerminalCatalogFocus(read),
+            terminalMatch: item, bellId: scope === "ringing" ? item.bellId : undefined, ownerTitle: title, returnFocus: captureTerminalCatalogFocus(read),
           });
         });
       }
@@ -7440,19 +7441,24 @@ $("session-list").addEventListener("click", (event) => {
   catalogOptions = null;
   renderCatalog();
 });
+function isTerminalFilter(value) {
+  return value === "terminals" || value === "ringing";
+}
 function localCatalogFilterIds() {
   if (filter === "drafts") return catalogDraftIds();
   if (filter === "terminals") return workspaceTerminal.sessionIdsWithTerminals;
+  if (filter === "ringing") return workspaceTerminal.sessionIdsWithBells;
   return null;
 }
-function matchesStatusFilter(group, unread, draft, failed, terminal) {
+function matchesStatusFilter(group, unread, draft, failed, terminal, ringing) {
   return (
     filter === "all" ||
     group === filter ||
     (filter === "unread" && unread) ||
     (filter === "failed" && failed) ||
     (filter === "drafts" && draft) ||
-    (filter === "terminals" && terminal)
+    (filter === "terminals" && terminal) ||
+    (filter === "ringing" && ringing)
   );
 }
 function syncFilterOwner(owner, principal) {
@@ -7610,7 +7616,7 @@ function renderCatalog(calendarChanged = false) {
     revealedDecision = undefined;
   if (
     client.catalogSearch &&
-    (client.catalogSearch.query !== query || (filter === "terminals" && client.catalogSearch.kind === "title"))
+    (client.catalogSearch.query !== query || (isTerminalFilter(filter) && client.catalogSearch.kind === "title"))
   )
     client.clearCatalogSearch();
   const localIds = localCatalogFilterIds();
@@ -7754,8 +7760,8 @@ function renderCatalog(calendarChanged = false) {
     }
   }
   const match = catalogMatch;
-  const terminalMatches = catalogShown && filter === "terminals" && match && !exactId
-    ? workspaceTerminal.matchingTerminals(match) : null;
+  const terminalGroups = catalogShown && !exactId && (filter === "ringing" || (filter === "terminals" && match))
+    ? workspaceTerminal.terminalsByOwner(filter === "ringing") : null;
   const counts = {
     all: 0,
     working: 0,
@@ -7766,6 +7772,7 @@ function renderCatalog(calendarChanged = false) {
     failed: 0,
     drafts: 0,
     terminals: 0,
+    ringing: 0,
   };
   if (catalogShown) catalogDirectoryLabels();
   const globalActivity = { working: 0, attention: 0 };
@@ -7777,11 +7784,15 @@ function renderCatalog(calendarChanged = false) {
     : state.hasMoreThreads;
   const uncheckedDrafts = moreToCheck ? draftCandidateIds() : null;
   const terminalIds = workspaceTerminal.sessionIdsWithTerminals;
+  const ringingIds = workspaceTerminal.sessionIdsWithBells;
+  const uncheckedRinging = ringingIds.length && (filter === "ringing" ? moreToCheck : state.hasMoreThreads)
+    ? new Set(ringingIds) : null;
   const uncheckedTerminals = terminalIds.length && (filter === "terminals" ? moreToCheck : state.hasMoreThreads)
     ? new Set(terminalIds) : null;
   for (const thread of threads) {
     uncheckedDrafts?.delete(thread.id);
     uncheckedTerminals?.delete(thread.id);
+    uncheckedRinging?.delete(thread.id);
     const displayStatus = catalogStatus(thread);
     const [key, label] = displayStatus;
     const lastTurnFailed = hasFailedLastTurn(thread, key);
@@ -7800,8 +7811,10 @@ function renderCatalog(calendarChanged = false) {
     if (draft) counts.drafts++;
     if (lastTurnFailed) counts.failed++;
     const terminal = workspaceTerminal.hasSessionTerminal(thread.id);
+    const ringing = terminal && workspaceTerminal.sessionBell(thread.id) !== undefined;
     if (terminal) counts.terminals++;
-    if (!catalogShown || !matchesStatusFilter(group, unread, draft, lastTurnFailed, terminal)) continue;
+    if (ringing) counts.ringing++;
+    if (!catalogShown || !matchesStatusFilter(group, unread, draft, lastTurnFailed, terminal, ringing)) continue;
     if (link) {
       if (found && thread.id === link.main) {
         const { title, detail, requested } = linkedSessionLabels(
@@ -7851,11 +7864,12 @@ function renderCatalog(calendarChanged = false) {
       match || (key === "input" && filter !== "drafts")
         ? sessionQuestion(thread, match, state)
         : undefined;
-    const matchingShells = terminalMatches && catalogTerminalState(thread) ? terminalMatches.get(thread.id) : undefined;
+    const shells = terminalGroups && catalogTerminalState(thread) ? terminalGroups.get(thread.id) : undefined;
+    const matchingShells = match ? shells?.filter(item => match.test(item.name) || match.test(item.program)) : shells;
     if (
       match &&
       !question &&
-      !matchingShells &&
+      !matchingShells?.length &&
       !savedMatch &&
       !Array.isArray(draftPreview) &&
       !sessionSearchFields(thread, projectName, statusText, failureReason).some(
@@ -7940,7 +7954,8 @@ function renderCatalog(calendarChanged = false) {
           }
           const face = node.firstElementChild;
           updateRowTerminal(node, thread, search.title);
-          updateRowTerminalMatches(node, thread, search.title, query, match, matchingShells);
+          updateRowTerminalMatches(node, thread, search.title, query, match,
+            matchingShells?.length ? matchingShells : filter === "ringing" ? shells : null);
           if (face.dataset.color !== color) {
             let marker = face.querySelector(".row-title > .session-color-swatch");
             if (color) {
@@ -8030,14 +8045,16 @@ function renderCatalog(calendarChanged = false) {
   const draftCountHint = partialDraftCount
     ? "More drafts may be in older sessions."
     : "";
-  const terminalCount = uncheckedTerminals && [...uncheckedTerminals].some(matchesCatalogColor)
-    ? `${counts.terminals}+` : counts.terminals;
+  const countWithUnchecked = (count, unchecked) =>
+    unchecked && [...unchecked].some(matchesCatalogColor) ? `${count}+` : count;
   statusFilters.sync(
     filter,
     Boolean(counts.drafts || partialDraftCount || filter === "drafts"),
-    { ...counts, drafts: draftCount, terminals: terminalCount },
+    { ...counts, drafts: draftCount, terminals: countWithUnchecked(counts.terminals, uncheckedTerminals),
+      ringing: countWithUnchecked(counts.ringing, uncheckedRinging) },
     draftCountHint,
     terminalIds.length > 0,
+    ringingIds.length > 0,
   );
   showCatalogActivity(globalActivity);
   if (!catalogShown) {
@@ -8205,6 +8222,7 @@ function renderCatalog(calendarChanged = false) {
   } else if (filterStatus === "more") {
     if (catalogDirectory) moreLabel = "Load more in this directory";
     else if (filter === "drafts") moreLabel = "Load more drafts";
+    else if (filter === "ringing") moreLabel = "Load more sessions with unread terminal bells";
     else if (filter === "terminals") moreLabel = "Load more sessions with terminals";
   }
   if (moreSessions.textContent !== moreLabel)
@@ -8232,7 +8250,7 @@ function renderCatalog(calendarChanged = false) {
   if (searchAllText.textContent !== searchAllLabel)
     searchAllText.textContent = searchAllLabel;
   const showTitleSearch =
-    filter !== "terminals" && (catalogDirectory || (!catalogColor && localIds === null));
+    !isTerminalFilter(filter) && (catalogDirectory || (!catalogColor && localIds === null));
   catalogLookup.hidden =
     !query ||
     Boolean(link?.error) ||
@@ -8338,6 +8356,8 @@ function renderCatalog(calendarChanged = false) {
         ? "Could not check older sessions in this directory."
         : filter === "drafts"
           ? "Could not check older sessions for drafts."
+          : filter === "ringing"
+            ? "Could not check older sessions for unread terminal bells."
           : filter === "terminals"
             ? "Could not check older sessions for terminals."
             : "Could not check older sessions for this color.";
@@ -8358,7 +8378,11 @@ function renderCatalog(calendarChanged = false) {
         empty.textContent = partialDraftCount
           ? "No drafts in the loaded sessions in this tab."
           : "No drafts in this tab.";
-    } else if (filter === "terminals")
+    } else if (filter === "ringing")
+      empty.textContent = !ringingIds.length ? "No session terminals have unread bells in this tab."
+        : client.hasMoreCatalogThreads ? "No loaded sessions with unread terminal bells match these filters."
+        : "No sessions with unread terminal bells match these filters.";
+    else if (filter === "terminals")
       empty.textContent = !terminalIds.length ? "This tab has no session terminals."
         : client.hasMoreCatalogThreads ? "No loaded sessions with terminals match these filters."
         : "No sessions with terminals match these filters.";
