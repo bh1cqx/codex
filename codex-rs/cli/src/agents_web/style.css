@@ -1140,6 +1140,7 @@ h1 {
   }
 }
 .session-row mark,
+.row-terminal-matches mark,
 #catalog-preview mark {
   color: var(--accent);
   background: var(--selected);
