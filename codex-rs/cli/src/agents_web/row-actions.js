@@ -9,7 +9,7 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
     mode = false,
     announcedMode = false;
   let announced = [];
-  const visibleIds = [];
+  let visibleIds = [];
   const index = new Map();
   const groups = new Map();
   // Filtering removes rows and collapsed groups hide their entries. Offscreen rows still count.
@@ -104,7 +104,8 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
   function sync() {
     index.clear();
     groups.clear();
-    visibleIds.length = 0;
+    // A terminal can keep this order for focus restoration after rows change.
+    visibleIds = [];
     const retained = new Set();
     let group;
     for (const entry of list.children) {
@@ -336,6 +337,9 @@ export function installSessionSelection(list, { onChange = () => {}, refreshGrou
     setMode,
     get selectedIds() {
       return [...selected].filter(visibleRow);
+    },
+    get visibleOrder() {
+      return visibleIds;
     },
     get count() {
       return selected.size;
