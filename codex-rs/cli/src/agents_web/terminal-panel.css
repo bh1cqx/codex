@@ -441,6 +441,7 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 #terminal-screens .xterm-viewport {
   background-color: var(--canvas);
 }
+#terminal-screens .xterm-screen[data-file-pointer] { cursor: pointer; }
 xterm-stylesheet,
 #terminal-touch-keys {
   display: none;
@@ -497,6 +498,13 @@ xterm-stylesheet,
 }
 @media (pointer: coarse) and (max-height: 480px) {
   #terminal-screens[data-split] .terminal-pane-name { min-height: 26px; }
+}
+@media (pointer: coarse) and (max-width: 559px), (pointer: coarse) and (min-height: 481px) {
+  /* Replace the touch keys in place so activating a closed pane keeps its text under the finger. */
+  #workspace-terminal:has(#terminal-screens[data-split]):has(#terminal-find[hidden]):has(#terminal-touch-keys[hidden]) #terminal-result {
+    order: 1;
+    min-height: 44px;
+  }
 }
 @media (max-width: 559px) and (max-height: 480px) {
   #terminal-dock:has(#terminal-screens[data-split]) { --terminal-height: max(70dvh, 18rem); }
