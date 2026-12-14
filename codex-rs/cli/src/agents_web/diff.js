@@ -218,6 +218,27 @@ export function terminalFileReference(value) {
   return { path, ...range };
 }
 
+// Mouse activation applies to the path under the pointer. A selection can also
+// name a file containing unquoted spaces or other shell output delimiters.
+export function terminalFileAt(text, offset) {
+  if (text.length > MAX_TERMINAL_FILE_REFERENCE_LENGTH || offset < 0 || offset >= text.length) return null;
+  const words = /\(?(?:"[^"\r\n]+"|'[^'\r\n]+'|\x60[^\x60\r\n]+\x60)(?:[:#][^\s),;]*)?\)?|\S+/gu;
+  for (const match of text.matchAll(words)) {
+    let token = match[0], start = match.index;
+    if (start > offset) break;
+    if (offset >= start + token.length) continue;
+    if (token[0] === "(" && /\)[,;]?$/.test(token)) { token = token.slice(1, token.lastIndexOf(")")); start++; }
+    if (/[:,;]$/.test(token)) {
+      const location = token.slice(0, -1);
+      if (colonLocation.test(location) || hashLocation.test(location)) token = location;
+    }
+    if (offset < start || offset >= start + token.length) return null;
+    const target = terminalFileReference(token);
+    return target ? { text: token, start, target } : null;
+  }
+  return null;
+}
+
 export function terminalReportedDirectory(value, fileHost) {
   if (typeof value !== "string" || value.length > MAX_TERMINAL_FILE_REFERENCE_LENGTH || !/^file:\/\//i.test(value) || /[?#\\\u0000-\u001f\u007f]/.test(value) ||
       /%(?:2f|5c)/i.test(value)) return null;
