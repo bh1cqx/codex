@@ -219,6 +219,7 @@ const socketUrl = new URL("/rpc", location.href);
 socketUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 const connectConsole = () => new WebSocket(socketUrl, ["codex-web", `codex-token.${token}`]);
 const terminalEnabled = Boolean(token) && !diffWindow && !fileWindow;
+const browsedTerminalOwners = new Map();
 const workspaceTerminal = installWorkspaceTerminal({
   enabled: terminalEnabled,
   connect: connectConsole,
@@ -229,7 +230,9 @@ const workspaceTerminal = installWorkspaceTerminal({
   openFile,
   openSession: openTerminalConversation,
   onSessionStateChange(change) {
-    if (change === "labels" && filter !== "ringing" && (filter !== "terminals" || !catalogQueryText().trim())) return;
+    if (change === "labels" && !browsedTerminalOwners.size && filter !== "ringing" && (filter !== "terminals" || !catalogQueryText().trim())) return;
+    for (const id of browsedTerminalOwners.keys())
+      if (workspaceTerminal.sessionTerminalCount(id) < 2) browsedTerminalOwners.delete(id);
     catalogOptions = null;
     schedule();
   },
@@ -3279,6 +3282,9 @@ function actionsFor(id) {
     ? [{ key: "terminal-output", label: "Read terminal output", icon: "wrap-lines", dialog: "terminal-output-dialog",
          revision: { account: state.catalogAccount } }]
     : [];
+  if (listed && catalogTerminalState(thread) && workspaceTerminal.sessionTerminalCount(id) > 1)
+    terminalOutput.push({ key: "browse-terminals", label: "Browse session terminals", icon: "terminal",
+      revision: { account: state.catalogAccount } });
   const bellId = terminalOutput.length && workspaceTerminal.sessionBell(id);
   if (bellId) terminalOutput.unshift({
     key: "terminal-bell-output", label: "Read ringing terminal output", icon: "wrap-lines", dialog: "terminal-output-dialog",
@@ -3510,6 +3516,15 @@ async function runRowAction(id, key, revision) {
       if (key === "terminal-folders") workspaceTerminal.showSessionFolders(id, revision.number, options);
       else workspaceTerminal.readSessionOutput(id, { ...options, bellId: revision.bellId });
     }
+    return;
+  }
+  if (key === "browse-terminals") {
+    if (revision?.account !== state.catalogAccount) return;
+    browsedTerminalOwners.set(id, filter);
+    catalogOptions = null;
+    renderCatalog();
+    const entry = $(`session-entry-${id}`);
+    (entry?.querySelector(".session-terminals-toggle") ?? entry?.querySelector(".terminal-match-show"))?.focus();
     return;
   }
   if (key === "session-terminal") {
@@ -5793,13 +5808,16 @@ function updateRowTerminalMatches(entry, thread, title, query, match, terminals)
   if (!group) {
     group = entry.terminalMatches = el("div", "row-terminal-matches");
     group.setAttribute("role", "group");
-    entry.append(group);
+    entry.insertBefore(group, entry.terminalBrowser ?? null);
   }
   group.setAttribute("aria-label", (filter === "ringing" ? "Ringing terminals for " : "Matching terminals for ") + title);
-  const id = thread.id, account = state.catalogAccount, scope = filter;
+  renderTerminalChoices(group, entry, thread.id, title, query, match, terminals, filter === "ringing");
+}
+function renderTerminalChoices(group, entry, id, title, query, match, terminals, marked) {
+  const account = state.catalogAccount, scope = filter;
   reconcile(group, terminals.map(item => ({
     key: item.number,
-    version: [item, query, title, scope],
+    version: [item, query, title, scope, marked],
     build() {
       const result = el("div", "row-terminal-match");
       const show = el("button", "terminal-match-show"), label = el("bdi");
@@ -5832,20 +5850,84 @@ function updateRowTerminalMatches(entry, thread, title, query, match, terminals)
         result.append(control);
       }
       bind(show, "show", "Show terminal ", "workspace-terminal", () => {
-        workspaceTerminal.show(show, { existingFor: id, terminalMatch: item, bellId: scope === "ringing" ? item.bellId : undefined });
+        workspaceTerminal.show(show, { existingFor: id, terminalMatch: item, bellId: marked ? item.bellId : undefined });
       });
       if (item.readable) {
         const read = el("button", "terminal-match-read", "Read");
         read.setAttribute("aria-haspopup", "dialog");
         bind(read, "read", "Read terminal output from ", "terminal-output-dialog", () => {
           workspaceTerminal.readSessionOutput(id, {
-            terminalMatch: item, bellId: scope === "ringing" ? item.bellId : undefined, ownerTitle: title, returnFocus: captureTerminalCatalogFocus(read),
+            terminalMatch: item, bellId: marked ? item.bellId : undefined, ownerTitle: title, returnFocus: captureTerminalCatalogFocus(read),
           });
         });
       }
       return result;
     },
   })));
+}
+function updateOwnerTerminalList(entry, thread, title, query, match, shells, visible) {
+  const id = thread.id, expanded = browsedTerminalOwners.get(id) === filter;
+  let browser = entry.terminalBrowser;
+  const candidates = shells?.length > 1 && (filter === "terminals" || expanded);
+  let others;
+  if (candidates) {
+    const shown = new Set(visible);
+    others = shells.filter(item => !shown.has(item));
+  }
+  if (!others?.length) {
+    browser?.remove();
+    entry.terminalBrowser = null;
+    return;
+  }
+  if (!browser) {
+    browser = entry.terminalBrowser = el("div", "session-terminals-browser");
+    const toggle = el("button", "session-terminals-toggle"), group = el("div", "row-terminal-matches");
+    toggle.type = "button";
+    toggle.append(icon("chevron"), el("span"));
+    group.id = "owner-terminals-" + id;
+    group.setAttribute("role", "group");
+    toggle.setAttribute("aria-controls", group.id);
+    browser.append(toggle, group);
+    entry.append(browser);
+    const account = state.catalogAccount;
+    const current = () => {
+      if (account !== state.catalogAccount || !browser.isConnected || browser.closest("[hidden], [inert]") ||
+          !toggle.getClientRects().length || !catalogTerminalState(sessionById(id)) ||
+          workspaceTerminal.sessionTerminalCount(id) < 2 || browser.scope !== filter ||
+          browser.query !== catalogQueryText().trim()) return null;
+      return browser.action;
+    };
+    function toggleList() {
+      const action = current(), row = entry.querySelector(".session-row");
+      if (!action || currentCatalogResult(row) !== row || action !== current()) return;
+      if (action.open) browsedTerminalOwners.delete(id);
+      else browsedTerminalOwners.set(id, filter);
+      catalogOptions = null;
+      renderCatalog();
+      (toggle.isConnected ? toggle : entry.querySelector(".row-more"))?.focus({ preventScroll: true });
+    }
+    activateOnEnterRelease(toggle, toggleList, current);
+    browser.onkeydown = event => {
+      if (event.key !== "Escape" || !browser.action?.open || event.altKey || event.ctrlKey || event.metaKey ||
+          event.shiftKey || isCompositionKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) toggleList();
+    };
+  }
+  const toggle = browser.firstElementChild, group = browser.lastElementChild;
+  const count = others.length;
+  const label = count + (visible?.length ? " other terminal" : " terminal") + (count === 1 ? "" : "s");
+  if (toggle.lastChild.textContent !== label) toggle.lastChild.textContent = label;
+  toggle.setAttribute("aria-label", label + " for " + title);
+  toggle.setAttribute("aria-expanded", String(expanded));
+  group.setAttribute("aria-label", (visible?.length ? "Other terminals for " : "Terminals for ") + title);
+  group.hidden = !expanded;
+  if (!browser.action || browser.scope !== filter || browser.query !== query || browser.action.open !== expanded ||
+      browser.action.count !== count) browser.action = { open: expanded, count };
+  browser.scope = filter;
+  browser.query = query;
+  renderTerminalChoices(group, entry, id, title, query, match, expanded ? others : [], false);
 }
 function updateCatalogRowSearch(node, thread, search) {
   const {
@@ -6719,6 +6801,7 @@ function catalogFocusTarget(list, order, id, control = ".session-row") {
 }
 
 function catalogRowControl(opener) {
+  if (opener?.matches(".session-terminals-toggle")) return ".session-terminals-toggle";
   const terminal = opener?.dataset.terminalMatch;
   if (terminal) return `[data-terminal-match="${CSS.escape(terminal)}"]`;
   return [".row-terminal", ".row-more", ".row-pin", ".session-row"].find(key => opener?.matches(key));
@@ -7593,6 +7676,7 @@ function renderCatalog(calendarChanged = false) {
   if (reloadedSelection && reloadedSelection.scope !== catalogReturnScope())
     reloadedSelection = null;
   if (catalogOwner !== undefined && catalogOwner !== state.catalogAccount) {
+    browsedTerminalOwners.clear();
     branchTails = undefined;
     catalogDirectory = "";
     catalogColor = "";
@@ -7760,8 +7844,8 @@ function renderCatalog(calendarChanged = false) {
     }
   }
   const match = catalogMatch;
-  const terminalGroups = catalogShown && !exactId && (filter === "ringing" || (filter === "terminals" && match))
-    ? workspaceTerminal.terminalsByOwner(filter === "ringing") : null;
+  const terminalGroups = catalogShown && (isTerminalFilter(filter) || browsedTerminalOwners.size)
+    ? workspaceTerminal.terminalsByOwner(false) : null;
   const counts = {
     all: 0,
     working: 0,
@@ -7865,7 +7949,10 @@ function renderCatalog(calendarChanged = false) {
         ? sessionQuestion(thread, match, state)
         : undefined;
     const shells = terminalGroups && catalogTerminalState(thread) ? terminalGroups.get(thread.id) : undefined;
-    const matchingShells = match ? shells?.filter(item => match.test(item.name) || match.test(item.program)) : shells;
+    const ringingShells = filter === "ringing" ? shells?.filter(item => item.bellId !== undefined) : undefined;
+    const searchableShells = isTerminalFilter(filter) && !exactId ? ringingShells ?? shells : undefined;
+    const matchingShells = match ? searchableShells?.filter(item => match.test(item.name) || match.test(item.program)) : undefined;
+    const visibleShells = matchingShells?.length ? matchingShells : ringingShells;
     if (
       match &&
       !question &&
@@ -7954,8 +8041,8 @@ function renderCatalog(calendarChanged = false) {
           }
           const face = node.firstElementChild;
           updateRowTerminal(node, thread, search.title);
-          updateRowTerminalMatches(node, thread, search.title, query, match,
-            matchingShells?.length ? matchingShells : filter === "ringing" ? shells : null);
+          updateRowTerminalMatches(node, thread, search.title, query, match, visibleShells);
+          updateOwnerTerminalList(node, thread, search.title, query, match, shells, visibleShells);
           if (face.dataset.color !== color) {
             let marker = face.querySelector(".row-title > .session-color-swatch");
             if (color) {
