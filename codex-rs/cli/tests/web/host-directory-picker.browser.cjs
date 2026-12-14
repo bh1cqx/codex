@@ -84,6 +84,8 @@ async function check(browser, width, height, touch) {
     await expect(address).toHaveText(unseen);
     await hit(up);
     await expect(folder("Study Ω")).toBeVisible();
+    await expect(filter).toHaveValue("study");
+    await expect(folder("Study Ω")).toBeFocused();
     await hit(up);
     await expect(address).toHaveText("/");
     await expect(up).toBeDisabled();
