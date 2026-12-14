@@ -4970,6 +4970,7 @@ catalogLookup.onclick = async () => {
             ? attachmentDrafts.has(thread.id)
             : hasDraft(thread.id),
           hasFailedLastTurn(thread, key),
+          workspaceTerminal.hasSessionTerminal(thread.id),
         )
       );
     });
@@ -5081,7 +5082,7 @@ resetCatalog.onclick = (event) => {
     catalogColor = saved.color;
     draftsWithAttachments = saved.attachments;
     setCatalogQuery(saved.query);
-    client.setCatalogFilter(catalogColor, filter === "drafts" ? catalogDraftIds() : null,
+    client.setCatalogFilter(catalogColor, localCatalogFilterIds(),
       catalogDirectory, creationOrder(catalogGrouping), saved.pageLimit);
   } else {
     const lookup = catalogLookupBookmark();
@@ -7313,13 +7314,19 @@ $("session-list").addEventListener("click", (event) => {
   catalogOptions = null;
   renderCatalog();
 });
-function matchesStatusFilter(group, unread, draft, failed) {
+function localCatalogFilterIds() {
+  if (filter === "drafts") return catalogDraftIds();
+  if (filter === "terminals") return workspaceTerminal.sessionIdsWithTerminals;
+  return null;
+}
+function matchesStatusFilter(group, unread, draft, failed, terminal) {
   return (
     filter === "all" ||
     group === filter ||
     (filter === "unread" && unread) ||
     (filter === "failed" && failed) ||
-    (filter === "drafts" && draft)
+    (filter === "drafts" && draft) ||
+    (filter === "terminals" && terminal)
   );
 }
 function syncFilterOwner(owner, principal) {
@@ -7475,11 +7482,15 @@ function renderCatalog(calendarChanged = false) {
       (revealedDecision.account !== state.catalogAccount || revealedDecision.scope !== catalogReturnScope() ||
        pendingDecisionTime(revealedOwner, state)?.at !== revealedDecision.at))
     revealedDecision = undefined;
-  if (client.catalogSearch && client.catalogSearch.query !== query)
+  if (
+    client.catalogSearch &&
+    (client.catalogSearch.query !== query || (filter === "terminals" && client.catalogSearch.kind === "title"))
+  )
     client.clearCatalogSearch();
+  const localIds = localCatalogFilterIds();
   client.setCatalogFilter(
     catalogColor,
-    filter === "drafts" ? catalogDraftIds() : null,
+    localIds,
     catalogDirectory,
     creationOrder(catalogGrouping),
   );
@@ -7626,6 +7637,7 @@ function renderCatalog(calendarChanged = false) {
     saved: 0,
     failed: 0,
     drafts: 0,
+    terminals: 0,
   };
   if (catalogShown) catalogDirectoryLabels();
   const globalActivity = { working: 0, attention: 0 };
@@ -7636,8 +7648,12 @@ function renderCatalog(calendarChanged = false) {
     ? filterStatus !== "done"
     : state.hasMoreThreads;
   const uncheckedDrafts = moreToCheck ? draftCandidateIds() : null;
+  const terminalIds = workspaceTerminal.sessionIdsWithTerminals;
+  const uncheckedTerminals = terminalIds.length && (filter === "terminals" ? moreToCheck : state.hasMoreThreads)
+    ? new Set(terminalIds) : null;
   for (const thread of threads) {
     uncheckedDrafts?.delete(thread.id);
+    uncheckedTerminals?.delete(thread.id);
     const displayStatus = catalogStatus(thread);
     const [key, label] = displayStatus;
     const lastTurnFailed = hasFailedLastTurn(thread, key);
@@ -7655,7 +7671,9 @@ function renderCatalog(calendarChanged = false) {
     if (unread) counts.unread++;
     if (draft) counts.drafts++;
     if (lastTurnFailed) counts.failed++;
-    if (!catalogShown || !matchesStatusFilter(group, unread, draft, lastTurnFailed)) continue;
+    const terminal = workspaceTerminal.hasSessionTerminal(thread.id);
+    if (terminal) counts.terminals++;
+    if (!catalogShown || !matchesStatusFilter(group, unread, draft, lastTurnFailed, terminal)) continue;
     if (link) {
       if (found && thread.id === link.main) {
         const { title, detail, requested } = linkedSessionLabels(
@@ -7881,11 +7899,14 @@ function renderCatalog(calendarChanged = false) {
   const draftCountHint = partialDraftCount
     ? "More drafts may be in older sessions."
     : "";
+  const terminalCount = uncheckedTerminals && [...uncheckedTerminals].some(matchesCatalogColor)
+    ? `${counts.terminals}+` : counts.terminals;
   statusFilters.sync(
     filter,
     Boolean(counts.drafts || partialDraftCount || filter === "drafts"),
-    { ...counts, drafts: draftCount },
+    { ...counts, drafts: draftCount, terminals: terminalCount },
     draftCountHint,
+    terminalIds.length > 0,
   );
   showCatalogActivity(globalActivity);
   if (!catalogShown) {
@@ -8053,6 +8074,7 @@ function renderCatalog(calendarChanged = false) {
   } else if (filterStatus === "more") {
     if (catalogDirectory) moreLabel = "Load more in this directory";
     else if (filter === "drafts") moreLabel = "Load more drafts";
+    else if (filter === "terminals") moreLabel = "Load more sessions with terminals";
   }
   if (moreSessions.textContent !== moreLabel)
     moreSessions.textContent = moreLabel;
@@ -8072,14 +8094,14 @@ function renderCatalog(calendarChanged = false) {
   $("catalog").classList.toggle("searching-link", Boolean(link));
   const searchAll = $("search-all-sessions");
   searchAll.hidden =
-    filter === "drafts" || Boolean(link || catalogDirectory || catalogColor);
+    localIds !== null || Boolean(link || catalogDirectory || catalogColor);
   searchAll.disabled = searchAll.hidden || state.connection !== "connected";
   const searchAllLabel = exactId ? "Search mentions" : "Search all sessions";
   const searchAllText = searchAll.querySelector("span");
   if (searchAllText.textContent !== searchAllLabel)
     searchAllText.textContent = searchAllLabel;
   const showTitleSearch =
-    catalogDirectory || (!catalogColor && filter !== "drafts");
+    filter !== "terminals" && (catalogDirectory || (!catalogColor && localIds === null));
   catalogLookup.hidden =
     !query ||
     Boolean(link?.error) ||
@@ -8185,7 +8207,9 @@ function renderCatalog(calendarChanged = false) {
         ? "Could not check older sessions in this directory."
         : filter === "drafts"
           ? "Could not check older sessions for drafts."
-          : "Could not check older sessions for this color.";
+          : filter === "terminals"
+            ? "Could not check older sessions for terminals."
+            : "Could not check older sessions for this color.";
     else if (state.catalogStatus === "loading" || filterStatus === "loading")
       empty.textContent = "Loading sessions…";
     else if (filter === "drafts") {
@@ -8203,7 +8227,11 @@ function renderCatalog(calendarChanged = false) {
         empty.textContent = partialDraftCount
           ? "No drafts in the loaded sessions in this tab."
           : "No drafts in this tab.";
-    } else if (catalogColor === "none" && !state.preferences)
+    } else if (filter === "terminals")
+      empty.textContent = !terminalIds.length ? "This tab has no session terminals."
+        : client.hasMoreCatalogThreads ? "No loaded sessions with terminals match these filters."
+        : "No sessions with terminals match these filters.";
+    else if (catalogColor === "none" && !state.preferences)
       empty.textContent = state.preferencesError
         ? "Session colors are unavailable."
         : "Loading session colors…";
