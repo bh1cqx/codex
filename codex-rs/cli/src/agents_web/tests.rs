@@ -1959,7 +1959,12 @@ async fn workspace_terminal_uses_a_dedicated_daemon_connection_and_closes_on_acc
     daemon
         .send(wire(json!({"id":size["id"],"result":{}})))
         .await?;
-    assert_eq!(next(&mut browser).await?["result"]["cwd"], "/workspace");
+    let opened = next(&mut browser).await?;
+    assert_eq!(opened["result"]["cwd"], "/workspace");
+    assert_eq!(
+        opened["result"]["fileHost"],
+        json!(codex_config::os_host_name())
+    );
     browser
         .send(wire(
             json!({"method":"web/terminal/ack","params":{"bytes":4}}),
