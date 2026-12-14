@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   catalogMatchParts,
+  exactTerminalNumber,
   literalSearchRanges,
   loadedMessageMatch,
   pastedSessionLink,
@@ -9,6 +10,14 @@ import {
   validTurnLinkId,
   sessionSearchPattern,
 } from "../../src/agents_web/navigation.js";
+
+test("exact terminal numbers use the entire trimmed query", () => {
+  assert.equal(exactTerminalNumber("  #0010  "), 10);
+  assert.equal(exactTerminalNumber("#0"), 0);
+  for (const text of ["", "#", "#-1", "#2.0", "report #2", "#2 notes"]) {
+    assert.equal(exactTerminalNumber(text), null);
+  }
+});
 
 test("literal search returns original non-overlapping Unicode spans", () => {
   const text = "🙂K.[7] k.[7] ſ ı";
