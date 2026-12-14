@@ -223,6 +223,7 @@ const workspaceTerminal = installWorkspaceTerminal({
   enabled: terminalEnabled,
   connect: connectConsole,
   beforeOpen: keepCatalogSessionVisible,
+  captureReturnFocus: captureTerminalCatalogFocus,
   copyText,
   addToDraft: addTerminalSelection,
   openSession: openTerminalConversation,
@@ -304,7 +305,7 @@ const draftScope = installDraftScope(
   (key, value) => attachmentDrafts.saveValue(key, value),
   () => {
     accountResetting = true;
-    workspaceTerminal.reset();
+    workspaceTerminal.reset({ restoreFocus: false });
     client.close();
     try {
       for (const key of [
@@ -5734,14 +5735,9 @@ function updateRowTerminal(entry, thread, title) {
           control.closest("[hidden], [inert]") || !control.getClientRects().length) return null;
       return catalogTerminalState(sessionById(id)) ? control : null;
     };
-    const returnFocus = () => {
-      if (account !== state.catalogAccount) return;
-      const live = $(`session-entry-${id}`);
-      return live?.terminalShortcut ?? live?.querySelector(".session-row");
-    };
     activateOnEnterRelease(control, () => {
       const row = entry.querySelector(".session-row");
-      if (current() && currentCatalogResult(row) === row) workspaceTerminal.show(control, { existingFor: id, returnFocus });
+      if (current() && currentCatalogResult(row) === row) workspaceTerminal.show(control, { existingFor: id });
     }, current);
     entry.querySelector(".row-more").before(control);
     entry.terminalShortcut = control;
@@ -6622,6 +6618,34 @@ function catalogFocusTarget(list, order, id, control = ".session-row") {
     adjacentCatalogRow(list, order, id) ||
     activeCatalogFilter()
   );
+}
+
+function captureTerminalCatalogFocus(opener) {
+  const list = $("session-list");
+  const entry = opener?.closest(".session-entry");
+  if (!entry || entry.parentElement !== list) return;
+  const id = entry.querySelector(".session-row")?.dataset.threadId;
+  const selector = [".row-terminal", ".row-more", ".row-pin", ".session-row"].find(key => opener.matches(key));
+  if (!id || !selector) return;
+  const account = state.catalogAccount, visit = state.selectedId;
+  const scope = catalogReturnScope(), order = sessionSelection.visibleOrder;
+  return () => {
+    if (accountResetting || account !== state.catalogAccount || visit !== state.selectedId || !catalogIsShown()) return;
+    if (frame) renderCatalog();
+    if (catalogOwner !== account) return;
+    const live = $(`session-entry-${id}`);
+    const sameList = scope !== null && scope === catalogReturnScope();
+    const anchor = (live || sameList) ? catalogFocusTarget(list, order, id) : activeCatalogFilter();
+    const control = anchor?.closest(".session-entry")?.querySelector(selector);
+    const target = control?.matches(':enabled:not([aria-disabled="true"])') && control.getClientRects().length
+      ? control : (anchor ?? activeCatalogFilter());
+    if (target && (!live || live.hidden) && !browsingCatalogByScroll) {
+      const box = target.getBoundingClientRect();
+      if (!target.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)))
+        positionCatalogRow(target, ($("catalog").clientHeight - box.height) / 2);
+    }
+    return target;
+  };
 }
 
 function catalogReturnScope() {
