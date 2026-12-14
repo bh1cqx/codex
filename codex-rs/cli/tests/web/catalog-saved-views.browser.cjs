@@ -742,6 +742,24 @@ async function keyboardNavigation(browser, width) {
     isMobile: phone,
     hasTouch: phone,
   });
+  await context.addInitScript(() => {
+    document.addEventListener("focusin", ({ target }) => {
+      if (window.savedViewLanding || !target.matches(".saved-view-row > .directory-choice")) return;
+      const list = target.closest(".saved-view-list");
+      const body = target.closest("#dialog-body");
+      const item = target.offsetHeight > Math.min(list.clientHeight, body.clientHeight)
+        ? target.querySelector("bdi") : target;
+      const bounds = item.getBoundingClientRect();
+      const choices = list.getBoundingClientRect();
+      const dialog = body.getBoundingClientRect();
+      window.savedViewLanding = {
+        name: target.getAttribute("aria-label"),
+        visible:
+          bounds.top >= Math.max(choices.top, dialog.top) - 1 &&
+          bounds.bottom <= Math.min(choices.bottom, dialog.bottom) + 1,
+      };
+    }, true);
+  });
   const page = await context.newPage();
   const service = host();
   const views = Array.from({ length: 25 }, (_, i) => ({
@@ -863,7 +881,10 @@ async function keyboardNavigation(browser, width) {
     );
     const saved = service.saved();
     const applied = saved.at(-1);
-    const open = () => act(savedButton(page), phone);
+    const open = async () => {
+      await page.evaluate(() => { window.savedViewLanding = null; });
+      await act(savedButton(page), phone);
+    };
     const close = () => act(closeButton(page), phone);
     async function checkOpening(view, isCurrent = true) {
       await open();
@@ -874,6 +895,7 @@ async function keyboardNavigation(browser, width) {
         await focused(expected),
         "Saved views should reopen at the matching Apply button",
       );
+      assert.deepEqual(await page.evaluate(() => window.savedViewLanding), { name: view.name, visible: true });
       assert.equal(
         await expected.getAttribute("aria-current"),
         isCurrent ? "true" : null,
@@ -911,6 +933,7 @@ async function keyboardNavigation(browser, width) {
       await act(savedButton(fresh), phone);
       await choice(fresh, other).waitFor();
       assert(await focused(choice(fresh, other)));
+      assert.deepEqual(await fresh.evaluate(() => window.savedViewLanding), { name: other.name, visible: true });
     } finally {
       await fresh.close();
     }
@@ -941,6 +964,7 @@ async function keyboardNavigation(browser, width) {
     await choice(page, other).waitFor();
     assert(await heading.isVisible());
     assert(await focused(closeButton(page)));
+    assert.equal(await page.evaluate(() => window.savedViewLanding), null);
     await close();
     await act(page.locator("#filter-color"), phone);
     await act(
