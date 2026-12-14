@@ -17966,7 +17966,6 @@ $("saved-views").onclick = () => {
       if (attached()) {
         enableControls();
         if ([trigger, modal, document.body].includes(document.activeElement)) {
-          focusAfter?.focus({ preventScroll: true });
           if (list.contains(focusAfter)) {
             const availableHeight = Math.min(list.clientHeight, $("dialog-body").clientHeight);
             // When a wrapped description fills the list, keep the view name visible.
@@ -17974,6 +17973,8 @@ $("saved-views").onclick = () => {
             const target = title && focusAfter.offsetHeight > availableHeight ? title : focusAfter;
             target.scrollIntoView({ block: "nearest", inline: "nearest" });
           }
+          // An offscreen choice can leave WebKit's keyboard focus on the dialog heading.
+          focusAfter?.focus({ preventScroll: true });
         }
       }
     }
