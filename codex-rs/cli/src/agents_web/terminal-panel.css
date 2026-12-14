@@ -246,6 +246,14 @@ body:has(#workspace-terminal[data-maximized]) > :is(#workspace, #workspace-bar, 
 }
 .terminal-output-heading h2 { margin: 0; margin-inline-end: auto; }
 .terminal-output-heading button { flex: none; }
+.terminal-output-download { position: relative; flex: none; }
+#terminal-output-download { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+#terminal-output-download-menu { position: absolute; inset-inline-end: 0; top: calc(100% + 4px); }
+@media (max-width: 520px) {
+  .terminal-output-heading { gap: 4px; }
+  .terminal-output-heading > button, #terminal-output-download { min-width: 44px; padding-inline: 4px; }
+  #terminal-output-download > span { display: none; }
+}
 #terminal-output-find { flex: none; margin-bottom: 6px; }
 .terminal-output-search-controls, #terminal-output-result { display: flex; align-items: center; gap: 4px; }
 #terminal-output-query { flex: 1; min-width: 0; width: auto; margin: 0; }
