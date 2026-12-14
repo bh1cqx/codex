@@ -22,6 +22,7 @@ async function check(browser, width, touch) {
   session(7, "Earlier detail", 6, "/root/notes/appendix");
   const hit = node => touch ? node.tap() : node.click();
   const list = page.locator("#session-list"), entry = n => list.locator("#session-entry-" + id(n));
+  const row = n => entry(n).locator(":scope > .session-face > .session-row");
   const toggle = n => entry(n).locator(":scope > .agent-branch > button");
   const top = list.locator(":scope > .session-entry"), query = page.locator("#query");
   try {
@@ -59,6 +60,60 @@ async function check(browser, width, touch) {
     await expect(toggle(1)).toContainText("3 agents");
     assert(scans.includes("older-agents"));
     await expect(entry(2)).toHaveCount(0);
+    // Horizontal arrows navigate the family from session rows without opening a conversation.
+    const handled = (control, key, flags = {}) => control.evaluate((el, init) =>
+      !el.dispatchEvent(new KeyboardEvent("keydown", { bubbles:true, cancelable:true, ...init })), {key, ...flags});
+    await row(5).focus();
+    await expect(row(5)).toHaveAttribute("aria-keyshortcuts", "F2 P");
+    assert.equal(await handled(row(5), "ArrowLeft"), false);
+    assert.equal(await handled(row(5), "ArrowRight"), false);
+    await row(1).focus();
+    await expect(row(1)).toHaveAttribute("aria-keyshortcuts", "F2 P ArrowRight");
+    for (const flag of ["altKey", "shiftKey", "ctrlKey", "metaKey", "isComposing"])
+      assert.equal(await handled(row(1), "ArrowRight", {[flag]:true}), false);
+    await expect(toggle(1)).toHaveAttribute("aria-expanded", "false");
+    await page.keyboard.down("ArrowRight");
+    await page.keyboard.down("ArrowRight");
+    await expect(toggle(1)).toHaveAttribute("aria-expanded", "true");
+    await expect(row(1)).toBeFocused();
+    await expect(row(1)).toHaveAttribute("aria-keyshortcuts", "F2 P ArrowLeft ArrowRight");
+    await page.keyboard.up("ArrowRight");
+    await row(1).press("ArrowRight");
+    await expect(row(2)).toBeFocused();
+    await row(2).press("ArrowRight");
+    await expect(toggle(2)).toHaveAttribute("aria-expanded", "true");
+    await expect(row(2)).toBeFocused();
+    await row(2).press("ArrowRight");
+    await expect(row(4)).toBeFocused();
+    await row(4).press("ArrowLeft");
+    await expect(toggle(2)).toBeFocused();
+    await expect(toggle(2)).toHaveAttribute("aria-expanded", "true");
+    await row(3).focus();
+    await expect(row(3)).toHaveAttribute("aria-keyshortcuts", /\bArrowLeft$/);
+    await row(3).press("ArrowLeft");
+    await expect(toggle(1)).toBeFocused();
+    await expect(toggle(2)).toHaveAttribute("aria-expanded", "true");
+    await row(2).press("ArrowLeft");
+    await expect(toggle(2)).toHaveAttribute("aria-expanded", "false");
+    await expect(row(2)).toBeFocused();
+    await row(2).press("ArrowLeft");
+    await expect(toggle(1)).toBeFocused();
+    const more = entry(3).locator(":scope > .session-face > .row-more");
+    await more.focus();
+    assert.equal(await handled(more,"ArrowLeft"), false);
+    await expect(more).toBeFocused();
+    const select = page.locator("#select-sessions");
+    await hit(select);
+    await hit(row(3));
+    await expect(row(3)).toHaveAttribute("aria-pressed", "true");
+    await row(3).press("ArrowLeft");
+    await expect(toggle(1)).toBeFocused();
+    await expect(row(3)).toHaveAttribute("aria-pressed", "true");
+    await hit(select);
+    await row(1).press("ArrowLeft");
+    await expect(row(1)).toBeFocused();
+    await expect(entry(2)).toHaveCount(0);
+    assert.deepEqual(writes, []);
     if (touch) assert((await toggle(1).boundingBox()).height >= 44);
     if (touch) await hit(toggle(1)); else await toggle(1).press("Enter");
     await expect(toggle(1)).toHaveAttribute("aria-expanded", "true");
@@ -87,6 +142,11 @@ async function check(browser, width, touch) {
     await expect(entry(4)).toBeVisible();
     await expect(top).toHaveCount(0); // Unmatched ancestors provide context for the result.
     await expect(entry(4).locator(".row-title")).toContainText("/root/research/details");
+    const contextParent = list.locator(`button[aria-controls="session-agent-children-${id(2)}"]`);
+    await row(4).press("ArrowLeft");
+    await expect(contextParent).toBeFocused();
+    await contextParent.press("ArrowRight");
+    await expect(row(4)).toBeFocused();
     await query.fill("");
     await expect(toggle(1)).toHaveAttribute("aria-expanded", "false");
     await expect(entry(4)).toHaveCount(0);
