@@ -1330,6 +1330,37 @@ const savedViewFixture = {
 };
 
 for (const supported of [true, false]) {
+  test("saved Ringing views preserve the predicate with host support " + supported, async (t) => {
+    const { client, peer, calls } = await catalogViewsFixture(t);
+    const owner = "a".repeat(64), view = { ...savedViewFixture, filter: "ringing" };
+    const listed = client.listCatalogViews();
+    await until(() => calls.length === 1);
+    const ordinary = { owner, views: [], supportsNoColor: true, supportsRename: true, supportsTerminalViews: true };
+    peer.respond(calls[0], ordinary);
+    await until(() => calls.length === 2);
+    assert.deepEqual(calls[1].params, { includeNoColor: true, includeTerminals: true });
+    peer.respond(calls[1], supported ? { ...ordinary, supportsRingingTerminalViews: true } : ordinary);
+    if (supported) {
+      await until(() => calls.length === 3);
+      const flags = { includeNoColor: true, includeTerminals: true, includeRinging: true };
+      assert.deepEqual(calls[2].params, flags);
+      const response = { ...ordinary, supportsRingingTerminalViews: true, views: [view] };
+      peer.respond(calls[2], response);
+      assert.deepEqual(await listed, response);
+      const saved = client.saveCatalogView(owner, view);
+      await until(() => calls.length === 4);
+      assert.deepEqual(calls[3].params, { owner, view, ...flags });
+      peer.respond(calls[3], response);
+      await saved;
+    } else {
+      assert.deepEqual(await listed, ordinary);
+      await assert.rejects(client.saveCatalogView(owner, view), /cannot save Ringing views/);
+      assert.equal(calls.length, 2);
+    }
+  });
+}
+
+for (const supported of [true, false]) {
   test("saved terminal views negotiate with host support " + supported, async (t) => {
     const { client, peer, calls } = await catalogViewsFixture(t);
     const owner = "a".repeat(64);
