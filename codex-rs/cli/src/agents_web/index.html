@@ -2790,11 +2790,20 @@
         <button id="host-directory-up" type="button" class="secondary" aria-label="Parent directory" title="Parent directory">
           <svg class="icon" aria-hidden="true"><use href="#arrow-up"/></svg>
         </button>
-        <bdi id="host-directory-path" dir="auto"></bdi>
+        <div class="host-directory-parents">
+          <button id="host-directory-parents" type="button" class="secondary" aria-haspopup="menu"
+            aria-controls="host-directory-parents-menu" aria-expanded="false" title="Choose a parent folder" disabled>
+            <span class="sr-only">Parent folders for </span><bdi id="host-directory-path" dir="auto"></bdi>
+            <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
+          </button>
+          <div id="host-directory-parents-menu" class="context-menu" popover="manual" role="menu" aria-label="Parent folders" hidden></div>
+        </div>
+      </div>
+      <div class="host-directory-tools">
+        <input id="host-directory-filter" type="search" class="answer-field" aria-label="Filter folders"
+          placeholder="Filter folders" autocomplete="off" autocapitalize="none" spellcheck="false"/>
         <button id="host-directory-launch" type="button" class="secondary">Launch directory</button>
       </div>
-      <input id="host-directory-filter" type="search" class="answer-field" aria-label="Filter folders"
-        placeholder="Filter folders" autocomplete="off" autocapitalize="none" spellcheck="false"/>
       <div id="host-directory-folders" role="group" aria-label="Folders"></div>
       <p id="host-directory-status" role="status" hidden></p>
       <div class="actions">
