@@ -1,3 +1,5 @@
+import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileReference, terminalReportedDirectory } from "./diff.js";
+
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
 class TerminalStylesheet extends HTMLElement {
@@ -37,20 +39,71 @@ function terminalName(value) {
   return line.match(/^.{0,80}/u)[0].trimEnd();
 }
 
-function terminalOutputSnapshot(term) {
+function trackTerminalDirectories(session) {
+  const { term } = session;
+  const reports = session.directoryReports = [];
+  term.parser.registerOscHandler(7, value => {
+    const buffer = term.buffer.active;
+    if (buffer.type !== "normal") return false;
+    const cursor = buffer.baseY + buffer.cursorY;
+    let row = cursor, offset = buffer.getLine(row).translateToString(true, 0, buffer.cursorX).length;
+    // Keep the offset in the logical line when xterm reflows it at another width.
+    while (row > 0 && buffer.getLine(row).isWrapped) {
+      row--;
+      offset += buffer.getLine(row).translateToString(true).length;
+    }
+    const folder = terminalReportedDirectory(value, session.fileHost);
+    const last = reports.at(-1);
+    const index = !last || last.marker.line < row ? reports.length : reports.findIndex(r => r.marker.line >= row);
+    let report = reports[index];
+    if (report?.marker.line !== row) {
+      const marker = term.registerMarker(row - cursor);
+      if (!marker) return false;
+      report = { marker, locations: [] };
+      reports.splice(index, 0, report);
+      marker.onDispose(() => {
+        const position = reports.indexOf(report);
+        if (position >= 0) reports.splice(position, 1);
+      });
+    }
+    const locations = report.locations;
+    const next = locations.findIndex(location => location.offset >= offset);
+    if (next < 0) locations.push({ offset, folder });
+    else if (locations[next].offset === offset) locations[next].folder = folder;
+    else locations.splice(next, 0, { offset, folder });
+    return false;
+  });
+}
+
+function terminalOutputSnapshot(session) {
+  const { term } = session;
   const buffer = term.buffer.active, selection = term.getSelectionPosition();
   const cursorLine = buffer.baseY + buffer.cursorY;
   const parts = [];
+  const folders = [], reportedRows = new Map();
+  if (buffer.type === "normal") {
+    for (const { marker, locations } of session.directoryReports ?? [])
+      if (!marker.isDisposed) reportedRows.set(marker.line, locations);
+  }
+  let length = 0, used = 0, viewport = 0, start, end, logicalStart = 0, lineReports;
+  function finishReports() {
+    if (!lineReports) return;
+    for (const location of lineReports)
+      folders.push({ offset: Math.min(length, logicalStart + location.offset), folder: location.folder });
+    lineReports = undefined;
+  }
   // xterm reports columns in cells. Textarea positions count UTF-16 code units.
   const textOffset = (line, text, x) => Math.min(text.length, line.translateToString(false, 0, x).length);
-  let length = 0, used = 0, viewport = 0, start, end;
   for (let y = 0; y < buffer.length; y++) {
     const line = buffer.getLine(y);
     if (y && !line.isWrapped) {
+      finishReports();
       parts.push("\n");
       length++;
+      logicalStart = length;
     }
     const text = line.translateToString(true);
+    if (reportedRows.has(y)) lineReports = reportedRows.get(y);
     if (y === buffer.viewportY) viewport = length;
     if (selection?.start.y === y) start = length + textOffset(line, text, selection.start.x);
     if (selection?.end.y === y) end = length + textOffset(line, text, selection.end.x);
@@ -58,13 +111,14 @@ function terminalOutputSnapshot(term) {
     length += text.length;
     if (text || y <= cursorLine) used = length;
   }
+  finishReports();
   const text = parts.join("").slice(0, used);
   // A rectangular terminal selection can skip cells between its endpoints.
   if (start !== undefined && end > start && end <= used &&
       text.slice(start, end).replaceAll("\u00a0", " ") === term.getSelection().replaceAll("\r\n", "\n"))
-    return { text, start, end };
+    return { text, start, end, folders };
   const caret = buffer.viewportY === buffer.baseY ? used : Math.min(viewport, used);
-  return { text, start: caret, end: caret };
+  return { text, start: caret, end: caret, folders };
 }
 
 // Enter activates a button on keydown. Moving focus to a text field before
@@ -103,7 +157,7 @@ export function activateOnEnterRelease(button, activate, owner = () => button) {
   bindEnterRelease(button, owner, activate);
 }
 
-function installOutputReader(readButton, { currentSession, currentDraft, copyText, addToDraft }) {
+function installOutputReader(readButton, { currentSession, currentDraft, copyText, addToDraft, openFile }) {
   const outputDialog = document.getElementById("terminal-output-dialog");
   const outputName = document.getElementById("terminal-output-name");
   const outputField = document.getElementById("terminal-output-text");
@@ -113,7 +167,74 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   const draftButton = document.getElementById("terminal-output-add-draft");
   const draftName = draftButton.querySelector("bdi"), draftId = draftButton.querySelector("small");
   const draftError = document.getElementById("terminal-output-draft-error");
-  let reading;
+  const fileButton = document.getElementById("terminal-output-file"), fileDialog = document.getElementById("terminal-file-dialog");
+  const fileLocation = document.getElementById("terminal-file-location"), folder = document.getElementById("terminal-file-folder");
+  const folderLabel = document.getElementById("terminal-file-folder-label"), fileSubmit = document.getElementById("terminal-file-open");
+  let reading, pendingFile;
+  function selectedFile() {
+    const start = outputField.selectionStart, end = outputField.selectionEnd;
+    if (!reading || !openFile || !outputDialog.open || reading.range || start === end ||
+        end - start > MAX_TERMINAL_FILE_REFERENCE_LENGTH) return null;
+    if (reading.file?.start !== start || reading.file.end !== end) {
+      const selection = outputField.value.slice(start, end), text = selection.trim();
+      reading.file = { start, end, text, offset: start + selection.indexOf(text), target: terminalFileReference(text) };
+    }
+    return reading.file.target ? reading.file : null;
+  }
+  function closeFileForm() {
+    pendingFile = undefined;
+    folder.value = fileLocation.textContent = "";
+    if (fileDialog.open) fileDialog.close();
+  }
+  function relativeTarget() {
+    if (!pendingFile || pendingFile !== selectedFile()) return null;
+    const base = resolveLocalLink(folder.value.trim(), null, { literal: true });
+    if (!base) return null;
+    if (pendingFile.relative?.base !== base.path) {
+      const path = resolveLocalLink(pendingFile.target.path, base.path, { literal: true });
+      if (!path) return null;
+      pendingFile.relative = { base: base.path, target: { ...pendingFile.target, path: path.path } };
+    }
+    return pendingFile.relative;
+  }
+  activateOnEnterRelease(fileButton, () => {
+    const file = selectedFile();
+    if (!file) return;
+    const absolute = resolveLocalLink(file.target.path, null, { literal: true });
+    if (absolute) {
+      openFile({ ...file.target, path: absolute.path });
+      return;
+    }
+    pendingFile = file;
+    const report = reading.folders.findLast(r => r.offset <= file.offset);
+    const chosen = reading.folderChoices?.get(file.offset);
+    // A terminal can change directories between diagnostics. Show the base used for this selection.
+    folder.value = chosen ?? report?.folder ?? reading.session.cwd ?? "";
+    folderLabel.textContent = chosen ? "Folder previously used for this selection" : report?.folder
+      ? "Last folder reported before this output" : "Folder (terminal starting directory)";
+    fileLocation.textContent = file.text;
+    fileSubmit.disabled = !relativeTarget();
+    fileDialog.showModal();
+    folder.focus({ preventScroll: true });
+  }, selectedFile);
+  folder.oninput = () => {
+    folderLabel.textContent = "Folder";
+    fileSubmit.disabled = !relativeTarget();
+  };
+  function openRelativeFile() {
+    const action = relativeTarget();
+    if (!action) return;
+    (reading.folderChoices ??= new Map()).set(pendingFile.offset, action.base);
+    closeFileForm();
+    openFile(action.target);
+  }
+  activateOnEnterRelease(fileSubmit, openRelativeFile, relativeTarget);
+  fileDialog.querySelector("form").onsubmit = event => {
+    event.preventDefault();
+    openRelativeFile();
+  };
+  document.getElementById("terminal-file-cancel").onclick = closeFileForm;
+  fileDialog.onclose = () => { if (!fileDialog.open) closeFileForm(); };
   function draftAction() {
     const target = currentDraft();
     const start = outputField.selectionStart, end = outputField.selectionEnd;
@@ -149,6 +270,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     outputCopy.toggleAttribute("data-selection", Boolean(reading?.range) || outputField.selectionStart !== outputField.selectionEnd);
     outputCopy.disabled = !outputField.value || Boolean(reading?.range);
     updateDraft();
+    fileButton.hidden = !selectedFile();
   }
   function setLineSelectionMode(selecting, restore = false) {
     if (selecting) {
@@ -193,6 +315,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   }
   function closeOutput(restoreFocus = false) {
     const returnFocus = reading?.returnFocus;
+    closeFileForm();
     reading = undefined;
     outputField.value = "";
     outputName.textContent = "";
@@ -217,8 +340,8 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   }
   function readOutput(session, { ownerTitle, returnFocus } = {}) {
     if (!session?.term || outputDialog.open) return;
-    const { text, start, end } = terminalOutputSnapshot(session.term);
-    reading = { session, returnFocus, ownerTitle };
+    const { text, start, end, folders } = terminalOutputSnapshot(session);
+    reading = { session, returnFocus, ownerTitle, folders };
     setLineSelectionMode(false);
     outputRange.disabled = !text;
     outputName.textContent = session.caption.textContent;
@@ -303,7 +426,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   };
 }
 
-export function installWorkspaceTerminal({ enabled, connect, beforeOpen, captureReturnFocus, copyText, addToDraft, openSession, onSessionStateChange }) {
+export function installWorkspaceTerminal({ enabled, connect, beforeOpen, captureReturnFocus, copyText, addToDraft, openFile, openSession, onSessionStateChange }) {
   const byId = (id) => document.getElementById(id);
   const panel = byId("workspace-terminal"),
     launch = byId("toggle-workspace-terminal");
@@ -369,7 +492,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionIdsWithTerminals,
   };
   const outputReader = installOutputReader(readButton, {
-    currentSession: () => active, currentDraft: () => draftTarget, copyText, addToDraft,
+    currentSession: () => active, currentDraft: () => draftTarget, copyText, addToDraft, openFile,
   });
   const splitOptions = document.createElement("optgroup");
   const otherOptions = document.createElement("optgroup");
@@ -1273,6 +1396,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     } else if (frame.id === 1) {
       session.shell = terminalName(frame.result.shell ?? "");
       session.cwd = frame.result.cwd;
+      session.fileHost = frame.result.fileHost;
       if (session.threadId && session.cwd) {
         session.directoryName = terminalName(session.cwd.split("/").filter(Boolean).at(-1) || "/");
       }
@@ -1386,6 +1510,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
       }));
       session.fit = new FitAddon();
       term.loadAddon(session.fit);
+      trackTerminalDirectories(session);
       // Find briefly clears and restores its match during a live refresh. Read
       // the completed selection before hiding or moving a focused action.
       term.onSelectionChange(() => queueMicrotask(updateSelectionActions));
