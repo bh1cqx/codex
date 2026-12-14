@@ -1,5 +1,5 @@
 import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileAt, terminalFileReference, terminalReportedDirectory } from "./diff.js";
-import { downloadTextFile, installMenuKeys, isCompositionKey, literalSearchRanges, placeContextMenu, scrollByPage } from "./navigation.js";
+import { downloadTextFile, exactTerminalNumber, installMenuKeys, isCompositionKey, literalSearchRanges, placeContextMenu, scrollByPage } from "./navigation.js";
 
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
@@ -458,7 +458,7 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
     trigger.hidden = sessions.size < 2;
     if (!view) return;
     if (!sessions.size) return close(true);
-    const needle = query.value.trim().normalize("NFC").toLowerCase(), exact = /^#(\d+)$/.exec(needle);
+    const needle = query.value.trim().normalize("NFC").toLowerCase(), number = exactTerminalNumber(needle);
     if (view.criteria?.query !== query.value || view.criteria.read !== view.read || view.criteria.state !== view.state)
       view.criteria = { query: query.value, read: view.read, state: view.state };
     const matches = [], rows = [];
@@ -468,7 +468,7 @@ function installTerminalSwitcher(sessions, tabs, currentSession, showTerminal, r
       if ((view.state === "closed" && !session.finished) || (view.state === "running" && !session.ready)) continue;
       const name = session.customName || session.reportedTitle || session.directoryName || session.shell || "Terminal";
       const program = session.reportedTitle || session.shell || "";
-      if (exact ? session.number !== Number(exact[1]) :
+      if (number !== null ? session.number !== number :
           ![name, program, "Terminal " + session.number].some(value => value.normalize("NFC").toLowerCase().includes(needle))) continue;
       matches.push(session);
       rows.push(rowFor(session, name, program));
@@ -1137,7 +1137,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     selectOutputLines(range.firstLine, line, false);
   }
   function closeOutput(restoreFocus = false) {
-    const returnFocus = reading?.returnFocus, parentDialog = reading?.parentDialog;
+    const returnFocus = reading?.returnFocus, parentDialog = reading?.parentDialog, searchFocus = reading?.searchFocus;
     closeDownloads();
     find.close();
     if (reading?.range) setLineSelectionMode(false);
@@ -1154,6 +1154,8 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
       ? focused === document.body || parentDialog.contains(focused)
       : !document.querySelector("dialog[open]") && (focused === document.body || outputDialog.contains(focused));
     if (restoreFocus && returnFocus && canRestore) returnFocus()?.focus({ preventScroll: true });
+    if (restoreFocus && searchFocus && document.activeElement === searchFocus.field && searchFocus.field.value === searchFocus.value)
+      searchFocus.field.setSelectionRange(...searchFocus.selection);
   }
   function positionOutput(text, start, end, direction) {
     let top = 0;
@@ -1171,7 +1173,10 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     const { text, start, end, folders } = terminalOutputSnapshot(session, bellRow);
     const lines = [0];
     for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines.push(at + 1);
-    reading = { session, returnFocus, ownerTitle, folders, lines, parentDialog, closeParent };
+    const field = document.activeElement;
+    const searchFocus = field instanceof HTMLInputElement && field.type === "search"
+      ? { field, value: field.value, selection: [field.selectionStart, field.selectionEnd, field.selectionDirection] } : null;
+    reading = { session, returnFocus, ownerTitle, folders, lines, parentDialog, closeParent, searchFocus };
     setLineSelectionMode(false);
     outputRange.disabled = !text;
     find.toggle.disabled = !text;
@@ -1311,7 +1316,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
   const bells = new Map();
   let bellSequence = 0;
   const sessionStates = new Map();
-  let sessionIdsWithTerminals = [], sessionIdsWithBells = [];
+  let sessionIdsWithTerminals = [], sessionIdsWithBells = [], prioritizedOwners;
   let active,
     sessionLookup,
     pendingPaste,
@@ -1340,7 +1345,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     show() {}, reset() {}, restoreDock() {}, setDraftTarget() {}, readSessionOutput() {}, searchTerminals: () => false,
     canReadSessionOutput: () => false, sessionBell: () => undefined, sessionFolderNumber: () => undefined, showSessionFolders() {},
     singleTerminalNumber: () => undefined, renameSessionTerminal() {}, sessionPairKey: () => undefined, chooseSessionPair() {},
-    hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionTerminalCount: () => 0, terminalsByOwner: () => new Map(), sessionIdsWithTerminals, sessionIdsWithBells,
+    hasSessionTerminal: () => false, sessionTerminalState: () => undefined, sessionTerminalCount: () => 0, terminalsByOwner: () => new Map(), catalogOwnerIds: () => sessionIdsWithTerminals, sessionIdsWithTerminals, sessionIdsWithBells,
   };
   const files = openFile && installTerminalFileOpener(openFile);
   const folders = installTerminalFolders(folderButton, () => active, copyText);
@@ -1397,11 +1402,12 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     if (session.threadId) {
       const readable = Boolean(session.term), program = session.reportedTitle || "";
       const hasFolder = Boolean(session.cwd || session.reportedFolder);
+      const numberOffset = name ? name.length + " · ".length : 0;
       const previous = session.catalogLabel;
-      if (!previous || previous.label !== label || previous.program !== program ||
+      if (!previous || previous.label !== label || previous.numberOffset !== numberOffset || previous.program !== program ||
           previous.readable !== readable || previous.hasFolder !== hasFolder) {
         session.catalogLabel = {
-          number: session.number, name: name || session.shell || "Terminal", label, program, readable, hasFolder,
+          number: session.number, numberOffset, name: name || session.shell || "Terminal", label, program, readable, hasFolder,
           bellId: bells.get(session.number)?.id,
         };
         onSessionStateChange?.(Boolean(previous?.hasFolder) !== hasFolder ? "folders" : "labels");
@@ -2809,6 +2815,15 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     }
     return running ?? closed;
   }
+  function catalogOwnerIds(ringing, number) {
+    const ids = ringing ? sessionIdsWithBells : sessionIdsWithTerminals;
+    const owner = sessions.get(number)?.threadId;
+    if (!owner || (ringing && !bells.has(number)) || ids.indexOf(owner) <= 0) return ids;
+    // Look up a missing exact owner on the first page without discarding the rest of the scope.
+    if (prioritizedOwners?.ids !== ids || prioritizedOwners.owner !== owner)
+      prioritizedOwners = { ids, owner, ordered: [owner, ...ids.filter(id => id !== owner)] };
+    return prioritizedOwners.ordered;
+  }
   function terminalsByOwner(ringingOnly) {
     const owners = new Map();
     for (const session of sessions.values()) {
@@ -2925,6 +2940,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     else hide();
   }
   function reset({ restoreFocus = true } = {}) {
+    prioritizedOwners = undefined;
     switcher.close();
     pairChooser.close();
     actions.close();
@@ -3184,7 +3200,7 @@ export function installWorkspaceTerminal({ enabled, connect, beforeOpen, capture
     active.term.focus();
   };
   return {
-    show, reset, restoreDock, setDraftTarget, terminalsByOwner, searchTerminals: switcher.open,
+    show, reset, restoreDock, setDraftTarget, terminalsByOwner, catalogOwnerIds, searchTerminals: switcher.open,
     sessionPairKey: id => terminalPairKey(ownedTerminals(id)), chooseSessionPair: pairChooser.open,
     canReadSessionOutput: id => Boolean(sessionTerminal(id, { withOutput: true })),
     readSessionOutput(id, options) {
