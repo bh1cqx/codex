@@ -1,5 +1,5 @@
 import { MAX_TERMINAL_FILE_REFERENCE_LENGTH, resolveLocalLink, terminalFileAt, terminalFileReference, terminalReportedDirectory } from "./diff.js";
-import { isCompositionKey, literalSearchRanges, placeContextMenu, scrollByPage } from "./navigation.js";
+import { downloadTextFile, installMenuKeys, isCompositionKey, literalSearchRanges, placeContextMenu, scrollByPage } from "./navigation.js";
 
 // xterm generates per-instance palette and cell rules. Constructed stylesheets
 // let it apply those rules under the console's existing content security policy.
@@ -867,6 +867,10 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   const draftName = draftButton.querySelector("bdi"), draftId = draftButton.querySelector("small");
   const draftError = document.getElementById("terminal-output-draft-error");
   const fileButton = document.getElementById("terminal-output-file");
+  const download = document.getElementById("terminal-output-download");
+  const menu = document.getElementById("terminal-output-download-menu");
+  const allOutput = document.getElementById("terminal-download-all");
+  const selection = document.getElementById("terminal-download-selection");
   let reading;
   const find = installOutputFind(outputDialog, outputField, {
     current: () => reading, reveal: positionOutput, changed: updateOutputCopy,
@@ -924,9 +928,47 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     }
     if (focused && !action && outputDialog.open) outputField.focus({ preventScroll: true });
   }
+  function closeDownloads(restoreFocus = false) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    download.setAttribute("aria-expanded", "false");
+    if (restoreFocus) download.focus({ preventScroll: true });
+  }
+  const resetDownloadKeys = installMenuKeys(menu, closeDownloads);
+  activateOnEnterRelease(download, () => {
+    if (!menu.hidden) return closeDownloads(true);
+    if (!reading || !outputDialog.open) return;
+    resetDownloadKeys();
+    menu.hidden = false;
+    download.setAttribute("aria-expanded", "true");
+    allOutput.focus({ preventScroll: true });
+  }, () => reading);
+  function downloadOwner() { return !menu.hidden && outputDialog.open && reading; }
+  function selectedDownload() {
+    const action = downloadOwner() && copyAction();
+    return action && action.start !== action.end ? action : null;
+  }
+  function saveOutput(selected) {
+    if (!downloadOwner()) return;
+    const action = selected && selectedDownload();
+    if (selected && !action) return;
+    const text = action ? outputField.value.slice(action.start, action.end) : outputField.value;
+    const name = "terminal-" + reading.session.number + (selected ? "-selection.txt" : ".txt");
+    downloadTextFile(text, name, "text/plain;charset=utf-8");
+    closeDownloads(true);
+  }
+  activateOnEnterRelease(allOutput, () => saveOutput(false), downloadOwner);
+  activateOnEnterRelease(selection, () => saveOutput(true), selectedDownload);
+  function dismissOutside(event) {
+    if (!download.parentElement.contains(event.target)) closeDownloads();
+  }
+  outputDialog.addEventListener("pointerdown", dismissOutside);
+  outputDialog.addEventListener("focusin", dismissOutside);
   function updateOutputCopy() {
     find.selectionChanged();
     const selected = Boolean(reading?.range) || outputField.selectionStart !== outputField.selectionEnd;
+    selection.disabled = !reading || Boolean(reading.range) || !selected;
+    if (!menu.hidden && selection.disabled && document.activeElement === selection) allOutput.focus({ preventScroll: true });
     outputCopy.toggleAttribute("data-selection", selected);
     outputCopy.setAttribute("aria-label", selected ? "Copy selection" : "Copy all");
     outputCopy.disabled = !outputField.value || Boolean(reading?.range);
@@ -1039,6 +1081,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
   }
   function closeOutput(restoreFocus = false) {
     const returnFocus = reading?.returnFocus, parentDialog = reading?.parentDialog;
+    closeDownloads();
     find.close();
     if (reading?.range) setLineSelectionMode(false);
     if (reading) files?.close(reading.session);
@@ -1133,6 +1176,7 @@ function installOutputReader(readButton, { currentSession, currentDraft, copyTex
     positionOutput(text, next, next);
   });
   outputDialog.addEventListener("cancel", event => {
+    if (!menu.hidden) { event.preventDefault(); closeDownloads(true); return; }
     if (find.close(true)) { event.preventDefault(); return; }
     if (!reading?.range) return;
     event.preventDefault();
