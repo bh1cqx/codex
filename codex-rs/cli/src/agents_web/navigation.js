@@ -619,15 +619,15 @@ export function placeContextMenu(menu, { x, y, endAligned = false }) {
   const width = menu.offsetWidth;
   menu.style.left = `${Math.max(left, Math.min(endAligned ? x - width : x, right - width))}px`;
   menu.style.top = `${Math.max(top, Math.min(y, bottom - menu.offsetHeight))}px`;
-  if (wasVisible) showMenuChoice(menu, focused);
+  if (wasVisible) revealListItem(menu, focused);
 }
 
-function showMenuChoice(menu, item) {
+export function revealListItem(list, item) {
   const choice = item.getBoundingClientRect();
-  const top = menu.getBoundingClientRect().top + menu.clientTop;
-  const bottom = top + menu.clientHeight;
-  if (choice.bottom > bottom) menu.scrollTop += choice.bottom - bottom;
-  else if (choice.top < top) menu.scrollTop -= top - choice.top;
+  const top = list.getBoundingClientRect().top + list.clientTop;
+  const bottom = top + list.clientHeight;
+  if (choice.bottom > bottom) list.scrollTop += choice.bottom - bottom;
+  else if (choice.top < top) list.scrollTop -= top - choice.top;
 }
 
 export function installDialogMenu(trigger, menu, { activate, owner, first }) {
@@ -1405,7 +1405,7 @@ export function installCatalogColorFilter(onChange) {
     if (!menu.matches(":popover-open")) return;
     const checked = menu.querySelector('[aria-checked="true"]');
     checked.focus({ preventScroll: true });
-    showMenuChoice(menu, checked);
+    revealListItem(menu, checked);
   }
   trigger.onclick = (event) => {
     event.preventDefault();
@@ -1568,7 +1568,7 @@ export function installHeaderActions({
         ) ?? choices[0];
       if (target) {
         target.focus({ preventScroll: true });
-        showMenuChoice(menu, target);
+        revealListItem(menu, target);
         if (press?.choice === focused) press.focus = target;
       } else dismiss(true);
     }
@@ -1668,7 +1668,7 @@ export function installHeaderActions({
             event.stopImmediatePropagation();
             if (!menu.hidden && original.focus?.matches(menuChoices)) {
               original.focus.focus({ preventScroll: true });
-              showMenuChoice(menu, original.focus);
+              revealListItem(menu, original.focus);
             }
             return;
           }
