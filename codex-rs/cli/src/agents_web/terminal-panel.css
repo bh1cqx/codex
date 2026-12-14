@@ -1,10 +1,39 @@
 #toggle-workspace-terminal {
   cursor: pointer;
   padding: 0;
+  position: relative;
+}
+#toggle-workspace-terminal[data-bell]::after, .row-terminal[data-bell]::before {
+  content: "";
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--attention);
+  outline: 1px solid var(--canvas);
+  top: calc(50% - 10px);
+  inset-inline-start: calc(50% - 10px);
+}
+@media (forced-colors: active) {
+  #toggle-workspace-terminal[data-bell]::after, .row-terminal[data-bell]::before { background: Highlight; }
 }
 #toggle-workspace-terminal:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+#terminal-next-bell {
+  flex: none;
+  min-height: 28px;
+  padding-inline: 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--attention);
+  background: var(--surface);
+  font: inherit;
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  #terminal-next-bell { min-width: 44px; min-height: 44px; }
 }
 #terminal-dock {
   /* Keep the session list at its docked size while the panel fills the window. */
